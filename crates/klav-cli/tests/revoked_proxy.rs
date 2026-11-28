@@ -171,6 +171,20 @@ fn a_revoked_proxys_sandboxes_reach_proxy_revoked() {
         serde_json::from_str(&direct(&person, &["proxy", "status", "--json"]).ok().stdout)
             .expect("status json");
     let proxy_id = status["agent_id"].as_str().expect("the proxy").to_owned();
+    // The proxy the setting names is marked among the agents, and only it:
+    // the apps keep it out of the registrations to approve.
+    let agents: Value =
+        serde_json::from_str(&direct(&person, &["agent", "list", "--json"]).ok().stdout)
+            .expect("agents json");
+    let marked: Vec<&str> = agents
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|a| a["credential_proxy"] == Value::Bool(true))
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(marked, [proxy_id.as_str()], "{agents}");
+    assert!(agents.as_array().expect("a list").len() >= 2, "{agents}");
 
     // The real proxy issues three sandboxes, then stops before it reads
     // any revocation: nothing it does later can end a row.

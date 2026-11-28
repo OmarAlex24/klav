@@ -63,7 +63,9 @@ struct ShareDraft: Equatable {
         switch how {
         case .preset(let name):
             guard var spec = presets.first(where: { $0.name == name })?.spec else { return nil }
-            if !field.isEmpty { spec.field = field }
+            // Only where the sheet asks for it: a field typed for Custom and
+            // left behind is never signed with a preset.
+            if let kind, !Self.hasMainSecret(kind), !field.isEmpty { spec.field = field }
             return spec
         case .custom:
             return ProxyGrantSpecInput(
@@ -268,17 +270,24 @@ struct ShareCredentialSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let preview {
-                        review(preview)
-                    } else {
-                        compose
+            ScrollViewReader { scroller in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let preview {
+                            review(preview)
+                        } else {
+                            compose
+                        }
+                        if let problem { Notice(text: problem).padding(.top, 16) }
                     }
-                    if let problem { Notice(text: problem).padding(.top, 16) }
+                    .padding(28)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(28)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // «Custom» brings its fields into view, under the choices.
+                .onChange(of: draft.how) { _, how in
+                    guard how == .custom else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { scroller.scrollTo("custom", anchor: .top) }
+                }
             }
             footer
         }
@@ -319,7 +328,7 @@ struct ShareCredentialSheet: View {
             howRow(.custom, title: String(localized: "Custom"),
                    note: String(localized: "Choose where calls go, the header the value goes in, and which methods and paths go through."))
         }
-        if draft.how == .custom { custom.padding(.top, 16) }
+        if draft.how == .custom { custom.padding(.top, 16).id("custom") }
         if needsField || draft.how == .custom {
             labelled(needsField ? "Field that holds the value" : "Field (optional)") {
                 TextField("", text: $draft.field, prompt: placeholder(needsField ? "token" : "The main secret", font: .ui(14)))
@@ -625,6 +634,13 @@ struct ShareCredentialSheet: View {
             #if DEBUG
             if Snapshot.shareCredential, let first = items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
                 draft.itemId = first.id
+                if Snapshot.shareCustom {
+                    draft.how = .custom
+                    draft.profile = "cloudflare"
+                    draft.upstream = "https://api.cloudflare.com"
+                    draft.methods = ["GET": .through, "POST": .through, "DELETE": .asks]
+                    draft.paths = "/client/v4"
+                }
                 if Snapshot.reviewShare { await review() }
             }
             #endif

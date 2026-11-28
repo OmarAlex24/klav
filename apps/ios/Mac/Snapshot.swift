@@ -48,6 +48,9 @@ import AppKit
 ///   -KlavSheet revokeAllSandboxes «Revoke all» in Development › Sandboxes
 ///   -KlavSheet shareCredential    «Share a credential…» there, with an item chosen
 ///   -KlavSheet reviewShare        its review, for that item and Northflank
+///   -KlavShareCustom YES          with either, «Custom» filled in instead
+///   -KlavSampleFirstShare YES     the next share is the account's first one by
+///                                 one: the review asks that every device is updated
 ///   -KlavSampleCloud pending      Klav Cloud's proxy just used, waiting for
 ///                                 its first credential
 ///   -KlavSampleOwnProxy pending   the own proxy waiting for its first one
@@ -85,6 +88,8 @@ enum Snapshot {
     /// review.
     static var shareCredential: Bool { ["shareCredential", "reviewShare"].contains(UserDefaults.standard.string(forKey: "KlavSheet")) }
     static var reviewShare: Bool { UserDefaults.standard.string(forKey: "KlavSheet") == "reviewShare" }
+    /// `-KlavShareCustom YES`: the sheet on «Custom», filled in.
+    static var shareCustom: Bool { UserDefaults.standard.bool(forKey: "KlavShareCustom") }
 
     /// The Settings tab `-KlavSettingsTab` names (`mac` or `account`).
     static var settingsTab: String? { UserDefaults.standard.string(forKey: "KlavSettingsTab") }

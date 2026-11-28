@@ -425,6 +425,8 @@ KLAV_IOS_SKIP_FFI=1 scripts/macos/test.sh   # reusar target/ios/KlavFFI.xcframew
   | `-KlavSampleCloud on`, `unverified`, `lost` o `pending` | El proxy de Klav Cloud (§12): en uso y atestado, en uso sin pasar su comprobación (imagen revocada), tras perder sus llaves o recién usado, esperando su primera credencial. Sin él, la cuenta tiene derecho y no lo usa |
   | `-KlavSampleOwnProxy pending` | El proxy propio espera su primera credencial: la revisión de «Compartir una credencial…» muestra sus 6 palabras |
   | `-KlavSheet shareCredential` o `reviewShare` | «Compartir una credencial…» con el primer login o clave de API elegido, y con `reviewShare` su revisión con Northflank |
+  | `-KlavShareCustom YES` | Con `shareCredential` o `reviewShare`, «A tu medida» relleno en lugar de Northflank |
+  | `-KlavSampleFirstShare YES` | La siguiente es la primera credencial que la cuenta comparte una por una: la revisión pide «Klav está actualizado en todos los dispositivos» |
   | `-KlavSampleSandboxes integrity` | Cada lectura de la lista falla sus comprobaciones (`Security`): «Problema de seguridad» en el panel y la línea roja en la barra de menús |
   | `-KlavSampleSandboxes unregistered` | Cada estado y una revocación de «chat-123» que la bitácora no muestra: «El servidor no registró tu revocación» con sus tres acciones |
   | `-KlavSheet revokeAllSandboxes` | Con `-KlavSection sandboxes`, abre «Revocar todos» |

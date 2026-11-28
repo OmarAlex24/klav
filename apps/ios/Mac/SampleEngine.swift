@@ -52,7 +52,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// pending` has the own proxy wait for its first credential.
     var sampleProxy = SampleCredentialProxy(
         ownPending: UserDefaults.standard.string(forKey: "KlavSampleOwnProxy") == "pending",
-        cloudHolds: ["on", "unverified", "lost"].contains(UserDefaults.standard.string(forKey: "KlavSampleCloud")))
+        cloudHolds: ["on", "unverified", "lost"].contains(UserDefaults.standard.string(forKey: "KlavSampleCloud")),
+        firstOnAccount: UserDefaults.standard.bool(forKey: "KlavSampleFirstShare"))
     /// A share that uploads the grant but can't re-issue another agent's.
     var shareLeavesUnfinished = false
     /// The items shared, in order.
@@ -2291,13 +2292,13 @@ struct SampleCredentialProxy {
     static let maple = ProxyCredentialRowInfo(itemId: "i-maple", title: "Maple", profile: "maple",
                                               upstream: "https://api.maple.dev")
 
-    init(ownPending: Bool, cloudHolds: Bool) {
+    init(ownPending: Bool, cloudHolds: Bool, firstOnAccount: Bool = false) {
         self.ownPending = ownPending
         own = ownPending ? [] : [Self.northflank, Self.maple]
         ownVersion = ownPending ? 0 : 2
         cloud = cloudHolds ? [Self.northflank] : []
         cloudVersion = cloudHolds ? 1 : 0
-        firstOnAccount = false
+        self.firstOnAccount = firstOnAccount
     }
 }
 
@@ -2310,7 +2311,7 @@ extension SampleEngine {
     private func proxyNow() -> CredentialProxyInfo {
         let hosted = cloudProxyInfo
         if hosted.state == .notUsed {
-            return CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "klav-proxy",
+            return CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "proxy-fly",
                                        pending: sampleProxy.ownPending, canShare: true, credentials: sampleProxy.own,
                                        hosted: hosted)
         }

@@ -120,7 +120,7 @@ final class ShareCredentialTests: XCTestCase {
         try await model.shareCredential(preview, spec: northflank, everyDeviceUpdated: false) { _ in done = true }
         let prompt = try XCTUnwrap(model.passwordPrompt)
         XCTAssertEqual(prompt.host, .shareCredentialSheet)
-        XCTAssertEqual(prompt.reason, "Share “Stripe” with klav-proxy")
+        XCTAssertEqual(prompt.reason, "Share “Stripe” with proxy-fly")
         XCTAssertTrue(engine.proxyGrantCalls.isEmpty, "nothing before the password")
         try await prompt.retry("sample")
         XCTAssertTrue(done)
@@ -192,6 +192,8 @@ final class ShareCredentialTests: XCTestCase {
         draft.field = "token"
         XCTAssertEqual(draft.spec(presets: presets, kind: .note)?.field, "token")
         XCTAssertEqual(draft.spec(presets: presets, kind: .note)?.upstream, "https://api.northflank.com")
+        // A field the sheet doesn't show for this item is never signed.
+        XCTAssertNil(draft.spec(presets: presets, kind: .login)?.field)
 
         draft.how = .custom
         draft.field = ""
