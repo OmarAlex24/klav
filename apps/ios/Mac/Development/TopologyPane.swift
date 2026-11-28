@@ -24,9 +24,16 @@ struct TopologyPane: View {
     @EnvironmentObject private var installer: Installer
     @State private var mcp: McpServersInfo?
     @State private var clients: [TopologyClient] = []
+    /// The MCP servers' read answered or failed.
+    @State private var mcpRead = false
+
+    private var graph: TopologyGraph {
+        var input = model.topologyInput(mcp: mcp, clients: clients)
+        input.settled = mcpRead && (model.sandboxList != nil || model.sandboxProblem != nil || model.sandboxIntegrity != nil)
+        return TopologyBuilder.graph(.overview, input)
+    }
 
     var body: some View {
-        let graph = TopologyBuilder.graph(.overview, model.topologyInput(mcp: mcp, clients: clients))
         VStack(spacing: 0) {
             PaneHeader(title: "Map")
             VStack(alignment: .leading, spacing: 12) {
@@ -46,7 +53,10 @@ struct TopologyPane: View {
         .task(id: model.generation) { await model.loadCloudProxy() }
         .task(id: model.generation) { await model.loadSandboxes(maxAge: 30) }
         .task(id: model.generation) { await model.loadLocalProxy() }
-        .task(id: model.generation) { mcp = try? await model.run { try $0.mcpServers() } }
+        .task(id: model.generation) {
+            mcp = try? await model.run { try $0.mcpServers() }
+            mcpRead = true
+        }
         .task(id: model.generation) { await loadClients() }
         .sheet(isPresented: $model.sharingCredential) {
             ShareCredentialSheet()

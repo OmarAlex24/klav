@@ -10,6 +10,9 @@ struct SandboxesPane: View {
     @State private var showEnded = false
     /// «List» or «Map» (docs/macos.md §13); the list by default.
     @AppStorage("KlavSandboxesView") private var mode: PaneMode = .list
+    /// The generation the map last read Klav Cloud's row in: flipping
+    /// between List and Map doesn't ask the enclave again.
+    @State private var cloudRead: Int?
 
     var body: some View {
         // Ages grow while the pane is open, without reading again.
@@ -132,8 +135,13 @@ struct SandboxesPane: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // Klav Cloud's row reads this in the list; the map has no row.
-        .task(id: model.generation) { await model.loadCloudProxy() }
+        // Klav Cloud's row reads this in the list; the map has no row. The
+        // enclave limits attestations, so once per generation.
+        .task(id: model.generation) {
+            guard cloudRead != model.generation || model.credentialProxy == nil else { return }
+            cloudRead = model.generation
+            await model.loadCloudProxy()
+        }
     }
 
     private func detail(_ board: SandboxBoard?) -> String? {

@@ -253,7 +253,10 @@ final class TopologyMapTests: XCTestCase {
         let graph = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: b))
         XCTAssertEqual(graph.node("sandbox.t1")?.status, .attention)
         XCTAssertEqual(graph.node("sandbox.t1")?.detail, "Theft signal")
-        XCTAssertEqual(graph.attentionLine, "2 need attention", "the sandbox and its issuer")
+        XCTAssertEqual(graph.attentionLine, "1 needs attention", "one signal counts once")
+        XCTAssertEqual(graph.node("issuer.proxy.own.\(SandboxSamples.t3code)")?.status, .active,
+                       "its issuer and API aren't red: only the sandbox is")
+        XCTAssertEqual(graph.node("upstream.api.northflank.com")?.status, .active)
         let overview = TopologyBuilder.graph(.overview, TopologyInput(proxy: own(), board: b))
         XCTAssertEqual(overview.node("sandboxes.proxy.own")?.status, .attention)
         XCTAssertEqual(overview.node("sandboxes.proxy.own")?.note, "1 theft signal")
@@ -276,6 +279,42 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(rollback.node("proxy.own")?.status, .attention)
         XCTAssertEqual(rollback.node("proxy.own")?.note, "Its heartbeat went back")
         XCTAssertEqual(rollback.edges.first { $0.to == "proxy.own" }?.status, .attention)
+    }
+
+    /// The security flag (an agent wrote the proxy setting): the rows are
+    /// every proxy's and no proxy speaks for them, so nothing is «in use»,
+    /// and a row of an earlier proxy hangs from its own node, never from
+    /// the account's.
+    func testTheSecurityFlagIsNeverDrawnAsHealthy() throws {
+        let b = board("flagged")
+        XCTAssertNotNil(b.security)
+        let graph = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: b))
+        XCTAssertEqual(graph.node("proxy.own")?.status, .attention)
+        XCTAssertEqual(graph.node("proxy.own")?.note, "Security problem")
+        XCTAssertFalse(graph.nodes.contains { $0.kind == .sandbox && $0.status == .active })
+        let other = try XCTUnwrap(graph.node("proxy.other.\(SandboxSamples.oldProxy)"))
+        XCTAssertEqual(other.title, "Another proxy")
+        XCTAssertEqual(other.detail, "ID \(AgentText.idPrefix(SandboxSamples.oldProxy))")
+        XCTAssertTrue(graph.edges.contains { $0.from == other.id && $0.to.hasPrefix("issuer.\(other.id).") })
+        XCTAssertNil(graph.guide)
+    }
+
+    func testASandboxOfAnUnknownProxyIsNeverPutUnderKlavCloud() throws {
+        let hosted = SampleCloud.verified(agent: cloudAgent, credentials: 1)
+        let b = board(list(proxy: cloudAgent, [row("x1", "leftover", proxy: "0ld0ld00-aaaa-bbbb-cccc-dddddddddddd")]))
+        let graph = TopologyBuilder.graph(.overview, TopologyInput(proxy: cloud(hosted), hosted: hosted, board: b))
+        XCTAssertNil(graph.node("sandboxes.proxy.cloud"), "Klav Cloud serves none of them")
+        XCTAssertNotNil(graph.node("proxy.other.0ld0ld00-aaaa-bbbb-cccc-dddddddddddd"))
+        XCTAssertEqual(graph.node("sandboxes.proxy.other.0ld0ld00-aaaa-bbbb-cccc-dddddddddddd")?.title, "1 live sandbox")
+    }
+
+    func testWithoutAListTheMapNeverSaysNone() {
+        let graph = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own()))
+        XCTAssertEqual(graph.summary, "1 proxy, no sandbox list")
+        XCTAssertNil(graph.guide)
+        let reading = TopologyBuilder.graph(.overview, TopologyInput(settled: false))
+        XCTAssertNil(reading.guide, "nothing has answered yet")
+        XCTAssertEqual(reading.summary, "Reading…")
     }
 
     func testOwnProxyWaitingForItsFirstCredential() {

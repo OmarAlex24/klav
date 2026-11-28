@@ -21069,6 +21069,50 @@
           }
         }
       }
+    },
+    "Another proxy": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro proxy"
+          }
+        }
+      }
+    },
+    "ID %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ID %@"
+          }
+        }
+      }
+    },
+    "Not your account’s proxy now": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya no es el proxy de tu cuenta"
+          }
+        }
+      }
+    },
+    "no sandbox list": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sin lista de sandboxes"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
