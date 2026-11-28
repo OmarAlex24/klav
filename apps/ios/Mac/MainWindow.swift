@@ -88,6 +88,7 @@ struct MainWindow: View {
         // Read-only after the deletion (D-C): nothing for the agents.
         case _ where model.accountDeleted: VaultPane(filter: .all)
         case .requests: RequestsPane()
+        case .map: TopologyPane()
         case .agents: AgentsPane()
         case .sandboxes: SandboxesPane()
         case .mcpServers: McpServersPane()
@@ -208,6 +209,7 @@ private struct Sidebar: View {
                         Row(icon: .inbox, title: "Requests", shortcut: "⌘2", count: model.pendingCount, blue: true,
                             section: .requests)
                         Group(title: "Development")
+                        Row(icon: .map, title: "Map", shortcut: "⌘9", section: .map)
                         Row(icon: .robot, title: "Agents", shortcut: "⌘3", paused: model.everyonePaused != nil,
                             section: .agents)
                         Row(icon: .cube, title: "Sandboxes", shortcut: "⌘7", section: .sandboxes)

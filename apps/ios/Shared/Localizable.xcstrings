@@ -855,10 +855,40 @@
     },
     "%lld issuers": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld issuer"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld issuers"
+                }
+              }
+            }
+          }
+        },
         "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld emisores"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld emisor"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld emisores"
+                }
+              }
+            }
           }
         }
       }
@@ -19770,6 +19800,1272 @@
           "stringUnit": {
             "state": "translated",
             "value": "Repositorios enlazados"
+          }
+        }
+      }
+    },
+    "%lld MCP servers": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld MCP server"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld MCP servers"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld servidor MCP"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld servidores MCP"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld agents": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld agent"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld agents"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld agente"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld agentes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld clients": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld client"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld clients"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld cliente"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld clientes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld credentials": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credential"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credentials"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credencial"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credenciales"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld live sandboxes": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld live sandbox"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld live sandboxes"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandbox vivo"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandboxes vivos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld need attention": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld needs attention"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld need attention"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld requiere atención"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld requieren atención"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld nodes match": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld node matches"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld nodes match"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Coincide %lld nodo"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Coinciden %lld nodos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld proxies": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld proxy"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld proxies"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld proxy"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld proxies"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld theft signals": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld theft signal"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld theft signals"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld señal de robo"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld señales de robo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld allow · %lld ask · %lld deny": {
+      "comment": "Development › Map (docs/macos.md §13): an MCP server's tool rules, counted (allowed, asks you, denied)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld sí · %lld preguntan · %lld no"
+          }
+        }
+      }
+    },
+    "API · %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API · %@"
+          }
+        }
+      }
+    },
+    "AWS Nitro Enclave": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enclave AWS Nitro"
+          }
+        }
+      }
+    },
+    "Actions, not values": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acciones, no valores"
+          }
+        }
+      }
+    },
+    "Add a remote MCP server to your proxy. Local clients connect to it at 127.0.0.1 through klav-proxy, and never see its key.": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añade un servidor MCP remoto a tu proxy. Los clientes de este Mac se conectan a él en 127.0.0.1 por klav-proxy y nunca ven su llave."
+          }
+        }
+      }
+    },
+    "Agent client on this Mac": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cliente de agentes en este Mac"
+          }
+        }
+      }
+    },
+    "Attested": {
+      "comment": "Development › Map (docs/macos.md §13): the label on the wire to Klav Cloud's proxy (masculine: el proxy)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atestado"
+          }
+        }
+      }
+    },
+    "Attested · PCR0–2": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atestado · PCR0–2"
+          }
+        }
+      }
+    },
+    "Can’t be checked right now": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede comprobar ahora"
+          }
+        }
+      }
+    },
+    "Claimed": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reclamado"
+          }
+        }
+      }
+    },
+    "Clients on this Mac": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clientes en este Mac"
+          }
+        }
+      }
+    },
+    "Connect an agent client in Clients, or set up a credential proxy so sandboxes can use your API keys without holding them.": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecta un cliente de agentes en Clientes, o configura un proxy de credenciales para que los sandboxes usen tus llaves de API sin tenerlas."
+          }
+        }
+      }
+    },
+    "Couldn’t be verified": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar"
+          }
+        }
+      }
+    },
+    "Enclave · %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enclave · %@"
+          }
+        }
+      }
+    },
+    "Ended": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminado"
+          }
+        }
+      }
+    },
+    "Find a node": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar un nodo"
+          }
+        }
+      }
+    },
+    "Find a node…": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar un nodo…"
+          }
+        }
+      }
+    },
+    "Fit the map": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustar el mapa"
+          }
+        }
+      }
+    },
+    "For this Mac’s local agents": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para los agentes de este Mac"
+          }
+        }
+      }
+    },
+    "Grant": {
+      "comment": "Development › Map (docs/macos.md §13): the label on the wire from the vault to a proxy, the signed grant (glossary: grant)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grant"
+          }
+        }
+      }
+    },
+    "In use": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En uso"
+          }
+        }
+      }
+    },
+    "Issuers": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emisores"
+          }
+        }
+      }
+    },
+    "Its agent is revoked": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su agente está revocado"
+          }
+        }
+      }
+    },
+    "Its heartbeat went back": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su latido retrocedió"
+          }
+        }
+      }
+    },
+    "Klav MCP": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav MCP"
+          }
+        }
+      }
+    },
+    "Linked to %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado con %@"
+          }
+        }
+      }
+    },
+    "Local": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local"
+          }
+        }
+      }
+    },
+    "Lost its keys": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perdió sus llaves"
+          }
+        }
+      }
+    },
+    "MCP": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP"
+          }
+        }
+      }
+    },
+    "MCP gateway": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gateway MCP"
+          }
+        }
+      }
+    },
+    "Map": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mapa"
+          }
+        }
+      }
+    },
+    "Needs attention": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requiere atención"
+          }
+        }
+      }
+    },
+    "No credential proxy yet": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay proxy de credenciales"
+          }
+        }
+      }
+    },
+    "No live sandboxes": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún sandbox vivo"
+          }
+        }
+      }
+    },
+    "No node matches": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún nodo coincide"
+          }
+        }
+      }
+    },
+    "Not connected now": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin conexión ahora"
+          }
+        }
+      }
+    },
+    "Not entitled any more": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya no tiene derecho"
+          }
+        }
+      }
+    },
+    "Not in use": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin usar"
+          }
+        }
+      }
+    },
+    "Not your account’s proxy": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No es el proxy de tu cuenta"
+          }
+        }
+      }
+    },
+    "Nothing connected yet": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nada conectado todavía"
+          }
+        }
+      }
+    },
+    "Nothing uses your vault yet": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nada usa tu bóveda todavía"
+          }
+        }
+      }
+    },
+    "Off for this account": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apagado en esta cuenta"
+          }
+        }
+      }
+    },
+    "Offline": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin conexión"
+          }
+        }
+      }
+    },
+    "On · not running on this Mac": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activado · no corre en este Mac"
+          }
+        }
+      }
+    },
+    "On · this Mac’s proxy doesn’t serve MCP": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activado · el proxy de este Mac no sirve MCP"
+          }
+        }
+      }
+    },
+    "Open the list": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir la lista"
+          }
+        }
+      }
+    },
+    "Open the list to see them": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ábrelos en la lista"
+          }
+        }
+      }
+    },
+    "Profile %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perfil %@"
+          }
+        }
+      }
+    },
+    "Proxies": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxies"
+          }
+        }
+      }
+    },
+    "Revoking": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revocando"
+          }
+        }
+      }
+    },
+    "Sandboxes reach your API keys only through a credential proxy: Klav Cloud’s, or your own klav-proxy. The proxy holds the key, and a sandbox gets a one-time credential that stops working when it ends.": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes llegan a tus llaves de API solo por un proxy de credenciales: el de Klav Cloud o tu propio klav-proxy. El proxy guarda la llave, y el sandbox recibe una credencial de un solo uso que deja de servir cuando termina."
+          }
+        }
+      }
+    },
+    "Share a credential with %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir una credencial con %@"
+          }
+        }
+      }
+    },
+    "Standby": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En espera"
+          }
+        }
+      }
+    },
+    "Start one with klav sandbox start": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arranca uno con klav sandbox start"
+          }
+        }
+      }
+    },
+    "Stopped": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detenido"
+          }
+        }
+      }
+    },
+    "TLS 1.3": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS 1.3"
+          }
+        }
+      }
+    },
+    "The MCP gateway is off": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El gateway MCP está apagado"
+          }
+        }
+      }
+    },
+    "The server is older than the gateway": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor es anterior al gateway"
+          }
+        }
+      }
+    },
+    "Theft signal in “%@”": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Señal de robo en «%@»"
+          }
+        }
+      }
+    },
+    "This Klav server is older than the MCP gateway": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este servidor de Klav es anterior al gateway MCP"
+          }
+        }
+      }
+    },
+    "This Mac · port %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac · puerto %@"
+          }
+        }
+      }
+    },
+    "This Mac’s proxy": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proxy de este Mac"
+          }
+        }
+      }
+    },
+    "Through klavd": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Por klavd"
+          }
+        }
+      }
+    },
+    "Turn it on, and your proxy takes local clients to remote MCP servers. A client connects to 127.0.0.1 and never sees the server’s key: the proxy adds it, and only for the tools your rules allow.": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actívalo y tu proxy lleva a los clientes de este Mac a servidores MCP remotos. El cliente se conecta a 127.0.0.1 y nunca ve la llave del servidor: la pone el proxy, y solo para las herramientas que tus reglas permiten."
+          }
+        }
+      }
+    },
+    "Unlocked · agents paused": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloqueada · agentes en pausa"
+          }
+        }
+      }
+    },
+    "Update Klav to check it": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualiza Klav para comprobarlo"
+          }
+        }
+      }
+    },
+    "Update the server to use MCP servers through your proxy.": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualiza el servidor para usar servidores MCP por tu proxy."
+          }
+        }
+      }
+    },
+    "Upstream APIs": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "APIs de destino"
+          }
+        }
+      }
+    },
+    "Uses %@": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa %@"
+          }
+        }
+      }
+    },
+    "View": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vista"
+          }
+        }
+      }
+    },
+    "Waiting for its first credential": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando su primera credencial"
+          }
+        }
+      }
+    },
+    "What uses them": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quién las usa"
+          }
+        }
+      }
+    },
+    "Where credentials are held": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dónde están las credenciales"
+          }
+        }
+      }
+    },
+    "Where your vault’s credentials are held, and what uses them. Agents and sandboxes get actions and one-time credentials, never the values.": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dónde están las credenciales de tu bóveda y quién las usa. Los agentes y los sandboxes reciben acciones y credenciales de un solo uso, nunca los valores."
+          }
+        }
+      }
+    },
+    "Your own klav-proxy": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu propio klav-proxy"
+          }
+        }
+      }
+    },
+    "Zoom in": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acercar"
+          }
+        }
+      }
+    },
+    "Zoom out": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alejar"
+          }
+        }
+      }
+    },
+    "klav-proxy": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klav-proxy"
+          }
+        }
+      }
+    },
+    "klavd": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klavd"
+          }
+        }
+      }
+    },
+    "klavd on this Mac": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klavd en este Mac"
+          }
+        }
+      }
+    },
+    "topology.vault.unlocked": {
+      "comment": "Development › Map (docs/macos.md §13): the vault node's state (es: la bóveda, feminine)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlocked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloqueada"
           }
         }
       }

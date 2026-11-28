@@ -70,6 +70,8 @@ struct RequestsPane: View {
 struct PaneHeader: View {
     let title: LocalizedStringKey
     var detail: String?
+    /// At the end of the header: the «List | Map» toggle.
+    var accessory: AnyView?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -78,6 +80,7 @@ struct PaneHeader: View {
                 Text(verbatim: detail).font(.ui(13)).foregroundStyle(Palette.gris)
             }
             Spacer()
+            if let accessory { accessory.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 } }
         }
         .padding(.horizontal, 28)
         .frame(height: 52)

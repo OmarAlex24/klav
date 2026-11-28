@@ -13,10 +13,16 @@ struct McpServersPane: View {
     @EnvironmentObject private var model: MacModel
     @State private var info: McpServersInfo?
     @State private var problem: String?
+    /// «List» or «Map» (docs/macos.md §13); the list by default.
+    @AppStorage("KlavMcpView") private var mode: PaneMode = .list
 
     var body: some View {
         VStack(spacing: 0) {
-            PaneHeader(title: "MCP servers", detail: info.flatMap { McpServersWords.headerDetail($0) })
+            PaneHeader(title: "MCP servers", detail: info.flatMap { McpServersWords.headerDetail($0) },
+                       accessory: AnyView(PaneModeToggle(mode: $mode)))
+            if mode == .map {
+                map
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let info {
@@ -32,6 +38,7 @@ struct McpServersPane: View {
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            }
         }
         .task(id: model.generation) { await load() }
         .task(id: model.generation) { await model.loadLocalProxy() }
@@ -40,6 +47,38 @@ struct McpServersPane: View {
                 .environmentObject(model)
                 .frame(width: 500, height: 370)
         }
+    }
+
+    /// The map: the vault, the gateway on this Mac, the remote servers with
+    /// their rules, and the local clients wired to each. The gateway's
+    /// switch and any problem stay above it, as in the list.
+    private var map: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let info {
+                if info.gatewayOn == false {
+                    GatewayOff(alone: !info.needsUpdateWarning) {
+                        if info.needsUpdateWarning {
+                            model.turningOnMcpGateway = true
+                        } else {
+                            Task { await turnOnAlone() }
+                        }
+                    }
+                }
+                ForEach(info.problems, id: \.self) { line in Notice(text: AgentText.line(line, max: 300)) }
+                if let problem { Notice(text: problem) }
+                TopologyMapView(graph: TopologyBuilder.graph(.mcpServers, model.topologyInput(mcp: info)),
+                                open: { node in
+                                    if node.opens == .mcpServers { mode = .list } else { model.openTopologyNode(node) }
+                                })
+            } else if let problem {
+                Notice(text: problem)
+            } else {
+                ProgressView().controlSize(.small).padding(.top, 40).frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func load() async {

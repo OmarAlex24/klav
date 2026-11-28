@@ -1,0 +1,491 @@
+import SwiftUI
+
+// The map itself (docs/macos.md §13): a dot grid, the nodes in columns,
+// the wires between them as Bézier curves with their label, a search
+// field, the legend, zoom and «Fit». It draws a `TopologyGraph`; what a
+// click does is the pane's.
+
+/// «List» or «Map», in the header of Sandboxes and MCP servers.
+enum PaneMode: String {
+    case list, map
+}
+
+/// Two square segments, the chosen one in ink.
+struct PaneModeToggle: View {
+    @Binding var mode: PaneMode
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.list, "List")
+            Rectangle().fill(Palette.linea).frame(width: 1)
+            segment(.map, "Map")
+        }
+        .fixedSize()
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("View"))
+    }
+
+    private func segment(_ value: PaneMode, _ title: LocalizedStringKey) -> some View {
+        let chosen = mode == value
+        return Button { mode = value } label: {
+            Text(title)
+                .font(.ui(12, chosen ? .medium : .regular))
+                .foregroundStyle(chosen ? Palette.tinta : Palette.gris)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(chosen ? Palette.niebla : Color.clear)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+extension TopologyStatus {
+    var color: Color {
+        switch self {
+        case .active: return Palette.cobalto
+        case .standby: return Palette.gris
+        case .offline: return Palette.cruz
+        case .attention: return Palette.rojo
+        }
+    }
+
+    var stroke: StrokeStyle {
+        switch self {
+        case .active: return StrokeStyle(lineWidth: 1.5, lineCap: .round)
+        case .standby: return StrokeStyle(lineWidth: 1, lineCap: .round)
+        case .offline: return StrokeStyle(lineWidth: 1, lineCap: .butt, dash: [4, 4])
+        case .attention: return StrokeStyle(lineWidth: 1.5, lineCap: .butt, dash: [5, 3])
+        }
+    }
+}
+
+extension TopologyKind {
+    var icon: Icon {
+        switch self {
+        case .vault: return .safe
+        case .cloudProxy: return .lock
+        case .ownProxy, .localProxy, .gateway: return .server
+        case .direct, .client: return .plug
+        case .issuer, .agents: return .robot
+        case .sandbox, .sandboxes: return .cube
+        case .upstream: return .field
+        case .mcpServer: return .braces
+        case .more: return .list
+        }
+    }
+}
+
+struct TopologyMapView: View {
+    let graph: TopologyGraph
+    let open: (TopologyNode) -> Void
+    var share: (() -> Void)?
+
+    @State private var query = ""
+    /// The zoom the person chose; until then, the one that fits the width.
+    @State private var chosenZoom: CGFloat?
+    @FocusState private var searching: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let zoomRange: ClosedRange<CGFloat> = 0.6...1.6
+
+    var body: some View {
+        let found = graph.matches(query)
+        VStack(spacing: 0) {
+            searchBar(found)
+            Rule()
+            GeometryReader { geo in
+                let zoom = chosenZoom ?? TopologyLayout(graph, width: geo.size.width).autoZoom(width: geo.size.width)
+                let layout = TopologyLayout(graph, width: geo.size.width, height: geo.size.height / zoom)
+                ScrollView([.horizontal, .vertical]) {
+                    canvas(layout, found: found, minimum: CGSize(width: geo.size.width / zoom, height: geo.size.height / zoom))
+                        .scaleEffect(zoom, anchor: .topLeading)
+                        .frame(width: max(layout.size.width, geo.size.width / zoom) * zoom,
+                               height: max(layout.size.height, geo.size.height / zoom) * zoom,
+                               alignment: .topLeading)
+                }
+                // Below the nodes, which sit at the top when there are few.
+                .overlay(alignment: .bottom) {
+                    if let guide = graph.guide { GuideCard(guide: guide).padding(.horizontal, 24).padding(.bottom, 52) }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    zoomControls(zoom, fit: { fit(layout, in: geo.size) }).padding(12)
+                }
+            }
+            .frame(minHeight: 260)
+            Rule()
+            footer
+        }
+        .background(Palette.papel)
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .crossCorners()
+    }
+
+    // MARK: Search
+
+    private func searchBar(_ found: Set<String>?) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                IconView(icon: .search, size: 13).foregroundStyle(Palette.gris)
+                TextField("", text: $query, prompt: Text("Find a node…").foregroundColor(Palette.gris))
+                    .textFieldStyle(.plain)
+                    .font(.ui(12.5))
+                    .focused($searching)
+                    .accessibilityLabel(Text("Find a node"))
+                    .onExitCommand { query = "" }
+                if !query.isEmpty {
+                    Button { query = "" } label: { IconView(icon: .close, size: 11).foregroundStyle(Palette.gris) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("Clear the search"))
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(width: 240, height: 28)
+            .overlay(Rectangle().strokeBorder(searching ? Palette.tinta : Palette.linea, lineWidth: 1))
+            if let found {
+                Text(found.isEmpty ? String(localized: "No node matches")
+                                   : String(localized: "\(Int64(found.count)) nodes match"))
+                    .font(.ui(12)).foregroundStyle(found.isEmpty ? Palette.rojo : Palette.gris)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 46)
+    }
+
+    // MARK: The canvas
+
+    private func canvas(_ layout: TopologyLayout, found: Set<String>?, minimum: CGSize) -> some View {
+        let size = CGSize(width: max(layout.size.width, minimum.width), height: max(layout.size.height, minimum.height))
+        let lit: (String) -> Bool = { found?.contains($0) ?? true }
+        return ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                // The dot grid.
+                let dot = Path(ellipseIn: CGRect(x: -0.75, y: -0.75, width: 1.5, height: 1.5))
+                var y: CGFloat = 12
+                while y < size.height {
+                    var x: CGFloat = 12
+                    while x < size.width {
+                        context.fill(dot.offsetBy(dx: x, dy: y), with: .color(Palette.cruz.opacity(0.55)))
+                        x += 20
+                    }
+                    y += 20
+                }
+                // The wires.
+                for edge in graph.edges {
+                    guard let w = layout.wire(edge) else { continue }
+                    var path = Path()
+                    path.move(to: w.start)
+                    path.addCurve(to: w.end, control1: w.c1, control2: w.c2)
+                    let dim = !(lit(edge.from) || lit(edge.to))
+                    context.stroke(path, with: .color(edge.status.color.opacity(dim ? 0.2 : 1)), style: edge.status.stroke)
+                    // A small square where it arrives.
+                    let end = CGRect(x: w.end.x - 3, y: w.end.y - 3, width: 6, height: 6)
+                    context.fill(Path(end), with: .color(edge.status.color.opacity(dim ? 0.2 : 1)))
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .accessibilityHidden(true)
+
+            ForEach(Array(graph.columns.enumerated()), id: \.offset) { index, title in
+                if index < layout.columns.count {
+                    Text(verbatim: title)
+                        .font(.ui(11.5, .medium)).foregroundStyle(Palette.gris)
+                        .lineLimit(1)
+                        .frame(width: layout.nodeWidth, alignment: .leading)
+                        .offset(x: layout.columns[index], y: 16)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+
+            ForEach(labelled(layout)) { edge in
+                if let label = edge.label, let middle = layout.middle(edge) {
+                    WireLabel(text: label, status: edge.status)
+                        .opacity(lit(edge.from) || lit(edge.to) ? 1 : 0.25)
+                        .position(middle)
+                }
+            }
+
+            ForEach(graph.nodes) { node in
+                if let frame = layout.frames[node.id] {
+                    NodeView(node: node, links: graph.links(of: node.id)) { open(node) }
+                        .frame(width: frame.width, height: frame.height)
+                        .opacity(lit(node.id) ? 1 : 0.3)
+                        .position(x: frame.midX, y: frame.midY)
+                    if node.shares, let share {
+                        ShareButton(node: node, action: share)
+                            .position(x: frame.maxX, y: frame.midY)
+                    }
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    /// One label per source and word: a fan of «MCP» wires says it once.
+    private func labelled(_ layout: TopologyLayout) -> [TopologyEdge] {
+        var seen: Set<String> = []
+        return graph.edges.filter { edge in
+            guard let label = edge.label else { return false }
+            return seen.insert(edge.from + "|" + label).inserted
+        }
+    }
+
+    // MARK: Zoom
+
+    private func setZoom(_ value: CGFloat) {
+        let clamped = min(max(value, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        if reduceMotion { chosenZoom = clamped } else { withAnimation(.easeOut(duration: 0.18)) { chosenZoom = clamped } }
+    }
+
+    private func fit(_ layout: TopologyLayout, in size: CGSize) {
+        setZoom(min(size.width / layout.size.width, size.height / layout.size.height, 1))
+    }
+
+    private func zoomControls(_ zoom: CGFloat, fit: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            zoomButton(label: "Zoom out", disabled: zoom <= Self.zoomRange.lowerBound) {
+                Rectangle().frame(width: 10, height: 1.5)
+            } action: { setZoom(zoom - 0.15) }
+                .keyboardShortcut("-", modifiers: [.command])
+            Rectangle().fill(Palette.linea).frame(width: 1, height: 26)
+            zoomButton(label: "Zoom in", disabled: zoom >= Self.zoomRange.upperBound) {
+                IconView(icon: .plus, size: 12)
+            } action: { setZoom(zoom + 0.15) }
+                .keyboardShortcut("=", modifiers: [.command])
+            Rectangle().fill(Palette.linea).frame(width: 1, height: 26)
+            zoomButton(label: "Fit the map", disabled: false) {
+                FitMark().frame(width: 12, height: 12)
+            } action: { fit() }
+                .keyboardShortcut("0", modifiers: [.command])
+        }
+        .background(Palette.papel)
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+    }
+
+    private func zoomButton<Label: View>(label: LocalizedStringKey, disabled: Bool, @ViewBuilder _ content: () -> Label,
+                                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            content()
+                .foregroundStyle(disabled ? Palette.cruz : Palette.tinta)
+                .frame(width: 28, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(Text(label))
+        .help(Text(label))
+    }
+
+    // MARK: Legend and summary
+
+    /// The legend, then what the map holds and what needs attention.
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 16) {
+                ForEach(TopologyStatus.allCases, id: \.self) { status in
+                    HStack(spacing: 6) {
+                        LegendLine(status: status).frame(width: 18, height: 6)
+                        Text(verbatim: status.word).font(.ui(11.5)).foregroundStyle(Palette.gris)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: 34)
+            Rule()
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(verbatim: graph.summary)
+                    .font(.ui(14, .medium)).foregroundStyle(Palette.tinta)
+                    .lineLimit(1).truncationMode(.tail)
+                if let line = graph.attentionLine {
+                    Text(verbatim: line).font(.ui(12.5)).foregroundStyle(Palette.rojo).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: 40)
+        }
+        .padding(.horizontal, 14)
+    }
+}
+
+// MARK: - Parts
+
+/// A node: its icon in a lined square with the status mark, the title and
+/// two short lines. The whole node is one button.
+private struct NodeView: View {
+    let node: TopologyNode
+    let links: [String]
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                ZStack(alignment: .bottomTrailing) {
+                    IconView(icon: node.kind.icon, size: 14)
+                        .foregroundStyle(Palette.tinta)
+                        .frame(width: 26, height: 26)
+                        .background(Palette.niebla)
+                        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                    StatusMark(status: node.status).offset(x: 3, y: 3)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: node.title)
+                        .font(.ui(13, .medium)).foregroundStyle(node.status == .attention ? Palette.rojo : Palette.tinta)
+                        .lineLimit(1).truncationMode(.middle)
+                    if let detail = node.detail {
+                        Text(verbatim: detail).font(.ui(11.5)).foregroundStyle(Palette.gris)
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                    if let note = node.note {
+                        Text(verbatim: note).font(.ui(11)).foregroundStyle(node.status == .active ? Palette.cobalto : Palette.gris)
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, node.shares ? 14 : 7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(hovering ? Palette.niebla : Palette.papel)
+            .overlay(Rectangle().strokeBorder(border, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(Text(verbatim: [node.title, node.detail, node.note].compactMap { $0 }.joined(separator: " · ")))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [node.title, node.detail, node.note, node.status.word].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityValue(links.isEmpty ? Text(verbatim: "")
+                            : Text(verbatim: String(localized: "Linked to \(ListFormatter.localizedString(byJoining: links))")))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { action() }
+    }
+
+    private var border: Color {
+        switch node.status {
+        case .attention: return Palette.rojo
+        case .active where node.kind == .vault: return Palette.tinta
+        default: return hovering ? Palette.cruz : Palette.linea
+        }
+    }
+}
+
+/// The square at the icon's corner: filled when it works, a hollow one
+/// when it's off.
+private struct StatusMark: View {
+    let status: TopologyStatus
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Palette.papel).frame(width: 9, height: 9)
+            if status == .offline {
+                Rectangle().strokeBorder(status.color, lineWidth: 1.5).frame(width: 7, height: 7)
+            } else {
+                Rectangle().fill(status.color).frame(width: 7, height: 7)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// «+» on the account's proxy: «Share a credential…».
+private struct ShareButton: View {
+    let node: TopologyNode
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            IconView(icon: .plus, size: 12)
+                .foregroundStyle(Palette.botonTexto)
+                .frame(width: 22, height: 22)
+                .background(hovering ? Palette.cobalto : Palette.boton)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(Text("Share a credential…"))
+        .accessibilityLabel(Text(verbatim: String(localized: "Share a credential with \(node.title)")))
+    }
+}
+
+/// The word on a wire, in its color, on paper so the dots don't cross it.
+private struct WireLabel: View {
+    let text: String
+    let status: TopologyStatus
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.ui(10.5, .medium))
+            .foregroundStyle(status == .offline ? Palette.gris : status.color)
+            .padding(.horizontal, 6)
+            .frame(height: 18)
+            .background(Palette.papel)
+            .overlay(Rectangle().strokeBorder(status.color.opacity(0.6), lineWidth: 1))
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
+private struct LegendLine: View {
+    let status: TopologyStatus
+
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            path.move(to: CGPoint(x: 0, y: size.height / 2))
+            path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+            context.stroke(path, with: .color(status.color), style: status.stroke)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Four corners: «Fit».
+private struct FitMark: View {
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height, l: CGFloat = 4
+            var path = Path()
+            path.addLines([CGPoint(x: 0, y: l), CGPoint(x: 0, y: 0), CGPoint(x: l, y: 0)])
+            path.addLines([CGPoint(x: w - l, y: 0), CGPoint(x: w, y: 0), CGPoint(x: w, y: l)])
+            path.addLines([CGPoint(x: w, y: h - l), CGPoint(x: w, y: h), CGPoint(x: w - l, y: h)])
+            path.addLines([CGPoint(x: l, y: h), CGPoint(x: 0, y: h), CGPoint(x: 0, y: h - l)])
+            context.stroke(path, with: .foreground, lineWidth: 1.5)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// What the map says when it has nothing, or nothing yet, to draw.
+private struct GuideCard: View {
+    let guide: TopologyGuide
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: guide.title).font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
+            Text(verbatim: guide.text).font(.ui(12.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+            if let command = guide.command {
+                HStack(spacing: 10) {
+                    Text(verbatim: command).font(.mono(11.5)).foregroundStyle(Palette.tinta)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    SmallAction(title: "Copy") { Clipboard.copy(command) }.fixedSize()
+                }
+                .padding(10)
+                .background(Palette.niebla)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(Palette.papel)
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .crossCorners()
+    }
+}

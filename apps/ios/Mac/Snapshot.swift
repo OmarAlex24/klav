@@ -6,7 +6,9 @@ import AppKit
 ///
 ///   -KlavAppearance light|dark    the app's appearance
 ///   -KlavOpen main,menu           windows to open at launch
-///   -KlavSection requests|agents|sandboxes|activity|clients|health|vault
+///   -KlavSection requests|agents|sandboxes|mcp|map|activity|clients|health|vault
+///   -KlavSandboxesView map        Development › Sandboxes on its map
+///   -KlavMcpView map              Development › MCP servers on its map
 ///   -KlavItem <id>                the item open in the vault
 ///   -KlavSheet uninstall|signIn|signUp   a sheet open in the window
 ///   -KlavSampleRegistration invite|closed   how the sample's server takes
@@ -105,6 +107,7 @@ enum Snapshot {
         case "agents": model.section = .agents
         case "sandboxes": model.section = .sandboxes
         case "mcp": model.section = .mcpServers
+        case "map": model.section = .map
         case "activity": model.section = .activity
         case "clients": model.section = .clients
         case "health": model.section = .health
