@@ -1,0 +1,736 @@
+import SwiftUI
+
+// «Share a credential…» in Development › Sandboxes (ADR 0036 §2, §7, §14;
+// ADR 0051 §6.1): one item of the vault goes to the account's credential
+// proxy, with a preset's profile or the person's own. What is signed is
+// what `klav proxy grant` signs: klavd builds the grant, shows it here
+// before presence, builds it again for the share and refuses if anything
+// changed in between. For a pending proxy of the person's own, the sheet
+// shows its six words to compare; for Klav Cloud's, klavd checks a fresh
+// attestation instead. No value is ever shown or sent from here.
+
+/// How the item goes through the proxy: a preset (`northflank`, `maple`)
+/// or the person's own.
+enum ShareHow: Hashable {
+    case preset(String)
+    case custom
+}
+
+/// What one method may do in a custom profile.
+enum MethodUse: Hashable, CaseIterable {
+    case off, through, asks
+}
+
+/// The sheet's choices, from which the one spec both the preview and the
+/// share send is made.
+struct ShareDraft: Equatable {
+    var itemId: String?
+    var how: ShareHow = .preset("northflank")
+    /// The field holding the value: needed for an item that is neither a
+    /// login nor an API key, optional in a custom profile.
+    var field = ""
+    var profile = ""
+    var upstream = "https://"
+    var header = "authorization"
+    var prefix = "Bearer "
+    var methods: [String: MethodUse] = ["GET": .through]
+    var paths = "/"
+
+    /// The methods a custom profile offers, in this order.
+    static let methodNames = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+    /// Most methods one credential carries, through and asked together
+    /// (`MAX_GRANT_METHODS` in klav-client).
+    static let maxMethods = 4
+    /// Most path prefixes (`MAX_GRANT_PATHS`).
+    static let maxPaths = 3
+
+    /// Only these two have a main secret the proxy knows.
+    static func hasMainSecret(_ kind: Kind) -> Bool { kind == .login || kind == .apiKey }
+
+    var pathList: [String] {
+        paths.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    func methods(_ use: MethodUse) -> [String] {
+        Self.methodNames.filter { methods[$0] == use }
+    }
+
+    /// The spec to send, or nil while something the person must fill is
+    /// missing. klavd checks the rest, as for `klav proxy grant`.
+    func spec(presets: [ProxyPresetInfo], kind: Kind?) -> ProxyGrantSpecInput? {
+        guard problem(presets: presets, kind: kind) == nil, itemId != nil else { return nil }
+        let field = self.field.trimmingCharacters(in: .whitespaces)
+        switch how {
+        case .preset(let name):
+            guard var spec = presets.first(where: { $0.name == name })?.spec else { return nil }
+            if !field.isEmpty { spec.field = field }
+            return spec
+        case .custom:
+            return ProxyGrantSpecInput(
+                profile: profile.trimmingCharacters(in: .whitespaces),
+                upstream: upstream.trimmingCharacters(in: .whitespaces),
+                header: header.trimmingCharacters(in: .whitespaces).lowercased(),
+                prefix: prefix, field: field.isEmpty ? nil : field,
+                methods: methods(.through), askMethods: methods(.asks), pathPrefixes: pathList)
+        }
+    }
+
+    /// Why «Review» can't go on yet, in the person's words; nil when it can.
+    func problem(presets: [ProxyPresetInfo], kind: Kind?) -> String? {
+        if let kind, !Self.hasMainSecret(kind), field.trimmingCharacters(in: .whitespaces).isEmpty {
+            return String(localized: "This item is neither a login nor an API key, so name the field that holds the value.")
+        }
+        guard how == .custom else { return nil }
+        let name = profile.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || !Self.validProfile(name) {
+            return String(localized: "Name the profile with lower-case letters, digits and hyphens, starting with a letter.")
+        }
+        let up = upstream.trimmingCharacters(in: .whitespaces)
+        if !up.hasPrefix("https://") || up.count <= "https://".count || up.dropFirst(8).contains("/") {
+            return String(localized: "Write where calls go as https://host, without a path.")
+        }
+        if header.trimmingCharacters(in: .whitespaces).isEmpty {
+            return String(localized: "Name the header the value goes in.")
+        }
+        let used = methods(.through).count + methods(.asks).count
+        if methods(.through).isEmpty {
+            return String(localized: "Let at least one method go through.")
+        }
+        if used > Self.maxMethods {
+            return String(localized: "A credential carries at most 4 methods. Turn one off.")
+        }
+        let list = pathList
+        if list.isEmpty || list.count > Self.maxPaths || list.contains(where: { !$0.hasPrefix("/") }) {
+            return String(localized: "Write one to three paths, each starting with /, separated by commas.")
+        }
+        return nil
+    }
+
+    static func validProfile(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, ("a"..."z").contains(first) else { return false }
+        return name.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+    }
+}
+
+/// The words of «Share a credential…» and of the block above it.
+enum ShareWords {
+    /// What each preset does, in the person's words.
+    static func presetNote(_ name: String) -> String? {
+        switch name {
+        case "northflank":
+            return String(localized: "Your API token as a bearer, to every path of api.northflank.com. GET, POST and PATCH go through, each DELETE asks you first, and nothing else is let through.")
+        case "maple":
+            return String(localized: "Your Maple API key as a bearer, to the paths under /mcp of api.maple.dev. Every MCP call is the same POST, so the key’s own permissions are the limit: use a restricted, read-only key.")
+        default:
+            return nil
+        }
+    }
+
+    static func presetName(_ name: String) -> String {
+        switch name {
+        case "northflank": return "Northflank"
+        case "maple": return "Maple"
+        default: return name
+        }
+    }
+
+    /// The line beside «Share a credential…», when there's one to say.
+    static func status(_ proxy: CredentialProxyInfo) -> String? {
+        if proxy.pending {
+            switch proxy.mode {
+            case .klav where proxy.hosted.state == .verified:
+                return String(localized: "Attested — share a credential to activate it.")
+            case .own:
+                return String(localized: "Waiting for its first credential. You’ll compare its 6 words when you share one.")
+            default:
+                return nil
+            }
+        }
+        if proxy.credentials.isEmpty, proxy.canShare {
+            return String(localized: "It holds no credentials yet.")
+        }
+        return nil
+    }
+
+    /// A row of the proxy's credentials: the profile and the host.
+    static func detail(_ row: ProxyCredentialRowInfo) -> String {
+        let host = row.upstream.map { $0.replacingOccurrences(of: "https://", with: "") }
+        return [row.profile, host].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func methods(_ list: [String]) -> String {
+        list.isEmpty ? String(localized: "None") : list.joined(separator: ", ")
+    }
+
+    /// What a share that didn't finish left, and what finishes it.
+    static func unfinished(_ report: ProxyGrantReportInfo) -> String {
+        var parts: [String] = []
+        if let failed = report.failed { parts.append(AgentText.line(failed, max: 300)) }
+        parts.append(contentsOf: report.notRegranted.map { AgentText.line($0, max: 200) })
+        let why = parts.joined(separator: " ")
+        return report.granted
+            ? String(localized: "Shared, but not finished: \(why) Share it again to finish.")
+            : String(localized: "Not shared: \(why) Nothing changed. Share it again.")
+    }
+}
+
+extension MacModel {
+    /// Shares the item the preview showed with the account's proxy, with
+    /// the same spec: klavd builds the grant again, refuses if its version,
+    /// the item or a pending proxy's words changed, asks for Touch ID (or
+    /// the master password over the sheet) and, for Klav Cloud's proxy,
+    /// verifies a fresh attestation before it wraps anything.
+    func shareCredential(_ preview: ProxyGrantPreviewInfo, spec: ProxyGrantSpecInput, everyDeviceUpdated: Bool,
+                         done: @escaping @MainActor (ProxyGrantReportInfo) -> Void) async throws {
+        let item = preview.itemId, base = preview.baseVersion
+        let words = preview.first ? preview.pairingWords : nil
+        try await withPresenceResult(String(localized: "Share “\(AgentText.line(preview.title, max: 64))” with \(AgentText.line(preview.agent, max: 64))"),
+                                     host: .shareCredentialSheet) { engine, password in
+            try engine.proxyGrantWithPassword(itemId: item, spec: spec, baseVersion: base, shownWords: words,
+                                              everyDeviceUpdated: everyDeviceUpdated, password: password)
+        } done: { [weak self] report in
+            done(report)
+            guard let self else { return }
+            // The proxy, what it holds and the sandboxes, read again now.
+            Task {
+                await self.loadCloudProxy()
+                await self.loadSandboxes(maxAge: 0)
+            }
+        }
+    }
+}
+
+/// The block in Development › Sandboxes: what the account's proxy holds,
+/// and «Share a credential…».
+struct SharedCredentialsBlock: View {
+    @EnvironmentObject private var model: MacModel
+
+    var body: some View {
+        if let proxy = model.credentialProxy, proxy.mode != .none {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionLabel("Shared credentials")
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    if let line = ShareWords.status(proxy) {
+                        Text(verbatim: line)
+                            .font(.ui(12.5, proxy.pending ? .medium : .regular))
+                            .foregroundStyle(proxy.pending ? Palette.cobalto : Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    if proxy.canShare {
+                        SmallAction(title: "Share a credential…") { model.sharingCredential = true }
+                            .fixedSize()
+                    }
+                }
+                if !proxy.credentials.isEmpty {
+                    FieldBlock {
+                        ForEach(Array(proxy.credentials.enumerated()), id: \.element.itemId) { index, row in
+                            if index > 0 { Rule() }
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Text(verbatim: row.title.isEmpty ? String(localized: "An item this Mac no longer sees") : row.title)
+                                    .font(.ui(13)).foregroundStyle(row.title.isEmpty ? Palette.gris : Palette.tinta)
+                                Spacer(minLength: 8)
+                                Text(verbatim: ShareWords.detail(row))
+                                    .font(.mono(11)).foregroundStyle(Palette.gris)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 9)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 20)
+        }
+    }
+}
+
+/// «Share a credential…»: the item and how it goes, then what klavd will
+/// sign, then Touch ID (or the master password).
+struct ShareCredentialSheet: View {
+    @EnvironmentObject private var model: MacModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var items: [ItemInfo] = []
+    @State private var search = ""
+    @State private var draft = ShareDraft()
+    @State private var presets: [ProxyPresetInfo] = proxyPresets()
+    /// The preview and the exact spec it was made from: the share sends it.
+    @State private var preview: ProxyGrantPreviewInfo?
+    @State private var shownSpec: ProxyGrantSpecInput?
+    @State private var wordsMatch = false
+    @State private var everyDeviceUpdated = false
+    @State private var busy = false
+    @State private var problem: String?
+    @FocusState private var focus: String?
+
+    private var proxy: CredentialProxyInfo? { model.credentialProxy }
+    private var chosen: ItemInfo? { items.first { $0.id == draft.itemId } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let preview {
+                        review(preview)
+                    } else {
+                        compose
+                    }
+                    if let problem { Notice(text: problem).padding(.top, 16) }
+                }
+                .padding(28)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            footer
+        }
+        .background(Palette.papel)
+        .task { await load() }
+        // On a Mac without Touch ID, the master password over this sheet.
+        .sheet(item: model.passwordPromptHere(.shareCredentialSheet)) { prompt in
+            PasswordSheet(prompt: prompt).environmentObject(model)
+        }
+        .onDisappear { model.withdrawPrompt(over: .shareCredentialSheet) }
+    }
+
+    // MARK: Choosing
+
+    @ViewBuilder
+    private var compose: some View {
+        Title("Share a credential", size: 22)
+        Text(verbatim: intro)
+            .font(.ui(13)).foregroundStyle(Palette.gris)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6)
+
+        SectionLabel("Credential").padding(.top, 24).padding(.bottom, 8)
+        TextField("", text: $search, prompt: placeholder("Search by title, vault or project", font: .ui(14)))
+            .textFieldStyle(.plain)
+            .focused($focus, equals: "search")
+            .inputBox(focused: focus == "search", font: .ui(14))
+        itemList.padding(.top, 8)
+
+        SectionLabel("How it’s used").padding(.top, 24).padding(.bottom, 8)
+        FieldBlock {
+            ForEach(Array(presets.enumerated()), id: \.element.name) { index, preset in
+                if index > 0 { Rule() }
+                howRow(.preset(preset.name), title: ShareWords.presetName(preset.name),
+                       note: ShareWords.presetNote(preset.name))
+            }
+            Rule()
+            howRow(.custom, title: String(localized: "Custom"),
+                   note: String(localized: "Choose where calls go, the header the value goes in, and which methods and paths go through."))
+        }
+        if draft.how == .custom { custom.padding(.top, 16) }
+        if needsField || draft.how == .custom {
+            labelled(needsField ? "Field that holds the value" : "Field (optional)") {
+                TextField("", text: $draft.field, prompt: placeholder(needsField ? "token" : "The main secret", font: .ui(14)))
+                    .textFieldStyle(.plain)
+                    .focused($focus, equals: "field")
+                    .inputBox(focused: focus == "field", font: .ui(14))
+            }
+            .padding(.top, 14)
+        }
+        if chosen != nil, let why = draft.problem(presets: presets, kind: chosen?.kind) {
+            Text(verbatim: why).font(.ui(12.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 12)
+        }
+    }
+
+    private var intro: String {
+        let name = AgentText.line(proxy?.agentName ?? "", max: 64)
+        return proxy?.mode == .klav
+            ? String(localized: "With “\(name)”, Klav Cloud’s proxy. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.")
+            : String(localized: "With “\(name)”, your credential proxy. Sandboxes call through it, and the value never enters them.")
+    }
+
+    private var needsField: Bool { chosen.map { !ShareDraft.hasMainSecret($0.kind) } ?? false }
+
+    private var shown: [ItemInfo] {
+        let text = search.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return items }
+        return items.filter { item in
+            [item.title, item.vault, item.project, item.username ?? ""].contains {
+                $0.localizedCaseInsensitiveContains(text)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var itemList: some View {
+        let list = shown
+        if list.isEmpty {
+            Text(items.isEmpty ? "No item to share yet." : "No item matches.")
+                .font(.ui(13)).foregroundStyle(Palette.gris)
+                .padding(.vertical, 8)
+        } else {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Rule() }
+                        itemRow(item)
+                    }
+                }
+            }
+            .frame(height: min(CGFloat(list.count) * 49, 196))
+            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        }
+    }
+
+    private func itemRow(_ item: ItemInfo) -> some View {
+        let selected = draft.itemId == item.id
+        return Button {
+            draft.itemId = item.id
+            problem = nil
+        } label: {
+            HStack(spacing: 12) {
+                Tile(title: item.title, site: item.urls.first, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: item.title).font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
+                    Text(verbatim: "\(item.vault) / \(item.project) · \(item.kind.shortName)")
+                        .font(.ui(11.5)).foregroundStyle(Palette.gris).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Mark(on: selected)
+            }
+            .padding(.horizontal, 10).frame(height: 48)
+            .background(selected ? Palette.niebla : Palette.papel)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "\(item.title), \(item.vault) / \(item.project)"))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func howRow(_ how: ShareHow, title: String, note: String?) -> some View {
+        let selected = draft.how == how
+        return Button {
+            draft.how = how
+            problem = nil
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: title).font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
+                    if let note {
+                        Text(verbatim: note).font(.ui(12)).foregroundStyle(Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer(minLength: 8)
+                Mark(on: selected).padding(.top, 1)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    @ViewBuilder
+    private var custom: some View {
+        HStack(alignment: .top, spacing: 12) {
+            labelled("Profile") { input($draft.profile, key: "profile", prompt: "cloudflare") }
+            labelled("Where calls go") { input($draft.upstream, key: "upstream", prompt: "https://api.example.com") }
+        }
+        HStack(alignment: .top, spacing: 12) {
+            labelled("Header") { input($draft.header, key: "header", prompt: "authorization") }
+            labelled("Before the value") { input($draft.prefix, key: "prefix", prompt: "Bearer ") }
+        }
+        .padding(.top, 12)
+        labelled("Methods") {
+            FieldBlock {
+                ForEach(Array(ShareDraft.methodNames.enumerated()), id: \.element) { index, method in
+                    if index > 0 { Rule() }
+                    HStack(spacing: 10) {
+                        Text(verbatim: method).font(.mono(12.5)).foregroundStyle(Palette.tinta)
+                        Spacer()
+                        MethodChoice(use: Binding(get: { draft.methods[method] ?? .off },
+                                                  set: { draft.methods[method] = $0 }))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                }
+            }
+        }
+        .padding(.top, 12)
+        labelled("Paths") { input($draft.paths, key: "paths", prompt: "/v1, /graphql") }
+            .padding(.top, 12)
+    }
+
+    private func input(_ text: Binding<String>, key: String, prompt: String) -> some View {
+        TextField("", text: text, prompt: placeholder(prompt, font: .mono(13)))
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled()
+            .focused($focus, equals: key)
+            .inputBox(focused: focus == key, font: .mono(13))
+    }
+
+    private func labelled<Content: View>(_ label: LocalizedStringKey, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            FieldLabel(label)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: Review
+
+    @ViewBuilder
+    private func review(_ p: ProxyGrantPreviewInfo) -> some View {
+        Title(String(localized: "Share “\(AgentText.line(p.title, max: 64))”?"), size: 22)
+        Text("This is what Klav signs. Sandboxes get calls through it, never the value.")
+            .font(.ui(13)).foregroundStyle(Palette.gris)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6)
+
+        FieldBlock {
+            line("Item", p.place.isEmpty ? p.title : "\(p.title) · \(p.place)")
+            Rule()
+            line("Proxy", p.agent)
+            Rule()
+            line("Profile", p.profile, mono: true)
+            Rule()
+            line("Calls go to", p.upstream, mono: true)
+            Rule()
+            line("Header", p.prefix.isEmpty ? p.header : "\(p.header): \(p.prefix)…", mono: true)
+            if let field = p.field {
+                Rule()
+                line("Field", field, mono: true)
+            }
+            Rule()
+            line("Go through", ShareWords.methods(p.allowedMethods), mono: true)
+            if !p.askMethods.isEmpty {
+                Rule()
+                line("Ask you first", ShareWords.methods(p.askMethods), mono: true)
+            }
+            Rule()
+            line("Paths", p.pathPrefixes.joined(separator: ", "), mono: true)
+        }
+        .padding(.top, 20)
+
+        if p.replaces {
+            Notice(text: String(localized: "The proxy already holds this item. This replaces how it’s used."), tone: .info)
+                .padding(.top, 14)
+        }
+        if p.first {
+            words(p)
+        } else if proxy?.mode == .klav {
+            Text("No pairing words: Klav checks the enclave’s attestation again right before sharing, and shares nothing if it doesn’t check out.")
+                .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 14)
+        }
+        if p.needsEveryDeviceUpdated {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This is the first credential your account shares one by one. Devices with an older Klav then stop listing agents and loading requests, for good, and they don’t report their version, so Klav can’t check them for you.")
+                    .font(.ui(13)).foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+                CheckRow(state: everyDeviceUpdated ? .on : .off,
+                         label: String(localized: "Klav is updated on every device: apps, CLI and klavd"),
+                         action: { everyDeviceUpdated.toggle() }) {
+                    Text("Klav is updated on every device: apps, CLI and klavd")
+                        .font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 18)
+        }
+        ForEach(p.warnings, id: \.self) { warning in
+            Notice(text: AgentText.line(warning, max: 1000), tone: .info).padding(.top, 8)
+        }
+    }
+
+    /// A pending proxy of the person's own: its six words, compared by
+    /// eye with what `klav-proxy init` showed. Without Touch ID the master
+    /// password sheet doesn't show them, so this is where they're compared.
+    private func words(_ p: ProxyGrantPreviewInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel("Pairing words")
+            Text("This proxy holds nothing yet. Compare these words with the ones klav-proxy init showed where it runs. If they differ, someone else registered it: don’t share.")
+                .font(.ui(13)).foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: p.pairingWords)
+                .font(.mono(15)).foregroundStyle(Palette.tinta)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.niebla)
+                .crossCorners()
+            CheckRow(state: wordsMatch ? .on : .off, label: String(localized: "They match"),
+                     action: { wordsMatch.toggle() }) {
+                Text("They match").font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
+            }
+        }
+        .padding(.top, 20)
+    }
+
+    private func line(_ label: LocalizedStringKey, _ value: String, mono: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label).font(.ui(12.5)).foregroundStyle(Palette.gris).frame(width: 104, alignment: .leading)
+            Text(verbatim: value)
+                .font(mono ? .mono(12.5) : .ui(13.5))
+                .foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+    }
+
+    // MARK: Footer
+
+    private var canShare: Bool {
+        guard let preview else { return false }
+        return !busy && (!preview.first || wordsMatch) && (!preview.needsEveryDeviceUpdated || everyDeviceUpdated)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Spacer()
+            if preview != nil {
+                Button("Back") { back() }
+                    .buttonStyle(SecondaryButtonStyle(compact: true))
+                    .disabled(busy)
+                    .fixedSize()
+                Button(busy ? model.waitingForPresence : String(localized: "Share")) { Task { await share() } }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canShare)
+                    .fixedSize()
+            } else {
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.cancelAction)
+                    .fixedSize()
+                Button(busy ? String(localized: "Checking…") : String(localized: "Review")) { Task { await review() } }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy || draft.spec(presets: presets, kind: chosen?.kind) == nil)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 64)
+        .overlay(alignment: .top) { Rule() }
+    }
+
+    // MARK: Calls
+
+    private func load() async {
+        do {
+            let list = try await model.run { try $0.items(query: ItemQuery()) }
+            // Environments have their own screens; nothing else is left out
+            // here, and klavd refuses what can't be shared (Klav's own
+            // project) in its own words.
+            items = list.filter { $0.kind != .environment && !$0.trashed }
+            #if DEBUG
+            if Snapshot.shareCredential, let first = items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
+                draft.itemId = first.id
+                if Snapshot.reviewShare { await review() }
+            }
+            #endif
+        } catch {
+            problem = describe(error)
+        }
+    }
+
+    private func back() {
+        preview = nil
+        shownSpec = nil
+        wordsMatch = false
+        everyDeviceUpdated = false
+        problem = nil
+    }
+
+    private func review() async {
+        guard let item = draft.itemId, let spec = draft.spec(presets: presets, kind: chosen?.kind) else { return }
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            let p = try await model.run { try $0.proxyGrantPreview(itemId: item, spec: spec) }
+            shownSpec = spec
+            wordsMatch = false
+            everyDeviceUpdated = false
+            preview = p
+        } catch {
+            problem = describe(error)
+        }
+    }
+
+    private func share() async {
+        guard let preview, let spec = shownSpec, canShare else { return }
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            try await model.shareCredential(preview, spec: spec, everyDeviceUpdated: everyDeviceUpdated) { report in
+                if report.complete {
+                    model.show(Toast(text: String(localized: "Shared “\(AgentText.line(preview.title, max: 64))” with \(AgentText.line(preview.agent, max: 64)).")))
+                    dismiss()
+                } else {
+                    // The grant moved on (or didn't): review it again.
+                    back()
+                    problem = ShareWords.unfinished(report)
+                }
+            }
+        } catch is CancellationError {
+        } catch let error as KlavError {
+            switch error {
+            case .Security, .Invalid:
+                // klavd refused before signing: the grant, the item or the
+                // proxy's key changed since the review. Nothing was shared.
+                back()
+            default:
+                break
+            }
+            problem = describe(error)
+        } catch {
+            problem = describe(error)
+        }
+    }
+}
+
+/// The selected row's mark: a square in ink with a check.
+private struct Mark: View {
+    let on: Bool
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(on ? Palette.boton : Palette.papel)
+            Rectangle().strokeBorder(on ? Palette.tinta : Palette.linea, lineWidth: 1)
+            if on { IconView(icon: .check, size: 14).foregroundStyle(Palette.botonTexto) }
+        }
+        .frame(width: 18, height: 18)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Off, goes through or asks first: three squares side by side.
+private struct MethodChoice: View {
+    @Binding var use: MethodUse
+
+    var body: some View {
+        HStack(spacing: 0) {
+            option(.off, String(localized: "method.off", defaultValue: "Off",
+                                comment: "A method a custom proxy profile refuses, in a three-way choice"))
+            option(.through, String(localized: "method.through", defaultValue: "Goes through",
+                                    comment: "A method a custom proxy profile lets through"))
+            option(.asks, String(localized: "method.asks", defaultValue: "Asks first",
+                                 comment: "A method each call of which asks the person first"))
+        }
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+    }
+
+    private func option(_ value: MethodUse, _ title: String) -> some View {
+        Button { use = value } label: {
+            Text(verbatim: title)
+                .font(.ui(11, .medium))
+                .foregroundStyle(use == value ? Palette.botonTexto : Palette.tinta)
+                .padding(.horizontal, 8).frame(height: 22)
+                .background(use == value ? Palette.boton : Palette.papel)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(use == value ? [.isButton, .isSelected] : .isButton)
+    }
+}

@@ -46,6 +46,11 @@ import AppKit
 ///                                 its security checks; unregistered: every
 ///                                 state and a revocation the log didn't show
 ///   -KlavSheet revokeAllSandboxes «Revoke all» in Development › Sandboxes
+///   -KlavSheet shareCredential    «Share a credential…» there, with an item chosen
+///   -KlavSheet reviewShare        its review, for that item and Northflank
+///   -KlavSampleCloud pending      Klav Cloud's proxy just used, waiting for
+///                                 its first credential
+///   -KlavSampleOwnProxy pending   the own proxy waiting for its first one
 ///   -KlavSheet presenceValue      with `-KlavSamplePresence YES`
 ///                                 `-KlavSampleNoTouchID YES`, the master
 ///                                 password's sheet for `-KlavItem`'s password
@@ -75,6 +80,12 @@ enum Snapshot {
     /// sheet with a sample change (one project more, `inject` on «deny»).
     static var reviewGrant: Bool { UserDefaults.standard.string(forKey: "KlavSheet") == "reviewGrant" }
 
+    /// `-KlavSheet shareCredential` or `reviewShare`: «Share a credential…»
+    /// with the first login or API key chosen, and with `reviewShare` its
+    /// review.
+    static var shareCredential: Bool { ["shareCredential", "reviewShare"].contains(UserDefaults.standard.string(forKey: "KlavSheet")) }
+    static var reviewShare: Bool { UserDefaults.standard.string(forKey: "KlavSheet") == "reviewShare" }
+
     /// The Settings tab `-KlavSettingsTab` names (`mac` or `account`).
     static var settingsTab: String? { UserDefaults.standard.string(forKey: "KlavSettingsTab") }
 
@@ -102,6 +113,11 @@ enum Snapshot {
         case "changeGrant", "reviewGrant": if let agent { model.changingGrant = GrantChangeRequest(agentId: agent) }
         case "uninstall": model.uninstalling = true
         case "revokeAllSandboxes": model.revokingAllSandboxes = true
+        case "shareCredential", "reviewShare":
+            Task {
+                await model.loadCloudProxy()
+                model.sharingCredential = true
+            }
         case "mcpGatewayOn": model.turningOnMcpGateway = true
         case "newItem": model.editor = .create(.login)
         case "editItem": if let item = defaults.string(forKey: "KlavItem") { model.editor = .edit(item) }

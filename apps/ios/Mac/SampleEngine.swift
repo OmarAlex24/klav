@@ -39,11 +39,24 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var cloudProxyInfo: HostedProxyInfo = {
         switch UserDefaults.standard.string(forKey: "KlavSampleCloud") {
         case "on": return SampleCloud.verified(agent: "6f1c")
+        // Just used: attested, pending until its first credential.
+        case "pending": return SampleCloud.verified(agent: "6f1c", credentials: 0)
         case "unverified": return SampleCloud.failing(.unverified, reason: "image_revoked")
         case "lost": return SampleCloud.failing(.lostKeys, reason: "lost_keys")
         default: return SampleCloud.notUsed()
         }
     }()
+    /// What the account's proxy holds (ADR 0036 §2): the own proxy's and
+    /// Klav Cloud's credentials, their grant versions, and whether the next
+    /// share is the account's first per-item grant. `-KlavSampleOwnProxy
+    /// pending` has the own proxy wait for its first credential.
+    var sampleProxy = SampleCredentialProxy(
+        ownPending: UserDefaults.standard.string(forKey: "KlavSampleOwnProxy") == "pending",
+        cloudHolds: ["on", "unverified", "lost"].contains(UserDefaults.standard.string(forKey: "KlavSampleCloud")))
+    /// A share that uploads the grant but can't re-issue another agent's.
+    var shareLeavesUnfinished = false
+    /// The items shared, in order.
+    private(set) var proxyGrantCalls: [String] = []
     /// The proxy on this Mac (ADR 0036 E3.5): `-KlavSampleLocalProxy on`
     /// runs one with the sample's live sandboxes; the tests set it.
     var localProxyState: LocalProxyState = UserDefaults.standard.string(forKey: "KlavSampleLocalProxy") == "on"
@@ -246,6 +259,11 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             AgentItem(id: "ag5", name: "claude-code", note: nil, status: "denied", pairingWords: "",
                       createdAt: now - 86_400_000 * 3, expiresAt: 0, projects: []),
         ]
+        // Klav Cloud's proxy, just used: its pending agent, which Requests
+        // never shows (ADR 0036 §2, ADR 0051 §6.1).
+        if cloudProxyInfo.state == .verified, cloudProxyInfo.credentials == 0 {
+            agentList.append(SampleCloud.pendingAgent("6f1c", now: now))
+        }
         grants = Self.makeGrants(now: now)
         if keysLeft ?? defaults.bool(forKey: "KlavSampleKeysLeft") {
             self.keysLeft["ag4"] = Self.progress("ag4", name: "old-scraper",
@@ -2220,7 +2238,13 @@ extension SampleEngine {
                 guard cloudProxyInfo.state == .notUsed, cloudProxyInfo.entitled == true else {
                     throw KlavError.Invalid(message: "the account already uses Klav Cloud's proxy")
                 }
-                cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
+                // As klavd: enrolled, attested and named the proxy, its agent
+                // pending until its first credential (what Omar hit).
+                cloudProxyInfo = SampleCloud.verified(agent: "6f1c", credentials: 0)
+                sampleProxy.cloud = []
+                sampleProxy.cloudVersion = 0
+                agentList.removeAll { $0.id == "6f1c" }
+                agentList.append(SampleCloud.pendingAgent("6f1c", now: Self.now))
                 return HostedProxyOutcomeInfo(info: cloudProxyInfo, notes: [])
             case .stop:
                 guard cloudProxyInfo.state != .notUsed else {
@@ -2228,14 +2252,151 @@ extension SampleEngine {
                 }
                 let held = cloudProxyInfo.credentials
                 cloudProxyInfo = SampleCloud.notUsed()
+                sampleProxy.cloud = []
+                if let i = agentList.firstIndex(where: { $0.credentialProxy && $0.name == "klav-cloud-proxy" }) {
+                    agentList[i].status = "revoked"
+                    agentList[i].credentialProxy = false
+                }
                 return HostedProxyOutcomeInfo(info: cloudProxyInfo, notes: held > 0
                     ? ["rotate these provider tokens at each provider: Klav can't do it for you (ADR 0036 §18): Northflank"]
                     : [])
             case .reset:
-                cloudProxyInfo = SampleCloud.verified(agent: "9a2e")
+                cloudProxyInfo = SampleCloud.verified(agent: "9a2e",
+                                                      credentials: UInt32(max(sampleProxy.cloud.count, 1)))
                 return HostedProxyOutcomeInfo(info: cloudProxyInfo,
                                               notes: ["shared with the new agent: Northflank"])
             }
+        }
+    }
+}
+
+// MARK: - Sharing a credential with the proxy (ADR 0036 §2, §7)
+
+/// What the sample account's proxies hold, without a value.
+struct SampleCredentialProxy {
+    /// The own proxy, `klav-proxy`, waits for its first credential.
+    var ownPending: Bool
+    var own: [ProxyCredentialRowInfo]
+    var ownVersion: UInt64
+    var cloud: [ProxyCredentialRowInfo]
+    var cloudVersion: UInt64
+    /// No agent of the account holds an item one by one yet: the next
+    /// share breaks older devices, so it needs the person's word.
+    var firstOnAccount: Bool
+    /// The own proxy's six words.
+    static let ownWords = "orbit lantern maple quartz ember tide"
+
+    static let northflank = ProxyCredentialRowInfo(itemId: "i-nf", title: "Northflank", profile: "northflank",
+                                                   upstream: "https://api.northflank.com")
+    static let maple = ProxyCredentialRowInfo(itemId: "i-maple", title: "Maple", profile: "maple",
+                                              upstream: "https://api.maple.dev")
+
+    init(ownPending: Bool, cloudHolds: Bool) {
+        self.ownPending = ownPending
+        own = ownPending ? [] : [Self.northflank, Self.maple]
+        ownVersion = ownPending ? 0 : 2
+        cloud = cloudHolds ? [Self.northflank] : []
+        cloudVersion = cloudHolds ? 1 : 0
+        firstOnAccount = false
+    }
+}
+
+extension SampleEngine {
+    func credentialProxy() throws -> CredentialProxyInfo {
+        try locked { proxyNow() }
+    }
+
+    /// Called with the lock held.
+    private func proxyNow() -> CredentialProxyInfo {
+        let hosted = cloudProxyInfo
+        if hosted.state == .notUsed {
+            return CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "klav-proxy",
+                                       pending: sampleProxy.ownPending, canShare: true, credentials: sampleProxy.own,
+                                       hosted: hosted)
+        }
+        return CredentialProxyInfo(mode: .klav, agentId: hosted.agentId, agentName: "klav-cloud-proxy",
+                                   pending: sampleProxy.cloud.isEmpty, canShare: hosted.state == .verified,
+                                   credentials: sampleProxy.cloud, hosted: hosted)
+    }
+
+    func proxyGrantPreview(itemId: String, spec: ProxyGrantSpecInput) throws -> ProxyGrantPreviewInfo {
+        try locked { try previewNow(itemId: itemId, spec: spec) }
+    }
+
+    /// klav-client's checks, as far as the sample needs them. Called with
+    /// the lock held.
+    private func previewNow(itemId: String, spec: ProxyGrantSpecInput) throws -> ProxyGrantPreviewInfo {
+        let proxy = proxyNow()
+        guard proxy.canShare else {
+            throw KlavError.Invalid(message: "Klav Cloud's proxy couldn't be verified: nothing new is shared with it")
+        }
+        let item = try sample(itemId).info
+        if spec.field == nil, item.kind != .login, item.kind != .apiKey {
+            throw KlavError.Invalid(message: "\"\(item.title)\" is neither a login nor an API key, so it has no main secret: name the field that holds the value with --field")
+        }
+        guard spec.methods.count + spec.askMethods.count <= ShareDraft.maxMethods else {
+            throw KlavError.Invalid(message: "at most 4 methods per credential")
+        }
+        let host = URL(string: spec.upstream)?.host ?? spec.upstream
+        let held = proxy.mode == .own ? sampleProxy.own : sampleProxy.cloud
+        var warnings: [String] = []
+        if host.hasSuffix("northflank.com") {
+            warnings.append("\(host) belongs to Northflank, which also hosts apps: if klav-proxy runs on Northflank, this token could reach the proxy's own service and its key (ADR 0036 §11). Run the proxy elsewhere, or use a token that cannot reach the proxy's project")
+        }
+        return ProxyGrantPreviewInfo(
+            agentId: proxy.agentId ?? "", agent: proxy.agentName ?? "",
+            first: proxy.mode == .own && proxy.pending, pairingWords: SampleCredentialProxy.ownWords,
+            baseVersion: proxy.mode == .own ? sampleProxy.ownVersion : sampleProxy.cloudVersion,
+            itemId: item.id, title: item.title, place: "\(item.vault)/\(item.project)",
+            site: item.urls.first.flatMap { URL(string: $0)?.host },
+            profile: spec.profile, upstream: spec.upstream, header: spec.header, prefix: spec.prefix, field: spec.field,
+            hosts: [host], allowedMethods: spec.methods.filter { !spec.askMethods.contains($0) },
+            askMethods: spec.askMethods, pathPrefixes: spec.pathPrefixes,
+            replaces: held.contains { $0.itemId == item.id },
+            needsEveryDeviceUpdated: sampleProxy.firstOnAccount, warnings: warnings)
+    }
+
+    func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,
+                                everyDeviceUpdated: Bool, password: String?) throws -> ProxyGrantReportInfo {
+        // As klavd: everything checked again before presence, and nothing
+        // shared when what was shown is no longer so.
+        let shown = try locked { try previewNow(itemId: itemId, spec: spec) }
+        guard shown.baseVersion == baseVersion else {
+            throw KlavError.Invalid(message: "the grant of the proxy \"\(shown.agent)\" changed since it was shown (version \(shown.baseVersion)); run it again")
+        }
+        if shown.first, shownWords != shown.pairingWords {
+            throw KlavError.Security(message: "the key of the proxy \"\(shown.agent)\" is not the one whose words were shown; nothing granted. Run it again and compare the words")
+        }
+        guard !shown.needsEveryDeviceUpdated || everyDeviceUpdated else {
+            throw KlavError.Invalid(message: "this is the account's first per-item grant: update every device first, then run it again with --every-device-is-updated")
+        }
+        try presence(true, password)
+        return try locked {
+            let row = ProxyCredentialRowInfo(itemId: shown.itemId, title: shown.title, profile: spec.profile,
+                                             upstream: spec.upstream)
+            let version: UInt64
+            if cloudProxyInfo.state == .notUsed {
+                sampleProxy.own.removeAll { $0.itemId == row.itemId }
+                sampleProxy.own.append(row)
+                sampleProxy.ownVersion += 1
+                sampleProxy.ownPending = false
+                version = sampleProxy.ownVersion
+            } else {
+                sampleProxy.cloud.removeAll { $0.itemId == row.itemId }
+                sampleProxy.cloud.append(row)
+                sampleProxy.cloudVersion += 1
+                cloudProxyInfo.credentials = UInt32(sampleProxy.cloud.count)
+                version = sampleProxy.cloudVersion
+            }
+            sampleProxy.firstOnAccount = false
+            // Its first credential approves the pending agent.
+            if let i = agentList.firstIndex(where: { $0.credentialProxy && $0.status == "pending" }) {
+                agentList[i].status = "active"
+            }
+            proxyGrantCalls.append(itemId)
+            return ProxyGrantReportInfo(granted: true, complete: !shareLeavesUnfinished, grantVersion: version,
+                                        failed: shareLeavesUnfinished ? "re-issuing the grants that hold its old key stopped" : nil,
+                                        notRegranted: shareLeavesUnfinished ? ["deploy-bot: the server did not answer"] : [])
         }
     }
 }
@@ -2249,14 +2410,22 @@ enum SampleCloud {
                         manifestSeq: nil, channel: nil, checkedAtMs: 0, credentials: 0)
     }
 
-    static func verified(agent: String) -> HostedProxyInfo {
+    /// Klav Cloud's pending agent, as the server lists it: no words to
+    /// compare (its attestation stands for them), marked as the proxy.
+    static func pendingAgent(_ id: String, now: Int64) -> AgentItem {
+        AgentItem(id: id, name: "klav-cloud-proxy", note: nil, status: "pending",
+                  pairingWords: "dawn harbor ivory kettle meadow sonnet", createdAt: now - 5_000,
+                  expiresAt: now + 595_000, projects: [], credentialProxy: true)
+    }
+
+    static func verified(agent: String, credentials: UInt32 = 1) -> HostedProxyInfo {
         HostedProxyInfo(state: .verified, needsAttention: false, entitled: true, replacesOwn: false,
                         reason: nil, message: "attested", agentId: agent,
                         version: "0.12.0", commit: "3b8f0c27d1a94e6b5c0f1e2d3c4b5a6978695a4b",
                         arch: "aarch64", imageStatus: "current",
                         pcr0: String(repeating: "a1", count: 48), pcr1: String(repeating: "b2", count: 48),
                         pcr2: String(repeating: "c3", count: 48), manifestSeq: 7,
-                        channel: "tls://a\(agent).proxy.klav.dev:443", checkedAtMs: 0, credentials: 1)
+                        channel: "tls://a\(agent).proxy.klav.dev:443", checkedAtMs: 0, credentials: credentials)
     }
 
     static func failing(_ state: HostedProxyState, reason: String?) -> HostedProxyInfo {
