@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Development › Sandboxes (ADR 0036 E2, E4): the credential proxy on top,
-/// then a security problem apart from the warnings, the theft signals in
+/// Development › Sandboxes (ADR 0036 E2, E4): the credential proxy on top
+/// with what it holds and «Share a credential…» (§2, §7), then a security
+/// problem apart from the warnings, the theft signals in
 /// red, «Active sandboxes» with «Revoke all» and «Revoke» on each row, and
 /// «Ended in the last 24 h», folded. Revoking asks nothing (E2.3).
 struct SandboxesPane: View {
@@ -72,6 +73,11 @@ struct SandboxesPane: View {
                 .environmentObject(model)
                 .frame(width: 520, height: 520)
         }
+        .sheet(isPresented: $model.sharingCredential) {
+            ShareCredentialSheet()
+                .environmentObject(model)
+                .frame(width: 560, height: 660)
+        }
     }
 
     private func detail(_ board: SandboxBoard?) -> String? {
@@ -91,6 +97,7 @@ struct SandboxesPane: View {
         }
         ProxyBlock(board: board, onThisMac: model.localProxyBoard.onThisMac)
         CloudProxyRow()
+        SharedCredentialsBlock()
         LocalProxyRow().padding(.top, 12)
         ForEach(board.warnings, id: \.self) { warning in
             Notice(text: AgentText.line(warning, max: 300), tone: .info).padding(.top, 12)

@@ -1514,6 +1514,16 @@
         }
       }
     },
+    "A credential carries at most 4 methods. Turn one off.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una credencial lleva como mucho 4 métodos. Quita uno."
+          }
+        }
+      }
+    },
     "A new grant cancels this agent’s requests waiting for you.": {
       "localizations": {
         "es": {
@@ -1544,12 +1554,172 @@
         }
       }
     },
+    "An item this Mac no longer sees": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un elemento que esta Mac ya no ve"
+          }
+        }
+      }
+    },
+    "Ask you first": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Te preguntan antes"
+          }
+        }
+      }
+    },
+    "Attested — share a credential to activate it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atestado: compártele una credencial para activarlo."
+          }
+        }
+      }
+    },
+    "Before the value": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes del valor"
+          }
+        }
+      }
+    },
+    "Calls go to": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las llamadas van a"
+          }
+        }
+      }
+    },
+    "Choose where calls go, the header the value goes in, and which methods and paths go through.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige adónde van las llamadas, en qué cabecera va el valor y qué métodos y rutas pasan."
+          }
+        }
+      }
+    },
     "Copy the API key": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Copiar la llave de API"
+          }
+        }
+      }
+    },
+    "Credential": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credencial"
+          }
+        }
+      }
+    },
+    "Custom": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tu medida"
+          }
+        }
+      }
+    },
+    "Field": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Campo"
+          }
+        }
+      }
+    },
+    "Field (optional)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Campo (opcional)"
+          }
+        }
+      }
+    },
+    "Field that holds the value": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Campo que guarda el valor"
+          }
+        }
+      }
+    },
+    "Go through": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasan"
+          }
+        }
+      }
+    },
+    "Header": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cabecera"
+          }
+        }
+      }
+    },
+    "How it’s used": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cómo se usa"
+          }
+        }
+      }
+    },
+    "It holds no credentials yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no tiene credenciales."
+          }
+        }
+      }
+    },
+    "Item": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elemento"
           }
         }
       }
@@ -1565,12 +1735,102 @@
         }
       }
     },
+    "Klav is updated on every device: apps, CLI and klavd": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav está actualizado en todos los dispositivos: apps, CLI y klavd"
+          }
+        }
+      }
+    },
+    "Let at least one method go through.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deja pasar al menos un método."
+          }
+        }
+      }
+    },
     "Loading your vault…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Cargando tu bóveda…"
+          }
+        }
+      }
+    },
+    "Methods": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Métodos"
+          }
+        }
+      }
+    },
+    "Name the header the value goes in.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la cabecera en la que va el valor."
+          }
+        }
+      }
+    },
+    "Name the profile with lower-case letters, digits and hyphens, starting with a letter.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ponle al perfil un nombre en minúsculas, con dígitos y guiones, que empiece por una letra."
+          }
+        }
+      }
+    },
+    "No item matches.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún elemento coincide."
+          }
+        }
+      }
+    },
+    "No item to share yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay nada que compartir."
+          }
+        }
+      }
+    },
+    "No pairing words: Klav checks the enclave’s attestation again right before sharing, and shares nothing if it doesn’t check out.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin palabras de emparejamiento: Klav vuelve a comprobar la atestación del enclave justo antes de compartir, y no comparte nada si no cuadra."
+          }
+        }
+      }
+    },
+    "Not shared: %@ Nothing changed. Share it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se compartió: %@ No cambió nada. Compártela otra vez."
           }
         }
       }
@@ -1595,12 +1855,302 @@
         }
       }
     },
+    "Pairing words": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Palabras de emparejamiento"
+          }
+        }
+      }
+    },
+    "Paths": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rutas"
+          }
+        }
+      }
+    },
+    "Profile": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perfil"
+          }
+        }
+      }
+    },
+    "Proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy"
+          }
+        }
+      }
+    },
+    "Search by title, vault or project": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Busca por título, bóveda o proyecto"
+          }
+        }
+      }
+    },
+    "Share": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir"
+          }
+        }
+      }
+    },
+    "Share a credential": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir una credencial"
+          }
+        }
+      }
+    },
+    "Share a credential…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir una credencial…"
+          }
+        }
+      }
+    },
+    "Share “%@” with %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir «%@» con %@"
+          }
+        }
+      }
+    },
+    "Share “%@”?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Compartir «%@»?"
+          }
+        }
+      }
+    },
+    "Shared credentials": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credenciales compartidas"
+          }
+        }
+      }
+    },
+    "Shared “%@” with %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se compartió «%@» con %@."
+          }
+        }
+      }
+    },
+    "Shared, but not finished: %@ Share it again to finish.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se compartió, pero no terminó: %@ Compártela otra vez para terminar."
+          }
+        }
+      }
+    },
+    "The main secret": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El secreto principal"
+          }
+        }
+      }
+    },
+    "The proxy already holds this item. This replaces how it’s used.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proxy ya tiene este elemento. Esto cambia cómo lo usa."
+          }
+        }
+      }
+    },
+    "They match": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coinciden"
+          }
+        }
+      }
+    },
     "This API key has no value to copy yet.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Esta llave de API todavía no tiene un valor que copiar."
+          }
+        }
+      }
+    },
+    "This is the credential proxy’s grant. Share credentials with it from Development › Sandboxes; the terminal changes the rest.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es el grant del proxy de credenciales. Compártele credenciales desde Desarrollo › Sandboxes; lo demás se cambia desde la terminal."
+          }
+        }
+      }
+    },
+    "This is the first credential your account shares one by one. Devices with an older Klav then stop listing agents and loading requests, for good, and they don’t report their version, so Klav can’t check them for you.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es la primera credencial que tu cuenta comparte una por una. Los dispositivos con un Klav más antiguo dejan entonces de listar agentes y de cargar solicitudes, para siempre, y como no dicen qué versión tienen, Klav no puede comprobarlo por ti."
+          }
+        }
+      }
+    },
+    "This is what Klav signs. Sandboxes get calls through it, never the value.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto es lo que firma Klav. Los sandboxes hacen llamadas con ella, pero nunca reciben el valor."
+          }
+        }
+      }
+    },
+    "This item is neither a login nor an API key, so name the field that holds the value.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este elemento no es un login ni una clave de API: escribe el campo que guarda el valor."
+          }
+        }
+      }
+    },
+    "This proxy holds nothing yet. Compare these words with the ones klav-proxy init showed where it runs. If they differ, someone else registered it: don’t share.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este proxy todavía no tiene nada. Compara estas palabras con las que mostró klav-proxy init donde corre. Si no coinciden, lo registró otra persona: no compartas nada."
+          }
+        }
+      }
+    },
+    "Waiting for its first credential. You’ll compare its 6 words when you share one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espera su primera credencial. Cuando le compartas una, compararás sus 6 palabras."
+          }
+        }
+      }
+    },
+    "Where calls go": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adónde van las llamadas"
+          }
+        }
+      }
+    },
+    "With “%@”, Klav Cloud’s proxy. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con «%@», el proxy de Klav Cloud. Los sandboxes llaman a través de él y el valor nunca entra en ellos. Klav vuelve a comprobar la atestación del enclave antes de compartir nada."
+          }
+        }
+      }
+    },
+    "With “%@”, your credential proxy. Sandboxes call through it, and the value never enters them.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con «%@», tu proxy de credenciales. Los sandboxes llaman a través de él y el valor nunca entra en ellos."
+          }
+        }
+      }
+    },
+    "Write one to three paths, each starting with /, separated by commas.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe de una a tres rutas que empiecen por /, separadas por comas."
+          }
+        }
+      }
+    },
+    "Write where calls go as https://host, without a path.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe adónde van las llamadas como https://host, sin ruta."
+          }
+        }
+      }
+    },
+    "Your API token as a bearer, to every path of api.northflank.com. GET, POST and PATCH go through, each DELETE asks you first, and nothing else is let through.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu token de API como bearer, a cualquier ruta de api.northflank.com. GET, POST y PATCH pasan, cada DELETE te pregunta antes y no pasa nada más."
+          }
+        }
+      }
+    },
+    "Your Maple API key as a bearer, to the paths under /mcp of api.maple.dev. Every MCP call is the same POST, so the key’s own permissions are the limit: use a restricted, read-only key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu clave de API de Maple como bearer, a las rutas bajo /mcp de api.maple.dev. Toda llamada MCP es el mismo POST, así que el límite son los permisos de la propia clave: usa una restringida y de solo lectura."
           }
         }
       }
@@ -10208,6 +10758,57 @@
         }
       }
     },
+    "method.asks": {
+      "comment": "A method each call of which asks the person first",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Asks first"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pregunta"
+          }
+        }
+      }
+    },
+    "method.off": {
+      "comment": "A method a custom proxy profile refuses, in a three-way choice",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No"
+          }
+        }
+      }
+    },
+    "method.through": {
+      "comment": "A method a custom proxy profile lets through",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Goes through"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasa"
+          }
+        }
+      }
+    },
     "opened an MCP session": {
       "comment": "Activity: an MCP session row whose profile this device can't name",
       "localizations": {
@@ -15147,16 +15748,6 @@
         }
       }
     },
-    "This is the credential proxy’s grant. The terminal changes it.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Es el grant del proxy de credenciales. Se cambia desde la terminal."
-          }
-        }
-      }
-    },
     "This is what Klav will change. Nothing is written until you confirm.": {
       "localizations": {
         "es": {
@@ -18854,6 +19445,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "este sitio"
+          }
+        }
+      }
+    },
+    "token": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "token"
           }
         }
       }

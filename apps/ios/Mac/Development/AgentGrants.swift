@@ -486,7 +486,7 @@ enum GrantWords {
             return (String(localized: "This grant has rules the app can’t edit (tags, vaults or projects in a rule, an expiry per rule). The app shows them and never signs a simpler copy."),
                     "klav agent approve \(agent) --policy-file <file>")
         case .proxy:
-            return (String(localized: "This is the credential proxy’s grant. The terminal changes it."), "klav proxy")
+            return (String(localized: "This is the credential proxy’s grant. Share credentials with it from Development › Sandboxes; the terminal changes the rest."), "klav proxy")
         case .issuer:
             return (String(localized: "This agent starts sandboxes, and its grant carries the proxy’s address. The terminal changes it."),
                     "klav proxy issuer add \(agent)")

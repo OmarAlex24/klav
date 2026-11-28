@@ -70,6 +70,15 @@ protocol MacEngine: VaultEngine {
     // and «Set it up again», with Touch ID in klavd or the master password.
     func hostedProxy() throws -> HostedProxyInfo
     func hostedProxyActWithPassword(action: HostedProxyAction, password: String?) throws -> HostedProxyOutcomeInfo
+    // «Share a credential…» (ADR 0036 §2, §7; ADR 0051 §6.1): the account's
+    // proxy with what it holds and Klav Cloud's row from the same read,
+    // what a share would sign (every check of `klav proxy grant`, run in
+    // klavd), and the share itself, with Touch ID in klavd or the master
+    // password.
+    func credentialProxy() throws -> CredentialProxyInfo
+    func proxyGrantPreview(itemId: String, spec: ProxyGrantSpecInput) throws -> ProxyGrantPreviewInfo
+    func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,
+                                everyDeviceUpdated: Bool, password: String?) throws -> ProxyGrantReportInfo
     // The credential proxy on this Mac (ADR 0036 E3.5, layer 11), through
     // its local socket: never klavd, so both work while Klav is locked.
     // Revoking asks nothing and only takes access away (E2.3).

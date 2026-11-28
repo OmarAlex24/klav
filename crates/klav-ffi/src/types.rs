@@ -703,6 +703,12 @@ pub struct AgentItem {
     pub expires_at: i64,
     /// Granted projects (`vault/project`), when active.
     pub projects: Vec<String>,
+    /// The account's credential proxy (its own, or Klav Cloud's): it gets
+    /// credentials one by one («Share a credential…»), never whole
+    /// projects, so a pending one is no registration to approve. `false`
+    /// from a `klavd` older than it.
+    #[uniffi(default = false)]
+    pub credential_proxy: bool,
 }
 
 /// A password for the AutoFill extension.

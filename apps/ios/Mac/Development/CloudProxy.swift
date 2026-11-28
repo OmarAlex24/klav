@@ -11,12 +11,15 @@ import SwiftUI
 // Stop come right after, and it keeps serving this Mac's local agents.
 
 extension MacModel {
-    /// Reads Klav Cloud's proxy again: klavd checks the manifest and a
-    /// fresh attestation, so it takes a moment.
+    /// Reads the account's credential proxy and Klav Cloud's row again, in
+    /// one read: klavd checks the manifest and a fresh attestation once
+    /// (the enclave limits attestations per address), so it takes a moment.
     func loadCloudProxy() async {
         guard phase == .unlocked else { return }
         do {
-            cloudProxy = try await run { try $0.hostedProxy() }
+            let info = try await run { try $0.credentialProxy() }
+            credentialProxy = info
+            cloudProxy = info.hosted
             cloudProxyProblem = nil
         } catch {
             cloudProxyProblem = describe(error)

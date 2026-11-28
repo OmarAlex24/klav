@@ -105,6 +105,8 @@ enum PromptHost: Equatable {
     case deleteCopy
     /// «Turn on the MCP gateway?» (ADR 0049 §9).
     case mcpGatewaySheet
+    /// «Share a credential…» (ADR 0036 §2, §7).
+    case shareCredentialSheet
 }
 
 /// Resumes a value's caller once, whether the password window answers or
@@ -194,6 +196,10 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var cloudProxyNotes: [String] = []
     @Published var cloudProxyProblem: String?
     @Published var cloudProxyBusy = false
+    /// The account's credential proxy and what it holds, read with Klav
+    /// Cloud's row: «Share a credential…» in Development › Sandboxes.
+    @Published var credentialProxy: CredentialProxyInfo?
+    @Published var sharingCredential = false
     /// When `sandboxList` was read, by this Mac's clock (Unix ms): the
     /// heartbeat's age grows from it, and the footer says it.
     @Published var sandboxListReadMs: Int64 = 0
@@ -368,7 +374,9 @@ final class MacModel: ObservableObject, RequestsModel {
         self.accounts = accounts
     }
 
-    /// Waiting for the person: registrations, secret requests, tasks to decide, approvals.
+    /// Waiting for the person: registrations, secret requests, tasks to
+    /// decide, approvals. A pending credential proxy is none of them: it
+    /// gets credentials one by one from Development › Sandboxes.
     var pendingCount: Int {
         approvals.count
             + registrations.count
@@ -488,6 +496,7 @@ final class MacModel: ObservableObject, RequestsModel {
         if passwordPrompt != nil { passwordPrompt = nil }
         if changingGrant != nil { changingGrant = nil }
         if revokingAllSandboxes { revokingAllSandboxes = false }
+        if sharingCredential { sharingCredential = false }
         if turningOnMcpGateway { turningOnMcpGateway = false }
         revokeAllFor = nil
         if let request = revoking {
@@ -505,6 +514,11 @@ final class MacModel: ObservableObject, RequestsModel {
         loadQuickItems()
     }
 
+    /// The pending agents «Requests» shows, counts and notifies.
+    nonisolated static func registrations(in agents: [AgentItem]) -> [AgentItem] {
+        agents.filter { $0.status == "pending" && !$0.credentialProxy }
+    }
+
     func loadRequests() {
         lastRequests = Date()
         Task {
@@ -514,7 +528,12 @@ final class MacModel: ObservableObject, RequestsModel {
                     return (try engine.approvals(), try engine.agents(), try engine.tasks(), sr)
                 }
                 self.approvals = approvals
-                registrations = agents.filter { $0.status == "pending" }
+                // The account's credential proxy is never approved with
+                // whole projects (klavd refuses it, ADR 0036 §2), and Klav
+                // Cloud's has no words to compare: its first credential,
+                // shared from Development › Sandboxes, approves it. Every
+                // other pending agent is a registration, as before.
+                registrations = Self.registrations(in: agents)
                 knownAgents = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 self.tasks = tasks
                 self.secretRequests = secretReqs.filter { $0.status == "pending" }

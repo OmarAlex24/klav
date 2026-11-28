@@ -240,6 +240,10 @@ private struct DevAgentRow: View {
     @ViewBuilder
     private var actions: some View {
         switch agent.status {
+        case "pending" where agent.credentialProxy:
+            // The account's proxy gets credentials one by one: its first
+            // one, shared from Sandboxes, approves it (ADR 0036 §2).
+            SmallAction(title: "Share a credential…") { model.section = .sandboxes }
         case "pending":
             SmallAction(title: "Review in Requests") { model.section = .requests }
         case "active":

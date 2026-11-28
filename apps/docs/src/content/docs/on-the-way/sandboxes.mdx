@@ -59,6 +59,18 @@ Manifest: seq 3 (deploy/nitro/manifests/3.json in Klav's repository)
 
 Then `klav proxy grant`, `klav proxy issuer add` and `klav sandbox start` work as with your own proxy, with no proxy on your machine. On the Mac, the "Klav Cloud" row is in Development › Sandboxes; on the iPhone, in Settings › Credential proxy. `klav proxy cloud stop` stops using it.
 
+Until it holds its first credential, the proxy waits, and the Mac says "Attested — share a credential to activate it." next to **Share a credential…**. It never shows up in Requests: a proxy gets credentials one at a time, never whole projects.
+
+### Share a credential from the Mac
+
+In Development › Sandboxes, **Share a credential…** gives the account's proxy (Klav Cloud's, or your own) one item from your vault, with no terminal:
+
+1. Pick the item. The sheet lists titles, vaults and projects, never a value.
+2. Pick how it's used: the **Northflank** or **Maple** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
+3. Review what Klav signs, then confirm with Touch ID (or your master password).
+
+For your own proxy's first credential, the sheet shows its 6 pairing words to compare with the ones `klav-proxy init` printed. Klav Cloud's proxy has no words: Klav checks its attestation again right before sharing. The first credential an account shares one by one asks you to confirm that Klav is updated on every device, as the terminal does.
+
 If the check ever fails, Klav shows a red row and shares no new credentials with it until you act.
 
 ### Check it yourself
