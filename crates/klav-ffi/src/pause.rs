@@ -361,6 +361,7 @@ mod tests {
             }),
             grant_error: None,
             paused: None,
+            credential_proxy: false,
         };
 
         let issuer = AgentView {
@@ -393,6 +394,7 @@ mod tests {
             }),
             grant_error: None,
             paused: None,
+            credential_proxy: false,
         };
 
         let cli = AgentView {
@@ -419,6 +421,7 @@ mod tests {
             }),
             grant_error: None,
             paused: None,
+            credential_proxy: false,
         };
 
         let mut labels = AgentLabels::default();

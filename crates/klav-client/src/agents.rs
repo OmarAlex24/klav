@@ -68,6 +68,15 @@ pub struct AgentView {
     /// server says (ADR 0033 §7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<klav_proto::agent::AgentPaused>,
+    /// The account's proxy setting names it (ADR 0036 §2, ADR 0051 §6.1):
+    /// it gets credentials one by one (`klav proxy grant`), never whole
+    /// projects, so `approve_agent` refuses it. Read from this device's
+    /// copy of the setting without syncing; `false` when no readable
+    /// setting names it (an agent wrote it, or two copies disagree), so an
+    /// ordinary agent is never hidden. The apps keep it out of «Requests».
+    /// Absent from a `klavd` older than it: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub credential_proxy: bool,
 }
 
 /// A verified grant.
@@ -222,10 +231,15 @@ impl Unlocked {
                 self.note_grant_protection(&payload);
             }
         }
+        let proxy = proxy_agent(&self.preferences());
         Ok(list
             .agents
             .into_iter()
-            .map(|a| self.view_lenient(a))
+            .map(|a| {
+                let mut view = self.view_lenient(a);
+                view.credential_proxy = proxy == Some(view.id);
+                view
+            })
             .collect())
     }
 
@@ -277,6 +291,7 @@ impl Unlocked {
                     grant: None,
                     grant_error: Some(why),
                     paused: info.paused,
+                    credential_proxy: false,
                 };
             }
         };
@@ -315,6 +330,7 @@ impl Unlocked {
             grant,
             grant_error,
             paused: info.paused,
+            credential_proxy: false,
         }
     }
 
@@ -1116,6 +1132,16 @@ impl Unlocked {
     }
 }
 
+/// The agent a readable proxy setting names (`own` or `klav`): the one
+/// [`proxy_check`] refuses whole projects for, and the one
+/// [`AgentView::credential_proxy`] marks. `None` when no setting names one
+/// or it does not read.
+pub(crate) fn proxy_agent(
+    setting: &ClientResult<klav_core::model::preferences::Preferences>,
+) -> Option<AgentId> {
+    setting.as_ref().ok().and_then(|p| p.proxy().agent_id)
+}
+
 /// Whether the account's proxy setting refuses a project grant for agent
 /// `id` (ADR 0036 §2). Only a setting that reads and names it refuses; a
 /// failed sync or an unreadable setting gives warnings instead, so every
@@ -1133,7 +1159,7 @@ pub(crate) fn proxy_check(
         ));
     }
     match setting {
-        Ok(p) if p.proxy().agent_id == Some(id) => Err(ClientError::Invalid(format!(
+        Ok(_) if proxy_agent(&setting) == Some(id) => Err(ClientError::Invalid(format!(
             "agent {name:?} is the account's credential proxy: it gets credentials one by one with `klav proxy grant`, never whole projects"
         ))),
         Ok(_) => Ok(warnings),
@@ -1203,6 +1229,31 @@ mod tests {
         .unwrap();
         assert_eq!(w.len(), 2);
         assert!(w[1].contains("could not check whether this agent"), "{w:?}");
+    }
+
+    #[test]
+    fn the_flag_marks_exactly_the_agent_approval_refuses() {
+        let proxy = AgentId::from_bytes([1; 16]);
+        let other = AgentId::from_bytes([2; 16]);
+        let hosted = Preferences {
+            developer: None,
+            proxy: Some(ProxySetting {
+                mode: klav_core::model::preferences::ProxyMode::Klav,
+                agent_id: Some(proxy),
+            }),
+        };
+        for setting in [naming(proxy), hosted] {
+            assert_eq!(proxy_agent(&Ok(setting.clone())), Some(proxy));
+            assert!(proxy_check(proxy, "p", Ok(()), Ok(setting.clone())).is_err());
+            assert!(proxy_check(other, "o", Ok(()), Ok(setting)).is_ok());
+        }
+        // Nothing named, or a setting that does not read: nobody is marked,
+        // and nobody is refused.
+        let none = Ok(Preferences::default());
+        assert_eq!(proxy_agent(&none), None);
+        let unreadable = Err(ClientError::Invalid("copies disagree".into()));
+        assert_eq!(proxy_agent(&unreadable), None);
+        assert!(proxy_check(proxy, "p", Ok(()), unreadable).is_ok());
     }
 
     #[test]

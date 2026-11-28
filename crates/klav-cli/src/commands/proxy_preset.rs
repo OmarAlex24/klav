@@ -465,6 +465,32 @@ mod tests {
         );
     }
 
+    /// The apps' presets (`klav_client::proxy_admin::PROXY_PRESETS`, for
+    /// «Share a credential…») are this command's, byte for byte: the same
+    /// item and preset sign the same profile and rules wherever the person
+    /// grants it.
+    #[test]
+    fn the_apps_presets_sign_the_bytes_the_cli_presets_sign() {
+        let item = ItemId::generate();
+        let names: Vec<&str> = klav_client::proxy_admin::PROXY_PRESETS
+            .iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(
+            names,
+            PRESETS.iter().map(|p| p.name).collect::<Vec<_>>(),
+            "the same presets, in the same order"
+        );
+        for shared in klav_client::proxy_admin::PROXY_PRESETS {
+            assert_eq!(
+                signed(&shared.spec(), item),
+                signed(&spec(&["--preset", shared.name]), item),
+                "{}",
+                shared.name
+            );
+        }
+    }
+
     /// The profile lets `northflank login`'s check through without an
     /// approval step, under the name the setup line uses: both read where
     /// `klav sandbox start` defines them.

@@ -1,0 +1,568 @@
+//! «Share a credential…» in the Mac's Development › Sandboxes (ADR 0036
+//! §2, §7, §14; ADR 0051 §6.1): the account's credential proxy, what it
+//! holds, the presets, and granting it one credential through `klavd`.
+//!
+//! Every check is `klav-client`'s, run by `klavd` exactly as for `klav
+//! proxy grant`: the preview (`proxy_grant_preview`) builds the grant and
+//! says what it signs, and the grant (`proxy_grant`) builds it again,
+//! refuses if it no longer matches what was shown (the grant's version,
+//! the item, a pending proxy's words), refuses the account's first per-item
+//! grant or first MCP profile without the person's word that every device
+//! is updated, asks for Touch ID (or takes the master password), and, for
+//! Klav Cloud's proxy, verifies a fresh attestation before it wraps
+//! anything. Nothing here checks anything itself, and nothing crossing is
+//! a secret: names, hosts, methods, paths and the proxy's six words.
+
+// Without `daemon` (the iOS slices), only the tests call the helpers.
+#![cfg_attr(not(feature = "daemon"), allow(dead_code))]
+
+use klav_client::item_grants::ItemGrantReport;
+use klav_client::proxy_admin::{
+    PROXY_PRESETS, ProxyChangeView, ProxyCredentialSpec, ProxyPreset, ProxyStatus,
+};
+use klav_core::model::preferences::ProxyMode;
+use klav_core::policy::Effect;
+use klav_proto::agent::AgentStatus;
+
+use crate::hosted::HostedProxyInfo;
+
+/// How a credential goes through the proxy, as the sheet fills it in: a
+/// preset's, or the person's own. Becomes a [`ProxyCredentialSpec`] with
+/// no per-call ask, the default rate and no MCP rules.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyGrantSpecInput {
+    /// Profile name: the first segment of the proxy's local URL.
+    pub profile: String,
+    /// `https://host[:port]`.
+    pub upstream: String,
+    /// The header the value goes in.
+    pub header: String,
+    /// Text before the value (`Bearer `).
+    pub prefix: String,
+    /// The field holding the value; none: the item's main secret.
+    pub field: Option<String>,
+    /// Methods that go through.
+    pub methods: Vec<String>,
+    /// Methods each call of which asks the person first.
+    pub ask_methods: Vec<String>,
+    /// Path prefixes (`/`: every path).
+    pub path_prefixes: Vec<String>,
+}
+
+/// A preset the sheet offers, with the spec it makes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyPresetInfo {
+    /// `northflank`, `maple`.
+    pub name: String,
+    pub spec: ProxyGrantSpecInput,
+}
+
+/// The presets of `klav proxy grant --preset`, byte for byte (ADR 0036 §7).
+#[uniffi::export]
+pub fn proxy_presets() -> Vec<ProxyPresetInfo> {
+    PROXY_PRESETS.iter().map(preset_info).collect()
+}
+
+fn preset_info(p: &ProxyPreset) -> ProxyPresetInfo {
+    ProxyPresetInfo {
+        name: p.name.to_owned(),
+        spec: spec_input(&p.spec()),
+    }
+}
+
+fn spec_input(s: &ProxyCredentialSpec) -> ProxyGrantSpecInput {
+    ProxyGrantSpecInput {
+        profile: s.profile.clone(),
+        upstream: s.upstream.clone(),
+        header: s.header.clone(),
+        prefix: s.prefix.clone(),
+        field: s.field.clone(),
+        methods: s.methods.clone(),
+        ask_methods: s.ask_methods.clone(),
+        path_prefixes: s.path_prefixes.clone(),
+    }
+}
+
+/// The spec `klavd` checks. Trimmed, an empty field is the main secret.
+pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> ProxyCredentialSpec {
+    let list = |l: &[String]| -> Vec<String> {
+        l.iter()
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty())
+            .collect()
+    };
+    ProxyCredentialSpec {
+        profile: input.profile.trim().to_owned(),
+        upstream: input.upstream.trim().to_owned(),
+        header: input.header.trim().to_owned(),
+        prefix: input.prefix.clone(),
+        field: input
+            .field
+            .as_ref()
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty()),
+        methods: list(&input.methods),
+        path_prefixes: list(&input.path_prefixes),
+        ask: false,
+        ask_methods: list(&input.ask_methods),
+        rate_per_minute: None,
+        mcp: None,
+    }
+}
+
+/// What a grant will sign, before presence: from `klav-client`'s preview,
+/// never from what the sheet sent.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyGrantPreviewInfo {
+    /// The proxy's agent.
+    pub agent_id: String,
+    /// Its name (the server's word).
+    pub agent: String,
+    /// It has no grant yet and is the person's own proxy: the person
+    /// compares `pairing_words` with what `klav-proxy init` showed before
+    /// sharing. Klav Cloud's proxy never: its attestation stands for them.
+    pub first: bool,
+    /// The six words of the key the grant is wrapped for.
+    pub pairing_words: String,
+    /// The grant version this starts from; sent back with the grant.
+    pub base_version: u64,
+    /// The item, as `klavd` resolved it; sent back with the grant.
+    pub item_id: String,
+    pub title: String,
+    /// `Vault/Project`.
+    pub place: String,
+    /// Its first website's host.
+    pub site: Option<String>,
+    /// The profile it gets: name, upstream, header, prefix and field.
+    pub profile: String,
+    pub upstream: String,
+    pub header: String,
+    pub prefix: String,
+    pub field: Option<String>,
+    /// From the rules it signs: the hosts, the methods that go through,
+    /// those that ask first, and the path prefixes.
+    pub hosts: Vec<String>,
+    pub allowed_methods: Vec<String>,
+    pub ask_methods: Vec<String>,
+    pub path_prefixes: Vec<String>,
+    /// The proxy already held the item: this replaces its profile.
+    pub replaces: bool,
+    /// The account's first per-item grant, or its first MCP profile: older
+    /// devices break, so the person says every device is updated first.
+    pub needs_every_device_updated: bool,
+    /// What the person should know before confirming, in English from
+    /// `klav-client` (the hosting-provider and older-devices warnings).
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
+    let mut hosts = Vec::new();
+    let mut allowed = Vec::new();
+    let mut asked = Vec::new();
+    let mut paths = Vec::new();
+    let credential = view.credential.as_ref();
+    for rule in credential.map(|c| c.rules.as_slice()).unwrap_or_default() {
+        // Tool rules name tools, not methods (ADR 0049 §5.3).
+        if !rule.mcp_tools.is_empty() {
+            continue;
+        }
+        let into = match rule.effect {
+            Effect::Allow => &mut allowed,
+            Effect::Ask => &mut asked,
+            Effect::Deny => continue,
+        };
+        into.extend(rule.methods.iter().cloned());
+        paths.extend(rule.path_prefixes.iter().cloned());
+        hosts.extend(rule.hosts.iter().cloned());
+    }
+    for list in [&mut allowed, &mut asked, &mut paths, &mut hosts] {
+        list.sort();
+        list.dedup();
+    }
+    allowed.retain(|m| !asked.contains(m));
+    let profile = credential.and_then(|c| c.profile.as_ref());
+    let text = |s: &str| klav_core::text::shown(s, 120);
+    ProxyGrantPreviewInfo {
+        agent_id: view.agent_id.to_string(),
+        agent: text(&view.agent),
+        first: view.first,
+        pairing_words: view.pairing_code.clone(),
+        base_version: view.base_version,
+        item_id: view.item_id.to_string(),
+        title: text(&view.title),
+        place: text(&view.place),
+        site: view.site.as_deref().map(text),
+        profile: profile.map(|p| p.name.clone()).unwrap_or_default(),
+        upstream: profile.map(|p| p.upstream.clone()).unwrap_or_default(),
+        header: profile.map(|p| p.header.clone()).unwrap_or_default(),
+        prefix: profile.map(|p| p.prefix.clone()).unwrap_or_default(),
+        field: profile.and_then(|p| p.field.clone()),
+        hosts,
+        allowed_methods: allowed,
+        ask_methods: asked,
+        path_prefixes: paths,
+        replaces: view.replaces,
+        needs_every_device_updated: view.first_on_account || view.mcp_first,
+        warnings: view
+            .warnings
+            .iter()
+            .map(|w| crate::grants::report_text(w))
+            .collect(),
+    }
+}
+
+/// What a grant did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyGrantReportInfo {
+    /// The new grant was uploaded.
+    pub granted: bool,
+    /// Everything is done; otherwise the same share again finishes it.
+    pub complete: bool,
+    /// The proxy's grant version now.
+    pub grant_version: u64,
+    /// What stopped it, in English from `klav-client`.
+    pub failed: Option<String>,
+    /// Other agents whose grant could not be re-issued (`name: why`).
+    pub not_regranted: Vec<String>,
+}
+
+pub(crate) fn report_info(report: &ItemGrantReport) -> ProxyGrantReportInfo {
+    ProxyGrantReportInfo {
+        granted: report.granted,
+        complete: report.complete(),
+        grant_version: report.agent.grant.as_ref().map_or(0, |g| g.version),
+        failed: report.failed.as_deref().map(crate::grants::report_text),
+        not_regranted: report
+            .not_regranted
+            .iter()
+            .map(|l| crate::grants::report_text(l))
+            .collect(),
+    }
+}
+
+/// Which proxy the account uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CredentialProxyMode {
+    /// None: nothing to share with.
+    None,
+    /// An agent of the person's own (`klav-proxy init`).
+    Own,
+    /// Klav Cloud's, in an attested enclave.
+    Klav,
+}
+
+/// One credential the proxy holds, without its value.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyCredentialRowInfo {
+    pub item_id: String,
+    /// Empty when this device no longer sees the item.
+    pub title: String,
+    pub profile: Option<String>,
+    pub upstream: Option<String>,
+}
+
+/// The account's credential proxy, for «Share a credential…»: who it is,
+/// whether it waits for its first credential, what it holds, and Klav
+/// Cloud's row from the same read (one attestation, not two).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CredentialProxyInfo {
+    pub mode: CredentialProxyMode,
+    pub agent_id: Option<String>,
+    /// Its name (the server's word).
+    pub agent_name: Option<String>,
+    /// Its agent is pending: approved by its first credential.
+    pub pending: bool,
+    /// Pending or active, the setting reads and nothing is wrong with it:
+    /// a credential can be shared with it now (for Klav Cloud's, also only
+    /// while `hosted` is verified).
+    pub can_share: bool,
+    pub credentials: Vec<ProxyCredentialRowInfo>,
+    /// Klav Cloud's row, as `hosted_proxy` gives it.
+    pub hosted: HostedProxyInfo,
+}
+
+pub(crate) fn credential_proxy_info(
+    status: &ProxyStatus,
+    entitled: Option<bool>,
+) -> CredentialProxyInfo {
+    let hosted = crate::hosted::hosted_info(status, entitled);
+    let mode = match status.mode {
+        ProxyMode::None => CredentialProxyMode::None,
+        ProxyMode::Own => CredentialProxyMode::Own,
+        ProxyMode::Klav => CredentialProxyMode::Klav,
+    };
+    let agent = status.agent.as_ref();
+    let live =
+        agent.is_some_and(|a| matches!(a.status, AgentStatus::Pending | AgentStatus::Active));
+    let can_share = live
+        && status.problems.is_empty()
+        && match mode {
+            CredentialProxyMode::None => false,
+            CredentialProxyMode::Own => true,
+            CredentialProxyMode::Klav => hosted.state == crate::hosted::HostedProxyState::Verified,
+        };
+    CredentialProxyInfo {
+        mode,
+        agent_id: status.agent_id.map(|a| a.to_string()),
+        agent_name: agent.map(|a| klav_core::text::shown(&a.name, 64)),
+        pending: agent.is_some_and(|a| a.status == AgentStatus::Pending),
+        can_share,
+        credentials: status
+            .credentials
+            .iter()
+            .map(|c| ProxyCredentialRowInfo {
+                item_id: c.item_id.to_string(),
+                title: klav_core::text::shown(&c.title, 120),
+                profile: c.profile.as_ref().map(|p| p.name.clone()),
+                upstream: c.profile.as_ref().map(|p| p.upstream.clone()),
+            })
+            .collect(),
+        hosted,
+    }
+}
+
+#[cfg(feature = "daemon")]
+mod engine {
+    use klav_client::item_grants::ItemGrantReport;
+    use klav_client::ops::SecretText;
+    use klav_client::proxy_admin::{ProxyChangeView, ProxyStatus};
+    use klav_core::ids::ItemId;
+    use klav_daemon::protocol::Request;
+
+    use super::{
+        CredentialProxyInfo, ProxyGrantPreviewInfo, ProxyGrantReportInfo, ProxyGrantSpecInput,
+        credential_proxy_info, credential_spec, preview_info, report_info,
+    };
+    use crate::daemon::DaemonEngine;
+    use crate::error::{KlavError, KlavResult};
+
+    /// A `klavd` older than the operation or one of its fields.
+    fn update_klavd() -> KlavError {
+        KlavError::NotSupported {
+            message: "The klavd running is older than sharing a credential from the app. Update Klav, or use `klav proxy grant` in the terminal.".into(),
+        }
+    }
+
+    fn item_id(id: &str) -> KlavResult<ItemId> {
+        id.trim()
+            .parse()
+            .map_err(|_| KlavError::invalid("invalid item ID"))
+    }
+
+    #[uniffi::export]
+    impl DaemonEngine {
+        /// The account's credential proxy for «Share a credential…»: who it
+        /// is, whether it waits for its first credential, what it holds,
+        /// and Klav Cloud's row from the same read (`klavd` checks the
+        /// manifest and a fresh attestation once). Takes a moment.
+        pub fn credential_proxy(&self) -> KlavResult<CredentialProxyInfo> {
+            let status: ProxyStatus = self.call(Request::ProxyStatus)?;
+            let entitled = if status.mode == klav_core::model::preferences::ProxyMode::Klav {
+                None
+            } else {
+                self.call_new::<Option<bool>>(Request::ProxyCloudEntitled)?
+                    .flatten()
+            };
+            Ok(credential_proxy_info(&status, entitled))
+        }
+
+        /// What sharing `item_id` with the account's proxy would sign, with
+        /// every check but the person's: the profile and rules, the proxy's
+        /// words while it is pending, and the warnings. Signs nothing and
+        /// asks for nothing.
+        pub fn proxy_grant_preview(
+            &self,
+            item_id: String,
+            spec: ProxyGrantSpecInput,
+        ) -> KlavResult<ProxyGrantPreviewInfo> {
+            let id = self::item_id(&item_id)?;
+            let view: Option<ProxyChangeView> = self.call_new(Request::ProxyGrantPreview {
+                item: id.to_string(),
+                credential: credential_spec(&spec),
+            })?;
+            view.as_ref().map(preview_info).ok_or_else(update_klavd)
+        }
+
+        /// Shares `item_id` with the account's proxy, as the preview showed:
+        /// `klavd` builds it again and refuses if the proxy's grant version,
+        /// the item or a pending proxy's words changed, refuses the first
+        /// per-item grant or MCP profile without `every_device_updated`,
+        /// asks for Touch ID (or takes `password`), and verifies Klav
+        /// Cloud's attestation again before it wraps anything.
+        #[allow(clippy::too_many_arguments)]
+        pub fn proxy_grant_with_password(
+            &self,
+            item_id: String,
+            spec: ProxyGrantSpecInput,
+            base_version: u64,
+            shown_words: Option<String>,
+            every_device_updated: bool,
+            password: Option<String>,
+        ) -> KlavResult<ProxyGrantReportInfo> {
+            let id = self::item_id(&item_id)?;
+            let report: Option<ItemGrantReport> = self.call_new(Request::ProxyGrant {
+                item: id.to_string(),
+                credential: credential_spec(&spec),
+                base_version,
+                every_device_updated,
+                shown_words,
+                shown_item: Some(id),
+                password: password.map(SecretText::new),
+            })?;
+            report.as_ref().map(report_info).ok_or_else(update_klavd)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use klav_client::proxy_admin::{ProxyAgentView, ProxyCredentialView, ProxyRuleView};
+    use klav_core::ids::{AgentId, ItemId};
+
+    #[test]
+    fn the_presets_are_the_clis() {
+        let presets = proxy_presets();
+        assert_eq!(
+            presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["northflank", "maple"]
+        );
+        // Through the sheet and back, the spec klavd checks is the preset's.
+        for (shown, shared) in presets.iter().zip(PROXY_PRESETS) {
+            let back = credential_spec(&shown.spec);
+            assert_eq!(
+                serde_json::to_value(&back).unwrap(),
+                serde_json::to_value(shared.spec()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_field_is_the_main_secret() {
+        let mut input = spec_input(&PROXY_PRESETS[0].spec());
+        input.field = Some("  ".into());
+        input.methods.push(" ".into());
+        let spec = credential_spec(&input);
+        assert_eq!(spec.field, None);
+        assert_eq!(spec.methods, ["GET", "POST", "PATCH"]);
+    }
+
+    fn view(first: bool, first_on_account: bool) -> ProxyChangeView {
+        let item = ItemId::generate();
+        ProxyChangeView {
+            agent_id: AgentId::generate(),
+            agent: "klav-proxy".into(),
+            first,
+            pairing_code: "uno dos tres cuatro cinco seis".into(),
+            base_version: 3,
+            item_id: item,
+            title: "Northflank".into(),
+            place: "Personal/General".into(),
+            site: None,
+            holders: vec![],
+            credential: Some(ProxyCredentialView {
+                item_id: item,
+                title: "Northflank".into(),
+                profile: None,
+                rules: vec![
+                    ProxyRuleView {
+                        effect: Effect::Allow,
+                        methods: vec!["GET".into(), "POST".into(), "DELETE".into()],
+                        hosts: vec!["api.northflank.com".into()],
+                        path_prefixes: vec!["/".into()],
+                        mcp_tools: vec![],
+                    },
+                    ProxyRuleView {
+                        effect: Effect::Ask,
+                        methods: vec!["DELETE".into()],
+                        hosts: vec!["api.northflank.com".into()],
+                        path_prefixes: vec!["/".into()],
+                        mcp_tools: vec![],
+                    },
+                    ProxyRuleView {
+                        effect: Effect::Deny,
+                        methods: vec![],
+                        hosts: vec!["evil.example".into()],
+                        path_prefixes: vec![],
+                        mcp_tools: vec![],
+                    },
+                ],
+            }),
+            replaces: false,
+            dropped: vec![],
+            warnings: vec!["update every device".into()],
+            first_on_account,
+            reissue_only: false,
+            issuers_losing: vec![],
+            issuers_keeping: vec![],
+            local_clients_losing: vec![],
+            turns_mcp_gateway_on: false,
+            mcp_first: false,
+        }
+    }
+
+    #[test]
+    fn the_preview_says_what_the_rules_sign() {
+        let info = preview_info(&view(true, true));
+        assert_eq!(info.hosts, ["api.northflank.com"]);
+        // A method that asks is not also shown as going through.
+        assert_eq!(info.allowed_methods, ["GET", "POST"]);
+        assert_eq!(info.ask_methods, ["DELETE"]);
+        assert_eq!(info.path_prefixes, ["/"]);
+        assert!(info.first);
+        assert_eq!(info.pairing_words, "uno dos tres cuatro cinco seis");
+        assert!(info.needs_every_device_updated);
+        assert_eq!(info.base_version, 3);
+        assert!(!preview_info(&view(false, false)).needs_every_device_updated);
+    }
+
+    fn status(mode: ProxyMode, agent: Option<AgentStatus>) -> ProxyStatus {
+        let id = AgentId::generate();
+        ProxyStatus {
+            mode,
+            agent_id: agent.map(|_| id),
+            agent: agent.map(|status| ProxyAgentView {
+                id,
+                name: "klav-proxy".into(),
+                status,
+                pairing_code: String::new(),
+                paused: false,
+                last_seen_at: None,
+            }),
+            credentials: vec![],
+            problems: vec![],
+            lost: vec![],
+            issuers: None,
+            local_clients: vec![],
+            hosted: None,
+        }
+    }
+
+    #[test]
+    fn a_pending_own_proxy_can_get_its_first_credential() {
+        let info = credential_proxy_info(&status(ProxyMode::Own, Some(AgentStatus::Pending)), None);
+        assert_eq!(info.mode, CredentialProxyMode::Own);
+        assert!(info.pending);
+        assert!(info.can_share);
+        // Revoked, or none at all: nothing to share with.
+        assert!(
+            !credential_proxy_info(&status(ProxyMode::Own, Some(AgentStatus::Revoked)), None)
+                .can_share
+        );
+        assert!(!credential_proxy_info(&status(ProxyMode::None, None), None).can_share);
+        // A setting with a problem: nothing new is shared.
+        let mut wrong = status(ProxyMode::Own, Some(AgentStatus::Active));
+        wrong.problems.push("holds whole projects".into());
+        assert!(!credential_proxy_info(&wrong, None).can_share);
+    }
+
+    #[test]
+    fn klav_clouds_proxy_gets_credentials_only_while_verified() {
+        // A klavd older than layer 5 can't check it: not verified.
+        let info =
+            credential_proxy_info(&status(ProxyMode::Klav, Some(AgentStatus::Pending)), None);
+        assert_eq!(info.mode, CredentialProxyMode::Klav);
+        assert!(info.pending);
+        assert!(!info.can_share);
+    }
+}

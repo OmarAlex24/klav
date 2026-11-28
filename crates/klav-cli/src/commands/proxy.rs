@@ -1113,6 +1113,7 @@ mod tests {
                 grant: None,
                 grant_error: None,
                 paused: None,
+                credential_proxy: false,
             },
             granted,
             rekeyed: Vec::new(),

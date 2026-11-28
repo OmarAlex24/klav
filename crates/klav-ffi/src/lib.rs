@@ -58,6 +58,7 @@ mod mcp;
 mod pause;
 #[cfg(feature = "daemon")]
 mod presence;
+mod proxy_grant;
 mod sandboxes;
 mod types;
 
@@ -85,6 +86,10 @@ pub use pause::{AgentPauseInfo, AgentRole, DevAgentInfo, PauseInfo};
 pub use presence::{
     HeldInfo, HoldState, PresenceAskInfo, PresenceKeyKind, PresenceLasts, PresenceSetting,
     PresenceValueInfo, PresenceValueKind, UnlockOutcome, UnlockQuestionInfo,
+};
+pub use proxy_grant::{
+    CredentialProxyInfo, CredentialProxyMode, ProxyCredentialRowInfo, ProxyGrantPreviewInfo,
+    ProxyGrantReportInfo, ProxyGrantSpecInput, ProxyPresetInfo, proxy_presets,
 };
 pub use sandboxes::{
     ProxyNoSigns, SandboxCheckInfo, SandboxEndInfo, SandboxInfo, SandboxListCheckedInfo,
@@ -767,6 +772,7 @@ fn agent_item(a: AgentView) -> AgentItem {
         pairing_words: a.pairing_code,
         created_at: a.created_at,
         expires_at: a.expires_at,
+        credential_proxy: a.credential_proxy,
         projects: a
             .grant
             .map(|g| {
@@ -2325,10 +2331,44 @@ mod tests {
             grant: None,
             grant_error: None,
             paused: None,
+            credential_proxy: false,
         });
         assert_eq!(item.name, "facturas exe.pdf");
         let note = item.note.expect("note");
         assert_eq!(note.chars().count(), MAX_AGENT_TEXT);
         assert!(!note.chars().any(klav_core::text::is_hidden));
+        assert!(!item.credential_proxy);
+    }
+
+    /// The account's proxy crosses marked, so the apps keep a pending one
+    /// out of the registrations to approve (it gets credentials one by
+    /// one, ADR 0036 §2); any other agent crosses as before.
+    #[test]
+    fn the_accounts_proxy_crosses_marked() {
+        let view = |credential_proxy| AgentView {
+            id: klav_core::ids::AgentId::generate(),
+            name: "klav-cloud-proxy".into(),
+            note: None,
+            status: klav_proto::agent::AgentStatus::Pending,
+            pairing_code: "a b c d e f".into(),
+            created_at: 0,
+            expires_at: 0,
+            approved_at: None,
+            revoked_at: None,
+            last_seen_at: None,
+            grant: None,
+            grant_error: None,
+            paused: None,
+            credential_proxy,
+        };
+        assert!(agent_item(view(true)).credential_proxy);
+        assert!(!agent_item(view(false)).credential_proxy);
+        // From a klavd older than the flag: absent, so not the proxy.
+        let mut old = serde_json::to_value(view(true)).expect("json");
+        old.as_object_mut()
+            .expect("object")
+            .remove("credential_proxy");
+        let read: AgentView = serde_json::from_value(old).expect("reads");
+        assert!(!read.credential_proxy);
     }
 }

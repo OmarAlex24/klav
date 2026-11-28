@@ -165,6 +165,83 @@ pub struct McpSpec {
     pub tools_deny: Vec<String>,
 }
 
+/// A provider's profile as a starting point (ADR 0036 §7): what `klav
+/// proxy grant --preset NAME` fills in before any flag, and what the apps'
+/// «Share a credential…» offers. It only fills a [`ProxyCredentialSpec`]:
+/// the grant signs the spec, so a profile made from a preset is the one
+/// the same explicit fields make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyPreset {
+    /// Its name (`northflank`).
+    pub name: &'static str,
+    /// The profile it makes.
+    pub profile: &'static str,
+    /// Where calls go.
+    pub upstream: &'static str,
+    /// The header the value goes in.
+    pub header: &'static str,
+    /// Text before the value.
+    pub prefix: &'static str,
+    /// Methods that go through.
+    pub methods: &'static [&'static str],
+    /// Methods each call of which asks the person first.
+    pub ask_methods: &'static [&'static str],
+    /// Path prefixes (`/`: every path).
+    pub path_prefixes: &'static [&'static str],
+}
+
+impl ProxyPreset {
+    /// The spec it makes on its own: the item's main secret, no rate.
+    #[must_use]
+    pub fn spec(&self) -> ProxyCredentialSpec {
+        let list = |l: &[&str]| l.iter().map(|m| (*m).to_owned()).collect();
+        ProxyCredentialSpec {
+            profile: self.profile.to_owned(),
+            upstream: self.upstream.to_owned(),
+            header: self.header.to_owned(),
+            prefix: self.prefix.to_owned(),
+            field: None,
+            methods: list(self.methods),
+            path_prefixes: list(self.path_prefixes),
+            ask: false,
+            ask_methods: list(self.ask_methods),
+            rate_per_minute: None,
+            mcp: None,
+        }
+    }
+}
+
+/// Northflank (ADR 0036 §7, Omar's decision of 2026-11-16): the API token
+/// in `Authorization: Bearer` to every path of `api.northflank.com`; `GET`,
+/// `POST` and `PATCH` go through and `DELETE` asks.
+pub const NORTHFLANK_PRESET: ProxyPreset = ProxyPreset {
+    name: "northflank",
+    profile: "northflank",
+    upstream: "https://api.northflank.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["GET", "POST", "PATCH"],
+    ask_methods: &["DELETE"],
+    path_prefixes: &["/"],
+};
+
+/// Maple's MCP server (ADR 0036 §7, Omar's decisions of 2026-11-19): the
+/// API key in `Authorization: Bearer` to the paths under `/mcp` of
+/// `api.maple.dev`; `POST`, `GET` and `DELETE` go through, none asks.
+pub const MAPLE_PRESET: ProxyPreset = ProxyPreset {
+    name: "maple",
+    profile: "maple",
+    upstream: "https://api.maple.dev",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["POST", "GET", "DELETE"],
+    ask_methods: &[],
+    path_prefixes: &["/mcp"],
+};
+
+/// The presets, in the order the apps offer them.
+pub const PROXY_PRESETS: [ProxyPreset; 2] = [NORTHFLANK_PRESET, MAPLE_PRESET];
+
 /// What a device or a proxy older than the MCP gateway does once the
 /// account turns it on or the proxy holds its first MCP profile (ADR 0049
 /// §9), said before presence.

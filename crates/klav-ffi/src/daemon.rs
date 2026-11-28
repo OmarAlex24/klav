@@ -246,7 +246,7 @@ impl DaemonEngine {
     /// A request a `klavd` older than the operation does not know: `None`
     /// when it answers that the request is malformed, as one older than
     /// the amendment of 2026-11-10 does for its new operations.
-    fn call_new<R: DeserializeOwned>(&self, request: Request) -> KlavResult<Option<R>> {
+    pub(crate) fn call_new<R: DeserializeOwned>(&self, request: Request) -> KlavResult<Option<R>> {
         self.runtime.block_on(async {
             let mut client = DaemonClient::connect(&self.home)
                 .await
