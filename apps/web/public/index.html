@@ -23,7 +23,9 @@
 <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 /* Klav's landing page. Sharp square geometry, hairline rules, cross corners,
- * 8x8 Bayer dither, and alternating editorial/hardware surface bands. */
+ * 8x8 Bayer dither, and alternating editorial/hardware surface bands. Copy
+ * sits on the band itself; only the things that are objects (a card, a
+ * terminal, a diagram, a table) get a frame. */
 @font-face { font-family: "Geist"; src: url("fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("fonts/geist-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Departure Mono"; src: url("fonts/departure-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
@@ -91,6 +93,10 @@
   --enclave-d0: #041d19;
   --enclave-d1: #10b981;
   --enclave-d2: #a7f3d0;
+  /* The always-dark bands (enclave, footer) and the dither their edges dissolve through */
+  --chamber: #070a11;
+  --seam-enclave: #0b4436;
+  --seam-foot: #131f8f;
   --mask-0: #ffffff;
   --mask-1: #e4e4e7;
   --mask-2: #c8c8ce;
@@ -262,23 +268,31 @@ ul { list-style: none; padding: 0; }
 a { color: inherit; }
 button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--cobalto); outline-offset: 2px; }
+::selection { background: var(--cobalto); color: #ffffff; }
 code { font-family: var(--mono); font-size: 0.86em; white-space: nowrap; }
 [hidden] { display: none !important; }
 
 .wrap { max-width: 1168px; margin: 0 auto; padding: 0 32px; }
 
 /* ----------------------------------------------------------- band system */
-.band { position: relative; border-top: 1px solid var(--linea); padding: 104px 0; scroll-margin-top: 64px; }
+.band { position: relative; border-top: 1px solid var(--linea); padding: 136px 0; scroll-margin-top: 64px; }
 .band-hero {
   border-top: 0;
-  padding: 64px 0 96px;
+  padding: 84px 0 124px;
   background-color: var(--band-hero);
+  background-image: radial-gradient(720px 520px at 77% 46%, var(--band-hero-glow), transparent 72%);
+}
+/* The graph paper sits behind the stage and fades out before it reaches the copy. */
+.band-hero::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
   background-image:
-    radial-gradient(640px 460px at 78% 42%, var(--band-hero-glow), transparent 72%),
     linear-gradient(to right, var(--band-hero-grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--band-hero-grid) 1px, transparent 1px);
-  background-size: 100% 100%, 40px 40px, 40px 40px;
+  background-size: 40px 40px;
+  -webkit-mask-image: radial-gradient(ellipse 58% 82% at 77% 46%, #000 34%, transparent 80%);
+  mask-image: radial-gradient(ellipse 58% 82% at 77% 46%, #000 34%, transparent 80%);
 }
+.band-hero > .wrap { position: relative; }
 .band-problem {
   background: var(--band-problem);
 }
@@ -289,13 +303,12 @@ code { font-family: var(--mono); font-size: 0.86em; white-space: nowrap; }
   background-color: var(--band-proxy);
   background-image: radial-gradient(var(--band-proxy-grid) 1px, transparent 1px);
   background-size: 20px 20px;
-  padding-bottom: 88px;
+  padding-bottom: 208px;
 }
 /* Always-dark hardware showcase band (intentional high contrast in both themes) */
 .band-enclave {
-  border-top: 1px solid #1c2436;
-  border-bottom: 1px solid #1c2436;
-  background-color: #070a11;
+  border-top: 0;
+  background-color: var(--chamber);
   background-image:
     radial-gradient(680px 420px at 22% 38%, rgba(16, 185, 129, 0.12), transparent 68%),
     radial-gradient(560px 380px at 84% 22%, rgba(56, 189, 248, 0.1), transparent 66%),
@@ -303,12 +316,12 @@ code { font-family: var(--mono); font-size: 0.86em; white-space: nowrap; }
     linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
   color: #f3f6fc;
-  padding: 96px 0;
+  padding: 112px 0 136px;
 }
 .band-compare {
   border-top: 0;
   background: var(--band-compare);
-  padding-top: 88px;
+  padding-top: 192px;
 }
 .band-everyday {
   background: var(--band-everyday);
@@ -318,8 +331,15 @@ code { font-family: var(--mono); font-size: 0.86em; white-space: nowrap; }
 }
 .band-pricing {
   background: var(--band-pricing);
-  padding-bottom: 112px;
+  padding-bottom: 216px;
 }
+
+/* Where an always-dark band meets its neighbour, the edge dissolves in Bayer
+ * dither instead of ending on a rule. The canvas is painted by the script. */
+.seam { position: absolute; left: 0; right: 0; height: 96px; z-index: 1; pointer-events: none; }
+.seam-in { bottom: 100%; }
+.seam-out { top: 100%; }
+.seam canvas { position: absolute; inset: 0; }
 
 /* ----------------------------------------------------------- reveal motion */
 html.has-reveal .reveal {
@@ -377,9 +397,9 @@ html.has-reveal .reveal.is-in { opacity: 1; transform: none; }
 .dither { display: block; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; }
 canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; image-rendering: pixelated; image-rendering: crisp-edges; }
 
-.h2 { font-size: clamp(30px, 3.6vw, 44px); font-weight: 600; letter-spacing: -0.045em; line-height: 1.06; max-width: 19em; }
-.lede { color: var(--gris); font-size: 16.5px; line-height: 1.55; margin-top: 14px; max-width: 39em; }
-.section-head .soon { margin-bottom: 16px; }
+.h2 { font-size: clamp(32px, 4.1vw, 54px); font-weight: 600; letter-spacing: -0.05em; line-height: 1.03; max-width: 17em; text-wrap: balance; }
+.lede { color: var(--gris); font-size: 17.5px; line-height: 1.56; margin-top: 20px; max-width: 37em; text-wrap: pretty; }
+.section-head .soon { margin-bottom: 22px; }
 
 @keyframes klav-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -394,6 +414,9 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   14% { opacity: 1; }
   84% { opacity: 1; }
   100% { transform: translateX(100%); opacity: 0; }
+}
+@keyframes enc-mask {
+  to { background-position: 2px 0; }
 }
 @keyframes enc-flow-v {
   0% { transform: translateY(0); opacity: 0; }
@@ -414,8 +437,13 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; font-size: 19px; font-weight: 600; letter-spacing: -0.04em; }
 .brand .key { width: 22px; height: 14px; }
 .nav { margin-left: auto; display: flex; align-items: center; gap: 20px; }
-.nav-link { color: var(--gris); text-decoration: none; font-size: 14px; transition: color 0.12s ease; }
+.nav-link { position: relative; color: var(--gris); text-decoration: none; font-size: 14px; transition: color 0.12s ease; }
+.nav-link::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 1px; background: var(--tinta);
+  transform: scaleX(0); transform-origin: left; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
 .nav-link:hover { color: var(--tinta); }
+.nav-link:hover::after, .nav-link:focus-visible::after { transform: scaleX(1); }
 .lang { display: flex; border: 1px solid var(--linea-strong); background: var(--papel); }
 .lang button {
   height: 30px; min-width: 36px; padding: 0 8px; border: 0; background: transparent;
@@ -440,22 +468,22 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 }
 
 /* --------------------------------------------------------------- hero */
-.hero { display: grid; grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr); gap: 68px; align-items: center; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: 72px; align-items: center; }
 .hero-eyebrow {
-  display: inline-flex; align-items: center; gap: 9px; margin-bottom: 22px;
+  display: inline-flex; align-items: center; gap: 9px; margin-bottom: 28px;
   padding: 5px 11px; border: 1px solid var(--cobalto-line); background: var(--papel);
   font: 500 12.5px/1.2 var(--mono); color: var(--tinta);
 }
 .hero-eyebrow i { width: 7px; height: 7px; background: var(--emerald-bright); flex: none; animation: klav-pulse 2.4s ease-in-out infinite; }
-.hero h1 { font-size: clamp(44px, 5.4vw, 68px); font-weight: 600; letter-spacing: -0.055em; line-height: 0.98; }
+.hero h1 { font-size: clamp(46px, 5.6vw, 76px); font-weight: 600; letter-spacing: -0.058em; line-height: 0.96; }
 .hero h1 span { display: block; }
-.hero-copy > p { color: var(--gris); font-size: 18px; line-height: 1.52; margin: 24px 0 30px; max-width: 30em; }
+.hero-copy > p { color: var(--gris); font-size: 18.5px; line-height: 1.52; margin: 28px 0 34px; max-width: 29em; text-wrap: pretty; }
 .hero-copy > p strong { color: var(--tinta); font-weight: 500; }
 .ctas { display: flex; flex-wrap: wrap; gap: 12px; }
 .hero-note { margin-top: 20px; font-size: 13.5px; color: var(--gris); }
 .hero-pillars {
-  margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--linea);
-  display: flex; flex-wrap: wrap; gap: 10px 18px;
+  margin-top: 32px; padding-top: 22px; border-top: 1px solid var(--linea);
+  display: flex; flex-wrap: wrap; gap: 10px 22px;
 }
 .hero-pillar {
   display: inline-flex; align-items: center; gap: 7px;
@@ -518,16 +546,14 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .approved-mark::before { content: ""; width: 6px; height: 6px; background: var(--emerald-bright); flex: none; }
 
 /* ------------------------------------------------------------ problem */
-.leaks {
-  margin-top: 44px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: 1px solid var(--linea-strong); background: var(--band-problem-card);
-  box-shadow: var(--card-shadow);
-}
-.leak { display: flex; flex-direction: column; min-width: 0; transition: background-color 0.16s ease; }
-.leak + .leak { border-left: 1px solid var(--linea); }
+/* Frame and text share two row tracks across the columns (subgrid), so the
+ * frames end and the headings start on one line whatever the copy's length. */
+.leaks { margin-top: 64px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 44px 28px; }
+.leak { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; min-width: 0; }
 .leak-art {
-  background: var(--band-problem-view); border-bottom: 1px solid var(--linea);
-  padding: 20px 22px 16px; display: flex; flex-direction: column; gap: 14px;
+  background: var(--band-problem-card); border: 1px solid var(--linea-strong);
+  box-shadow: var(--card-shadow);
+  padding: 20px 18px 20px; display: flex; flex-direction: column; gap: 16px; min-width: 0;
 }
 .leak-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .leak-tag {
@@ -538,30 +564,26 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .leak-tag::before { content: ""; width: 5px; height: 5px; background: currentColor; }
 .leak-svg { width: 100%; height: 74px; display: block; }
 .leak-codebox {
-  background: var(--papel); border: 1px solid var(--linea); padding: 12px 14px;
+  flex: 1 1 auto; background: var(--band-problem-view); border: 1px solid var(--linea); padding: 12px 14px;
 }
-.leak-text { padding: 20px 22px 26px; }
-.leak-text h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.03em; }
-.leak-text p { margin-top: 6px; color: var(--gris); font-size: 14.5px; }
+.leak-text { padding: 24px 12px 0 0; }
+.leak-text h3 { font-size: 19px; font-weight: 600; letter-spacing: -0.035em; }
+.leak-text p { margin-top: 8px; color: var(--gris); font-size: 15px; line-height: 1.58; text-wrap: pretty; }
 .code { font: 400 11.5px/1.7 var(--mono); white-space: pre; overflow: hidden; min-width: 0; width: 100%; }
 .code .p { color: var(--gris); }
 .code .exposed { background: var(--rojo-soft); color: var(--tinta); box-shadow: inset 0 -1.5px 0 var(--rojo); padding: 0 2px; }
 
 /* --------------------------------------------------------------- how */
-.scenes {
-  margin-top: 48px; border: 1px solid var(--linea-strong); background: var(--papel);
-  box-shadow: var(--card-shadow);
-}
-.scene { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr); }
-.scene + .scene { border-top: 1px solid var(--linea); }
-.scene-text { padding: 42px 40px 44px; display: flex; flex-direction: column; justify-content: center; }
-.scene-text h3 { font-size: 24px; font-weight: 600; letter-spacing: -0.04em; line-height: 1.14; max-width: 16em; }
-.scene-text p { margin-top: 12px; color: var(--gris); font-size: 15px; max-width: 31em; }
+.scenes { margin-top: 72px; display: grid; gap: 72px; }
+.scene { display: grid; grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr); gap: 72px; align-items: center; }
+.scene-text { display: flex; flex-direction: column; justify-content: center; }
+.scene-text h3 { font-size: 28px; font-weight: 600; letter-spacing: -0.044em; line-height: 1.1; max-width: 15em; text-wrap: balance; }
+.scene-text p { margin-top: 14px; color: var(--gris); font-size: 15.5px; line-height: 1.6; max-width: 30em; text-wrap: pretty; }
 .scene-text p code { color: var(--tinta); background: var(--niebla); padding: 1px 4px; border: 1px solid var(--linea); }
-.scene-text .fine { margin-top: 16px; font-size: 13.5px; padding-left: 12px; box-shadow: inset 2px 0 0 var(--linea-strong); }
+.scene-text .fine { margin-top: 18px; font-size: 13.5px; line-height: 1.55; padding-left: 14px; box-shadow: inset 2px 0 0 var(--linea-strong); }
 .scene-view {
-  background: var(--niebla); border-left: 1px solid var(--linea);
-  padding: 44px 40px; display: grid; place-items: center; min-height: 388px; min-width: 0;
+  background: var(--niebla); border: 1px solid var(--linea-strong);
+  padding: 48px 40px; display: grid; place-items: center; min-height: 424px; min-width: 0;
   position: relative;
 }
 .scene-view.is-cobalt {
@@ -617,13 +639,13 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .pg-row i.on.no { background: var(--rojo-bright); border-color: var(--rojo); }
 
 /* a task, as the person's device shows it */
-.task { width: 100%; max-width: 372px; display: grid; grid-template-columns: 42px 1fr; background: var(--papel); border: 1px solid var(--tinta); box-shadow: var(--float-shadow); }
+.task { width: 100%; max-width: 408px; display: grid; grid-template-columns: 42px 1fr; background: var(--papel); border: 1px solid var(--tinta); box-shadow: var(--float-shadow); }
 .task-band { position: relative; background: var(--dither-0); }
 .task-band canvas { position: absolute; inset: 0; }
 .task-body { padding: 14px 16px 16px; }
 .task-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .bio-chip {
-  position: relative; overflow: hidden;
+  position: relative; overflow: hidden; flex: none; white-space: nowrap;
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 7px; border: 1px solid var(--amber-line); background: var(--amber-soft);
   color: var(--amber); font: 500 10.5px/1.3 var(--mono);
@@ -675,7 +697,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .term-tabs .is-agent[aria-pressed="true"] { color: var(--term-agent); box-shadow: inset 0 -2px 0 var(--term-agent); }
 
 /* the editor: a .env turning into a klav.toml */
-.editor { width: 100%; max-width: 452px; background: var(--papel); border: 1px solid var(--tinta); box-shadow: var(--card-shadow); }
+.editor { width: 100%; max-width: 452px; min-width: 0; background: var(--papel); border: 1px solid var(--tinta); box-shadow: var(--card-shadow); }
 .editor-tabs { display: flex; border-bottom: 1px solid var(--linea); background: var(--niebla); }
 .editor-tabs button {
   height: 36px; padding: 0 14px; border: 0; background: none; cursor: pointer;
@@ -685,7 +707,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .editor-tabs button + button { border-left: 1px solid var(--linea); }
 .editor-tabs button:last-child { border-right: 1px solid var(--linea); }
 .editor-tabs button[aria-pressed="true"] { color: var(--tinta); background: var(--papel); box-shadow: inset 0 -2px 0 var(--cobalto); }
-.editor-body { position: relative; padding: 14px 16px; min-height: calc(6 * 1.75em + 28px); font: 400 12px/1.75 var(--mono); }
+.editor-body { position: relative; overflow: hidden; padding: 14px 16px; min-height: calc(6 * 1.75em + 28px); font: 400 12px/1.75 var(--mono); }
 .editor-body .line { white-space: pre; }
 .editor-body .k { color: var(--tinta); font-weight: 500; }
 .editor-body .s { color: var(--emerald); }
@@ -734,21 +756,20 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .browser-notice small { display: block; margin-top: 1px; font-size: 12px; color: var(--gris); }
 
 /* the pair below the scenes */
-.duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--linea); }
-.duo-item { display: flex; flex-direction: column; min-width: 0; }
-.duo-item + .duo-item { border-left: 1px solid var(--linea); }
-.duo-view { background: var(--stage-slate); border-bottom: 1px solid var(--linea); padding: 34px 30px; display: grid; place-items: center; min-height: 256px; }
-.duo-text { padding: 24px 32px 30px; }
+.duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 44px 32px; padding-top: 72px; border-top: 1px solid var(--linea); }
+.duo-item { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; min-width: 0; }
+.duo-view { background: var(--stage-slate); border: 1px solid var(--linea-strong); padding: 36px 32px; display: grid; place-items: center; min-height: 272px; min-width: 0; }
+.duo-text { padding: 24px 12px 0 0; }
 .duo-text h3 { font-size: 19px; font-weight: 600; letter-spacing: -0.035em; }
-.duo-text p { margin-top: 8px; color: var(--gris); font-size: 14.5px; max-width: 32em; }
+.duo-text p { margin-top: 8px; color: var(--gris); font-size: 15px; line-height: 1.58; max-width: 32em; text-wrap: pretty; }
 .duo-text p code { color: var(--tinta); }
-.term.small { font-size: 11.5px; }
+.term.small { font-size: 11.5px; min-width: 0; }
 
 /* ------------------------------------------------------------- proxy */
-.proxy { margin-top: 44px; border: 1px solid var(--linea-strong); background: var(--papel); box-shadow: var(--card-shadow); }
+.proxy { margin-top: 64px; }
 .proxy-scene {
-  background: var(--stage-cobalt);
-  padding: 58px 44px 30px;
+  background: var(--stage-cobalt); border: 1px solid var(--linea-strong); box-shadow: var(--card-shadow);
+  padding: 76px 48px 34px;
 }
 .proxy-flow { display: flex; align-items: center; }
 .node { position: relative; flex: none; background: var(--papel); border: 1px solid var(--linea-strong); }
@@ -773,7 +794,14 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .node-api .api-lines i:nth-child(3) { width: 45%; }
 .node-api.is-on { border-color: var(--cobalto); }
 .node-api.is-on .api-lines i { background: var(--cobalto); }
-.wire { position: relative; flex: 1 1 auto; min-width: 56px; height: 2px; background: repeating-linear-gradient(90deg, var(--cruz) 0 4px, transparent 4px 8px); }
+.wire { position: relative; z-index: 1; flex: 1 1 auto; min-width: 56px; height: 2px; background: repeating-linear-gradient(90deg, var(--cruz) 0 4px, transparent 4px 8px); }
+/* Ports: where a wire plugs into a node. */
+.wire::before, .wire::after {
+  content: ""; position: absolute; top: -3px; width: 8px; height: 8px;
+  background: var(--papel); border: 1px solid var(--cruz);
+}
+.wire::before { left: -4px; }
+.wire::after { right: -4px; }
 .wire-lbl {
   position: absolute; left: 50%; top: -28px; transform: translateX(-50%);
   white-space: nowrap; font: 500 10.5px/1 var(--mono); color: var(--gris);
@@ -785,27 +813,24 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .packet.req { background: var(--cobalto); box-shadow: 0 0 0 3px var(--cobalto-soft); }
 .packet.tok { background: var(--emerald-bright); box-shadow: 0 0 0 3px var(--emerald-soft); }
 .packet.res { background: var(--papel); border: 1.5px solid var(--tinta); }
-.legend { margin-top: 34px; display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 12.5px; color: var(--gris); }
+.legend { margin-top: 44px; display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 12.5px; color: var(--gris); }
 .legend span { display: flex; align-items: center; gap: 8px; }
 .legend i { width: 10px; height: 10px; flex: none; }
 .legend .req { background: var(--cobalto); }
 .legend .tok { background: var(--emerald-bright); }
 .legend .res { background: var(--papel); border: 1.5px solid var(--tinta); }
 
-.proxy-does { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--linea); }
-.proxy-does li { padding: 22px 24px 24px; font-size: 14.5px; color: var(--gris); transition: background-color 0.14s ease; }
-.proxy-does li:hover { background: var(--niebla); }
+.proxy-does { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 32px; margin-top: 56px; }
+.proxy-does li { padding: 22px 12px 0 0; border-top: 1px solid var(--linea-strong); font-size: 15px; line-height: 1.58; color: var(--gris); }
 .proxy-does li .px-ic {
-  width: 28px; height: 28px; display: grid; place-items: center; margin-bottom: 12px;
-  border: 1px solid var(--linea-strong); background: var(--niebla); color: var(--tinta);
+  width: 30px; height: 30px; display: grid; place-items: center; margin-bottom: 16px;
+  border: 1px solid var(--linea-strong); background: var(--papel); color: var(--tinta);
 }
 .proxy-does li .px-ic svg { width: 15px; height: 15px; }
 .proxy-does li .px-ic.is-cobalt { color: var(--cobalto); border-color: var(--cobalto-line); background: var(--cobalto-soft); }
 .proxy-does li .px-ic.is-emerald { color: var(--emerald); border-color: var(--emerald-line); background: var(--emerald-soft); }
 .proxy-does li .px-ic.is-amber { color: var(--amber); border-color: var(--amber-line); background: var(--amber-soft); }
-.proxy-does li strong { display: block; color: var(--tinta); font-weight: 600; font-size: 15px; letter-spacing: -0.02em; margin-bottom: 4px; }
-.proxy-does li:not(:nth-child(3n + 1)) { border-left: 1px solid var(--linea); }
-.proxy-does li:nth-child(n + 4) { border-top: 1px solid var(--linea); }
+.proxy-does li strong { display: block; color: var(--tinta); font-weight: 600; font-size: 16.5px; letter-spacing: -0.03em; margin-bottom: 5px; }
 
 /* ----------------------------------------------------- nitro enclave band */
 .enclave {
@@ -816,7 +841,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .enclave.cross::before {
   --c: linear-gradient(#34d399, #34d399);
 }
-.enclave-head { padding: 34px 36px 30px; border-bottom: 1px solid #1e273a; }
+.enclave-head { margin-bottom: 64px; }
 .enclave-tag { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 12.5px; font-weight: 500; }
 .enclave-tag > span:first-child {
   display: inline-flex; align-items: center; height: 25px; padding: 0 10px;
@@ -836,12 +861,16 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   border: 1px solid rgba(56, 189, 248, 0.32); background: rgba(56, 189, 248, 0.09);
   color: #7dd3fc; font: 400 11.5px/1 var(--mono);
 }
-.enclave-head h3 {
-  margin-top: 20px; font-size: clamp(28px, 3.4vw, 40px); font-weight: 600;
-  letter-spacing: -0.045em; line-height: 1.06; color: #ffffff;
+/* The page's second thesis, set as large as the first: one sentence each for
+ * who runs the proxy and for what that buys them. */
+.enc-title {
+  margin-top: 30px; font-size: clamp(33px, 4.9vw, 64px); font-weight: 600;
+  letter-spacing: -0.055em; line-height: 0.99; color: #ffffff;
 }
-.enclave-head h3 + p {
-  margin-top: 14px; max-width: 48em; color: #a6b0c4; font-size: 15.5px; line-height: 1.58;
+.enc-title span { display: block; }
+.enc-title span + span { color: #6ee7b7; }
+.enc-lede {
+  margin-top: 26px; max-width: 38em; color: #a6b0c4; font-size: 17.5px; line-height: 1.56; text-wrap: pretty;
 }
 .enclave-head code {
   color: #e2e8f0; background: #131b2e; border: 1px solid #263147; padding: 1px 5px;
@@ -897,11 +926,17 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 }
 
 .enc-box {
-  margin-top: 0; background: #071315; border: 1.5px solid #34d399;
+  position: relative; margin-top: 0; background: #071315; border: 1.5px solid #34d399;
   box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.2), 0 16px 36px -14px rgba(16, 185, 129, 0.32);
-  overflow: hidden;
 }
-.enc-dither-bar { position: relative; height: 14px; width: 100%; background: #041d19; border-bottom: 1px solid rgba(52, 211, 153, 0.35); }
+/* The package's pins: the enclave is a chip the host can only hand bytes to. */
+.enc-box::before, .enc-box::after {
+  content: ""; position: absolute; top: 24px; bottom: 12px; width: 7px;
+  background: repeating-linear-gradient(180deg, rgba(52, 211, 153, 0.8) 0 2px, transparent 2px 9px);
+}
+.enc-box::before { right: 100%; margin-right: 1.5px; }
+.enc-box::after { left: 100%; margin-left: 1.5px; }
+.enc-dither-bar { position: relative; height: 14px; width: 100%; overflow: hidden; background: #041d19; border-bottom: 1px solid rgba(52, 211, 153, 0.35); }
 .enc-dither-bar canvas { position: absolute; inset: 0; }
 .enc-box-inner { padding: 16px 18px 16px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; align-items: center; }
 .enc-box .seal {
@@ -922,6 +957,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   display: block; flex: 1 1 auto; max-width: 136px; height: 12px;
   background: repeating-conic-gradient(#1f3b36 0 25%, #0e2421 0 50%) 0 0 / 4px 4px;
   border: 1px solid rgba(52, 211, 153, 0.3);
+  animation: enc-mask 1.4s steps(2, jump-none) infinite;
 }
 .enc-specs {
   grid-column: 1 / -1; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(52, 211, 153, 0.22);
@@ -991,7 +1027,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .prow .managed { background: var(--emerald-soft); }
 .pcol { display: none; }
 
-.honest { margin-top: 44px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.honest { margin-top: 56px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .honest-box {
   border: 1px solid var(--linea-strong); background: var(--papel);
   padding: 24px 28px 26px; box-shadow: var(--card-shadow);
@@ -1008,36 +1044,34 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .honest-box.is-amber li::before { background: var(--amber-bright); }
 .honest-box li strong { color: var(--tinta); font-weight: 500; }
 
+/* A plain list, not cards: what is coming is read once, top to bottom. */
 .next {
-  margin-top: 28px; border: 1px solid var(--linea-strong); background: var(--niebla);
-  padding: 26px 28px 28px; display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 24px;
+  margin-top: 96px; padding-top: 40px; border-top: 1px solid var(--linea-strong);
+  display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 24px 32px;
 }
-.next h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.03em; }
-.next h3 + p { margin-top: 6px; font-size: 13.5px; color: var(--gris); }
-.next ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 20px; }
+.next h3 { font-size: 24px; font-weight: 600; letter-spacing: -0.042em; line-height: 1.1; }
+.next h3 + p { margin-top: 8px; font-size: 14px; color: var(--gris); }
 .next li {
-  font-size: 14.5px; color: var(--gris); padding: 14px 16px 16px;
-  background: var(--papel); border: 1px solid var(--linea); border-top: 2px solid var(--cobalto);
+  display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 4px 28px; align-items: baseline;
+  padding: 16px 0 17px; font-size: 15px; line-height: 1.58; color: var(--gris);
 }
-.next li strong { display: block; color: var(--tinta); font-weight: 600; margin-bottom: 4px; }
+.next li:first-child { padding-top: 4px; }
+.next li + li { border-top: 1px solid var(--linea); }
+.next li strong { color: var(--tinta); font-weight: 600; letter-spacing: -0.015em; }
 
 /* ----------------------------------------------------------- surfaces */
-.surfaces {
-  margin-top: 44px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: 1px solid var(--linea-strong); background: var(--papel); box-shadow: var(--card-shadow);
-}
+.surfaces { margin-top: 64px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 44px 32px; }
 .surface { display: flex; flex-direction: column; min-width: 0; }
-.surface + .surface { border-left: 1px solid var(--linea); }
 .surface-view {
-  height: 248px; border-bottom: 1px solid var(--linea);
+  height: 280px; border: 1px solid var(--linea-strong);
   background: var(--stage-mint); position: relative; overflow: hidden;
   display: grid; place-items: center; padding: 24px;
 }
 .surface:nth-child(2) .surface-view { background: var(--stage-cobalt); }
 .surface:nth-child(3) .surface-view { background: var(--stage-cyan); }
-.surface-text { padding: 22px 24px 26px; }
-.surface-text h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.03em; }
-.surface-text p { margin-top: 6px; color: var(--gris); font-size: 14.5px; }
+.surface-text { padding: 24px 12px 0 0; }
+.surface-text h3 { font-size: 19px; font-weight: 600; letter-spacing: -0.035em; }
+.surface-text p { margin-top: 8px; color: var(--gris); font-size: 15px; line-height: 1.58; text-wrap: pretty; }
 
 /* the in-field menu (extension) */
 .mini { width: 100%; max-width: 300px; font-size: 13px; }
@@ -1078,7 +1112,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .otp-site span { color: var(--gris); }
 
 /* ----------------------------------------------------------- download */
-.dl { margin-top: 44px; border: 1px solid var(--linea-strong); background: var(--papel); box-shadow: var(--card-shadow); }
+.dl { margin-top: 64px; border: 1px solid var(--linea-strong); background: var(--papel); box-shadow: var(--card-shadow); }
 .dl-row { display: grid; grid-template-columns: 248px minmax(0, 1fr) 264px; transition: background-color 0.14s ease; }
 .dl-row + .dl-row { border-top: 1px solid var(--linea); }
 .dl-row > div { padding: 24px 28px 26px; min-width: 0; }
@@ -1115,7 +1149,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .dl-next a:hover, .lede a:hover, .next li a:hover { text-decoration-color: currentColor; }
 
 /* ------------------------------------------------------------ pricing */
-.plans { margin-top: 44px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.plans { margin-top: 64px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .plan {
   border: 1px solid var(--linea-strong); background: var(--papel);
   padding: 30px 32px 32px; display: flex; flex-direction: column;
@@ -1165,11 +1199,11 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 
 /* ------------------------------------------------------------- footer */
 .foot {
-  border-top: 1px solid #1e2436;
-  background: #070a11;
+  position: relative;
+  background: var(--chamber);
   color: #f3f6fc;
 }
-.foot .wrap { padding-top: 34px; padding-bottom: 42px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; }
+.foot .wrap { padding-top: 40px; padding-bottom: 52px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; }
 .foot .brand { color: #ffffff; }
 .foot p { color: #94a3b8; font-size: 13.5px; }
 .foot nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: 14px 22px; }
@@ -1182,28 +1216,29 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 }
 @media (max-width: 1080px) {
   .proxy-does { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .proxy-does li:not(:nth-child(3n + 1)) { border-left: 0; }
-  .proxy-does li:nth-child(n + 4) { border-top: 0; }
-  .proxy-does li:nth-child(even) { border-left: 1px solid var(--linea); }
-  .proxy-does li:nth-child(n + 3) { border-top: 1px solid var(--linea); }
   .next { grid-template-columns: 1fr; }
+  .scene { gap: 48px; }
   .enclave-proofs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .enclave-proofs li + li { border-left: 0; }
   .enclave-proofs li:nth-child(even) { border-left: 1px solid #1e273a; }
   .enclave-proofs li:nth-child(n + 3) { border-top: 1px solid #1e273a; }
 }
 @media (max-width: 960px) {
-  .hero { grid-template-columns: 1fr; gap: 48px; }
+  .hero { grid-template-columns: 1fr; gap: 56px; }
+  .band-hero::before {
+    -webkit-mask-image: radial-gradient(ellipse 96% 46% at 50% 76%, #000 30%, transparent 80%);
+    mask-image: radial-gradient(ellipse 96% 46% at 50% 76%, #000 30%, transparent 80%);
+  }
   .stage-wrap { max-width: 560px; }
   .request { left: auto; right: 16px; bottom: 16px; }
   .leaks, .surfaces, .duo { grid-template-columns: 1fr; }
-  .leak + .leak, .surface + .surface, .duo-item + .duo-item { border-left: 0; border-top: 1px solid var(--linea); }
-  .surface-view { height: 232px; }
-  .scene { grid-template-columns: 1fr; }
-  .scene-view { border-left: 0; border-top: 1px solid var(--linea); order: 2; min-height: 0; }
+  .surface-view { height: 248px; }
+  .scenes { gap: 64px; }
+  .scene { grid-template-columns: 1fr; gap: 28px; }
+  .scene-view { order: 2; min-height: 0; }
   .ptable .prow { grid-template-columns: 160px repeat(3, minmax(0, 1fr)); }
   .honest { grid-template-columns: 1fr; }
-  .enclave-body { grid-template-columns: 1fr; }
+  .enclave-body { grid-template-columns: minmax(0, 1fr); }
   .enc-term { border-left: 0; border-top: 1px solid #1e273a; }
   .dl-row { grid-template-columns: 216px minmax(0, 1fr); }
   .dl-row > .dl-get { grid-column: 2; border-left: 1px solid var(--linea); padding-top: 0; }
@@ -1216,6 +1251,8 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   .proxy-flow > .wire { flex: none; height: 52px; width: 2px; min-width: 0; margin: 0 auto; background: repeating-linear-gradient(180deg, var(--cruz) 0 4px, transparent 4px 8px); }
   .proxy-flow > .wire .packet { top: 0; left: -5px; }
   .wire-lbl { top: 50%; left: 16px; transform: translateY(-50%); }
+  .proxy-flow > .wire::before { top: -4px; left: -3px; }
+  .proxy-flow > .wire::after { top: auto; bottom: -4px; left: -3px; right: auto; }
   .node-proxy, .node-api { display: grid; grid-template-columns: auto 1fr; gap: 0 14px; align-items: center; }
   .node-proxy .seal { margin-bottom: 0; }
   .node-api .api-lines { margin-bottom: 0; width: 34px; }
@@ -1224,33 +1261,40 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   .wrap { padding-left: 16px; padding-right: 16px; }
   .nav-link { display: none; }
   .nav { gap: 10px; }
-  .band { padding: 72px 0; }
-  .band-hero { padding: 36px 0 64px; }
-  .band-enclave { padding: 72px 0; }
-  .hero-copy > p { font-size: 16.5px; }
+  .band { padding: 88px 0; }
+  .band-hero { padding: 44px 0 76px; }
+  .band-proxy { padding-bottom: 144px; }
+  .band-enclave { padding: 80px 0 96px; }
+  .band-compare { padding-top: 136px; }
+  .band-pricing { padding-bottom: 148px; }
+  .seam { height: 64px; }
+  .lede { font-size: 16.5px; margin-top: 16px; }
+  .hero-copy > p { font-size: 17px; margin: 24px 0 28px; }
+  .leaks, .surfaces, .proxy, .dl, .plans { margin-top: 44px; }
+  .leaks, .surfaces, .duo { gap: 40px; }
   .ctas .btn { flex: 1 1 auto; }
   .request { position: relative; left: auto; right: auto; bottom: auto; width: auto; margin: -56px 12px 12px; }
   .stage-field { aspect-ratio: 1 / 0.86; }
-  .leak-art { padding: 18px 16px 14px; }
-  .leak-text { padding: 18px 16px 22px; }
+  .leak-art { padding: 16px 14px 16px; }
+  .leak-text, .surface-text, .duo-text { padding: 20px 0 0; }
   .code { font-size: 11px; }
-  .scene-text { padding: 26px 18px 28px; }
-  .scene-text h3 { font-size: 21px; }
+  .scenes { margin-top: 52px; gap: 60px; }
+  .scene-text h3 { font-size: 24px; }
   .scene-view { padding: 28px 14px; }
   .term, .editor-body, .editor-foot .cmd { font-size: 11px; }
   .term-body { padding: 12px 12px 14px; }
   .term-tabs button, .editor-tabs button { padding: 0 10px; font-size: 11px; }
   .editor-body { padding: 12px; }
+  .duo { padding-top: 60px; }
   .duo-view { padding: 26px 14px; min-height: 0; }
-  .duo-text { padding: 20px 18px 24px; }
   .pg-row { grid-template-columns: minmax(0, 1fr) repeat(3, 40px); }
   .proxy-scene { padding: 28px 16px 22px; }
   .node-sandbox { height: 200px; }
-  .proxy-does { grid-template-columns: 1fr; }
-  .proxy-does li:nth-child(even) { border-left: 0; }
-  .proxy-does li:nth-child(n + 2) { border-top: 1px solid var(--linea); }
-  .proxy-does li { padding: 18px 16px 20px; }
-  .enclave-head { padding: 22px 18px 22px; }
+  .proxy-does { grid-template-columns: 1fr; gap: 28px; margin-top: 40px; }
+  .proxy-does li { padding: 18px 0 0; }
+  .enclave-head { margin-bottom: 40px; }
+  .enc-title { margin-top: 24px; }
+  .enc-lede { font-size: 16.5px; margin-top: 20px; }
   .enc-scene { padding: 20px 14px; }
   .enc-host { padding: 14px 14px 16px; }
   .enc-host-top { flex-direction: column; gap: 8px; }
@@ -1270,8 +1314,9 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   .pcol { display: block; font-size: 12px; color: var(--gris); }
   .prow .self .pcol { color: var(--cobalto); font-weight: 600; }
   .prow .managed .pcol { color: var(--emerald); font-weight: 600; }
-  .honest-box, .next { padding: 20px 18px 22px; }
-  .next ul { grid-template-columns: 1fr; }
+  .honest-box { padding: 20px 18px 22px; }
+  .next { margin-top: 64px; padding-top: 32px; }
+  .next li { grid-template-columns: 1fr; }
   .plans { grid-template-columns: 1fr; }
   .dl-row { grid-template-columns: 1fr; }
   .dl-row > div { padding: 18px 16px 20px; }
@@ -1287,6 +1332,14 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
   .plan { padding: 22px 20px 24px; }
   .price strong { font-size: 52px; }
   .foot nav { margin-left: 0; }
+}
+@media (max-width: 400px) {
+  /* The two long lines of the small terminals wrap instead of widening the page. */
+  .duo-view { padding: 20px 10px; }
+  .term.small { font-size: 10.5px; }
+  .term.small .line { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A long label (the Spanish invite) breaks in two lines before it widens its card. */
+  .btn:not(.btn-s) { white-space: normal; height: auto; min-height: 44px; padding: 10px 16px; text-align: center; line-height: 1.3; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto !important; }
@@ -1406,7 +1459,7 @@ canvas.mask { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
         <p class="lede" data-i18n="pb.lede">To let an agent work in a sandbox, you hand it your environment variables and trust the provider to leave them alone. CI works the same way. It all runs on trust.</p>
       </div>
 
-      <div class="leaks cross reveal r-d1">
+      <div class="leaks reveal r-d1">
         <article class="leak">
           <div class="leak-art">
             <div class="leak-meta">
@@ -1501,15 +1554,15 @@ env:
         <p class="lede" data-i18n="how.lede">Pair an agent once. From then on it fills logins and runs commands with your keys, and the values stay out of its context.</p>
       </div>
 
-      <div class="scenes cross reveal r-d1">
+      <div class="scenes">
         <!-- identity and permissions -->
-        <article class="scene">
+        <article class="scene reveal">
           <div class="scene-text">
             <h3 data-i18n="how.idTitle">Its own identity, and only the permissions you give it.</h3>
             <p data-i18n-html="how.idText">An agent pairs once: you compare six words and approve it with Touch ID. Then, per project, you set each permission to <code>allow</code>, <code>ask</code> or <code>deny</code>. <code>reveal</code> starts denied, so out of the box an agent gets actions, not values.</p>
           </div>
-          <div class="scene-view is-cobalt">
-            <div class="policy cross">
+          <div class="scene-view is-cobalt cross">
+            <div class="policy">
               <div class="policy-head"><span class="agent-mark">claude-code</span><span class="policy-scope">Work/acme-api</span></div>
               <div class="policy-words">
                 <div class="policy-words-top">
@@ -1534,12 +1587,12 @@ env:
         </article>
 
         <!-- approvals and tasks -->
-        <article class="scene">
+        <article class="scene reveal">
           <div class="scene-text">
             <h3 data-i18n="how.askTitle">When it needs more, it asks you.</h3>
             <p data-i18n-html="how.askText">Anything set to <code>ask</code> reaches your iPhone or Mac as a notification. Open it to see which agent is asking and why, and approve once or for a while, with Face ID or Touch ID. For a bigger job, the agent asks for a task: one approval covers every item it needs, for as long as you allow.</p>
           </div>
-          <div class="scene-view is-amber">
+          <div class="scene-view is-amber cross">
             <div class="task" aria-hidden="true">
               <div class="task-band"><canvas class="dither" id="task-band"></canvas></div>
               <div class="task-body">
@@ -1564,13 +1617,13 @@ env:
         </article>
 
         <!-- redacted output -->
-        <article class="scene">
+        <article class="scene reveal">
           <div class="scene-text">
             <h3 data-i18n="how.redTitle">The output, with the values taken out.</h3>
             <p data-i18n-html="how.redText"><code>klav agent run</code> puts the values in the command's environment and hands the output to the agent only once the command ends, with every value replaced by <code>[redacted by klav]</code>: as written, or in base64, hex, URL encoding or escaped JSON.</p>
             <p class="fine" data-i18n="how.redFine">It's a safety net for accidents. A command that encrypts or reshapes a value on purpose can still get it out.</p>
           </div>
-          <div class="scene-view is-slate">
+          <div class="scene-view is-slate cross">
             <div class="term" id="redact">
               <div class="term-tabs" role="group" aria-label="Output">
                 <button type="button" aria-pressed="true" data-i18n="how.redTab0">./debug.sh printed</button>
@@ -1582,13 +1635,13 @@ env:
         </article>
 
         <!-- klav.toml instead of .env -->
-        <article class="scene">
+        <article class="scene reveal">
           <div class="scene-text">
             <h3 data-i18n="how.envTitle">No .env to read.</h3>
             <p data-i18n-html="how.envText"><code>klav.toml</code> lists references, not values, so it goes in the repo with the code. <code>klav run -- npm run dev</code> resolves them when the process starts. Klav doesn't block a <code>cat .env</code>; there's just no <code>.env</code> left to read.</p>
             <p class="fine" data-i18n-html="how.envFine">If a tool insists on a file, <code>klav inject --fifo</code> hands it the value through a pipe that can be read once.</p>
           </div>
-          <div class="scene-view is-mint">
+          <div class="scene-view is-mint cross">
             <div class="editor" id="envfile">
               <div class="editor-tabs" role="group" aria-label="File">
                 <button type="button" aria-pressed="true">.env</button>
@@ -1601,13 +1654,13 @@ env:
         </article>
 
         <!-- the person's own agent -->
-        <article class="scene">
+        <article class="scene reveal">
           <div class="scene-text">
             <h3 data-i18n="how.paTitle">Your personal agent, too.</h3>
             <p data-i18n-html="how.paText">The agent you built signs in to sites with your passwords and passkeys, and never sees them. It asks Klav to fill the login, with <code>fill_login</code> in <code>klav mcp</code> or with <code>klav agent fill</code>. Klav types the values into the page in your browser, and the agent gets back the names of the fields it filled, never the values. Passkeys work inside a task you approved: Klav signs in, and the agent never gets the key.</p>
             <p class="fine" data-i18n="how.paFine">It has to run on the computer where your browser is. If it also drives the page with scripts or DevTools, it can read a field after Klav fills it.</p>
           </div>
-          <div class="scene-view is-cyan">
+          <div class="scene-view is-cyan cross">
             <div class="pa" id="pa" aria-hidden="true">
               <div class="term small"><div class="term-body" id="pa-term"></div></div>
               <div class="pa-bridge"><span data-i18n="how.paBridge">fill_login · values stay in Klav</span></div>
@@ -1634,7 +1687,7 @@ env:
         </article>
 
         <!-- the clients, and the log -->
-        <div class="duo">
+        <div class="duo reveal">
           <article class="duo-item">
             <div class="duo-view">
               <div class="term small" aria-hidden="true">
@@ -1698,8 +1751,8 @@ env:
         <p class="lede" data-i18n="px.lede">Agents reach Northflank, or any HTTPS API you list, through a proxy that adds the real token on the way out. The sandbox only gets a credential that dies with it. Run the proxy yourself today, or, in the invited beta, use Klav Cloud’s, inside an enclave your devices verify.</p>
       </div>
 
-      <div class="proxy cross reveal r-d1">
-        <div class="proxy-scene" id="proxy-scene">
+      <div class="proxy reveal r-d1">
+        <div class="proxy-scene cross" id="proxy-scene">
           <div class="proxy-flow">
             <div class="node node-sandbox">
               <canvas class="dither" id="sandbox-field" aria-hidden="true"></canvas>
@@ -1761,18 +1814,19 @@ env:
 
   <!-- ================================================= nitro enclave band -->
   <section class="band band-enclave" id="enclave">
+    <div class="seam seam-in" aria-hidden="true"><canvas class="dither" id="seam-enclave-in"></canvas></div>
     <div class="wrap">
-      <div class="enclave cross reveal">
-        <div class="enclave-head">
-          <p class="enclave-tag">
-            <span data-i18n="enc.tag">Klav Cloud · invited beta</span>
-            <span class="enclave-live" data-i18n="enc.live">Live on AWS, us-east-2</span>
-            <span class="enclave-hwchip" data-i18n="enc.hwBadge">ECDSA P-384 · PCR0–2</span>
-          </p>
-          <h3 data-i18n="enc.title">We run it. We still can't read it.</h3>
-          <p data-i18n-html="enc.lede">Klav Cloud's proxy keeps your sandboxes working while every device of yours is off, with no server of your own. It runs inside an AWS Nitro Enclave, and your devices check what it runs before they share a single token with it. Once Klav turns it on for your beta account, <code>klav proxy use klav</code> sets it up.</p>
-        </div>
+      <div class="enclave-head reveal">
+        <p class="enclave-tag">
+          <span data-i18n="enc.tag">Klav Cloud · invited beta</span>
+          <span class="enclave-live" data-i18n="enc.live">Live on AWS, us-east-2</span>
+          <span class="enclave-hwchip" data-i18n="enc.hwBadge">ECDSA P-384 · PCR0–2</span>
+        </p>
+        <h2 class="enc-title" data-i18n-html="enc.title"><span>We run it.</span> <span>We still can't read it.</span></h2>
+        <p class="enc-lede" data-i18n-html="enc.lede">Klav Cloud's proxy keeps your sandboxes working while every device of yours is off, with no server of your own. It runs inside an AWS Nitro Enclave, and your devices check what it runs before they share a single token with it. Once Klav turns it on for your beta account, <code>klav proxy use klav</code> sets it up.</p>
+      </div>
 
+      <div class="enclave cross reveal r-d1">
         <div class="enclave-body">
           <div class="enc-scene" role="img" aria-label="An AWS host machine around a sealed Nitro Enclave. The host relays bytes; your token is decrypted only inside the enclave.">
             <div class="enc-rail" aria-hidden="true">
@@ -1864,6 +1918,7 @@ env:
         <p class="enclave-trust"><strong data-i18n="enc.trustTitle">What you still trust:</strong> <span data-i18n="enc.trust">AWS's Nitro hardware and its attestation keys, and whoever signs Klav's releases, who would have to publish a bad one where anyone can see it. The host still sees which services you call, when and how much.</span></p>
       </div>
     </div>
+    <div class="seam seam-out" aria-hidden="true"><canvas class="dither" id="seam-enclave-out"></canvas></div>
   </section>
 
   <!-- ================================================= compare & caveats -->
@@ -1928,7 +1983,7 @@ env:
         <p class="lede" data-i18n="ev.lede">Passwords, passkeys and one-time codes, encrypted on your devices before they reach the server. Bring them over from Bitwarden, 1Password or your browser.</p>
       </div>
 
-      <div class="surfaces cross reveal r-d1">
+      <div class="surfaces reveal r-d1">
         <article class="surface">
           <div class="surface-view">
             <div class="mini" aria-hidden="true">
@@ -2166,6 +2221,7 @@ env:
 </main>
 
 <footer class="foot">
+  <div class="seam seam-in" aria-hidden="true"><canvas class="dither" id="seam-foot"></canvas></div>
   <div class="wrap">
     <a class="brand" href="#" aria-label="Klav">
       <svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>
@@ -2359,7 +2415,7 @@ env:
     "enc.tag": "Klav Cloud · beta con invitación",
     "enc.live": "En AWS, us-east-2",
     "enc.hwBadge": "ECDSA P-384 · PCR0–2",
-    "enc.title": "Lo corremos nosotros. Ni así podemos leerlo.",
+    "enc.title": "<span>Lo corremos nosotros.</span> <span>Ni así podemos leerlo.</span>",
     "enc.lede": "El proxy de Klav Cloud mantiene tus sandboxes funcionando aunque todos tus dispositivos estén apagados, sin que montes un servidor propio. Corre dentro de un AWS Nitro Enclave, y tus dispositivos revisan qué está corriendo antes de compartirle un solo token. En cuanto Klav lo activa para tu cuenta de la beta, <code>klav proxy use klav</code> lo configura.",
     "enc.flowIn": "Texto cifrado TLS 1.3 · *.proxy.klav.dev",
     "enc.noMem": "SIN ACCESO A MEMORIA",
@@ -2639,6 +2695,8 @@ env:
     colors.enclave = tokens("--enclave-d0", "--enclave-d1", "--enclave-d2");
     colors.mask = tokens("--mask-0", "--mask-1", "--mask-2");
     colors.termMask = tokens("--term-bg", "--term-mask-1", "--term-mask-2");
+    colors.seamEnclave = tokens("--seam-enclave", "--chamber");
+    colors.seamFoot = tokens("--seam-foot", "--chamber");
   }
   readColors();
 
@@ -2897,6 +2955,39 @@ env:
     draw() { paint(encBand, hband(encAnim.t), 3, colors.enclave); },
     still() { paint(encBand, hband(encAnim.t), 3, colors.enclave); },
   });
+
+  // ------------------------------------------------------------ seams --
+  // The edge of an always-dark band, dissolved in dither. `ramp` is the
+  // colour halfway and the band's own; where the ramp has not started the
+  // canvas stays clear, so the neighbour's surface shows through. `rising`
+  // is the edge below the band, where the dark is at the top.
+  function paintSeam(canvas, ramp, t, rising) {
+    const r = canvas.getBoundingClientRect(), px = 4;
+    const w = Math.max(1, Math.round(r.width / px)), h = Math.max(1, Math.round(r.height / px));
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const img = ctx.createImageData(w, h), out = img.data, aspect = w / h;
+    for (let y = 0; y < h; y++) {
+      const v = (y + 0.5) / h, depth = rising ? 1 - v : v;
+      for (let x = 0; x < w; x++) {
+        const u = w > 1 ? x / (w - 1) : 0;
+        const b = depth * depth * 1.8 - 0.1 + (streaks(u, v, aspect, 7, t) - 0.5) * 0.44;
+        const i = pick(b, 3, threshold(x, y));
+        if (i === 0) continue;
+        const c = ramp[i - 1], o = (y * w + x) * 4;
+        out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; out[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  for (const [id, ramp, rising] of [["seam-enclave-in", "seamEnclave", false], ["seam-enclave-out", "seamEnclave", true], ["seam-foot", "seamFoot", false]]) {
+    const el = document.getElementById(id);
+    const s = { t: id.length * 1.7 };
+    const draw = () => paintSeam(el, colors[ramp], s.t, rising);
+    piece(el, { step() { s.t += 0.01; draw(); }, draw, still: draw });
+  }
 
   // ------------------------------------------------ redacted output --
   const KEY = "sk_demo_7Hq2Zt9Lm";
