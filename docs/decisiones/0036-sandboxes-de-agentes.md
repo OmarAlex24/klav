@@ -331,6 +331,7 @@ Omar dijo que le gusta el resto: el reenviador, la credencial del sandbox que no
 ### 7. Cómo llega el tráfico, y los *presets*
 - **Modo (a), URL base:** sin interceptar TLS. La herramienta habla HTTP en claro con `127.0.0.1` y el reenviador lo manda por el canal. **Es el modo por defecto** donde la herramienta lo permite.
 - **Modo (b), `HTTPS_PROXY` y una CA del sandbox:**
+  - *(Nota del 2026-11-28: este modo y los túneles WebSocket se rediseñan y sustituyen en el [ADR 0052](0052-websocket-tunnels-and-postgres-sql-guard.md), aceptado el 2026-11-28: *shims* por herramienta en vez de variables globales, CA efímera firmada y borrada en `klav-core` con `x509-cert` `builder` y `NameConstraints`, perfil elegido por el `CONNECT` del canal, y soporte de `Upgrade: websocket` sobre hosts de túnel firmados.)*
   - la CA la genera el reenviador en memoria al arrancar, con restricción de nombres a los hosts de los perfiles, y muere con él;
   - el certificado público va a `NODE_EXTRA_CA_CERTS` y a un `SSL_CERT_FILE`, que es la lista del sistema más esta CA;
   - solo lo usan las herramientas que no dejan otra opción, como la CLI de Railway;
