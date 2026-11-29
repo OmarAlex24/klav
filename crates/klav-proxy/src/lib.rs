@@ -37,6 +37,7 @@ pub mod rate;
 pub mod sandboxes;
 #[cfg(any(feature = "enclave", feature = "nitro-parent"))]
 pub mod transport;
+mod tunnel;
 
 #[cfg(test)]
 mod channel_e2e_tests;
@@ -54,6 +55,8 @@ mod locked_e2e_tests;
 mod mcp_e2e_tests;
 #[cfg(test)]
 mod sandbox_e2e_tests;
+#[cfg(test)]
+mod tunnel_e2e_tests;
 
 /// Version of this build.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

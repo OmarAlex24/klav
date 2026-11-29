@@ -2101,6 +2101,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tokio-vsock",
  "tracing",
  "tracing-subscriber",

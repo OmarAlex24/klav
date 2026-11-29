@@ -240,6 +240,30 @@ pub struct ProxyState {
     /// `None` for every other proxy, whose channel serves no issuer API.
     #[cfg(feature = "enclave")]
     channel_name: Option<String>,
+    /// The client the WebSocket tunnels' handshakes go through
+    /// ([`crate::net::tunnel_client`]): HTTP/1.1 only. Without one, no
+    /// tunnel opens.
+    tunnel_client: Option<reqwest::Client>,
+    /// Whether the server's last `GET /v1/agent/me` advertised the
+    /// account's `proxy_tunnels` switch (ADR 0052 §10). Off until it does:
+    /// then no tunnel opens.
+    proxy_tunnels: std::sync::atomic::AtomicBool,
+    /// Long-lived connections at once, tunnels for now (ADR 0052 §4),
+    /// apart from the call slots: [`crate::tunnel::MAX_LONG_LIVED`] (or the
+    /// account's cap on Klav Cloud's proxy), and
+    /// [`crate::tunnel::SANDBOX_LONG_LIVED`] of them per sandbox.
+    long_lived: crate::tunnel::LongLivedSlots,
+    /// How often a tunnel pings both sides ([`crate::tunnel::PING_EVERY`];
+    /// tests shorten it).
+    tunnel_ping: std::sync::RwLock<Duration>,
+    /// Klav Cloud's proxy: counts a tunnel's bytes, both ways, against the
+    /// account's egress of the day (ADR 0052 §4, ADR 0051 §3.3).
+    tunnel_bytes: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// Tests: the port a tunnel's handshake goes to instead of 443 (the
+    /// fake upstream listens on an ephemeral one). A release build always
+    /// uses 443.
+    #[cfg(test)]
+    tunnel_port: Mutex<Option<u16>>,
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -317,7 +341,99 @@ impl ProxyState {
             account_budget: None,
             #[cfg(feature = "enclave")]
             channel_name: None,
+            tunnel_client: None,
+            proxy_tunnels: std::sync::atomic::AtomicBool::new(false),
+            long_lived: crate::tunnel::LongLivedSlots::new(crate::tunnel::MAX_LONG_LIVED),
+            tunnel_ping: std::sync::RwLock::new(crate::tunnel::PING_EVERY),
+            tunnel_bytes: None,
+            #[cfg(test)]
+            tunnel_port: Mutex::new(None),
         }
+    }
+
+    /// Opens WebSocket tunnels through `client` (HTTP/1.1 only:
+    /// [`crate::net::tunnel_client`]).
+    pub fn with_tunnel_client(mut self, client: reqwest::Client) -> Self {
+        self.tunnel_client = Some(client);
+        self
+    }
+
+    /// The tunnels' client, while tunnels may open: the account's switch
+    /// was on at the last refresh and the proxy has a client for them.
+    pub(crate) fn tunnel_client(&self) -> Option<&reqwest::Client> {
+        self.tunnel_client
+            .as_ref()
+            .filter(|_| self.proxy_tunnels.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Sets what the last refresh said of the `proxy_tunnels` switch
+    /// (tests).
+    #[cfg(test)]
+    pub(crate) fn set_proxy_tunnels(&self, on: bool) {
+        self.proxy_tunnels
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Caps the long-lived connections at `cap` at once: Klav Cloud's
+    /// per-account quota of tunnels (ADR 0052 §4).
+    pub fn with_long_lived_cap(mut self, cap: usize) -> Self {
+        self.long_lived = crate::tunnel::LongLivedSlots::new(cap);
+        self
+    }
+
+    /// Counts every tunnel byte, both ways, with `count`: Klav Cloud's
+    /// egress of the day.
+    pub fn with_tunnel_bytes(mut self, count: Arc<dyn Fn(usize) + Send + Sync>) -> Self {
+        self.tunnel_bytes = Some(count);
+        self
+    }
+
+    /// The tunnel byte counter, if any.
+    pub(crate) fn tunnel_bytes(&self) -> Option<Arc<dyn Fn(usize) + Send + Sync>> {
+        self.tunnel_bytes.clone()
+    }
+
+    /// How often a tunnel pings both sides.
+    pub(crate) fn tunnel_ping(&self) -> Duration {
+        *self
+            .tunnel_ping
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Another ping interval for tunnels (tests).
+    #[cfg(test)]
+    pub(crate) fn set_tunnel_ping(&self, every: Duration) {
+        *self
+            .tunnel_ping
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = every;
+    }
+
+    /// The port a tunnel's handshake goes to: 443, or the tests' fake
+    /// upstream.
+    pub(crate) fn tunnel_port(&self) -> u16 {
+        #[cfg(test)]
+        if let Some(port) = *self.tunnel_port.lock().unwrap_or_else(|e| e.into_inner()) {
+            return port;
+        }
+        443
+    }
+
+    /// Sends tunnels' handshakes to `port` instead of 443 (tests).
+    #[cfg(test)]
+    pub(crate) fn set_tunnel_port(&self, port: u16) {
+        *self.tunnel_port.lock().unwrap_or_else(|e| e.into_inner()) = Some(port);
+    }
+
+    /// A long-lived connection's slots: one of the proxy's (or the
+    /// account's) and one of the sandbox's own. `None` when either is
+    /// full.
+    pub(crate) fn take_long_lived(
+        &self,
+        sandbox: klav_core::ids::SandboxId,
+    ) -> Option<crate::tunnel::LongLived> {
+        self.long_lived.take(sandbox)
     }
 
     /// The MCP gateway's tables.
@@ -790,6 +906,11 @@ impl ProxyState {
         self
     }
 
+    /// The upstream timeout.
+    pub(crate) fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
     /// Sets the upstream timeout.
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout;
@@ -983,13 +1104,19 @@ impl ProxyState {
     /// the grant tells: the method or the path, when its rules for this
     /// credential and host allow others and never this one
     /// ([`outside_rules`]); otherwise the server's wide reason.
-    async fn why_denied(&self, profile: &Profile, method: &str, path: &str) -> NotAllowed {
+    async fn why_denied(
+        &self,
+        profile: &Profile,
+        host: &str,
+        method: &str,
+        path: &str,
+    ) -> NotAllowed {
         let session = self.session.read().await;
         let now = u64::try_from(klav_core_now_ms() / 1000).unwrap_or(0);
         outside_rules(
             &session.grant().payload.policy,
             profile.item,
-            &profile.upstream.host,
+            host,
             method,
             path,
             now,
@@ -998,9 +1125,10 @@ impl ProxyState {
     }
 
     /// Which issuers the server no longer counts (ADR 0036 E3.3), and
-    /// whether the account's `mcp_gateway` switch is on (ADR 0049 §9):
-    /// asked only while the grant names issuers or MCP profiles, under the
-    /// session's read lock. On an error the last answers stay.
+    /// whether the account's `mcp_gateway` (ADR 0049 §9) and
+    /// `proxy_tunnels` (ADR 0052 §10) switches are on: asked only while the
+    /// grant names issuers, MCP profiles or tunnels, under the session's
+    /// read lock. On an error the last answers stay.
     pub(crate) async fn refresh_gone_issuers(&self) -> Result<(), ClientError> {
         let session = self.session.read().await;
         let issuers = !session.grant().payload.issuers.is_empty();
@@ -1010,8 +1138,14 @@ impl ProxyState {
             .profiles
             .iter()
             .any(|p| p.mcp.is_some());
-        let (gone, gateway) = if !issuers && !mcp {
-            (Vec::new(), false)
+        let tunnels = session
+            .grant()
+            .payload
+            .profiles
+            .iter()
+            .any(|p| p.tunnel.is_some());
+        let (gone, gateway, tunnels_on) = if !issuers && !mcp && !tunnels {
+            (Vec::new(), false, false)
         } else {
             let res = session
                 .agent()
@@ -1026,12 +1160,15 @@ impl ProxyState {
             (
                 if issuers { me.gone_issuers } else { Vec::new() },
                 me.mcp_gateway == Some(true),
+                me.proxy_tunnels == Some(true),
             )
         };
         drop(session);
         *self.gone_issuers.lock().unwrap_or_else(|e| e.into_inner()) = gone;
         self.mcp_gateway
             .store(gateway, std::sync::atomic::Ordering::SeqCst);
+        self.proxy_tunnels
+            .store(tunnels_on, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }
@@ -1126,6 +1263,7 @@ fn judgeable_method(method: &str) -> bool {
 /// server's own key has no query: see `api.md` §8.7.)
 fn approval_key(
     profile: &Profile,
+    target: Target<'_>,
     method: &str,
     path: &str,
     query: Option<&str>,
@@ -1134,9 +1272,45 @@ fn approval_key(
 ) -> String {
     let mcp = mcp.map(|m| (m.tool, m.args, m.local_client));
     format!(
-        "{}\n{}\n{}\n{}\n{:?}\n{:?}\n{:?}",
-        profile.item, profile.upstream.host, method, path, query, sandbox, mcp
+        "{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}",
+        profile.item,
+        target.host(profile),
+        target.upgrade(),
+        method,
+        path,
+        query,
+        sandbox,
+        mcp
     )
+}
+
+/// Where an access is for: the profile's upstream (every call), or one of
+/// its tunnel hosts for a WebSocket handshake (ADR 0052 §3), which the
+/// server judges with `claims.upgrade`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target<'a> {
+    /// The profile's upstream host.
+    Upstream,
+    /// A WebSocket handshake to this tunnel host.
+    Tunnel(&'a str),
+}
+
+impl<'a> Target<'a> {
+    /// The host the access names.
+    pub(crate) fn host(self, profile: &'a Profile) -> &'a str {
+        match self {
+            Self::Upstream => &profile.upstream.host,
+            Self::Tunnel(host) => host,
+        }
+    }
+
+    /// The upgrade the access asks for.
+    pub(crate) fn upgrade(self) -> Option<klav_core::policy::Upgrade> {
+        match self {
+            Self::Upstream => None,
+            Self::Tunnel(_) => Some(klav_core::policy::Upgrade::Websocket),
+        }
+    }
 }
 
 /// What an MCP message adds to its access (ADR 0049 §5.4, §3.2): the tool
@@ -1230,7 +1404,7 @@ fn not_loopback(headers: &HeaderMap, port_ok: impl Fn(&[u8]) -> bool) -> bool {
 /// escaped after three decodings counts too: it cannot be judged. Only for
 /// this check: the query is forwarded as received. A body
 /// (`application/x-www-form-urlencoded`) is not inspected.
-fn query_names_method(query: &str) -> bool {
+pub(crate) fn query_names_method(query: &str) -> bool {
     query.split(['&', ';']).any(|pair| {
         let raw = pair.split('=').next().unwrap_or_default();
         let mut name = raw.as_bytes().to_vec();
@@ -1389,6 +1563,21 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
     if profile.mcp.is_some() {
         return crate::mcp::forward(state, parts, body, caller, profile).await;
     }
+    let path = path.to_owned();
+    forward_to(state, parts, body, &caller, &profile, &path).await
+}
+
+/// A call to `profile` once it is chosen, from its method on: mode (a)
+/// chose it by the first segment of the path, mode (b) by the channel's
+/// `CONNECT` ([`crate::tunnel`]). `path` is what goes upstream.
+pub(crate) async fn forward_to(
+    state: &ProxyState,
+    parts: axum::http::request::Parts,
+    body: Body,
+    caller: &Caller,
+    profile: &Profile,
+    path: &str,
+) -> Result<Response, ProxyError> {
     let method = parts.method.as_str().to_owned();
     if !judgeable_method(&method) {
         return Err(ProxyError::NotAllowed(NotAllowed::Policy));
@@ -1443,11 +1632,11 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
     .await
     .map_err(|e| state.body_refusal(e))?;
     permit.hold(held);
-    state.check_rates(&profile, caller.sandbox())?;
+    state.check_rates(profile, caller.sandbox())?;
     let sent = send_upstream(
         state,
-        &profile,
-        &caller,
+        profile,
+        caller,
         Outgoing {
             method: &method,
             path,
@@ -1485,29 +1674,36 @@ pub(crate) struct Sent {
     held: Held,
 }
 
-/// The server asked for the item (never cached), the sandbox checked
-/// again, the credential put in the profile's header, and the request
-/// sent; the answer's headers are back.
-pub(crate) async fn send_upstream(
+/// What one access gave besides the credential: the redactor holding its
+/// value, when the value came into memory and when the sandbox ends.
+pub(crate) struct Granted {
+    pub(crate) redactor: Redactor,
+    pub(crate) started: tokio::time::Instant,
+    pub(crate) expiry: Option<tokio::time::Instant>,
+}
+
+/// What an access is for.
+pub(crate) struct Asked<'a> {
+    pub(crate) method: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) query: Option<&'a str>,
+    pub(crate) mcp: Option<McpClaims<'a>>,
+    pub(crate) target: Target<'a>,
+}
+
+/// The server asked for the item (never cached), and the sandbox checked
+/// again: a call's or a tunnel handshake's authorization, before anything
+/// goes upstream. `cut` was registered before the server was asked.
+pub(crate) async fn authorize(
     state: &ProxyState,
     profile: &Profile,
     caller: &Caller,
-    out: Outgoing<'_>,
-    permit: Slots,
-    cut: crate::cuts::CutHandle,
-) -> Result<Sent, ProxyError> {
-    let Outgoing {
-        method,
-        path,
-        query,
-        url,
-        mut headers,
-        body,
-        mcp,
-    } = out;
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+) -> Result<(HeaderValue, Granted), ProxyError> {
     // A refusal comes back narrowed to the path or the method by
     // [`refused`], which logs the same decision it returns.
-    let item = match access(state, profile, method, path, query, caller.sandbox(), mcp).await {
+    let item = match access(state, profile, &asked, caller.sandbox()).await {
         Ok(item) => item,
         Err(e) => {
             state.cut_for(caller.sandbox(), &e).await;
@@ -1551,6 +1747,50 @@ pub(crate) async fn send_upstream(
     // Only the whole value, never a piece (T149, ADR 0036 E9).
     let redactor = Redactor::whole_values([secret.as_str()]);
     drop(secret);
+    Ok((
+        credential,
+        Granted {
+            redactor,
+            started,
+            expiry,
+        },
+    ))
+}
+
+/// The server asked for the item (never cached), the sandbox checked
+/// again, the credential put in the profile's header, and the request
+/// sent; the answer's headers are back.
+pub(crate) async fn send_upstream(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    out: Outgoing<'_>,
+    permit: Slots,
+    cut: crate::cuts::CutHandle,
+) -> Result<Sent, ProxyError> {
+    let Outgoing {
+        method,
+        path,
+        query,
+        url,
+        mut headers,
+        body,
+        mcp,
+    } = out;
+    let (credential, granted) = authorize(
+        state,
+        profile,
+        caller,
+        Asked {
+            method,
+            path,
+            query,
+            mcp,
+            target: Target::Upstream,
+        },
+        &cut,
+    )
+    .await?;
 
     headers.insert(
         header::ACCEPT_ENCODING,
@@ -1568,17 +1808,36 @@ pub(crate) async fn send_upstream(
         .body(body)
         .send();
     let mut cut = cut;
-    let sent = tokio::select! {
+    let (started, expiry) = (granted.started, granted.expiry);
+    let answer = tokio::select! {
         biased;
         reason = cut.cut() => return Err(cut_error(reason)),
         () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
-        sent = tokio::time::timeout_at(started + state.request_timeout, request) => sent,
+        answer = tokio::time::timeout_at(started + state.request_timeout, request) => answer,
     };
-    let res = match sent {
+    let res = match answer {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
         Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
     };
+    Ok(sent(state, profile, res, granted, permit, cut))
+}
+
+/// An upstream answer with what its body needs ([`respond`]): its
+/// redactor, its tally, and what the call holds until the body ends.
+pub(crate) fn sent(
+    state: &ProxyState,
+    profile: &Profile,
+    res: reqwest::Response,
+    granted: Granted,
+    permit: Slots,
+    cut: crate::cuts::CutHandle,
+) -> Sent {
+    let Granted {
+        redactor,
+        started,
+        expiry,
+    } = granted;
     let tally = Tally {
         profile: profile.name.clone(),
         count: 0,
@@ -1595,16 +1854,16 @@ pub(crate) async fn send_upstream(
         stream_max,
         stream_idle,
     };
-    Ok(Sent {
+    Sent {
         res,
         redactor,
         tally,
         held,
-    })
+    }
 }
 
 /// What a call in flight answers when it is cut before its answer starts.
-fn cut_error(reason: crate::cuts::CutReason) -> ProxyError {
+pub(crate) fn cut_error(reason: crate::cuts::CutReason) -> ProxyError {
     match reason {
         crate::cuts::CutReason::SandboxEnded => ProxyError::SandboxRevoked,
         crate::cuts::CutReason::Paused => ProxyError::AgentsPaused,
@@ -1612,7 +1871,7 @@ fn cut_error(reason: crate::cuts::CutReason) -> ProxyError {
 }
 
 /// Sleeps until `at`, or forever without one.
-async fn sleep_until_or_never(at: Option<tokio::time::Instant>) {
+pub(crate) async fn sleep_until_or_never(at: Option<tokio::time::Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
@@ -1736,13 +1995,17 @@ pub(crate) async fn read_body(
 async fn access(
     state: &ProxyState,
     profile: &Profile,
-    method: &str,
-    path: &str,
-    query: Option<&str>,
+    asked: &Asked<'_>,
     sandbox: Option<klav_core::ids::SandboxId>,
-    mcp: Option<McpClaims<'_>>,
 ) -> Result<Box<klav_core::model::Item>, ProxyError> {
-    let key = approval_key(profile, method, path, query, sandbox, mcp);
+    let Asked {
+        method,
+        path,
+        query,
+        mcp,
+        target,
+    } = *asked;
+    let key = approval_key(profile, target, method, path, query, sandbox, mcp);
     let waiting = state
         .pending
         .lock()
@@ -1759,9 +2022,17 @@ async fn access(
         let info = match waited {
             Ok(info) => info,
             Err(e) => {
-                return Err(
-                    refused(state, profile, method, path, sandbox, &e, Origin::Asked).await,
-                );
+                return Err(refused(
+                    state,
+                    profile,
+                    target,
+                    method,
+                    path,
+                    sandbox,
+                    &e,
+                    Origin::Asked,
+                )
+                .await);
             }
         };
         let forget = || {
@@ -1803,6 +2074,11 @@ async fn access(
             // the log.
             let in_grant = session.grant().items.contains_key(&profile.item);
             let mut call = profile.call(method, path, &seen.tags, sandbox);
+            if let Target::Tunnel(host) = target {
+                call.host = host;
+                call.upgrade = target.upgrade();
+                call.reason = "WebSocket tunnel from a sandbox";
+            }
             if let Some(m) = mcp {
                 call.mcp_tool = m.tool;
                 call.mcp_args = m.args;
@@ -1841,9 +2117,17 @@ async fn access(
                 // Only the grant: a call never waits for, or fails on, the
                 // list of gone issuers.
                 if let Err(e) = state.refresh_grant().await {
-                    return Err(
-                        refused(state, profile, method, path, sandbox, &e, Origin::Asked).await,
-                    );
+                    return Err(refused(
+                        state,
+                        profile,
+                        target,
+                        method,
+                        path,
+                        sandbox,
+                        &e,
+                        Origin::Asked,
+                    )
+                    .await);
                 }
             }
             Err(e) => {
@@ -1852,7 +2136,9 @@ async fn access(
                 } else {
                     Origin::NotInGrant
                 };
-                return Err(refused(state, profile, method, path, sandbox, &e, origin).await);
+                return Err(
+                    refused(state, profile, target, method, path, sandbox, &e, origin).await,
+                );
             }
         }
     }
@@ -1918,9 +2204,11 @@ enum Origin {
 /// explains is said to be for the path or the method
 /// ([`ProxyState::why_denied`]). The only place this narrowing happens, so
 /// the line and the answer are one decision.
+#[allow(clippy::too_many_arguments)]
 async fn refused(
     state: &ProxyState,
     profile: &Profile,
+    target: Target<'_>,
     method: &str,
     path: &str,
     sandbox: Option<klav_core::ids::SandboxId>,
@@ -1928,8 +2216,15 @@ async fn refused(
     origin: Origin,
 ) -> ProxyError {
     let answer = match map_client_error(e) {
-        ProxyError::NotAllowed(NotAllowed::ServerDenied) => {
-            ProxyError::NotAllowed(state.why_denied(profile, method, path).await)
+        // A handshake's refusal stays the server's wide one: the rules
+        // without `upgrades` never let one through, so "outside the path"
+        // would mislead.
+        ProxyError::NotAllowed(NotAllowed::ServerDenied) if target.upgrade().is_none() => {
+            ProxyError::NotAllowed(
+                state
+                    .why_denied(profile, target.host(profile), method, path)
+                    .await,
+            )
         }
         other => other,
     };
@@ -2061,7 +2356,7 @@ pub(crate) fn forwarded_headers(from: &HeaderMap, profile_header: &HeaderName) -
 
 /// Why a call to the provider failed, without its URL or anything else
 /// from the request.
-fn send_error(e: &reqwest::Error) -> Blocked {
+pub(crate) fn send_error(e: &reqwest::Error) -> Blocked {
     let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
     while let Some(err) = source {
         if err.downcast_ref::<RefusedAddress>().is_some() {
@@ -3044,17 +3339,55 @@ pub(crate) mod tests {
             },
             rate_per_minute: 60,
             mcp: None,
+            tunnel: None,
         };
         // A sandbox never reuses another's (or this machine's) approval.
         let one = klav_core::ids::SandboxId::generate();
         let two = klav_core::ids::SandboxId::generate();
+        let up = Target::Upstream;
         let keys = [
-            approval_key(&profile, "DELETE", "/v1/items/1", None, None, None),
-            approval_key(&profile, "DELETE", "/v1/items/1", Some(""), None, None),
-            approval_key(&profile, "DELETE", "/v1/items/1", Some("a=1"), None, None),
-            approval_key(&profile, "DELETE", "/v1/items/1", Some("a=2"), None, None),
-            approval_key(&profile, "DELETE", "/v1/items/1", None, Some(one), None),
-            approval_key(&profile, "DELETE", "/v1/items/1", None, Some(two), None),
+            approval_key(&profile, up, "DELETE", "/v1/items/1", None, None, None),
+            approval_key(&profile, up, "DELETE", "/v1/items/1", Some(""), None, None),
+            approval_key(
+                &profile,
+                up,
+                "DELETE",
+                "/v1/items/1",
+                Some("a=1"),
+                None,
+                None,
+            ),
+            approval_key(
+                &profile,
+                up,
+                "DELETE",
+                "/v1/items/1",
+                Some("a=2"),
+                None,
+                None,
+            ),
+            approval_key(&profile, up, "DELETE", "/v1/items/1", None, Some(one), None),
+            approval_key(&profile, up, "DELETE", "/v1/items/1", None, Some(two), None),
+            // A handshake never reuses a plain call's approval, nor one to
+            // another tunnel host (ADR 0052 §3).
+            approval_key(
+                &profile,
+                Target::Tunnel("api.example.com"),
+                "DELETE",
+                "/v1/items/1",
+                None,
+                None,
+                None,
+            ),
+            approval_key(
+                &profile,
+                Target::Tunnel("t.example.com"),
+                "DELETE",
+                "/v1/items/1",
+                None,
+                None,
+                None,
+            ),
         ];
         for (i, a) in keys.iter().enumerate() {
             for b in &keys[i + 1..] {

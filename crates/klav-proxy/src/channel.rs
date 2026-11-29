@@ -482,6 +482,12 @@ impl Drop for Ticket {
 /// to become bound; once bound, it checks every
 /// [`ChannelLimits::bound_recheck`] that the sandbox is still live, and
 /// closes when it is not.
+///
+/// A `CONNECT` it accepts (mode (b), ADR 0052 §1) turns it into a mode (b)
+/// connection: the same HTTP/1.1, with the same checks, over the upgraded
+/// stream ([`crate::tunnel`]). A WebSocket handshake there turns it into
+/// that tunnel's relay. All three run in this task, so the per-key cap,
+/// the sandbox checks and the stop hold for each of them.
 async fn connection(
     accepted: Accepted,
     peer: Peer,
@@ -489,9 +495,10 @@ async fn connection(
     state: Arc<ProxyState>,
     limits: ChannelLimits,
     ticket: Ticket,
-    mut stopped: watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
 ) {
-    let service = TowerToHyperService::new(
+    use hyper::service::Service as _;
+    let tower = TowerToHyperService::new(
         routes
             .layer(axum::Extension(ConnectInfo(peer)))
             .layer(axum::Extension(Arc::clone(&ticket.admission))),
@@ -504,71 +511,222 @@ async fn connection(
         .header_read_timeout(limits.header_read)
         .keep_alive(true)
         .half_close(true);
-    let served = http.serve_connection(TokioIo::new(accepted), service);
-    tokio::pin!(served);
-    // A key whose sandbox already ended connects as an unbound one (it
-    // learns `401` and goes); one that ends while connected is closed.
-    let mut bound = claims::is_bound(&state, &peer.key).await;
-    let ended_before =
-        !bound && claims::key_state(&state, &peer.key).await == claims::KeyState::Ended;
-    if bound {
-        ticket.bind();
-    }
-    // Bound or not, it looks every `bound_recheck`: a key that binds on
-    // this connection is then held to the bound rules at once.
-    let unbound_until = tokio::time::Instant::now() + limits.unbound_deadline;
-    let next_check = |bound: bool| {
-        let next = tokio::time::Instant::now() + limits.bound_recheck;
-        if bound { next } else { next.min(unbound_until) }
-    };
-    let check = tokio::time::sleep_until(next_check(bound));
-    tokio::pin!(check);
-    let close = Arc::clone(&ticket.close);
-    // Set once the connection was told to close: then it is cut at this
-    // instant whatever it is doing.
-    let mut cut: Option<tokio::time::Instant> = None;
-    loop {
-        let cut_at =
-            cut.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
-        tokio::select! {
-            done = served.as_mut() => {
-                if let Err(e) = done {
-                    tracing::debug!(addr = %peer.addr, error = %e, "channel connection closed");
+    let opened: Arc<std::sync::Mutex<Option<(hyper::upgrade::OnUpgrade, crate::tunnel::Opened)>>> =
+        Arc::default();
+    let outer = {
+        let tower = tower.clone();
+        let state = Arc::clone(&state);
+        let opened = Arc::clone(&opened);
+        hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+            let tower = tower.clone();
+            let state = Arc::clone(&state);
+            let opened = Arc::clone(&opened);
+            async move {
+                if req.method() != axum::http::Method::CONNECT {
+                    return tower.call(req).await;
                 }
-                return;
-            }
-            // Evicted for a newer unbound connection: closed like at
-            // shutdown, so an answer on its way (a claim's) still goes
-            // out within the grace. The claim itself runs apart and
-            // finishes anyway.
-            () = close.notified(), if cut.is_none() => {
-                served.as_mut().graceful_shutdown();
-                cut = Some(tokio::time::Instant::now() + limits.shutdown_grace);
-            }
-            () = &mut check, if cut.is_none() => {
-                let now_state = claims::key_state(&state, &peer.key).await;
-                let ended_here = now_state == claims::KeyState::Ended && !ended_before;
-                if now_state == claims::KeyState::Live {
-                    if !bound {
-                        bound = true;
-                        ticket.bind();
+                let chosen =
+                    crate::tunnel::connect(&state, &peer.key, req.uri(), req.headers()).await;
+                Ok(match chosen {
+                    Ok(target) => {
+                        let upgrade = hyper::upgrade::on(&mut req);
+                        *opened.lock().unwrap_or_else(|e| e.into_inner()) = Some((upgrade, target));
+                        crate::tunnel::connected()
                     }
-                    check.as_mut().reset(next_check(true));
-                } else if !bound && !ended_here && tokio::time::Instant::now() < unbound_until {
-                    check.as_mut().reset(next_check(false));
-                } else {
-                    tracing::debug!(addr = %peer.addr, was_bound = bound, "channel connection bound to no live sandbox: closed");
-                    served.as_mut().graceful_shutdown();
-                    cut = Some(tokio::time::Instant::now() + limits.shutdown_grace);
-                }
+                    Err(refused) => *refused,
+                })
             }
-            changed = stopped.changed(), if cut.is_none() => {
-                if changed.is_err() || *stopped.borrow() {
-                    served.as_mut().graceful_shutdown();
-                    cut = Some(tokio::time::Instant::now() + limits.shutdown_grace);
+        })
+    };
+    let mut guard = Guard::new(&state, peer, limits, &ticket, stopped).await;
+    let served = http
+        .serve_connection(TokioIo::new(accepted), outer)
+        .with_upgrades();
+    tokio::pin!(served);
+    if guard
+        .run(served.as_mut(), |s, _| s.graceful_shutdown())
+        .await
+        .is_none()
+    {
+        return;
+    }
+    // Mode (b): the stream after the `CONNECT`'s `200`.
+    let Some((upgrade, target)) = opened.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    if guard.cut.is_some() {
+        return;
+    }
+    let Ok(Ok(upgraded)) = tokio::time::timeout(limits.header_read, upgrade).await else {
+        return;
+    };
+    let target = Arc::new(target);
+    let relay: crate::tunnel::RelaySlot = Arc::default();
+    let inner = {
+        let relay = Arc::clone(&relay);
+        hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+            let tower = tower.clone();
+            let mode_b = crate::tunnel::ModeB {
+                opened: Arc::clone(&target),
+                uri: req.uri().clone(),
+                relay: Arc::clone(&relay),
+            };
+            async move {
+                if req.method() == axum::http::Method::CONNECT {
+                    return Ok(crate::errors::ProxyError::NotAllowed(
+                        crate::errors::NotAllowed::Malformed,
+                    )
+                    .into_response());
                 }
+                // The routes see `/`, which only their fallback serves (every
+                // route of the channel's own is under `/_klav/`), and the
+                // request's own URI goes with the connection's host.
+                *req.uri_mut() = axum::http::Uri::from_static("/");
+                req.extensions_mut().insert(mode_b);
+                tower.call(req).await
             }
-            () = tokio::time::sleep_until(cut_at), if cut.is_some() => return,
+        })
+    };
+    let served = http.serve_connection(upgraded, inner).with_upgrades();
+    tokio::pin!(served);
+    if guard
+        .run(served.as_mut(), |s, _| s.graceful_shutdown())
+        .await
+        .is_none()
+    {
+        return;
+    }
+    // A tunnel: its relay, until it ends or this connection must close.
+    let Some(pending) = relay.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    if guard.cut.is_some() {
+        return;
+    }
+    let (outside, told) = watch::channel(None);
+    let run = crate::tunnel::run(pending, told);
+    tokio::pin!(run);
+    guard
+        .run(run.as_mut(), |_, why| {
+            let _ = outside.send(Some(why));
+        })
+        .await;
+}
+
+/// What a channel connection checks while it serves, whatever it carries
+/// (plain HTTP, a mode (b) stream, a tunnel's relay).
+struct Guard<'a> {
+    state: Arc<ProxyState>,
+    peer: Peer,
+    limits: ChannelLimits,
+    ticket: &'a Ticket,
+    stopped: watch::Receiver<bool>,
+    bound: bool,
+    ended_before: bool,
+    unbound_until: tokio::time::Instant,
+    check: std::pin::Pin<Box<tokio::time::Sleep>>,
+    /// Set once the connection was told to close: then it is cut at this
+    /// instant whatever it is doing.
+    cut: Option<tokio::time::Instant>,
+}
+
+impl<'a> Guard<'a> {
+    async fn new(
+        state: &Arc<ProxyState>,
+        peer: Peer,
+        limits: ChannelLimits,
+        ticket: &'a Ticket,
+        stopped: watch::Receiver<bool>,
+    ) -> Guard<'a> {
+        // A key whose sandbox already ended connects as an unbound one (it
+        // learns `401` and goes); one that ends while connected is closed.
+        let bound = claims::is_bound(state, &peer.key).await;
+        let ended_before =
+            !bound && claims::key_state(state, &peer.key).await == claims::KeyState::Ended;
+        if bound {
+            ticket.bind();
+        }
+        // Bound or not, it looks every `bound_recheck`: a key that binds on
+        // this connection is then held to the bound rules at once.
+        let unbound_until = tokio::time::Instant::now() + limits.unbound_deadline;
+        let mut guard = Guard {
+            state: Arc::clone(state),
+            peer,
+            limits,
+            ticket,
+            stopped,
+            bound,
+            ended_before,
+            unbound_until,
+            check: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            cut: None,
+        };
+        let next = guard.next_check(bound);
+        guard.check.as_mut().reset(next);
+        guard
+    }
+
+    fn next_check(&self, bound: bool) -> tokio::time::Instant {
+        let next = tokio::time::Instant::now() + self.limits.bound_recheck;
+        if bound {
+            next
+        } else {
+            next.min(self.unbound_until)
+        }
+    }
+
+    /// Drives `work` to its end, or until the connection must close: then
+    /// `close` is called once (with why), and `work` gets
+    /// [`ChannelLimits::shutdown_grace`] before it is dropped (`None`).
+    async fn run<F: std::future::Future>(
+        &mut self,
+        mut work: std::pin::Pin<&mut F>,
+        mut close: impl FnMut(std::pin::Pin<&mut F>, crate::tunnel::Outside),
+    ) -> Option<F::Output> {
+        use crate::tunnel::Outside;
+        let notify = Arc::clone(&self.ticket.close);
+        loop {
+            let cut_at = self
+                .cut
+                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
+            let closing = self.cut.is_some();
+            tokio::select! {
+                done = work.as_mut() => return Some(done),
+                // Evicted for a newer unbound connection: closed like at
+                // shutdown, so an answer on its way (a claim's) still goes
+                // out within the grace. The claim itself runs apart and
+                // finishes anyway.
+                () = notify.notified(), if !closing => {
+                    close(work.as_mut(), Outside::Stopping);
+                    self.cut = Some(tokio::time::Instant::now() + self.limits.shutdown_grace);
+                }
+                () = self.check.as_mut(), if !closing => {
+                    let now_state = claims::key_state(&self.state, &self.peer.key).await;
+                    let ended_here = now_state == claims::KeyState::Ended && !self.ended_before;
+                    if now_state == claims::KeyState::Live {
+                        if !self.bound {
+                            self.bound = true;
+                            self.ticket.bind();
+                        }
+                        let next = self.next_check(true);
+                        self.check.as_mut().reset(next);
+                    } else if !self.bound && !ended_here && tokio::time::Instant::now() < self.unbound_until {
+                        let next = self.next_check(false);
+                        self.check.as_mut().reset(next);
+                    } else {
+                        tracing::debug!(addr = %self.peer.addr, was_bound = self.bound, "channel connection bound to no live sandbox: closed");
+                        close(work.as_mut(), Outside::Ended);
+                        self.cut = Some(tokio::time::Instant::now() + self.limits.shutdown_grace);
+                    }
+                }
+                changed = self.stopped.changed(), if !closing => {
+                    if changed.is_err() || *self.stopped.borrow() {
+                        close(work.as_mut(), Outside::Stopping);
+                        self.cut = Some(tokio::time::Instant::now() + self.limits.shutdown_grace);
+                    }
+                }
+                () = tokio::time::sleep_until(cut_at), if closing => return None,
+            }
         }
     }
 }
@@ -614,13 +772,13 @@ async fn claim(
         // Apart from the connection: a peer that goes away, or a
         // connection cut at its deadline, never leaves a claim half done.
         let sandbox = asked.sandbox_id;
-        let state = Arc::clone(&state);
+        let claimer = Arc::clone(&state);
         let bound =
-            tokio::spawn(async move { claims::claim(&state, sandbox, &secret, peer.key).await })
+            tokio::spawn(async move { claims::claim(&claimer, sandbox, &secret, peer.key).await })
                 .await
                 .map_err(|_| ChannelError::Store)??;
         admission.bind_key(&peer.key);
-        Ok(Json(bound).into_response())
+        Ok(Json(bound.with_hosts(&state)).into_response())
     };
     let answer = run.await;
     match &answer {
@@ -673,7 +831,7 @@ async fn status(
         // 5): the last answer the proxy had from the server, at most
         // `GRANT_REFRESH` old.
         Ok(_) if state.paused() => refusal(ChannelError::AgentsPaused),
-        Ok(bound) => Json(bound).into_response(),
+        Ok(bound) => Json(bound.with_hosts(&state)).into_response(),
         Err(e) => refusal(e),
     }
 }
@@ -702,7 +860,21 @@ async fn call(
     ConnectInfo(peer): ConnectInfo<Peer>,
     req: axum::extract::Request,
 ) -> Response {
+    let mode_b = req.extensions().get::<crate::tunnel::ModeB>().cloned();
     match claims::bound(&state, &peer.key).await {
+        Ok(bound) if mode_b.is_some() => {
+            let caller = crate::proxy::Caller::Sandbox {
+                bound,
+                key: peer.key,
+            };
+            crate::tunnel::serve(
+                &state,
+                req,
+                caller,
+                mode_b.unwrap_or_else(|| unreachable!()),
+            )
+            .await
+        }
         Ok(bound) => {
             crate::proxy::serve_call(
                 &state,
@@ -803,7 +975,7 @@ pub(crate) fn refusal_of(e: ChannelError) -> (u16, &'static str, &'static str) {
     (status.as_u16(), code(e), message)
 }
 
-fn refusal(e: ChannelError) -> Response {
+pub(crate) fn refusal(e: ChannelError) -> Response {
     let (status, message, next) = texts(e);
     let mut res = fixed(status, code(e), message, next);
     if e == ChannelError::Busy {

@@ -220,6 +220,32 @@ pub fn upstream_client_through(proxy: reqwest::Url) -> reqwest::Result<reqwest::
     .build()
 }
 
+/// The client the WebSocket tunnels' handshakes go through (ADR 0052 §4):
+/// [`upstream_client`]'s settings, HTTP/1.1 only, since an `Upgrade` is an
+/// HTTP/1.1 mechanism (another crate turning `http2` on in the same build
+/// must not make ALPN pick h2 for a handshake).
+pub fn tunnel_client() -> reqwest::Result<reqwest::Client> {
+    with_roots(base(GuardedResolver {
+        lookup: Arc::new(SystemLookup),
+        exempt: Vec::new(),
+    }))
+    .http1_only()
+    .build()
+}
+
+/// [`tunnel_client`] for Klav Cloud's enclave: through its bridge to the
+/// parent's egress port, as [`upstream_client_through`].
+#[cfg(feature = "enclave")]
+pub fn tunnel_client_through(proxy: reqwest::Url) -> reqwest::Result<reqwest::Client> {
+    with_roots(base(GuardedResolver {
+        lookup: Arc::new(SystemLookup),
+        exempt: Vec::new(),
+    }))
+    .http1_only()
+    .proxy(reqwest::Proxy::all(proxy)?)
+    .build()
+}
+
 /// Fails, with a message for the person, when the system has no root
 /// certificates: without them every provider would fail, and an empty
 /// store is never a reason to trust anything else.
@@ -255,6 +281,40 @@ pub(crate) fn test_client(
     base(GuardedResolver { lookup, exempt })
         .tls_certs_only([ca])
         .build()
+}
+
+/// [`test_client`] for the tunnels' handshakes: HTTP/1.1 only, as
+/// [`tunnel_client`].
+#[cfg(test)]
+pub(crate) fn test_tunnel_client(
+    lookup: Arc<dyn Lookup>,
+    exempt: Vec<IpAddr>,
+    ca_der: &[u8],
+) -> reqwest::Result<reqwest::Client> {
+    let ca = reqwest::Certificate::from_der(ca_der)?;
+    base(GuardedResolver { lookup, exempt })
+        .tls_certs_only([ca])
+        .http1_only()
+        .build()
+}
+
+/// [`test_tunnel_client`] through an egress proxy, as
+/// [`tunnel_client_through`] reaches providers from Klav Cloud's enclave:
+/// the proxy resolves the name, so no lookup runs here.
+#[cfg(all(test, feature = "nitro-parent"))]
+pub(crate) fn test_tunnel_client_through(
+    proxy: reqwest::Url,
+    ca_der: &[u8],
+) -> reqwest::Result<reqwest::Client> {
+    let ca = reqwest::Certificate::from_der(ca_der)?;
+    base(GuardedResolver {
+        lookup: Arc::new(SystemLookup),
+        exempt: Vec::new(),
+    })
+    .tls_certs_only([ca])
+    .http1_only()
+    .proxy(reqwest::Proxy::all(proxy)?)
+    .build()
 }
 
 #[cfg(test)]

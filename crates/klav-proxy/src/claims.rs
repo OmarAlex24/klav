@@ -196,6 +196,12 @@ pub struct Bound {
     pub profiles: Vec<String>,
     /// When it ends (Unix ms).
     pub expires_at: i64,
+    /// The hosts its forwarder opens through mode (b) (ADR 0052 §1): its
+    /// profiles' upstreams and tunnel hosts ([`crate::tunnel::hosts`]).
+    /// Filled only in the claim and status answers; an older forwarder
+    /// ignores it.
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
 impl Bound {
@@ -205,7 +211,14 @@ impl Bound {
             label: s.label.clone(),
             profiles: s.profiles.clone(),
             expires_at: s.expires_at,
+            hosts: Vec::new(),
         }
+    }
+
+    /// With its mode (b) hosts, for its forwarder.
+    pub(crate) fn with_hosts(mut self, state: &ProxyState) -> Self {
+        self.hosts = crate::tunnel::hosts(state, &self.profiles);
+        self
     }
 }
 

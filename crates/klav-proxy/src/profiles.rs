@@ -54,6 +54,39 @@ pub struct Profile {
     /// proxy forwards only that path and governs its JSON-RPC
     /// ([`crate::mcp`]).
     pub mcp: Option<McpEndpoint>,
+    /// Its WebSocket tunnels (`v: 5`, ADR 0052 §2): the hosts a sandbox
+    /// may open them to through mode (b), under which path, and for how
+    /// long.
+    pub tunnel: Option<Tunnel>,
+}
+
+/// What lets a [`Profile`] open WebSocket tunnels, ready to use.
+#[derive(Debug, Clone)]
+pub struct Tunnel {
+    /// The hosts, each exact or `*.base` for one label.
+    pub hosts: Vec<klav_core::policy::TunnelHost>,
+    /// The path a handshake must be under.
+    pub path_prefix: klav_core::policy::PathPrefix,
+    /// How long a tunnel may pass no data frame either way.
+    pub idle: std::time::Duration,
+    /// Longest a tunnel lives (never past its sandbox's expiry).
+    pub max: std::time::Duration,
+}
+
+impl Tunnel {
+    fn of(t: &klav_proto::agent::TunnelProfile) -> Self {
+        Self {
+            hosts: t.hosts.clone(),
+            path_prefix: t.path_prefix.clone(),
+            idle: std::time::Duration::from_secs(u64::from(t.idle_secs())),
+            max: std::time::Duration::from_secs(u64::from(t.max_secs())),
+        }
+    }
+
+    /// Whether `host` (lower case, no port) is one of its hosts.
+    pub fn has_host(&self, host: &str) -> bool {
+        self.hosts.iter().any(|t| t.matches(host))
+    }
 }
 
 /// What makes a [`Profile`] an MCP profile, ready to use.
@@ -140,10 +173,19 @@ impl Profiles {
                     upstream: Upstream { host, port },
                     rate_per_minute: p.rate(),
                     mcp,
+                    tunnel: p.tunnel.as_ref().map(Tunnel::of),
                 },
             );
         }
         Self { by_name }
+    }
+
+    /// These profiles (tests).
+    #[cfg(test)]
+    pub(crate) fn from_list(list: Vec<Profile>) -> Self {
+        Self {
+            by_name: list.into_iter().map(|p| (p.name.clone(), p)).collect(),
+        }
     }
 
     /// The profile called `name`.
@@ -194,8 +236,8 @@ impl Profile {
             mcp_tool: None,
             mcp_args: None,
             local_client: None,
-            // WebSocket handshakes come with the mode (b) relay (ADR 0052,
-            // layer 5).
+            // A WebSocket handshake sets it, with the tunnel's host
+            // ([`crate::tunnel`]).
             upgrade: None,
         }
     }
@@ -363,6 +405,7 @@ mod tests {
             },
             rate_per_minute: 60,
             mcp: None,
+            tunnel: None,
         }
     }
 

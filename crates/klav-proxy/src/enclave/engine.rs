@@ -99,6 +99,9 @@ pub struct EnclaveConfig {
     pub server_http: reqwest::Client,
     /// How the proxies reach providers.
     pub upstream: reqwest::Client,
+    /// How the proxies open WebSocket tunnels (HTTP/1.1 only, through the
+    /// same egress: [`crate::net::tunnel_client_through`]).
+    pub tunnels: reqwest::Client,
     /// Each account's quotas.
     pub limits: QuotaLimits,
     /// Each account's channel limits.
@@ -446,7 +449,13 @@ impl Enclave {
             ),
             None => (crate::sandboxes::Sandboxes::in_memory(clock), None, 0),
         };
-        let state = ProxyState::new(session, self.config.upstream.clone(), local_port);
+        let quotas = Arc::clone(&account.quotas);
+        let state = ProxyState::new(session, self.config.upstream.clone(), local_port)
+            .with_tunnel_client(self.config.tunnels.clone())
+            // The account's tunnels at once, and their bytes, both ways,
+            // against its egress of the day (ADR 0052 §4).
+            .with_long_lived_cap(limits.tunnels)
+            .with_tunnel_bytes(Arc::new(move |n| quotas.count_egress(n)));
         let state = match heartbeats {
             Some(heartbeats) => state.with_heartbeats(heartbeats),
             None => state,

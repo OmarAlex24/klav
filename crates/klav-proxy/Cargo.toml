@@ -51,7 +51,9 @@ clap = { version = "4.6", features = ["derive", "env"] }
 # The enclave's API encodings (base64url, hex); already in the tree
 # through klav-core and klav-proto.
 data-encoding = { version = "2.11", optional = true }
-futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+# `sink`: the WebSocket relay writes frames to both sides (ADR 0052 §4);
+# `tokio-tungstenite` already turns it on, so no crate is added.
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 # The channel's own HTTP/1.1 loop, with a timer for the head and idle
 # deadlines that `axum::serve` does not set (both already locked through
 # axum and reqwest).
@@ -61,6 +63,11 @@ hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 # memory measures of ADR 0044 §3 (`setrlimit`, `mlockall`, and
 # `prctl::set_dumpable` on Linux). None of the three brings in a crate.
 nix = { version = "0.31", default-features = false, features = ["user", "resource", "mman", "process"] }
+# The WebSocket codec of the tunnels (ADR 0052 §4, §11): frames, masking
+# and the caps, over the proxy's own upgraded connections. Not
+# cryptographic: its SHA-1 is `Sec-WebSocket-Accept` framing, and TLS stays
+# the proxy's own `rustls`. Already locked through `klav-sdk`.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 # Upstream TLS: rustls with the aws-lc-rs provider and the platform verifier
 # (ADR 0011), as every Klav client. No redirects, no proxies from the
 # environment, and a resolver that refuses non-public addresses.

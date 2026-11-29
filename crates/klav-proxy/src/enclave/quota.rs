@@ -9,6 +9,7 @@
 //! | Request body (32 MiB) | [`enforce`] by `Content-Length`; the state's body limit for one sent in chunks | `413 klav_upstream_blocked` |
 //! | Egress bytes per day (2 GiB, up and down) | [`enforce`] | `429 klav_rate_limited` until the day rolls |
 //! | Concurrent SSE streams (8, each ≤ 1 h) | [`enforce`] | the oldest stream closes |
+//! | Concurrent WebSocket tunnels (16, ADR 0052 §4) | [`crate::proxy::ProxyState::with_long_lived_cap`] | `429 klav_rate_limited` on the handshake; their bytes count toward the egress |
 //! | Concurrent upstream calls (32) | [`crate::proxy::ProxyState::with_account_budget`] | waits its turn up to `queue_wait` (5 s), then `503 klav_proxy_backlog` |
 //! | Request bodies held in memory (64 MiB) | [`crate::proxy::ProxyState::with_account_budget`] | `503 klav_proxy_backlog` |
 //!
@@ -49,6 +50,9 @@ pub struct QuotaLimits {
     pub egress_bytes_per_day: u64,
     /// Open SSE streams.
     pub sse_streams: usize,
+    /// Open WebSocket tunnels (ADR 0052 §4): one over it is refused with
+    /// `429 klav_rate_limited`; their bytes count toward the egress.
+    pub tunnels: usize,
     /// Longest an SSE stream stays open.
     pub sse_max: Duration,
     /// Calls to providers at once.
@@ -67,6 +71,7 @@ impl Default for QuotaLimits {
             max_body: 32 * 1024 * 1024,
             egress_bytes_per_day: 2 * 1024 * 1024 * 1024,
             sse_streams: 8,
+            tunnels: 16,
             sse_max: Duration::from_secs(60 * 60),
             upstream_calls: 32,
             queue_wait: Duration::from_secs(5),

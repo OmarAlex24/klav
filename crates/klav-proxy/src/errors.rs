@@ -12,6 +12,10 @@ use serde_json::json;
 /// The header that marks an answer as the proxy's.
 pub const KLAV_ERROR: &str = "klav-error";
 
+/// Seconds a sandbox over its tunnels waits before retrying.
+const TUNNELS_FULL_RETRY: u64 = 5;
+const TUNNELS_FULL_RETRY_TEXT: &str = "5";
+
 /// What went wrong, in the closed list of ADR 0036 §10
 /// (`klav_proxy_unreachable` is the forwarder's).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +67,13 @@ pub enum ProxyError {
     /// Klav Cloud's proxy (ADR 0051 §3.3): a request body over the
     /// account's limit, also one sent in chunks without `Content-Length`.
     BodyTooLarge,
+    /// Mode (b) (ADR 0052 §1): the request's `Host` is not the host its
+    /// connection was opened to with `CONNECT` (`421`, T286).
+    Misdirected,
+    /// The sandbox, or the proxy (the account, on Klav Cloud's proxy),
+    /// already holds as many WebSocket tunnels as it may at once (ADR 0052
+    /// §4): `429 klav_rate_limited`.
+    TunnelsFull,
     /// Klav Cloud's proxy (ADR 0051 §3.3): the account holds as many calls
     /// to providers, or as many bytes of request bodies, as it may at once.
     Backlog {
@@ -164,6 +175,24 @@ pub enum NotAllowed {
     /// The same: some rules allow this method, others this path, none
     /// both together.
     OutsideMethodOnPath,
+    /// Mode (b) (ADR 0052 §1): a `CONNECT` to a host that is none of the
+    /// sandbox's profiles' hosts (its upstreams and tunnel hosts), or to
+    /// one on another port.
+    NotSandboxHost,
+    /// Mode (b): two of the sandbox's profiles name the `CONNECT` host, so
+    /// the proxy cannot tell which credential goes there.
+    AmbiguousHost,
+    /// Mode (b): an MCP profile is served only at its base URL, mode (a).
+    McpBaseUrlOnly,
+    /// The account's `proxy_tunnels` switch is off, or this proxy has no
+    /// way to open tunnels (ADR 0052 §10).
+    TunnelsOff,
+    /// A request to a tunnel host that is not a WebSocket handshake under
+    /// its path: a tunnel host is never an API host (ADR 0052 §3).
+    TunnelOnly,
+    /// `Upgrade: websocket` to an API host: only a tunnel host takes one
+    /// (ADR 0052 §3, T288).
+    UpgradeRefused,
 }
 
 /// Why the provider's answer was blocked.
@@ -184,6 +213,10 @@ pub enum Blocked {
     /// An MCP server answered `401`: it wants an OAuth sign-in, which
     /// Klav doesn't support yet (ADR 0049 §4).
     OAuthOnly,
+    /// A WebSocket handshake answer the proxy does not take (ADR 0052 §4):
+    /// a wrong `Sec-WebSocket-Accept`, an extension, or a protocol the
+    /// tool did not offer.
+    Handshake,
 }
 
 impl ProxyError {
@@ -205,6 +238,8 @@ impl ProxyError {
             Self::McpRefused(_) => "klav_mcp_refused",
             Self::BodyTooLarge => "klav_upstream_blocked",
             Self::Backlog { .. } => "klav_proxy_backlog",
+            Self::Misdirected => "klav_not_allowed",
+            Self::TunnelsFull => "klav_rate_limited",
         }
     }
 
@@ -227,6 +262,8 @@ impl ProxyError {
             Self::McpRefused(_) => StatusCode::BAD_REQUEST,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Backlog { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
+            Self::TunnelsFull => StatusCode::TOO_MANY_REQUESTS,
         }
     }
 
@@ -295,6 +332,33 @@ impl ProxyError {
             Self::McpSessionUnknown => {
                 "Klav's credential proxy does not know this MCP session for this caller: start a new session."
             }
+            Self::NotAllowed(NotAllowed::NotSandboxHost) => {
+                "This host is not one of this sandbox's credential hosts, so Klav's credential proxy does not open it."
+            }
+            Self::NotAllowed(NotAllowed::AmbiguousHost) => {
+                "Two of this sandbox's credentials name this host, so Klav's credential proxy cannot tell which one goes there."
+            }
+            Self::NotAllowed(NotAllowed::McpBaseUrlOnly) => {
+                "This host belongs to an MCP profile, which Klav's credential proxy serves only at its base URL (KLAV_FORWARD_<PROFILE>_URL), never through HTTPS_PROXY."
+            }
+            Self::NotAllowed(NotAllowed::TunnelsOff) => {
+                "WebSocket tunnels are off: the person has not turned them on for this account, or this credential proxy cannot open them yet."
+            }
+            Self::NotAllowed(NotAllowed::TunnelOnly) => {
+                "This host is a WebSocket tunnel host: Klav's credential proxy takes only a WebSocket handshake there (GET with Upgrade: websocket, no body) under the tunnel's path."
+            }
+            Self::NotAllowed(NotAllowed::UpgradeRefused) => {
+                "Klav's credential proxy opens a WebSocket only to a tunnel host the person signed, never to an API host."
+            }
+            Self::Misdirected => {
+                "This request's Host is not the host its connection was opened to (CONNECT), so Klav's credential proxy refused it."
+            }
+            Self::TunnelsFull => {
+                "This sandbox, or this credential proxy, already holds as many WebSocket tunnels as it may at once."
+            }
+            Self::UpstreamBlocked(Blocked::Handshake) => {
+                "The provider's answer to the WebSocket handshake is not one Klav's credential proxy takes (an extension, a protocol the tool did not offer, or a wrong accept key)."
+            }
             Self::UpstreamBlocked(Blocked::OAuthOnly) => {
                 "This MCP server needs an OAuth sign-in, which Klav doesn't support yet; use an API key if the vendor offers one."
             }
@@ -355,6 +419,9 @@ impl ProxyError {
             Self::RateLimited { .. } => {
                 "Wait retry_after seconds before the next call. Do not retry in a loop."
             }
+            Self::TunnelsFull => {
+                "Close a WebSocket tunnel you no longer use, or wait retry_after seconds, then retry once. Do not retry in a loop."
+            }
             Self::Backlog { .. } => {
                 "Wait retry_after seconds, then retry once. Do not retry in a loop."
             }
@@ -399,6 +466,7 @@ impl IntoResponse for ProxyError {
             Self::RateLimited { retry_after } | Self::Backlog { retry_after, .. } => {
                 body["retry_after"] = json!(retry_after);
             }
+            Self::TunnelsFull => body["retry_after"] = json!(TUNNELS_FULL_RETRY),
             _ => {}
         }
         let mut res = (self.status(), Json(body)).into_response();
@@ -408,6 +476,12 @@ impl IntoResponse for ProxyError {
             && let Ok(v) = HeaderValue::from_str(&retry_after.to_string())
         {
             res.headers_mut().insert("retry-after", v);
+        }
+        if self == ProxyError::TunnelsFull {
+            res.headers_mut().insert(
+                "retry-after",
+                HeaderValue::from_static(TUNNELS_FULL_RETRY_TEXT),
+            );
         }
         res
     }
@@ -442,9 +516,13 @@ mod tests {
                 retry_after: 1,
                 why: Backlog::Memory,
             },
+            ProxyError::Misdirected,
+            ProxyError::TunnelsFull,
+            ProxyError::NotAllowed(NotAllowed::TunnelOnly),
+            ProxyError::UpstreamBlocked(Blocked::Handshake),
         ];
         let statuses = [
-            503, 423, 403, 403, 409, 403, 429, 502, 401, 401, 413, 503, 503,
+            503, 423, 403, 403, 409, 403, 429, 502, 401, 401, 413, 503, 503, 421, 429, 403, 502,
         ];
         for (e, status) in all.into_iter().zip(statuses) {
             let code = e.code();
