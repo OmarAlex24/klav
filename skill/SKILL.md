@@ -2,7 +2,7 @@
 name: klav
 description: Use the person's Klav vault to log in to sites, run commands with API keys and write config files without ever seeing the secrets. Use whenever a task needs a password, API key, token, TOTP code, card or a `.env`/key file, needs credentials in a sandbox, VM, container or CI runner, or mentions Klav, `klav://` references, `klav.toml`, `klav sandbox` or `klav-forward`.
 metadata:
-  klav-skill-version: "0.3.6"
+  klav-skill-version: "0.3.7"
 ---
 
 # Klav: secrets you use without seeing
@@ -12,7 +12,7 @@ own identity and a grant the person approved: a set of projects and a policy
 (`allow`, `ask`, `deny` per permission). Every action is checked by that
 policy, needs a reason, and is written to an audit log the person reads.
 
-Inside a sandbox, read [Sandboxes](#sandboxes) first: never connect to Klav there.
+Inside a sandbox, read [Sandboxes](#sandboxes) first: use the `klav-sandbox` tools there, never `klav`.
 
 You may not be connected yet. If you have no Klav tools (`search_items` and
 the rest of `klav mcp`) and `klav agent status` finds no agent, read
@@ -117,7 +117,9 @@ paste one. Klav's credential proxy adds the token to each call instead.
   never breaks a sandbox that works. Then `klav-forward up --daemon`
   claims the sandbox, says its forwarder already runs, or refuses a
   package already used there (a new sandbox then needs
-  `klav sandbox start`). They hold no secrets. They need a
+  `klav sandbox start`). When the proxy serves it, the last two lines
+  register `klav-forward mcp` as the `klav-sandbox` MCP server with Claude
+  Code and Codex, where installed. They hold no secrets. They need a
   `klav-forward` as new as this `klav`: an older one stops the script
   with a usage error before `klav-forward up`, and the package is not
   spent.
@@ -127,10 +129,19 @@ paste one. Klav's credential proxy adds the token to each call instead.
   the person what they lose and how to set one up, as its message says,
   and stop. Never fall back to copying keys. If the code can run here,
   offer to run it here instead.
-- **Inside a sandbox** (`klav-forward status` answers), never connect or
-  register with Klav. Errors arrive with a `Klav-Error` header (`error`,
-  `message`, `next`): tell the person the `message` as it is and follow
-  `next`, without retrying in a loop or looking for the token elsewhere.
+- **Inside a sandbox** (`klav-forward status` answers), never run `klav`
+  and never connect or register with Klav: there is no Klav key there, and
+  you need none. Use the `klav-sandbox` tools instead: `sandbox_info` lists
+  what this sandbox may use, with each profile's local URL, its rules
+  (what goes through, what asks the person first, what is refused), the
+  Postgres URLs and the client lines of each remote MCP server. Without
+  those tools, `klav-forward env` gives the local URLs. A sandbox sees only
+  its own profiles and cannot search or read the vault: a profile it
+  lacks, or a new MCP, Postgres or tunnel profile, needs a new sandbox from
+  whoever started this one. Errors arrive with a `Klav-Error` header
+  (`error`, `message`, `next`): tell the person the `message` as it is and
+  follow `next`, without retrying in a loop or looking for the token
+  elsewhere.
   `klav_forward_already_claimed` means the package was already used:
   tell the person, and ask whoever started the sandbox for a new one.
 

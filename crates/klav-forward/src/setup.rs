@@ -419,6 +419,56 @@ pub fn profile_variable(profile: &str) -> Option<String> {
     })
 }
 
+/// The name `klav-forward mcp` is registered under in the sandbox's MCP
+/// clients (ADR 0053 §4 and §11, choice 1): never `klav`, the local
+/// server, whose tools are different.
+pub const SANDBOX_MCP_NAME: &str = "klav-sandbox";
+
+/// The setup lines that register `klav-forward mcp` (ADR 0053 §4), after
+/// `klav sandbox start`'s others, when the proxy serves the sandbox's view.
+/// Each runs its client's own CLI where it is installed, never editing a
+/// config file (ADR 0036 §7, decision 6 of 2026-11-19), and exits 0 when
+/// the client is not there. `claude mcp add` refuses a name that exists,
+/// so the line removes it first; `codex mcp add` replaces it. Run twice,
+/// they leave one entry. Checked with Claude Code 2.1.332 and Codex
+/// 0.166.0 on 2026-11-29 (ADR 0053 §13): both start the server and list
+/// its tool.
+pub const SANDBOX_MCP_SETUP: [&str; 2] = [
+    "if command -v claude >/dev/null 2>&1; then claude mcp remove --scope user klav-sandbox >/dev/null 2>&1 || true; claude mcp add --scope user klav-sandbox -- klav-forward mcp; fi",
+    "if command -v codex >/dev/null 2>&1; then codex mcp add klav-sandbox -- klav-forward mcp; fi",
+];
+
+/// The two client lines of a remote MCP profile (ADR 0049 §7, one entry
+/// per server): `url` is what goes between the double quotes, such as
+/// `$KLAV_FORWARD_MAPLE_URL/mcp` (`klav sandbox start`) or
+/// `http://127.0.0.1:8790/maple/mcp` (`sandbox_info`, ADR 0053 §6). The
+/// caller checks that `profile` and `url` are safe in a shell line as they
+/// are ([`profile_variable`], [`shell_safe_path`]).
+/// - Claude Code gets the placeholder bearer, which the proxy drops and
+///   replaces with the real one, so it never takes an answer for a sign-in
+///   request; the line removes an entry of that name first.
+/// - Codex takes a bearer only from a variable, so its entry has none.
+pub fn mcp_client_lines(profile: &str, url: &str) -> [String; 2] {
+    [
+        format!(
+            "if command -v claude >/dev/null 2>&1; then claude mcp remove --scope user {profile} >/dev/null 2>&1 || true; claude mcp add --transport http --scope user {profile} \"{url}\" --header \"Authorization: Bearer klav-placeholder\"; fi"
+        ),
+        format!(
+            "if command -v codex >/dev/null 2>&1; then codex mcp add {profile} --url \"{url}\"; fi"
+        ),
+    ]
+}
+
+/// Whether an MCP endpoint goes into a shell line as it is: `/` and then
+/// only letters, digits and `/ . _ - ~` (the same rule as
+/// `klav_client::proxy_admin::shell_safe_path`).
+pub fn shell_safe_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~'))
+}
+
 /// The shell lines of mode (a): the forwarder's URL and each profile's
 /// base URL. No secret: the URLs are of `127.0.0.1`.
 pub fn env_lines(port: u16, profiles: &[String]) -> String {

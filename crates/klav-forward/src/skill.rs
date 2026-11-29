@@ -72,6 +72,10 @@ pub(crate) const PUBLISHED: &[(&str, &str)] = &[
         "0.3.6",
         "8f4600380646e5135b1deb1a54dc531aa4d45e53b146fd6235883ea385a926d0",
     ),
+    (
+        "0.3.7",
+        "02293270cfb5d33cc9bfaee69c9248d584b6d41eaa540b2f5e6d79c66620617f",
+    ),
 ];
 
 /// The skill folders of the sandbox's user, relative to its home.
@@ -211,6 +215,22 @@ mod tests {
         assert_eq!(
             PUBLISHED.last().map(|(_, h)| *h),
             Some(sha256(SKILL.as_bytes()).as_str())
+        );
+    }
+
+    /// ADR 0053 §4: the skill sends a sandboxed agent to the `klav-sandbox`
+    /// server and its `sandbox_info`, which `klav-forward mcp` lists.
+    #[test]
+    fn the_sandbox_tool_the_skill_names_is_klav_forward_mcps() {
+        assert!(SKILL.contains("`klav-sandbox`"));
+        assert!(SKILL.contains("`sandbox_info`"));
+        let tools = klav_forward::mcp::tools();
+        assert!(
+            tools
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|t| t["name"] == "sandbox_info")
         );
     }
 
