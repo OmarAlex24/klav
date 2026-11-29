@@ -21310,6 +21310,310 @@
           }
         }
       }
+    },
+    "Read session": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sesión de lectura"
+          }
+        }
+      }
+    },
+    "Write": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escritura"
+          }
+        }
+      }
+    },
+    "DDL": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DDL"
+          }
+        }
+      }
+    },
+    "Admin": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Administración"
+          }
+        }
+      }
+    },
+    "pg-class-unknown": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconocida"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Open a read session on the database %@": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir una sesión de lectura en la base de datos %@"
+          }
+        }
+      }
+    },
+    "Run a statement on the database %@": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutar una sentencia en la base de datos %@"
+          }
+        }
+      }
+    },
+    "From %@ (according to the proxy)": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desde %@ (según el proxy)"
+          }
+        }
+      }
+    },
+    "1 parameter": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 parámetro"
+          }
+        }
+      }
+    },
+    "%lld parameters": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld parámetros"
+          }
+        }
+      }
+    },
+    "%lld bytes": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld bytes"
+          }
+        }
+      }
+    },
+    "This statement is over 64 KiB, too large to show whole, so it can’t be approved. Deny it, and ask the agent to split it.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta sentencia pasa de 64 KiB y no cabe entera en pantalla, así que no se puede aprobar. Deniégala y pídele al agente que la divida."
+          }
+        }
+      }
+    },
+    "The exact SQL is missing or isn’t the statement this request names. Something changed it on the way, so it can’t be approved. Deny it.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta el SQL exacto o no es la sentencia que nombra esta solicitud. Algo lo cambió por el camino, así que no se puede aprobar. Deniégala."
+          }
+        }
+      }
+    },
+    "Approve once: this one session.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobar una vez: solo esta sesión."
+          }
+        }
+      }
+    },
+    "Approve once: only this statement, with these exact parameters. Sent again with any change, it asks you again.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobar una vez: solo esta sentencia, con estos parámetros exactos. Si vuelve con cualquier cambio, te pregunta otra vez."
+          }
+        }
+      }
+    },
+    "Approve 15 min: read sessions on this database, from this sandbox, for 15 minutes.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobar 15 min: sesiones de lectura en esta base de datos, desde este sandbox, durante 15 minutos."
+          }
+        }
+      }
+    },
+    "Approve 15 min: any %@ statement on this database, from this sandbox, for 15 minutes.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobar 15 min: cualquier sentencia %@ en esta base de datos, desde este sandbox, durante 15 minutos."
+          }
+        }
+      }
+    },
+    "Admin and unknown statements ask every time.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las sentencias de administración y las desconocidas preguntan siempre."
+          }
+        }
+      }
+    },
+    "Let read sessions open on %@ for 15 minutes": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que se abran sesiones de lectura en %@ durante 15 minutos"
+          }
+        }
+      }
+    },
+    "Open one read session on %@": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir una sesión de lectura en %@"
+          }
+        }
+      }
+    },
+    "Let %@ statements run on %@ for 15 minutes": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que se ejecuten sentencias %@ en %@ durante 15 minutos"
+          }
+        }
+      }
+    },
+    "Approve one %@ statement on %@": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobar una sentencia %@ en %@"
+          }
+        }
+      }
+    },
+    "opened a session on %@": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "abrió una sesión en %@"
+          }
+        }
+      }
+    },
+    "ran %@": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ejecutó %@"
+          }
+        }
+      }
+    },
+    "This statement can’t be approved that way. Nothing was approved.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta sentencia no se puede aprobar así. No se aprobó nada."
+          }
+        }
+      }
+    },
+    "SQL statement": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentencia SQL"
+          }
+        }
+      }
+    },
+    "The SQL is the agent’s word, through your proxy, checked against what you sign.": {
+      "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El SQL es la palabra del agente, a través de tu proxy, comprobada contra lo que firmas."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

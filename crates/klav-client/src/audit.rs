@@ -2317,6 +2317,22 @@ pub struct LogLine {
     /// proxy signed it: only when its claims keep their rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<crate::agents::TunnelClaim>,
+    /// The Postgres session or statement a proxied call named (ADR 0052
+    /// §9.6), as the proxy signed it: database, class and verbs, never SQL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg: Option<crate::pg_approval::PgClaim>,
+}
+
+/// The Postgres claims an `agent.access` event's signed body names (ADR
+/// 0052 §9.6).
+fn pg_of(e: &AuditEvent) -> Option<crate::pg_approval::PgClaim> {
+    let body = e
+        .agent_proof
+        .as_ref()
+        .filter(|_| e.action == "agent.access")
+        .and_then(|p| p.body.as_ref())?;
+    let req = serde_json::from_slice::<AccessRequest>(body.as_bytes()).ok()?;
+    crate::pg_approval::pg_claim(req.permission, &req.claims, req.local_client.as_deref())
 }
 
 /// The tunnel an `agent.access` event's signed body names (ADR 0052 §3).
@@ -2944,6 +2960,7 @@ impl Unlocked {
                 local_client,
                 sandbox: sandbox_of(e),
                 tunnel: tunnel_of(e),
+                pg: pg_of(e),
             };
             if filter.keeps(&line) {
                 out.push(line);
@@ -3097,6 +3114,7 @@ mod tests {
     #[test]
     fn the_filters_of_a_line_and_the_status() {
         let mut line = LogLine {
+            pg: None,
             tunnel: None,
             seq: 3,
             at: 1,
@@ -5434,6 +5452,7 @@ mod tests {
     #[test]
     fn a_security_card_is_never_decided() {
         let view = |security: Option<String>| crate::agents::ApprovalView {
+            pg: None,
             tunnel: None,
             id: ApprovalId::generate(),
             status: klav_proto::agent::ApprovalStatus::Pending,

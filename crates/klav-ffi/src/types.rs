@@ -553,6 +553,72 @@ pub struct ApprovalItem {
     pub tunnel_host: Option<String>,
     #[uniffi(default = None)]
     pub tunnel_path: Option<String>,
+    /// A Postgres session or statement through the credential proxy (ADR
+    /// 0052 §9.6): the claims, and the exact SQL opened from its sealed
+    /// blob and checked against the digest the person signs, or why it
+    /// can't be shown.
+    #[uniffi(default = None)]
+    pub pg: Option<PgApprovalItem>,
+}
+
+/// A Postgres approval as a card shows it (ADR 0052 §9.6). Its `Debug`
+/// shows only sizes: the statement and parameters are the person's to see,
+/// not a log's.
+#[derive(Clone, uniffi::Record)]
+pub struct PgApprovalItem {
+    /// The database the proxy names.
+    pub database: String,
+    /// `write`, `ddl`, `admin` or `unknown`; `None` for a session's access.
+    pub sql_class: Option<String>,
+    /// The leading verbs, from a closed vocabulary (`DELETE`, `DROP TABLE`).
+    pub verbs: Vec<String>,
+    /// `session`, `shown`, `too_large` (over 64 KiB, deny only), `tampered`
+    /// (missing, unreadable or not the statement the approval names: deny
+    /// only) or `closed` (decided).
+    pub state: String,
+    /// The exact statement with control, bidi and zero-width characters
+    /// shown as `⟨U+XXXX⟩`; only when `shown`.
+    pub sql: Option<String>,
+    /// Each parameter, escaped: `NULL`, `'text'` or `binary, n bytes: 0x…`.
+    pub params: Vec<String>,
+    /// How many parameters.
+    pub param_count: u32,
+    /// The statement's length in bytes.
+    pub statement_len: u32,
+    /// «Approve once» may be offered.
+    pub can_approve: bool,
+    /// «Approve 15 min» may be offered: never for `admin` or `unknown`.
+    pub can_lease: bool,
+}
+
+impl std::fmt::Debug for PgApprovalItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgApprovalItem")
+            .field("sql_class", &self.sql_class)
+            .field("state", &self.state)
+            .field("sql_len", &self.sql.as_ref().map(String::len))
+            .field("params", &self.params.len())
+            .field("can_approve", &self.can_approve)
+            .field("can_lease", &self.can_lease)
+            .finish()
+    }
+}
+
+impl From<klav_client::pg_approval::PgApproval> for PgApprovalItem {
+    fn from(p: klav_client::pg_approval::PgApproval) -> Self {
+        Self {
+            database: p.database,
+            sql_class: p.class.map(|c| c.as_str().to_owned()),
+            verbs: p.verbs,
+            state: p.state.as_str().to_owned(),
+            sql: p.sql,
+            params: p.params,
+            param_count: p.param_count,
+            statement_len: p.statement_len,
+            can_approve: p.can_approve,
+            can_lease: p.can_lease,
+        }
+    }
 }
 
 /// The running task an approval request falls outside of (ADR 0021 §6).

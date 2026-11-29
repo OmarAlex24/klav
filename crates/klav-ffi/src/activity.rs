@@ -115,6 +115,15 @@ pub struct LogEntryInfo {
     pub tunnel_host: Option<String>,
     #[uniffi(default = None)]
     pub tunnel_path: Option<String>,
+    /// A Postgres session or statement a proxied call named (ADR 0052
+    /// §9.6), as the proxy signed it: the database, the class (`None` for
+    /// a session) and the verbs. Never SQL: the log has none.
+    #[uniffi(default = None)]
+    pub pg_database: Option<String>,
+    #[uniffi(default = None)]
+    pub pg_class: Option<String>,
+    #[uniffi(default = [])]
+    pub pg_verbs: Vec<String>,
 }
 
 /// How an agent's use went, for the app to say in words.
@@ -249,11 +258,21 @@ pub(crate) fn log_entry(l: LogLine, names: &McpNames) -> LogEntryInfo {
     // A proxied message with no tool is a session message when it came
     // from a local client (only MCP profiles have them) or went through
     // an MCP profile.
-    let mcp_session =
-        proxied && l.mcp_tool.is_none() && (l.local_client.is_some() || mcp_profile.is_some());
+    // A Postgres access (ADR 0052 §9.6) is never an MCP session message.
+    let mcp_session = proxied
+        && l.mcp_tool.is_none()
+        && l.pg.is_none()
+        && (l.local_client.is_some() || mcp_profile.is_some());
     LogEntryInfo {
         tunnel_host: l.tunnel.as_ref().map(|t| t.host.clone()),
         tunnel_path: l.tunnel.as_ref().map(|t| t.path.clone()),
+        pg_database: l.pg.as_ref().map(|p| p.database.clone()),
+        pg_class: l
+            .pg
+            .as_ref()
+            .and_then(|p| p.class)
+            .map(|c| c.as_str().to_owned()),
+        pg_verbs: l.pg.as_ref().map(|p| p.verbs.clone()).unwrap_or_default(),
         mcp_tool: l.mcp_tool.clone(),
         mcp_profile,
         local_client: l.local_client.clone(),
@@ -359,6 +378,7 @@ mod tests {
 
     fn line(actor: &str, by_agent: bool) -> LogLine {
         LogLine {
+            pg: None,
             tunnel: None,
             seq: 7,
             at: 1_000,

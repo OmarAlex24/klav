@@ -921,37 +921,27 @@ impl Unlocked {
         let Some(blob) = info.sealed_blob else {
             return Ok(None);
         };
-        let (Some(item), Some(digest)) = (request.item_id, request.claims.pg_sql.as_deref()) else {
-            return Err(ClientError::Security(format!(
-                "approval {id} carries a sealed statement but no Postgres digest"
-            )));
-        };
-        if blob.as_bytes() == klav_proto::agent::SEALED_TOO_LARGE {
-            return Ok(Some(SealedStatement::TooLarge));
-        }
-        let opened = klav_core::crypto::pg::open_pg_statement(
+        use crate::pg_approval::SealedProblem;
+        crate::pg_approval::open_checked(
             &self.identity,
             self.account.account_id,
-            request.agent_id,
-            item,
+            &request,
             blob.as_bytes(),
         )
-        .map_err(|_| {
-            ClientError::Security(format!(
-                "the sealed statement of approval {id} does not open"
-            ))
-        })?;
-        let recomputed = opened.digest(request.agent_id, item).map_err(|_| {
-            ClientError::Security(format!(
-                "the sealed statement of approval {id} is malformed"
-            ))
-        })?;
-        if klav_core::crypto::mcp::digest_text(&recomputed) != digest {
-            return Err(ClientError::Security(format!(
-                "the sealed statement of approval {id} is not the one the approval names (pg_sql)"
-            )));
-        }
-        Ok(Some(SealedStatement::Opened(opened)))
+        .map(Some)
+        .map_err(|problem| {
+            ClientError::Security(match problem {
+                SealedProblem::NoDigest => format!(
+                    "approval {id} carries a sealed statement but no Postgres digest"
+                ),
+                SealedProblem::DoesNotOpen => {
+                    format!("the sealed statement of approval {id} does not open")
+                }
+                SealedProblem::NotTheOne => format!(
+                    "the sealed statement of approval {id} is not the one the approval names (pg_sql)"
+                ),
+            })
+        })
     }
 
     /// The account's proxy setting, its agent and what it holds.

@@ -847,6 +847,7 @@ final class MacModel: ObservableObject, RequestsModel {
         // A security card is never decided (ADR 0049 §5.4): klavd refuses
         // it before Touch ID, and the app never asks.
         guard !approval.security else { throw RequestError.securityCard }
+        try PgWords.check(approval, approve: approve, lease: leaseMinutes > 0)
         let id = approval.id, agent = approval.agent, digest = approval.requestDigest
         let gone: @MainActor () -> Void = { [weak self] in
             self?.approvals.removeAll { $0.id == id }
@@ -862,6 +863,8 @@ final class MacModel: ObservableObject, RequestsModel {
         // MCP tool call, fixed text, profile and tool only (T140).
         let reason = McpWords.isToolCall(approval)
             ? McpWords.presenceReason(approval, lease: leaseMinutes > 0)
+            : PgWords.isPg(approval)
+            ? PgWords.presenceReason(approval, lease: leaseMinutes > 0)
             : String(localized: "Approve \(agent)’s request")
         try await withPresence(reason) { engine, password in
             try engine.decideApprovalWithPassword(id: id, approve: true, leaseMinutes: leaseMinutes,
@@ -874,6 +877,7 @@ final class MacModel: ObservableObject, RequestsModel {
     func addToTask(_ approval: ApprovalItem) async throws {
         guard let task = approval.task else { return }
         guard !approval.security else { throw RequestError.securityCard }
+        try PgWords.check(approval, approve: true, lease: true)
         let id = approval.id, title = task.task, digest = approval.requestDigest
         try await withPresence(String(localized: "Add to \(approval.agent)’s task")) { engine, password in
             _ = try engine.addToTaskWithPassword(approvalId: id, requestDigest: digest, password: password)
@@ -1132,6 +1136,11 @@ final class MacModel: ObservableObject, RequestsModel {
         for a in approvals where !seenRequests.contains(a.id) {
             if let mcp = McpWords.summary(a) {
                 fresh.append((a.id, mcp.who, mcp.what))
+                continue
+            }
+            if let pg = PgWords.summary(a) {
+                // Never the SQL in a notification (T294).
+                fresh.append((a.id, pg.who, pg.what))
                 continue
             }
             let target = RequestWords.target(a.target).title

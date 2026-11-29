@@ -439,6 +439,7 @@ mod tests {
 
     fn line(action: &str, by_agent: bool, agent_name: Option<&str>) -> LogLine {
         LogLine {
+            pg: None,
             tunnel: None,
             seq: 1,
             at: 1,

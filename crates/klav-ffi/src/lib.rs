@@ -872,6 +872,7 @@ fn approval_item(a: klav_client::agents::ApprovalView, names: &mcp::McpNames) ->
     ApprovalItem {
         tunnel_host: a.tunnel.as_ref().map(|t| t.host.clone()),
         tunnel_path: a.tunnel.map(|t| t.path),
+        pg: a.pg.map(PgApprovalItem::from),
         mcp_tool: a.mcp_tool,
         mcp_profile,
         local_client: a.local_client,

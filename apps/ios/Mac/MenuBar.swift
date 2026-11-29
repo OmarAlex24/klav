@@ -358,7 +358,7 @@ struct MenuBarView: View {
                         .font(.ui(13, .medium))
                         .foregroundStyle(Palette.cobalto)
                     if let first = model.approvals.first {
-                        Text(verbatim: McpWords.summary(first).map { "\($0.who) · \($0.what)" }
+                        Text(verbatim: (McpWords.summary(first) ?? PgWords.summary(first)).map { "\($0.who) · \($0.what)" }
                              ?? "\(first.agent) · \(RequestWords.wants(first.permission, RequestWords.target(first.target).title))")
                             .font(.ui(12))
                             .foregroundStyle(Palette.gris)

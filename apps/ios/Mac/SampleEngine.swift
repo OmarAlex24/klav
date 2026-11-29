@@ -17,6 +17,8 @@ import Foundation
 /// values ask for the master password (`sample`) until its window opens.
 /// `-KlavSampleMcp card|security|tunnel|off|off-alone` adds an MCP tool
 /// call's card, a security card, a WebSocket tunnel's card (ADR 0052), or
+/// (`sql|sql-admin|sql-large|sql-tampered`) a Postgres statement's card
+/// and Activity rows (ADR 0052 §9.6), or
 /// has the account's MCP gateway off with an own proxy (the warning first)
 /// or with this Mac alone (no warning, ADR 0049 amendment of 2026-11-27).
 /// `-KlavSampleCloud on|unverified|lost`: Klav Cloud's proxy (ADR 0051).
@@ -219,6 +221,27 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                              domain: "tunnel.example.net", createdAt: now - 5_000, expiresAt: now + 290_000, task: nil,
                              requestDigest: "sample-ap3", sandboxId: "0193aaaa-0000-7000-8000-000000000001",
                              tunnelHost: "tunnel.example.net", tunnelPath: "/tunnel/projects/horizon/addons/postgres"))
+        case "sql", "sql-admin", "sql-large", "sql-tampered":
+            // A Postgres statement through the proxy (ADR 0052 §9.6): shown
+            // and checked, an admin one (no lease), too large, or tampered.
+            let kind = defaults.string(forKey: "KlavSampleMcp") ?? "sql"
+            let admin = kind == "sql-admin"
+            let sql = admin
+                ? "GRANT ALL PRIVILEGES ON TABLE orders TO reporting;"
+                : "DELETE FROM sessions\nWHERE user_id = $1\n  AND note = '⟨U+202E⟩gnp.exe'\n  AND created_at < now() - interval '30 days';"
+            let state = ["sql-large": "too_large", "sql-tampered": "tampered"][kind] ?? "shown"
+            let shown = state == "shown"
+            let pg = PgApprovalItem(database: "horizon", sqlClass: admin ? "admin" : "write",
+                                    verbs: [admin ? "GRANT" : "DELETE"], state: state,
+                                    sql: shown ? sql : nil, params: shown && !admin ? ["'42'"] : [],
+                                    paramCount: shown && !admin ? 1 : 0,
+                                    statementLen: shown ? UInt32(sql.utf8.count) : 0,
+                                    canApprove: shown, canLease: shown && !admin)
+            approvalList.append(
+                ApprovalItem(id: "ap3", status: "pending", agentId: "ag-proxy", agent: "klav-proxy", permission: "proxy",
+                             target: "klav://Trabajo/Infra/Horizon Postgres", reason: "Clean up old sessions",
+                             domain: "db.horizon.example", createdAt: now - 5_000, expiresAt: now + 110_000, task: nil,
+                             requestDigest: "sample-ap3", sandboxId: "0193aaaa-0000-7000-8000-000000000001", pg: pg))
         case "security":
             approvalList.append(
                 ApprovalItem(id: "ap3", status: "pending", agentId: "ag-proxy", agent: "klav-proxy", permission: "proxy",
@@ -287,7 +310,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         }
         // An MCP card or a security card on its own, at the top of
         // Requests, for its screenshot.
-        if ["card", "security"].contains(defaults.string(forKey: "KlavSampleMcp")) {
+        if ["card", "security", "sql", "sql-admin", "sql-large", "sql-tampered"].contains(defaults.string(forKey: "KlavSampleMcp")) {
             approvalList.removeAll { $0.id != "ap3" }
             taskList.removeAll()
             agentList.removeAll { $0.status == "pending" }
@@ -1511,15 +1534,26 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         var out: [LogEntryInfo] = []
         func add(_ ago: Int64, _ actor: String, _ agentId: String?, _ action: String, _ permission: String? = nil,
                  _ outcome: String? = nil, item: String? = nil, reason: String? = nil, domain: String? = nil,
-                 task: String? = nil, approval: String? = nil, alerts: [String] = []) {
+                 task: String? = nil, approval: String? = nil, alerts: [String] = [],
+                 pg: (String, String?, [String])? = nil) {
             let info = item.flatMap { id in samples.first { $0.info.id == id }?.info }
             out.append(LogEntryInfo(seq: seq, atMs: now - ago * minute, actor: actor, byAgent: actor != "you",
                                     agentId: agentId,
                                     action: action, permission: permission, outcome: outcome,
                                     item: info?.reference, itemId: item, vault: info?.vault, reason: reason,
                                     domain: domain, taskId: task, approvalId: approval, untilMs: nil,
-                                    attachments: 0, alerts: alerts, verified: seq <= verifiedSeq))
+                                    attachments: 0, alerts: alerts, verified: seq <= verifiedSeq,
+                                    pgDatabase: pg?.0, pgClass: pg?.1, pgVerbs: pg?.2 ?? []))
             seq -= 1
+        }
+        if UserDefaults.standard.string(forKey: "KlavSampleMcp")?.hasPrefix("sql") == true {
+            // Postgres rows (ADR 0052 §9.6): a statement and a session,
+            // database, class and verb only; the log has no SQL.
+            add(1, "klav-proxy", "ag-proxy", "agent.access", "proxy", "allow", item: "i-aws",
+                reason: "Clean up old sessions", domain: "db.horizon.example", approval: "ap-pg",
+                pg: ("horizon", "write", ["DELETE"]))
+            add(2, "klav-proxy", "ag-proxy", "agent.access", "proxy", "allow", item: "i-aws",
+                reason: "psql from a sandbox", domain: "db.horizon.example", pg: ("horizon", nil, []))
         }
         add(2, "deploy-bot", "ag1", "agent.access", "fill", "allow", item: "i-aws",
             reason: "Deploy the staging stack", domain: "signin.aws.amazon.com")

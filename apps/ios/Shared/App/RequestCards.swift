@@ -45,6 +45,8 @@ struct ApprovalCard<Model: RequestsModel>: View {
             securityCard
         } else if McpWords.isToolCall(approval) {
             mcpCard
+        } else if PgWords.isPg(approval), let pg = approval.pg {
+            pgCard(pg)
         } else {
             standardCard
         }
@@ -113,6 +115,92 @@ struct ApprovalCard<Model: RequestsModel>: View {
                     .buttonStyle(SecondaryButtonStyle(compact: true))
             }
             .padding(.top, 6)
+        }
+        .disabled(busy)
+    }
+
+    /// A Postgres statement or session through the credential proxy (ADR
+    /// 0052 §9.6): the class and verb, the database, who asked, and the
+    /// exact SQL from the sealed blob, escaped (T294) and never cut. Too
+    /// large or not the statement the request names (T292): only «Deny».
+    private func pgCard(_ pg: PgApprovalItem) -> some View {
+        let actions = PgWords.actions(approval)
+        let risky = PgWords.isRisky(pg)
+        return AgentCard(highlighted: highlighted) {
+            AgentMark(text: "SQL statement")
+                .accessibilityAddTraits(.isHeader)
+            AgentKey<Model>(agentId: approval.agentId)
+            Text(verbatim: PgWords.classLabel(pg))
+                .font(.mono(12, relativeTo: .caption))
+                .foregroundStyle(risky ? Palette.rojo : Palette.tinta)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .overlay(Rectangle().strokeBorder(risky ? Palette.rojo : Palette.linea, lineWidth: 1))
+                .accessibilityLabel(PgWords.classLabel(pg))
+            Text(verbatim: PgWords.wants(pg))
+                .font(.ui(15, .medium, relativeTo: .body))
+                .foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: RequestWords.target(approval.target).title)
+                .font(.ui(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.gris)
+            if let caller = PgWords.callerLine(approval) {
+                Text(verbatim: caller)
+                    .font(.ui(13, relativeTo: .footnote))
+                    .foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let deny = PgWords.denyOnlyText(pg) {
+                Notice(text: deny).padding(.top, 4)
+            } else if let sql = pg.sql {
+                PgStatementBlock(sql: sql, params: pg.params)
+                    .padding(.top, 2)
+                Text(verbatim: PgWords.sizeLine(pg))
+                    .font(.mono(11))
+                    .foregroundStyle(Palette.gris)
+                Text("The SQL is the agent’s word, through your proxy, checked against what you sign.")
+                    .font(.ui(12, relativeTo: .caption))
+                    .foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("“\(approval.reason)”")
+                .font(.ui(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+            Expires(at: approval.expiresAt)
+            if let problem { Notice(text: problem).padding(.top, 4) }
+            if actions == .once || actions == .onceAndLease {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: PgWords.onceNote(pg))
+                    Text(verbatim: actions == .onceAndLease ? PgWords.leaseNote(pg) : PgWords.noLeaseNote)
+                }
+                .font(.ui(12, relativeTo: .caption))
+                .foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+            }
+            if actions != .none {
+                Flow(spacing: 8) {
+                    if actions == .once || actions == .onceAndLease {
+                        Button(busy ? model.waitingForPresence : String(localized: "Approve once")) { decide(approve: true, lease: 0) }
+                            .buttonStyle(PrimaryButtonStyle(compact: true))
+                            .accessibilityHint(PgWords.onceNote(pg))
+                    }
+                    if actions == .onceAndLease {
+                        Button("Approve 15 min") { decide(approve: true, lease: 15) }
+                            .buttonStyle(SecondaryButtonStyle(compact: true))
+                            .accessibilityHint(PgWords.leaseNote(pg))
+                    }
+                    if actions == .denyOnly {
+                        Button("Deny") { decide(approve: false, lease: 0) }
+                            .buttonStyle(PrimaryButtonStyle(compact: true))
+                    } else {
+                        Button("Deny") { decide(approve: false, lease: 0) }
+                            .buttonStyle(SecondaryButtonStyle(compact: true))
+                    }
+                }
+                .padding(.top, 6)
+            }
         }
         .disabled(busy)
     }
@@ -230,6 +318,64 @@ struct ApprovalCard<Model: RequestsModel>: View {
             }
             busy = false
         }
+    }
+}
+
+/// The exact SQL of a statement and its parameters (ADR 0052 §9.6): Geist
+/// Mono on mist inside a hairline, scrolling both ways so nothing is cut,
+/// selectable to read closely. The escapes `klav-client` made (`⟨U+202E⟩`)
+/// are drawn in red so a hidden character can't pass for plain text.
+struct PgStatementBlock: View {
+    let sql: String
+    let params: [String]
+
+    var body: some View {
+        ScrollView([.vertical, .horizontal]) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(PgStatementBlock.marked(sql))
+                    .font(.mono(12, relativeTo: .footnote))
+                    .foregroundStyle(Palette.tinta)
+                    .textSelection(.enabled)
+                if !params.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(params.enumerated()), id: \.offset) { i, p in
+                            Text(PgStatementBlock.marked("$\(i + 1) = " + p))
+                                .font(.mono(12, relativeTo: .footnote))
+                                .foregroundStyle(Palette.tinta)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 6)
+                    .overlay(alignment: .top) { Rectangle().fill(Palette.linea).frame(height: 1) }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: 260, alignment: .leading)
+        .background(Palette.niebla)
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .accessibilityLabel(Text("SQL statement"))
+        .accessibilityValue(Text(verbatim: sql))
+    }
+
+    /// The text with every `⟨…⟩` escape in red.
+    static func marked(_ text: String) -> AttributedString {
+        var out = AttributedString()
+        var rest = Substring(text)
+        while let open = rest.firstIndex(of: "⟨") {
+            out += AttributedString(String(rest[..<open]))
+            guard let close = rest[open...].firstIndex(of: "⟩") else {
+                out += AttributedString(String(rest[open...]))
+                return out
+            }
+            var escape = AttributedString(String(rest[open...close]))
+            escape.foregroundColor = Palette.rojo
+            out += escape
+            rest = rest[rest.index(after: close)...]
+        }
+        out += AttributedString(String(rest))
+        return out
     }
 }
 

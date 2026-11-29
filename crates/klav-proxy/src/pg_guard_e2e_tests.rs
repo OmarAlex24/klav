@@ -255,10 +255,51 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
         Err(klav_client::ClientError::Security(_)) => {}
         other => panic!("a swapped statement: {other:?}"),
     }
+    // The card shows it as tampered (T292): approving it signs nothing,
+    // and denying it works (ADR 0052 layer 16).
     let view = ana
         .find_approval(&leased.to_string())
         .await
         .expect("listed");
+    assert_eq!(
+        view.pg.as_ref().map(|p| p.state),
+        Some(klav_client::pg_approval::PgStatementState::Tampered)
+    );
+    match ana
+        .decide_approval(leased, true, None, &view.request_digest)
+        .await
+    {
+        Err(klav_client::ClientError::Security(_)) => {}
+        other => panic!("a swapped statement was approved: {other:?}"),
+    }
+    ana.decide_approval(leased, false, None, &view.request_digest)
+        .await
+        .expect("deny the swapped statement");
+    // The right statement, shown and checked, is approved for a while.
+    let (digest, blob) = ask(b"DELETE FROM sessions WHERE expired");
+    let leased = pending_for(
+        proxy
+            .send(
+                Method::POST,
+                "/v1/agent/access",
+                Some(&access(verb("DELETE", &digest), None)),
+            )
+            .await
+            .expect("access"),
+    )
+    .await;
+    proxy.upload_sealed(leased, &blob).await.expect("upload");
+    let view = ana
+        .find_approval(&leased.to_string())
+        .await
+        .expect("listed");
+    let pg = view.pg.as_ref().expect("a SQL card");
+    assert_eq!(pg.state, klav_client::pg_approval::PgStatementState::Shown);
+    assert_eq!(
+        pg.sql.as_deref(),
+        Some("DELETE FROM sessions WHERE expired")
+    );
+    assert!(pg.can_lease);
     ana.decide_approval(
         leased,
         true,

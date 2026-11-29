@@ -54,6 +54,7 @@ pub mod ops;
 pub mod passkey_outbox;
 pub mod passkeys;
 pub mod pause;
+pub mod pg_approval;
 pub mod preferences;
 pub mod proxy_admin;
 mod push;

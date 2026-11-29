@@ -820,6 +820,7 @@ mod tests {
 
     fn line(action: &str, outcome: &str, item: ItemId, at: i64) -> LogLine {
         LogLine {
+            pg: None,
             tunnel: None,
             seq: 0,
             at,

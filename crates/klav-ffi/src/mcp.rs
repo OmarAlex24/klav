@@ -315,6 +315,7 @@ mod tests {
 
     fn approval(agent: AgentId, item: ItemId) -> ApprovalView {
         ApprovalView {
+            pg: None,
             tunnel: None,
             id: ApprovalId::generate(),
             status: ApprovalStatus::Pending,
@@ -343,6 +344,7 @@ mod tests {
 
     fn proxied(agent: AgentId, item: ItemId, tool: Option<&str>) -> LogLine {
         LogLine {
+            pg: None,
             tunnel: None,
             seq: 1,
             at: 1_000,
@@ -466,5 +468,79 @@ mod tests {
         assert_eq!(maple.clients, ["claude-code"]);
         assert_eq!(maple.local_url, "http://127.0.0.1:8790/maple/mcp");
         assert_eq!(info.local_clients.len(), 2);
+    }
+
+    /// ADR 0052 layer 16: an approval carries its SQL card through to the
+    /// apps, whose `Debug` shows sizes only, and a log line its database,
+    /// class and verbs (never SQL).
+    #[test]
+    fn a_postgres_card_and_row_reach_the_apps() {
+        use klav_client::pg_approval::{PgApproval, PgClaim, PgStatementState};
+        use klav_core::policy::SqlClass;
+        let (proxy, item) = (AgentId::generate(), ItemId::generate());
+        let mut view = approval(proxy, item);
+        view.pg = Some(PgApproval {
+            database: "app".into(),
+            class: Some(SqlClass::Admin),
+            verbs: vec!["GRANT".into()],
+            state: PgStatementState::Shown,
+            sql: Some("GRANT ALL ON secret_table TO bob".into()),
+            params: vec!["'hunter2'".into()],
+            param_count: 1,
+            statement_len: 32,
+            can_approve: true,
+            can_lease: false,
+        });
+        let card = crate::approval_item(view, &McpNames::default());
+        let pg = card.pg.clone().expect("pg");
+        assert_eq!(
+            (
+                pg.database.as_str(),
+                pg.sql_class.as_deref(),
+                pg.state.as_str()
+            ),
+            ("app", Some("admin"), "shown")
+        );
+        assert_eq!(pg.verbs, ["GRANT"]);
+        assert_eq!(pg.sql.as_deref(), Some("GRANT ALL ON secret_table TO bob"));
+        assert_eq!(pg.params, ["'hunter2'"]);
+        assert!(pg.can_approve && !pg.can_lease);
+        for debug in [format!("{pg:?}"), format!("{card:?}")] {
+            assert!(
+                !debug.contains("secret_table") && !debug.contains("hunter2"),
+                "{debug}"
+            );
+        }
+        let mut line = proxied(proxy, item, None);
+        line.pg = Some(PgClaim {
+            database: "app".into(),
+            class: Some(SqlClass::Write),
+            verbs: vec!["DELETE".into()],
+        });
+        let entry = log_entry(line, &McpNames::default());
+        assert_eq!(
+            (
+                entry.pg_database.as_deref(),
+                entry.pg_class.as_deref(),
+                entry.pg_verbs.clone()
+            ),
+            (Some("app"), Some("write"), vec!["DELETE".to_owned()])
+        );
+        assert!(!entry.mcp_session);
+        let session = log_entry(
+            LogLine {
+                pg: Some(PgClaim {
+                    database: "app".into(),
+                    class: None,
+                    verbs: Vec::new(),
+                }),
+                ..proxied(proxy, item, None)
+            },
+            &McpNames::default(),
+        );
+        assert_eq!(
+            (session.pg_database.as_deref(), session.pg_class),
+            (Some("app"), None)
+        );
     }
 }
