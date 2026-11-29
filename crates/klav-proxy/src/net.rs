@@ -312,6 +312,23 @@ pub(crate) fn test_tunnel_client(
         .build()
 }
 
+/// [`test_client`] through an egress proxy, as [`upstream_client_through`]
+/// reaches providers from Klav Cloud's enclave.
+#[cfg(all(test, feature = "nitro-parent"))]
+pub(crate) fn test_client_through(
+    proxy: reqwest::Url,
+    ca_der: &[u8],
+) -> reqwest::Result<reqwest::Client> {
+    let ca = reqwest::Certificate::from_der(ca_der)?;
+    base(GuardedResolver {
+        lookup: Arc::new(SystemLookup),
+        exempt: Vec::new(),
+    })
+    .tls_certs_only([ca])
+    .proxy(reqwest::Proxy::all(proxy)?)
+    .build()
+}
+
 /// [`test_tunnel_client`] through an egress proxy, as
 /// [`tunnel_client_through`] reaches providers from Klav Cloud's enclave:
 /// the proxy resolves the name, so no lookup runs here.

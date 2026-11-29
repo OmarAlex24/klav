@@ -41,7 +41,8 @@ use tokio::time::Instant;
 
 use super::access::{PgAccess, PgTarget, Refused, SessionAsk, StatementAsk};
 use super::classify::{Classification, MAX_STATEMENT_BYTES, classify_bytes};
-use super::upstream::{self, Credential, OpenAsk, Upstream};
+use super::northflank::{Found, Tunnels};
+use super::upstream::{self, Credential, OpenAsk, Upstream, UpstreamError, Via};
 use super::wire::{self, Msg, ReadError};
 use crate::channel::ChannelIo;
 use crate::cuts::{CutHandle, CutReason};
@@ -132,10 +133,29 @@ impl Rates {
 /// Where a cancel goes: the database's own key and its address.
 #[derive(Clone)]
 struct CancelTarget {
-    host: String,
-    port: u16,
+    route: Route,
     pid: i32,
     key: i32,
+}
+
+/// How a session's connections reach its database.
+#[derive(Clone)]
+enum Route {
+    /// `direct`: this host and port.
+    Direct(String, u16),
+    /// `northflank-addon`: a fresh tunnel to the pod the session's info
+    /// call found (each one its own access).
+    Tunnel(Arc<dyn Tunnels>, Found),
+}
+
+impl Route {
+    /// A fresh connection's way to the database.
+    async fn via(&self) -> Result<Via<'_>, UpstreamError> {
+        match self {
+            Self::Direct(host, port) => Ok(Via::Direct { host, port: *port }),
+            Self::Tunnel(t, found) => Ok(Via::Tunnel(t.open(found).await?)),
+        }
+    }
 }
 
 /// The proxy's cancel keys (ADR 0052 §9.1, T296): random, per sandbox,
@@ -205,6 +225,9 @@ pub(crate) struct Ctx {
     pub(crate) sandbox: SandboxId,
     pub(crate) access: Arc<dyn PgAccess>,
     pub(crate) upstream: Upstream,
+    /// A `northflank-addon` profile's tunnels (ADR 0052 §8); `None` for
+    /// `direct`.
+    pub(crate) tunnels: Option<Arc<dyn Tunnels>>,
     pub(crate) host: Arc<dyn Host>,
     pub(crate) cancels: Arc<Cancels>,
     pub(crate) rates: Arc<Rates>,
@@ -322,8 +345,52 @@ where
     }
     // Registered before the server is asked and before the database (T295).
     let mut cut = ctx.host.register_cut(ctx.sandbox);
+    // `northflank-addon`: the info call first, so the session's access
+    // names the tunnel host it found, checked against the signed hosts
+    // (ADR 0052 §8, T286), before any tunnel opens.
+    let route = match (&ctx.tunnels, ctx.profile.direct()) {
+        (None, Some((host, port))) => Route::Direct(host.to_owned(), port),
+        (Some(tunnels), None) => {
+            if ctx.profile.pg.tls != klav_proto::agent::PgTls::Off {
+                let (code, message) = UpstreamError::TunnelTls.answer();
+                fatal(client, code, &message).await;
+                return Startup::Done("transport");
+            }
+            let found = tokio::select! {
+                biased;
+                reason = cut.cut() => {
+                    fatal(client, "57P01", cut_message(reason)).await;
+                    return Startup::Done("cut");
+                }
+                found = tunnels.discover() => found,
+            };
+            match found {
+                Ok(f) => Route::Tunnel(Arc::clone(tunnels), f),
+                Err(e) => {
+                    let (code, message) = e.answer();
+                    tracing::info!(profile = ctx.profile.name, sandbox = %ctx.sandbox, error = ?e, "postgres session refused on the tunnel's side");
+                    fatal(client, code, &message).await;
+                    return Startup::Done("upstream");
+                }
+            }
+        }
+        _ => {
+            fatal(
+                client,
+                "08001",
+                "Klav: this profile's transport is not supported",
+            )
+            .await;
+            return Startup::Done("transport");
+        }
+    };
+    let claim_host = match &route {
+        Route::Direct(host, _) => host.clone(),
+        Route::Tunnel(_, found) => found.host.clone(),
+    };
     let ask = SessionAsk {
         profile: &ctx.profile,
+        host: &claim_host,
         sandbox: ctx.sandbox,
         database: &start.database,
         recheck: false,
@@ -348,30 +415,22 @@ where
             return Startup::Done("access_refused");
         }
     };
-    let Some((host, port)) = ctx.profile.direct() else {
-        fatal(
-            client,
-            "08001",
-            "Klav: this profile's transport is not supported yet",
-        )
-        .await;
-        return Startup::Done("transport");
-    };
     let opened = tokio::select! {
         biased;
         reason = cut.cut() => {
             fatal(client, "57P01", cut_message(reason)).await;
             return Startup::Done("cut");
         }
-        opened = upstream::open(&ctx.upstream, OpenAsk {
-            host,
-            port,
+        opened = async {
+            upstream::open(&ctx.upstream, OpenAsk {
+            via: route.via().await?,
             database: &start.database,
             credential: &credential,
             allow_cleartext: ctx.profile.pg.allow_cleartext_over_tls,
             read_only: true,
             extra: &start.passed,
-        }) => opened,
+        }).await
+        } => opened,
     };
     let opened = match opened {
         Ok(o) => o,
@@ -403,8 +462,7 @@ where
         let (ours_pid, ours_key) = ctx.cancels.insert(
             ctx.sandbox,
             CancelTarget {
-                host: host.to_owned(),
-                port,
+                route: route.clone(),
                 pid,
                 key,
             },
@@ -435,6 +493,8 @@ where
         .collect();
     Startup::Session(Box::new(Session {
         database: start.database,
+        claim_host,
+        route,
         passed: start.passed,
         upstream: Some(opened.io),
         reports_read_only: opened.reports_read_only,
@@ -549,14 +609,18 @@ async fn cancel(body: &[u8], ctx: &Ctx) {
         tracing::debug!(sandbox = %ctx.sandbox, "postgres cancel with an unknown key dropped");
         return;
     };
-    upstream::cancel(
-        &ctx.upstream,
-        &target.host,
-        target.port,
-        target.pid,
-        target.key,
-    )
-    .await;
+    match &target.route {
+        Route::Direct(host, port) => {
+            upstream::cancel(&ctx.upstream, host, *port, target.pid, target.key).await;
+        }
+        // A fresh tunnel to the same pod, as `northflank forward` would.
+        Route::Tunnel(tunnels, found) => {
+            let opened = tokio::time::timeout(upstream::OPEN_TIMEOUT, tunnels.open(found)).await;
+            if let Ok(Ok(io)) = opened {
+                upstream::cancel_on(io, target.pid, target.key).await;
+            }
+        }
+    }
 }
 
 /// Gives a session's cancel key back when it ends.
@@ -710,6 +774,9 @@ struct Io<C> {
 
 struct Session {
     database: String,
+    /// `claims.domain` of the session's accesses.
+    claim_host: String,
+    route: Route,
     passed: Vec<(String, String)>,
     upstream: Option<Box<dyn ChannelIo>>,
     reports_read_only: bool,
@@ -881,6 +948,7 @@ impl Session {
     async fn recheck<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, ctx: &Ctx) -> Step {
         let ask = SessionAsk {
             profile: &ctx.profile,
+            host: &self.claim_host,
             sandbox: ctx.sandbox,
             database: &self.database,
             recheck: true,
@@ -1418,6 +1486,7 @@ impl Session {
         let params: Vec<Option<&[u8]>> = statement.params.iter().map(|p| p.as_deref()).collect();
         let ask = StatementAsk {
             profile: &ctx.profile,
+            host: &self.claim_host,
             sandbox: ctx.sandbox,
             classification: class,
             statement: PgStatement {
@@ -1639,31 +1708,23 @@ impl Session {
         unit: Unit,
         credential: Credential,
     ) -> Step {
-        let Some((host, port)) = ctx.profile.direct() else {
-            return self
-                .refuse(
-                    io,
-                    "08001",
-                    "Klav: this profile's transport is not supported yet",
-                    None,
-                )
-                .await;
-        };
+        let route = self.route.clone();
         let opened = tokio::select! {
             biased;
             reason = self.cut.cut() => {
                 self.fatal(io, "57P01", cut_message(reason)).await;
                 return Err("cut");
             }
-            o = upstream::open(&ctx.upstream, OpenAsk {
-                host,
-                port,
+            o = async {
+                upstream::open(&ctx.upstream, OpenAsk {
+                via: route.via().await?,
                 database: &self.database,
                 credential: &credential,
                 allow_cleartext: ctx.profile.pg.allow_cleartext_over_tls,
                 read_only: false,
                 extra: &self.passed,
-            }) => o,
+            }).await
+            } => o,
         };
         let write_redactor = Redactor::whole_values([credential.password.expose_secret()]);
         drop(credential);
@@ -1933,8 +1994,7 @@ mod tests {
         let c = Cancels::default();
         let (a, b) = (SandboxId::generate(), SandboxId::generate());
         let target = CancelTarget {
-            host: "db".into(),
-            port: 5432,
+            route: Route::Direct("db".into(), 5432),
             pid: 7,
             key: 8,
         };

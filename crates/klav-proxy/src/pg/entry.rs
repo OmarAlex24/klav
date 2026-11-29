@@ -6,8 +6,9 @@
 //!
 //! Refused before the `101`: a browser's headers, a key bound to no live
 //! sandbox, paused agents, the account's `pg_guard` switch off, a profile
-//! that is not one of the sandbox's Postgres profiles, and a transport the
-//! proxy does not open yet. The long-lived place is taken only once the
+//! that is not one of the sandbox's Postgres profiles, and a
+//! `northflank-addon` transport whose Northflank profile is missing, has no
+//! signed tunnel hosts, or whose tunnels are off. The long-lived place is taken only once the
 //! first packet is a real `StartupMessage`, so a `CancelRequest` (which
 //! takes this same route) never needs one.
 
@@ -21,11 +22,12 @@ use axum::response::{IntoResponse, Response};
 use klav_core::ids::SandboxId;
 
 use super::access::ServerAccess;
+use super::northflank::{Addon, StateTunnels, Tunnels};
 use super::session::{Ctx, Host};
 use crate::channel::Peer;
 use crate::cuts::CutHandle;
 use crate::errors::{NotAllowed, ProxyError};
-use crate::proxy::ProxyState;
+use crate::proxy::{Caller, ProxyState};
 
 /// The upgrade token (ADR 0052 §10).
 pub(crate) const UPGRADE: &str = "klav-pg/1";
@@ -121,9 +123,31 @@ async fn accept(
         .profile(&state.profiles(), name)
         .filter(|_| bound.profiles.iter().any(|p| p == name))
         .ok_or(ProxyError::NotAllowed(NotAllowed::UnknownProfile))?;
-    if profile.direct().is_none() {
-        return Err(ProxyError::NotAllowed(NotAllowed::PgUpgradeOnly));
-    }
+    // `northflank-addon` (ADR 0052 §8): the Northflank profile of the same
+    // grant whose token opens the tunnel, with its signed tunnel hosts.
+    let tunnels: Option<Arc<dyn Tunnels>> = match Addon::of(&profile.pg.transport) {
+        None => None,
+        Some(addon) => {
+            let usable = state
+                .profiles()
+                .get(&addon.profile)
+                .is_some_and(|p| p.tunnel.is_some() && p.mcp.is_none());
+            if !usable {
+                return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+            }
+            if state.tunnel_client().is_none() {
+                return Err(ProxyError::NotAllowed(NotAllowed::TunnelsOff));
+            }
+            Some(Arc::new(StateTunnels {
+                state: Arc::clone(state),
+                caller: Caller::Sandbox {
+                    bound: bound.clone(),
+                    key: peer.key,
+                },
+                addon,
+            }))
+        }
+    };
     let upstream = state
         .pg()
         .upstream()
@@ -140,6 +164,7 @@ async fn accept(
         sandbox: bound.sandbox_id,
         access,
         upstream,
+        tunnels,
         host: Arc::new(StateHost(Arc::clone(state))),
         cancels: Arc::clone(&state.pg().cancels),
         rates: Arc::clone(&state.pg().rates),

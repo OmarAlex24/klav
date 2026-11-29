@@ -499,72 +499,40 @@ async fn handshake(
     // Registered before the server is asked, as every call (T295).
     let cut = state.register_cut(Some(sandbox));
     state.check_rates(profile, Some(sandbox))?;
-    let (credential, granted) = crate::proxy::authorize(
-        state,
-        profile,
-        caller,
-        Asked {
-            method: "GET",
-            path,
-            query,
-            mcp: None,
-            target: Target::Tunnel(host),
-        },
-        &cut,
-    )
-    .await?;
     let mut headers = crate::proxy::forwarded_headers(&parts.headers, &profile.header);
     for name in &TOOL_HANDSHAKE_HEADERS {
         headers.remove(name);
     }
-    let upstream_key = generate_key();
-    headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-    headers.insert(
-        header::SEC_WEBSOCKET_VERSION,
-        HeaderValue::from_static("13"),
-    );
-    headers.insert(
-        header::SEC_WEBSOCKET_KEY,
-        HeaderValue::from_str(&upstream_key)
-            .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
-    );
-    if !protocols.is_empty() {
-        headers.insert(
-            header::SEC_WEBSOCKET_PROTOCOL,
-            HeaderValue::from_str(&protocols.join(", "))
-                .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
-        );
-    }
-    headers.insert(profile.header.clone(), credential);
-    let (started, expiry) = (granted.started, granted.expiry);
-    let request = client.get(url).headers(headers).send();
-    let mut cut = cut;
-    let answer = tokio::select! {
-        biased;
-        reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
-        () = crate::proxy::sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
-        answer = tokio::time::timeout_at(started + state.request_timeout(), request) => answer,
-    };
-    let res = match answer {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(crate::proxy::send_error(&e))),
-        Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
-    };
-    if res.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
-        let sent = crate::proxy::sent(state, profile, res, granted, permit, cut);
-        return crate::proxy::respond(sent, true, None);
-    }
-    let chosen = check_answer(res.headers(), &upstream_key, &protocols)?;
-    let upgraded = tokio::select! {
-        biased;
-        reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
-        up = tokio::time::timeout(UPGRADE_WAIT, res.upgrade()) => match up {
-            Ok(Ok(up)) => up,
-            _ => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+    let opened = open_upstream(
+        state,
+        &client,
+        UpstreamHandshake {
+            profile,
+            caller,
+            host,
+            path,
+            query,
+            url,
+            headers,
+            protocols: &protocols,
         },
+        cut,
+    )
+    .await?;
+    let (upstream, chosen, granted, cut) = match opened {
+        Upstreamed::Open {
+            ws,
+            chosen,
+            granted,
+            cut,
+        } => (*ws, chosen, granted, cut),
+        Upstreamed::Refused { res, granted, cut } => {
+            let sent = crate::proxy::sent(state, profile, res, granted, permit, cut);
+            return crate::proxy::respond(sent, true, None);
+        }
     };
-    let upstream = WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(config())).await;
+    let started = granted.started;
+    let expiry = granted.expiry;
     drop(permit);
     let longest = started + tunnel.max;
     let (deadline, at_expiry) = match expiry {
@@ -601,6 +569,133 @@ async fn handshake(
         h.insert(header::SEC_WEBSOCKET_PROTOCOL, p);
     }
     Ok(res)
+}
+
+/// A WebSocket handshake the proxy sends to a tunnel host with the real
+/// credential: a tool's (relayed by [`handshake`]) or the proxy's own for a
+/// Postgres profile's `northflank-addon` transport ([`crate::pg::northflank`]).
+pub(crate) struct UpstreamHandshake<'a> {
+    pub(crate) profile: &'a Profile,
+    pub(crate) caller: &'a Caller,
+    /// The tunnel host, one of `profile`'s signed `tunnel.hosts`.
+    pub(crate) host: &'a str,
+    /// The path, under `tunnel.path_prefix`, checked by the caller.
+    pub(crate) path: &'a str,
+    pub(crate) query: Option<&'a str>,
+    pub(crate) url: reqwest::Url,
+    /// Headers that may go besides the handshake's own and the credential.
+    pub(crate) headers: HeaderMap,
+    /// The subprotocols to offer (none for Postgres).
+    pub(crate) protocols: &'a [String],
+}
+
+/// What a tunnel host answered [`open_upstream`].
+pub(crate) enum Upstreamed {
+    /// `101`, checked: the provider's side, the protocol it chose, what
+    /// the access gave and the cut registered before it.
+    Open {
+        ws: Box<WebSocketStream<reqwest::Upgraded>>,
+        chosen: Option<HeaderValue>,
+        granted: crate::proxy::Granted,
+        cut: crate::cuts::CutHandle,
+    },
+    /// Any other status, as it came.
+    Refused {
+        res: reqwest::Response,
+        granted: crate::proxy::Granted,
+        cut: crate::cuts::CutHandle,
+    },
+}
+
+/// One access with `claims.upgrade` (ADR 0052 §3, Q6), then the handshake
+/// to the tunnel host with the real credential, a key of the proxy's own
+/// and no extension; the provider's `101` is checked ([`check_answer`])
+/// and its side framed with the tunnels' caps ([`config`]). `cut` was
+/// registered before the server is asked (T295).
+pub(crate) async fn open_upstream(
+    state: &ProxyState,
+    client: &reqwest::Client,
+    hs: UpstreamHandshake<'_>,
+    cut: crate::cuts::CutHandle,
+) -> Result<Upstreamed, ProxyError> {
+    let UpstreamHandshake {
+        profile,
+        caller,
+        host,
+        path,
+        query,
+        url,
+        mut headers,
+        protocols,
+    } = hs;
+    let (credential, granted) = crate::proxy::authorize(
+        state,
+        profile,
+        caller,
+        Asked {
+            method: "GET",
+            path,
+            query,
+            mcp: None,
+            target: Target::Tunnel(host),
+        },
+        &cut,
+    )
+    .await?;
+    let upstream_key = generate_key();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    headers.insert(
+        header::SEC_WEBSOCKET_VERSION,
+        HeaderValue::from_static("13"),
+    );
+    headers.insert(
+        header::SEC_WEBSOCKET_KEY,
+        HeaderValue::from_str(&upstream_key)
+            .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
+    );
+    if !protocols.is_empty() {
+        headers.insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_str(&protocols.join(", "))
+                .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
+        );
+    }
+    headers.insert(profile.header.clone(), credential);
+    let (started, expiry) = (granted.started, granted.expiry);
+    let request = client.get(url).headers(headers).send();
+    let mut cut = cut;
+    let answer = tokio::select! {
+        biased;
+        reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
+        () = crate::proxy::sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+        answer = tokio::time::timeout_at(started + state.request_timeout(), request) => answer,
+    };
+    let res = match answer {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(crate::proxy::send_error(&e))),
+        Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+    };
+    if res.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+        return Ok(Upstreamed::Refused { res, granted, cut });
+    }
+    let chosen = check_answer(res.headers(), &upstream_key, protocols)?;
+    let upgraded = tokio::select! {
+        biased;
+        reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
+        up = tokio::time::timeout(UPGRADE_WAIT, res.upgrade()) => match up {
+            Ok(Ok(up)) => up,
+            _ => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+        },
+    };
+    let ws =
+        Box::new(WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(config())).await);
+    Ok(Upstreamed::Open {
+        ws,
+        chosen,
+        granted,
+        cut,
+    })
 }
 
 /// The provider's `101`, checked: `Upgrade: websocket`, `Connection` with

@@ -84,6 +84,20 @@ pub(crate) enum UpstreamError {
     Settings,
     /// A message out of protocol.
     Protocol,
+    /// `northflank-addon`: the info call was refused, failed, or its answer
+    /// did not parse.
+    Discovery,
+    /// `northflank-addon`: the info call named a tunnel host the Northflank
+    /// profile's signed `tunnel.hosts` do not match (T286), or not a bare
+    /// host name.
+    TunnelHost,
+    /// `northflank-addon`: no running instance exposes the signed port.
+    NoInstance,
+    /// `northflank-addon` with `verify-full`: no signed name to check
+    /// inside the tunnel (ADR 0052 §15).
+    TunnelTls,
+    /// `northflank-addon`: the tunnel did not open (the refusal's code).
+    Tunnel(&'static str),
 }
 
 impl UpstreamError {
@@ -131,6 +145,26 @@ impl UpstreamError {
                 "08P01",
                 "Klav: the database broke the protocol".into(),
             ),
+            Self::Discovery => (
+                "08001",
+                "Klav: Northflank's port-forwarding info call for the addon failed or was refused".into(),
+            ),
+            Self::TunnelHost => (
+                "08001",
+                "Klav: Northflank named a tunnel host that the Northflank profile's signed tunnel hosts do not include; re-sign the grant with that host to use it".into(),
+            ),
+            Self::NoInstance => (
+                "08001",
+                "Klav: no running instance of the Northflank addon exposes the profile's port".into(),
+            ),
+            Self::TunnelTls => (
+                "08001",
+                "Klav: verify-full inside a Northflank tunnel has no signed host name to check; use tls none (the tunnel's own TLS protects the hop)".into(),
+            ),
+            Self::Tunnel(code) => (
+                "08001",
+                format!("Klav: the Northflank addon's tunnel did not open ({code})"),
+            ),
         }
     }
 }
@@ -158,10 +192,19 @@ pub(crate) struct Opened {
     pub(crate) remote_extensions: Vec<String>,
 }
 
-/// What a connection needs besides the host.
+/// How a connection reaches its database.
+pub(crate) enum Via<'a> {
+    /// `direct`: TCP (or the parent's egress), `SSLRequest` and TLS with
+    /// the host name checked.
+    Direct { host: &'a str, port: u16 },
+    /// `northflank-addon` with `tls: none`: a tunnel already open, whose
+    /// WebSocket TLS was verified for the signed tunnel host.
+    Tunnel(Box<dyn ChannelIo>),
+}
+
+/// What a connection needs.
 pub(crate) struct OpenAsk<'a> {
-    pub(crate) host: &'a str,
-    pub(crate) port: u16,
+    pub(crate) via: Via<'a>,
     pub(crate) database: &'a str,
     pub(crate) credential: &'a Credential,
     pub(crate) allow_cleartext: bool,
@@ -179,7 +222,11 @@ pub(crate) async fn open(up: &Upstream, ask: OpenAsk<'_>) -> Result<Opened, Upst
 }
 
 async fn open_inner(up: &Upstream, ask: OpenAsk<'_>) -> Result<Opened, UpstreamError> {
-    let (mut io, end_point) = connect_tls(up, ask.host, ask.port).await?;
+    let (mut io, end_point) = match ask.via {
+        Via::Direct { host, port } => connect_tls(up, host, port).await?,
+        // No channel binding: SCRAM-SHA-256 without `-PLUS`.
+        Via::Tunnel(io) => (io, None),
+    };
     let opts = options(ask.read_only);
     let mut params: Vec<(&str, &str)> = vec![
         ("user", ask.credential.role.as_str()),
@@ -551,7 +598,17 @@ async fn read(io: &mut Box<dyn ChannelIo>) -> Result<Msg, UpstreamError> {
 /// as PostgreSQL's own cancels are.
 pub(crate) async fn cancel(up: &Upstream, host: &str, port: u16, pid: i32, key: i32) {
     let run = async {
-        let (mut io, _) = connect_tls(up, host, port).await?;
+        let (io, _) = connect_tls(up, host, port).await?;
+        cancel_on(io, pid, key).await;
+        Ok::<(), UpstreamError>(())
+    };
+    let _ = tokio::time::timeout(OPEN_TIMEOUT, run).await;
+}
+
+/// Sends a `CancelRequest` on `io`, a fresh connection, and waits briefly
+/// for the server to close it.
+pub(crate) async fn cancel_on(mut io: Box<dyn ChannelIo>, pid: i32, key: i32) {
+    let run = async {
         let mut body = pid.to_be_bytes().to_vec();
         body.extend_from_slice(&key.to_be_bytes());
         io.write_all(&wire::startup_packet(wire::CANCEL_REQUEST, &body))

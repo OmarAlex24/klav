@@ -14,12 +14,16 @@
 //!   on that stream as a server, and to the database as a client
 //!   ([`session`], [`upstream`]), asking the server for the session and
 //!   for every non-read statement ([`access`]).
+//! - **The `northflank-addon` transport** (§8, layer 13): the same engine
+//!   over a Northflank port-forwarding tunnel ([`northflank`]), opened with
+//!   another profile's token to a tunnel host the person signed.
 
 pub(crate) mod access;
 pub mod allowlist;
 mod classify;
 pub(crate) mod entry;
 mod lex;
+pub(crate) mod northflank;
 pub(crate) mod session;
 pub(crate) mod upstream;
 pub(crate) mod wire;

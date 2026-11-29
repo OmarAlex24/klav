@@ -34,6 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::watch;
 
 use super::access::{Approved, PgAccess, PgTarget, Refused, SessionAsk, StatementAsk};
+use super::northflank::{Found, Pump, TunnelIo, Tunnels};
 use super::session::{self, Cancels, Ctx, Host, Limits, Rates};
 use super::upstream::{self, Credential, Dialer, Upstream};
 use super::wire::{self, Msg};
@@ -319,6 +320,8 @@ pub(crate) struct Fake {
     pending: Mutex<Vec<[u8; 32]>>,
     /// Every statement asked for: class and verbs.
     asked: Mutex<Vec<(SqlClass, Vec<String>)>>,
+    /// `claims.domain` of every access, sessions and statements.
+    hosts: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -341,6 +344,7 @@ impl Fake {
             approved: Mutex::default(),
             pending: Mutex::default(),
             asked: Mutex::default(),
+            hosts: Mutex::default(),
         })
     }
 
@@ -370,8 +374,9 @@ impl Fake {
 }
 
 impl PgAccess for Fake {
-    fn session<'a>(&'a self, _ask: SessionAsk<'a>) -> BoxFuture<'a, Result<Credential, Refused>> {
+    fn session<'a>(&'a self, ask: SessionAsk<'a>) -> BoxFuture<'a, Result<Credential, Refused>> {
         Box::pin(async move {
+            self.hosts.lock().expect("lock").push(ask.host.to_owned());
             self.sessions.fetch_add(1, Ordering::SeqCst);
             if self.session_ok.load(Ordering::SeqCst) {
                 Ok(Self::cred(&self.credential))
@@ -384,6 +389,7 @@ impl PgAccess for Fake {
     fn statement<'a>(&'a self, ask: StatementAsk<'a>) -> BoxFuture<'a, Result<Approved, Refused>> {
         Box::pin(async move {
             let class = ask.classification.class;
+            self.hosts.lock().expect("lock").push(ask.host.to_owned());
             self.asked
                 .lock()
                 .expect("lock")
@@ -438,6 +444,8 @@ struct Proxy {
     upstream: Upstream,
     port: u16,
     limits: Limits,
+    /// A `northflank-addon` profile's tunnels, with its `tls`.
+    tunnels: Option<(Arc<dyn Tunnels>, PgTls)>,
 }
 
 impl Proxy {
@@ -452,21 +460,45 @@ impl Proxy {
             upstream,
             port,
             limits: Limits::default(),
+            tunnels: None,
         }
     }
 
+    /// A proxy whose profile reaches its database through `tunnels`.
+    fn through(tunnels: Arc<dyn Tunnels>, tls: PgTls) -> Self {
+        let mut me = Self::new(direct_upstream(), 0);
+        me.tunnels = Some((tunnels, tls));
+        me
+    }
+
     fn profile(&self, write: bool) -> PgTarget {
+        let (transport, tls) = match &self.tunnels {
+            None => (
+                PgTransport::Direct {
+                    host: HOST.into(),
+                    port: self.port,
+                },
+                PgTls::VerifyFull,
+            ),
+            Some((_, tls)) => (
+                PgTransport::NorthflankAddon {
+                    profile: "northflank".into(),
+                    project: "horizon-stack".into(),
+                    addon: "postgres".into(),
+                    team: None,
+                    port: 5432,
+                },
+                *tls,
+            ),
+        };
         PgTarget {
             name: "pg".into(),
             item: ItemId::generate(),
             pg: PgProfile {
-                transport: PgTransport::Direct {
-                    host: HOST.into(),
-                    port: self.port,
-                },
+                transport,
                 databases: Vec::new(),
                 user_field: "username".into(),
-                tls: PgTls::VerifyFull,
+                tls,
                 write_item_id: write.then(ItemId::generate),
                 allow_cleartext_over_tls: false,
             },
@@ -489,6 +521,7 @@ impl Proxy {
             sandbox,
             access,
             upstream: self.upstream.clone(),
+            tunnels: self.tunnels.as_ref().map(|(t, _)| Arc::clone(t)),
             host: Arc::clone(&self.host) as Arc<dyn Host>,
             cancels: Arc::clone(&self.cancels),
             rates: Arc::clone(&self.rates),
@@ -1295,42 +1328,67 @@ pub(crate) async fn scripted(
                 let mut req = [0u8; 8];
                 tcp.read_exact(&mut req).await.ok()?;
                 tcp.write_all(b"S").await.ok()?;
-                let mut tls = acceptor.accept(tcp).await.ok()?;
-                wire::read_startup(&mut tls).await.ok()?;
-                let mut out = wire::auth_ok().encode();
-                for (k, v) in params {
-                    out.extend(wire::parameter_status(k.as_bytes(), v.as_bytes()).encode());
-                }
-                out.extend(wire::backend_key(1, 2).encode());
-                out.extend(wire::ready(b'I').encode());
-                tls.write_all(&out).await.ok()?;
-                loop {
-                    let m = wire::read_msg(&mut tls, wire::MAX_MESSAGE).await.ok()?;
-                    if m.tag != b'Q' {
-                        return Some(());
-                    }
-                    let sql = wire::parse_query(&m.body)?.to_vec();
-                    let mut out = Vec::new();
-                    if sql.starts_with(b"SHOW") {
-                        let mut d = 1i16.to_be_bytes().to_vec();
-                        d.extend_from_slice(&(show.len() as i32).to_be_bytes());
-                        d.extend_from_slice(show.as_bytes());
-                        out.extend(Msg::new(b'D', d).encode());
-                    }
-                    out.extend(Msg::new(b'C', b"SELECT 0\0".to_vec()).encode());
-                    out.extend(wire::ready(b'I').encode());
-                    tls.write_all(&out).await.ok()?;
-                }
+                let tls = acceptor.accept(tcp).await.ok()?;
+                serve_scripted(tls, params, show).await
             });
         }
     });
     port
 }
 
+/// [`scripted`] without TLS, as an addon behind a Northflank tunnel with
+/// `tls: none` is reached: the startup comes first.
+pub(crate) async fn scripted_plain(
+    params: &'static [(&'static str, &'static str)],
+    show: &'static str,
+) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            tokio::spawn(serve_scripted(tcp, params, show));
+        }
+    });
+    port
+}
+
+async fn serve_scripted<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut io: S,
+    params: &'static [(&'static str, &'static str)],
+    show: &'static str,
+) -> Option<()> {
+    wire::read_startup(&mut io).await.ok()?;
+    let mut out = wire::auth_ok().encode();
+    for (k, v) in params {
+        out.extend(wire::parameter_status(k.as_bytes(), v.as_bytes()).encode());
+    }
+    out.extend(wire::backend_key(1, 2).encode());
+    out.extend(wire::ready(b'I').encode());
+    io.write_all(&out).await.ok()?;
+    loop {
+        let m = wire::read_msg(&mut io, wire::MAX_MESSAGE).await.ok()?;
+        if m.tag != b'Q' {
+            return Some(());
+        }
+        let sql = wire::parse_query(&m.body)?.to_vec();
+        let mut out = Vec::new();
+        if sql.starts_with(b"SHOW") {
+            let mut d = 1i16.to_be_bytes().to_vec();
+            d.extend_from_slice(&(show.len() as i32).to_be_bytes());
+            d.extend_from_slice(show.as_bytes());
+            out.extend(Msg::new(b'D', d).encode());
+        }
+        out.extend(Msg::new(b'C', b"SELECT 0\0".to_vec()).encode());
+        out.extend(wire::ready(b'I').encode());
+        io.write_all(&out).await.ok()?;
+    }
+}
+
 fn scripted_ask<'a>(port: u16, cred: &'a Credential) -> upstream::OpenAsk<'a> {
     upstream::OpenAsk {
-        host: HOST,
-        port,
+        via: upstream::Via::Direct { host: HOST, port },
         database: "app",
         credential: cred,
         allow_cleartext: false,
@@ -1478,9 +1536,267 @@ async fn a_certificate_for_another_host_is_refused() {
         password: SecretString::from("p".to_owned()),
     };
     let mut ask = scripted_ask(port, &cred);
-    ask.host = "other.test";
+    ask.via = upstream::Via::Direct {
+        host: "other.test",
+        port,
+    };
     assert_eq!(
         upstream::open(&up, ask).await.err(),
         Some(upstream::UpstreamError::Tls)
     );
+}
+
+// --- The northflank-addon transport (layer 13) --------------------------------
+
+/// The tunnel host the fake info call names.
+const TUNNEL_DOMAIN: &str = "tunnel.example.test";
+/// A Northflank token the tunnel's far end may echo.
+const NF_TOKEN: &str = "nf-token-0123456789";
+
+/// The far end of a Northflank tunnel, as Northflank's tunnel host behaves
+/// (ADR 0052 §1, "bytes pass through untouched"): each binary message's
+/// bytes to a TCP connection to the addon, and that connection's bytes back
+/// as binary messages. `closed` counts tunnels that ended.
+pub(crate) async fn bridge<S>(
+    ws: tokio_tungstenite::WebSocketStream<S>,
+    to: SocketAddr,
+    closed: Arc<AtomicUsize>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    if let Ok(tcp) = tokio::net::TcpStream::connect(to).await {
+        let (mut tr, mut tw) = tcp.into_split();
+        let (mut tx, mut rx) = ws.split();
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            tokio::select! {
+                m = rx.next() => match m {
+                    Some(Ok(Message::Binary(b))) => {
+                        if tw.write_all(&b).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    _ => break,
+                },
+                n = tr.read(&mut buf) => match n {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+                            break;
+                        }
+                    }
+                },
+            }
+        }
+    }
+    closed.fetch_add(1, Ordering::SeqCst);
+}
+
+/// [`Tunnels`] without a Klav server: the info call answers `found` (or
+/// `refuse`), and each tunnel is a WebSocket over a pipe whose far end is
+/// [`bridge`] to `to`, read through the production [`TunnelIo`].
+struct Bridge {
+    to: SocketAddr,
+    refuse: Option<upstream::UpstreamError>,
+    discovered: AtomicUsize,
+    opened: AtomicUsize,
+    closed: Arc<AtomicUsize>,
+}
+
+impl Bridge {
+    fn new(to: SocketAddr) -> Arc<Self> {
+        Arc::new(Self {
+            to,
+            refuse: None,
+            discovered: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+            closed: Arc::default(),
+        })
+    }
+
+    fn refusing(to: SocketAddr, e: upstream::UpstreamError) -> Arc<Self> {
+        let mut me = Arc::try_unwrap(Self::new(to)).unwrap_or_else(|_| panic!("unshared"));
+        me.refuse = Some(e);
+        Arc::new(me)
+    }
+}
+
+impl Tunnels for Bridge {
+    fn discover(&self) -> BoxFuture<'_, Result<Found, upstream::UpstreamError>> {
+        Box::pin(async move {
+            self.discovered.fetch_add(1, Ordering::SeqCst);
+            match &self.refuse {
+                Some(e) => Err(e.clone()),
+                None => Ok(Found {
+                    host: TUNNEL_DOMAIN.into(),
+                    pod: "postgres-0".into(),
+                }),
+            }
+        })
+    }
+
+    fn open<'a>(
+        &'a self,
+        found: &'a Found,
+    ) -> BoxFuture<'a, Result<Box<dyn ChannelIo>, upstream::UpstreamError>> {
+        use tokio_tungstenite::WebSocketStream;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        Box::pin(async move {
+            assert_eq!(found.host, TUNNEL_DOMAIN);
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (ours, far) = tokio::io::duplex(1 << 20);
+            let (to, closed) = (self.to, Arc::clone(&self.closed));
+            tokio::spawn(async move {
+                let ws = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+                bridge(ws, to, closed).await;
+            });
+            let ws = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
+            Ok(Box::new(TunnelIo::new(
+                ws,
+                Pump {
+                    scanner: Some(crate::tunnel::Scanner::new(
+                        klav_sdk::Redactor::whole_values([NF_TOKEN]),
+                    )),
+                    ping: Duration::from_secs(60),
+                    deadline: None,
+                    bytes: None,
+                    cut: None,
+                },
+            )) as Box<dyn ChannelIo>)
+        })
+    }
+}
+
+/// ADR 0052 §8 against real PostgreSQL: the session reaches the database
+/// through a WebSocket tunnel (`tls: none`), SCRAM-SHA-256 runs inside the
+/// binary frames, reads pass in the read-only session, a `DELETE` waits for
+/// the person and then runs once, a cancel takes a fresh tunnel to the same
+/// pod, and every access names the tunnel host the info call found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_reaches_real_postgres_through_a_northflank_tunnel() {
+    let Some(mut db) = Db::new().await else {
+        return;
+    };
+    let tunnels = Bridge::new(db.admin.addr);
+    let proxy = Proxy::through(tunnels.clone(), PgTls::Off);
+    let fake = Fake::new(Effect::Ask, (&db.owner, &db.owner_pw));
+    let sandbox = SandboxId::generate();
+    let (mut c, _stop) = proxy.open(sandbox, &db.name, fake.clone(), false);
+    let got = c
+        .startup(&[("user", "whoever"), ("database", &db.name)])
+        .await;
+    assert_eq!(error_of(&got), None, "SCRAM inside the tunnel");
+    assert_eq!(tunnels.discovered.load(Ordering::SeqCst), 1);
+    assert_eq!(tunnels.opened.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        rows(&c.query("SELECT count(*) FROM t").await),
+        vec![vec![Some("3".to_owned())]]
+    );
+    assert_eq!(
+        rows(&c.query("SHOW default_transaction_read_only").await),
+        vec![vec![Some("on".to_owned())]]
+    );
+    let got = c.query("DELETE FROM t WHERE id = 1").await;
+    let (code, message) = error_of(&got).expect("held");
+    assert_eq!(code, "42501");
+    assert!(message.contains("waiting"), "{message}");
+    assert_eq!(db.count().await, 3);
+    fake.approve_last();
+    let got = c.query("DELETE FROM t WHERE id = 1").await;
+    assert_eq!(tag_of(&got).as_deref(), Some("DELETE 1"));
+    assert_eq!(db.count().await, 2);
+    assert!(
+        fake.hosts
+            .lock()
+            .expect("lock")
+            .iter()
+            .all(|h| h == TUNNEL_DOMAIN),
+        "claims.domain is the tunnel host"
+    );
+    // A cancel: a fresh tunnel to the same pod.
+    let (pid, key) = c.key.expect("a key");
+    c.send(wire::query(
+        "SELECT count(*) FROM generate_series(1, 100000) a, generate_series(1, 100000) b",
+    ))
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (mut other, _s) = proxy.open(sandbox, &db.name, fake.clone(), false);
+    let mut body = pid.to_be_bytes().to_vec();
+    body.extend_from_slice(&key.to_be_bytes());
+    other
+        .io
+        .write_all(&wire::startup_packet(wire::CANCEL_REQUEST, &body))
+        .await
+        .expect("cancel");
+    let mut sink = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), other.io.read_to_end(&mut sink)).await;
+    let got = c.until_ready().await;
+    assert_eq!(error_of(&got).expect("canceled").0, "57014");
+    assert_eq!(tunnels.discovered.load(Ordering::SeqCst), 1);
+    // The approved write ran in the session's own connection (no write
+    // role): one tunnel for the session, one for the cancel.
+    assert_eq!(tunnels.opened.load(Ordering::SeqCst), 2);
+    c.send(Msg::new(b'X', Vec::new())).await;
+    db.drop_all().await;
+}
+
+/// The same over a scripted addon (always runs): the session works through
+/// the tunnel, and a cut (the sandbox revoked, T295) ends the session and
+/// closes the tunnel at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_northflank_tunnel_carries_a_session_and_closes_on_its_cut() {
+    let port = scripted_plain(PG16, "on").await;
+    let tunnels = Bridge::new(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    let proxy = Proxy::through(tunnels.clone(), PgTls::Off);
+    let fake = Fake::new(Effect::Ask, ("role", "pw-0123456789"));
+    let sandbox = SandboxId::generate();
+    let (mut c, _stop) = proxy.open(sandbox, "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    assert_eq!(error_of(&got), None);
+    assert_eq!(ready_status(&c.query("SELECT 1").await), Some(b'I'));
+    assert_eq!(tunnels.closed.load(Ordering::SeqCst), 0);
+    proxy.host.cuts.cut_sandboxes(&[sandbox]);
+    let m = c.next().await.expect("a FATAL");
+    assert_eq!(field(&m, b'C'), "57P01");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while tunnels.closed.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tunnel closes with the session"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Refused before the session's access and before any tunnel: `verify-full`
+/// inside a tunnel (no signed name to check, ADR 0052 §15), and an info call
+/// that names an unsigned tunnel host (T286).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_is_refused_before_any_access_when_it_cannot_be_checked() {
+    let nowhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+    let tunnels = Bridge::new(nowhere);
+    let proxy = Proxy::through(tunnels.clone(), PgTls::VerifyFull);
+    let fake = Fake::new(Effect::Allow, ("role", "pw"));
+    let (mut c, _stop) = proxy.open(SandboxId::generate(), "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    let (code, message) = error_of(&got).expect("refused");
+    assert_eq!(code, "08001");
+    assert!(
+        message.contains("verify-full inside a Northflank tunnel"),
+        "{message}"
+    );
+    assert_eq!(tunnels.discovered.load(Ordering::SeqCst), 0);
+
+    let tunnels = Bridge::refusing(nowhere, upstream::UpstreamError::TunnelHost);
+    let proxy = Proxy::through(tunnels.clone(), PgTls::Off);
+    let (mut c, _stop) = proxy.open(SandboxId::generate(), "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    let (code, message) = error_of(&got).expect("refused");
+    assert_eq!(code, "08001");
+    assert!(message.contains("signed tunnel hosts"), "{message}");
+    assert_eq!(tunnels.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.sessions.load(Ordering::SeqCst), 0, "no access asked");
 }
