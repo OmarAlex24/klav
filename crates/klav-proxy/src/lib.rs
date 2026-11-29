@@ -39,6 +39,7 @@ pub mod sandboxes;
 #[cfg(any(feature = "enclave", feature = "nitro-parent"))]
 pub mod transport;
 mod tunnel;
+mod view;
 
 #[cfg(test)]
 mod channel_e2e_tests;
@@ -64,6 +65,8 @@ mod pg_guard_e2e_tests;
 mod sandbox_e2e_tests;
 #[cfg(test)]
 mod tunnel_e2e_tests;
+#[cfg(test)]
+mod view_e2e_tests;
 
 /// Version of this build.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
