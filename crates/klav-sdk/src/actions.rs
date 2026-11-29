@@ -310,8 +310,10 @@ impl Redactor {
             .any(|p| p.text.bytes().any(is_line_end))
     }
 
-    /// Longest pattern, in bytes: a match never spans more.
-    pub(crate) fn longest(&self) -> usize {
+    /// Longest pattern, in bytes: a match never spans more. A scanner that
+    /// sees a stream in pieces keeps this many bytes minus one of what it
+    /// already passed (the WebSocket tunnels' detect-and-cut, ADR 0052 §4).
+    pub fn longest(&self) -> usize {
         self.patterns
             .iter()
             .map(|p| p.text.len())

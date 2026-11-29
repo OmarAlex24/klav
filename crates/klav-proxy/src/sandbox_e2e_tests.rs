@@ -22,7 +22,7 @@ use crate::proxy::{ProxyState, router};
 use crate::sandboxes::{Clock, INACTIVITY_MS, MAX_OUTBOX, Sandboxes, sweep};
 
 const EMAIL: &str = "ana@example.com";
-const URL: &str = "tls://proxy.example.com:8443";
+pub(crate) const URL: &str = "tls://proxy.example.com:8443";
 
 /// A clock the test moves.
 pub(crate) struct Manual(pub(crate) AtomicI64);
@@ -37,8 +37,17 @@ pub(crate) fn real_now() -> i64 {
     crate::sandboxes::SystemClock.now_ms()
 }
 
-async fn register(server: &ServerProcess, dir: &tempfile::TempDir, name: &str) -> Agent {
-    Agent::register(
+pub(crate) async fn register(server: &ServerProcess, dir: &tempfile::TempDir, name: &str) -> Agent {
+    register_with_code(server, dir, name).await.0
+}
+
+/// [`register`], and the pairing code the person compares.
+pub(crate) async fn register_with_code(
+    server: &ServerProcess,
+    dir: &tempfile::TempDir,
+    name: &str,
+) -> (Agent, String) {
+    let (agent, registered) = Agent::register(
         &Home::at(dir.path().join(format!("agent-{name}"))),
         Registration {
             name: name.into(),
@@ -51,11 +60,11 @@ async fn register(server: &ServerProcess, dir: &tempfile::TempDir, name: &str) -
         },
     )
     .await
-    .expect("register")
-    .0
+    .expect("register");
+    (agent, registered.pairing_code)
 }
 
-async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
+pub(crate) async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
     let (mut ana, _) = signup(
         &Home::at(dir.path().join("laptop")),
         SignupRequest {

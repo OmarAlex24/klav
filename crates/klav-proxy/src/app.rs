@@ -906,6 +906,8 @@ pub async fn bind(opts: ServeOptions) -> Result<Bound, String> {
     let session = Session::open(agent).await.map_err(|e| e.to_string())?;
     let client =
         crate::net::upstream_client().map_err(|e| format!("TLS client: {}", e.without_url()))?;
+    let tunnels =
+        crate::net::tunnel_client().map_err(|e| format!("TLS client: {}", e.without_url()))?;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, opts.port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
@@ -943,6 +945,7 @@ pub async fn bind(opts: ServeOptions) -> Result<Bound, String> {
     };
     let local = bind_local(&opts.home, &opts.name, &opts.control_socket)?;
     let state = ProxyState::new(session, client, bound.port())
+        .with_tunnel_client(tunnels)
         .with_max_body(opts.max_body)
         .with_request_timeout(opts.request_timeout)
         .with_sandboxes(sandboxes)

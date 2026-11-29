@@ -586,6 +586,23 @@ impl Unlocked {
         .await
     }
 
+    /// Turns the account's `proxy_tunnels` switch on (ADR 0052 §10): the
+    /// server then takes `claims.upgrade` and `v: 5` grants, and
+    /// `GET /v1/agent/me` advertises it to the proxy. Nothing turns it off.
+    /// Only the request: the sheet that first asks the person to update
+    /// every device is the client's (ADR 0052, layer 7). An older server
+    /// answers `404`.
+    pub async fn turn_proxy_tunnels_on(
+        &mut self,
+    ) -> ClientResult<klav_proto::agent::ProxyTunnelsSwitch> {
+        self.send_json(
+            reqwest::Method::POST,
+            "/v1/account/proxy-tunnels",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// Turns a new account's MCP gateway switch on, right after signing up
     /// (ADR 0049, amendment of 2026-11-27): the account has no other
     /// device and no proxy yet, so nothing older than the gateway can

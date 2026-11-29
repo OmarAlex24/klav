@@ -84,6 +84,30 @@ pub(crate) async fn serve_configured(
         tokio::task::JoinHandle<Result<(), String>>,
     ),
 ) {
+    serve_layered(proxy, clock, store, client, limits, extra, configure, |r| r).await
+}
+
+/// [`serve_configured`], with the channel's routes wrapped by `layer` (the
+/// enclave's quota middleware, say).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_layered(
+    proxy: Agent,
+    clock: Arc<Manual>,
+    store: std::path::PathBuf,
+    client: reqwest::Client,
+    limits: ChannelLimits,
+    extra: Option<axum::Router>,
+    configure: impl FnOnce(ProxyState) -> ProxyState,
+    layer: impl FnOnce(axum::Router) -> axum::Router,
+) -> (
+    Arc<ProxyState>,
+    u16,
+    SocketAddr,
+    (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ),
+) {
     let signer = proxy.tls_server_signer();
     let session = Session::open(proxy).await.expect("proxy session");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -115,6 +139,7 @@ pub(crate) async fn serve_configured(
     if let Some(extra) = extra {
         routes = extra.merge(routes);
     }
+    let routes = layer(routes);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = tokio::spawn(crate::channel::serve_routes(
         channel,
@@ -1168,6 +1193,11 @@ impl Raw {
         use tokio::io::AsyncWriteExt;
         io.flush().await.ok()?;
         Some(Self { io })
+    }
+
+    /// Its TLS stream, for a test that speaks more than HTTP on it.
+    pub(crate) fn into_io(self) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+        self.io
     }
 
     pub(crate) async fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {

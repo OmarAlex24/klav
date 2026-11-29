@@ -189,6 +189,7 @@ impl World {
             endpoint: ENDPOINT.into(),
             server_http: reqwest::Client::new(),
             upstream: upstream_client(),
+            tunnels: crate::tunnel_e2e_tests::tunnel_client(),
             limits,
             channel_limits: ChannelLimits::default(),
         }

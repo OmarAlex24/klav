@@ -363,6 +363,11 @@ pub async fn run(args: Args) -> Result<(), String> {
         None => crate::net::upstream_client(),
     }
     .map_err(|e| format!("provider client: {e}"))?;
+    let tunnels = match &proxy {
+        Some(proxy) => crate::net::tunnel_client_through(proxy.clone()),
+        None => crate::net::tunnel_client(),
+    }
+    .map_err(|e| format!("tunnel client: {e}"))?;
     let listen = |endpoint: Endpoint| async move {
         endpoint
             .listen()
@@ -376,6 +381,7 @@ pub async fn run(args: Args) -> Result<(), String> {
             endpoint: args.endpoint.to_ascii_lowercase(),
             server_http: plain_client(proxy.as_ref())?,
             upstream,
+            tunnels,
             limits: QuotaLimits::default(),
             channel_limits: ChannelLimits::default(),
         },
