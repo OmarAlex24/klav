@@ -202,6 +202,11 @@ pub struct Bound {
     /// ignores it.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// Its Postgres profiles (ADR 0052 §6), for the forwarder's listeners
+    /// and status. Filled only in the claim and status answers, and absent
+    /// when it has none: an older forwarder ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pg: Vec<crate::pg::PgListed>,
 }
 
 impl Bound {
@@ -212,12 +217,15 @@ impl Bound {
             profiles: s.profiles.clone(),
             expires_at: s.expires_at,
             hosts: Vec::new(),
+            pg: Vec::new(),
         }
     }
 
-    /// With its mode (b) hosts, for its forwarder.
+    /// With its mode (b) hosts and its Postgres profiles, for its
+    /// forwarder.
     pub(crate) fn with_hosts(mut self, state: &ProxyState) -> Self {
         self.hosts = crate::tunnel::hosts(state, &self.profiles);
+        self.pg = state.pg().listed(&state.profiles(), &self.profiles);
         self
     }
 }

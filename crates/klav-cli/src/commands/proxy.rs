@@ -22,8 +22,8 @@ use super::agent::{with_presence, with_presence_skipping};
 use crate::backend::{Backend, call};
 use crate::cli::{
     ProxyCloudCommand, ProxyCommand, ProxyGrantArgs, ProxyIssuerAddArgs, ProxyIssuerCommand,
-    ProxyIssuerRemoveArgs, ProxyRevokeArgs, ProxyTunnelsCommand, ProxyTunnelsEnableArgs,
-    ProxyUseArgs, ProxyUseMode,
+    ProxyIssuerRemoveArgs, ProxyPgGuardCommand, ProxyRevokeArgs, ProxyTunnelsCommand,
+    ProxyTunnelsEnableArgs, ProxyUseArgs, ProxyUseMode,
 };
 use crate::context::Ctx;
 use crate::error::{CliError, CliResult, EXIT_SECURITY, usage};
@@ -72,7 +72,88 @@ pub(crate) async fn proxy_cmd(ctx: &mut Ctx, cmd: ProxyCommand) -> CliResult<()>
             tunnels_status(ctx, flag.json).await
         }
         ProxyCommand::Tunnels(ProxyTunnelsCommand::Enable(args)) => tunnels_enable(ctx, args).await,
+        ProxyCommand::PgGuard(ProxyPgGuardCommand::Status(flag)) => {
+            pg_guard_status(ctx, flag.json).await
+        }
+        ProxyCommand::PgGuard(ProxyPgGuardCommand::Enable(args)) => {
+            pg_guard_enable(ctx, args).await
+        }
     }
+}
+
+/// The account's `pg_guard` switch: `Some(on)`, or `None` from a server
+/// older than the Postgres proxy.
+async fn pg_guard_state(ctx: &mut Ctx) -> CliResult<Option<bool>> {
+    Ok(match ctx.backend().await? {
+        Backend::Direct(u) => u.pg_guard_state().await?,
+        Backend::Daemon(d) => call(d, Request::PgGuard).await.map_err(older_klavd)?,
+    })
+}
+
+/// `klav proxy pg-guard status` (ADR 0052 §10).
+async fn pg_guard_status(ctx: &mut Ctx, json: bool) -> CliResult<()> {
+    let state = pg_guard_state(ctx).await?;
+    if json {
+        return output::json(&serde_json::json!({ "pg_guard": state }));
+    }
+    output::line(pg_guard_line(state));
+    Ok(())
+}
+
+fn pg_guard_line(state: Option<bool>) -> &'static str {
+    match state {
+        Some(true) => "Postgres guard: on (it can't be turned off)",
+        Some(false) => {
+            "Postgres guard: off. `klav proxy grant ITEM --preset postgres …` or `klav proxy pg-guard enable` turns it on"
+        }
+        None => "Postgres guard: this Klav server is older than it (ADR 0052)",
+    }
+}
+
+/// `klav proxy pg-guard enable` (ADR 0052 §10), as `tunnels enable`.
+async fn pg_guard_enable(ctx: &mut Ctx, args: ProxyTunnelsEnableArgs) -> CliResult<()> {
+    use klav_client::proxy_admin::OLDER_CLIENTS_PG;
+    match pg_guard_state(ctx).await? {
+        None => {
+            return Err(CliError::Other(
+                "this Klav server is older than the Postgres proxy (ADR 0052): update the server first".into(),
+            ));
+        }
+        Some(true) => {
+            if args.json.json {
+                return output::json(&serde_json::json!({ "pg_guard": true }));
+            }
+            output::info("The Postgres guard is already on.");
+            return Ok(());
+        }
+        Some(false) => {}
+    }
+    let older = match ctx.backend().await? {
+        Backend::Direct(u) => u.may_hold_older_than_pg_guard().await,
+        Backend::Daemon(d) => call::<bool>(d, Request::PgGuardOlder).await.unwrap_or(true),
+    };
+    if older {
+        output::warn(OLDER_CLIENTS_PG);
+        if !args.every_device_updated {
+            return Err(usage(
+                "update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated",
+            ));
+        }
+    }
+    let on: bool = match ctx.backend().await? {
+        Backend::Direct(u) => u.turn_pg_guard_on().await?.pg_guard,
+        Backend::Daemon(_) => with_presence(ctx, |password| Request::PgGuardOn {
+            every_device_updated: args.every_device_updated,
+            password,
+        })
+        .await
+        .map_err(older_klavd)?,
+    };
+    if args.json.json {
+        return output::json(&serde_json::json!({ "pg_guard": on }));
+    }
+    output::info(pg_guard_line(Some(on)));
+    Ok(())
 }
 
 /// The account's `proxy_tunnels` switch: `Some(on)`, or `None` from a
@@ -242,7 +323,7 @@ pub(super) async fn status(ctx: &mut Ctx) -> CliResult<ProxyStatus> {
 
 /// A klavd from before `klav proxy` answers its requests with a generic
 /// «malformed request»: say what to do instead.
-fn older_klavd(e: CliError) -> CliError {
+pub(crate) fn older_klavd(e: CliError) -> CliError {
     match &e {
         CliError::Daemon(body) if body.code == ErrorCode::BadRequest => CliError::Other(
             "The klavd running is older than `klav proxy`. Update klavd to this klav's version and restart it (`klav lock --stop`, then `klav unlock`), then try again.".into(),
@@ -392,6 +473,11 @@ async fn grant(ctx: &mut Ctx, args: ProxyGrantArgs) -> CliResult<()> {
     if preview.tunnels_first && !args.every_device_updated {
         return Err(usage(
             "this tunnel profile needs every device and klav-proxy on a Klav with WebSocket tunnels (see the warning above): update them first, then run it again with --every-device-is-updated",
+        ));
+    }
+    if preview.pg_first && !args.every_device_updated {
+        return Err(usage(
+            "this Postgres profile needs every device and klav-proxy on a Klav with the Postgres proxy (see the warning above): update them first, then run it again with --every-device-is-updated",
         ));
     }
     // A convenience: klavd's prompt shows the words of the key it signs
@@ -1056,6 +1142,9 @@ fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
     };
     let mut lines = Vec::new();
     match &credential.profile {
+        Some(p) if p.pg.is_some() => {
+            lines.extend(pg_lines(&title, p));
+        }
         Some(p) => {
             lines.push(format!("  {title} → profile {}", p.name));
             lines.push(format!("      upstream  {}", p.upstream));
@@ -1104,7 +1193,28 @@ fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
         }
     };
     let is_mcp = credential.profile.as_ref().is_some_and(|p| p.mcp.is_some());
-    for rule in credential.rules.iter().filter(|r| r.mcp_tools.is_empty()) {
+    for rule in credential
+        .rules
+        .iter()
+        .filter(|r| !r.sql_classes.is_empty())
+    {
+        // A SQL rule (ADR 0052 §7): statement classes on the database.
+        lines.push(format!(
+            "      {:<9} SQL {} on {}",
+            format!("{:?}", rule.effect).to_lowercase(),
+            rule.sql_classes
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            rule.hosts.join(","),
+        ));
+    }
+    for rule in credential
+        .rules
+        .iter()
+        .filter(|r| r.mcp_tools.is_empty() && r.sql_classes.is_empty())
+    {
         lines.push(format!(
             "      {:<9} {} {} {}{}",
             format!("{:?}", rule.effect).to_lowercase(),
@@ -1125,6 +1235,51 @@ fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
         ));
     }
     lines.extend(tool_lines(credential));
+    lines
+}
+
+/// A Postgres profile (ADR 0052 §7): transport, databases, role field,
+/// TLS and write item. Its SQL rules follow, as every profile's rules do.
+fn pg_lines(title: &str, p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
+    use klav_proto::agent::{PgTls, PgTransport};
+    let Some(pg) = &p.pg else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("  {title} → Postgres profile {}", p.name)];
+    lines.push(match &pg.transport {
+        PgTransport::Direct { host, port } => format!("      database  {host}:{port} (direct)"),
+        PgTransport::NorthflankAddon {
+            profile,
+            project,
+            addon,
+            team,
+            port,
+        } => format!(
+            "      database  Northflank addon {}{project}/{addon}, port {port}, through the tunnel of profile {profile}",
+            team.as_deref().map(|t| format!("{t}/")).unwrap_or_default()
+        ),
+    });
+    lines.push(format!("      names     {}", pg.databases.join(", ")));
+    lines.push(format!(
+        "      login     role from field {}, password from the item's main secret",
+        quoted(&pg.user_field)
+    ));
+    lines.push(format!(
+        "      tls       {}{}",
+        match pg.tls {
+            PgTls::VerifyFull => "verify-full (host name checked)",
+            PgTls::Off => "none (the tunnel's TLS protects the hop)",
+        },
+        if pg.allow_cleartext_over_tls {
+            "; a cleartext password request is answered inside it"
+        } else {
+            ""
+        }
+    ));
+    lines.push(match pg.write_item_id {
+        Some(w) => format!("      writes    approved writes run as the role of item {w}"),
+        None => "      writes    approved writes run as this item's role".to_owned(),
+    });
     lines
 }
 
@@ -1474,6 +1629,7 @@ mod tests {
                         .collect(),
                     mcp_tools: Vec::new(),
                     upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
+                    sql_classes: r.scope.sql_classes.clone(),
                 })
                 .collect(),
         };

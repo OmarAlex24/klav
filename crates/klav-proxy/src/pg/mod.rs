@@ -29,12 +29,16 @@ pub(crate) mod upstream;
 pub(crate) mod wire;
 
 pub use access::PgTarget;
+
 pub use classify::{
     Classification, MAX_STATEMENT_BYTES, MAX_VERBS, SqlVerb, classify, classify_bytes,
 };
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
 
 use access::PgAccess;
 use session::{Cancels, Limits, Rates};
@@ -53,6 +57,9 @@ pub struct PgState {
     /// Tests: decisions from a table instead of the server.
     access: Mutex<Option<Arc<dyn PgAccess>>>,
     limits: Mutex<Limits>,
+    /// What sessions found of `dblink` and `postgres_fdw` (risk 117), by
+    /// profile and database, as of each one's last session start.
+    extensions: Mutex<BTreeMap<(String, String), Vec<String>>>,
     /// Tests: a Postgres profile served under this name, apart from the
     /// grant (the server takes Postgres grants only from layer 14 on).
     #[cfg(test)]
@@ -69,6 +76,7 @@ impl Default for PgState {
             rates: Arc::default(),
             access: Mutex::new(None),
             limits: Mutex::new(Limits::default()),
+            extensions: Mutex::default(),
             #[cfg(test)]
             test_profile: Mutex::new(None),
         }
@@ -162,6 +170,79 @@ impl PgState {
     pub(crate) fn limits(&self) -> Limits {
         *self.limits.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Notes what a session found of `dblink` and `postgres_fdw` in
+    /// `database` (risk 117).
+    pub(crate) fn note_extensions(&self, profile: &str, database: &str, extensions: &[String]) {
+        self.extensions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                (profile.to_owned(), database.to_owned()),
+                extensions.to_vec(),
+            );
+    }
+
+    /// The Postgres profiles among `names`, as a sandbox's forwarder lists
+    /// them (the claim and status answers, ADR 0052 §6): no host, role or
+    /// password, only what its listener and status need.
+    pub(crate) fn listed(
+        &self,
+        profiles: &crate::profiles::Profiles,
+        names: &[String],
+    ) -> Vec<PgListed> {
+        let found = self
+            .extensions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        names
+            .iter()
+            .filter_map(|n| self.profile(profiles, n))
+            .map(|p| {
+                let checked =
+                    p.pg.databases
+                        .iter()
+                        .filter_map(|db| {
+                            found
+                                .get(&(p.name.clone(), db.clone()))
+                                .map(|e| (db.clone(), e.clone()))
+                        })
+                        .collect();
+                PgListed {
+                    profile: p.name.clone(),
+                    databases: p.pg.databases.clone(),
+                    transport: match &p.pg.transport {
+                        klav_proto::agent::PgTransport::Direct { host, port } => {
+                            format!("direct {host}:{port}")
+                        }
+                        klav_proto::agent::PgTransport::NorthflankAddon {
+                            project, addon, ..
+                        } => format!("Northflank addon {project}/{addon}"),
+                    },
+                    extensions: checked,
+                }
+            })
+            .collect()
+    }
+}
+
+/// A Postgres profile, as the claim and status answers list it for the
+/// sandbox's forwarder (ADR 0052 §6, risk 117).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgListed {
+    /// The profile's name.
+    pub profile: String,
+    /// Its databases.
+    pub databases: Vec<String>,
+    /// How the proxy reaches it, for the person (`direct host:port`, or
+    /// `Northflank addon project/addon`).
+    pub transport: String,
+    /// By database, the extensions that reach other servers (`dblink`,
+    /// `postgres_fdw`) the last session there found; a database no
+    /// session opened yet is absent ("not checked yet").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Vec<String>>,
 }
 
 #[cfg(test)]

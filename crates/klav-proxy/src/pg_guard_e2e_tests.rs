@@ -43,7 +43,7 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
             ..Rule::new(Permission::Proxy, Effect::Allow)
         },
         Rule {
-            scope: scope(vec![SqlClass::Write]),
+            scope: scope(vec![SqlClass::Write, SqlClass::Admin]),
             ..Rule::new(Permission::Proxy, Effect::Ask)
         },
     ];
@@ -234,8 +234,57 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
         json!({"domain": DB, "pg_database": "app", "pg_class": "write",
                "pg_verbs": [verb], "pg_sql": digest})
     };
-    let (digest, _) = ask(b"DELETE FROM sessions WHERE expired");
+    let (digest, right_blob) = ask(b"DELETE FROM sessions WHERE expired");
     let (_, wrong_blob) = ask(b"DROP TABLE sessions");
+    // A statement sealed for another approval's digest: a security error
+    // on the device, shown as tampered on the card (T292), and the decision
+    // that signs refuses to approve it; it can still be denied.
+    let (swapped_digest, _) = ask(b"DELETE FROM sessions WHERE swapped");
+    let swapped = pending_for(
+        proxy
+            .send(
+                Method::POST,
+                "/v1/agent/access",
+                Some(&access(verb("DELETE", &swapped_digest), None)),
+            )
+            .await
+            .expect("access"),
+    )
+    .await;
+    proxy
+        .upload_sealed(swapped, &wrong_blob)
+        .await
+        .expect("upload");
+    match ana.approval_sealed_statement(swapped).await {
+        Err(klav_client::ClientError::Security(_)) => {}
+        other => panic!("a swapped statement: {other:?}"),
+    }
+    let view = ana
+        .find_approval(&swapped.to_string())
+        .await
+        .expect("listed");
+    assert_eq!(
+        view.pg.as_ref().map(|p| p.state),
+        Some(klav_client::pg_approval::PgStatementState::Tampered)
+    );
+    match ana
+        .decide_approval(swapped, true, None, &view.request_digest)
+        .await
+    {
+        Err(klav_client::ClientError::Security(_)) => {}
+        other => panic!("approving a swapped statement: {other:?}"),
+    }
+    assert_eq!(
+        ana.approval_statement_view(swapped)
+            .await
+            .expect("view")
+            .problem,
+        Some(klav_client::proxy_admin::SealedProblem::Tampered)
+    );
+    ana.decide_approval(swapped, false, None, &view.request_digest)
+        .await
+        .expect("deny the swapped statement");
+    // The right statement, shown and checked, is approved for a while.
     let leased = pending_for(
         proxy
             .send(
@@ -248,47 +297,9 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
     )
     .await;
     proxy
-        .upload_sealed(leased, &wrong_blob)
+        .upload_sealed(leased, &right_blob)
         .await
         .expect("upload");
-    match ana.approval_sealed_statement(leased).await {
-        Err(klav_client::ClientError::Security(_)) => {}
-        other => panic!("a swapped statement: {other:?}"),
-    }
-    // The card shows it as tampered (T292): approving it signs nothing,
-    // and denying it works (ADR 0052 layer 16).
-    let view = ana
-        .find_approval(&leased.to_string())
-        .await
-        .expect("listed");
-    assert_eq!(
-        view.pg.as_ref().map(|p| p.state),
-        Some(klav_client::pg_approval::PgStatementState::Tampered)
-    );
-    match ana
-        .decide_approval(leased, true, None, &view.request_digest)
-        .await
-    {
-        Err(klav_client::ClientError::Security(_)) => {}
-        other => panic!("a swapped statement was approved: {other:?}"),
-    }
-    ana.decide_approval(leased, false, None, &view.request_digest)
-        .await
-        .expect("deny the swapped statement");
-    // The right statement, shown and checked, is approved for a while.
-    let (digest, blob) = ask(b"DELETE FROM sessions WHERE expired");
-    let leased = pending_for(
-        proxy
-            .send(
-                Method::POST,
-                "/v1/agent/access",
-                Some(&access(verb("DELETE", &digest), None)),
-            )
-            .await
-            .expect("access"),
-    )
-    .await;
-    proxy.upload_sealed(leased, &blob).await.expect("upload");
     let view = ana
         .find_approval(&leased.to_string())
         .await
@@ -347,10 +358,81 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
         .find_approval(&denied.to_string())
         .await
         .expect("listed");
+    // Too large to show: approving it is refused, only "Deny" works.
+    match ana
+        .decide_approval(denied, true, None, &view.request_digest)
+        .await
+    {
+        Err(klav_client::ClientError::Invalid(m)) => assert!(m.contains("only be denied"), "{m}"),
+        other => panic!("approving a statement too large to show: {other:?}"),
+    }
+    assert_eq!(
+        ana.approval_statement_view(denied)
+            .await
+            .expect("view")
+            .problem,
+        Some(klav_client::proxy_admin::SealedProblem::TooLarge)
+    );
     ana.decide_approval(denied, false, None, &view.request_digest)
         .await
         .expect("deny");
     assert_eq!(ana.approval_sealed_blob(denied).await.expect("blob"), None);
+
+    // An admin statement is approved once or not at all: never for a while
+    // (ADR 0052 §13 #11), whatever the server would take.
+    let grant_sql: &'static [u8] = b"GRANT ALL ON sessions TO PUBLIC";
+    let statement = PgStatement {
+        database: "app",
+        statement: grant_sql,
+        param_formats: &[],
+        params: &[],
+    };
+    let admin_digest = klav_core::crypto::mcp::digest_text(
+        &statement.digest(proxy.id(), loc.item).expect("digest"),
+    );
+    let admin_blob = seal_pg_statement(
+        &account_identity,
+        me.account_id,
+        proxy.id(),
+        loc.item,
+        &statement,
+    )
+    .expect("seal");
+    let admin = proxy
+        .send(
+            Method::POST,
+            "/v1/agent/access",
+            Some(&access(
+                json!({"domain": DB, "pg_database": "app", "pg_class": "admin",
+                       "pg_verbs": ["GRANT"], "pg_sql": admin_digest}),
+                None,
+            )),
+        )
+        .await
+        .expect("access");
+    let admin = pending_for(admin).await;
+    proxy
+        .upload_sealed(admin, &admin_blob)
+        .await
+        .expect("upload");
+    let view = ana.find_approval(&admin.to_string()).await.expect("listed");
+    match ana
+        .decide_approval(
+            admin,
+            true,
+            Some(std::time::Duration::from_secs(600)),
+            &view.request_digest,
+        )
+        .await
+    {
+        Err(klav_client::ClientError::Invalid(m)) => {
+            assert!(m.contains("never covers admin"), "{m}")
+        }
+        other => panic!("a lease on an admin statement: {other:?}"),
+    }
+    ana.decide_approval(admin, false, None, &view.request_digest)
+        .await
+        .expect("deny");
 
     // The person's log verifies, Postgres claims and all.
     ana.verify_audit().await.expect("the chain verifies");

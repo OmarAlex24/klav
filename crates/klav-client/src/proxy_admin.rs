@@ -18,13 +18,14 @@ use klav_core::model::preferences::{ProxyMode, ProxySetting};
 use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, MAX_TOOL_PATTERN_LEN, MAX_TOOL_PATTERNS_PER_PROFILE,
     MAX_TOOL_PATTERNS_PER_RULE, MAX_TOOL_RULES_PER_PROFILE, PathPrefix, Permission, Policy, Rule,
-    Scope, ToolPattern, TunnelHost, Upgrade,
+    Scope, SqlClass, ToolPattern, TunnelHost, Upgrade,
 };
 use klav_proto::Blob;
 use klav_proto::agent::{
     AgentStatus, GRANT_PAYLOAD_VERSION_ITEMS, GRANT_PAYLOAD_VERSION_MCP,
     GRANT_PAYLOAD_VERSION_TUNNELS, GrantPayload, GrantedItem, LocalClient, MAX_TUNNEL_HOSTS,
-    MAX_TUNNEL_PATH_PREFIX, McpHeader, McpProfile, ProxyProfile, TunnelProfile,
+    MAX_TUNNEL_PATH_PREFIX, McpHeader, McpProfile, PgProfile, PgTls, PgTransport, ProxyProfile,
+    TunnelProfile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -146,7 +147,59 @@ pub struct ProxyCredentialSpec {
     /// so a spec without it is the bytes an older `klavd` takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<TunnelSpec>,
+    /// A Postgres profile (ADR 0052 §7): `--preset postgres`. Absent for
+    /// every other profile, so a spec without it is the bytes an older
+    /// `klavd` takes. With it, `upstream`, `header`, `prefix`, `field`,
+    /// `methods`, `path_prefixes`, the asks and the rate stay empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg: Option<PgSpec>,
 }
+
+/// What `--preset postgres` makes (ADR 0052 §7, Q9 (a)): how the proxy
+/// reaches the database, which databases, the item field with the role,
+/// and the SQL policy. The item's main secret is the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PgSpec {
+    /// `direct` (`--pg-direct host:port`) or `northflank_addon`
+    /// (`--pg-northflank-addon project/addon`).
+    pub transport: PgTransport,
+    /// 1–4 databases (`--pg-database`, repeatable).
+    pub databases: Vec<String>,
+    /// The item field that holds the role name (`--pg-user`).
+    pub user_field: String,
+    /// TLS toward the database: `verify-full` unless `--pg-tls none` (on a
+    /// Northflank addon only).
+    pub tls: PgTls,
+    /// A second item, a role allowed to write, used only for approved
+    /// writes (`--pg-write-item`): its title, ID or reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_item: Option<String>,
+    /// The proxy may answer a cleartext password request, over direct
+    /// `verify-full` TLS only (`--pg-cleartext`, Q11).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_cleartext: bool,
+    /// `--read-only`: writes, schema changes, admin and unknown statements
+    /// are refused instead of asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+/// What a device or a proxy older than the Postgres proxy does once the
+/// account turns `pg_guard` on or the proxy holds its first Postgres
+/// profile (ADR 0052 §10), said before presence.
+pub const OLDER_CLIENTS_PG: &str = "This is the account's first Postgres profile or turns the account's Postgres guard (pg_guard) on. Devices with a Klav older than the Postgres proxy then fail to load their approvals list and report tampering in `klav log verify` as soon as a SQL statement is approved or logged, and a klav-proxy older than it refuses the new grant and stops serving every profile until it is updated. Devices do not report their Klav version, so nothing can check this for you: update Klav on every device (apps, CLI and klavd) and klav-proxy first";
+
+/// Said when a Postgres grant turns the account's switch on and nothing on
+/// the account can be older than it.
+pub const PG_GUARD_TURNS_ON: &str = "This also turns the account's Postgres guard (pg_guard) on, which can't be turned off. This device is the account's only one and nothing older than it can break; a device you add later needs a Klav that knows it";
+
+/// Risk 114 (ADR 0052 §12), said on every Postgres grant.
+pub const PG_READS_SEE_WHAT_THE_ROLE_SEES: &str = "Reads go through without asking: the sandbox reads every row the item's database role can read. Table, column and row limits belong to PostgreSQL (a role, row-level security or views)";
+
+/// Q9 (a) and risks 116–117 (ADR 0052 §9.3, §12), said when the profile
+/// has no write item.
+pub const PG_ROLE_ADVICE: &str = "Use a read-only role for this item (no CREATE, no superuser, no pg_signal_backend), and give approved writes a second role with --pg-write-item: then a write that slips past the SQL guard still fails on the role's privileges";
 
 /// The path a tunnel handshake must be under when the spec names none:
 /// Northflank's `/tunnel/projects/…` (ADR 0052 §2).
@@ -254,6 +307,7 @@ impl ProxyPreset {
             rate_per_minute: None,
             mcp: None,
             tunnel: None,
+            pg: None,
         }
     }
 }
@@ -317,6 +371,10 @@ pub struct ProxyRuleView {
     /// with `websocket` lets tunnel handshakes through, and nothing else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgrades: Vec<String>,
+    /// The SQL classes it names (ADR 0052 §7; empty: none): a rule with
+    /// them governs a Postgres profile's statements, and nothing else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql_classes: Vec<SqlClass>,
 }
 
 /// A local MCP client the proxy's grant names (ADR 0049 §3.2): never its
@@ -530,6 +588,16 @@ pub struct ProxyChangeView {
     /// every device is updated. Absent from an older client: no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tunnels_first: bool,
+    /// The account's `pg_guard` switch is off and this grant turns it on
+    /// before it signs (ADR 0052 §10). Absent from an older client: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turns_pg_guard_on: bool,
+    /// This writes a Postgres profile while the switch is off or the
+    /// proxy's grant holds none yet: older devices and proxies break
+    /// ([`OLDER_CLIENTS_PG`]), so it needs the person's word that every
+    /// device is updated. Absent from an older client: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pg_first: bool,
 }
 
 /// How the proxy's six words are checked on its first credential.
@@ -589,6 +657,11 @@ impl PreparedProxyChange {
         if self.view.tunnels_first && !every_device_updated {
             return Err(ClientError::Invalid(format!(
                 "{OLDER_CLIENTS_TUNNELS}, then run it again with --every-device-is-updated"
+            )));
+        }
+        if self.view.pg_first && !every_device_updated {
+            return Err(ClientError::Invalid(format!(
+                "{OLDER_CLIENTS_PG}, then run it again with --every-device-is-updated"
             )));
         }
         Ok(())
@@ -910,15 +983,31 @@ impl Unlocked {
             )
             .await?;
         let info: klav_proto::agent::ApprovalInfo = crate::api::json(res).await?;
-        let request: klav_proto::agent::ApprovalRequest =
-            serde_json::from_slice(info.request.as_bytes())
-                .map_err(|e| ClientError::Corrupt(format!("approval {id}: {e}")))?;
-        if info.id != id || request.approval_id != id || request.agent_id != info.agent_id {
+        if info.id != id {
             return Err(ClientError::Security(format!(
                 "the server answered with another approval than {id}"
             )));
         }
-        let Some(blob) = info.sealed_blob else {
+        self.sealed_statement_of(&info)
+    }
+
+    /// [`Self::approval_sealed_statement`] for an approval already fetched:
+    /// the one whose request the person signs, so the statement checked
+    /// and the request signed come from the same answer.
+    pub(crate) fn sealed_statement_of(
+        &self,
+        info: &klav_proto::agent::ApprovalInfo,
+    ) -> ClientResult<Option<SealedStatement>> {
+        let id = info.id;
+        let request: klav_proto::agent::ApprovalRequest =
+            serde_json::from_slice(info.request.as_bytes())
+                .map_err(|e| ClientError::Corrupt(format!("approval {id}: {e}")))?;
+        if request.approval_id != id || request.agent_id != info.agent_id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another approval than {id}"
+            )));
+        }
+        let Some(blob) = &info.sealed_blob else {
             return Ok(None);
         };
         use crate::pg_approval::SealedProblem;
@@ -941,6 +1030,22 @@ impl Unlocked {
                     "the sealed statement of approval {id} is not the one the approval names (pg_sql)"
                 ),
             })
+        })
+    }
+
+    /// What the card shows of approval `id`'s sealed statement (ADR 0052
+    /// §9.6, T294): escaped for a terminal, or why it can only be denied.
+    /// Never an error for a statement that is missing, too large or does
+    /// not match: those are what the person must see.
+    pub async fn approval_statement_view(
+        &mut self,
+        id: klav_core::ids::ApprovalId,
+    ) -> ClientResult<SealedStatementView> {
+        Ok(match self.approval_sealed_statement(id).await {
+            Ok(Some(s)) => s.view(),
+            Ok(None) => SealedStatementView::refused(SealedProblem::Missing),
+            Err(ClientError::Security(_)) => SealedStatementView::refused(SealedProblem::Tampered),
+            Err(e) => return Err(e),
         })
     }
 
@@ -1199,6 +1304,7 @@ impl Unlocked {
         // The proxy only knows a main secret for these two (spec §13.4):
         // anything else must name its field, or every call would fail.
         if spec.field.is_none()
+            && spec.pg.is_none()
             && !matches!(
                 summary.kind,
                 klav_core::model::item::ItemKind::Login | klav_core::model::item::ItemKind::ApiKey
@@ -1208,7 +1314,6 @@ impl Unlocked {
                 "{title:?} is neither a login nor an API key, so it has no main secret: name the field that holds the value with --field"
             )));
         }
-        let (profile, rules) = credential_profile(loc.item, spec)?;
         // Before any strip, `held_request`'s included: an item that dropped
         // out takes its profile from the issuers too, and that counts.
         let issuers_before = grant
@@ -1223,7 +1328,67 @@ impl Unlocked {
         let clients_before = request.local_clients.clone();
         let replaces = request.items.iter().any(|l| l.item == loc.item);
         strip_item(&mut request, loc.item);
+        // A Postgres profile (ADR 0052 §7): its write item joins the grant
+        // with it, and a Northflank addon reaches its database through
+        // another, tunnel profile of the grant.
+        let (profile, rules, write_loc) = match &spec.pg {
+            None => {
+                let (profile, rules) = credential_profile(loc.item, spec)?;
+                (profile, rules, None)
+            }
+            Some(pg) => {
+                let write_loc = match pg.write_item.as_deref() {
+                    None => None,
+                    Some(w) => {
+                        let w = self.find_item(w)?;
+                        if w.item == loc.item {
+                            return Err(ClientError::Invalid(
+                                "--pg-write-item names the profile's own item: give it a second item, whose role may write".into(),
+                            ));
+                        }
+                        if request.profiles.iter().any(|p| p.item_id == w.item) {
+                            return Err(ClientError::Invalid(
+                                "--pg-write-item names an item another profile of the proxy uses: give it an item of its own".into(),
+                            ));
+                        }
+                        self.check_pg_item(w, &pg.user_field, "--pg-write-item")?;
+                        strip_item(&mut request, w.item);
+                        Some(w)
+                    }
+                };
+                self.check_pg_item(loc, &pg.user_field, "the item")?;
+                // The proxy refuses verify-full inside a tunnel: the profile
+                // signs no database host name to check (ADR 0052 §15).
+                if matches!(pg.transport, PgTransport::NorthflankAddon { .. })
+                    && pg.tls == PgTls::VerifyFull
+                {
+                    return Err(ClientError::Invalid(
+                        "a Northflank addon profile takes --pg-tls none: verify-full inside the tunnel has no signed host name to check, and the tunnel's own TLS protects the hop".into(),
+                    ));
+                }
+                let via_hosts = match &pg.transport {
+                    PgTransport::NorthflankAddon { profile: via, .. } => request
+                        .profiles
+                        .iter()
+                        .find(|p| &p.name == via)
+                        .and_then(|p| p.tunnel.as_ref())
+                        .map(|t| t.hosts.clone())
+                        .ok_or_else(|| {
+                            ClientError::Invalid(format!(
+                                "the Northflank addon transport opens its tunnel with the profile {via}, which the proxy does not hold as a tunnel profile: grant it first with `klav proxy grant ITEM --preset northflank --tunnels --tunnel-host HOST`"
+                            ))
+                        })?,
+                    PgTransport::Direct { .. } => Vec::new(),
+                };
+                let (profile, rules) =
+                    pg_credential(loc.item, spec, pg, write_loc.map(|w| w.item), &via_hosts)?;
+                (profile, rules, write_loc)
+            }
+        };
         request.items.push(loc);
+        if let Some(w) = write_loc {
+            request.items.push(w);
+        }
         request.profiles.push(profile.clone());
         // A profile replaced under the same name stays the issuers'.
         let losses = keep_issuers(&mut request, issuers_before);
@@ -1280,6 +1445,35 @@ impl Unlocked {
             for host in tunnel.hosts.iter().filter(|h| h.is_wildcard()) {
                 warnings.push(wildcard_tunnel_warning(&host.to_string()));
             }
+        }
+        // The Postgres guard (ADR 0052 §10): the same gate, with the
+        // `pg_guard` switch. A `v: 5` grant does not prove the proxy knows
+        // Postgres profiles (tunnels make one too): only a grant that
+        // already holds one does.
+        let (turns_pg_guard_on, pg_first) = if let Some(pg) = &profile.pg {
+            let on = self.pg_guard_switch().await?;
+            let proxy_pg = grant
+                .payload
+                .as_ref()
+                .is_some_and(|p| p.profiles.iter().any(|x| x.pg.is_some()));
+            let first = (!on || !proxy_pg) && self.may_hold_older_than_pg_guard().await;
+            warnings.push(PG_READS_SEE_WHAT_THE_ROLE_SEES.to_owned());
+            if pg.write_item_id.is_none() {
+                warnings.push(PG_ROLE_ADVICE.to_owned());
+            }
+            if pg.allow_cleartext_over_tls {
+                warnings.push(
+                    "--pg-cleartext: if the database asks for the password in cleartext, the proxy sends it, inside the TLS it verified. Move the role to SCRAM-SHA-256 instead when you can".into(),
+                );
+            }
+            (!on, first)
+        } else {
+            (false, false)
+        };
+        if pg_first {
+            warnings.push(OLDER_CLIENTS_PG.to_owned());
+        } else if turns_pg_guard_on {
+            warnings.push(PG_GUARD_TURNS_ON.to_owned());
         }
         if let Some(mcp) = &spec.mcp {
             warnings.extend(tool_warnings(mcp));
@@ -1344,6 +1538,8 @@ impl Unlocked {
             mcp_first,
             turns_proxy_tunnels_on,
             tunnels_first,
+            turns_pg_guard_on,
+            pg_first,
         };
         check_candidate(&grant, &request)?;
         Ok((
@@ -1423,6 +1619,8 @@ impl Unlocked {
                     mcp_first: false,
                     turns_proxy_tunnels_on: false,
                     tunnels_first: false,
+                    turns_pg_guard_on: false,
+                    pg_first: false,
                 },
                 request: ItemGrantRequest::default(),
                 profile: None,
@@ -1480,6 +1678,8 @@ impl Unlocked {
             mcp_first: false,
             turns_proxy_tunnels_on: false,
             tunnels_first: false,
+            turns_pg_guard_on: false,
+            pg_first: false,
         };
         check_candidate(&grant, &request)?;
         Ok(PreparedProxyChange {
@@ -1526,6 +1726,11 @@ impl Unlocked {
         // the switch (ADR 0052 §10).
         if view.turns_proxy_tunnels_on {
             self.turn_proxy_tunnels_on().await?;
+        }
+        // And for Postgres: the server takes no Postgres profile or SQL
+        // rule without `pg_guard` (ADR 0052 §10).
+        if view.turns_pg_guard_on {
+            self.turn_pg_guard_on().await?;
         }
         self.grant_items_at(
             view.agent_id,
@@ -1661,6 +1866,32 @@ impl Unlocked {
             strip_item(&mut request, *id);
         }
         Ok((request, gone))
+    }
+
+    /// An item a Postgres profile reads (ADR 0052 §7): a login or an API
+    /// key, whose main secret is the password, with the field that holds
+    /// the role name.
+    fn check_pg_item(&self, loc: ItemLocation, user_field: &str, what: &str) -> ClientResult<()> {
+        let item = self.open_item(loc)?;
+        if !matches!(
+            item.kind(),
+            klav_core::model::item::ItemKind::Login | klav_core::model::item::ItemKind::ApiKey
+        ) {
+            return Err(ClientError::Invalid(format!(
+                "{what} ({:?}) is neither a login nor an API key: a Postgres profile takes the password from the item's main secret",
+                item.title()
+            )));
+        }
+        let has_role = item.field(user_field).is_some_and(
+            |f| matches!(f.value(), klav_core::model::item::FieldValue::Plain(v) if !v.is_empty()),
+        );
+        if !has_role {
+            return Err(ClientError::Invalid(format!(
+                "{what} ({:?}) has no field {user_field:?} with the role name: --pg-user names the item's field (default username), not the role itself",
+                item.title()
+            )));
+        }
+        Ok(())
     }
 
     /// The words the person compared, when the proxy has no grant yet.
@@ -1994,6 +2225,117 @@ pub fn credential_profile(
         }
         rules.push(tunnel_rule(item, tunnel, spec_tunnel.ask)?);
     }
+    Ok((profile, rules))
+}
+
+/// A Postgres profile and its rules (ADR 0052 §7): the profile's `pg`
+/// part, one session rule (allow `read`) and one rule for every other
+/// class (ask, or deny with `--read-only`), on the database's host or, for
+/// a Northflank addon, on `via_hosts`, the tunnel hosts of the profile
+/// whose token opens the tunnel.
+pub fn pg_credential(
+    item: ItemId,
+    spec: &ProxyCredentialSpec,
+    pg: &PgSpec,
+    write_item: Option<ItemId>,
+    via_hosts: &[TunnelHost],
+) -> ClientResult<(ProxyProfile, Vec<Rule>)> {
+    if !spec.upstream.is_empty()
+        || !spec.header.is_empty()
+        || !spec.prefix.is_empty()
+        || spec.field.is_some()
+        || !spec.methods.is_empty()
+        || !spec.path_prefixes.is_empty()
+        || spec.ask
+        || !spec.ask_methods.is_empty()
+        || spec.rate_per_minute.is_some()
+        || spec.mcp.is_some()
+        || spec.tunnel.is_some()
+    {
+        return Err(ClientError::Invalid(
+            "a Postgres profile has no upstream, header, prefix, field, methods, paths, asks, rate, MCP or tunnel: drop those flags".into(),
+        ));
+    }
+    let transport = match &pg.transport {
+        PgTransport::Direct { host, port } => {
+            let host = klav_core::policy::normalize_host(host).ok_or_else(|| {
+                ClientError::Invalid(format!("--pg-direct: {host:?} is not a host name"))
+            })?;
+            if klav_core::policy::is_ip_literal(&host) {
+                return Err(ClientError::Invalid(
+                    "--pg-direct: name the database's host, not an IP address (TLS checks the name)".into(),
+                ));
+            }
+            if host.len() > MAX_GRANT_HOST_LEN {
+                return Err(ClientError::Invalid(format!(
+                    "--pg-direct: a host takes at most {MAX_GRANT_HOST_LEN} characters, so the confirmation can show it in full"
+                )));
+            }
+            PgTransport::Direct { host, port: *port }
+        }
+        other => other.clone(),
+    };
+    let domains = match &transport {
+        PgTransport::Direct { host, .. } => {
+            vec![DomainPattern::parse(host).map_err(|e| ClientError::Invalid(e.to_string()))?]
+        }
+        PgTransport::NorthflankAddon { .. } => via_hosts
+            .iter()
+            .map(|h| {
+                DomainPattern::parse(&h.to_string())
+                    .map_err(|e| ClientError::Invalid(e.to_string()))
+            })
+            .collect::<ClientResult<Vec<_>>>()?,
+    };
+    let profile = ProxyProfile {
+        name: spec.profile.clone(),
+        item_id: item,
+        field: None,
+        header: String::new(),
+        prefix: String::new(),
+        upstream: String::new(),
+        rate_per_minute: None,
+        mcp: None,
+        tunnel: None,
+        pg: Some(PgProfile {
+            transport,
+            databases: pg.databases.iter().map(|d| d.trim().to_owned()).collect(),
+            user_field: pg.user_field.trim().to_owned(),
+            tls: pg.tls,
+            write_item_id: write_item,
+            allow_cleartext_over_tls: pg.allow_cleartext,
+        }),
+    };
+    let rule = |effect, classes: Vec<SqlClass>| Rule {
+        permission: Permission::Proxy,
+        effect,
+        scope: Scope {
+            items: vec![item],
+            domains: domains.clone(),
+            sql_classes: classes,
+            ..Scope::default()
+        },
+        expires_at: None,
+        once: false,
+        origin: None,
+    };
+    let others = vec![
+        SqlClass::Write,
+        SqlClass::Ddl,
+        SqlClass::Admin,
+        SqlClass::Unknown,
+    ];
+    let rules = vec![
+        rule(Effect::Allow, vec![SqlClass::Read]),
+        rule(
+            if pg.read_only {
+                Effect::Deny
+            } else {
+                Effect::Ask
+            },
+            others,
+        ),
+    ];
     Ok((profile, rules))
 }
 
@@ -2370,7 +2712,22 @@ pub fn shell_safe_path(path: &str) -> bool {
 /// every rule; a rule left naming no item is dropped (an empty `items`
 /// would apply to every item).
 fn strip_item(request: &mut ItemGrantRequest, item: ItemId) {
-    request.items.retain(|l| l.item != item);
+    // A Postgres profile's write item (ADR 0052 §7) goes with the profile,
+    // and a profile whose write item goes keeps only its read-only role.
+    let writes: Vec<ItemId> = request
+        .profiles
+        .iter()
+        .filter(|p| p.item_id == item)
+        .filter_map(|p| p.pg.as_ref().and_then(|pg| pg.write_item_id))
+        .collect();
+    for p in &mut request.profiles {
+        if let Some(pg) = p.pg.as_mut().filter(|pg| pg.write_item_id == Some(item)) {
+            pg.write_item_id = None;
+        }
+    }
+    request
+        .items
+        .retain(|l| l.item != item && !writes.contains(&l.item));
     let gone: Vec<String> = request
         .profiles
         .iter()
@@ -2576,6 +2933,7 @@ fn credential_view(
                     .map(|p| p.as_str().to_owned())
                     .collect(),
                 upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
+                sql_classes: r.scope.sql_classes.clone(),
             })
             .collect(),
     }
@@ -2930,6 +3288,141 @@ mod tests {
         assert!(credential_profile(item, &shelly).is_err());
     }
 
+    fn pg_spec(read_only: bool) -> ProxyCredentialSpec {
+        ProxyCredentialSpec {
+            profile: "app-db".into(),
+            pg: Some(PgSpec {
+                transport: PgTransport::Direct {
+                    host: "DB.Example.com".into(),
+                    port: 5432,
+                },
+                databases: vec!["app".into()],
+                user_field: "username".into(),
+                tls: PgTls::VerifyFull,
+                write_item: None,
+                allow_cleartext: false,
+                read_only,
+            }),
+            ..ProxyCredentialSpec::default()
+        }
+    }
+
+    /// ADR 0052 §7: `--preset postgres` allows reads and asks for every
+    /// other class; `--read-only` denies them. Evaluated per class, as the
+    /// proxy asks, never by the rules' shape.
+    #[test]
+    fn the_postgres_presets_give_the_effects_the_adr_says() {
+        let item = ItemId::generate();
+        for (read_only, others) in [(false, Effect::Ask), (true, Effect::Deny)] {
+            let spec = pg_spec(read_only);
+            let (profile, rules) =
+                pg_credential(item, &spec, spec.pg.as_ref().unwrap(), None, &[]).unwrap();
+            let pg = profile.pg.as_ref().expect("a Postgres profile");
+            assert_eq!(
+                pg.transport,
+                PgTransport::Direct {
+                    host: "db.example.com".into(),
+                    port: 5432
+                }
+            );
+            assert!(profile.header.is_empty() && profile.upstream.is_empty());
+            let policy = Policy {
+                rules,
+                expires_at: None,
+            };
+            let effect = |class: SqlClass, host: &str| {
+                let mut r = call(item, "GET", host, "/");
+                r.method = None;
+                r.path = None;
+                r.sql_class = Some(class);
+                evaluate(&policy, &r).effect
+            };
+            assert_eq!(effect(SqlClass::Read, "db.example.com"), Effect::Allow);
+            for class in [
+                SqlClass::Write,
+                SqlClass::Ddl,
+                SqlClass::Admin,
+                SqlClass::Unknown,
+            ] {
+                assert_eq!(effect(class, "db.example.com"), others, "{class:?}");
+            }
+            assert_eq!(effect(SqlClass::Read, "other.example.com"), Effect::Deny);
+            // An HTTP call on the same item is never let through.
+            assert_eq!(
+                evaluate(&policy, &call(item, "GET", "db.example.com", "/")).effect,
+                Effect::Deny
+            );
+        }
+    }
+
+    #[test]
+    fn a_postgres_profile_refuses_http_flags_and_ip_addresses() {
+        let item = ItemId::generate();
+        let mut spec = pg_spec(false);
+        spec.header = "authorization".into();
+        assert!(pg_credential(item, &spec, spec.pg.as_ref().unwrap(), None, &[]).is_err());
+        let mut spec = pg_spec(false);
+        spec.pg.as_mut().unwrap().transport = PgTransport::Direct {
+            host: "10.0.0.5".into(),
+            port: 5432,
+        };
+        assert!(pg_credential(item, &spec, spec.pg.as_ref().unwrap(), None, &[]).is_err());
+        assert!(
+            serde_json::to_value(ProxyCredentialSpec::default())
+                .unwrap()
+                .get("pg")
+                .is_none()
+        );
+    }
+
+    /// Revoking a Postgres profile's item takes its write item with it, and
+    /// revoking the write item leaves the profile its read-only role.
+    #[test]
+    fn a_write_item_goes_with_its_profile() {
+        let (read, write) = (ItemId::generate(), ItemId::generate());
+        let spec = pg_spec(false);
+        let (profile, rules) =
+            pg_credential(read, &spec, spec.pg.as_ref().unwrap(), Some(write), &[]).unwrap();
+        let loc = |item| ItemLocation {
+            vault: klav_core::ids::VaultId::generate(),
+            project: klav_core::ids::ProjectId::generate(),
+            item,
+        };
+        let request = ItemGrantRequest {
+            items: vec![loc(read), loc(write)],
+            profiles: vec![profile],
+            policy: Policy {
+                rules,
+                expires_at: None,
+            },
+            ..ItemGrantRequest::default()
+        };
+        let mut both = request.clone();
+        strip_item(&mut both, read);
+        assert!(both.items.is_empty() && both.profiles.is_empty());
+        let mut writes = request.clone();
+        strip_item(&mut writes, write);
+        assert_eq!(writes.items.len(), 1);
+        assert_eq!(writes.profiles[0].pg.as_ref().unwrap().write_item_id, None);
+    }
+
+    /// T294: what the card shows of untrusted SQL.
+    #[test]
+    fn visible_sql_shows_every_character_a_terminal_could_hide() {
+        assert_eq!(
+            visible_sql(b"DELETE FROM t\nWHERE id = 1"),
+            "DELETE FROM t\nWHERE id = 1"
+        );
+        assert_eq!(
+            visible_sql("SELECT 1 /* \u{202E}evil */\t\r\u{200B}\u{2028}".as_bytes()),
+            "SELECT 1 /* \\u{202E}evil */\\t\\r\\u{200B}\\u{2028}"
+        );
+        assert_eq!(visible_sql(b"a\\b"), "a\\\\b");
+        assert_eq!(visible_sql(b"\x1b[2J"), "\\u{001B}[2J");
+        assert_eq!(visible_sql(b"ok\xff\xfe!"), "ok\\xff\\xfe!");
+        assert_eq!(visible_sql("\u{0085}".as_bytes()), "\\u{0085}");
+    }
+
     /// A spec without `mcp` serializes as before, so an older `klavd`
     /// still takes it.
     #[test]
@@ -3105,4 +3598,145 @@ pub enum SealedStatement {
     Opened(klav_core::crypto::pg::OpenedPgStatement),
     /// Over 64 KiB, never sealed: shown as "too large", deny only.
     TooLarge,
+}
+
+impl SealedStatement {
+    /// What the card shows of it.
+    #[must_use]
+    pub fn view(&self) -> SealedStatementView {
+        match self {
+            Self::TooLarge => SealedStatementView::refused(SealedProblem::TooLarge),
+            Self::Opened(s) => SealedStatementView {
+                problem: None,
+                database: Some(s.database().to_owned()),
+                statement: Some(visible_sql(s.statement())),
+                length: s.statement().len(),
+                params: s
+                    .params()
+                    .iter()
+                    .zip(s.param_formats().iter().copied().chain(std::iter::repeat(
+                        s.param_formats().first().copied().unwrap_or(0),
+                    )))
+                    .map(|(p, format)| match p {
+                        None => "NULL".to_owned(),
+                        Some(bytes) if format == 1 => format!(
+                            "binary, {} bytes: {}",
+                            bytes.len(),
+                            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                        ),
+                        Some(bytes) => visible_sql(bytes),
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+/// Why a statement's approval can only be denied (ADR 0052 §9.6, T292,
+/// risk 119).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SealedProblem {
+    /// Over 64 KiB with its parameters: the card cannot show it whole.
+    TooLarge,
+    /// The sealed statement does not open, or is not the one the approval's
+    /// digest names: shown as a security card.
+    Tampered,
+    /// The server holds no sealed statement for it.
+    Missing,
+}
+
+impl SealedProblem {
+    /// What the card says.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::TooLarge => {
+                "too large to show (over 64 KiB with its parameters): it can only be denied"
+            }
+            Self::Tampered => {
+                "SECURITY: the sealed statement does not open or is not the one this approval names (its digest differs). Deny it, and do not approve anything from this proxy until you know why"
+            }
+            Self::Missing => {
+                "the server holds no sealed statement for it, so the exact SQL cannot be shown: it can only be denied"
+            }
+        }
+    }
+}
+
+/// A statement as the card shows it (ADR 0052 §9.6): every character a
+/// terminal could hide, reorder or act on made visible ([`visible_sql`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedStatementView {
+    /// Why it can only be denied, if so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<SealedProblem>,
+    /// The database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// The exact statement, escaped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement: Option<String>,
+    /// Its length in bytes, as sent.
+    #[serde(default)]
+    pub length: usize,
+    /// Its parameters, escaped (`NULL`, text, or binary as hex).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+}
+
+impl SealedStatementView {
+    fn refused(problem: SealedProblem) -> Self {
+        Self {
+            problem: Some(problem),
+            database: None,
+            statement: None,
+            length: 0,
+            params: Vec::new(),
+        }
+    }
+}
+
+/// `bytes` (SQL or a parameter, as the agent sent it) made safe to show in
+/// a terminal (T294): new lines kept; a backslash doubled; every control,
+/// format (bidi overrides, zero-width marks), line or paragraph separator
+/// character shown as `\u{XXXX}` (tab and carriage return as `\t`, `\r`);
+/// and each byte that is not UTF-8 as `\xNN`. Nothing is dropped or cut.
+#[must_use]
+pub fn visible_sql(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                push_visible(&mut out, text);
+                break;
+            }
+            Err(e) => {
+                let (good, bad) = rest.split_at(e.valid_up_to());
+                push_visible(&mut out, std::str::from_utf8(good).unwrap_or_default());
+                let n = e.error_len().unwrap_or(bad.len());
+                for b in &bad[..n] {
+                    out.push_str(&format!("\\x{b:02x}"));
+                }
+                rest = &bad[n..];
+            }
+        }
+    }
+    out
+}
+
+fn push_visible(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\n' => out.push('\n'),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if klav_core::text::is_hidden(c) => {
+                out.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
 }

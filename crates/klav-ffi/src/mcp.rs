@@ -265,6 +265,7 @@ mod tests {
             path_prefixes: vec!["/mcp".into()],
             mcp_tools: tools.iter().map(|t| (*t).to_owned()).collect(),
             upgrades: Vec::new(),
+            sql_classes: Vec::new(),
         };
         ProxyStatus {
             mode: ProxyMode::Own,

@@ -349,6 +349,12 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
+    /// The exact SQL of a pending SQL statement's approval (ID or unique
+    /// prefix; ADR 0052 §9.6), opened from its sealed statement and
+    /// escaped for a terminal, or why it can only be denied.
+    ApprovalStatement {
+        approval: String,
+    },
     /// Decides on an approval request (ID or unique prefix). Approving asks
     /// for presence like `approve_agent`.
     DecideApproval {
@@ -593,6 +599,20 @@ pub enum Request {
     /// presence unless it is already on. Nothing turns it off. Answer:
     /// `true`.
     ProxyTunnelsOn {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every_device_updated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// The account's `pg_guard` switch (ADR 0052 §10): `true` or `false`,
+    /// or `null` from a server older than the Postgres proxy.
+    PgGuard,
+    /// Whether turning the Postgres guard on needs the person's word that
+    /// every device and the proxy are updated: as `proxy_tunnels_older`.
+    PgGuardOlder,
+    /// Turns the account's `pg_guard` switch on (ADR 0052 §10), as
+    /// `proxy_tunnels_on`. Nothing turns it off. Answer: `true`.
+    PgGuardOn {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         every_device_updated: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

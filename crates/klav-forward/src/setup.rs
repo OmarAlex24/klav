@@ -509,7 +509,11 @@ pub fn write_env_with(
     profiles: &[String],
     shims: Option<&Path>,
 ) -> std::io::Result<EnvWritten> {
-    let text = env_lines_with(port, profiles, shims);
+    write_env_text(wanted, state_dir, &env_lines_with(port, profiles, shims))
+}
+
+/// Writes `text` as the shell lines, as [`write_env`] does.
+pub fn write_env_text(wanted: &Path, state_dir: &Path, text: &str) -> std::io::Result<EnvWritten> {
     let public = |path: &Path| -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         write_private(path, text.as_bytes())?;
@@ -539,6 +543,7 @@ mod tests {
             profiles: vec!["northflank".into(), "my-api".into()],
             expires_at: 1,
             hosts: None,
+            pg: None,
         }
     }
 

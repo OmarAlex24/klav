@@ -204,6 +204,32 @@ fn start_next(id: SandboxId, profiles: &[String], mcp: &[McpEndpoint]) -> String
     next
 }
 
+/// What `start` adds for its Postgres profiles (ADR 0052 §6): the eval
+/// line exports one URL each, with no password.
+fn pg_next(profiles: &[String], pg: &[sandbox::PgListed]) -> String {
+    let listed: Vec<String> = pg
+        .iter()
+        .filter(|l| profiles.contains(&l.profile))
+        .filter_map(|l| {
+            klav_forward_variable(&l.profile).map(|v| {
+                format!(
+                    "`${}` ({}, database {})",
+                    v.replace("_URL", "_DATABASE_URL"),
+                    l.profile,
+                    l.databases.first().map_or("", String::as_str)
+                )
+            })
+        })
+        .collect();
+    if listed.is_empty() {
+        return String::new();
+    }
+    format!(
+        " The eval line also exports {}: a postgresql:// URL to 127.0.0.1 with no password, for psql and any libpq client (`psql \"$KLAV_FORWARD_<PROFILE>_DATABASE_URL\"`). Klav's proxy logs in with the item it holds: reads go through, other statements wait for the person's approval or are refused, and an error says which. Never ask for the database password.",
+        listed.join(", ")
+    )
+}
+
 /// What a sandbox lasts without being claimed (the proxy's sweeper, ADR
 /// 0036 §4): until layer 6's `klav-forward` claims them, every sandbox
 /// ends this long after it starts.
@@ -488,10 +514,12 @@ async fn start_cmd(ctx: &Ctx, args: SandboxStartArgs) -> CliResult<()> {
     }
     // Which of its profiles are MCP profiles: best effort, so an older
     // proxy or a failed list still hands the package out.
-    let mcp = sandbox::mcp_endpoints_at(&agent, &route)
+    let kinds = sandbox::profile_kinds_at(&agent, &route)
         .await
         .unwrap_or_default();
-    let next = start_next(id, &args.profiles, &mcp);
+    let mcp = kinds.mcp;
+    let mut next = start_next(id, &args.profiles, &mcp);
+    next.push_str(&pg_next(&args.profiles, &kinds.pg));
     let view = StartedView {
         sandbox_id: id,
         label: &args.label,
@@ -1038,5 +1066,24 @@ mod tests {
             let lines = setup_lines(&profiles(&["acme-ops"]), &[mcp("acme-ops", bad)]);
             assert_eq!(lines.len(), 3, "{bad}");
         }
+    }
+
+    /// ADR 0052 §6: `start` names each Postgres profile's variable, which
+    /// the eval line exports, and says there is no password in it.
+    #[test]
+    fn start_names_the_postgres_urls() {
+        let pg = [klav_sdk::sandbox::PgListed {
+            profile: "app-db".into(),
+            databases: vec!["app".into()],
+        }];
+        let next = pg_next(&profiles(&["northflank", "app-db"]), &pg);
+        assert!(
+            next.contains("`$KLAV_FORWARD_APP_DB_DATABASE_URL` (app-db, database app)"),
+            "{next}"
+        );
+        assert!(
+            next.contains("no password") && next.contains("Never ask for the database password")
+        );
+        assert_eq!(pg_next(&profiles(&["northflank"]), &pg), "");
     }
 }

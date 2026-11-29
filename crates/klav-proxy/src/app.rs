@@ -738,7 +738,9 @@ impl Bound {
         // Whether the account's MCP gateway is on (ADR 0049 §9), before the
         // first call to an MCP profile rather than 30 s later. Off until
         // the server says it is on.
-        if state.profiles().all().iter().any(|p| p.mcp.is_some())
+        // The same for `pg_guard` (ADR 0052 §10), before the first session.
+        if (state.profiles().all().iter().any(|p| p.mcp.is_some())
+            || !state.profiles().pg_names().is_empty())
             && let Err(e) = state.refresh_gone_issuers().await
         {
             tracing::warn!(

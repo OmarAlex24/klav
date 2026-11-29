@@ -2497,6 +2497,12 @@ klav proxy grant ELEMENTO … --tunnels | --tunnels-ask --tunnel-host HOST… \
     [--tunnel-path PREFIJO] [--every-device-is-updated] [--json]
 klav proxy tunnels status [--json]
 klav proxy tunnels enable [--every-device-is-updated] [--json]
+klav proxy grant ELEMENTO --preset postgres --pg-direct HOST:PUERTO | --pg-northflank-addon PROYECTO/ADDON \
+    --pg-database BASE… [--profile NOMBRE] [--read-only] [--pg-user CAMPO] [--pg-tls verify-full|none] \
+    [--pg-write-item ELEMENTO] [--pg-cleartext] [--pg-via PERFIL] [--pg-team EQUIPO] [--pg-addon-port PUERTO] \
+    [--words "…"] [--every-device-is-updated] [--json]
+klav proxy pg-guard status [--json]
+klav proxy pg-guard enable [--every-device-is-updated] [--json]
 klav proxy revoke ELEMENTO [--json]
 klav proxy issuer add AGENTE --profile PERFIL… --url tls://HOST:PUERTO \
     [--max-ttl 8h] [--max-live 3] [--inject-ask] [--words "…"] \
@@ -2806,6 +2812,49 @@ klav proxy local init --email CORREO [--server URL] [--json]
     HOST/RUTA (according to the proxy)` y qué cubre aprobar una vez o
     `--for`; `klav log` lo escribe como `WebSocket tunnel HOST/RUTA (via
     proxy, according to the proxy)`.
+- **Postgres** ([ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md)
+  §7–§9, capa 15): `--preset postgres` firma un perfil de Postgres para
+  el elemento, que guarda el rol (en el campo `username`, o el que diga
+  `--pg-user`) y la contraseña (su secreto principal). El sandbox se
+  conecta a `127.0.0.1` sin contraseña y el proxy inicia sesión en la base
+  con el elemento y clasifica cada sentencia.
+  - **Las reglas del preset:** `read` pasa; `write`, `ddl`, `admin` y
+    `unknown` piden aprobación. Con `--read-only`, esas clases se
+    rechazan. Las opciones HTTP (`--upstream`, `--header`, `--method`,
+    `--tunnels`…) no van con el preset, y `--read-only` y las `--pg-…`
+    solo van con él.
+  - **Dónde está la base:** `--pg-direct HOST:PUERTO` (un nombre, nunca
+    una IP; siempre `verify-full`) o `--pg-northflank-addon
+    PROYECTO/ADDON` (con el token del perfil `northflank`, o el de
+    `--pg-via`, que ya debe tener sus *hosts* de túnel firmados; ahí el TLS
+    es `none` por defecto, porque el túnel ya es TLS, y `--pg-tls
+    verify-full` se rechaza: el perfil no firma un nombre de la base que
+    comprobar dentro del túnel).
+    `--pg-database` (hasta 4) dice las bases que el sandbox puede abrir.
+    `--pg-write-item` nombra otro elemento, con un rol que puede escribir,
+    para las sentencias aprobadas; `--pg-cleartext` permite la contraseña
+    en claro si el servidor la pide (solo por TLS).
+  - **Antes de Touch ID** el resumen muestra el transporte, las bases, el
+    rol y las reglas por clase, y advierte que una lectura ve todo lo que
+    ve el rol (riesgo 114): conviene un rol propio de solo lectura, con
+    `GRANT` solo sobre lo que el agente necesita. El primer perfil de
+    Postgres de la cuenta enciende el interruptor `pg_guard` y, si puede
+    haber un dispositivo o un proxy anterior, pide
+    `--every-device-is-updated`.
+  - **`pg-guard status`** dice si el interruptor está encendido; **`pg-guard
+    enable`** lo enciende (Touch ID, y `--every-device-is-updated` cuando
+    puede haber algo anterior). No se apaga.
+  - **`klav proxy status`** muestra el perfil, su transporte, las bases y
+    una línea por regla con sus clases de SQL.
+  - **`klav approval show ID`** de una sentencia abre el blob sellado,
+    recalcula `pg_sql` y muestra el perfil, la base, la clase, los verbos,
+    el SQL exacto y sus parámetros. Los caracteres de control y de
+    dirección (bidi) se escriben como `\u{…}`, y un byte que no es UTF-8
+    como `\xNN`, para que el texto no pueda esconder nada (T294). Si el
+    SQL no coincide con su resumen, la tarjeta lo dice y `klav approval
+    approve` se niega; una sentencia de más de 64 KiB solo se puede
+    denegar. `approve --for` nunca cubre `admin` ni `unknown`, y una
+    sentencia nunca se añade a una tarea (`--add-to-task`).
 - **`revoke ELEMENTO`** le quita una credencial al proxy y cambia la llave
   del elemento (ADR 0036 §18). Después recuerda rotar el token en su
   proveedor: el proxy lo tuvo en memoria. La última no se quita así: eso es
@@ -3194,7 +3243,10 @@ klav sandbox stop ID | --all [--json]
       con `klav_forward_already_claimed`, y entonces hace falta otro
       `klav sandbox start`.
     - `eval "$(klav-forward env)"` da las URL locales de cada perfil (ver
-      [api.md](api.md) §8.11).
+      [api.md](api.md) §8.11). Por cada perfil de Postgres exporta además
+      `KLAV_FORWARD_<PERFIL>_DATABASE_URL`, una URL `postgresql://` a
+      `127.0.0.1` sin contraseña para `psql` y cualquier cliente de
+      `libpq`, y la nota de `start` la nombra.
     - Solo si el sandbox lleva el perfil `northflank`:
       `northflank login -n klav -t klav-placeholder --override --host "$KLAV_FORWARD_NORTHFLANK_URL"`.
       Apunta la CLI de Northflank al reenviador, con la URL que acaba de

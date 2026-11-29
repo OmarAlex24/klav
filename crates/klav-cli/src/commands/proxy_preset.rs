@@ -124,6 +124,7 @@ impl Preset {
             rate_per_minute: None,
             mcp: None,
             tunnel: None,
+            pg: None,
         }
     }
 }
@@ -228,6 +229,7 @@ fn mcp_spec(args: &ProxyGrantArgs, url: &str) -> CliResult<ProxyCredentialSpec> 
             tools_deny: args.tools_deny.clone(),
         }),
         tunnel: None,
+        pg: None,
     })
 }
 
@@ -304,7 +306,7 @@ fn preset(name: &str) -> CliResult<&'static Preset> {
     }
     let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
     Err(usage(format!(
-        "there is no preset {:?}: the presets are {} (railway comes with the proxy's mode (b))",
+        "there is no preset {:?}: the presets are {}, and postgres (railway comes with the proxy's mode (b))",
         name,
         names.join(", ")
     )))
@@ -318,6 +320,14 @@ fn preset(name: &str) -> CliResult<&'static Preset> {
 pub(crate) fn grant_spec(
     args: &ProxyGrantArgs,
 ) -> CliResult<(ProxyCredentialSpec, Option<String>)> {
+    // A Postgres profile (ADR 0052 §7): its own flags, no HTTP part.
+    super::proxy_pg::check_flags(args)?;
+    if super::proxy_pg::wanted(args) {
+        return Ok((
+            super::proxy_pg::spec(args)?,
+            Some(super::proxy_pg::NOTE.to_owned()),
+        ));
+    }
     // The gateway's presets: refused until hand-tested (ADR 0049 §2.3).
     // `maple` alone, without `--mcp-url`, is ADR 0036's MCP gate.
     if let Some(name) = &args.preset {
@@ -367,6 +377,7 @@ pub(crate) fn grant_spec(
         rate_per_minute: args.rate,
         mcp: None,
         tunnel: None,
+        pg: None,
     };
     let Some(preset) = preset else {
         return Ok((
