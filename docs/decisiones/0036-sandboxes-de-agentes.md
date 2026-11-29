@@ -240,6 +240,8 @@ Omar dijo que le gusta el resto: el reenviador, la credencial del sandbox que no
 - **Cambiar de proxy es un interruptor de la cuenta.** Al cambiar, se revoca el grant del proxy anterior, se vuelven a envolver las credenciales para el nuevo con Touch ID o Face ID, y se cambia la llave de cada elemento que tenía el proxy anterior (§18).
 
 ### 4. Quién crea la credencial del sandbox: el emisor
+> Nota del 2026-11-29: el [ADR 0053](0053-sandbox-mcp.md), aceptado ese día, añade una segunda forma de que una firma de la cuenta llegue a un sandbox vivo: la persona puede darle al sandbox que pidió un perfil de URL base nuevo con `attach_sandbox`, dentro de su decisión sobre la solicitud de secreto (ADR 0053 §5). La política sigue sin poder ampliarse desde el sandbox ni desde el emisor, y §8 no cambia.
+
 > Enmienda del 2026-11-09 (E3.3, E6): el proxy registra `sandbox.issued` antes de devolver el paquete; `ls` y `stop` del emisor solo ven sus sandboxes; `--json` deja de llevar el paquete, que va al entorno del comando que sigue a `--` o a un archivo nuevo 0600 con `--package-file` (P4); la persona ve y revoca todos con `klav proxy sandboxes` y en «Sandboxes activos».
 
 - **El emisor** es el programa que crea los sandboxes, aquí el lado servidor de T3 Code, dondequiera que corra. Es un agente de Klav más:

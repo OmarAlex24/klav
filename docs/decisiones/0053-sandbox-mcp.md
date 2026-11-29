@@ -1,9 +1,9 @@
 # 0053 · Sandbox MCP: `klav-forward mcp`, a sandbox's read-only view of its own grant, and secret requests from inside a sandbox, through the pinned channel and without vault keys
 
-- Status: proposed (2026-11-29). Nothing here is built. Every question below (Q1–Q12) waits for Omar.
+- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layer 1 (docs) is done; nothing else is built.
 - Date: 2026-11-29
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
-- Amends, if accepted:
+- Amends:
   - [ADR 0046](0046-agent-secret-requests.md) §1 ("`klav-proxy` itself may not create secret requests") and its Q2, narrowly: the credential proxy may create a secret request **only on behalf of one of its live sandboxes**, never for itself (§3).
   - [ADR 0046](0046-agent-secret-requests.md) §2: the `proxy_proposal` toggle, which the text shows "only when the account has a configured credential proxy (`mode == own`)", also shows for Klav Cloud's proxy (`mode == klav`). The code already allows it (§1, "Hosted parity").
   - [ADR 0036](0036-sandboxes-de-agentes.md) §4 and §8 ("the policy cannot be widened from the sandbox, nor from the issuer. Only a new signature of the account changes it"): unchanged in spirit, with one new way for that signature to reach a live sandbox (§5, Q6).
@@ -154,7 +154,7 @@ Agents that run inside a sandbox (Claude Code or Codex in Boat) should be able t
 ### 5. A newly granted profile and a live sandbox (Q6, Q12)
 - **Today the answer is "start a new sandbox".** A sandbox's profiles are fixed at issue in four places (proxy store, `sandbox.issued` body, devices' `SandboxRecord`, the issuer's list the sweeper checks; see Context). A fulfilled `proxy_proposal` adds the profile to the proxy's grant only, so the asking sandbox can't use it, and the issuer can't give it to the next one either until the person adds it to the issuer (`klav proxy issuer add`), within `MAX_ISSUER_PROFILES` = 6 (`crates/klav-proto/src/agent.rs:288`).
 - **What a sandbox can propose is a base-URL profile only.** `proxy_spec_from_proposal` sets `mcp`, `tunnel` and `pg` to `None` (`crates/klav-client/src/secret_requests.rs:190-205`), and Q7 (a) refuses a name that already exists. So everything below concerns a **new mode (a) header-injection profile** (an API base URL at `http://127.0.0.1:<port>/<profile>/…`).
-- **Proposed: the person may attach that profile to the asking sandbox, in the same card.** Under the proxy toggle, a second toggle, unchecked by default: "Also let **`<label>`** use it now, until that sandbox ends". It is covered by the presence the proxy toggle already asks.
+- **The person may attach that profile to the asking sandbox, in the same card (Q6 (a)).** Under the proxy toggle, a second toggle, unchecked by default: "Also let **`<label>`** use it now, until that sandbox ends". It is covered by the presence the proxy toggle already asks.
   - **Signed by the person, in the decision.** `SecretRequestDecision` gains optional `attach_sandbox: SandboxId`, allowed only with `proxy_profile` and only equal to the request's `sandbox_id`. It is inside `decision_bytes`, so the existing signature covers it; no new label, no new audit action. It is a new field of a strict struct, so it sits behind the account switch (§9).
   - **Applied by the proxy** once two things are true: its grant (refreshed every 30 s) has the profile, and it verified the decision. It records `(profile, request_id)` in the sandbox's store entry, apart from the issued `profiles`. The sweeper's issuer check (`crates/klav-proxy/src/sandboxes.rs:1523`) keeps judging the issued profiles only; an attached profile lives while the sandbox lives and the profile is in the proxy's grant. `serve_call`'s per-sandbox check (`crates/klav-proxy/src/proxy.rs:1597-1602`) accepts issued or attached profiles.
   - **Seen by devices.** `klav log verify` links the decision to its `secret_request.created` (which names the sandbox) and adds the profile to that `SandboxRecord`, so "Active sandboxes" shows it marked "added by you for this sandbox".
@@ -201,7 +201,7 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
 | new, switch on | new | new | an older one left | That device fails `klav log verify` on the first sandbox request, as the sheet warned |
 | new, switch on | new | new | new | Sandbox MCP |
 
-### 10. Threats (proposed IDs; re-check at layer 1, `main` moves)
+### 10. Threats (threat model §5.30)
 
 | ID | Threat | Mitigation |
 |---|---|---|
@@ -221,7 +221,7 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
 | T310 | The proxy, including the enclave, reads the proposal's metadata (titles, URLs, upstream); `reason` stays in clear on the server | Stated. The proxy already holds the values of its grant; the server still sees no proposal plaintext. Residual risk 121 |
 | T311 | A proxy restart or an enclave hand-off loses which sandbox asked what | Stateless: the server stores `sandbox_id` and the proxy checks it on each read (§3.2) |
 
-**Residual risks (proposed numbers; re-check at layer 1):**
+**Residual risks (threat model §7, 121–126):**
 - **121. The proxy sees a sandbox's proposal in the clear** (T310): title, field, URLs and upstream, in the person's own proxy or inside Klav Cloud's attested enclave. The server doesn't.
 - **122. A person who opens an agent's `setup_url` without reading it can still be phished, and one who taps "attach" without reading gives a live sandbox a new credential at once** (T298, T301). Both are explicit, unchecked and marked.
 - **123. The label of a sandbox is its issuer's text** (T136): a compromised issuer can name its sandboxes misleadingly. The card says "according to the proxy" and shows the issuer.
@@ -270,7 +270,7 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
   - `klav-forward`: `mcp` (stdio, `sandbox_info`, `request_secret`, `get_secret_request`) and `secret-request wait`; no new crate.
   - `klav-cli`: setup lines, `klav proxy issuer add --secret-requests`, the switch, the card's sandbox header in `klav secret-request show|fulfill`.
   - Mac, iPhone, extension: the badge, the attach toggle, the collision rule, the two quick actions.
-- **Spec:** §13.14 (the `sandbox` field, the decision's `attach_sandbox`), §13.4 (grant `v: 6`), and a new §13.18 for the sandbox view and the channel routes (proposed number; §13.13 and §13.15 stay reserved). Vectors added to `docs/vectores/secret-request.json` (a decision with `attach_sandbox`) and `sandbox-grant.json` (an issuer with `secret_requests`). No new blob kind, no new signature label.
+- **Spec:** §13.14 (the `sandbox` field, the decision's `attach_sandbox`), §13.4 (grant `v: 6`), and a new §13.18 for the sandbox view and the channel routes (§13.13 and §13.15 stay reserved). Vectors added to `docs/vectores/secret-request.json` (a decision with `attach_sandbox`) and `sandbox-grant.json` (an issuer with `secret_requests`). No new blob kind, no new signature label.
 - **API:** `docs/api.md` §8.10 (the channel's new routes) and §8.12 (sandbox requests).
 - **Glossary (layer 1):** Sandbox MCP server (`klav-forward mcp`), sandbox view, sandbox secret request, attached profile, issuer opt-in, `sandbox_secret_requests` switch.
 - **Docs site:** an "On the way" page until it ships (ADR 0039 §3), then the sandbox page under `agents/`.
@@ -301,7 +301,22 @@ Each layer is one PR of a stack (`gh stack`), with its tests and its roadmap box
 - **Layer 6 or 10** shows a client can't load a stdio server in a Boat sandbox: stop and bring the alternatives back to Omar; don't fall back to config editing.
 - **Any layer** that would add a crate, an `unsafe` block, a cryptographic primitive outside `klav-core`, or a route that returns a value: stop and ask.
 
-## Questions for Omar
+## Omar's answers (2026-11-29)
+Omar accepted the ADR with the recommended option **(a)** on every question **Q1–Q12**:
+- **Q1 (a):** `klav-forward mcp`, a stdio MCP server in the sandbox, over two plain JSON routes on the pinned channel; no MCP server in `klav-proxy`.
+- **Q2 (a):** the proxy seals the proposal to the account with the identity it pinned, signs as itself and names the sandbox; ADR 0046's "proxies can't ask" holds except for a live sandbox of that proxy.
+- **Q3 (a):** the account switch `sandbox_secret_requests` plus a per-issuer opt-in signed in the proxy's grant (`secret_requests`, grant `v: 6`), off by default.
+- **Q4 (a):** 2 pending per sandbox, 10 per proxy, 6 created per sandbox per hour, identical proposals folded into one card, expiry with the sandbox.
+- **Q5 (a):** a sandbox may ask to update a credential by its own profile's name; the proxy maps it to the item and the sandbox never learns an item ID.
+- **Q6 (a):** a second unchecked toggle on the card attaches a newly granted base-URL profile to the asking sandbox, signed inside the decision (`attach_sandbox`), applied by the proxy and ending with the sandbox.
+- **Q7 (a):** the card refuses an existing profile name for a sandbox proposal and offers `<name>-2`.
+- **Q8 (a):** one client entry per remote MCP server, written at setup (ADR 0049 §7); `klav-forward mcp` serves only Klav's sandbox tools and repeats each server's setup lines in `sandbox_info`.
+- **Q9 (a):** `sandbox_info` shows names, kinds, local URLs, upstream hosts, the signed rules, Postgres URLs and expiry; never item IDs, titles, fields, other profiles or sandboxes (risk 126).
+- **Q10 (a):** waits don't take a call slot: control routes have their own cap of one wait per sandbox, 25 s each.
+- **Q11 (a):** the read-only view (layers 5–6) ships first, with no server change; secret requests follow.
+- **Q12 (a):** a new MCP, Postgres or tunnel profile still needs a new sandbox, and the tools say so; only base-URL keys attach live (Q6).
+
+## Questions for Omar (answered above)
 | # | Question | Options | Recommendation |
 |---|---|---|---|
 | Q1 | Where does a sandbox's Klav MCP server run? (§1, §4) | **(a) `klav-forward mcp`, a stdio server in the sandbox, over two plain JSON routes on the channel**<br>(b) A Streamable HTTP MCP server inside `klav-proxy` at `/_klav/mcp`, reached through the forwarder<br>(c) Both | **(a).** No new code in the enclave's trusted image beyond two JSON routes, and the forwarder keeps "no vault code" |
