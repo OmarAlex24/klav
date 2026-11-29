@@ -1161,7 +1161,7 @@ pub(crate) struct Raw {
 
 impl Raw {
     /// A fresh key.
-    async fn connect(pin: [u8; 32], addr: SocketAddr) -> Self {
+    pub(crate) async fn connect(pin: [u8; 32], addr: SocketAddr) -> Self {
         Self::with(&key(pin), addr).await
     }
 

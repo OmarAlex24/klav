@@ -45,7 +45,7 @@ pub use config::AgentConfig;
 pub use environments::{EnvironmentInfo, EnvironmentValues};
 pub use grant::OpenGrant;
 pub use keystore::{KeyStore, KeyStoreChoice};
-pub use proxy::{ProxyAccess, ProxyCall};
+pub use proxy::{PgCall, ProxyAccess, ProxyCall};
 pub use rotate::RotateReport;
 pub use secret_requests::{SecretRequestOutcome, SecretRequestSpec};
 pub use session::{Access, Claim, ItemInfo, Session};

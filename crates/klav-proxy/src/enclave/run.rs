@@ -382,6 +382,12 @@ pub async fn run(args: Args) -> Result<(), String> {
             server_http: plain_client(proxy.as_ref())?,
             upstream,
             tunnels,
+            pg_egress: proxy.as_ref().and_then(|p| {
+                Some(std::net::SocketAddr::new(
+                    p.host_str()?.parse().ok()?,
+                    p.port()?,
+                ))
+            }),
             limits: QuotaLimits::default(),
             channel_limits: ChannelLimits::default(),
         },

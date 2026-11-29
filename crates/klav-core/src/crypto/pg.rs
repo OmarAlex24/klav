@@ -140,6 +140,24 @@ impl PgStatement<'_> {
         Ok(Sha256::digest(tuple.as_slice()).into())
     }
 
+    /// The length of the sealed plaintext ([`seal_pg_statement`] refuses
+    /// one over [`MAX_SEALED_PG_STATEMENT`]), without building it: what the
+    /// proxy checks before an `ask` it could never show (risk 119).
+    pub fn sealed_len(&self) -> usize {
+        let params: usize = self
+            .params
+            .iter()
+            .map(|p| 4 + p.map_or(0, <[u8]>::len))
+            .sum();
+        4 + self.database.len()
+            + 4
+            + self.statement.len()
+            + 4
+            + 2 * self.param_formats.len()
+            + 2
+            + params
+    }
+
     /// The sealed plaintext: `lp(database) ‖ lp(statement) ‖ lp(formats) ‖
     /// params`. It parses back to exactly the digest's inputs.
     fn plaintext(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
@@ -155,6 +173,7 @@ impl PgStatement<'_> {
         if out.len() > MAX_SEALED_PG_STATEMENT {
             return Err(CryptoError::Malformed("pg statement too large to seal"));
         }
+        debug_assert_eq!(out.len(), self.sealed_len());
         Ok(out)
     }
 }

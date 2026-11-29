@@ -22,7 +22,7 @@ How to run Klav Cloud's hosted credential proxy on AWS Nitro Enclaves ([ADR 0051
                        ┌────────────── zone a (in service) ──────────────┐
  *.proxy.klav.dev ─▶ channel NLB (TCP 443) ─▶ :443  ┐                    │
  proxy.klav.dev   ─▶ API NLB (TLS 443)     ─▶ :8443 ├ klav-nitro-parent ─vsock─▶ enclave (join image, holds the seed, serves)
- NLB health       ─▶                          :8080 ┘   egress: CONNECT host:443 only, public addresses only
+ NLB health       ─▶                          :8080 ┘   egress: CONNECT host:443 and :5432 only, public addresses only
                        └─────────────────────────────────────────────────┘
                        ┌────────────── zone b (standby) ─────────────────┐
                        │ the same, attached to no load balancer: the     │

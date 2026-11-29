@@ -127,6 +127,8 @@ impl McpEndpoint {
 #[derive(Debug, Clone, Default)]
 pub struct Profiles {
     by_name: HashMap<String, Profile>,
+    /// The Postgres profiles (ADR 0052 §7), apart: they serve no HTTP.
+    pg_by_name: HashMap<String, crate::pg::PgTarget>,
 }
 
 impl Profiles {
@@ -142,14 +144,29 @@ impl Profiles {
     /// session rule would let every tool through.
     pub fn from_grant(grant: &OpenGrant) -> Self {
         let mut by_name = HashMap::new();
+        let mut pg_by_name = HashMap::new();
         for p in &grant.payload.profiles {
             if !grant.items.contains_key(&p.item_id) {
                 continue;
             }
-            // A Postgres profile (ADR 0052 §7) serves no HTTP: the wire
-            // comes at layer 12. Left out here on purpose, never by its
-            // empty upstream or header failing to parse.
-            if p.pg.is_some() {
+            // A Postgres profile (ADR 0052 §7) serves no HTTP: it is kept
+            // apart, for the channel's Postgres upgrade ([`crate::pg`]),
+            // never by its empty upstream or header failing to parse. One
+            // whose write item the grant lacks is left out.
+            if let Some(pg) = &p.pg {
+                if pg
+                    .write_item_id
+                    .is_none_or(|w| grant.items.contains_key(&w))
+                {
+                    pg_by_name.insert(
+                        p.name.clone(),
+                        crate::pg::PgTarget {
+                            name: p.name.clone(),
+                            item: p.item_id,
+                            pg: pg.clone(),
+                        },
+                    );
+                }
                 continue;
             }
             let mcp = match &p.mcp {
@@ -183,7 +200,10 @@ impl Profiles {
                 },
             );
         }
-        Self { by_name }
+        Self {
+            by_name,
+            pg_by_name,
+        }
     }
 
     /// These profiles (tests).
@@ -191,7 +211,13 @@ impl Profiles {
     pub(crate) fn from_list(list: Vec<Profile>) -> Self {
         Self {
             by_name: list.into_iter().map(|p| (p.name.clone(), p)).collect(),
+            pg_by_name: HashMap::new(),
         }
+    }
+
+    /// The Postgres profile called `name`.
+    pub fn pg(&self, name: &str) -> Option<&crate::pg::PgTarget> {
+        self.pg_by_name.get(name)
     }
 
     /// The profile called `name`.
@@ -245,6 +271,8 @@ impl Profile {
             // A WebSocket handshake sets it, with the tunnel's host
             // ([`crate::tunnel`]).
             upgrade: None,
+            // A Postgres access sets it ([`crate::pg`]).
+            pg: None,
         }
     }
 
@@ -639,6 +667,19 @@ mod tests {
             }),
             ..profile("postgres", plain, None)
         }];
-        assert!(Profiles::from_grant(&grant).is_empty());
+        let profiles = Profiles::from_grant(&grant);
+        assert!(profiles.is_empty());
+        // It is kept apart, for the channel's Postgres upgrade.
+        let pg = profiles.pg("postgres").expect("a Postgres profile");
+        assert_eq!(
+            (pg.item, pg.direct()),
+            (plain, Some(("db.example.com", 5432)))
+        );
+        // One whose write item the grant lacks is left out.
+        let mut grant = grant;
+        if let Some(pg) = grant.payload.profiles[0].pg.as_mut() {
+            pg.write_item_id = Some(klav_core::ids::ItemId::generate());
+        }
+        assert!(Profiles::from_grant(&grant).pg("postgres").is_none());
     }
 }
