@@ -559,6 +559,26 @@ Omar lo pidió y lo aceptó el 2026-11-26, con la opción (a) en Q1–Q7: Klav C
     - [ ] La carga de un enclave de 1 vCPU
   - [x] Un documento real del enclave de Klav en `docs/vectores/nitro-attestation.json`: el de la zona `a` del 2026-11-27, también en `crates/klav-core/src/nitro/testdata/`, que verifica contra la raíz fijada y el manifiesto 2 publicado. Muestra que el NSM real solo escribe con longitud indefinida el mapa de primer nivel del *payload*
 
+### Túneles WebSocket (modo (b)) y proxy de Postgres con SQL guard (aceptado, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md))
+Omar lo pidió y lo aceptó el 2026-11-28, con la opción (a) recomendada en Q1–Q14: absorbe el borrador 0043 (modo (b) con `HTTPS_PROXY`, *shims* por herramienta y CA efímera con `NameConstraints` en `klav-core`), añade túneles WebSocket en `klav-proxy` para que `northflank forward` funcione sin meter el token al sandbox, y añade un proxy de credenciales de Postgres (SCRAM-SHA-256 en `klav-core` con `pbkdf2`, sesión de solo lectura en el motor + clasificador léxico estricto + tarjetas de aprobación con el SQL exacto sellado con HPKE `0x29`). Parte 1 primero, luego Parte 2 (Q14 (a)). No cambia la fase en curso.
+- [x] Capa 1 (documentos): ADR 0052 aceptado con las respuestas Q1–Q14 de Omar; modelo de amenazas §5.29 (T285–T296, riesgos 114–120); dependencias aprobadas en `AGENTS.md`; nota en el ADR 0036 §7; glosario, índice y roadmap
+- [ ] Capa 2 (`klav-core`, feature `sandbox-ca`): firmante de CA efímera (dos firmas y borrado), `TlsSigner` de hoja y construcción de certificados con `x509-cert` `builder`; especificación §13.10
+- [ ] Capa 3 (`klav-core` y `klav-proto`): grant `v: 5` (`tunnel`, `TunnelHost`, `Scope.upgrades`, `Request.upgrade` solo `deny`/`ask`/`allow`, `Claims.upgrade`) y vectores
+- [ ] Capa 4 (`klav-server`): interruptor `proxy_tunnels`, `upgrade` en `target_key` y `klav log verify` (revisión «seguro con clientes anteriores»)
+- [ ] Capa 5 (`klav-proxy`): *upgrades* en el canal fijado, `CONNECT` del modo (b), `hosts` en reclamo y estado, relevo WebSocket por trama (`tokio-tungstenite`) con topes, *pings*, cortes y detectar-y-cortar; pruebas E2E también por `klav-nitro-parent`
+- [ ] Capa 6 (`klav-forward`): puerto 8791, certificados efímeros, *shims*, `klav-forward run` y líneas de estado; matriz de clientes en CI (`reqwest`, `curl`, Node `fetch`, undici `WebSocket` con `EnvHttpProxyAgent`, Go y Python)
+- [ ] Capa 7 (`klav-client`, `klav-cli`, Mac e iOS): `--tunnels` y `--tunnel-host`, ficha del perfil, línea de túnel en la tarjeta y encendido del interruptor
+- [ ] Capa 8 (prueba a mano con un sandbox de Boat y Klav Cloud): `northflank forward addon … --skipHostnames` y `psql`, registrando la forma de `targetDomain` (§15)
+- [ ] Capa 9 (`klav-core`, feature `pg-scram`): `pbkdf2` 0.13, `stringprep`, pruebas SCRAM-SHA-256 (`-PLUS`) y verificación de firma del servidor; vectores RFC 7677
+- [ ] Capa 10 (`klav-core` y `klav-proto`): perfil `pg`, `Scope.sql_classes`, `Request.sql_class`, *claims* `pg_*`, `pg_sql`, blob `0x29` y vectores `pg-proxy.json`
+- [ ] Capa 11 (`klav-proxy`, clasificador SQL): lexer estricto de PostgreSQL, clases, lista permitida de `pg_catalog`; `sql-guard.json`, `proptest` y prueba en CI contra PostgreSQL real
+- [ ] Capa 12 (`klav-proxy`, protocolo Postgres `direct`): inicio, SCRAM, Capa A (`default_transaction_read_only = on`), fase de consultas, esperas, cancelación y redacción; E2E en `test (postgres)` + puerto 5432 en `klav-nitro-parent`
+- [ ] Capa 13 (`klav-proxy`, transporte `northflank-addon`): descubrimiento y túnel WebSocket integrado para addons de Northflank
+- [ ] Capa 14 (`klav-server`): interruptor `pg_guard`, ruta genérica de blob sellado `PUT /v1/agent/approvals/{id}/sealed`, ocultamiento hasta que llegue el blob y purga (revisión «seguro con clientes anteriores»)
+- [ ] Capa 15 (`klav-forward` y `klav-cli`): escucha local de Postgres, `--preset postgres`, líneas de *setup* y `klav approval show` para SQL
+- [ ] Capa 16 (Mac e iOS): tarjeta de aprobación SQL desde el blob sellado y filas en Actividad
+- [ ] Capa 17 (prueba a mano): Postgres de `horizon-stack` por el transporte de túnel desde un sandbox de Boat (`SELECT` pasa, `DELETE` pide aprobación en iPhone con el SQL exacto, aprobación única y perfil de solo lectura deniega)
+
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.
 - [ ] ADR que conecte a los agentes personales en la nube (Muse, Grok Bot, Dots) con Klav sin que vean los valores
@@ -624,7 +644,5 @@ Una auditoría de seguridad de solo lectura sobre `main` (en `d0d317b`) dejó ha
 - [ ] Builds reproducibles, binarios firmados, SBOM
 
 ## Después (sin fecha)
-- **Lo primero después del lanzamiento: el modo (b) de los sandboxes con `HTTPS_PROXY`** (decisión de Omar del 2026-11-18): es el ADR 0043, en el PR #445.
-- **Secretos que no son HTTP en los sandboxes:** fuera del lanzamiento; después, las bases de datos a través del proxy (decisión de Omar del 2026-11-18, anotada en el ADR [0045](decisiones/0045-keyless-services.md)).
 - **Indicador de «sitio verificado»** junto a los hosts confirmados de un elemento en la extensión, iOS y la CLI: que se note de un vistazo qué sitios confirmó la persona y cuáles añadió un agente (ADR 0030 §7). Fuera de la ronda de seguridad: hoy la extensión y iOS ya no usan los sitios pendientes, y la CLI, el *popup* y la ficha de iOS los muestran aparte, pero los sitios confirmados no llevan marca
 - App de escritorio en Windows y Linux (la de Mac: ADR [0027](decisiones/0027-app-de-mac.md), aceptado) · SSH agent en `klavd` · compartir con personas/familia · Windows · Safari · CLI en Windows (las passkeys salieron de aquí: ADR 0020, séptimo en el orden de trabajo)

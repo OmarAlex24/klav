@@ -485,3 +485,12 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | paquete (sellado) | package | ADR 0029; type `0x22` link-payload |
 | oferta | offer | ADR 0029; type `0x08` link-offer. Kept as `oferta` inside formulas and code blocks |
 | el que ya está dentro (dispositivo) | the device that is already signed in | ADR 0029 |
+| modo (b) | mode (b) | Sandbox `HTTPS_PROXY` interception with scoped per-tool shims and an ephemeral sandbox CA whose private key is wiped before any tool runs (ADR 0052 §1) |
+| host de túnel | tunnel host | A signed hostname (exact by default) authorized in a proxy profile to accept `Upgrade: websocket` tunnels, separate from the REST API host (ADR 0052 §2) |
+| túnel WebSocket | WebSocket tunnel | A frame-level WebSocket relay through `klav-proxy` with injected auth on the handshake, extensions stripped, and instant teardown on revocation (ADR 0052 §4) |
+| perfil de Postgres | Postgres profile | A `klav-proxy` credential profile (`ProxyProfile.pg`) that authenticates to PostgreSQL via SCRAM-SHA-256 and enforces SQL classes without exposing the DB password to the sandbox (ADR 0052 §7) |
+| clase SQL | SQL class | One of the fail-closed statement categories (`read`, `write`, `ddl`, `admin`, `unknown`) evaluated by the SQL guard policy (ADR 0052 §9.4) |
+| guardia SQL / SQL guard | SQL guard | Two-layer protection in `klav-proxy` (PostgreSQL read-only session + strict fail-closed lexer) that lets reads pass and asks approval or denies writes/destructive statements (ADR 0052 §9) |
+| sesión de solo lectura | read-only session | Layer A of the SQL guard: `default_transaction_read_only = on` enforced by the PostgreSQL engine on every read, watched via `ParameterStatus` (ADR 0052 §9.3) |
+| escritura aprobada | approved write | A single non-read SQL statement (and its exact parameters, bound by `pg_sql`) executed inside a proxy-owned `READ WRITE` transaction after human approval (ADR 0052 §9.3, §9.6) |
+| sentencia sellada | sealed statement | Blob type `0x29`: HPKE-encrypted exact SQL statement and metadata uploaded to the generic sealed-blob route so only the person's devices read it on the approval card (ADR 0052 §9.6) |

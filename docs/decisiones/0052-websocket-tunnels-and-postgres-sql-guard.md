@@ -1,12 +1,12 @@
 # 0052 · WebSocket tunnels through `HTTPS_PROXY` (sandbox mode (b)), and a Postgres credential proxy with a SQL guard
 
-- Status: proposed (2026-11-28). Waits for Omar's answers to Q1–Q14 at the end. Not built.
+- Status: accepted (2026-11-28, Q1–Q14 all resolved as recommended (a) by Omar). Layer 1 (docs) done; implementation starts at Layer 2.
 - Date: 2026-11-28
 - Absorbs and replaces: the draft ADR 0043 ("Sandbox mode (b)"), proposed on 2026-11-17 on the branch `docs/adr-0043-sandbox-https-interception` and never merged. Its findings and its recommended answers are carried here (§1). The number 0043 stays unused.
-- Amends, if accepted:
+- Amends:
   - [ADR 0036](0036-sandboxes-de-agentes.md): §2 (the `proxy` permission was HTTP only, and "one access per injected request" gains a session form for Postgres, §9.2); §5 step 5 and §7 mode (b) (rewritten by §1–§3 here); §7's limit "the proxy drops `Upgrade`" (§4); and the note of 2026-11-16 that "the CLI's WebSocket commands probably fail through the proxy".
-  - [ADR 0049](0049-mcp-gateway.md) §1, narrowly and only under Q12 (a): one vendor-specific *transport* (`northflank-addon`) in `klav-proxy`. Policy stays generic.
-  - [ADR 0051](0051-hosted-nitro-enclave-proxy.md) §3.3 (two new per-account quotas) and, only under Q13 (a), §1.2 (port 5432 on the parent's egress list).
+  - [ADR 0049](0049-mcp-gateway.md) §1, narrowly (Q12 (a)): one vendor-specific *transport* (`northflank-addon`) in `klav-proxy`. Policy stays generic.
+  - [ADR 0051](0051-hosted-nitro-enclave-proxy.md) §3.3 (two new per-account quotas) and §1.2 (Q13 (a): port 5432 on the parent's egress list).
 - Builds on and doesn't replace: the pinned channel (ADR 0036 §6), the stream limits and the cuts registry of step M3 (ADR 0036 §7, note of 2026-11-25), the account-switch pattern of ADR 0041 §5.6 and ADR 0049 §9, and the sealed-blob route of ADR 0041 §5.3.
 
 ## Context
@@ -571,3 +571,20 @@ Each layer is one PR of a stack (`gh stack`), with its tests, its roadmap box an
 | Q12 | How does Part 2 reach a Northflank addon? (§8) | **(a) A small `northflank-addon` transport in `klav-proxy`; ADR 0049 §1 amended for transports only**<br>(b) A generic signed "discovery recipe" (URL template and a JSON pointer)<br>(c) No tunnel transport: make the addon publicly reachable with TLS and use `direct` | **(a).** It is your case, and (b) is a mini-language for one vendor. (c) works from layer 12 either way |
 | Q13 | `direct` Postgres on Klav Cloud (§8) | **(a) List 5432 on the parent's egress, Klav-wide**<br>(b) Klav Cloud supports only the tunnel transport for Postgres | **(a)**, at layer 12, with the same public-address refusal |
 | Q14 | Which part first? (Plan) | **(a) Part 1, then Part 2, as planned**<br>(b) Part 2's tunnel transport first (layers 3–5, then 9–14): `psql` from the sandbox with no token or password sooner, mode (b) after | **(a)** if `northflank forward` for other addons matters as much as Postgres; **(b)** if your blocker is only Postgres |
+
+## Omar's answers (2026-11-28)
+Omar accepted the ADR with the recommended option **(a)** on every question **Q1–Q14**:
+- **Q1 (a):** absorb draft 0043 into ADR 0052; number 0043 stays unused.
+- **Q2 (a):** `x509-cert` 0.3.1 `builder` in `klav-core` behind `sandbox-ca` (no new crate).
+- **Q3 (a):** exact signed tunnel hosts by default; single-label wildcard only if Layer 8 proves an infrastructure-only domain.
+- **Q4 (a):** opt-in `--tunnels` (`allow`), `--tunnels-ask` (`ask`).
+- **Q5 (a):** frame-level relay with extensions stripped; detect-and-cut (risk 115).
+- **Q6 (a):** one access per WebSocket handshake; for Postgres, one per session (re-checked every 60 s) plus one per non-read statement.
+- **Q7 (a):** strict PostgreSQL lexer with keyword denylist and function allowlist in `klav-proxy` (no new crate).
+- **Q8 (a):** curated `pg_catalog` allowlist for function calls in reads; anything else is `unknown` (`ask`).
+- **Q9 (a):** one item works; setup recommends a read-only role plus optional `write_item_id` for approved writes.
+- **Q10 (a):** exact SQL sealed with HPKE (`0x29`) via the generic sealed-blob route (Layer 14).
+- **Q11 (a):** SCRAM-SHA-256 (and `-PLUS`); cleartext only over verified TLS with signed opt-in; never MD5; `pbkdf2` 0.13.0 and `stringprep` 0.1.5 approved for `klav-core` (`pg-scram`).
+- **Q12 (a):** `northflank-addon` transport in `klav-proxy` (narrow amendment to ADR 0049 §1).
+- **Q13 (a):** list port 5432 on Klav Cloud parent egress at Layer 12 (public-address refusal unchanged).
+- **Q14 (a):** Part 1 (`HTTPS_PROXY` + WebSocket tunnels) first, then Part 2 (Postgres credential proxy + SQL guard).
