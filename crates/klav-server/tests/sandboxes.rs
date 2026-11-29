@@ -408,9 +408,9 @@ async fn code(res: reqwest::Response) -> (StatusCode, ErrorCode) {
 }
 
 /// ADR 0053 §9: a `v: 6` grant (an issuer whose sandboxes may request
-/// secrets) waits for the account's `sandbox_secret_requests` switch, which
-/// no server has before ADR 0053 layer 3; the same opt-in in a `v: 3` grant
-/// fails the format check.
+/// secrets) waits for the account's `sandbox_secret_requests` switch, off
+/// by default (on: `tests/sandbox_secret_requests.rs`); the same opt-in in a
+/// `v: 3` grant fails the format check.
 #[tokio::test]
 async fn an_issuer_opt_in_waits_for_the_sandbox_secret_requests_switch() {
     let w = world().await;

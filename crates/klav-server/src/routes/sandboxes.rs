@@ -259,6 +259,18 @@ pub(crate) async fn barrier(
     sandbox: SandboxId,
     now: i64,
 ) -> ApiResult<()> {
+    live_sandbox(tx, auth, sandbox, now).await.map(|_| ())
+}
+
+/// [`barrier`], returning the sandbox's issuer as the proxy's grant lists it
+/// (with its `secret_requests` opt-in, ADR 0053 Q3 (a)) and when the
+/// sandbox ends. Run under the account's lock.
+pub(crate) async fn live_sandbox(
+    tx: &mut Tx<'_>,
+    auth: &AgentAuth,
+    sandbox: SandboxId,
+    now: i64,
+) -> ApiResult<(SandboxIssuer, i64)> {
     let (issuer, expires_at, _, was_revoked) = match mine(tx, auth, sandbox).await {
         Ok(found) => found,
         Err(ApiError::Coded(_, ErrorCode::SandboxNotFound, _)) => {
@@ -276,12 +288,44 @@ pub(crate) async fn barrier(
         return Err(sandbox_revoked("this sandbox has expired"));
     }
     match current_issuer(tx, auth, issuer, now).await {
-        Ok(_) => Ok(()),
+        Ok(listed) => Ok((listed, expires_at)),
         Err(ApiError::Coded(_, ErrorCode::NotIssuer, _)) => Err(sandbox_revoked(
             "this sandbox's issuer is no longer an issuer of this proxy",
         )),
         Err(e) => Err(e),
     }
+}
+
+/// Whether `sandbox` is still live for an attach the person signs (ADR 0053
+/// §5, T308): issued by `proxy` in `account`, its end not recorded, not
+/// revoked by the person, not expired, and its issuer still an issuer of
+/// the proxy ([`still_issuer`]). A pause doesn't count: the person may
+/// still attach while the issuer is paused. Run under the account's lock.
+pub(crate) async fn live_for_attach(
+    tx: &mut Tx<'_>,
+    account: AccountId,
+    proxy: AgentId,
+    sandbox: SandboxId,
+    now: i64,
+) -> ApiResult<bool> {
+    let issuer: Option<String> = sqlx::query_scalar(
+        "SELECT issuer_id FROM sandboxes WHERE id = $1 AND proxy_id = $2 AND account_id = $3 \
+         AND revoked_at IS NULL AND expires_at > $4",
+    )
+    .bind(sandbox.to_string())
+    .bind(proxy.to_string())
+    .bind(account.to_string())
+    .bind(now)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(issuer) = issuer else {
+        return Ok(false);
+    };
+    if person_revoked(tx, sandbox).await? {
+        return Ok(false);
+    }
+    let issuer: AgentId = crate::session::parse_id(&issuer)?;
+    still_issuer(&mut **tx, account, proxy, issuer, now).await
 }
 
 /// The proxy itself, checked again under the lock, in the extractor's
@@ -369,8 +413,8 @@ async fn issue(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Stat
         return Err(ApiError::conflict("this sandbox ID is already used"));
     }
     sqlx::query(
-        "INSERT INTO sandboxes (id, account_id, proxy_id, issuer_id, expires_at, issued_at) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO sandboxes (id, account_id, proxy_id, issuer_id, expires_at, issued_at, \
+         label) VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(req.sandbox_id.to_string())
     .bind(auth.account_id.to_string())
@@ -378,6 +422,9 @@ async fn issue(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Stat
     .bind(req.issuer_id.to_string())
     .bind(req.expires_at)
     .bind(now)
+    // The label the proxy signed, for its sandbox's secret requests (ADR
+    // 0053 §3.2): the server's copy, never what a device shows.
+    .bind(&req.label)
     .execute(&mut *tx)
     .await?;
     let mut event = event(&auth, "sandbox.issued", None);
@@ -528,9 +575,14 @@ async fn revoked(
         .bind(sandbox.to_string())
         .execute(&mut *tx)
         .await?;
+    // Its pending secret requests die with it (ADR 0053 §3.2, T308).
+    let expired =
+        crate::routes::secret_requests::expire_for_sandboxes(&mut tx, auth.account_id, &[sandbox])
+            .await?;
     let mut event = event(&auth, "sandbox.revoked", Some(req.reason.as_str()));
     audit::append_in(&mut tx, auth.account_id, &mut event, now).await?;
     tx.commit().await?;
+    crate::routes::secret_requests::notify_expired(&state, auth.account_id, &expired);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -736,7 +788,16 @@ async fn person_revoke(
         .execute(&mut *tx)
         .await?;
     }
+    // The pending secret requests of every sandbox it covers die with them,
+    // whatever the proxy does (ADR 0053 §3.2, T308).
+    let expired = crate::routes::secret_requests::expire_for_sandboxes(
+        &mut tx,
+        auth.account_id,
+        &sandbox_ids,
+    )
+    .await?;
     tx.commit().await?;
+    crate::routes::secret_requests::notify_expired(&state, auth.account_id, &expired);
     Ok(Json(SandboxRevocation {
         seq: event.seq,
         proxy_id: req.proxy_id,

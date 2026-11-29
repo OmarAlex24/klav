@@ -153,7 +153,10 @@ pub struct AuditEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_signature: Option<Blob>,
     /// In `sandbox.revoke_requested`: the sandbox the person revoked;
-    /// absent when the revocation is `all` (spec §13.11).
+    /// absent when the revocation is `all` (spec §13.11). In the
+    /// `secret_request.created` of a credential proxy asking on behalf of a
+    /// sandbox (ADR 0053 §3.2): that sandbox, attested by the server, since
+    /// the signed body is never kept (spec §13.14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<SandboxId>,
     /// In a `sandbox.revoke_requested` with `all`: the proxy's sandboxes it

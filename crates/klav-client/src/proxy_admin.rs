@@ -919,6 +919,45 @@ impl Unlocked {
         }
     }
 
+    /// Turns the account's `sandbox_secret_requests` switch on (ADR 0053
+    /// §9): the server then takes secret requests a credential proxy raises
+    /// on behalf of a live sandbox, decisions with `attach_sandbox` and
+    /// `v: 6` grants, and `GET /v1/agent/me` advertises it to the proxy.
+    /// Nothing turns it off. Only the request: the sheet that first asks the
+    /// person to update every device arrives with ADR 0053 layer 4. An older
+    /// server answers `404`.
+    pub async fn turn_sandbox_secret_requests_on(
+        &mut self,
+    ) -> ClientResult<klav_proto::agent::SandboxSecretRequestsSwitch> {
+        self.send_json(
+            reqwest::Method::POST,
+            "/v1/account/sandbox-secret-requests",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// The account's `sandbox_secret_requests` switch (ADR 0053 §9): `None`
+    /// from a server older than it (it answers `404`).
+    pub async fn sandbox_secret_requests_state(&mut self) -> ClientResult<Option<bool>> {
+        let res = self
+            .authed(
+                reqwest::Method::GET,
+                "/v1/account/sandbox-secret-requests",
+                &crate::api::Body::Empty,
+            )
+            .await;
+        match res {
+            Ok(res) => {
+                let switch: klav_proto::agent::SandboxSecretRequestsSwitch =
+                    crate::api::json(res).await?;
+                Ok(Some(switch.sandbox_secret_requests))
+            }
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Whether the account's `pg_guard` switch is on. An older server is
     /// refused with a message that says so.
     pub async fn pg_guard_switch(&mut self) -> ClientResult<bool> {

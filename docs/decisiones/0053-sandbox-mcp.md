@@ -201,6 +201,8 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
 | new, switch on | new | new | an older one left | That device fails `klav log verify` on the first sandbox request, as the sheet warned |
 | new, switch on | new | new | new | Sandbox MCP |
 
+**Note (layer 3, 2026-11-29): how the log names the sandbox.** The server never keeps the signed body of `secret_request.created` (ADR 0046 §1, so `proposal_blob` never enters the log), so `klav log verify` never re-parses `CreateSecretRequest.sandbox`, contrary to the first bullet above. The server instead writes the sandbox on the event as `sandbox_id`, attested by the server, as it writes the list of an `all` revocation. The proxy's signature covers the body digest (with `sandbox`), but a device can't recompute it. Every released verifier refuses a `secret_request.created` naming a sandbox ("names a sandbox nobody signed"), so the row "an older one left" holds as written. Layer 4 decides what the verifier accepts. Open for Omar: nothing the person's device can check binds a request to its sandbox, so a malicious server could show a card naming another sandbox of the same proxy, and an `attach_sandbox` signed on that card would follow it; the proxy still verifies the decision against the request it sent (T306).
+
 ### 10. Threats (threat model §5.30)
 
 | ID | Threat | Mitigation |

@@ -5898,6 +5898,16 @@ mod tests {
             "signature does not verify",
         );
 
+        // A created event naming a sandbox (what the server writes for a
+        // proxy asking on behalf of one, ADR 0053 layer 3) is tampering for
+        // this verifier until ADR 0053 layer 4 (§9, T309).
+        let mut sandboxed = created.clone();
+        sandboxed.sandbox_id = Some(klav_core::ids::SandboxId::generate());
+        assert_rejected(
+            w.check(vec![w.granted(), sandboxed, decided.clone()], &w.listed()),
+            "names a sandbox nobody signed",
+        );
+
         // Tampered outcome is rejected.
         let mut bad_outcome = decided;
         bad_outcome.outcome = Some("denied".into());

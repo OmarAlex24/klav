@@ -50,7 +50,7 @@ SQL, rutas de archivos, trazas):
 | 400 | `mcp_gateway_off` | La petición trae `claims.mcp_tool`, `claims.mcp_args` o `local_client` y el interruptor `mcp_gateway` de la cuenta está apagado (§8.13, ADR [0049](decisiones/0049-mcp-gateway.md) §9). Solo lo recibe un agente nuevo: uno anterior no manda esos campos |
 | 400 | `proxy_tunnels_off` | La petición trae `claims.upgrade` (el *handshake* de un túnel WebSocket), o el grant que se sube usa túneles (`v: 5`), y el interruptor `proxy_tunnels` de la cuenta está apagado (§8.16, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
 | 400 | `pg_guard_off` | La petición trae una afirmación `claims.pg_*` (el proxy de Postgres), o el grant que se sube tiene un perfil de Postgres o una regla con `sql_classes`, y el interruptor `pg_guard` de la cuenta está apagado (§8.17, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
-| 400 | `sandbox_secret_requests_off` | La petición es una solicitud de secreto con `sandbox` (un proxy a nombre de uno de sus sandboxes), una decisión con `attach_sandbox`, o el grant que se sube es `v: 6` (un emisor con `secret_requests`), y el interruptor `sandbox_secret_requests` de la cuenta está apagado (ADR [0053](decisiones/0053-sandbox-mcp.md) §9). Hasta que el servidor tenga el interruptor (capa 3 del ADR 0053), siempre está apagado. Solo lo recibe un cliente, proxy o agente nuevo |
+| 400 | `sandbox_secret_requests_off` | La petición es una solicitud de secreto con `sandbox` (un proxy a nombre de uno de sus sandboxes), una decisión con `attach_sandbox`, o el grant que se sube es `v: 6` (un emisor con `secret_requests`), y el interruptor `sandbox_secret_requests` de la cuenta está apagado (§8.12, ADR [0053](decisiones/0053-sandbox-mcp.md) §9). Solo lo recibe un cliente, proxy o agente nuevo |
 | 404 | `not_found` | No existe **o no eres miembro** (no se distingue a propósito) |
 | 404 | `sandbox_not_found` | Las rutas de §8.8 no conocen ese sandbox: este proxy nunca registró su `sandbox.issued`. Solo este código le dice al proxy que puede olvidar el fin pendiente de un sandbox; el `not_found` genérico de una ruta que el servidor no tiene no dice nada de él. Los servidores anteriores responden `not_found` |
 | 409 | `conflict` | Versión vieja, ID repetido, estado incompatible (p. ej. editar algo en la papelera) |
@@ -904,7 +904,7 @@ y no se puede repetir más tarde.
 
 | Método y ruta | Respuesta |
 |---|---|
-| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, proxy_tunnels?, hosted_proxy? }` (`proxy_tunnels`: §8.16; `hosted_proxy`: §8.15) |
+| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, hosted_proxy? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15) |
 
 Un agente pendiente, denegado o revocado solo puede consultar `me`, para
 saber en qué estado está. Una solicitud pendiente que caducó sale como
@@ -1578,11 +1578,11 @@ ADR [0046](decisiones/0046-agent-secret-requests.md). Un agente activo que no se
 
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
-| `POST /v1/agent/secret-requests` | `{ id, mode, target_item_id?, reason, proposal_digest, proposal_blob }` | `202 { request_id, expires_at }` · `400` · `403` · `404` · `409` · `429` |
+| `POST /v1/agent/secret-requests` | `{ id, mode, target_item_id?, reason, proposal_digest, proposal_blob, sandbox? }` | `202 { request_id, expires_at }` · `400` · `403` · `404` · `409` · `429` |
 | `GET /v1/agent/secret-requests/{id}?wait=N` | — | `SecretRequestInfo` (sin `proposal_blob`; con `wait`, *long-poll* de hasta 30 s, como §8.3) |
 
 - El agente elige `id` (`SecretRequestId`) antes de sellar `proposal_blob`, porque `id` va en el contexto HPKE (especificación §13.14). Un `id` ya usado responde `409`.
-- Un agente cuyo grant lo hace proxy de credenciales (perfiles, emisores o reglas `proxy`) recibe `403`. Cualquier otro agente activo puede pedir secretos aunque su grant no tenga `create` ni `update`.
+- Un agente cuyo grant lo hace proxy de credenciales (perfiles, emisores o reglas `proxy`) recibe `403` si pide para sí mismo (sin `sandbox`, o con un cuerpo que no se lee): solo pide a nombre de uno de sus sandboxes vivos (abajo). Cualquier otro agente activo puede pedir secretos aunque su grant no tenga `create` ni `update`; si manda `sandbox`, recibe `400` (`sandbox_secret_requests_off` mientras el interruptor está apagado).
 - `proposal_digest` mide 32 bytes; `proposal_blob` lleva la cabecera `0x01 0x25` y mide entre 51 bytes y 8 KiB (`400` si no). El cuerpo entero mide como mucho 16 KiB (`400`). `reason` es obligatorio (1–500 caracteres sin caracteres invisibles).
 - Con `mode: "create"`, `target_item_id` debe faltar (`400`). Con `mode: "update"`, `target_item_id` es obligatorio (`400`) y debe ser un elemento vivo (sin papelera, sin purgar, en bóveda activa) dentro de un proyecto del grant del agente; fuera del grant o inexistente responden ambos `404` (T236).
 - Como máximo 5 solicitudes pendientes por agente (`429`). Cada solicitud vence a la hora (`expires_at`).
@@ -1596,10 +1596,25 @@ ADR [0046](decisiones/0046-agent-secret-requests.md). Un agente activo que no se
 | `GET /v1/secret-requests/{id}` | — | `SecretRequestInfo` |
 | `POST /v1/secret-requests/{id}/decide` | `{ decision, signature, decided_at }` | `SecretRequestInfo` |
 
-- **`SecretRequestInfo`:** `id`, `agent_id`, `agent_name`, `mode` (`create` · `update`), `target_item_id?`, `reason`, `proposal_digest`, `proposal_blob?` (presente solo mientras está `pending` para los dispositivos de la persona), `status` (`pending` · `fulfilled` · `denied` · `expired`), `created_at`, `expires_at`, `decided_at?`, `decision?` y `signature?`.
-- **`decide`:** comprueba que la solicitud siga `pending` y sin vencer (`409`), que el agente siga activo (`409`), que `decided_at` esté a ±5 min (`400`), que `decision` sea un `SecretRequestDecision` válido para esa solicitud y ese agente (`400`), y que `signature` verifique con la identidad de la cuenta (especificación §13.14, `400`). Al guardar la decisión borra `proposal_blob` (`NULL`) en la misma transacción.
+- **`SecretRequestInfo`:** `id`, `agent_id`, `agent_name`, `mode` (`create` · `update`), `target_item_id?`, `reason`, `proposal_digest`, `proposal_blob?` (presente solo mientras está `pending` para los dispositivos de la persona), `status` (`pending` · `fulfilled` · `denied` · `expired`), `created_at`, `expires_at`, `decided_at?`, `decision?`, `signature?`, y en la solicitud de un sandbox `sandbox_id` y `sandbox_label?` (la etiqueta que el proxy firmó en `sandbox.issued`, copia del servidor; falta en sandboxes emitidos antes de la capa 3). Los dos últimos faltan en toda otra solicitud, y un lector anterior los ignora.
+- **`decide`:** comprueba que la solicitud siga `pending` y sin vencer (`409`), que el agente siga activo (`409`), que `decided_at` esté a ±5 min (`400`), que `decision` sea un `SecretRequestDecision` válido para esa solicitud y ese agente (`400`; con las reglas de `validate_for` del sandbox de la solicitud, especificación §13.14), y que `signature` verifique con la identidad de la cuenta (especificación §13.14, `400`). Al guardar la decisión borra `proposal_blob` (`NULL`) en la misma transacción.
 - **Limpieza y revocación:** al revocar el agente o al vencer el plazo de una hora (en consultas o en el barrido periódico), las solicitudes pendientes pasan a `expired` y pierden `proposal_blob`.
 - **En la bitácora (§9):** `secret_request.created` (actor `agent`, con `secret_request_id`, `proposal_digest`, `item_id?`, `reason` y la petición firmada **sin cuerpo**, para no conservar `proposal_blob`) y `secret_request.decided` (actor `person`, con `device_id`, `agent_id`, `secret_request_id`, `proposal_digest`, `vault_id?`, `project_id?`, `item_id?`, `outcome` = `fulfilled` o `denied`, `decided_at`, `signed` = `decision` y `account_signature`).
+
+**Solicitudes desde un sandbox** ([ADR 0053](decisiones/0053-sandbox-mcp.md) §3.2, §5, §7 y §9, capa 3). El proxy de credenciales pide a nombre de uno de sus sandboxes vivos, con el campo `sandbox` y firmando como sí mismo; la propuesta va sellada a la cuenta con `agent_id` del proxy, y no lleva `vault_id` ni `project_id`.
+
+| Método y ruta | Quién | Respuesta |
+|---|---|---|
+| `GET /v1/account/sandbox-secret-requests` | la persona (sesión) | `{ sandbox_secret_requests, since? }`; un servidor anterior responde `404` |
+| `POST /v1/account/sandbox-secret-requests` | la persona (sesión) | Lo enciende y responde como el `GET`. Repetirlo conserva el primer `since`. No hay ruta para apagarlo, y encenderlo no deja evento en la bitácora |
+
+- **El interruptor `sandbox_secret_requests`**, apagado por defecto en toda cuenta, vieja o nueva. **Apagado:** una solicitud con `sandbox`, una decisión con `attach_sandbox` y un grant `v: 6` reciben `400 sandbox_secret_requests_off`, antes de guardar nada, y toda otra respuesta es la de antes byte a byte: `GET /v1/agent/me` no trae `sandbox_secret_requests`, y ninguna `SecretRequestInfo` trae `sandbox_id`. **Encendido:** `GET /v1/agent/me` trae `sandbox_secret_requests: true`, y el servidor acepta lo de abajo.
+- **Lo que comprueba**, bajo el candado de la cuenta y en este orden: el interruptor (`400`); que el proxy siga activo y sin pausa (`403 agents_paused`); la barrera del sandbox de §8.8: que este proxy lo emitió, no terminó, la persona no lo revocó, no venció y su emisor sigue siéndolo y no está en pausa (`403 sandbox_revoked` o `403 agents_paused`; un sandbox de otro proxy responde como uno desconocido); que el emisor tenga `secret_requests` en el grant firmado del proxy (`403`); y en `mode: "update"`, que `target_item_id` sea un elemento vivo de `grant.items` del proxy (fuera de él o inexistente, `404` los dos, T236).
+- **Una propuesta repetida es la misma tarjeta:** si el sandbox ya tiene una solicitud pendiente con el mismo `proposal_digest`, la respuesta es `202` con el `request_id` y el `expires_at` de esa, que pueden no ser los que mandó el proxy, y no se guarda nada ni se registra evento.
+- **Topes** (`429`): 2 pendientes por sandbox, 10 pendientes por proxy entre todos sus sandboxes y 6 creadas por sandbox en una hora (decididas o no; `Retry-After` dice cuándo cabe la siguiente). El tope de 5 por agente de arriba no se aplica a estas.
+- **Vencimiento:** una solicitud de un sandbox vence con él a más tardar (`expires_at` es el menor entre una hora y el fin del sandbox). Cuando el proxy registra el fin del sandbox (`sandbox.revoked`) o la persona lo revoca (`sandbox.revoke_requested`, uno o `all`), sus solicitudes pendientes pasan a `expired` y pierden `proposal_blob` en la misma transacción.
+- **`attach_sandbox`** solo en la decisión de una solicitud de un sandbox, cumplida, con `proxy_profile` e igual a su `sandbox_id` (`400`); además, el sandbox tiene que seguir vivo, comprobado bajo el candado de la cuenta (`409`: la persona puede decidir sin él). En la decisión de un sandbox, `in_grant` es `false` (`400`).
+- **En la bitácora:** el `secret_request.created` de un sandbox lleva además `sandbox_id`. El cuerpo firmado no se guarda (como en toda solicitud), así que ese campo lo atestigua el servidor; un `klav log verify` anterior a la capa 4 lo da por manipulado (T309), como advierte la hoja del interruptor.
 
 ### 8.14 El *socket* local del proxy (ADR 0036 E3.5, capa 11)
 

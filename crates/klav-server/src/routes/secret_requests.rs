@@ -20,7 +20,7 @@ use klav_core::crypto::agent::{
 };
 use klav_core::crypto::encoding::{FORMAT_V1, Kind};
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
-use klav_core::ids::{AccountId, AgentId, ProjectId, SecretRequestId, VaultId};
+use klav_core::ids::{AccountId, AgentId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use klav_core::policy::Permission;
 use klav_core::secret_request::{
     SecretRequestDecision, SecretRequestMode, SecretRequestStatus, validate_reason,
@@ -29,9 +29,10 @@ use klav_proto::Blob;
 use klav_proto::agent::{AgentStatus, GrantPayload};
 use klav_proto::audit::{ActorKind, AuditEvent, MAX_PROOF_BODY};
 use klav_proto::secret_request::{
-    CreateSecretRequest, DecideSecretRequest, MAX_PENDING_SECRET_REQUESTS,
-    MAX_SECRET_REQUEST_WAIT_SECS, PendingSecretRequest, SECRET_REQUEST_TTL_MS, SecretRequestInfo,
-    SecretRequestList, SecretRequestState,
+    CreateSecretRequest, DecideSecretRequest, MAX_PENDING_PROXY_SECRET_REQUESTS,
+    MAX_PENDING_SANDBOX_SECRET_REQUESTS, MAX_PENDING_SECRET_REQUESTS,
+    MAX_SANDBOX_SECRET_REQUESTS_PER_HOUR, MAX_SECRET_REQUEST_WAIT_SECS, PendingSecretRequest,
+    SECRET_REQUEST_TTL_MS, SecretRequestInfo, SecretRequestList, SecretRequestState,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -54,9 +55,16 @@ const LIST_LIMIT: i64 = 100;
 /// How often a long-poll re-reads the database.
 const WAIT_RECHECK: Duration = Duration::from_secs(2);
 
+/// The window of [`MAX_SANDBOX_SECRET_REQUESTS_PER_HOUR`].
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
 const COLUMNS: &str = "r.id, r.agent_id, a.name AS agent_name, r.mode, r.target_item_id, \
      r.reason, r.proposal_digest, r.proposal_blob, r.status, r.created_at, r.expires_at, \
-     r.decided_at, r.decision, r.signature";
+     r.decided_at, r.decision, r.signature, r.sandbox_id, s.label AS sandbox_label";
+/// The tables [`COLUMNS`] reads: the request, its agent, and the sandbox it
+/// names, if any (ADR 0053 §3.2).
+const FROM: &str = "FROM secret_requests r JOIN agents a ON a.id = r.agent_id \
+     LEFT JOIN sandboxes s ON s.id = r.sandbox_id";
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -133,9 +141,11 @@ fn info_from_row(row: &AnyRow, now: i64, include_blob: bool) -> ApiResult<Secret
         signature: row
             .try_get::<Option<Vec<u8>>, _>("signature")?
             .map(Blob::new),
-        // ADR 0053 §3.2: no request names a sandbox before layer 3.
-        sandbox_id: None,
-        sandbox_label: None,
+        sandbox_id: row
+            .try_get::<Option<String>, _>("sandbox_id")?
+            .map(|s| parse_id(&s))
+            .transpose()?,
+        sandbox_label: row.try_get("sandbox_label")?,
     })
 }
 
@@ -204,6 +214,42 @@ pub(crate) async fn expire_on_revocation(
     ids.iter().map(|id| parse_id(id)).collect()
 }
 
+/// Expires every pending secret request of the sandboxes in `sandboxes`
+/// (ADR 0053 §3.2, T308) and drops their `proposal_blob`, inside the
+/// transaction that records their end. Returns the IDs changed so the caller
+/// can notify waiters after commit ([`notify_expired`]).
+pub(crate) async fn expire_for_sandboxes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    account: AccountId,
+    sandboxes: &[SandboxId],
+) -> ApiResult<Vec<SecretRequestId>> {
+    let mut expired = Vec::new();
+    for sandbox in sandboxes {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "UPDATE secret_requests SET status = $1, proposal_blob = NULL \
+             WHERE account_id = $2 AND sandbox_id = $3 AND status = $4 RETURNING id",
+        )
+        .bind(SecretRequestState::Expired.as_str())
+        .bind(account.to_string())
+        .bind(sandbox.to_string())
+        .bind(SecretRequestState::Pending.as_str())
+        .fetch_all(&mut **tx)
+        .await?;
+        for id in &ids {
+            expired.push(parse_id(id)?);
+        }
+    }
+    Ok(expired)
+}
+
+/// Wakes the waiters and SSE streams of requests expired in a committed
+/// transaction.
+pub(crate) fn notify_expired(state: &AppState, account: AccountId, ids: &[SecretRequestId]) {
+    for id in ids {
+        state.secret_request_changed(account, *id, SecretRequestState::Expired);
+    }
+}
+
 /// Loads the agent's current signed grant payload (`403` if none).
 async fn load_grant_payload(state: &AppState, agent: AgentId) -> ApiResult<GrantPayload> {
     let payload: Option<Vec<u8>> =
@@ -253,66 +299,56 @@ async fn create(
     }
     let grant = load_grant_payload(&state, auth.agent_id).await?;
     if is_proxy_grant(&grant) {
-        return Err(ApiError::Coded(
-            StatusCode::FORBIDDEN,
-            klav_proto::ErrorCode::Forbidden,
-            "credential proxies cannot request secrets".into(),
-        ));
+        // ADR 0053 §3.2: a credential proxy asks only on behalf of one of
+        // its live sandboxes, never for itself. Anything else, a body that
+        // doesn't parse included, gets ADR 0046's `403` as before.
+        return match auth.json::<CreateSecretRequest>() {
+            Ok(req) if req.sandbox.is_some() => create_for_sandbox(&state, &auth, req).await,
+            _ => Err(ApiError::Coded(
+                StatusCode::FORBIDDEN,
+                klav_proto::ErrorCode::Forbidden,
+                "credential proxies cannot request secrets".into(),
+            )),
+        };
     }
     let req: CreateSecretRequest = auth.json()?;
-    // A request for a sandbox (ADR 0053 §3.2) only from a proxy and only
-    // while the account's switch is on, which no server has before ADR 0053
-    // layer 3. A proxy already got `403` above.
+    // Only a credential proxy names a sandbox (ADR 0053 §3.2). While the
+    // account's switch is off the answer is the one every server gave
+    // before it existed.
     if req.sandbox.is_some() {
-        return Err(ApiError::sandbox_secret_requests_off());
-    }
-    validate_reason(&req.reason).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let reason = req.reason.trim().to_owned();
-    if req.proposal_digest.as_bytes().len() != 32 {
-        return Err(ApiError::bad_request("proposal_digest: expected 32 bytes"));
-    }
-    let blob = req.proposal_blob.as_bytes();
-    if blob.len() <= SECRET_REQUEST_BLOB_OVERHEAD
-        || blob.len() > MAX_SECRET_REQUEST_BLOB_LEN
-        || blob[0] != FORMAT_V1
-        || blob[1] != Kind::SecretRequestProposal as u8
-    {
+        if crate::routes::account::sandbox_secret_requests_since(&state.db().pool, auth.account_id)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::sandbox_secret_requests_off());
+        }
         return Err(ApiError::bad_request(
-            "proposal_blob: expected a v1 kind 0x25 blob up to 8 KiB",
+            "only a credential proxy asks on behalf of a sandbox",
         ));
     }
-    match (req.mode, req.target_item_id) {
-        (SecretRequestMode::Create, Some(_)) => {
-            return Err(ApiError::bad_request(
-                "create mode must not set target_item_id",
-            ));
+    let reason = check_request_shape(&req)?;
+    let blob = req.proposal_blob.as_bytes();
+    if let (SecretRequestMode::Update, Some(item_id)) = (req.mode, req.target_item_id) {
+        // T236: items outside the agent's grant return the same 404 as
+        // nonexistent, trashed, purged or deleted-vault items.
+        let row = sqlx::query(
+            "SELECT vault_id, project_id FROM items \
+             WHERE id = $1 AND purged_at IS NULL AND trashed_at IS NULL \
+             AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)",
+        )
+        .bind(item_id.to_string())
+        .fetch_optional(&state.db().pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+        let vault_id: VaultId = parse_id(&row.try_get::<String, _>("vault_id")?)?;
+        let project_id: ProjectId = parse_id(&row.try_get::<String, _>("project_id")?)?;
+        let in_grant = grant
+            .projects
+            .iter()
+            .any(|p| p.vault_id == vault_id && p.project_id == project_id);
+        if !in_grant {
+            return Err(ApiError::NotFound);
         }
-        (SecretRequestMode::Update, None) => {
-            return Err(ApiError::bad_request("update mode requires target_item_id"));
-        }
-        (SecretRequestMode::Update, Some(item_id)) => {
-            // T236: items outside the agent's grant return the same 404 as
-            // nonexistent, trashed, purged or deleted-vault items.
-            let row = sqlx::query(
-                "SELECT vault_id, project_id FROM items \
-                 WHERE id = $1 AND purged_at IS NULL AND trashed_at IS NULL \
-                 AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)",
-            )
-            .bind(item_id.to_string())
-            .fetch_optional(&state.db().pool)
-            .await?
-            .ok_or(ApiError::NotFound)?;
-            let vault_id: VaultId = parse_id(&row.try_get::<String, _>("vault_id")?)?;
-            let project_id: ProjectId = parse_id(&row.try_get::<String, _>("project_id")?)?;
-            let in_grant = grant
-                .projects
-                .iter()
-                .any(|p| p.vault_id == vault_id && p.project_id == project_id);
-            if !in_grant {
-                return Err(ApiError::NotFound);
-            }
-        }
-        (SecretRequestMode::Create, None) => {}
     }
 
     let now = now_ms();
@@ -380,13 +416,258 @@ async fn create(
     ))
 }
 
+/// The checks every secret request passes before anything is read: the
+/// reason, the digest's length, the blob's header and size, and `mode`
+/// against `target_item_id`. Returns the trimmed reason.
+fn check_request_shape(req: &CreateSecretRequest) -> ApiResult<String> {
+    validate_reason(&req.reason).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if req.proposal_digest.as_bytes().len() != 32 {
+        return Err(ApiError::bad_request("proposal_digest: expected 32 bytes"));
+    }
+    let blob = req.proposal_blob.as_bytes();
+    if blob.len() <= SECRET_REQUEST_BLOB_OVERHEAD
+        || blob.len() > MAX_SECRET_REQUEST_BLOB_LEN
+        || blob[0] != FORMAT_V1
+        || blob[1] != Kind::SecretRequestProposal as u8
+    {
+        return Err(ApiError::bad_request(
+            "proposal_blob: expected a v1 kind 0x25 blob up to 8 KiB",
+        ));
+    }
+    match (req.mode, req.target_item_id) {
+        (SecretRequestMode::Create, Some(_)) => Err(ApiError::bad_request(
+            "create mode must not set target_item_id",
+        )),
+        (SecretRequestMode::Update, None) => {
+            Err(ApiError::bad_request("update mode requires target_item_id"))
+        }
+        _ => Ok(req.reason.trim().to_owned()),
+    }
+}
+
+/// Counts rows of `secret_requests` inside the caller's transaction.
+async fn count_in(
+    conn: &mut sqlx::AnyConnection,
+    sql: &'static str,
+    key: String,
+    since: i64,
+) -> ApiResult<i64> {
+    Ok(sqlx::query_scalar(sql)
+        .bind(key)
+        .bind(since)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// `POST /v1/agent/secret-requests` from a credential proxy on behalf of
+/// `req.sandbox` (ADR 0053 §3.2, §7). Under the account's lock, in order:
+///
+/// 1. the account's `sandbox_secret_requests` switch (`400
+///    sandbox_secret_requests_off`), before anything else is read;
+/// 2. the sandbox `barrier`: this proxy issued it, it is live, its issuer is
+///    still one, and nothing is paused (`403 sandbox_revoked`, `403
+///    agents_paused`, T299, T308);
+/// 3. the issuer's opt-in, `secret_requests` in the proxy's signed grant
+///    (`403`, Q3 (a));
+/// 4. in `update`, the item in the proxy's `grant.items` (`404` like an
+///    unknown one, T236, Q5 (a));
+/// 5. an identical pending proposal of the same sandbox is that request:
+///    `202` with its ID, nothing new is stored (Q4);
+/// 6. the caps: 2 pending per sandbox, 10 per proxy, 6 created per sandbox
+///    per hour (`429`, Q4).
+///
+/// The request ends with its sandbox at the latest.
+async fn create_for_sandbox(
+    state: &AppState,
+    auth: &AgentAuth,
+    req: CreateSecretRequest,
+) -> ApiResult<(StatusCode, Json<PendingSecretRequest>)> {
+    let Some(sandbox) = req.sandbox else {
+        return Err(ApiError::Internal(
+            "a sandbox's request without a sandbox".into(),
+        ));
+    };
+    let pool = &state.db().pool;
+    if crate::routes::account::sandbox_secret_requests_since(pool, auth.account_id)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::sandbox_secret_requests_off());
+    }
+    let reason = check_request_shape(&req)?;
+    let now = now_ms();
+    sweep(state, Sweep::Agent(auth.agent_id), now).await?;
+    let mut tx = pool.begin().await?;
+    crate::deletion::lock_account(&mut tx, auth.account_id).await?;
+    lock_agent(&mut tx, auth.agent_id).await?;
+    // The proxy again, under the lock: the extractor checked before it.
+    crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
+    crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
+    crate::pause::refuse_if_paused(&mut *tx, auth.account_id, auth.agent_id, now).await?;
+    let (issuer, sandbox_ends) =
+        crate::routes::sandboxes::live_sandbox(&mut tx, auth, sandbox, now).await?;
+    if !issuer.secret_requests {
+        return Err(ApiError::Coded(
+            StatusCode::FORBIDDEN,
+            klav_proto::ErrorCode::Forbidden,
+            "the person has not let this sandbox's issuer ask for secrets".into(),
+        ));
+    }
+    if let (SecretRequestMode::Update, Some(item_id)) = (req.mode, req.target_item_id) {
+        // The proxy's grant as stored now, under the lock.
+        let payload: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT grant_payload FROM agents WHERE id = $1")
+                .bind(auth.agent_id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        let grant: GrantPayload = payload
+            .map(|p| serde_json::from_slice(&p))
+            .transpose()
+            .map_err(|_| ApiError::Internal("corrupt grant payload".into()))?
+            .ok_or(ApiError::NotFound)?;
+        let vault: Option<String> = sqlx::query_scalar(
+            "SELECT vault_id FROM items \
+             WHERE id = $1 AND purged_at IS NULL AND trashed_at IS NULL \
+             AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)",
+        )
+        .bind(item_id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let vault: VaultId = parse_id(&vault.ok_or(ApiError::NotFound)?)?;
+        if !grant
+            .items
+            .iter()
+            .any(|i| i.item_id == item_id && i.vault_id == vault)
+        {
+            return Err(ApiError::NotFound);
+        }
+    }
+    let same = sqlx::query(
+        "SELECT id, expires_at FROM secret_requests \
+         WHERE sandbox_id = $1 AND agent_id = $2 AND status = $3 AND expires_at > $4 \
+         AND proposal_digest = $5 ORDER BY created_at LIMIT 1",
+    )
+    .bind(sandbox.to_string())
+    .bind(auth.agent_id.to_string())
+    .bind(SecretRequestState::Pending.as_str())
+    .bind(now)
+    .bind(req.proposal_digest.as_bytes().to_vec())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(row) = same {
+        // Folded into the card already open (T297): nothing is written.
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(PendingSecretRequest {
+                request_id: parse_id(&row.try_get::<String, _>("id")?)?,
+                expires_at: row.try_get("expires_at")?,
+            }),
+        ));
+    }
+    let pending_in_sandbox = count_in(
+        &mut tx,
+        "SELECT COUNT(*) FROM secret_requests \
+         WHERE sandbox_id = $1 AND status = 'pending' AND expires_at > $2",
+        sandbox.to_string(),
+        now,
+    )
+    .await?;
+    let pending_in_proxy = count_in(
+        &mut tx,
+        "SELECT COUNT(*) FROM secret_requests \
+         WHERE agent_id = $1 AND status = 'pending' AND expires_at > $2",
+        auth.agent_id.to_string(),
+        now,
+    )
+    .await?;
+    if pending_in_sandbox >= MAX_PENDING_SANDBOX_SECRET_REQUESTS
+        || pending_in_proxy >= MAX_PENDING_PROXY_SECRET_REQUESTS
+    {
+        return Err(ApiError::TooManyRequests {
+            retry_after_secs: 60,
+        });
+    }
+    let oldest_in_hour: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(created_at) FROM secret_requests WHERE sandbox_id = $1 AND created_at > $2 \
+         HAVING COUNT(*) >= $3",
+    )
+    .bind(sandbox.to_string())
+    .bind(now - HOUR_MS)
+    .bind(MAX_SANDBOX_SECRET_REQUESTS_PER_HOUR)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if let Some(oldest) = oldest_in_hour {
+        let wait_ms = (oldest + HOUR_MS - now).max(1000);
+        return Err(ApiError::TooManyRequests {
+            retry_after_secs: u64::try_from(wait_ms).unwrap_or(60_000).div_ceil(1000),
+        });
+    }
+    let expires_at = (now + SECRET_REQUEST_TTL_MS).min(sandbox_ends);
+    let inserted = sqlx::query(
+        "INSERT INTO secret_requests \
+         (id, account_id, agent_id, mode, target_item_id, reason, proposal_digest, \
+          proposal_blob, status, created_at, expires_at, sandbox_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(req.id.to_string())
+    .bind(auth.account_id.to_string())
+    .bind(auth.agent_id.to_string())
+    .bind(mode_as_str(req.mode))
+    .bind(req.target_item_id.map(|id| id.to_string()))
+    .bind(&reason)
+    .bind(req.proposal_digest.as_bytes().to_vec())
+    .bind(req.proposal_blob.as_bytes().to_vec())
+    .bind(SecretRequestState::Pending.as_str())
+    .bind(now)
+    .bind(expires_at)
+    .bind(sandbox.to_string())
+    .execute(&mut *tx)
+    .await;
+    match inserted {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err(ApiError::conflict(
+                "a secret request with this ID already exists",
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    // As ADR 0046's: no `proposal_blob` in the log. The signed body is not
+    // kept, so the server names the sandbox on the event (attested by the
+    // server, as an `all` revocation's list): an older device's `klav log
+    // verify` refuses a `secret_request.created` naming a sandbox (T309).
+    let mut proof = auth.proof.clone();
+    proof.body = None;
+    let mut event = AuditEvent::new(ActorKind::Agent, "secret_request.created");
+    event.agent_id = Some(auth.agent_id);
+    event.secret_request_id = Some(req.id);
+    event.proposal_digest = Some(req.proposal_digest.clone());
+    event.item_id = req.target_item_id;
+    event.reason = Some(reason);
+    event.sandbox_id = Some(sandbox);
+    event.agent_proof = Some(proof);
+    audit::append_in(&mut tx, auth.account_id, &mut event, now_ms()).await?;
+    tx.commit().await?;
+
+    state.push(auth.account_id, PushKind::SecretRequest, req.id.to_string());
+    state.secret_request_changed(auth.account_id, req.id, SecretRequestState::Pending);
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(PendingSecretRequest {
+            request_id: req.id,
+            expires_at,
+        }),
+    ))
+}
+
 async fn fetch_for_agent(
     state: &AppState,
     agent: AgentId,
     id: SecretRequestId,
 ) -> ApiResult<AnyRow> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM secret_requests r JOIN agents a ON a.id = r.agent_id \
+        "SELECT {COLUMNS} {FROM} \
          WHERE r.id = $1 AND r.agent_id = $2"
     )))
     .bind(id.to_string())
@@ -459,7 +740,7 @@ async fn fetch_for_account(
     id: SecretRequestId,
 ) -> ApiResult<AnyRow> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM secret_requests r JOIN agents a ON a.id = r.agent_id \
+        "SELECT {COLUMNS} {FROM} \
          WHERE r.id = $1 AND r.account_id = $2"
     )))
     .bind(id.to_string())
@@ -474,7 +755,7 @@ async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Secre
     let now = now_ms();
     sweep(&state, Sweep::Account(auth.account_id), now).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM secret_requests r JOIN agents a ON a.id = r.agent_id \
+        "SELECT {COLUMNS} {FROM} \
          WHERE r.account_id = $1 ORDER BY r.created_at DESC LIMIT {LIST_LIMIT}"
     )))
     .bind(auth.account_id.to_string())
@@ -546,13 +827,19 @@ async fn decide(
         u64::try_from(req.decided_at).map_err(|_| ApiError::bad_request("decided_at"))?;
     let decision: SecretRequestDecision = serde_json::from_slice(req.decision.as_bytes())
         .map_err(|e| ApiError::bad_request(format!("decision: {e}")))?;
-    // `attach_sandbox` (ADR 0053 §5) waits for the account's switch, which
-    // no server has before ADR 0053 layer 3; `validate` refuses it anyway.
-    if decision.attach_sandbox.is_some() {
+    // `attach_sandbox` (ADR 0053 §5) only while the account's switch is on:
+    // an older device can't read it.
+    if decision.attach_sandbox.is_some()
+        && crate::routes::account::sandbox_secret_requests_since(&state.db().pool, auth.account_id)
+            .await?
+            .is_none()
+    {
         return Err(ApiError::sandbox_secret_requests_off());
     }
+    // A sandbox's request: `in_grant: false`, and `attach_sandbox` only
+    // equal to its sandbox (Q6 (a), T301).
     decision
-        .validate()
+        .validate_for(info.sandbox_id)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     if decision.request_id != id || decision.agent_id != info.agent_id {
         return Err(ApiError::bad_request(
@@ -606,6 +893,22 @@ async fn decide(
     };
     let mut tx = state.db().pool.begin().await?;
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
+    // An attach only to a sandbox still live (T308), under the lock its end
+    // takes to be recorded.
+    if let Some(attach) = decision.attach_sandbox
+        && !crate::routes::sandboxes::live_for_attach(
+            &mut tx,
+            auth.account_id,
+            info.agent_id,
+            attach,
+            now,
+        )
+        .await?
+    {
+        return Err(ApiError::conflict(
+            "this sandbox has ended: decide without attaching the profile to it",
+        ));
+    }
     let updated = sqlx::query(
         "UPDATE secret_requests \
          SET status = $1, decided_at = $2, decision = $3, signature = $4, proposal_blob = NULL \
@@ -1238,8 +1541,8 @@ mod tests {
         assert_eq!(decided_ev.project_id, Some(f.project_id));
     }
 
-    /// ADR 0053 §9: until the server has the `sandbox_secret_requests`
-    /// switch (layer 3), a request that names a sandbox and a decision with
+    /// ADR 0053 §9: while the `sandbox_secret_requests` switch is off (the
+    /// default), a request that names a sandbox and a decision with
     /// `attach_sandbox` get `400 sandbox_secret_requests_off`, and nothing
     /// is stored or decided.
     #[tokio::test]
