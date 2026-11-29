@@ -190,6 +190,7 @@ impl World {
             server_http: reqwest::Client::new(),
             upstream: upstream_client(),
             tunnels: crate::tunnel_e2e_tests::tunnel_client(),
+            pg_egress: None,
             limits,
             channel_limits: ChannelLimits::default(),
         }

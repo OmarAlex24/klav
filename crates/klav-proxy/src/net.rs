@@ -131,6 +131,20 @@ pub(crate) struct GuardedResolver {
 }
 
 impl GuardedResolver {
+    /// The system resolver with no exemption: what a release build uses.
+    pub(crate) fn system() -> Self {
+        Self {
+            lookup: Arc::new(SystemLookup),
+            exempt: Vec::new(),
+        }
+    }
+
+    /// `lookup` with `exempt` addresses allowed (tests only).
+    #[cfg(test)]
+    pub(crate) fn with(lookup: Arc<dyn Lookup>, exempt: Vec<IpAddr>) -> Self {
+        Self { lookup, exempt }
+    }
+
     /// The addresses `host` may be connected to: all of them public (or
     /// exempt), at least one, or an error. One refused address refuses the
     /// whole lookup, so the connector cannot fall back to it.

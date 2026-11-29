@@ -9,7 +9,9 @@
 #   - vsock *:5002                       the enclave's egress (`CONNECT
 #                                        host:port`), refusing every address
 #                                        that isn't public, and every port
-#                                        but 443
+#                                        but 443 and 5432 (Postgres profiles'
+#                                        `direct` databases, ADR 0052 §8,
+#                                        Q13; Klav-wide, same address checks)
 #   - TCP 8080 /healthz                  the load balancers' health check:
 #                                        200 once the enclave accepts a
 #                                        connection, which is BEFORE it has a
@@ -39,6 +41,7 @@ ExecStart=/opt/klav/bin/klav-nitro-parent \
     --api-listen 0.0.0.0:8443 \
     --api-enclave vsock:16:5001 \
     --egress-listen vsock:4294967295:5002 \
+    --allow-port 5432 \
     --health-listen 0.0.0.0:8080
 Environment=KLAV_LOG=info
 Restart=always

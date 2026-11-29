@@ -193,6 +193,16 @@ pub enum NotAllowed {
     /// `Upgrade: websocket` to an API host: only a tunnel host takes one
     /// (ADR 0052 §3, T288).
     UpgradeRefused,
+    /// A Postgres profile on the loopback listener: in v1 only a sandbox,
+    /// through its pinned channel, opens Postgres sessions (ADR 0052 §6,
+    /// §13 #6).
+    PgSandboxOnly,
+    /// The account's `pg_guard` switch is off, so no Postgres session opens
+    /// (ADR 0052 §10).
+    PgOff,
+    /// A Postgres upgrade that is not one (`POST`, `Upgrade: klav-pg/1`,
+    /// no body), or to a transport this proxy does not open yet.
+    PgUpgradeOnly,
 }
 
 /// Why the provider's answer was blocked.
@@ -346,6 +356,15 @@ impl ProxyError {
             }
             Self::NotAllowed(NotAllowed::TunnelOnly) => {
                 "This host is a WebSocket tunnel host: Klav's credential proxy takes only a WebSocket handshake there (GET with Upgrade: websocket, no body) under the tunnel's path."
+            }
+            Self::NotAllowed(NotAllowed::PgSandboxOnly) => {
+                "This is a Postgres profile: Klav's credential proxy opens Postgres sessions only for a sandbox, through its forwarder. On this machine, use klav run."
+            }
+            Self::NotAllowed(NotAllowed::PgOff) => {
+                "Postgres sessions are off: the person has not turned the SQL guard on for this account, or this credential proxy cannot open them yet."
+            }
+            Self::NotAllowed(NotAllowed::PgUpgradeOnly) => {
+                "Klav's credential proxy takes only a Postgres upgrade here (POST with Upgrade: klav-pg/1 and no body), to a profile whose transport it can open."
             }
             Self::NotAllowed(NotAllowed::UpgradeRefused) => {
                 "Klav's credential proxy opens a WebSocket only to a tunnel host the person signed, never to an API host."

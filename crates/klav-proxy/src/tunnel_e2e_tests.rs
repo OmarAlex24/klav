@@ -1111,7 +1111,7 @@ async fn in_klav_cloud_tunnels_count_egress_and_hold_the_account_cap() {
 
 /// A resolver for the parent that names the tunnel host on loopback.
 #[cfg(feature = "nitro-parent")]
-struct ParentLookup;
+pub(crate) struct ParentLookup;
 
 #[cfg(feature = "nitro-parent")]
 impl crate::parent::Resolve for ParentLookup {
@@ -1180,4 +1180,127 @@ async fn a_tunnel_reaches_its_provider_through_the_nitro_parent() {
         hs.header("authorization"),
         Some(format!("Bearer {TOKEN}").as_str())
     );
+}
+
+/// The Postgres upgrade on the channel (ADR 0052 §6, §10; layer 12): off
+/// while the account's `pg_guard` switch is off; on, `POST
+/// /_klav/pg/<profile>` with `Upgrade: klav-pg/1` answers `101` and the
+/// session speaks protocol 3.0 on that stream, in the connection's task;
+/// stopping the sandbox cuts it at once. The database is scripted here
+/// (`pg::e2e_tests` runs the real one), and decisions come from a table:
+/// the server takes Postgres grants only from layer 14 on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
+    use crate::pg::e2e_tests::{Fake, PG16, direct_upstream, scripted};
+    use crate::pg::wire;
+    let w = world(Setup::default()).await;
+    let db = scripted(PG16, "on").await;
+    let item = w.ana.find_item("Northflank").expect("item").item;
+    w.state.pg().set_test_profile(crate::pg::PgTarget {
+        name: "northflank".into(),
+        item,
+        pg: klav_proto::agent::PgProfile {
+            transport: klav_proto::agent::PgTransport::Direct {
+                host: "upstream.test".into(),
+                port: db,
+            },
+            databases: vec!["app".into()],
+            user_field: "username".into(),
+            tls: klav_proto::agent::PgTls::VerifyFull,
+            write_item_id: None,
+            allow_cleartext_over_tls: false,
+        },
+    });
+    w.state.pg().set_upstream(direct_upstream());
+    w.state
+        .pg()
+        .set_access(Fake::new(Effect::Allow, ("role", "pw-not-sent")));
+    let upgrade = |profile: &str| {
+        format!(
+            "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n"
+        )
+    };
+    // The switch is off: refused, with nothing opened.
+    let mut raw = Raw::with(&w.key, w.addr).await;
+    raw.send(upgrade("northflank").as_bytes())
+        .await
+        .expect("send");
+    let (status, body) = raw.answer(5 * SECOND).await.expect("answer");
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("Postgres sessions are off"), "{body}");
+    w.state.pg().set_guard(true);
+    // Not one of the sandbox's profiles.
+    let mut raw = Raw::with(&w.key, w.addr).await;
+    raw.send(upgrade("other").as_bytes()).await.expect("send");
+    assert_eq!(raw.answer(5 * SECOND).await.expect("answer").0, 403);
+    // Not an upgrade.
+    let mut raw = Raw::with(&w.key, w.addr).await;
+    raw.send(
+        b"POST /_klav/pg/northflank HTTP/1.1\r\nhost: klav-proxy\r\ncontent-length: 0\r\n\r\n",
+    )
+    .await
+    .expect("send");
+    assert_eq!(raw.answer(5 * SECOND).await.expect("answer").0, 403);
+    // A key bound to no sandbox.
+    let mut stranger = Raw::connect(w.package.proxy_pin, w.addr).await;
+    stranger
+        .send(upgrade("northflank").as_bytes())
+        .await
+        .expect("send");
+    assert_eq!(stranger.answer(5 * SECOND).await.expect("answer").0, 401);
+
+    let mut raw = Raw::with(&w.key, w.addr).await;
+    raw.send(upgrade("northflank").as_bytes())
+        .await
+        .expect("send");
+    let (status, head, _) = raw.whole(5 * SECOND).await.expect("answer");
+    assert_eq!(status, 101);
+    assert!(head.contains("upgrade: klav-pg/1"), "{head}");
+    let mut io = raw.into_io();
+    io.write_all(&wire::startup_message(&[
+        ("user", "x"),
+        ("database", "app"),
+    ]))
+    .await
+    .expect("startup");
+    let mut seen = Vec::new();
+    loop {
+        let m = wire::read_msg(&mut io, wire::MAX_MESSAGE)
+            .await
+            .expect("message");
+        seen.push(m.tag);
+        if m.tag == b'Z' {
+            break;
+        }
+    }
+    assert_eq!(seen.first(), Some(&b'R'));
+    assert!(seen.contains(&b'K'));
+    io.write_all(&wire::query("SELECT 1").encode())
+        .await
+        .expect("query");
+    loop {
+        let m = wire::read_msg(&mut io, wire::MAX_MESSAGE)
+            .await
+            .expect("message");
+        assert_ne!(m.tag, b'E');
+        if m.tag == b'Z' {
+            break;
+        }
+    }
+    assert!(
+        issuer_api::stop(&w.t3, w.port, w.package.sandbox_id)
+            .await
+            .expect("stop")
+    );
+    let stopped_at = std::time::Instant::now();
+    let m = wire::read_msg(&mut io, wire::MAX_MESSAGE)
+        .await
+        .expect("a FATAL");
+    assert_eq!(m.tag, b'E');
+    assert!(
+        String::from_utf8_lossy(&m.body).contains("57P01"),
+        "{}",
+        String::from_utf8_lossy(&m.body)
+    );
+    assert!(stopped_at.elapsed() < 2 * SECOND, "cut at once");
 }

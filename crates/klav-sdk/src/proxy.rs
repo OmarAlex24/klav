@@ -55,6 +55,33 @@ pub struct ProxyCall<'a> {
     /// for a tunnel's handshake, evaluated by the policy and sent as
     /// `claims.upgrade`.
     pub upgrade: Option<policy::Upgrade>,
+    /// A Postgres session's or statement's access (ADR 0052 §9.2, §9.6).
+    /// With it, `method` and `path` are ignored: the claims carry no HTTP
+    /// request, only the `pg_*` fields, and the policy judges the SQL
+    /// class instead.
+    pub pg: Option<PgCall<'a>>,
+}
+
+/// What a Postgres access adds (ADR 0052 §9.2, §9.6): the session's
+/// database and, for one non-read statement or batch, its class, verbs
+/// and digest. `class: None` opens or re-checks the session (a `read`).
+#[derive(Debug, Clone, Copy)]
+pub struct PgCall<'a> {
+    /// The session's database.
+    pub database: &'a str,
+    /// The statement's class, never `read`; `None` for the session.
+    pub class: Option<policy::SqlClass>,
+    /// Its leading verbs (1–8), with `class` only.
+    pub verbs: &'a [String],
+    /// The `pg_sql` digest's text form, with `class` only.
+    pub sql: Option<&'a str>,
+}
+
+impl PgCall<'_> {
+    /// The class the policy judges: the statement's, or `read`.
+    pub fn sql_class(&self) -> policy::SqlClass {
+        self.class.unwrap_or(policy::SqlClass::Read)
+    }
 }
 
 /// What the server answered.
@@ -104,12 +131,12 @@ impl Session {
                 tags: tags.to_vec(),
                 domain: Some(call.host.to_owned()),
                 item: Some(call.item),
-                method: Some(call.method.to_owned()),
-                path: Some(call.path.to_owned()),
+                method: call.pg.is_none().then(|| call.method.to_owned()),
+                path: call.pg.is_none().then(|| call.path.to_owned()),
                 now: now_secs(),
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 upgrade: call.upgrade,
-                sql_class: None,
+                sql_class: call.pg.map(|pg| pg.sql_class()),
             },
         )
     }
@@ -126,12 +153,18 @@ impl Session {
     pub async fn proxy_access(&self, call: &ProxyCall<'_>, seen: u64) -> ClientResult<ProxyAccess> {
         crate::text::check_declared("reason", call.reason)?;
         let decision = self.evaluate_proxy(call, call.tags);
-        let denied = || match call.mcp_tool {
-            Some(tool) => ClientError::Denied(format!(
+        let denied = || match (call.mcp_tool, call.pg) {
+            (_, Some(pg)) => ClientError::Denied(format!(
+                "the policy does not allow {} statements on {} ({})",
+                pg.sql_class().as_str(),
+                call.host,
+                pg.database
+            )),
+            (Some(tool), None) => ClientError::Denied(format!(
                 "the policy does not allow the tool {tool} on {}",
                 call.host
             )),
-            None => ClientError::Denied(format!(
+            (None, None) => ClientError::Denied(format!(
                 "the policy does not allow {} {} on {}",
                 call.method, call.path, call.host
             )),
@@ -150,13 +183,15 @@ impl Session {
             claims: Claims {
                 tags: call.tags.to_vec(),
                 domain: Some(call.host.to_owned()),
-                method: Some(call.method.to_owned()),
-                path: Some(call.path.to_owned()),
+                method: call.pg.is_none().then(|| call.method.to_owned()),
+                path: call.pg.is_none().then(|| call.path.to_owned()),
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 mcp_args: call.mcp_args.map(str::to_owned),
                 upgrade: call.upgrade,
-                // Postgres sessions come with layer 12 (ADR 0052).
-                ..Claims::default()
+                pg_database: call.pg.map(|pg| pg.database.to_owned()),
+                pg_class: call.pg.and_then(|pg| pg.class),
+                pg_verbs: call.pg.map(|pg| pg.verbs.to_vec()).unwrap_or_default(),
+                pg_sql: call.pg.and_then(|pg| pg.sql.map(str::to_owned)),
             },
             approval_id: None,
             task_id: None,
@@ -263,6 +298,55 @@ impl Session {
         }
     }
 
+    /// Seals one Postgres statement for its approval card (kind `0x29`,
+    /// ADR 0052 §9.6) with HPKE to the pinned account identity, for this
+    /// proxy and `item`. Refused over 64 KiB (risk 119).
+    pub fn seal_pg_statement(
+        &self,
+        item: ItemId,
+        statement: &klav_core::crypto::pg::PgStatement<'_>,
+    ) -> ClientResult<Vec<u8>> {
+        let account = self.agent.account_identity()?;
+        let account_id = self.agent.account_id()?;
+        Ok(klav_core::crypto::pg::seal_pg_statement(
+            &account,
+            account_id,
+            self.agent.id(),
+            item,
+            statement,
+        )?)
+    }
+
+    /// Uploads a sealed statement for `approval` with a signed
+    /// `PUT /v1/agent/approvals/{id}/sealed` (ADR 0052 §9.6, the generic
+    /// sealed route of layer 14). The server keeps the approval hidden
+    /// until the blob arrives. A server without the route answers an
+    /// error, and the statement is not run.
+    pub async fn put_sealed(&self, approval: ApprovalId, blob: &[u8]) -> ClientResult<()> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "blob": klav_proto::Blob::new(blob.to_vec()),
+        }))
+        .map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(
+                Method::PUT,
+                &format!("/v1/agent/approvals/{approval}/sealed"),
+                Some(&body),
+            )
+            .await?;
+        if res.status().is_success() {
+            Ok(())
+        } else {
+            Err(ClientError::Api {
+                status: res.status().as_u16(),
+                code: None,
+                message: "the server did not take the sealed statement".into(),
+                current_version: None,
+            })
+        }
+    }
+
     /// A `2xx` for `call` when the policy here says `ask`: the server must
     /// name the approval it used, approved and signed by the account, still
     /// serving, and for exactly this request (item, host, method and path,
@@ -310,8 +394,7 @@ impl Session {
                 request.vault_id == g.ctx.vault && request.project_id == g.ctx.project
             })
             && request.claims.domain.as_deref() == Some(call.host)
-            && request.claims.method.as_deref() == Some(call.method)
-            && request.claims.path.as_deref() == Some(call.path)
+            && http_or_pg_fits(call, &request.claims)
             && mcp_fits(call, &request, info.lease_until.unwrap_or(0) > 0);
         if !fits {
             return Err(ClientError::Security(format!(
@@ -319,6 +402,30 @@ impl Session {
             )));
         }
         Ok(())
+    }
+}
+
+/// Whether an approval names exactly `call`'s request: its method and
+/// path byte for byte, or, for a Postgres statement (ADR 0052 §9.6), its
+/// database, class, verbs and digest, with no HTTP fields. A session's
+/// access never rides on an approval: reads are allowed by a rule, so a
+/// `2xx` behind `ask` for one is refused.
+fn http_or_pg_fits(call: &ProxyCall<'_>, claims: &Claims) -> bool {
+    match call.pg {
+        None => {
+            !claims.uses_pg()
+                && claims.method.as_deref() == Some(call.method)
+                && claims.path.as_deref() == Some(call.path)
+        }
+        Some(pg) => {
+            pg.class.is_some()
+                && claims.method.is_none()
+                && claims.path.is_none()
+                && claims.pg_database.as_deref() == Some(pg.database)
+                && claims.pg_class == pg.class
+                && claims.pg_verbs == pg.verbs
+                && claims.pg_sql.as_deref() == pg.sql
+        }
     }
 }
 
@@ -401,6 +508,7 @@ mod tests {
             mcp_args: args,
             local_client: local,
             upgrade: None,
+            pg: None,
         }
     }
 
@@ -466,5 +574,74 @@ mod tests {
             &plain,
             true
         ));
+    }
+
+    /// ADR 0052 §9.6: an approval behind a Postgres statement's `2xx` must
+    /// name its database, class, verbs and digest, with no HTTP fields; an
+    /// HTTP call never rides on a Postgres approval, nor a session's access
+    /// on any approval.
+    #[test]
+    fn a_postgres_approval_fits_only_its_exact_statement() {
+        let verbs = vec!["DELETE".to_owned()];
+        let digest = "a".repeat(43);
+        let statement = PgCall {
+            database: "app",
+            class: Some(policy::SqlClass::Write),
+            verbs: &verbs,
+            sql: Some(&digest),
+        };
+        let mut c = call(None, None, None, None);
+        c.pg = Some(statement);
+        let approved = Claims {
+            domain: Some("api.example.com".into()),
+            pg_database: Some("app".into()),
+            pg_class: Some(policy::SqlClass::Write),
+            pg_verbs: verbs.clone(),
+            pg_sql: Some(digest.clone()),
+            ..Claims::default()
+        };
+        assert!(http_or_pg_fits(&c, &approved));
+        let other_digest = Claims {
+            pg_sql: Some("b".repeat(43)),
+            ..approved.clone()
+        };
+        assert!(!http_or_pg_fits(&c, &other_digest));
+        let other_db = Claims {
+            pg_database: Some("other".into()),
+            ..approved.clone()
+        };
+        assert!(!http_or_pg_fits(&c, &other_db));
+        let with_http = Claims {
+            method: Some("POST".into()),
+            ..approved.clone()
+        };
+        assert!(!http_or_pg_fits(&c, &with_http));
+        // A session's access never rides on an approval.
+        let mut session = call(None, None, None, None);
+        session.pg = Some(PgCall {
+            database: "app",
+            class: None,
+            verbs: &[],
+            sql: None,
+        });
+        assert!(!http_or_pg_fits(&session, &approved));
+        assert_eq!(
+            session.pg.map(|p| p.sql_class()),
+            Some(policy::SqlClass::Read)
+        );
+        // An HTTP call never rides on a Postgres approval.
+        let http = call(None, None, None, None);
+        let pg_and_http = Claims {
+            method: Some("POST".into()),
+            path: Some("/mcp".into()),
+            ..approved
+        };
+        assert!(!http_or_pg_fits(&http, &pg_and_http));
+        let plain = Claims {
+            method: Some("POST".into()),
+            path: Some("/mcp".into()),
+            ..Claims::default()
+        };
+        assert!(http_or_pg_fits(&http, &plain));
     }
 }

@@ -314,6 +314,7 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .route(CLAIM, post(claim))
         .route(STATUS, get(status))
         .route(RELEASE, post(release))
+        .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
         .fallback(call)
         .with_state(state)
 }
@@ -513,16 +514,21 @@ async fn connection(
         .half_close(true);
     let opened: Arc<std::sync::Mutex<Option<(hyper::upgrade::OnUpgrade, crate::tunnel::Opened)>>> =
         Arc::default();
+    // A Postgres upgrade (ADR 0052 §6) leaves its session here.
+    let pg: crate::pg::entry::PgSlot = Arc::default();
     let outer = {
         let tower = tower.clone();
         let state = Arc::clone(&state);
         let opened = Arc::clone(&opened);
+        let pg = Arc::clone(&pg);
         hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
             let tower = tower.clone();
             let state = Arc::clone(&state);
             let opened = Arc::clone(&opened);
+            let pg = Arc::clone(&pg);
             async move {
                 if req.method() != axum::http::Method::CONNECT {
+                    req.extensions_mut().insert(pg);
                     return tower.call(req).await;
                 }
                 let chosen =
@@ -548,6 +554,27 @@ async fn connection(
         .await
         .is_none()
     {
+        return;
+    }
+    // A Postgres session: its wire, until it ends or this connection must
+    // close.
+    let pending = pg.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(pending) = pending {
+        if guard.cut.is_some() {
+            return;
+        }
+        let Ok(Ok(upgraded)) = tokio::time::timeout(limits.header_read, pending.upgrade).await
+        else {
+            return;
+        };
+        let (outside, told) = watch::channel(None);
+        let run = crate::pg::session::run(TokioIo::new(upgraded), pending.ctx, told);
+        tokio::pin!(run);
+        guard
+            .run(run.as_mut(), |_, why| {
+                let _ = outside.send(Some(why));
+            })
+            .await;
         return;
     }
     // Mode (b): the stream after the `CONNECT`'s `200`.

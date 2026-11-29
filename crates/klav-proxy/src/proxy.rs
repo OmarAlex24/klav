@@ -248,6 +248,8 @@ pub struct ProxyState {
     /// account's `proxy_tunnels` switch (ADR 0052 §10). Off until it does:
     /// then no tunnel opens.
     proxy_tunnels: std::sync::atomic::AtomicBool,
+    /// The Postgres sessions' state (ADR 0052 Part 2).
+    pg: crate::pg::PgState,
     /// Long-lived connections at once, tunnels for now (ADR 0052 §4),
     /// apart from the call slots: [`crate::tunnel::MAX_LONG_LIVED`] (or the
     /// account's cap on Klav Cloud's proxy), and
@@ -343,6 +345,7 @@ impl ProxyState {
             channel_name: None,
             tunnel_client: None,
             proxy_tunnels: std::sync::atomic::AtomicBool::new(false),
+            pg: crate::pg::PgState::default(),
             long_lived: crate::tunnel::LongLivedSlots::new(crate::tunnel::MAX_LONG_LIVED),
             tunnel_ping: std::sync::RwLock::new(crate::tunnel::PING_EVERY),
             tunnel_bytes: None,
@@ -450,6 +453,30 @@ impl ProxyState {
     /// The session, read.
     pub(crate) async fn session(&self) -> tokio::sync::RwLockReadGuard<'_, Session> {
         self.session.read().await
+    }
+
+    /// The Postgres sessions' state.
+    pub(crate) fn pg(&self) -> &crate::pg::PgState {
+        &self.pg
+    }
+
+    /// The version and tags of `item` as last delivered (`0` and none
+    /// before the first access).
+    pub(crate) fn seen_of(&self, item: ItemId) -> (u64, Vec<String>) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .map(|s| (s.version, s.tags.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Records the version and tags an access delivered.
+    pub(crate) fn record_seen(&self, item: ItemId, version: u64, tags: Vec<String>) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(item, Seen { version, tags });
     }
 
     /// The tags of `item` as last delivered (empty before the first call).
@@ -1548,6 +1575,12 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
     }
     let (name, path) =
         split_profile(parts.uri.path()).ok_or(ProxyError::NotAllowed(NotAllowed::Malformed))?;
+    // A Postgres profile serves no HTTP, and on this machine none at all in
+    // v1 (ADR 0052 §6, §13 #6): its sessions come only through a sandbox's
+    // channel.
+    if state.profiles().pg(name).is_some() {
+        return Err(ProxyError::NotAllowed(NotAllowed::PgSandboxOnly));
+    }
     let profile = state
         .profiles()
         .get(name)

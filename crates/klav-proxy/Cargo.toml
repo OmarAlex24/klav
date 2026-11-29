@@ -39,7 +39,9 @@ required-features = ["nitro-parent"]
 
 [dependencies]
 klav-client.workspace = true
-klav-core.workspace = true
+# `pg-scram`: SCRAM-SHA-256 toward the databases of Postgres profiles
+# (ADR 0052 §9.2, §11). Only this crate turns it on; `klav-wasm` never does.
+klav-core = { workspace = true, features = ["pg-scram"] }
 klav-forward.workspace = true
 klav-proto.workspace = true
 klav-sdk.workspace = true
@@ -81,8 +83,11 @@ serde = { version = "1", features = ["derive"] }
 # (ADR 0049 §10). No crate added.
 serde_json = { version = "1", features = ["raw_value"] }
 # The sandboxes' channel listener (ADR 0036 §6): TLS 1.3 only, the
-# aws-lc-rs provider (the configuration is `klav_forward::channel`).
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+# aws-lc-rs provider (the configuration is `klav_forward::channel`). And
+# the TLS toward a Postgres profile's `direct` database (ADR 0052 §8): TLS
+# 1.3 or 1.2 (`tls12`, no crate added), host name checked, the system's
+# roots, aws-lc-rs, never `ring`.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }

@@ -40,6 +40,11 @@ use crate::transport::{BoxIo, Connector, Listener};
 
 /// The only egress port allowed unless the operator lists others.
 pub const DEFAULT_EGRESS_PORT: u16 = 443;
+/// PostgreSQL's port, which Klav Cloud's operator lists Klav-wide
+/// (`--allow-port 5432` in `klav-nitro-parent.service`) so Postgres
+/// profiles' `direct` databases are reachable (ADR 0052 §8, Q13 (a)). The
+/// address checks are the same as on 443.
+pub const POSTGRES_EGRESS_PORT: u16 = 5432;
 /// Largest `CONNECT` head the enclave may send.
 pub const MAX_CONNECT_HEAD: usize = 4096;
 /// How long the enclave has to send its `CONNECT` head.
@@ -658,6 +663,70 @@ mod tests {
         // An operator's extra port.
         let with_80 = EgressPolicy::with_ports(&[80]);
         assert!(with_80.allows_port(80) && with_80.allows_port(443) && !with_80.allows_port(22));
+        // 5432 is not open by default: the operator lists it.
+        assert_eq!(
+            decide(&policy, &r, "api.northflank.com", POSTGRES_EGRESS_PORT).await,
+            Err(EgressRefusal::Port)
+        );
+    }
+
+    /// ADR 0052 §8, Q13 (a): with 5432 listed (Klav Cloud's unit), a public
+    /// database host passes on it, and every refusal of the default policy
+    /// holds on 5432 exactly as on 443; other ports stay closed.
+    #[tokio::test]
+    async fn listing_5432_keeps_every_address_refusal() {
+        let policy = EgressPolicy::with_ports(&[POSTGRES_EGRESS_PORT]);
+        let r = resolver();
+        for host in [
+            "169.254.169.254",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.5.4",
+            "192.168.0.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+            "internal.example",
+            "metadata.example",
+            "mixed.example",
+            "v6local.example",
+        ] {
+            assert_eq!(
+                decide(&policy, &r, host, POSTGRES_EGRESS_PORT).await,
+                Err(EgressRefusal::Address),
+                "{host}"
+            );
+        }
+        assert_eq!(
+            decide(&policy, &r, "nowhere.example", POSTGRES_EGRESS_PORT).await,
+            Err(EgressRefusal::Unresolved)
+        );
+        assert_eq!(
+            decide(&policy, &r, "api.northflank.com", POSTGRES_EGRESS_PORT).await,
+            Ok(vec!["203.0.114.10:5432".parse().expect("addr")])
+        );
+        assert!(policy.allows_port(443));
+        for port in [5433, 3306, 6379, 80] {
+            assert_eq!(
+                decide(&policy, &r, "api.northflank.com", port).await,
+                Err(EgressRefusal::Port),
+                "{port}"
+            );
+        }
+    }
+
+    /// The unit Klav Cloud installs lists 5432 and nothing else besides 443.
+    #[test]
+    fn the_parent_unit_lists_5432() {
+        let unit = include_str!("../../../deploy/nitro/parent/klav-nitro-parent.service");
+        let ports: Vec<&str> = unit
+            .split("--allow-port")
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert_eq!(ports, vec!["5432"]);
     }
 
     #[test]

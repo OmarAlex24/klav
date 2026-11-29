@@ -102,6 +102,11 @@ pub struct EnclaveConfig {
     /// How the proxies open WebSocket tunnels (HTTP/1.1 only, through the
     /// same egress: [`crate::net::tunnel_client_through`]).
     pub tunnels: reqwest::Client,
+    /// The bridge to the parent's egress (`127.0.0.1:port`), through which
+    /// Postgres sessions reach `direct` databases with an HTTP `CONNECT`
+    /// (ADR 0052 §8, Q13). `None`: straight TCP, with the proxy's own
+    /// address checks (tests).
+    pub pg_egress: Option<std::net::SocketAddr>,
     /// Each account's quotas.
     pub limits: QuotaLimits,
     /// Each account's channel limits.
@@ -461,6 +466,11 @@ impl Enclave {
             None => state,
         };
         state.set_revocation_cursor(cursor);
+        if let Some(bridge) = self.config.pg_egress {
+            state
+                .pg()
+                .set_dialer(crate::pg::upstream::Dialer::Egress(bridge));
+        }
         let state = Arc::new(
             state
                 .with_channel_name(account.name.clone())

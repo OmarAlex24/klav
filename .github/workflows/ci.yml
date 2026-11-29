@@ -835,9 +835,9 @@ jobs:
           # its own: klav-forward turns `sandbox-ca` on (layer 6), so the
           # workspace run above builds and tests it.
           # klav-core's SCRAM-SHA-256 (ADR 0052 layer 9) and the SCRAM cases of
-          # pg-proxy.json, which only run with the feature: klav-proxy turns
-          # it on at layer 12, so until then nothing else builds it.
-          cargo test -p klav-core --features pg-scram --locked --lib -- scram vectors_match_spec
+          # pg-proxy.json need no run of their own: klav-proxy turns
+          # `pg-scram` on (layer 12), so the workspace run above builds and
+          # tests them.
           # The enclave engine and klav-nitro-parent (ADR 0051 layer 3), with
           # klav-core's fake NSM: no default build turns them on. The real
           # /dev/nsm and vsock code compiles here, on Linux.
@@ -935,6 +935,9 @@ jobs:
           # 11, crates/klav-server/tests/sql_guard_postgres.rs): here a
           # missing database fails instead of skipping.
           KLAV_SQL_GUARD_REQUIRE_POSTGRES: "1"
+          # The same for the Postgres wire's end-to-end tests (ADR 0052 layer
+          # 12, crates/klav-proxy/src/pg/e2e_tests.rs).
+          KLAV_PG_PROXY_REQUIRE_POSTGRES: "1"
         run: |
           bun "$CI_SCRIPTS/ci-task.ts" start test-postgres <<'EOF'
           set -euo pipefail
@@ -947,6 +950,17 @@ jobs:
           else
             echo "::warning::cargo-nextest is not installed: running cargo test instead"
             cargo test -p klav-server --locked
+          fi
+          # The Postgres wire end to end against this PostgreSQL (ADR 0052
+          # layer 12): startup and SCRAM, the read-only session, the guard,
+          # approvals, cancel, cuts and redaction, and klav-nitro-parent's
+          # egress on 5432. The features of the `test` task's klav-proxy run,
+          # so its build is reused.
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            cargo nextest run -p klav-proxy --features enclave-testkit,nitro-parent \
+              --locked --profile ci --no-tests=fail -E 'test(/^pg::e2e_tests::/)'
+          else
+            cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib pg::e2e_tests
           fi
           EOF
 

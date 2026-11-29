@@ -329,6 +329,91 @@ impl ScramAwaitingFinal {
     }
 }
 
+/// The `tls-server-end-point` channel-binding data of a server certificate
+/// (RFC 5929 §4.1): the certificate's DER hashed with the hash of its
+/// signature algorithm, SHA-256 when that is MD5 or SHA-1.
+///
+/// `None` when the certificate is not well-formed DER or its signature
+/// algorithm names no single hash (RSASSA-PSS, Ed25519 and anything
+/// unknown): RFC 5929 leaves those undefined. The caller then has no
+/// channel binding to offer and must say so with `n`, never `y`
+/// ([`Mechanism::choose`] with `None`): a `y` toward a server that offers
+/// `-PLUS` is a downgrade the server refuses.
+///
+/// It reads only the outer `Certificate` sequence and the
+/// `signatureAlgorithm` OID; the proxy's TLS stack already verified the
+/// certificate.
+pub fn tls_server_end_point(cert_der: &[u8]) -> Option<Vec<u8>> {
+    use sha2::{Sha384, Sha512};
+    let (outer, rest) = der_tlv(cert_der, 0x30)?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let (_tbs, after_tbs) = der_tlv(outer, 0x30)?;
+    let (algorithm, _signature) = der_tlv(after_tbs, 0x30)?;
+    let (oid, _params) = der_tlv(algorithm, 0x06)?;
+    // 1.2.840.113549.1.1.x (RSA PKCS #1) and 1.2.840.10045.4.x (ECDSA).
+    const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01];
+    const ECDSA_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x01];
+    const ECDSA_SHA2: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03];
+    enum Hash {
+        S256,
+        S384,
+        S512,
+    }
+    let hash = match oid {
+        o if o == ECDSA_SHA1 => Hash::S256,
+        [prefix @ .., last] if prefix == RSA => match last {
+            // md5WithRSA, sha1WithRSA, sha256WithRSA.
+            0x04 | 0x05 | 0x0b => Hash::S256,
+            0x0c => Hash::S384,
+            0x0d => Hash::S512,
+            _ => return None,
+        },
+        [prefix @ .., last] if prefix == ECDSA_SHA2 => match last {
+            0x02 => Hash::S256,
+            0x03 => Hash::S384,
+            0x04 => Hash::S512,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(match hash {
+        Hash::S256 => Sha256::digest(cert_der).to_vec(),
+        Hash::S384 => Sha384::digest(cert_der).to_vec(),
+        Hash::S512 => Sha512::digest(cert_der).to_vec(),
+    })
+}
+
+/// One DER element with tag `tag` at the start of `input`: its contents
+/// and what follows it. Definite lengths only, in their shortest form.
+fn der_tlv(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&got, rest) = input.split_first()?;
+    if got != tag {
+        return None;
+    }
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (usize::from(first), rest)
+    } else {
+        let n = usize::from(first & 0x7f);
+        if n == 0 || n > 4 || rest.len() < n || rest[0] == 0 {
+            return None;
+        }
+        let len = rest[..n]
+            .iter()
+            .fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
+        if len < 0x80 {
+            return None;
+        }
+        (len, &rest[n..])
+    };
+    if rest.len() < len {
+        return None;
+    }
+    Some(rest.split_at(len))
+}
+
 fn hmac(key: &[u8], message: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC takes any key");
     mac.update(message);
@@ -732,5 +817,71 @@ mod tests {
         let fresh = ScramClient::new("", &password("x"), Mechanism::Plain).unwrap();
         assert_eq!(fresh.client_nonce.len(), 24);
         assert!(fresh.client_nonce.bytes().all(nonce_byte));
+    }
+
+    /// A certificate's outer shape with this signature algorithm OID: an
+    /// empty `tbsCertificate` (only the outer layers are read) and a short
+    /// signature.
+    fn cert_with(oid: &[u8], tbs_len: usize) -> Vec<u8> {
+        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            if body.len() < 0x80 {
+                out.push(body.len() as u8);
+            } else {
+                out.extend_from_slice(&[0x82, (body.len() >> 8) as u8, body.len() as u8]);
+            }
+            out.extend_from_slice(body);
+            out
+        }
+        let mut inner = tlv(0x30, &vec![0x05; tbs_len]);
+        inner.extend(tlv(0x30, &tlv(0x06, oid)));
+        inner.extend(tlv(0x03, &[0x00, 0x01, 0x02]));
+        tlv(0x30, &inner)
+    }
+
+    #[test]
+    fn tls_server_end_point_hashes_with_the_signature_hash() {
+        use sha2::{Sha384, Sha512};
+        let rsa = |n: u8| [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, n];
+        let ecdsa = |n: u8| [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, n];
+        for (oid, want) in [
+            (rsa(0x0b).to_vec(), 32),
+            (rsa(0x05).to_vec(), 32), // SHA-1 → SHA-256 (RFC 5929 §4.1)
+            (rsa(0x04).to_vec(), 32), // MD5 → SHA-256
+            (rsa(0x0c).to_vec(), 48),
+            (rsa(0x0d).to_vec(), 64),
+            (ecdsa(0x02).to_vec(), 32),
+            (ecdsa(0x03).to_vec(), 48),
+            (ecdsa(0x04).to_vec(), 64),
+        ] {
+            for tbs in [0, 300] {
+                let der = cert_with(&oid, tbs);
+                let got = tls_server_end_point(&der).expect("a known algorithm");
+                assert_eq!(got.len(), want);
+                let expected = match want {
+                    32 => Sha256::digest(&der).to_vec(),
+                    48 => Sha384::digest(&der).to_vec(),
+                    _ => Sha512::digest(&der).to_vec(),
+                };
+                assert_eq!(got, expected);
+            }
+        }
+        // RSASSA-PSS, Ed25519 and unknown: no binding (RFC 5929 leaves
+        // them undefined).
+        for oid in [rsa(0x0a).to_vec(), vec![0x2b, 0x65, 0x70], vec![0x2a]] {
+            assert!(tls_server_end_point(&cert_with(&oid, 4)).is_none());
+        }
+        // Not DER: trailing bytes, a wrong tag, a truncated length, a
+        // long form for a short length.
+        let good = cert_with(&ecdsa(0x02), 4);
+        let mut trailing = good.clone();
+        trailing.push(0);
+        assert!(tls_server_end_point(&trailing).is_none());
+        let mut tag = good.clone();
+        tag[0] = 0x31;
+        assert!(tls_server_end_point(&tag).is_none());
+        assert!(tls_server_end_point(&good[..good.len() - 1]).is_none());
+        assert!(tls_server_end_point(&[0x30, 0x81, 0x01, 0x00]).is_none());
+        assert!(tls_server_end_point(&[]).is_none());
     }
 }
