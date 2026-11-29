@@ -170,6 +170,7 @@ fn request(items: &[ItemLocation]) -> ItemGrantRequest {
             rate_per_minute: Some(30),
             mcp: None,
             tunnel: None,
+            pg: None,
         }],
         policy: proxy_policy(&items.iter().map(|l| l.item).collect::<Vec<_>>()),
         issuers: Vec::new(),

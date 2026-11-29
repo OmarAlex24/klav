@@ -22,6 +22,7 @@ Este documento describe **byte a byte** lo que hace el núcleo. Otra implementac
 | Contraseñas filtradas (opcional, solo el prefijo de Have I Been Pwned; ADR [0022](decisiones/0022-generador-historial-y-cambio-asistido.md) §4) | SHA-1, nunca para un uso de seguridad de Klav | `sha1` 0.11, feature `breach-check` (TOTP usa HMAC-SHA1 aparte, RFC 6238) |
 | Secretos en memoria | `SecretBox`, borrado al soltar | `secrecy` 0.10, `zeroize` 1.9 |
 | Atestación del proxy alojado (opcional, feature `nitro-attestation`; ADR [0051](decisiones/0051-hosted-nitro-enclave-proxy.md)) | ECDSA P-384 con SHA-384 y X.509, solo verificación (§15) | `p384` 0.14, `x509-cert` 0.3, `der` 0.8, `spki` 0.8 |
+| Autenticación con PostgreSQL del proxy de Postgres (opcional, feature `pg-scram`; ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.2) | SCRAM-SHA-256 y SCRAM-SHA-256-PLUS (RFC 5802, RFC 7677): `Hi()` es PBKDF2-HMAC-SHA-256, y SASLprep (RFC 4013) (§13.17) | `pbkdf2` 0.13 sobre `hmac` 0.13 y `sha2` 0.11, `stringprep` 0.1.5 |
 
 No hay primitivas implementadas a mano. Todo el material aleatorio (llaves, nonces, sales, IDs) sale del CSPRNG del sistema operativo; si este falla, el proceso aborta (no hay forma segura de seguir).
 
@@ -99,6 +100,8 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 | `klav/v1/proxy/hosted-seed` | `info` de HKDF (dentro de `tuple`) que mezcla la entropía del NSM en una semilla nueva del proxy alojado, ADR [0051](decisiones/0051-hosted-nitro-enclave-proxy.md) (§15.6) |
 | `klav/v1/proxy/hosted-service` | `info` de HKDF (dentro de `tuple`) de la llave de servicio del proxy alojado, ADR [0051](decisiones/0051-hosted-nitro-enclave-proxy.md) §8 (§15.6) |
 | `klav/v1/sig/hosted-proxy-registration` | el enclave marca con su llave de servicio el registro del agente alojado de una cuenta, ADR [0051](decisiones/0051-hosted-nitro-enclave-proxy.md) §8 (§15.6, §15.8) |
+| `klav/v1/proxy/pg-sql` | resumen del enunciado SQL exacto y sus parámetros que ata la aprobación de una sentencia del proxy de Postgres (`claims.pg_sql`), ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.6 (§13.17) |
+| `klav/v1/proxy/pg-statement-seal` | `info` de HPKE de la sentencia sellada (tipo `0x29`) que lleva el SQL exacto a los dispositivos de la persona, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.6 (§13.17) |
 | `klav/v1/sig/enclave-manifest` | la autoridad de publicación firma el manifiesto de los enclaves, ADR [0051](decisiones/0051-hosted-nitro-enclave-proxy.md) (§15.5) |
 
 Las etiquetas de HKDF (`kdf/…`) y el contexto de OPAQUE se usan como bytes ASCII tal cual, sin `lp`, salvo `kdf/local-key` y `kdf/keystore-wrap`, que llevan contexto y van dentro de `tuple` como `server/decoy-kdf-salt`; `proxy/hosted-account`, `proxy/hosted-seed` y `proxy/hosted-service` también van dentro de `tuple`. El resto siempre va dentro de `tuple`.
@@ -144,13 +147,14 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x23` | shared-item-key | 82 | llave de un elemento cifrada con HPKE para un agente con un grant por elemento (ADR 0036 §2 y E10) | §8, §13.4 |
 | `0x25` | secret-request-proposal | 50 + n | propuesta JSON de una solicitud de secreto cifrada con HPKE para la cuenta (ADR 0046 §1) | §13.14 |
 | `0x28` | enclave-handoff | 82 + n | semilla del proxy alojado y estado del enclave, cifrados con HPKE para la llave X25519 atestiguada de otro enclave (ADR 0051 §4.2) | §15.6 |
+| `0x29` | pg-statement | 50 + n | una sentencia SQL (o un lote) con su base de datos y sus parámetros, cifrada con HPKE para la cuenta, para la tarjeta de aprobación (ADR 0052 §9.6) | §13.17 |
 | `0x30` | attachment | 25 + n + 16·k | adjunto cifrado con STREAM | §10 |
 | `0x40` | local-identity | 106 | llaves privadas de identidad selladas con la llave local (nunca salen del dispositivo) | §12.2 |
 | `0x41` | local-data | 42 + n | datos locales sellados con la llave local (caché, tokens) | §12.2 |
 | `0x42` | keystore-wrap | 74 | llave local envuelta con un secreto del almacén de la plataforma (Secure Enclave) | §12.3 |
 | `0x43` | local-outbox | 42 + n | cola de salida local, sellada con la llave local (nunca sale del dispositivo): la del historial del generador en `klavd` (ADR 0022) y la de la extensión de iOS (ADR 0020) | §14.7 |
 
-Los valores `0x08–0x0F`, `0x17–0x1F`, `0x22`, `0x24`, `0x26`, `0x27`, `0x29–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x22` es del paquete del enlace del ADR 0029, el `0x24` del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
+Los valores `0x08–0x0F`, `0x17–0x1F`, `0x22`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x22` es del paquete del enlace del ADR 0029, el `0x24` del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
 
 ### 3.1 Sobre XChaCha20-Poly1305
 Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x15`, `0x16` y `0x43`):
@@ -574,12 +578,13 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `invite.json` | códigos de invitación: escritura canónica, otras escrituras que dan los mismos bytes (minúsculas, sin prefijo ni guiones, con espacios, con `I`/`L`/`O`), resumen, y códigos que hay que rechazar (§4.7) |
 | `mcp-gateway.json` | la pasarela MCP: tokens de cliente local (`klc1_`) con su resumen y tokens que hay que rechazar, el resumen de los argumentos (también reordenados y ausentes), la coincidencia de los patrones de herramienta con patrones inválidos, y la evaluación de una llamada con herramienta (§13.4, §13.16) |
 | `tunnel-grant.json` | los túneles WebSocket: hosts de túnel con su `base` y con qué coinciden, hosts que hay que rechazar, la evaluación de un *handshake* (`upgrade`) contra una política con regla de túnel, y un `GrantPayload` `v: 5` con un perfil con `tunnel`, su mensaje y la firma de la cuenta (§13.4) |
+| `pg-proxy.json` | el proxy de Postgres: el intercambio SCRAM-SHA-256 de RFC 7677 §3 transcrito del RFC, un SCRAM-SHA-256-PLUS de Klav con `tls-server-end-point`, SASLprep y 600 000 iteraciones, el tope de iteraciones (cuentas aceptadas y rechazadas), resúmenes `pg_sql` (consulta simple, NULL frente a vacío, un formato para todos), una sentencia sellada (`0x29`) que se abre y recalcula su `pg_sql`, y la evaluación de las clases SQL (§13.4, §13.17). Los casos SCRAM se comprueban solo con `--features pg-scram` |
 | `nitro-attestation.json` | atestación de Nitro (ADR 0051): la raíz fijada, un documento real de un enclave en modo *debug* y otro del enclave de Klav, una cadena sintética con un documento que verifica y documentos mutados que hay que rechazar, las llaves por cuenta, el vínculo, la inscripción y el `info` del traspaso (§15). Solo con `--features nitro-attestation` |
 | `enclave-manifest.json` | manifiesto de los enclaves (ADR 0051): el mensaje firmado, manifiestos que se aceptan y que se rechazan, con llaves de prueba (§15.5). Solo con `--features nitro-attestation` |
 | `hosted-proxy-registration.json` | la marca de la llave de servicio del proxy alojado sobre el registro de un agente, como la comprueba el servidor con su llave pública Ed25519, en dos generaciones, y una marca de otra generación que hay que rechazar (§15.8). Sin feature: corre con `cargo test -p klav-core` |
 | `totp.json` | vectores oficiales de RFC 6238 (TOTP, SHA-1/256/512) y RFC 4226 (HOTP), transcritos de los RFC |
 
-Para regenerarlos tras un cambio **intencional** de formato: `KLAV_REGEN_VECTORS=1 cargo test -p klav-core vectors` y, para los dos de §15, `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features nitro-attestation nitro_vectors`.
+Para regenerarlos tras un cambio **intencional** de formato: `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features pg-scram vectors` (sin la *feature*, `pg-proxy.json` no se reescribe, porque perdería las salidas del caso SCRAM-SHA-256-PLUS) y, para los dos de §15, `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features nitro-attestation nitro_vectors`.
 
 ## 12. Secretos en el dispositivo
 
@@ -805,7 +810,29 @@ regla de proxy   = regla + { scope: { …, upgrades: [ "websocket" ] } }
 - **Cada host de túnel tiene una regla que lo alcanza:** una regla de `proxy` que no es `deny`, con `upgrades`, para el elemento del perfil, con un patrón de host que cubre **todo** el host de túnel (un exacto lo cubre un patrón que coincide con él; `*.base` solo lo cubre un `*.base` o un comodín más arriba) y, si nombra prefijos, uno que cubre `tunnel.path_prefix`. Al revés, una regla con `upgrades` no cuenta para que un perfil alcance su `upstream` ni su *endpoint* MCP: nunca coincide con una llamada normal.
 - **La evaluación** (ADR 0052 §3, el mismo mecanismo que `mcp_tools`): `Request.upgrade` dice el *upgrade* que pide una petición de `proxy`. Una petición con *upgrade* solo la alcanzan las reglas sin `upgrades` que deniegan; ninguna regla ni valor por defecto deja pasar un *upgrade* sin nombrarlo (sin reglas para el permiso, `deny`); y un *upgrade* con un permiso que no es `proxy` no se puede juzgar. Además, una regla con `upgrades` solo alcanza a una petición que pide uno de ellos, así que una petición normal a un host de túnel no la toca. Las reglas de hoy, sin `upgrades`, nunca dejan pasar el *handshake* de un túnel. Los vectores de `tunnel-grant.json` lo fijan.
 - **La afirmación `upgrade`** (`Claims.upgrade`, `"websocket"`) acompaña al acceso de cada *handshake*, y se omite cuando no hay *upgrade*. Solo con `proxy` y `GET`, y nunca con `mcp_tool`, `mcp_args` ni `local_client`. Mientras el interruptor `proxy_tunnels` de la cuenta está apagado (ADR 0052 §10), el servidor la rechaza con `400 proxy_tunnels_off` antes de evaluar o registrar nada, igual que un grant `v: 5`. La clave de una aprobación (`target_key`) con `upgrade` añade la parte `["upgrade", "websocket"]` después del sandbox, así que la aprobación de un *handshake* nunca sirve a una llamada sin `upgrade`, ni al revés (API §8.16).
-- **`v: 5` solo con algo de lo anterior**, y siempre con ello: un `v` menor con un perfil con `tunnel` o una regla con `upgrades` se rechaza, y un `v: 5` sin nada de eso también. Al volver a emitir el grant, el cliente escribe el `v` que necesita lo que lleva, sin bajar de 2: vuelve a 4, 3 o 2 al quitar lo último de los túneles. Los lectores anteriores rechazan `v: 5` (`deny_unknown_fields`, versión desconocida): fallan cerrados.
+- **`v: 5` solo con algo de lo anterior o del proxy de Postgres** (abajo), y siempre con ello: un `v` menor con un perfil con `tunnel` o una regla con `upgrades` se rechaza, y un `v: 5` sin nada de eso ni de Postgres también. Al volver a emitir el grant, el cliente escribe el `v` que necesita lo que lleva, sin bajar de 2: vuelve a 4, 3 o 2 al quitar lo último de los túneles. Los lectores anteriores rechazan `v: 5` (`deny_unknown_fields`, versión desconocida): fallan cerrados.
+
+**Versión 5: el proxy de Postgres (ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §7 y §10).** En el mismo `v: 5`, dos cosas más del grant del proxy, independientes de los túneles:
+
+```
+perfil de Postgres = { name, item_id, pg: { transport, databases, user_field, tls, write_item_id?, allow_cleartext_over_tls? } }
+transport          = { "direct": { host, port } }
+                   | { "northflank_addon": { profile, project, addon, team?, port } }
+regla de proxy     = regla + { scope: { items, domains, sql_classes: [ clase ] } }
+clase              = "read" | "write" | "ddl" | "admin" | "unknown"
+```
+
+- **Un perfil de Postgres no lleva `header`, `prefix`, `field`, `upstream`, `rate_per_minute`, `mcp` ni `tunnel`.** Por eso `header` y `upstream` pasan a leerse con valor por defecto vacío y no se escriben vacíos; un perfil que no es de Postgres sin ellos sigue rechazándose (la comprobación del formato exige su cabecera y su `upstream` como antes), así que los grants `v: 1`–`v: 5` de hoy no cambian ni un byte.
+- **`transport`:** `direct` nombra un host en la forma normalizada de `upstream` (nunca un literal IP) y un puerto distinto de 0, y exige `tls: "verify-full"`. `northflank_addon` nombra **otro perfil del grant que tiene `tunnel`** (cuyo token abre el túnel), un proyecto, un *addon* y, si hace falta, un equipo, cada uno de 1 a 64 bytes de `a-z 0-9 -` empezando por letra o dígito, y un puerto distinto de 0.
+- **`databases`:** de 1 a 4 nombres sin repetir, cada uno de 1 a 63 bytes de letras y dígitos ASCII, `_`, `.` o `-`, empezando por letra, dígito o `_`. Es más estrecho que PostgreSQL a propósito.
+- **`user_field`:** el campo del elemento con el nombre del rol (las reglas de `field`). La contraseña es el secreto principal del elemento.
+- **`tls`:** `"verify-full"` o `"none"`; `"none"` solo con `northflank_addon`. **`allow_cleartext_over_tls`** solo con `direct` (y por tanto `verify-full`); no se escribe en falso.
+- **`write_item_id`:** un elemento del grant que ningún perfil usa, distinto del elemento del perfil y que ningún otro perfil de Postgres usa para escribir. `null` se lee como ausente.
+- **`sql_classes`:** una lista cerrada, solo en reglas de `proxy`, y nunca junto con `methods`, `path_prefixes`, `mcp_tools` ni `upgrades` (una petición SQL no tiene ninguno). Una regla con `sql_classes` nombra al menos un elemento, y todos son de perfiles de Postgres. Una regla de `proxy` sin `sql_classes` que no es `deny` nunca nombra el elemento de un perfil de Postgres: ese perfil no sirve HTTP.
+- **Cada perfil de Postgres tiene su regla de sesión:** una regla de `proxy` que no es `deny`, con `read` en `sql_classes`, para su elemento, con un patrón que coincide con el host de `direct` o que cubre **cada** host de túnel del perfil que nombra `northflank_addon`.
+- **La evaluación** (ADR 0052 §7, el mismo mecanismo que `upgrades`): `Request.sql_class` dice la clase de la petición de `proxy`, que entonces nombra su host y nada de HTTP, MCP ni *upgrades*; si nombra alguno, no se puede juzgar. Una petición con clase solo la alcanzan las reglas sin `sql_classes` que deniegan; ninguna regla ni valor por defecto la deja pasar sin nombrar su clase; y una clase con un permiso que no es `proxy` no se puede juzgar. Una regla con `sql_classes` solo alcanza a una petición con una de esas clases, así que las reglas HTTP de hoy nunca dejan pasar una sentencia. Los vectores de `pg-proxy.json` lo fijan.
+- **Las afirmaciones** (`Claims`, todas opcionales y omitidas cuando faltan): `pg_database` (la base de la sesión, en la gramática de `databases`); `pg_class` (la clase de una sentencia que no es de lectura: `write`, `ddl`, `admin` o `unknown`, nunca `read`); `pg_verbs` (de 1 a 8 verbos iniciales, cada uno de 1 a 3 palabras de `A-Z` separadas por un espacio, 32 bytes como mucho, sin datos); y `pg_sql` (§13.17, en su única forma de texto). El acceso de una **sesión** lleva el host y `pg_database`, sin clase, verbos ni resumen, y se evalúa como `read`; el de una **sentencia** lleva además `pg_class`, `pg_verbs` y `pg_sql`. Nada de HTTP, MCP ni `upgrade` con ellas, y solo con `proxy`.
+- **El interruptor.** Hasta que el servidor tenga el interruptor `pg_guard` de la cuenta (ADR 0052 §10, capa 14), rechaza con `400`, antes de evaluar o registrar nada, todo acceso con alguna afirmación `pg_*` y todo grant con un perfil de Postgres o una regla con `sql_classes`, con el interruptor `proxy_tunnels` encendido o apagado; y `klav log verify` da por manipulado un cuerpo firmado o una aprobación que las lleve (API §8.17).
 
 **Entornos (ADR [0032](decisiones/0032-entornos-por-repositorio.md) §3.1 y §4), en cualquier versión.** Tres claves nuevas en la política y una en el payload, que no se escriben vacías o en falso, así que los grants sin ellas no cambian ni un byte:
 
@@ -1117,6 +1144,49 @@ mcp_args = SHA-256(tuple("klav/v1/proxy/mcp-args", agent_id(16), item_id(16), he
 - Los mismos argumentos escritos de otra manera (otro orden de claves, otros espacios) dan otro resumen y piden otra aprobación «una vez»: falla cerrado (ADR 0049 §5.4).
 
 Vectores: `mcp-gateway.json` (tokens, sus resúmenes y tokens que hay que rechazar; resúmenes de argumentos, también reordenados y ausentes; coincidencia de patrones y patrones inválidos; y la evaluación del ejemplo de Maple de ADR 0049 §5.3).
+
+### 13.17 El proxy de Postgres: SCRAM, el resumen `pg_sql` y la sentencia sellada (`kind = 0x29`, ADR 0052)
+
+**SCRAM-SHA-256** (feature `pg-scram`, `klav_core::crypto::scram`). `klav-proxy` se autentica ante PostgreSQL con la contraseña del elemento del perfil; `klav-core` construye y lee los mensajes SASL y no entrega más que el primer y el último mensaje del cliente:
+
+- **Mecanismo** (`Mechanism::choose`): `SCRAM-SHA-256-PLUS` con `p=tls-server-end-point,,` cuando el servidor lo ofrece y la conexión tiene datos de enlace (el *hash* del certificado del servidor según RFC 5929 §4, de 1 a 64 bytes, que calcula quien verificó el TLS); si el cliente tiene esos datos pero el servidor no ofrece `-PLUS`, `SCRAM-SHA-256` con `y,,`; sin datos de enlace (dentro de un túnel con `tls: none`), `SCRAM-SHA-256` con `n,,`. Cualquier otro mecanismo, MD5 incluido, se rechaza.
+- **Contraseña:** SASLprep (RFC 4013) con `stringprep`. Si SASLprep la rechaza (caracteres prohibidos o sin asignar en Unicode 3.2, como un emoji, o la regla bidi), el intercambio falla. PostgreSQL usa entonces los bytes tal cual; Klav falla cerrado, y ese rol necesita otra contraseña.
+- **Nombre:** SASLprep y luego `=` como `=3D` y `,` como `=2C`. PostgreSQL lo ignora, y el proxy lo manda vacío.
+- **Nonce del cliente:** 18 bytes aleatorios en base64 (24 caracteres).
+- **Primer mensaje del servidor:** exactamente `r=…,s=…,i=…`, en ese orden y sin más atributos (un `m=` se rechaza). El nonce extiende el del cliente y es ASCII imprimible sin `,`; la sal es base64 canónico y no vacío; las iteraciones son dígitos sin cero a la izquierda y van de **4096 a 600 000**. El tope se comprueba antes de correr PBKDF2. Un mensaje del servidor de más de 1024 bytes se rechaza.
+- **Prueba:** `SaltedPassword = PBKDF2-HMAC-SHA-256(contraseña, sal, i, 32)` con `pbkdf2`, y lo demás según RFC 5802 §3, con `c=` igual al base64 de la cabecera GS2 y, con `-PLUS`, los datos de enlace.
+- **Firma del servidor:** el último mensaje es `v=` con base64 canónico de 32 bytes, que se compara en tiempo constante con la esperada; un `e=` es un rechazo. Solo después vale el `AuthenticationOk`.
+- La contraseña preparada y las llaves derivadas van en `Zeroizing` y no tienen `Debug` ni `Display`.
+
+**El resumen `pg_sql`** (`klav_core::crypto::pg::PgStatement::digest`, ADR 0052 §9.6):
+
+```
+pg_sql = SHA-256(tuple("klav/v1/proxy/pg-sql", agent_id(16), item_id(16), base, sentencia, formatos, parámetros))
+formatos   = i16_be(f_1) ‖ … ‖ i16_be(f_k)
+parámetros = u16_be(n) ‖ valor_1 ‖ … ‖ valor_n
+valor      = lp(bytes)  |  u32_be(0xFFFFFFFF)          (NULL, el −1 del mensaje Bind)
+```
+
+- Cada campo lleva su prefijo de longitud por ser de `tuple` (§2.3): el `lp(database)` y el `lp(param_formats)` del ADR son estos campos, no un segundo prefijo, como en §13.16. `agent_id` es el del proxy e `item_id` el elemento del perfil.
+- `sentencia` son los bytes exactos de la cadena de un `Query` o de un `Parse`, sin el NUL final. Una consulta simple no tiene formatos ni parámetros (`formatos` vacío, `parámetros = u16_be(0)`), como un `Bind` sin ellos.
+- Se rechaza: una base vacía, de más de 63 bytes o con NUL; una sentencia de más de 1 MiB o con NUL; códigos de formato que no son 0 o 1, o cuyo número no es 0, 1 ni el de parámetros; más de 65 535 parámetros, o más de 16 MiB de valores.
+- Su forma de texto es base64url sin relleno, 43 caracteres, con una sola escritura (la de §13.16). Un NULL y una cadena vacía dan resúmenes distintos.
+
+**La sentencia sellada** (tipo `0x29`, con la misma suite HPKE de §8):
+
+```
+blob   = header(2) ‖ enc(32) ‖ ciphertext(n) ‖ tag(16)
+header = 0x01 ‖ 0x29
+info   = tuple("klav/v1/proxy/pg-statement-seal", account_id, agent_id, item_id, fingerprint(cuenta))
+AAD    = header
+texto en claro = lp(base) ‖ lp(sentencia) ‖ lp(formatos) ‖ parámetros
+```
+
+- `formatos` y `parámetros` son los de `pg_sql`, así que el texto en claro se lee de vuelta exactamente a las entradas del resumen. El lector exige cada campo y nada después del último parámetro, y aplica los mismos límites.
+- El texto en claro mide como mucho **64 KiB** (65 536 bytes; el blob, 65 586). Una sentencia más larga no se sella: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Su `pg_sql` sí se calcula.
+- El dispositivo abre el blob, recalcula `pg_sql` con lo que abrió y muestra una tarjeta de seguridad si no es la `pg_sql` de la aprobación. La ruta que sube el blob y su borrado llegan con la capa 14.
+
+Vectores: `pg-proxy.json` (§11).
 
 ## 14. Passkeys
 
@@ -1525,3 +1595,4 @@ firma = Ed25519(tuple("klav/v1/sig/hosted-proxy-registration", account_id(16), a
 | 2026-11-26 | **ADR 0051 §18: lo que encontró el hardware real.** §15.2: el lector CBOR acepta arreglos y mapas de longitud indefinida, que el NSM de un enclave en `c7g.large` emite; sigue rechazando cadenas indefinidas, el `break` suelto, longitudes y enteros que no están en forma corta y claves repetidas. `protected` se decodifica y debe ser exactamente `{1: -35}`; la firma sigue cubriendo sus bytes. En `nitro-attestation.json`, el caso `indefinite-length` pasa de `cbor_indefinite_length` a `ok` (su documento no cambia) y se añaden `indefinite-arrays-and-maps` (`ok`) e `indefinite-length-string` (`cbor_indefinite_length`); los demás valores no cambian. |
 | 2026-11-27 | **ADR 0051 §18: un documento real del enclave de Klav.** §15.7: `nitro-attestation.json` añade a `real_documents` el documento capturado de `proxy.klav.dev` en un `c7g.large` de `us-east-2a` (`expect_document` y `expect_measurement` `ok`). Muestra que el NSM real escribe con longitud indefinida solo el mapa de primer nivel del *payload*, no el arreglo `COSE_Sign1` ni `pcrs` ni `cabundle`. Ningún formato cambia y los demás valores tampoco. |
 | 2026-11-28 | **ADR 0052 en código, capas 2 y 3.** §13.4: grant `v: 5` (`ProxyProfile.tunnel` con `TunnelHost`, `Scope.upgrades`, la regla de evaluación de los *upgrades* y la afirmación `upgrade`); vector nuevo `tunnel-grant.json`. §13.10.1 nueva: la CA efímera del modo (b) y su hoja (*feature* `sandbox-ca`), sin vectores fijos porque sus llaves son aleatorias. Ningún formato ni vector existente cambia. |
+| 2026-11-29 | **ADR 0052 en código, capas 9 y 10.** §1: `pbkdf2` 0.13 y `stringprep` 0.1.5 detrás de la *feature* `pg-scram`. §2.3: etiquetas `klav/v1/proxy/pg-sql` y `klav/v1/proxy/pg-statement-seal`. §3: tipo `0x29` (`pg-statement`). §13.4: el perfil de Postgres, `Scope.sql_classes`, `Request.sql_class` y las afirmaciones `pg_*` en el grant `v: 5`, rechazados por el servidor hasta el interruptor `pg_guard`; `header` y `upstream` se leen con valor por defecto vacío solo para los perfiles de Postgres. §13.17 nueva: SCRAM-SHA-256 y `-PLUS`, el resumen `pg_sql` y la sentencia sellada. Vector nuevo `pg-proxy.json`; ningún formato ni vector existente cambia. |

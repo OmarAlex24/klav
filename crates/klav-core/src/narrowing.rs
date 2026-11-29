@@ -198,6 +198,10 @@ fn scope_inside(inner: &Scope, outer: &Scope) -> bool {
         // applies only to an upgrade, one without only denies it.
         && inner.upgrades.is_empty() == outer.upgrades.is_empty()
         && subset(&inner.upgrades, &outer.upgrades)
+        // And for SQL classes (ADR 0052 §7): a rule with `sql_classes`
+        // applies only to a statement, one without only denies it.
+        && inner.sql_classes.is_empty() == outer.sql_classes.is_empty()
+        && subset(&inner.sql_classes, &outer.sql_classes)
 }
 
 #[cfg(test)]
@@ -459,9 +463,10 @@ mod tests {
                     .collect(),
             ),
             picks(vec![crate::policy::Upgrade::Websocket]),
+            picks(crate::policy::SqlClass::ALL.to_vec()),
         )
             .prop_map(
-                |(vaults, projects, tags, domains, hours, items, mcp_tools, upgrades)| Scope {
+                |(
                     vaults,
                     projects,
                     tags,
@@ -470,6 +475,17 @@ mod tests {
                     items,
                     mcp_tools,
                     upgrades,
+                    sql_classes,
+                )| Scope {
+                    vaults,
+                    projects,
+                    tags,
+                    domains,
+                    hours,
+                    items,
+                    mcp_tools,
+                    upgrades,
+                    sql_classes,
                     ..Scope::default()
                 },
             )
@@ -506,9 +522,10 @@ mod tests {
             0u64..(7 * 24 * 3600),
             prop::option::of(prop::sample::select(vec!["get_logs", "get_x", "delete_x"])),
             prop::option::of(Just(crate::policy::Upgrade::Websocket)),
+            prop::option::of(prop::sample::select(crate::policy::SqlClass::ALL.to_vec())),
         )
             .prop_map(
-                |(permission, v, p, tags, domain, it, offset, tool, upgrade)| Request {
+                |(permission, v, p, tags, domain, it, offset, tool, upgrade, sql_class)| Request {
                     permission,
                     vault: Target {
                         id: vault(v),
@@ -521,10 +538,12 @@ mod tests {
                     tags,
                     domain: domain.map(str::to_owned),
                     item: it.map(item),
-                    method: Some("GET".into()),
-                    path: Some("/v1".into()),
+                    // A statement has no HTTP target (ADR 0052 §9.2).
+                    method: sql_class.is_none().then(|| "GET".into()),
+                    path: sql_class.is_none().then(|| "/v1".into()),
                     mcp_tool: tool.map(str::to_owned),
                     upgrade,
+                    sql_class,
                     // Before, at and after each expiry, across a week of hours.
                     now: T0 - 3600 + offset,
                 },

@@ -2370,6 +2370,14 @@ fn files() -> Vec<VectorFile> {
             check: tunnel_check,
         },
         VectorFile {
+            name: "pg-proxy",
+            description: "Postgres proxy (ADR 0052 Part 2): SCRAM-SHA-256 with RFC 7677's exchange, SCRAM-SHA-256-PLUS and Klav's iteration cap, the pg_sql digest, a sealed statement (0x29), and how SQL classes are evaluated",
+            spec: "§13.17",
+            inputs: pg_inputs,
+            compute: pg_compute,
+            check: pg_check,
+        },
+        VectorFile {
             name: "mcp-gateway",
             description: "MCP gateway (ADR 0049): local client tokens (klc1_) and their digest, the argument digest, tool patterns and how a tool call is evaluated",
             spec: "§13.16",
@@ -3396,6 +3404,7 @@ fn tunnel_compute(case: &Value) -> Value {
                     path: r["path"].as_str().map(str::to_owned),
                     mcp_tool: None,
                     upgrade,
+                    sql_class: None,
                     now: 0,
                 };
                 serde_json::to_value(crate::policy::evaluate(&policy, &request).effect)
@@ -3604,6 +3613,7 @@ fn mcp_compute(case: &Value) -> Value {
                 path: Some("/mcp".into()),
                 mcp_tool: t.as_str().map(str::to_owned),
                 upgrade: None,
+                sql_class: None,
                 now: 0,
             };
             serde_json::to_value(crate::policy::evaluate(&policy, &request).effect).expect("effect")
@@ -3987,6 +3997,335 @@ fn environment_check(case: &Value) {
     assert!(message.contains(error), "{}: {message}", text(case, "name"));
 }
 
+// ------------------------------------------------------------- pg proxy --
+
+/// RFC 7677 §3, copied from the RFC: these strings are inputs, never
+/// recomputed.
+const RFC7677_SERVER_FIRST: &str =
+    "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
+
+fn pg_statement_case(name: &str, statement: &str, formats: Value, params: Value) -> Value {
+    json!({
+        "name": name,
+        "agent_id": hx(&det::<16>("proxy agent id")),
+        "item_id": hx(&det::<16>("item")),
+        "database": "app",
+        "statement": statement,
+        "param_formats": formats,
+        "params": params,
+    })
+}
+
+fn pg_inputs() -> Vec<Value> {
+    let item = det::<16>("item");
+    let mut seal = pg_statement_case(
+        "pg-statement-seal",
+        "DELETE FROM users WHERE id = $1 AND note = $2",
+        json!([0]),
+        json!([hx(b"42"), null]),
+    );
+    for (k, v) in [
+        ("account_id", hx(&det::<16>("account"))),
+        ("account_x25519_seed", hx(&det::<32>("identity x25519"))),
+        ("account_ed25519_seed", hx(&det::<32>("identity ed25519"))),
+        ("ikm_e", hx(&det::<32>("pg statement ikm_e"))),
+    ] {
+        seal[k] = v;
+    }
+    vec![
+        json!({
+            "name": "scram-rfc7677",
+            "mechanism": "SCRAM-SHA-256",
+            "user": "user",
+            "password": "pencil",
+            "client_nonce": "rOprNGfwEbeRWgbNEkqO",
+            "client_first": "n,,n=user,r=rOprNGfwEbeRWgbNEkqO",
+            "server_first": RFC7677_SERVER_FIRST,
+            "client_final": "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=",
+            "server_final": "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=",
+        }),
+        json!({
+            "name": "scram-plus",
+            "mechanism": "SCRAM-SHA-256-PLUS",
+            "user": "",
+            "password": "pen\u{00AD}cil",
+            "client_nonce": "rOprNGfwEbeRWgbNEkqO",
+            "tls_server_end_point": hx(&det::<32>("pg certificate hash")),
+            "server_first": "r=rOprNGfwEbeRWgbNEkqOklavServerNonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=600000",
+        }),
+        json!({
+            "name": "scram-iterations",
+            "accepted": [4096, 600_000],
+            "refused": [0, 1, 4095, 600_001, 4_294_967_295_u64],
+        }),
+        pg_statement_case(
+            "pg-sql-simple-query",
+            "SELECT 1; DROP TABLE users;",
+            json!([]),
+            json!([]),
+        ),
+        pg_statement_case(
+            "pg-sql-null-and-empty",
+            "UPDATE t SET a = $1, b = $2 WHERE c = $3",
+            json!([0, 1, 0]),
+            json!([null, "", hx(&[0, 1, 2, 0xff])]),
+        ),
+        pg_statement_case(
+            "pg-sql-one-format-for-all",
+            "INSERT INTO t VALUES ($1, $2)",
+            json!([1]),
+            json!([hx(&7u32.to_be_bytes()), hx(&8u32.to_be_bytes())]),
+        ),
+        seal,
+        json!({
+            "name": "sql-classes",
+            "item_id": hx(&item),
+            "policy": {
+                "rules": [
+                    {"permission": "proxy", "effect": "allow", "scope": {
+                        "domains": ["db.example.com"], "items": [ItemId::from_bytes(item).to_string()],
+                        "sql_classes": ["read"]}},
+                    {"permission": "proxy", "effect": "ask", "scope": {
+                        "domains": ["db.example.com"], "items": [ItemId::from_bytes(item).to_string()],
+                        "sql_classes": ["write", "ddl", "admin", "unknown"]}},
+                    {"permission": "proxy", "effect": "allow", "scope": {
+                        "domains": ["api.example.com"], "items": [ItemId::from_bytes(item).to_string()],
+                        "methods": ["GET"], "path_prefixes": ["/v1"]}}
+                ]
+            },
+            "requests": [
+                {"domain": "db.example.com", "sql_class": "read"},
+                {"domain": "db.example.com", "sql_class": "write"},
+                {"domain": "db.example.com", "sql_class": "admin"},
+                {"domain": "db.example.com", "sql_class": "unknown"},
+                {"domain": "other.example.com", "sql_class": "read"},
+                {"domain": "api.example.com", "sql_class": "read"},
+                {"domain": "api.example.com", "method": "GET", "path": "/v1/x", "sql_class": null},
+                {"domain": "db.example.com", "method": "GET", "path": "/v1/x", "sql_class": "read"}
+            ]
+        }),
+    ]
+}
+
+/// The statement of a `pg-sql-…` or seal case.
+fn pg_statement_parts(case: &Value) -> (Vec<i16>, Vec<Option<Vec<u8>>>) {
+    let formats = case["param_formats"]
+        .as_array()
+        .expect("formats")
+        .iter()
+        .map(|f| i16::try_from(f.as_i64().expect("format")).expect("i16"))
+        .collect();
+    let params = case["params"]
+        .as_array()
+        .expect("params")
+        .iter()
+        .map(|p| p.as_str().map(|h| hex::decode(h).expect("hex")))
+        .collect();
+    (formats, params)
+}
+
+fn pg_digest(case: &Value) -> [u8; 32] {
+    let (formats, params) = pg_statement_parts(case);
+    let params: Vec<Option<&[u8]>> = params.iter().map(|p| p.as_deref()).collect();
+    super::pg::PgStatement {
+        database: text(case, "database"),
+        statement: text(case, "statement").as_bytes(),
+        param_formats: &formats,
+        params: &params,
+    }
+    .digest(
+        AgentId::from_bytes(array(case, "agent_id")),
+        ItemId::from_bytes(array(case, "item_id")),
+    )
+    .expect("digest")
+}
+
+fn pg_compute(case: &Value) -> Value {
+    let name = text(case, "name");
+    if name.starts_with("pg-sql") {
+        return json!({"pg_sql": super::mcp::digest_text(&pg_digest(case))});
+    }
+    if name == "pg-statement-seal" {
+        let (formats, params) = pg_statement_parts(case);
+        let params: Vec<Option<&[u8]>> = params.iter().map(|p| p.as_deref()).collect();
+        let account = IdentityKeyPair::from_secret_bytes(
+            &array(case, "account_x25519_seed"),
+            &array(case, "account_ed25519_seed"),
+        );
+        let blob = super::pg::seal_pg_statement_with_rng(
+            account.public(),
+            AccountId::from_bytes(array(case, "account_id")),
+            AgentId::from_bytes(array(case, "agent_id")),
+            ItemId::from_bytes(array(case, "item_id")),
+            &super::pg::PgStatement {
+                database: text(case, "database"),
+                statement: text(case, "statement").as_bytes(),
+                param_formats: &formats,
+                params: &params,
+            },
+            &mut FixedRng(bytes(case, "ikm_e")),
+        )
+        .expect("seal");
+        return json!({
+            "account_public_identity": hx(&account.public().encode()),
+            "pg_sql": super::mcp::digest_text(&pg_digest(case)),
+            "sealed": hx(&blob),
+        });
+    }
+    if name == "sql-classes" {
+        let policy: crate::policy::Policy =
+            serde_json::from_value(case["policy"].clone()).expect("policy");
+        let item = ItemId::from_bytes(array::<16>(case, "item_id"));
+        let effects: Vec<Value> = case["requests"]
+            .as_array()
+            .expect("requests")
+            .iter()
+            .map(|r| {
+                let sql_class: Option<crate::policy::SqlClass> =
+                    serde_json::from_value(r["sql_class"].clone()).expect("class");
+                let request = crate::policy::Request {
+                    permission: Permission::Proxy,
+                    vault: crate::policy::Target {
+                        id: VaultId::from_bytes([1; 16]),
+                        name: String::new(),
+                    },
+                    project: crate::policy::Target {
+                        id: ProjectId::from_bytes([2; 16]),
+                        name: String::new(),
+                    },
+                    tags: Vec::new(),
+                    domain: r["domain"].as_str().map(str::to_owned),
+                    item: Some(item),
+                    method: r["method"].as_str().map(str::to_owned),
+                    path: r["path"].as_str().map(str::to_owned),
+                    mcp_tool: None,
+                    upgrade: None,
+                    sql_class,
+                    now: 0,
+                };
+                serde_json::to_value(crate::policy::evaluate(&policy, &request).effect)
+                    .expect("effect")
+            })
+            .collect();
+        return json!({"effects": effects});
+    }
+    // SCRAM: the RFC's strings are inputs; Klav's -PLUS case is computed,
+    // only with `pg-scram` (regenerate with the feature on).
+    pg_scram_compute(case)
+}
+
+#[cfg(feature = "pg-scram")]
+fn pg_scram_client(case: &Value) -> super::scram::ScramClient {
+    use super::scram::{Mechanism, ScramClient};
+    let mechanism = match case.get("tls_server_end_point") {
+        Some(_) => Mechanism::Plus(bytes(case, "tls_server_end_point")),
+        None => Mechanism::Plain,
+    };
+    assert_eq!(mechanism.name(), text(case, "mechanism"));
+    ScramClient::with_nonce(
+        text(case, "user"),
+        &secrecy::SecretString::from(text(case, "password").to_owned()),
+        mechanism,
+        text(case, "client_nonce"),
+    )
+    .expect("client")
+}
+
+#[cfg(feature = "pg-scram")]
+fn pg_scram_compute(case: &Value) -> Value {
+    if text(case, "name") != "scram-plus" {
+        return json!({});
+    }
+    let client = pg_scram_client(case);
+    let client_first = client.client_first();
+    let (last, client_final) = client
+        .handle_server_first(text(case, "server_first").as_bytes())
+        .expect("server first");
+    json!({
+        "client_first": client_first,
+        "client_final": client_final.as_str(),
+        "server_final": last.expected_server_final(),
+    })
+}
+
+#[cfg(not(feature = "pg-scram"))]
+fn pg_scram_compute(_case: &Value) -> Value {
+    json!({})
+}
+
+fn pg_check(case: &Value) {
+    let name = text(case, "name");
+    if name == "pg-statement-seal" {
+        let account = IdentityKeyPair::from_secret_bytes(
+            &array(case, "account_x25519_seed"),
+            &array(case, "account_ed25519_seed"),
+        );
+        let (agent, item) = (
+            AgentId::from_bytes(array(case, "agent_id")),
+            ItemId::from_bytes(array(case, "item_id")),
+        );
+        let opened = super::pg::open_pg_statement(
+            &account,
+            AccountId::from_bytes(array(case, "account_id")),
+            agent,
+            item,
+            &bytes(case, "sealed"),
+        )
+        .expect("opens");
+        assert_eq!(opened.statement(), text(case, "statement").as_bytes());
+        // What a device does: recompute pg_sql from the blob.
+        assert_eq!(
+            super::mcp::digest_text(&opened.digest(agent, item).expect("digest")),
+            text(case, "pg_sql")
+        );
+        return;
+    }
+    pg_scram_check(case);
+}
+
+#[cfg(feature = "pg-scram")]
+fn pg_scram_check(case: &Value) {
+    use super::scram::{ScramError, iterations_ok};
+    match text(case, "name") {
+        "scram-rfc7677" | "scram-plus" => {
+            let client = pg_scram_client(case);
+            assert_eq!(client.client_first(), text(case, "client_first"));
+            let (last, client_final) = client
+                .handle_server_first(text(case, "server_first").as_bytes())
+                .expect("server first");
+            assert_eq!(client_final.as_str(), text(case, "client_final"));
+            last.verify_server_final(text(case, "server_final").as_bytes())
+                .expect("server signature");
+        }
+        "scram-iterations" => {
+            for n in case["accepted"].as_array().expect("accepted") {
+                assert!(iterations_ok(u32::try_from(n.as_u64().unwrap()).unwrap()));
+            }
+            for n in case["refused"].as_array().expect("refused") {
+                let n = u32::try_from(n.as_u64().unwrap()).unwrap();
+                assert!(!iterations_ok(n));
+                let server_first =
+                    format!("r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i={n}");
+                let client = super::scram::ScramClient::with_nonce(
+                    "",
+                    &secrecy::SecretString::from("pencil".to_owned()),
+                    super::scram::Mechanism::Plain,
+                    "rOprNGfwEbeRWgbNEkqO",
+                )
+                .unwrap();
+                assert_eq!(
+                    client.handle_server_first(server_first.as_bytes()).err(),
+                    Some(ScramError::Iterations(n))
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(not(feature = "pg-scram"))]
+fn pg_scram_check(_case: &Value) {}
+
 fn render(file: &VectorFile) -> Value {
     let cases: Vec<Value> = (file.inputs)()
         .iter()
@@ -4006,7 +4345,10 @@ fn vectors_match_spec() {
     let regenerate = std::env::var_os("KLAV_REGEN_VECTORS").is_some();
     for file in files() {
         let path = dir().join(format!("{}.json", file.name));
-        if regenerate {
+        // Klav's SCRAM-SHA-256-PLUS case is computed only with `pg-scram`:
+        // without it, the file would lose those outputs.
+        let skip = cfg!(not(feature = "pg-scram")) && file.name == "pg-proxy";
+        if regenerate && !skip {
             let mut text = serde_json::to_string_pretty(&render(&file)).expect("serializes");
             text.push('\n');
             std::fs::write(&path, text).expect("writes vector file");

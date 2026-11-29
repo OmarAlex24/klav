@@ -358,6 +358,7 @@ fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
             headers: Vec::new(),
         }),
         tunnel: None,
+        pg: None,
     }
 }
 

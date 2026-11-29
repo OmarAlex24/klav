@@ -1,0 +1,216 @@
+{
+  "cases": [
+    {
+      "client_final": "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=",
+      "client_first": "n,,n=user,r=rOprNGfwEbeRWgbNEkqO",
+      "client_nonce": "rOprNGfwEbeRWgbNEkqO",
+      "mechanism": "SCRAM-SHA-256",
+      "name": "scram-rfc7677",
+      "password": "pencil",
+      "server_final": "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=",
+      "server_first": "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096",
+      "user": "user"
+    },
+    {
+      "client_final": "c=cD10bHMtc2VydmVyLWVuZC1wb2ludCws/8N/FAo9MNOefmoWoYAIVIKJ4xmJcKRJSUO8m8LSeOw=,r=rOprNGfwEbeRWgbNEkqOklavServerNonce,p=MAvnVihvo4ofZYtrkKbPbfy+AcIfUeybxkeZlGjCJik=",
+      "client_first": "p=tls-server-end-point,,n=,r=rOprNGfwEbeRWgbNEkqO",
+      "client_nonce": "rOprNGfwEbeRWgbNEkqO",
+      "mechanism": "SCRAM-SHA-256-PLUS",
+      "name": "scram-plus",
+      "password": "pen­cil",
+      "server_final": "v=GeDKldfVdRr6mMmyLL8aK+m3NfG2CYTTdR9SAqyWdwk=",
+      "server_first": "r=rOprNGfwEbeRWgbNEkqOklavServerNonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=600000",
+      "tls_server_end_point": "ffc37f140a3d30d39e7e6a16a18008548289e3198970a4494943bc9bc2d278ec",
+      "user": ""
+    },
+    {
+      "accepted": [
+        4096,
+        600000
+      ],
+      "name": "scram-iterations",
+      "refused": [
+        0,
+        1,
+        4095,
+        600001,
+        4294967295
+      ]
+    },
+    {
+      "agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "database": "app",
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "name": "pg-sql-simple-query",
+      "param_formats": [],
+      "params": [],
+      "pg_sql": "2Qzmpz0sZ8l7Ol2IVh9VWfxx9SOYcb523BDniNxCNSw",
+      "statement": "SELECT 1; DROP TABLE users;"
+    },
+    {
+      "agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "database": "app",
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "name": "pg-sql-null-and-empty",
+      "param_formats": [
+        0,
+        1,
+        0
+      ],
+      "params": [
+        null,
+        "",
+        "000102ff"
+      ],
+      "pg_sql": "SaB9mSUjd7c-tetrxUJodrAeL4xFbb3dsGHoBlLeHsM",
+      "statement": "UPDATE t SET a = $1, b = $2 WHERE c = $3"
+    },
+    {
+      "agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "database": "app",
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "name": "pg-sql-one-format-for-all",
+      "param_formats": [
+        1
+      ],
+      "params": [
+        "00000007",
+        "00000008"
+      ],
+      "pg_sql": "4xuHi5fUf8t_5M1R1jBPtVWwissF1Eyd28Lk6TZfyeE",
+      "statement": "INSERT INTO t VALUES ($1, $2)"
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "database": "app",
+      "ikm_e": "9fcb7b2948363fda72fac4f60a7d1edd49504f6300bc2063ebb116a6184dee35",
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "name": "pg-statement-seal",
+      "param_formats": [
+        0
+      ],
+      "params": [
+        "3432",
+        null
+      ],
+      "pg_sql": "IEbxyuUAQlzBTgIOYO49fb-pU0PUFmAvUaZV7c4rUco",
+      "sealed": "0129abc1d12e5d2a9fb701fc83e4a01c78c599061a76178c655d9ff3cd679a603068fe6cc6383a5b9ebcf791a307567c709aeb77f7f31efc53b791f13696bf57e6d57ae6128683a0391c25f63c0b558046a4e44055c291d84b9f5c175a7dc440624677881fc86736fa82e4f7b2c51b1b8812bdf49b3ca892d4ce9e0b",
+      "statement": "DELETE FROM users WHERE id = $1 AND note = $2"
+    },
+    {
+      "effects": [
+        "allow",
+        "ask",
+        "ask",
+        "ask",
+        "deny",
+        "deny",
+        "allow",
+        "deny"
+      ],
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "name": "sql-classes",
+      "policy": {
+        "rules": [
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "db.example.com"
+              ],
+              "items": [
+                "c0ef1745-472f-70d1-965d-6c2983fb4c1b"
+              ],
+              "sql_classes": [
+                "read"
+              ]
+            }
+          },
+          {
+            "effect": "ask",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "db.example.com"
+              ],
+              "items": [
+                "c0ef1745-472f-70d1-965d-6c2983fb4c1b"
+              ],
+              "sql_classes": [
+                "write",
+                "ddl",
+                "admin",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "api.example.com"
+              ],
+              "items": [
+                "c0ef1745-472f-70d1-965d-6c2983fb4c1b"
+              ],
+              "methods": [
+                "GET"
+              ],
+              "path_prefixes": [
+                "/v1"
+              ]
+            }
+          }
+        ]
+      },
+      "requests": [
+        {
+          "domain": "db.example.com",
+          "sql_class": "read"
+        },
+        {
+          "domain": "db.example.com",
+          "sql_class": "write"
+        },
+        {
+          "domain": "db.example.com",
+          "sql_class": "admin"
+        },
+        {
+          "domain": "db.example.com",
+          "sql_class": "unknown"
+        },
+        {
+          "domain": "other.example.com",
+          "sql_class": "read"
+        },
+        {
+          "domain": "api.example.com",
+          "sql_class": "read"
+        },
+        {
+          "domain": "api.example.com",
+          "method": "GET",
+          "path": "/v1/x",
+          "sql_class": null
+        },
+        {
+          "domain": "db.example.com",
+          "method": "GET",
+          "path": "/v1/x",
+          "sql_class": "read"
+        }
+      ]
+    }
+  ],
+  "description": "Postgres proxy (ADR 0052 Part 2): SCRAM-SHA-256 with RFC 7677's exchange, SCRAM-SHA-256-PLUS and Klav's iteration cap, the pg_sql digest, a sealed statement (0x29), and how SQL classes are evaluated",
+  "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
+  "format_version": 1,
+  "spec": "docs/especificacion-cripto.md §13.17"
+}

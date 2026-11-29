@@ -68,6 +68,11 @@ pub enum Kind {
     /// attested X25519 key (spec §15.6, ADR 0051 §4.2). Only enclaves ever
     /// open it.
     EnclaveHandoff = 0x28,
+    /// One SQL statement (or batch) with its database and parameters, as
+    /// the Postgres proxy holds it for an approval, sealed with HPKE to the
+    /// account identity so the server never sees the SQL (spec §13.17, ADR
+    /// 0052 §9.6).
+    PgStatement = 0x29,
     /// Attachment encrypted with STREAM.
     Attachment = 0x30,
     /// Device-local copy of the identity private keys, sealed with the

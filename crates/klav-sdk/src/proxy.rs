@@ -109,6 +109,7 @@ impl Session {
                 now: now_secs(),
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 upgrade: call.upgrade,
+                sql_class: None,
             },
         )
     }
@@ -154,6 +155,8 @@ impl Session {
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 mcp_args: call.mcp_args.map(str::to_owned),
                 upgrade: call.upgrade,
+                // Postgres sessions come with layer 12 (ADR 0052).
+                ..Claims::default()
             },
             approval_id: None,
             task_id: None,

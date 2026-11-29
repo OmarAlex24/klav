@@ -286,6 +286,7 @@ mod tests {
                         headers: Vec::new(),
                     }),
                     tunnel: None,
+                    pg: None,
                 }),
                 rules: vec![
                     rule(Effect::Allow, &[]),

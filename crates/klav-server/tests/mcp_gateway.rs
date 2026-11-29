@@ -79,6 +79,7 @@ fn profile(name: &str, item: ItemId, host: &str, mcp: Option<&str>) -> ProxyProf
             headers: Vec::new(),
         }),
         tunnel: None,
+        pg: None,
     }
 }
 

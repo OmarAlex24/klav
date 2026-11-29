@@ -4,6 +4,10 @@
 //! profiles, and approvals keyed apart from plain calls. Runs on SQLite, and
 //! on Postgres when `KLAV_TEST_DATABASE_URL` says so.
 //!
+//! The Postgres proxy (ADR 0052 Part 2, layer 10) has no switch yet: its
+//! grants and claims are refused (`400`) whatever `proxy_tunnels` says,
+//! until layer 14 adds `pg_guard`.
+//!
 //! "Safe with older clients": with the switch off (the default for every
 //! account), every answer an older client or agent can get is what it was.
 //! The only new answer, `400 proxy_tunnels_off`, goes only to a request with
@@ -18,11 +22,12 @@ use common::vault::{TestProject, TestVault, login_item};
 use klav_core::crypto::keys::ItemKey;
 use klav_core::ids::{ApprovalId, ItemId};
 use klav_core::policy::{
-    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, Upgrade,
+    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, SqlClass,
+    Upgrade,
 };
 use klav_proto::agent::{
-    ApprovalInfo, ApprovalRequest, GRANT_PAYLOAD_VERSION_TUNNELS, GrantPayload, ProxyProfile,
-    ProxyTunnelsSwitch, TunnelProfile,
+    ApprovalInfo, ApprovalRequest, GRANT_PAYLOAD_VERSION_TUNNELS, GrantPayload, PgProfile, PgTls,
+    PgTransport, ProxyProfile, ProxyTunnelsSwitch, TunnelProfile,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -67,6 +72,7 @@ fn profile(item: ItemId) -> ProxyProfile {
         rate_per_minute: None,
         mcp: None,
         tunnel: None,
+        pg: None,
     }
 }
 
@@ -537,4 +543,146 @@ async fn the_longest_handshake_keys_fit_the_indexes() {
     let id = w.pending(body.clone()).await;
     w.decide(id, 60_000).await;
     assert_eq!(w.status(body).await, StatusCode::OK);
+}
+
+/// ADR 0052 §10, layer 10: a grant with a Postgres profile and SQL rules,
+/// and every `pg_*` claim, are refused (`400`) until the `pg_guard` switch
+/// exists (layer 14), even with `proxy_tunnels` on, before anything is
+/// evaluated, stored or logged. Everything else answers as before.
+#[tokio::test]
+async fn postgres_grants_and_claims_are_refused_until_pg_guard() {
+    const DB: &str = "db.example.com";
+    let w = world().await;
+    let db_item = login_item("Postgres", "app_ro", "pg-password");
+    let (db_key, _) = w
+        .server
+        .create_item(&w.ana, &w.vault, &w.project, &db_item)
+        .await;
+    let pg_payload = |version| {
+        let mut policy = plain_policy(w.item.0);
+        policy.rules.insert(
+            1,
+            rule(
+                Effect::Allow,
+                Scope {
+                    items: vec![db_item.id()],
+                    domains: vec![DomainPattern::parse(DB).expect("host")],
+                    sql_classes: vec![SqlClass::Read],
+                    ..Scope::default()
+                },
+            ),
+        );
+        let pg = ProxyProfile {
+            name: "postgres".into(),
+            item_id: db_item.id(),
+            field: None,
+            header: String::new(),
+            prefix: String::new(),
+            upstream: String::new(),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: Some(PgProfile {
+                transport: PgTransport::Direct {
+                    host: DB.into(),
+                    port: 5432,
+                },
+                databases: vec!["app".into()],
+                user_field: "username".into(),
+                tls: PgTls::VerifyFull,
+                write_item_id: None,
+                allow_cleartext_over_tls: false,
+            }),
+        };
+        let signed = TestServer::build_item_grant(
+            &w.ana,
+            &w.proxy,
+            version,
+            policy,
+            &[
+                (&w.vault, &w.project, w.item.0, &w.item.1),
+                (&w.vault, &w.project, db_item.id(), &db_key),
+            ],
+            vec![profile(w.item.0), pg],
+        );
+        let mut payload: GrantPayload =
+            serde_json::from_slice(signed.payload.as_bytes()).expect("payload");
+        payload.v = payload.needed_version();
+        assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_TUNNELS);
+        payload
+            .check_format()
+            .expect("a well-formed v: 5 Postgres grant");
+        assert!(payload.uses_pg() && !payload.uses_tunnels());
+        payload
+    };
+    let refused_grant = |res: reqwest::Response| async move {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("Postgres profiles"), "{text}");
+    };
+    refused_grant(w.post(&pg_payload(1)).await).await;
+    assert_eq!(w.post(&w.plain_payload(1)).await.status(), StatusCode::OK);
+    // `proxy_tunnels` does not open it.
+    w.switch_on().await;
+    refused_grant(w.post(&pg_payload(2)).await).await;
+    // A tunnel grant still goes in.
+    assert_eq!(
+        w.post(&w.tunnel_payload(2, TUNNEL, Effect::Allow))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let me = w.me().await;
+    assert!(me.get("pg_guard").is_none(), "{me}");
+    // Every `pg_*` claim, on any permission: `400`, never logged.
+    let plain = w.call(API, "/v1/projects", false, json!({}));
+    assert_eq!(w.status(plain.clone()).await, StatusCode::OK);
+    let digest = "A".repeat(43);
+    let mut wrong = Vec::new();
+    for (what, permission, claims) in [
+        (
+            "a session access",
+            "proxy",
+            json!({"domain": DB, "pg_database": "app"}),
+        ),
+        (
+            "a statement access",
+            "proxy",
+            json!({"domain": DB, "pg_database": "app", "pg_class": "write",
+                   "pg_verbs": ["DELETE"], "pg_sql": digest}),
+        ),
+        (
+            "a database on a plain call",
+            "proxy",
+            json!({"domain": API, "method": "GET", "path": "/v1/projects", "pg_database": "app"}),
+        ),
+        (
+            "a class on fill",
+            "fill",
+            json!({"domain": API, "pg_class": "ddl"}),
+        ),
+        ("a digest on inject", "inject", json!({"pg_sql": digest})),
+    ] {
+        let body = json!({
+            "item_id": w.item.0, "permission": permission,
+            "reason": "psql", "claims": claims,
+        });
+        let (status, _, message) = w.refused(body.clone()).await;
+        if status != StatusCode::BAD_REQUEST || !message.contains("claims.pg_") {
+            wrong.push(format!("{what}: {status} {message}"));
+        }
+        w.server
+            .refused_unlogged(
+                &w.ana,
+                what,
+                StatusCode::BAD_REQUEST,
+                w.access(body),
+                &mut wrong,
+            )
+            .await;
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(w.status(plain).await, StatusCode::OK);
+    assert!(w.server.proofs_the_log_refuses(&w.ana).await.is_empty());
 }

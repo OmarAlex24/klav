@@ -6088,6 +6088,7 @@ mod tests {
                 rate_per_minute: None,
                 mcp: None,
                 tunnel: None,
+                pg: None,
             };
         let credential = view.credential.as_mut().expect("credential");
         credential.profile = Some(profile("https://api.example.com", "authorization", None));

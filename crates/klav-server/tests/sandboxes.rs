@@ -128,6 +128,7 @@ async fn account_on(server: std::sync::Arc<TestServer>, email: &str) -> World {
             rate_per_minute: None,
             mcp: None,
             tunnel: None,
+            pg: None,
         }],
     );
     let proxy_v2: GrantPayload = serde_json::from_slice(signed.payload.as_bytes()).expect("grant");

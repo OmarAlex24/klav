@@ -834,6 +834,10 @@ jobs:
           # klav-core's ephemeral sandbox CA (ADR 0052 layer 2) needs no run of
           # its own: klav-forward turns `sandbox-ca` on (layer 6), so the
           # workspace run above builds and tests it.
+          # klav-core's SCRAM-SHA-256 (ADR 0052 layer 9) and the SCRAM cases of
+          # pg-proxy.json, which only run with the feature: klav-proxy turns
+          # it on at layer 12, so until then nothing else builds it.
+          cargo test -p klav-core --features pg-scram --locked --lib -- scram vectors_match_spec
           # The enclave engine and klav-nitro-parent (ADR 0051 layer 3), with
           # klav-core's fake NSM: no default build turns them on. The real
           # /dev/nsm and vsock code compiles here, on Linux.
@@ -914,6 +918,8 @@ jobs:
           cargo clippy -p klav-core --features nitro-attestation --all-targets --locked -- -D warnings
           # klav-core with the sandbox CA feature (ADR 0052 layer 2).
           cargo clippy -p klav-core --features sandbox-ca --all-targets --locked -- -D warnings
+          # klav-core with the SCRAM feature (ADR 0052 layer 9).
+          cargo clippy -p klav-core --features pg-scram --all-targets --locked -- -D warnings
           # The enclave build as it ships, and with its tests (ADR 0051 layer 3).
           cargo clippy -p klav-proxy --features enclave,nitro-parent --locked -- -D warnings
           cargo clippy -p klav-proxy --features enclave-testkit,nitro-parent --all-targets --locked -- -D warnings
