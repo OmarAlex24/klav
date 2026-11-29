@@ -1834,6 +1834,8 @@ pub fn credential_profile(
             headers: m.headers.clone(),
         }),
         tunnel: spec.tunnel.as_ref().map(tunnel_profile).transpose()?,
+        // Postgres profiles come with `--preset postgres` (ADR 0052, layer 15).
+        pg: None,
     };
     let (upstream_host, _) = profile.upstream_host().ok_or_else(|| {
         ClientError::Invalid(format!(
@@ -2481,6 +2483,7 @@ mod tests {
             path: Some(path.into()),
             mcp_tool: None,
             upgrade: None,
+            sql_class: None,
             now: 0,
         }
     }

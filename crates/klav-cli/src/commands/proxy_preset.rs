@@ -572,6 +572,7 @@ mod tests {
                     now: 1,
                     mcp_tool: None,
                     upgrade: None,
+                    sql_class: None,
                 },
             )
             .effect
@@ -740,6 +741,7 @@ mod tests {
                         now: 1,
                         mcp_tool: None,
                         upgrade: None,
+                        sql_class: None,
                     },
                 )
                 .effect

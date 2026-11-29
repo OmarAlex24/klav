@@ -381,6 +381,7 @@ pub(crate) async fn world(setup: Setup) -> World {
                         idle_secs: setup.idle_secs,
                         max_secs: None,
                     }),
+                    pg: None,
                 }],
                 policy: Policy {
                     rules,

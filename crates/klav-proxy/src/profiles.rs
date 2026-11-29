@@ -146,6 +146,12 @@ impl Profiles {
             if !grant.items.contains_key(&p.item_id) {
                 continue;
             }
+            // A Postgres profile (ADR 0052 §7) serves no HTTP: the wire
+            // comes at layer 12. Left out here on purpose, never by its
+            // empty upstream or header failing to parse.
+            if p.pg.is_some() {
+                continue;
+            }
             let mcp = match &p.mcp {
                 Some(m) => match McpEndpoint::of(m) {
                     Some(m) => Some(m),
@@ -555,6 +561,7 @@ mod tests {
             rate_per_minute: None,
             mcp,
             tunnel: None,
+            pg: None,
         };
         let key = |item| GrantedItemKey {
             ctx: ItemContext {
@@ -615,5 +622,23 @@ mod tests {
         assert_eq!(maple.headers.len(), 1);
         assert!(profiles.get("broken").is_none());
         assert_eq!(profiles.len(), 2);
+        // A Postgres profile is never served as an HTTP one, even with an
+        // upstream and a header someone left in it.
+        let mut grant = grant;
+        grant.payload.profiles = vec![ProxyProfile {
+            pg: Some(klav_proto::agent::PgProfile {
+                transport: klav_proto::agent::PgTransport::Direct {
+                    host: "db.example.com".into(),
+                    port: 5432,
+                },
+                databases: vec!["app".into()],
+                user_field: "username".into(),
+                tls: klav_proto::agent::PgTls::VerifyFull,
+                write_item_id: None,
+                allow_cleartext_over_tls: false,
+            }),
+            ..profile("postgres", plain, None)
+        }];
+        assert!(Profiles::from_grant(&grant).is_empty());
     }
 }

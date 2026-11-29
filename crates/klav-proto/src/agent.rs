@@ -13,7 +13,7 @@
 //! (spec §13.3), in the `Klav-*` headers below.
 
 use klav_core::ids::{AccountId, AgentId, ApprovalId, ItemId, ProjectId, TaskId, VaultId};
-use klav_core::policy::{PathPrefix, Permission, Policy, TunnelHost, Upgrade};
+use klav_core::policy::{PathPrefix, Permission, Policy, SqlClass, TunnelHost, Upgrade};
 use serde::{Deserialize, Serialize};
 
 use crate::Blob;
@@ -195,10 +195,11 @@ pub const GRANT_PAYLOAD_VERSION_SANDBOXES: u32 = 3;
 /// `local_clients`. A superset of version 3. Older runtimes and servers
 /// reject it: they fail closed.
 pub const GRANT_PAYLOAD_VERSION_MCP: u32 = 4;
-/// Version of the grant payload with WebSocket tunnels (ADR 0052 §10):
-/// tunnel profiles (`ProxyProfile::tunnel`) and rules with `upgrades`. A
-/// superset of version 4. Older runtimes and servers reject it: they fail
-/// closed.
+/// Version of the grant payload with WebSocket tunnels and the Postgres
+/// proxy (ADR 0052 §10): tunnel profiles (`ProxyProfile::tunnel`) and rules
+/// with `upgrades`, Postgres profiles (`ProxyProfile::pg`) and rules with
+/// `sql_classes`. A superset of version 4. Older runtimes and servers
+/// reject it: they fail closed.
 pub const GRANT_PAYLOAD_VERSION_TUNNELS: u32 = 5;
 
 /// What an agent may do (the signed part of a grant).
@@ -397,6 +398,16 @@ pub const MAX_TUNNEL_IDLE_SECS: u32 = 3600;
 pub const DEFAULT_TUNNEL_MAX_SECS: u32 = 8 * 60 * 60;
 /// Longest total limit a tunnel may have: 24 h.
 pub const MAX_TUNNEL_MAX_SECS: u32 = 24 * 60 * 60;
+/// Most databases one Postgres profile may name (ADR 0052 §7).
+pub const MAX_PG_DATABASES: usize = 4;
+/// Longest database name: PostgreSQL's `NAMEDATALEN - 1`.
+pub const MAX_PG_DATABASE: usize = klav_core::crypto::pg::MAX_PG_DATABASE;
+/// Longest Northflank identifier a `northflank_addon` transport names.
+pub const MAX_NORTHFLANK_ID: usize = 64;
+/// Most statement verbs one access names (ADR 0052 §9.6).
+pub const MAX_PG_VERBS: usize = 8;
+/// Longest statement verb (`IMPORT FOREIGN SCHEMA`).
+pub const MAX_PG_VERB: usize = 32;
 /// Calls per minute of a profile without `rate_per_minute` (ADR 0036 §8).
 pub const DEFAULT_PROFILE_RATE: u32 = 60;
 /// Most calls per minute a profile may allow.
@@ -524,6 +535,114 @@ fn tunnel_hosts_overlap(a: &TunnelHost, b: &TunnelHost) -> bool {
     }
 }
 
+/// What makes a profile a Postgres profile (ADR 0052 §7): how the proxy
+/// reaches the database, which databases a session may open, where the
+/// role name is, and how the hop is protected. The item's main secret is
+/// the password; it never reaches the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PgProfile {
+    /// How the proxy reaches the database.
+    pub transport: PgTransport,
+    /// 1–4 database names ([`pg_database_ok`]): a session asking for
+    /// another is refused.
+    pub databases: Vec<String>,
+    /// The item field that holds the role name.
+    pub user_field: String,
+    /// TLS toward the database.
+    pub tls: PgTls,
+    /// A second item of the grant, a role allowed to write, used only for
+    /// approved writes (ADR 0052 §9.3, §9.6). The profile's item then holds
+    /// a read-only role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_item_id: Option<ItemId>,
+    /// Whether the proxy may answer `AuthenticationCleartextPassword`: only
+    /// over `direct` with `verify-full` TLS (ADR 0052 §9.2, Q11). Omitted
+    /// when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_cleartext_over_tls: bool,
+}
+
+/// How a Postgres profile reaches its database (ADR 0052 §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PgTransport {
+    /// TCP to a public host name (never an IP address), then TLS.
+    Direct {
+        /// Normalized host name ([`klav_core::policy::normalize_host`]).
+        host: String,
+        /// TCP port, never 0.
+        port: u16,
+    },
+    /// A Northflank addon through its port-forwarding tunnel, opened with
+    /// the token of another profile of the grant (ADR 0052 §8, Q12).
+    NorthflankAddon {
+        /// The tunnel profile of this grant whose token opens the tunnel.
+        profile: String,
+        /// The Northflank project.
+        project: String,
+        /// The addon.
+        addon: String,
+        /// The team, for a team project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
+        /// The addon's port, never 0.
+        port: u16,
+    },
+}
+
+/// TLS toward the database (ADR 0052 §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PgTls {
+    /// Web PKI roots, host name checked.
+    #[serde(rename = "verify-full")]
+    VerifyFull,
+    /// No TLS of its own: only on `northflank_addon`, whose WebSocket's TLS
+    /// protects the hop.
+    #[serde(rename = "none")]
+    Off,
+}
+
+/// Whether `name` is a database name a Postgres profile or claim may carry:
+/// 1–63 bytes of ASCII letters, digits, `_`, `.` or `-`, starting with a
+/// letter, digit or `_`. Narrower than PostgreSQL, on purpose: what the
+/// person reads on the sheet is what the server opens.
+pub fn pg_database_ok(name: &str) -> bool {
+    (1..=MAX_PG_DATABASE).contains(&name.len())
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Whether `id` is a Northflank identifier: 1–64 of `a-z 0-9 -`, starting
+/// with a letter or digit.
+fn northflank_id_ok(id: &str) -> bool {
+    (1..=MAX_NORTHFLANK_ID).contains(&id.len())
+        && id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `verb` is a statement verb a claim may carry (ADR 0052 §9.6):
+/// 1–3 upper-case ASCII words separated by one space, at most 32 bytes,
+/// such as `DELETE` or `DROP TABLE`. Words only, so a verb can't carry
+/// data; the classifier (layer 11) decides which ones it sends.
+pub fn pg_verb_ok(verb: &str) -> bool {
+    (1..=MAX_PG_VERB).contains(&verb.len())
+        && verb.split(' ').count() <= 3
+        && verb
+            .split(' ')
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_uppercase()))
+}
+
 /// A recipe signed by the account (ADR 0036 §2): which item's value goes
 /// in which header, and where requests through it go. The hosts, methods
 /// and paths it may reach are the `proxy` rules of the policy for its item;
@@ -541,13 +660,17 @@ pub struct ProxyProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     /// The header the value goes in, in lower case (`authorization`,
-    /// `project-access-token`).
+    /// `project-access-token`). Empty, and omitted, only on a Postgres
+    /// profile (ADR 0052 §7).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub header: String,
     /// Text before the value, such as `Bearer `.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
     /// Where mode (a) sends requests: `https://host` or `https://host:port`,
-    /// without path.
+    /// without path. Empty, and omitted, only on a Postgres profile (ADR
+    /// 0052 §7): its transport says where it goes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub upstream: String,
     /// Most calls per minute through this profile (default
     /// [`DEFAULT_PROFILE_RATE`]).
@@ -561,6 +684,12 @@ pub struct ProxyProfile {
     /// relays a signed handshake to, with this profile's credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<TunnelProfile>,
+    /// A Postgres profile (`v: 5`, ADR 0052 §7): the proxy speaks
+    /// Postgres to the sandbox and to the database, with this item's
+    /// password. It has no header, prefix, field, upstream, rate, MCP or
+    /// tunnel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg: Option<PgProfile>,
 }
 
 impl ProxyProfile {
@@ -580,6 +709,9 @@ impl ProxyProfile {
                 "profile name {:?}: 1–32 lower-case letters, digits or -, starting with a letter",
                 self.name
             ));
+        }
+        if let Some(pg) = &self.pg {
+            return self.check_pg(pg);
         }
         if !settable_header(&self.header) {
             return Err(format!(
@@ -622,6 +754,91 @@ impl ProxyProfile {
         }
         if let Some(tunnel) = &self.tunnel {
             self.check_tunnel(tunnel)?;
+        }
+        Ok(())
+    }
+
+    /// A Postgres profile (ADR 0052 §7): nothing of an HTTP profile, a
+    /// valid transport, 1–4 unique databases, a user field, `tls: none`
+    /// only on `northflank_addon`, and cleartext only over `direct` with
+    /// `verify-full`.
+    fn check_pg(&self, pg: &PgProfile) -> Result<(), String> {
+        let name = &self.name;
+        if !self.header.is_empty()
+            || !self.prefix.is_empty()
+            || !self.upstream.is_empty()
+            || self.field.is_some()
+            || self.rate_per_minute.is_some()
+            || self.mcp.is_some()
+            || self.tunnel.is_some()
+        {
+            return Err(format!(
+                "profile {name}: a Postgres profile has no header, prefix, field, upstream, rate, MCP or tunnel"
+            ));
+        }
+        match &pg.transport {
+            PgTransport::Direct { host, port } => {
+                if klav_core::policy::normalize_host(host).as_deref() != Some(host.as_str())
+                    || klav_core::policy::is_ip_literal(host)
+                    || *port == 0
+                {
+                    return Err(format!(
+                        "profile {name}: the direct transport names a normalized host name (not an IP address) and a port"
+                    ));
+                }
+                if pg.tls != PgTls::VerifyFull {
+                    return Err(format!(
+                        "profile {name}: a direct transport always verifies TLS (verify-full)"
+                    ));
+                }
+            }
+            PgTransport::NorthflankAddon {
+                profile,
+                project,
+                addon,
+                team,
+                port,
+            } => {
+                if !profile_name_ok(profile)
+                    || profile == name
+                    || !northflank_id_ok(project)
+                    || !northflank_id_ok(addon)
+                    || team.as_deref().is_some_and(|t| !northflank_id_ok(t))
+                    || *port == 0
+                {
+                    return Err(format!(
+                        "profile {name}: the northflank_addon transport names another profile, a project, an addon, an optional team (lower-case letters, digits and -) and a port"
+                    ));
+                }
+                if pg.allow_cleartext_over_tls {
+                    return Err(format!(
+                        "profile {name}: cleartext passwords only over a direct transport with verify-full TLS"
+                    ));
+                }
+            }
+        }
+        if pg.databases.is_empty() || pg.databases.len() > MAX_PG_DATABASES {
+            return Err(format!(
+                "profile {name}: a Postgres profile names 1–{MAX_PG_DATABASES} databases"
+            ));
+        }
+        for (i, db) in pg.databases.iter().enumerate() {
+            if !pg_database_ok(db) || pg.databases[..i].contains(db) {
+                return Err(format!(
+                    "profile {name}: database {db:?} is repeated or not a database name (1–{MAX_PG_DATABASE} letters, digits, _, . or -)"
+                ));
+            }
+        }
+        if pg.user_field.trim().is_empty()
+            || pg.user_field.chars().count() > MAX_PROFILE_FIELD
+            || pg.user_field.chars().any(klav_core::text::is_hidden)
+        {
+            return Err(format!("profile {name}: invalid user field name"));
+        }
+        if pg.write_item_id == Some(self.item_id) {
+            return Err(format!(
+                "profile {name}: the write item is another item than the profile's"
+            ));
         }
         Ok(())
     }
@@ -766,6 +983,9 @@ impl GrantPayload {
         if self.v < GRANT_PAYLOAD_VERSION_TUNNELS && self.uses_tunnels() {
             return Err("a grant with tunnel profiles or upgrade rules must be version 5".into());
         }
+        if self.v < GRANT_PAYLOAD_VERSION_TUNNELS && self.uses_pg() {
+            return Err("a grant with Postgres profiles or SQL rules must be version 5".into());
+        }
         match self.v {
             GRANT_PAYLOAD_VERSION => {
                 if !self.items.is_empty() || !self.profiles.is_empty() || self.policy.needs_v2() {
@@ -807,8 +1027,11 @@ impl GrantPayload {
                 self.check_sandboxes()?;
             }
             GRANT_PAYLOAD_VERSION_TUNNELS => {
-                if !self.uses_tunnels() {
-                    return Err("a version 5 grant carries tunnel profiles or upgrade rules".into());
+                if !self.uses_tunnels() && !self.uses_pg() {
+                    return Err(
+                        "a version 5 grant carries tunnel profiles, upgrade rules, Postgres profiles or SQL rules"
+                            .into(),
+                    );
                 }
                 self.check_sandboxes()?;
             }
@@ -858,6 +1081,11 @@ impl GrantPayload {
                     profile.name
                 ));
             }
+            // A Postgres profile has no upstream: `check_pg` checks how
+            // its rules reach it.
+            if profile.pg.is_some() {
+                continue;
+            }
             let (host, _) = profile.upstream_host().unwrap_or_default();
             // A rule with `upgrades` matches only a tunnel's handshake, never
             // a plain call, so it does not reach the upstream (ADR 0052 §3).
@@ -865,6 +1093,7 @@ impl GrantPayload {
                 r.permission == Permission::Proxy
                     && r.effect != klav_core::policy::Effect::Deny
                     && !r.scope.uses_upgrades()
+                    && !r.scope.uses_sql()
                     && r.scope.items.contains(&profile.item_id)
                     && r.scope.domains.iter().any(|d| d.matches(&host))
             });
@@ -879,6 +1108,7 @@ impl GrantPayload {
                     r.permission == Permission::Proxy
                         && r.effect != klav_core::policy::Effect::Deny
                         && !r.scope.uses_upgrades()
+                        && !r.scope.uses_sql()
                         && r.scope.items.contains(&profile.item_id)
                         && r.scope.domains.iter().any(|d| d.matches(&host))
                         && r.scope
@@ -895,12 +1125,121 @@ impl GrantPayload {
             }
         }
         self.check_mcp()?;
-        self.check_tunnels()
+        self.check_tunnels()?;
+        self.check_pg()
     }
 
-    /// Whether the payload uses anything of `v: 5` (ADR 0052 §10).
+    /// Whether the payload uses the WebSocket tunnels of `v: 5` (ADR 0052
+    /// Part 1, §10): tunnel profiles or rules with `upgrades`.
     pub fn uses_tunnels(&self) -> bool {
-        self.profiles.iter().any(|p| p.tunnel.is_some()) || self.policy.needs_v5()
+        self.profiles.iter().any(|p| p.tunnel.is_some()) || self.policy.uses_upgrades()
+    }
+
+    /// Whether the payload uses the Postgres proxy of `v: 5` (ADR 0052
+    /// Part 2, §10): Postgres profiles or rules with `sql_classes`. Apart
+    /// from [`GrantPayload::uses_tunnels`], because each has its own
+    /// account switch (`proxy_tunnels`, `pg_guard`).
+    pub fn uses_pg(&self) -> bool {
+        self.profiles.iter().any(|p| p.pg.is_some()) || self.policy.uses_sql()
+    }
+
+    /// The `v: 5` rules of the Postgres proxy (ADR 0052 §7), across
+    /// profiles:
+    ///
+    /// * a rule with `sql_classes` names only items of Postgres profiles,
+    ///   and at least one; a `proxy` rule without them that allows or asks
+    ///   never names one (a Postgres profile serves no HTTP);
+    /// * every Postgres profile is reached by a session rule: a `proxy`
+    ///   rule for its item that allows or asks `read`, with a host pattern
+    ///   for its direct host, or covering every tunnel host of the
+    ///   `northflank_addon` transport's profile, which is another, tunnel
+    ///   profile of the grant;
+    /// * its write item is an item of the grant, not the item of any
+    ///   profile, nor another Postgres profile's write item.
+    fn check_pg(&self) -> Result<(), String> {
+        use klav_core::policy::Effect;
+        let pg_items: std::collections::HashSet<ItemId> = self
+            .profiles
+            .iter()
+            .filter(|p| p.pg.is_some())
+            .map(|p| p.item_id)
+            .collect();
+        for rule in self.policy.rules.iter() {
+            if rule.scope.uses_sql() {
+                if rule.scope.items.is_empty()
+                    || !rule.scope.items.iter().all(|i| pg_items.contains(i))
+                {
+                    return Err(
+                        "a rule with SQL classes names only items of Postgres profiles, and at least one"
+                            .into(),
+                    );
+                }
+            } else if rule.permission == Permission::Proxy
+                && rule.effect != Effect::Deny
+                && rule.scope.items.iter().any(|i| pg_items.contains(i))
+            {
+                return Err(
+                    "a proxy rule that allows or asks for a Postgres profile's item names SQL classes"
+                        .into(),
+                );
+            }
+        }
+        let profile_items: std::collections::HashSet<ItemId> =
+            self.profiles.iter().map(|p| p.item_id).collect();
+        let mut write_items = std::collections::HashSet::new();
+        for profile in &self.profiles {
+            let Some(pg) = &profile.pg else {
+                continue;
+            };
+            let name = &profile.name;
+            if let Some(write) = pg.write_item_id
+                && (!self.items.iter().any(|i| i.item_id == write)
+                    || profile_items.contains(&write)
+                    || !write_items.insert(write))
+            {
+                return Err(format!(
+                    "profile {name}: the write item is an item of the grant that no profile uses and no other Postgres profile writes with"
+                ));
+            }
+            let session = |covers: &dyn Fn(&klav_core::policy::DomainPattern) -> bool| {
+                self.policy.rules.iter().any(|r| {
+                    r.permission == Permission::Proxy
+                        && r.effect != Effect::Deny
+                        && r.scope.sql_classes.contains(&SqlClass::Read)
+                        && r.scope.items.contains(&profile.item_id)
+                        && r.scope.domains.iter().any(covers)
+                })
+            };
+            match &pg.transport {
+                PgTransport::Direct { host, .. } => {
+                    if !session(&|d| d.matches(host)) {
+                        return Err(format!(
+                            "profile {name}: no proxy rule with sql_classes [read] lets its item reach {host}"
+                        ));
+                    }
+                }
+                PgTransport::NorthflankAddon { profile: via, .. } => {
+                    let Some(tunnel) = self
+                        .profiles
+                        .iter()
+                        .find(|p| &p.name == via)
+                        .and_then(|p| p.tunnel.as_ref())
+                    else {
+                        return Err(format!(
+                            "profile {name}: the northflank_addon transport names {via}, which is not a tunnel profile of this grant"
+                        ));
+                    };
+                    for host in &tunnel.hosts {
+                        if !session(&|d| host.covered_by(d)) {
+                            return Err(format!(
+                                "profile {name}: no proxy rule with sql_classes [read] lets its item reach tunnel host {host}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The `v: 5` rules (ADR 0052 §2–§3), across profiles:
@@ -1184,10 +1523,10 @@ impl GrantPayload {
     }
 
     /// The `v` this payload needs: 5 with anything of the WebSocket
-    /// tunnels, 4 with anything of the MCP gateway, 3 with sandbox issuers
+    /// tunnels or the Postgres proxy, 4 with anything of the MCP gateway, 3 with sandbox issuers
     /// or a sandbox proxy, 2 with items, profiles or proxy rules, else 1.
     pub fn needed_version(&self) -> u32 {
-        if self.uses_tunnels() {
+        if self.uses_tunnels() || self.uses_pg() {
             GRANT_PAYLOAD_VERSION_TUNNELS
         } else if self.uses_mcp() {
             GRANT_PAYLOAD_VERSION_MCP
@@ -1496,6 +1835,80 @@ pub struct Claims {
     /// account's `proxy_tunnels` switch is on (ADR 0052 §10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade: Option<Upgrade>,
+    /// The database of a Postgres session (`proxy`, ADR 0052 §9.2, §9.6).
+    /// With no `pg_class`, the access opens or re-checks the session, as a
+    /// `read`. Only while the account's `pg_guard` switch is on (ADR 0052
+    /// §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_database: Option<String>,
+    /// The class of one non-read statement or batch: `write`, `ddl`,
+    /// `admin` or `unknown`, never `read` (that is the session's access).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_class: Option<SqlClass>,
+    /// The leading verbs of its statements ([`pg_verb_ok`]), 1–8, with
+    /// `pg_class` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pg_verbs: Vec<String>,
+    /// The digest of the exact statement and parameters (32 bytes,
+    /// base64url without padding, spec §13.17), with `pg_class` only. The
+    /// server never sees the SQL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_sql: Option<String>,
+}
+
+impl Claims {
+    /// Whether the claims name anything of the Postgres proxy.
+    pub fn uses_pg(&self) -> bool {
+        self.pg_database.is_some()
+            || self.pg_class.is_some()
+            || !self.pg_verbs.is_empty()
+            || self.pg_sql.is_some()
+    }
+
+    /// The SQL class the policy judges (`policy::Request::sql_class`): the
+    /// statement's `pg_class`, or `read` for a session's access (a
+    /// database without a class). `None` when the claims are not about
+    /// Postgres.
+    pub fn sql_class(&self) -> Option<SqlClass> {
+        match (&self.pg_database, self.pg_class) {
+            (_, Some(class)) => Some(class),
+            (Some(_), None) => Some(SqlClass::Read),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether the Postgres claims keep their grammar (ADR 0052 §9.2,
+    /// §9.6). Without them, always. With them: `proxy` only, a host and
+    /// nothing of HTTP, MCP or upgrades, and a database name; then either a
+    /// session's access (no class, no verbs, no digest) or one statement's
+    /// (a class other than `read`, 1–8 verbs and a digest in its one text
+    /// form).
+    pub fn pg_fields_ok(&self, permission: Permission) -> bool {
+        if !self.uses_pg() {
+            return true;
+        }
+        let shape = permission == Permission::Proxy
+            && self.domain.is_some()
+            && self.method.is_none()
+            && self.path.is_none()
+            && self.upgrade.is_none()
+            && self.mcp_tool.is_none()
+            && self.mcp_args.is_none()
+            && self.pg_database.as_deref().is_some_and(pg_database_ok);
+        shape
+            && match self.pg_class {
+                None => self.pg_verbs.is_empty() && self.pg_sql.is_none(),
+                Some(SqlClass::Read) => false,
+                Some(_) => {
+                    (1..=MAX_PG_VERBS).contains(&self.pg_verbs.len())
+                        && self.pg_verbs.iter().all(|v| pg_verb_ok(v))
+                        && self
+                            .pg_sql
+                            .as_deref()
+                            .is_some_and(klav_core::crypto::mcp::digest_text_ok)
+                }
+            }
+    }
 }
 
 /// `POST /v1/agent/access`: use an item (`list` for its metadata, `fill`,
@@ -2641,6 +3054,506 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<Claims>(&json).unwrap(), handshake);
         assert!(serde_json::from_str::<Claims>(r#"{"upgrade":"h2c"}"#).is_err());
+    }
+
+    // ------------------------------------- Postgres (ADR 0052 Part 2) --
+
+    const DB_HOST: &str = "db.example.com";
+
+    fn pg_item(n: u8) -> ItemId {
+        ItemId::from_bytes([0xd0 + n; 16])
+    }
+
+    fn pg_profile() -> ProxyProfile {
+        ProxyProfile {
+            name: "postgres".into(),
+            item_id: pg_item(0),
+            field: None,
+            header: String::new(),
+            prefix: String::new(),
+            upstream: String::new(),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: Some(PgProfile {
+                transport: PgTransport::Direct {
+                    host: DB_HOST.into(),
+                    port: 5432,
+                },
+                databases: vec!["app".into()],
+                user_field: "username".into(),
+                tls: PgTls::VerifyFull,
+                write_item_id: Some(pg_item(1)),
+                allow_cleartext_over_tls: false,
+            }),
+        }
+    }
+
+    fn sql_rule(
+        effect: klav_core::policy::Effect,
+        classes: &[SqlClass],
+        host: &str,
+    ) -> klav_core::policy::Rule {
+        klav_core::policy::Rule {
+            scope: klav_core::policy::Scope {
+                items: vec![pg_item(0)],
+                domains: vec![host.parse().unwrap()],
+                sql_classes: classes.to_vec(),
+                ..klav_core::policy::Scope::default()
+            },
+            ..klav_core::policy::Rule::new(Permission::Proxy, effect)
+        }
+    }
+
+    /// The `v: 2` vector with a Postgres profile (ADR 0052 §7) on a second
+    /// item, a write item, and the `postgres` preset's two rules.
+    fn pg_grant() -> GrantPayload {
+        use klav_core::policy::Effect;
+        let mut payload = vector();
+        for n in 0..2 {
+            let mut item = payload.items[0].clone();
+            item.item_id = pg_item(n);
+            payload.items.push(item);
+        }
+        payload.profiles.push(pg_profile());
+        payload
+            .policy
+            .rules
+            .insert(0, sql_rule(Effect::Allow, &[SqlClass::Read], DB_HOST));
+        payload.policy.rules.insert(
+            1,
+            sql_rule(
+                Effect::Ask,
+                &[
+                    SqlClass::Write,
+                    SqlClass::Ddl,
+                    SqlClass::Admin,
+                    SqlClass::Unknown,
+                ],
+                DB_HOST,
+            ),
+        );
+        payload.v = payload.needed_version();
+        payload
+    }
+
+    #[test]
+    fn a_pg_grant_is_version_5_and_round_trips() {
+        let payload = pg_grant();
+        assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_TUNNELS);
+        assert!(payload.uses_pg() && !payload.uses_tunnels() && !payload.uses_mcp());
+        payload.check_format().expect("valid v5");
+        let json = serde_json::to_vec(&payload).unwrap();
+        let back: GrantPayload = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back, payload);
+        // The profile writes no header, prefix or upstream, and no false
+        // cleartext flag.
+        let profile = serde_json::to_value(&payload.profiles[1]).unwrap();
+        for absent in ["header", "prefix", "upstream", "field", "tunnel", "mcp"] {
+            assert!(profile.get(absent).is_none(), "{absent}: {profile}");
+        }
+        assert_eq!(
+            profile["pg"],
+            serde_json::json!({
+                "transport": {"direct": {"host": DB_HOST, "port": 5432}},
+                "databases": ["app"],
+                "user_field": "username",
+                "tls": "verify-full",
+                "write_item_id": pg_item(1),
+            })
+        );
+        // `"write_item_id": null`, as ADR 0052 §7 writes it, reads too.
+        let mut with_null = serde_json::to_value(&payload).unwrap();
+        with_null["profiles"][1]["pg"]["write_item_id"] = serde_json::Value::Null;
+        let read: GrantPayload = serde_json::from_value(with_null).unwrap();
+        assert_eq!(read.profiles[1].pg.as_ref().unwrap().write_item_id, None);
+        // Below 5, refused, and a tunnel-only grant is still only tunnels.
+        for v in 1..5 {
+            let mut old = payload.clone();
+            old.v = v;
+            assert!(old.check_format().is_err(), "v: {v}");
+        }
+        assert!(!tunnel_grant().uses_pg());
+        // A pg grant with a tunnel profile is both.
+        let mut both = pg_grant();
+        both.profiles[0].tunnel = tunnel_grant().profiles[0].tunnel.clone();
+        both.policy
+            .rules
+            .push(tunnel_grant().policy.rules.last().unwrap().clone());
+        assert!(both.uses_pg() && both.uses_tunnels());
+        both.check_format().expect("tunnels and postgres together");
+        // Unknown fields fail closed, inside `pg` too.
+        let mut unknown = serde_json::to_value(&payload).unwrap();
+        unknown["profiles"][1]["pg"]["sslmode"] = "require".into();
+        assert!(serde_json::from_value::<GrantPayload>(unknown).is_err());
+        let mut unknown = serde_json::to_value(&payload).unwrap();
+        unknown["profiles"][1]["pg"]["transport"]["direct"]["sni"] = "x".into();
+        assert!(serde_json::from_value::<GrantPayload>(unknown).is_err());
+        let mut unknown = serde_json::to_value(&payload).unwrap();
+        unknown["profiles"][1]["pg"]["tls"] = "require".into();
+        assert!(serde_json::from_value::<GrantPayload>(unknown).is_err());
+    }
+
+    #[test]
+    fn older_grants_keep_their_bytes_and_their_required_fields() {
+        // The v: 2 and v: 5 tunnel vectors write back byte for byte.
+        for payload in [vector(), tunnel_grant()] {
+            let json = serde_json::to_string(&payload).unwrap();
+            let back: GrantPayload = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+            assert!(!json.contains("\"pg\"") && !json.contains("sql_classes"));
+        }
+        // A profile that is not Postgres still needs its header and
+        // upstream: parsing accepts them missing, the format check doesn't.
+        for missing in ["header", "upstream"] {
+            let mut value = serde_json::to_value(vector()).unwrap();
+            value["profiles"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(missing);
+            let payload: GrantPayload = serde_json::from_value(value).unwrap();
+            assert!(payload.check_format().is_err(), "{missing}");
+        }
+    }
+
+    #[test]
+    fn pg_profiles_and_sql_rules_follow_their_rules() {
+        use klav_core::policy::Effect;
+        let bad = |edit: &dyn Fn(&mut GrantPayload)| {
+            let mut payload = pg_grant();
+            edit(&mut payload);
+            payload.check_format().err()
+        };
+        fn pg(p: &mut GrantPayload) -> &mut PgProfile {
+            p.profiles[1].pg.as_mut().unwrap()
+        }
+        assert_eq!(bad(&|_| {}), None);
+        // Nothing of an HTTP profile.
+        assert!(bad(&|p| p.profiles[1].header = "authorization".into()).is_some());
+        assert!(bad(&|p| p.profiles[1].prefix = "Bearer ".into()).is_some());
+        assert!(bad(&|p| p.profiles[1].upstream = format!("https://{DB_HOST}")).is_some());
+        assert!(bad(&|p| p.profiles[1].field = Some("password".into())).is_some());
+        assert!(bad(&|p| p.profiles[1].rate_per_minute = Some(10)).is_some());
+        assert!(
+            bad(&|p| p.profiles[1].mcp = Some(McpProfile {
+                endpoint: "/mcp".into(),
+                headers: Vec::new()
+            }))
+            .is_some()
+        );
+        assert!(
+            bad(&|p| p.profiles[1].tunnel = tunnel_grant().profiles[0].tunnel.clone()).is_some()
+        );
+        // Direct: a normalized host name, a port, verify-full.
+        for host in ["DB.example.com", "10.0.0.5", "db.example.com.", ""] {
+            assert!(
+                bad(&|p| pg(p).transport = PgTransport::Direct {
+                    host: host.into(),
+                    port: 5432
+                })
+                .is_some(),
+                "{host}"
+            );
+        }
+        assert!(
+            bad(&|p| pg(p).transport = PgTransport::Direct {
+                host: DB_HOST.into(),
+                port: 0
+            })
+            .is_some()
+        );
+        assert!(bad(&|p| pg(p).tls = PgTls::Off).is_some());
+        // Cleartext only over direct with verify-full.
+        assert_eq!(bad(&|p| pg(p).allow_cleartext_over_tls = true), None);
+        // Databases: 1–4, unique, in the grammar.
+        assert!(bad(&|p| pg(p).databases.clear()).is_some());
+        assert!(bad(&|p| pg(p).databases = (0..5).map(|i| format!("d{i}")).collect()).is_some());
+        assert!(bad(&|p| pg(p).databases.push("app".into())).is_some());
+        for db in ["", "-app", "a b", "app;", "a\"b", &"d".repeat(64)] {
+            assert!(
+                bad(&|p| pg(p).databases = vec![db.into()]).is_some(),
+                "{db:?}"
+            );
+        }
+        assert_eq!(
+            bad(&|p| pg(p).databases = vec!["App_2.prod-1".into()]),
+            None
+        );
+        // User field.
+        assert!(bad(&|p| pg(p).user_field = " ".into()).is_some());
+        assert!(bad(&|p| pg(p).user_field = "user\u{202e}".into()).is_some());
+        // Write item: granted, not a profile's, not the same, not shared.
+        assert!(bad(&|p| pg(p).write_item_id = Some(pg_item(0))).is_some());
+        assert!(bad(&|p| pg(p).write_item_id = Some(pg_item(9))).is_some());
+        assert!(
+            bad(&|p| {
+                let railway = p.profiles[0].item_id;
+                pg(p).write_item_id = Some(railway);
+            })
+            .is_some()
+        );
+        assert_eq!(bad(&|p| pg(p).write_item_id = None), None);
+        // A session rule (`read`) must reach the host.
+        assert!(
+            bad(&|p| {
+                p.policy.rules.remove(0);
+            })
+            .is_some()
+        );
+        assert!(
+            bad(&|p| p.policy.rules[0].scope.domains = vec!["other.example.com".parse().unwrap()])
+                .is_some()
+        );
+        assert!(bad(&|p| p.policy.rules[0].effect = Effect::Deny).is_some());
+        // SQL rules name only Postgres profiles' items.
+        assert!(
+            bad(&|p| {
+                let railway = p.profiles[0].item_id;
+                p.policy.rules[1].scope.items.push(railway);
+            })
+            .is_some()
+        );
+        assert!(bad(&|p| p.policy.rules[1].scope.items.clear()).is_some());
+        // SQL rules carry no HTTP, MCP or upgrades.
+        assert!(bad(&|p| p.policy.rules[1].scope.methods = vec!["GET".parse().unwrap()]).is_some());
+        // An HTTP rule that allows a Postgres item: refused; one that
+        // denies it, fine.
+        assert!(
+            bad(&|p| p.policy.rules.push(klav_core::policy::Rule {
+                scope: klav_core::policy::Scope {
+                    items: vec![pg_item(0)],
+                    domains: vec![DB_HOST.parse().unwrap()],
+                    ..klav_core::policy::Scope::default()
+                },
+                ..klav_core::policy::Rule::new(Permission::Proxy, Effect::Allow)
+            }))
+            .is_some()
+        );
+        assert_eq!(
+            bad(&|p| p.policy.rules.push(klav_core::policy::Rule {
+                scope: klav_core::policy::Scope {
+                    items: vec![pg_item(0)],
+                    domains: vec![DB_HOST.parse().unwrap()],
+                    ..klav_core::policy::Scope::default()
+                },
+                ..klav_core::policy::Rule::new(Permission::Proxy, Effect::Deny)
+            })),
+            None
+        );
+        // SQL rules without a Postgres profile need v: 5 and a profile.
+        assert!(
+            bad(&|p| {
+                p.profiles.pop();
+            })
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn the_northflank_addon_transport_rides_a_tunnel_profile() {
+        use klav_core::policy::Effect;
+        let tunnel = tunnel_grant();
+        let mut payload = pg_grant();
+        payload.profiles[0].tunnel = tunnel.profiles[0].tunnel.clone();
+        payload
+            .policy
+            .rules
+            .push(tunnel.policy.rules.last().unwrap().clone());
+        {
+            let via = payload.profiles[0].name.clone();
+            let pg = payload.profiles[1].pg.as_mut().unwrap();
+            pg.transport = PgTransport::NorthflankAddon {
+                profile: via,
+                project: "horizon-stack".into(),
+                addon: "postgres".into(),
+                team: None,
+                port: 5432,
+            };
+            pg.tls = PgTls::Off;
+        }
+        for r in 0..2 {
+            payload.policy.rules[r].scope.domains = vec!["tunnel.railway.app".parse().unwrap()];
+        }
+        payload.v = payload.needed_version();
+        payload.check_format().expect("northflank addon");
+        let json = serde_json::to_value(&payload.profiles[1].pg).unwrap();
+        assert_eq!(
+            json["transport"],
+            serde_json::json!({"northflank_addon": {
+                "profile": payload.profiles[0].name, "project": "horizon-stack",
+                "addon": "postgres", "port": 5432
+            }})
+        );
+        assert_eq!(json["tls"], "none");
+        let bad = |edit: &dyn Fn(&mut GrantPayload)| {
+            let mut p = payload.clone();
+            edit(&mut p);
+            p.check_format().err()
+        };
+        fn nf(p: &mut GrantPayload) -> &mut PgTransport {
+            &mut p.profiles[1].pg.as_mut().unwrap().transport
+        }
+        // Named profile: exists, is a tunnel profile, isn't itself.
+        for via in ["nope", "postgres"] {
+            assert!(
+                bad(
+                    &|p| if let PgTransport::NorthflankAddon { profile, .. } = nf(p) {
+                        *profile = via.into();
+                    }
+                )
+                .is_some(),
+                "{via}"
+            );
+        }
+        assert!(bad(&|p| p.profiles[0].tunnel = None).is_some());
+        // Northflank ids.
+        for id in ["", "Horizon", "a_b", &"a".repeat(65)] {
+            assert!(
+                bad(
+                    &|p| if let PgTransport::NorthflankAddon { project, .. } = nf(p) {
+                        *project = id.into();
+                    }
+                )
+                .is_some(),
+                "{id:?}"
+            );
+        }
+        assert_eq!(
+            bad(
+                &|p| if let PgTransport::NorthflankAddon { team, .. } = nf(p) {
+                    *team = Some("my-team".into());
+                }
+            ),
+            None
+        );
+        assert!(
+            bad(
+                &|p| if let PgTransport::NorthflankAddon { port, .. } = nf(p) {
+                    *port = 0;
+                }
+            )
+            .is_some()
+        );
+        // TLS may be verify-full too; cleartext never.
+        assert_eq!(
+            bad(&|p| p.profiles[1].pg.as_mut().unwrap().tls = PgTls::VerifyFull),
+            None
+        );
+        assert!(
+            bad(&|p| p.profiles[1].pg.as_mut().unwrap().allow_cleartext_over_tls = true).is_some()
+        );
+        // The session rule must cover the tunnel hosts.
+        assert!(
+            bad(&|p| p.policy.rules[0].scope.domains = vec![DB_HOST.parse().unwrap()]).is_some()
+        );
+        let _ = Effect::Allow;
+    }
+
+    #[test]
+    fn pg_claims_keep_their_grammar_and_are_omitted_when_absent() {
+        assert_eq!(serde_json::to_string(&Claims::default()).unwrap(), "{}");
+        let session = Claims {
+            domain: Some(DB_HOST.into()),
+            pg_database: Some("app".into()),
+            ..Claims::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&session).unwrap(),
+            r#"{"domain":"db.example.com","pg_database":"app"}"#
+        );
+        assert!(session.uses_pg() && session.pg_fields_ok(Permission::Proxy));
+        assert_eq!(session.sql_class(), Some(SqlClass::Read));
+        let digest = klav_core::crypto::mcp::digest_text(&[7; 32]);
+        let statement = Claims {
+            pg_class: Some(SqlClass::Write),
+            pg_verbs: vec!["DELETE".into(), "DROP TABLE".into()],
+            pg_sql: Some(digest.clone()),
+            ..session.clone()
+        };
+        assert!(statement.pg_fields_ok(Permission::Proxy));
+        assert_eq!(statement.sql_class(), Some(SqlClass::Write));
+        let json = serde_json::to_string(&statement).unwrap();
+        assert_eq!(serde_json::from_str::<Claims>(&json).unwrap(), statement);
+        assert!(serde_json::from_str::<Claims>(r#"{"pg_class":"select"}"#).is_err());
+        assert_eq!(Claims::default().sql_class(), None);
+        assert!(Claims::default().pg_fields_ok(Permission::Fill));
+        let wrong = [
+            // `read` is the session's, never a statement's.
+            Claims {
+                pg_class: Some(SqlClass::Read),
+                ..statement.clone()
+            },
+            Claims {
+                pg_verbs: Vec::new(),
+                ..statement.clone()
+            },
+            Claims {
+                pg_verbs: (0..9).map(|_| "DELETE".into()).collect(),
+                ..statement.clone()
+            },
+            Claims {
+                pg_verbs: vec!["delete".into()],
+                ..statement.clone()
+            },
+            Claims {
+                pg_verbs: vec!["DELETE FROM users".into(), "X".into()][..1].to_vec(),
+                ..Claims {
+                    pg_verbs: vec!["DELETE  FROM".into()],
+                    ..statement.clone()
+                }
+            },
+            Claims {
+                pg_verbs: vec!["A B C D".into()],
+                ..statement.clone()
+            },
+            Claims {
+                pg_sql: Some(format!("{digest}=")),
+                ..statement.clone()
+            },
+            Claims {
+                pg_sql: None,
+                ..statement.clone()
+            },
+            Claims {
+                pg_database: None,
+                ..statement.clone()
+            },
+            Claims {
+                pg_database: Some("a b".into()),
+                ..session.clone()
+            },
+            Claims {
+                domain: None,
+                ..session.clone()
+            },
+            Claims {
+                method: Some("GET".into()),
+                path: Some("/".into()),
+                ..session.clone()
+            },
+            Claims {
+                upgrade: Some(Upgrade::Websocket),
+                ..session.clone()
+            },
+            Claims {
+                mcp_tool: Some("query".into()),
+                ..session.clone()
+            },
+            // A session's access names no verbs or digest.
+            Claims {
+                pg_verbs: vec!["SELECT".into()],
+                ..session.clone()
+            },
+            Claims {
+                pg_sql: Some(digest.clone()),
+                ..session.clone()
+            },
+        ];
+        for claims in &wrong {
+            assert!(!claims.pg_fields_ok(Permission::Proxy), "{claims:?}");
+        }
+        assert!(!session.pg_fields_ok(Permission::Fill));
+        assert!(pg_verb_ok("IMPORT FOREIGN SCHEMA") && !pg_verb_ok(&"A".repeat(33)));
     }
 
     #[test]

@@ -363,6 +363,15 @@ async fn check_grant(
             "grant payload: wrong account or agent",
         ));
     }
+    // A grant that uses the Postgres proxy (`v: 5`, ADR 0052 §10) waits for
+    // the account's `pg_guard` switch, which this server does not have yet
+    // (layer 14): refused whatever `proxy_tunnels` says, so an older device
+    // never meets one.
+    if payload.uses_pg() {
+        return Err(ApiError::bad_request(
+            "grant payload: Postgres profiles and SQL rules are not accepted on this server yet",
+        ));
+    }
     // A grant that uses tunnels (`v: 5`, ADR 0052 §10) only while the
     // account's switch is on: an older device can't read it, and the person
     // turns the switch on only after updating every device.

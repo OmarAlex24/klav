@@ -1079,6 +1079,7 @@ fn no_ask_once(policy: &Policy, decision: &TaskDecision, now: i64) -> ApiResult<
                 path: None,
                 mcp_tool: None,
                 upgrade: None,
+                sql_class: None,
                 now: u64::try_from(now / 1000).unwrap_or(0),
             };
             if policy.may_require_once(&request) {

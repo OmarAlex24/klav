@@ -348,6 +348,7 @@ mod tests {
                     rate_per_minute: None,
                     mcp: None,
                     tunnel: None,
+                    pg: None,
                 }],
                 policy: Policy::default(),
                 v: 3,

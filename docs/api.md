@@ -1668,6 +1668,16 @@ El [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) deja 
 
 **La bitácora.** El evento `agent.access` de un *handshake* guarda el cuerpo firmado con `upgrade`; `klav log verify` lo acepta solo en la gramática de arriba, y da por manipulado un cuerpo o una aprobación con `upgrade` fuera de ella, o en una ruta que no es `access`.
 
+### 8.17 El proxy de Postgres (ADR 0052, capa 10)
+
+La parte 2 del [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) añade al grant `v: 5` los perfiles de Postgres (`ProxyProfile.pg`) y las reglas con `sql_classes`, y a `claims` las afirmaciones `pg_database`, `pg_class`, `pg_verbs` y `pg_sql` (especificación §13.4 y §13.17). El interruptor `pg_guard` de la cuenta llega con la capa 14; hasta entonces:
+
+- un `POST /v1/agents/{id}/grant` cuyo grant tiene un perfil de Postgres o una regla con `sql_classes` recibe `400` («Postgres profiles and SQL rules are not accepted on this server yet»), con `proxy_tunnels` encendido o apagado, y no se guarda;
+- toda ruta del agente que lleva `claims` (`POST /v1/agent/access`, la rotación y las passkeys) rechaza con `400` («claims.pg_* are not accepted») una petición con cualquiera de esas afirmaciones, con cualquier permiso, antes de evaluar o registrar nada;
+- `klav log verify` da por manipulado un cuerpo firmado o una aprobación que las lleve.
+
+Toda otra respuesta es la de antes byte a byte, y `GET /v1/agent/me` no trae `pg_guard`.
+
 ## 9. Bitácora
 
 Cada cuenta tiene una cadena de eventos con hash (especificación §13.7). El

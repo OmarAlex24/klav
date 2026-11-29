@@ -1831,6 +1831,7 @@ mod tests {
             path: None,
             mcp_tool: None,
             upgrade: None,
+            sql_class: None,
             now: 1_800_000_000,
         };
         // A grant with defaults only, and one with an explicit rule.

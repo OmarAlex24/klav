@@ -1277,6 +1277,12 @@ impl Verifier<'_> {
                         "event {seq}: the approval request names a protocol upgrade the server never accepts"
                     )));
                 }
+                // ADR 0052 §10: no Postgres claims before `pg_guard`.
+                if request.claims.uses_pg() {
+                    return Err(tampered(format!(
+                        "event {seq}: the approval request names Postgres claims the server never accepts"
+                    )));
+                }
                 let approve = e.outcome.as_deref() == Some("approve");
                 let ok = agent::verify_approval(
                     self.account,
@@ -1577,6 +1583,15 @@ fn mcp_refused(entry: &Entry) -> AuditError {
     ))
 }
 
+/// ADR 0052 §10: the server refuses every `pg_*` claim before it logs
+/// until the account's `pg_guard` switch exists (layer 14).
+fn pg_refused(entry: &Entry) -> AuditError {
+    tampered(format!(
+        "event {} ({}): the signed body names Postgres claims the server never accepts",
+        entry.seq, entry.event.action
+    ))
+}
+
 fn upgrade_refused(entry: &Entry) -> AuditError {
     tampered(format!(
         "event {} ({}): the signed body names a protocol upgrade the server never accepts",
@@ -1593,6 +1608,9 @@ fn no_mcp_claims(entry: &Entry, claims: &klav_proto::agent::Claims) -> AuditResu
     }
     if claims.upgrade.is_some() {
         return Err(upgrade_refused(entry));
+    }
+    if claims.uses_pg() {
+        return Err(pg_refused(entry));
     }
     Ok(())
 }
@@ -1635,6 +1653,9 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
                     req.local_client.as_deref(),
                 ) {
                     return Err(upgrade_refused(entry));
+                }
+                if req.claims.uses_pg() {
+                    return Err(pg_refused(entry));
                 }
                 // The server refuses a sandbox on anything but `proxy`
                 // before it logs (ADR 0036 E3.3).
@@ -5033,6 +5054,57 @@ mod tests {
         fill.method = None;
         fill.path = None;
         assert!(w.check(vec![w.granted(), fill], &w.listed()).is_err());
+    }
+
+    /// ADR 0052 §10, layer 10: the server refuses every `pg_*` claim
+    /// before it logs until `pg_guard` (layer 14), so a signed access that
+    /// names one is tampering, on any permission.
+    #[test]
+    fn postgres_claims_are_tampering_until_pg_guard() {
+        let w = World::new();
+        let access = |permission: &str, claims: serde_json::Value| {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "item_id": w.item,
+                "permission": permission,
+                "reason": "psql",
+                "claims": claims,
+            }))
+            .unwrap();
+            let mut e = w.signed("agent.access", "POST", "/v1/agent/access", Some(&body), AT);
+            e.item_id = Some(w.item);
+            e.permission = serde_json::from_value(permission.into()).ok();
+            e.reason = Some("psql".into());
+            e.domain = Some("db.example.com".into());
+            e.outcome = Some("allow".into());
+            e
+        };
+        let digest = klav_core::crypto::mcp::digest_text(&[4; 32]);
+        for (permission, claims) in [
+            (
+                "proxy",
+                serde_json::json!({"domain": "db.example.com", "pg_database": "app"}),
+            ),
+            (
+                "proxy",
+                serde_json::json!({"domain": "db.example.com", "pg_database": "app",
+                    "pg_class": "write", "pg_verbs": ["DELETE"], "pg_sql": digest}),
+            ),
+            (
+                "fill",
+                serde_json::json!({"domain": "db.example.com", "pg_class": "ddl"}),
+            ),
+        ] {
+            let err = w
+                .check(
+                    vec![w.granted(), access(permission, claims.clone())],
+                    &w.listed(),
+                )
+                .expect_err("tampering");
+            assert!(
+                format!("{err}").contains("Postgres claims"),
+                "{claims}: {err}"
+            );
+        }
     }
 
     /// ADR 0052 §10: an approval for a handshake verifies, and one whose

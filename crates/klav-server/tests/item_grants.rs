@@ -100,6 +100,7 @@ fn profile(name: &str, item: ItemId, host: &str) -> ProxyProfile {
         rate_per_minute: None,
         mcp: None,
         tunnel: None,
+        pg: None,
     }
 }
 

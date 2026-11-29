@@ -446,6 +446,7 @@ async fn proxy_agent_is_refused() {
             rate_per_minute: None,
             mcp: None,
             tunnel: None,
+            pg: None,
         }],
     );
     assert_eq!(

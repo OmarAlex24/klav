@@ -34,6 +34,11 @@ nitro-testkit = ["nitro-attestation"]
 # the leaf's TLS 1.3 signer. Only `klav-forward` turns it on; `klav-wasm`
 # never does.
 sandbox-ca = ["dep:x509-cert", "x509-cert/builder", "dep:der", "dep:spki"]
+# SCRAM-SHA-256 and SCRAM-SHA-256-PLUS toward a PostgreSQL server, with the
+# vault item's password (ADR 0052 §9.2, §11, spec §13.17): `Hi()` is
+# `pbkdf2`'s PBKDF2-HMAC-SHA-256 and SASLprep is `stringprep`. Only
+# `klav-proxy` turns it on (layer 12); `klav-wasm` never does.
+pg-scram = ["dep:pbkdf2", "dep:stringprep"]
 
 [dependencies]
 aead-stream = { version = "0.6", default-features = false, features = ["alloc"] }
@@ -62,6 +67,10 @@ p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "sha
 x509-cert = { version = "0.3.1", default-features = false, optional = true }
 der = { version = "0.8", default-features = false, features = ["alloc", "oid"], optional = true }
 spki = { version = "0.8", default-features = false, optional = true }
+# SCRAM-SHA-256 for the Postgres proxy (feature `pg-scram`, ADR 0052 §11):
+# PBKDF2 over the approved `hmac` 0.13 and `sha2` 0.11, and SASLprep.
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"], optional = true }
+stringprep = { version = "0.1.5", optional = true }
 # Public Suffix List, only for the rpId of passkeys (feature `rp-id`).
 psl = { version = "2.1", optional = true }
 secrecy = "0.10"

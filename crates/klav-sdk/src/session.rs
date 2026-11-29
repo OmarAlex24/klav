@@ -479,6 +479,7 @@ impl Session {
                 now: now_secs(),
                 mcp_tool: None,
                 upgrade: None,
+                sql_class: None,
             },
         )
     }
@@ -523,6 +524,7 @@ impl Session {
                 now: now_secs(),
                 mcp_tool: None,
                 upgrade: None,
+                sql_class: None,
             },
         );
         Ok((granted.ctx.vault, decision))

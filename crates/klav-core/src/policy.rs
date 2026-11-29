@@ -491,6 +491,57 @@ impl fmt::Display for Upgrade {
     }
 }
 
+/// The class of a SQL statement or batch the Postgres proxy forwards (ADR
+/// 0052 §7, §9.4). A closed set: a value this build does not know fails to
+/// parse, so an older runtime rejects a rule or a claim that names it.
+/// Ordered from least to most restrictive in what the presets do with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlClass {
+    /// A read: `SELECT`, `VALUES`, `TABLE`, `WITH`, `SHOW`, `EXPLAIN`
+    /// without `ANALYZE`, and transaction control on the read side, with
+    /// no data-modifying token and only allowlisted functions.
+    Read,
+    /// Data changes: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `COPY … FROM
+    /// STDIN`, `SELECT … INTO`, row locks.
+    Write,
+    /// Schema changes: `CREATE`, `ALTER`, `DROP`, `TRUNCATE` and the like.
+    Ddl,
+    /// Roles, privileges, server-side code and files: `GRANT`, `DO`,
+    /// `CALL`, `COPY … PROGRAM` and the like.
+    Admin,
+    /// Anything else, including what the classifier cannot lex.
+    Unknown,
+}
+
+impl SqlClass {
+    /// Every class, in order.
+    pub const ALL: [SqlClass; 5] = [
+        SqlClass::Read,
+        SqlClass::Write,
+        SqlClass::Ddl,
+        SqlClass::Admin,
+        SqlClass::Unknown,
+    ];
+
+    /// The name used on the wire and in files.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SqlClass::Read => "read",
+            SqlClass::Write => "write",
+            SqlClass::Ddl => "ddl",
+            SqlClass::Admin => "admin",
+            SqlClass::Unknown => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for SqlClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Error parsing an [`HttpMethod`] or a [`PathPrefix`].
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error(
@@ -1071,6 +1122,13 @@ pub struct Scope {
     /// matches only a request that asks for one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgrades: Vec<Upgrade>,
+    /// SQL classes (the request's class must be one of them). Only in
+    /// `proxy` rules, in a grant payload `v: 5` (ADR 0052 §7). A request
+    /// with a SQL class is matched by a rule without `sql_classes` only if
+    /// that rule denies ([`evaluate`]), and a rule with `sql_classes`
+    /// matches only a request with one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql_classes: Vec<SqlClass>,
 }
 
 fn selects<I: PartialEq>(selector: &Selector<I>, target: &Target<I>) -> bool {
@@ -1100,6 +1158,7 @@ impl Scope {
             || !self.path_prefixes.is_empty()
             || !self.mcp_tools.is_empty()
             || !self.upgrades.is_empty()
+            || !self.sql_classes.is_empty()
     }
 
     /// Whether the scope names HTTP methods or path prefixes: only `proxy`
@@ -1119,6 +1178,12 @@ impl Scope {
     /// `v: 5` may carry them (ADR 0052 §10).
     pub fn uses_upgrades(&self) -> bool {
         !self.upgrades.is_empty()
+    }
+
+    /// Whether the scope names SQL classes: only a grant payload `v: 5`
+    /// may carry them (ADR 0052 §10).
+    pub fn uses_sql(&self) -> bool {
+        !self.sql_classes.is_empty()
     }
 
     /// Whether the scope names vaults or projects only by ID (what the
@@ -1161,6 +1226,10 @@ impl Scope {
                 || request
                     .upgrade
                     .is_some_and(|upgrade| self.upgrades.contains(&upgrade)))
+            && (self.sql_classes.is_empty()
+                || request
+                    .sql_class
+                    .is_some_and(|class| self.sql_classes.contains(&class)))
     }
 }
 
@@ -1315,6 +1384,14 @@ pub enum ProxyRuleError {
     /// Protocol upgrades in a rule that is not `proxy` (ADR 0052 §3).
     #[error("only `proxy` rules may name protocol upgrades, not `{0}` rules")]
     UpgradesOutsideProxy(Permission),
+    /// SQL classes in a rule that is not `proxy` (ADR 0052 §7).
+    #[error("only `proxy` rules may name SQL classes, not `{0}` rules")]
+    SqlOutsideProxy(Permission),
+    /// SQL classes in a rule that also names HTTP methods, path prefixes,
+    /// MCP tools or upgrades: a SQL request has none of them, so the rule
+    /// would never apply (ADR 0052 §7).
+    #[error("a rule with SQL classes names no methods, path prefixes, MCP tools or upgrades")]
+    SqlWithHttp,
 }
 
 impl Policy {
@@ -1338,9 +1415,21 @@ impl Policy {
     }
 
     /// Whether the policy needs a grant payload `v: 5` (ADR 0052 §10): a
-    /// rule that names protocol upgrades.
+    /// rule that names protocol upgrades or SQL classes.
     pub fn needs_v5(&self) -> bool {
+        self.uses_upgrades() || self.uses_sql()
+    }
+
+    /// Whether some rule names protocol upgrades (WebSocket tunnels, ADR
+    /// 0052 Part 1).
+    pub fn uses_upgrades(&self) -> bool {
         self.rules.iter().any(|r| r.scope.uses_upgrades())
+    }
+
+    /// Whether some rule names SQL classes (the Postgres proxy, ADR 0052
+    /// Part 2).
+    pub fn uses_sql(&self) -> bool {
+        self.rules.iter().any(|r| r.scope.uses_sql())
     }
 
     /// Whether some rule can let `proxy` through.
@@ -1371,6 +1460,14 @@ impl Policy {
             }
             if rule.permission != Permission::Proxy && rule.scope.uses_upgrades() {
                 return Err(ProxyRuleError::UpgradesOutsideProxy(rule.permission));
+            }
+            if rule.permission != Permission::Proxy && rule.scope.uses_sql() {
+                return Err(ProxyRuleError::SqlOutsideProxy(rule.permission));
+            }
+            if rule.scope.uses_sql()
+                && (rule.scope.uses_http() || rule.scope.uses_mcp() || rule.scope.uses_upgrades())
+            {
+                return Err(ProxyRuleError::SqlWithHttp);
             }
             if rule.permission == Permission::Proxy && rule.effect != Effect::Deny {
                 if rule.scope.items.is_empty() {
@@ -1520,6 +1617,10 @@ pub struct Request {
     /// The protocol upgrade a proxied request asks for: a WebSocket
     /// handshake (ADR 0052 §3). Only rules that name it can let it through.
     pub upgrade: Option<Upgrade>,
+    /// The class of the SQL statement a Postgres session runs, or `read`
+    /// for the session itself (ADR 0052 §9.2, §9.4). Only rules that name
+    /// it can let it through; such a request has no method or path.
+    pub sql_class: Option<SqlClass>,
     /// Current Unix time in seconds.
     pub now: u64,
 }
@@ -1595,13 +1696,15 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
     // `proxy` defaults to deny).
     // A tool call that is not a `proxy` call, or whose tool is outside the
     // grammar, is not judgeable either.
-    // An upgrade asked for outside `proxy` is not judgeable either.
+    // An upgrade asked for outside `proxy` is not judgeable either, nor is
+    // a SQL class (ADR 0052 §7).
     let unjudgeable = (request.permission == Permission::Proxy && !proxy_request_ok(request))
         || request
             .mcp_tool
             .as_deref()
             .is_some_and(|tool| request.permission != Permission::Proxy || !tool_name_ok(tool))
-        || (request.upgrade.is_some() && request.permission != Permission::Proxy);
+        || (request.upgrade.is_some() && request.permission != Permission::Proxy)
+        || (request.sql_class.is_some() && request.permission != Permission::Proxy);
     // ADR 0049 §5.3 (Q3): a request that names an MCP tool is matched by a
     // rule without `mcp_tools` only if that rule denies, so the rule that
     // lets the MCP session through never allows a tool by itself, and a
@@ -1612,6 +1715,10 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
     // denies, so today's HTTP rules never let a WebSocket handshake
     // through.
     let upgrade = request.upgrade.is_some();
+    // ADR 0052 §7, the same mechanism again: a SQL request is matched by a
+    // rule without `sql_classes` only if that rule denies, so no HTTP rule
+    // ever lets a statement through.
+    let sql = request.sql_class.is_some();
     let mut has_rules = false;
     let mut best: Option<(u8, usize)> = None;
     // The first inherited rule that matches (ADR 0032 §3.1).
@@ -1633,6 +1740,7 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         if (unjudgeable && rule.effect != Effect::Deny)
             || (tool_call && rule.scope.mcp_tools.is_empty() && rule.effect != Effect::Deny)
             || (upgrade && rule.scope.upgrades.is_empty() && rule.effect != Effect::Deny)
+            || (sql && rule.scope.sql_classes.is_empty() && rule.effect != Effect::Deny)
         {
             continue;
         }
@@ -1642,9 +1750,9 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         }
     }
     let decision = match (has_rules, best) {
-        // No default ever lets a tool call or an upgrade through: only a
-        // rule that names it does.
-        (false, _) if tool_call || upgrade => deny(Reason::OutOfScope),
+        // No default ever lets a tool call, an upgrade or a statement
+        // through: only a rule that names it does.
+        (false, _) if tool_call || upgrade || sql => deny(Reason::OutOfScope),
         (false, _) => Decision {
             effect: request.permission.default_effect(),
             reason: Reason::Default,
@@ -1681,6 +1789,15 @@ pub const PROXY_REFUSED_METHODS: [&str; 2] = ["CONNECT", "TRACE"];
 /// A rule without `methods` or `path_prefixes` does not look at them, so
 /// this check runs before any rule.
 fn proxy_request_ok(request: &Request) -> bool {
+    // A SQL request (ADR 0052 §9.2) names its host and class, and nothing
+    // of HTTP, MCP or upgrades.
+    if request.sql_class.is_some() {
+        return request.domain.is_some()
+            && request.method.is_none()
+            && request.path.is_none()
+            && request.mcp_tool.is_none()
+            && request.upgrade.is_none();
+    }
     request
         .method
         .as_deref()
@@ -1795,6 +1912,7 @@ mod tests {
                 path: None,
                 mcp_tool: None,
                 upgrade: None,
+                sql_class: None,
                 now: NOW,
             }
         }
@@ -3022,6 +3140,7 @@ mod tests {
                     path_prefixes,
                     mcp_tools: Vec::new(),
                     upgrades: Vec::new(),
+                    sql_classes: Vec::new(),
                 },
             )
     }
@@ -3245,6 +3364,7 @@ mod tests {
                     path,
                     mcp_tool: None,
                     upgrade: None,
+                    sql_class: None,
                     now,
                 },
             )
@@ -4256,6 +4376,324 @@ mod tests {
         #[test]
         fn prop_rules_without_upgrades_never_allow_an_upgrade(policy in policy(), request in request()) {
             let request = Request { upgrade: Some(Upgrade::Websocket), ..request };
+            prop_assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
+        }
+    }
+
+    // ------------------------------------------- SQL classes (ADR 0052 Part 2) --
+
+    const PG_HOST: &str = "db.example.com";
+
+    /// The `postgres` preset (ADR 0052 §7): the session rule (allow
+    /// `read`) and `ask` for every other class; `--read-only` denies them.
+    fn pg_policy(others: Effect) -> Policy {
+        let item = ItemId::from_bytes([5; 16]);
+        let rule = |effect, classes: &[SqlClass]| Rule {
+            scope: Scope {
+                items: vec![item],
+                domains: vec![PG_HOST.parse().unwrap()],
+                sql_classes: classes.to_vec(),
+                ..Scope::default()
+            },
+            ..Rule::new(Permission::Proxy, effect)
+        };
+        Policy {
+            rules: vec![
+                rule(Effect::Allow, &[SqlClass::Read]),
+                rule(
+                    others,
+                    &[
+                        SqlClass::Write,
+                        SqlClass::Ddl,
+                        SqlClass::Admin,
+                        SqlClass::Unknown,
+                    ],
+                ),
+            ],
+            expires_at: None,
+        }
+    }
+
+    fn sql_request(class: Option<SqlClass>) -> Request {
+        let w = World::new();
+        Request {
+            domain: Some(PG_HOST.into()),
+            item: Some(ItemId::from_bytes([5; 16])),
+            sql_class: class,
+            tags: Vec::new(),
+            ..w.request(Permission::Proxy)
+        }
+    }
+
+    #[test]
+    fn sql_classes_parse_as_a_closed_set() {
+        for class in SqlClass::ALL {
+            assert_eq!(
+                serde_json::to_value(class).unwrap(),
+                serde_json::json!(class.as_str())
+            );
+            assert_eq!(class.to_string(), class.as_str());
+        }
+        for bad in ["READ", "select", "", "dml", "read "] {
+            assert!(serde_json::from_value::<SqlClass>(serde_json::json!(bad)).is_err());
+        }
+        let scope: Scope =
+            serde_json::from_value(serde_json::json!({"sql_classes": ["read", "write"]})).unwrap();
+        assert_eq!(scope.sql_classes, vec![SqlClass::Read, SqlClass::Write]);
+        // Without SQL classes, a scope keeps its bytes.
+        assert_eq!(serde_json::to_string(&Scope::default()).unwrap(), "{}");
+    }
+
+    #[test]
+    fn the_postgres_presets() {
+        let ask = pg_policy(Effect::Ask);
+        let deny = pg_policy(Effect::Deny);
+        assert!(ask.needs_v5() && ask.uses_sql() && !ask.uses_upgrades());
+        for (class, with_ask, read_only) in [
+            (SqlClass::Read, Effect::Allow, Effect::Allow),
+            (SqlClass::Write, Effect::Ask, Effect::Deny),
+            (SqlClass::Ddl, Effect::Ask, Effect::Deny),
+            (SqlClass::Admin, Effect::Ask, Effect::Deny),
+            (SqlClass::Unknown, Effect::Ask, Effect::Deny),
+        ] {
+            assert_eq!(
+                evaluate(&ask, &sql_request(Some(class))).effect,
+                with_ask,
+                "{class}"
+            );
+            assert_eq!(
+                evaluate(&deny, &sql_request(Some(class))).effect,
+                read_only,
+                "{class}"
+            );
+        }
+        // A plain HTTP request to the database host matches no SQL rule.
+        let http = Request {
+            method: Some("GET".into()),
+            path: Some("/".into()),
+            ..sql_request(None)
+        };
+        assert_eq!(evaluate(&ask, &http).effect, Effect::Deny);
+        // Another host, or a statement with HTTP or upgrade fields, is denied.
+        let elsewhere = Request {
+            domain: Some("other.example.com".into()),
+            ..sql_request(Some(SqlClass::Read))
+        };
+        assert_eq!(evaluate(&ask, &elsewhere).effect, Effect::Deny);
+        for odd in [
+            Request {
+                method: Some("GET".into()),
+                path: Some("/".into()),
+                ..sql_request(Some(SqlClass::Read))
+            },
+            Request {
+                upgrade: Some(Upgrade::Websocket),
+                ..sql_request(Some(SqlClass::Read))
+            },
+            Request {
+                mcp_tool: Some("query".into()),
+                ..sql_request(Some(SqlClass::Read))
+            },
+            Request {
+                domain: None,
+                ..sql_request(Some(SqlClass::Read))
+            },
+        ] {
+            assert_eq!(evaluate(&ask, &odd).effect, Effect::Deny, "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn an_http_rule_never_lets_a_statement_through() {
+        // An HTTP-style rule on the same item and host, allowing anything.
+        let policy = Policy {
+            rules: vec![Rule {
+                scope: Scope {
+                    items: vec![ItemId::from_bytes([5; 16])],
+                    domains: vec![PG_HOST.parse().unwrap()],
+                    ..Scope::default()
+                },
+                ..Rule::new(Permission::Proxy, Effect::Allow)
+            }],
+            expires_at: None,
+        };
+        for class in SqlClass::ALL {
+            let d = evaluate(&policy, &sql_request(Some(class)));
+            assert_eq!(
+                (d.effect, d.reason),
+                (Effect::Deny, Reason::OutOfScope),
+                "{class}"
+            );
+        }
+        // But a deny without `sql_classes` still denies a read.
+        let mut with_deny = pg_policy(Effect::Ask);
+        with_deny.rules.push(Rule {
+            scope: Scope {
+                domains: vec![PG_HOST.parse().unwrap()],
+                ..Scope::default()
+            },
+            ..Rule::new(Permission::Proxy, Effect::Deny)
+        });
+        let d = evaluate(&with_deny, &sql_request(Some(SqlClass::Read)));
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::Rule(2)));
+    }
+
+    #[test]
+    fn sql_rules_are_proxy_rules_without_http() {
+        let w = World::new();
+        for permission in [Permission::Inject, Permission::Fill, Permission::Proxy] {
+            let request = Request {
+                sql_class: Some(SqlClass::Read),
+                domain: Some(PG_HOST.into()),
+                ..w.request(permission)
+            };
+            assert_eq!(evaluate(&Policy::default(), &request).effect, Effect::Deny);
+        }
+        let outside = Policy {
+            rules: vec![Rule {
+                scope: Scope {
+                    sql_classes: vec![SqlClass::Read],
+                    ..Scope::default()
+                },
+                ..Rule::new(Permission::Inject, Effect::Allow)
+            }],
+            expires_at: None,
+        };
+        assert_eq!(
+            outside.check_proxy(),
+            Err(ProxyRuleError::SqlOutsideProxy(Permission::Inject))
+        );
+        let request = Request {
+            sql_class: Some(SqlClass::Read),
+            ..w.request(Permission::Inject)
+        };
+        assert_eq!(evaluate(&outside, &request).effect, Effect::Deny);
+        for mixed in [
+            Scope {
+                methods: vec![HttpMethod::parse("GET").unwrap()],
+                ..Scope::default()
+            },
+            Scope {
+                path_prefixes: vec![PathPrefix::parse("/").unwrap()],
+                ..Scope::default()
+            },
+            Scope {
+                upgrades: vec![Upgrade::Websocket],
+                ..Scope::default()
+            },
+            Scope {
+                mcp_tools: vec!["query".parse().unwrap()],
+                ..Scope::default()
+            },
+        ] {
+            let policy = Policy {
+                rules: vec![Rule {
+                    scope: Scope {
+                        sql_classes: vec![SqlClass::Read],
+                        ..mixed
+                    },
+                    ..Rule::new(Permission::Proxy, Effect::Deny)
+                }],
+                expires_at: None,
+            };
+            assert_eq!(policy.check_proxy(), Err(ProxyRuleError::SqlWithHttp));
+        }
+    }
+
+    fn sql_class() -> impl Strategy<Value = SqlClass> {
+        prop::sample::select(SqlClass::ALL.to_vec())
+    }
+
+    fn sql_policy() -> impl Strategy<Value = Policy> {
+        (
+            policy(),
+            prop::collection::vec(prop::sample::subsequence(SqlClass::ALL.to_vec(), 0..3), 6),
+        )
+            .prop_map(|(mut policy, classes)| {
+                for (rule, classes) in policy.rules.iter_mut().zip(classes) {
+                    rule.scope.sql_classes = classes;
+                }
+                policy
+            })
+    }
+
+    /// A request as the Postgres proxy sends it: a host and a class,
+    /// nothing of HTTP.
+    fn as_sql(request: Request, class: SqlClass) -> Request {
+        Request {
+            method: None,
+            path: None,
+            mcp_tool: None,
+            upgrade: None,
+            sql_class: Some(class),
+            domain: request.domain.clone().or_else(|| Some(PG_HOST.into())),
+            ..request
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
+
+        /// A request without a SQL class gets what it got before ADR 0052
+        /// Part 2 from the same policy with every SQL rule taken out.
+        #[test]
+        fn prop_without_a_class_sql_rules_never_apply(policy in sql_policy(), request in request()) {
+            prop_assert!(request.sql_class.is_none());
+            let mut without = policy.clone();
+            without.rules.retain(|r| r.scope.sql_classes.is_empty());
+            let had = |p: &Policy| p.rules.iter().any(|r| r.permission == request.permission);
+            if had(&policy) == had(&without) {
+                prop_assert_eq!(evaluate(&policy, &request).effect, evaluate(&without, &request).effect);
+            }
+        }
+
+        /// A statement passes only through a live `proxy` rule that names
+        /// its class; never by a default or a rule without `sql_classes`.
+        #[test]
+        fn prop_a_statement_passes_only_by_a_rule_that_names_its_class(policy in sql_policy(), request in request(), class in sql_class()) {
+            let request = as_sql(request, class);
+            let decision = evaluate(&policy, &request);
+            if decision.effect != Effect::Deny {
+                let Reason::Rule(i) = decision.reason else {
+                    return Err(TestCaseError::fail(format!("{decision:?} without a rule")));
+                };
+                let rule = &policy.rules[i];
+                prop_assert_eq!(request.permission, Permission::Proxy);
+                prop_assert!(rule.scope.sql_classes.contains(&class));
+                prop_assert!(rule.scope.matches(&request) && !rule.expired(request.now));
+            }
+        }
+
+        /// A live deny rule that matches denies a statement, `sql_classes`
+        /// or not.
+        #[test]
+        fn prop_a_matching_deny_always_denies_a_statement(policy in sql_policy(), request in request(), class in sql_class()) {
+            let request = as_sql(request, class);
+            let denied = policy.expires_at.is_none_or(|t| request.now < t)
+                && policy.rules.iter().any(|r| r.permission == request.permission
+                    && r.effect == Effect::Deny
+                    && !r.expired(request.now)
+                    && r.scope.matches(&request));
+            if denied {
+                prop_assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
+            }
+        }
+
+        /// Rules without `sql_classes` never allow or ask for a statement.
+        #[test]
+        fn prop_rules_without_sql_classes_never_allow_a_statement(policy in policy(), request in request(), class in sql_class()) {
+            prop_assert_eq!(evaluate(&policy, &as_sql(request, class)).effect, Effect::Deny);
+        }
+
+        /// A request with a class and an HTTP target (or an upgrade, or a
+        /// tool) is unjudgeable: only a deny applies to it.
+        #[test]
+        fn prop_a_class_with_http_never_passes(policy in sql_policy(), request in request(), class in sql_class()) {
+            let request = Request {
+                method: Some("GET".into()),
+                path: Some("/v1".into()),
+                ..as_sql(request, class)
+            };
             prop_assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
         }
     }

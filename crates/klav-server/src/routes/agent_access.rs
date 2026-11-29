@@ -213,6 +213,7 @@ pub(crate) const MAX_CLAIMED_TAG: usize = 128;
 /// start, which normalizes it and runs the rest after, and `passkey`,
 /// which refuses one not in normal form.
 pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    check_pg_claims(claims)?;
     check_upgrade_claims(permission, claims)?;
     let http = claims.method.is_some() || claims.path.is_some();
     if permission == Permission::Proxy {
@@ -224,6 +225,22 @@ pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiR
     } else if http {
         return Err(ApiError::bad_request(
             "claims.method and claims.path are only for proxy",
+        ));
+    }
+    Ok(())
+}
+
+/// The Postgres proxy's claims (`pg_database`, `pg_class`, `pg_verbs`,
+/// `pg_sql`, ADR 0052 §9.6) are behind the account's `pg_guard` switch,
+/// which this server does not have yet (layer 14): until then they are
+/// refused (`400`) on every route, before anything is evaluated, stored or
+/// logged, never accepted and ignored, so a statement is never judged as a
+/// plain request nor kept where older devices would read it. `klav log
+/// verify` holds the log to the same rule.
+pub(crate) fn check_pg_claims(claims: &Claims) -> ApiResult<()> {
+    if claims.uses_pg() {
+        return Err(ApiError::bad_request(
+            "claims.pg_* are not accepted: the Postgres proxy is off on this server",
         ));
     }
     Ok(())
@@ -487,6 +504,9 @@ fn policy_request(action: &Action<'_>, now: i64) -> policy::Request {
         path: action.claims.path.clone(),
         mcp_tool: action.claims.mcp_tool.clone(),
         upgrade: action.claims.upgrade,
+        // Refused before here until the `pg_guard` switch (layer 14); a
+        // class the policy judges deny-only either way.
+        sql_class: action.claims.sql_class(),
         now: now_secs(now),
     }
 }
@@ -2591,6 +2611,55 @@ mod tests {
             "{} bytes",
             key.len()
         );
+    }
+
+    #[test]
+    fn postgres_claims_are_refused_until_the_pg_guard_exists() {
+        let session = Claims {
+            domain: Some("db.example.com".into()),
+            pg_database: Some("app".into()),
+            ..Claims::default()
+        };
+        let statement = Claims {
+            pg_class: Some(klav_core::policy::SqlClass::Write),
+            pg_verbs: vec!["DELETE".into()],
+            pg_sql: Some("A".repeat(43)),
+            ..session.clone()
+        };
+        let lone = [
+            Claims {
+                pg_class: Some(klav_core::policy::SqlClass::Ddl),
+                ..Claims::default()
+            },
+            Claims {
+                pg_verbs: vec!["DROP TABLE".into()],
+                ..Claims::default()
+            },
+            Claims {
+                pg_sql: Some("A".repeat(43)),
+                ..Claims::default()
+            },
+        ];
+        for claims in [session, statement].iter().chain(lone.iter()) {
+            for permission in [
+                Permission::Proxy,
+                Permission::Fill,
+                Permission::Rotate,
+                Permission::Inject,
+            ] {
+                let err = check_claims(permission, claims).expect_err("refused");
+                assert!(format!("{err:?}").contains("claims.pg_"), "{err:?}");
+                assert!(check_http_claims(permission, claims).is_err());
+            }
+        }
+        // Without them, a proxy call is what it was.
+        let plain = Claims {
+            domain: Some("api.example.com".into()),
+            method: Some("GET".into()),
+            path: Some("/v1".into()),
+            ..Claims::default()
+        };
+        assert!(check_claims(Permission::Proxy, &plain).is_ok());
     }
 
     #[test]

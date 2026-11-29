@@ -23,11 +23,14 @@ pub mod mcp;
 pub mod meta;
 pub mod opaque;
 pub mod passkey;
+pub mod pg;
 pub mod random;
 pub mod record;
 pub mod sandbox;
 #[cfg(feature = "sandbox-ca")]
 pub mod sandbox_ca;
+#[cfg(feature = "pg-scram")]
+pub mod scram;
 pub mod secret_key;
 pub mod share;
 pub mod sign;

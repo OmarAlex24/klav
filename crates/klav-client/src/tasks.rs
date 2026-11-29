@@ -500,6 +500,7 @@ impl Unlocked {
             path: None,
             mcp_tool: None,
             upgrade: None,
+            sql_class: None,
             now: u64::try_from(now_ms() / 1000).unwrap_or(0),
         };
         let decision = policy::evaluate(&grant.policy, &request);
