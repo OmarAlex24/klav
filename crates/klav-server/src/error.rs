@@ -86,6 +86,17 @@ impl ApiError {
         )
     }
 
+    /// `400 proxy_tunnels_off`: `claims.upgrade` or a grant that uses
+    /// tunnels (`v: 5`) while the account's `proxy_tunnels` switch is off
+    /// (ADR 0052 §10).
+    pub(crate) fn proxy_tunnels_off() -> Self {
+        Self::Coded(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::ProxyTunnelsOff,
+            "WebSocket tunnels are off for this account: the person turns them on once every device runs a Klav that knows them".into(),
+        )
+    }
+
     /// `403 forbidden` to a hosted registration (ADR 0051 §8): one answer
     /// for every reason (no service key configured, a signature that
     /// doesn't verify, an unknown e-mail, another account, a deletion

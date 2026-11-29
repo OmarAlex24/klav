@@ -1407,6 +1407,12 @@ pub struct AgentMe {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_gateway: Option<bool>,
+    /// `true` while the account's `proxy_tunnels` switch is on (ADR 0052
+    /// §10): the runtime may send `claims.upgrade` for a WebSocket tunnel's
+    /// handshake. Absent while it is off, so the answer stays what it was.
+    /// Older servers never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_tunnels: Option<bool>,
     /// Only for an agent Klav Cloud's hosted proxy registered (ADR 0051
     /// §3.5): whether the account is still entitled to it. Absent for
     /// every other agent, so their answer stays what it was. Older servers
@@ -1862,6 +1868,18 @@ impl ApprovalCaller {
 pub struct McpGatewaySwitch {
     /// Whether the switch is on.
     pub mcp_gateway: bool,
+    /// When it was turned on (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// `GET /v1/account/proxy-tunnels` and `POST /v1/account/proxy-tunnels`
+/// (ADR 0052 §10): the account's switch for WebSocket tunnels. `POST`
+/// turns it on, and nothing turns it off. An older server answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyTunnelsSwitch {
+    /// Whether the switch is on.
+    pub proxy_tunnels: bool,
     /// When it was turned on (Unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,

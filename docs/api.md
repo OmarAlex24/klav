@@ -48,6 +48,7 @@ SQL, rutas de archivos, trazas):
 | 403 | `invite_invalid` | Servidor en modo `invite`: el código no sirve para ese correo ahora (no existe, está revocado, venció, se agotó o está ligado a otro correo). Una sola respuesta para todos los motivos, que nunca dice si el correo tiene cuenta (§2.2, ADR [0048](decisiones/0048-invite-beta-and-distribution.md) §1.3) |
 | 403 | `quota_exceeded` | La escritura pasaría a la cuenta por encima de una cuota (adjuntos, datos de la bóveda, elementos o bóvedas); el mensaje dice cuál, cuánto se usa y el máximo (§7, ADR 0048 §3.2). No es `413`: aquí `413` es un cuerpo demasiado grande |
 | 400 | `mcp_gateway_off` | La petición trae `claims.mcp_tool`, `claims.mcp_args` o `local_client` y el interruptor `mcp_gateway` de la cuenta está apagado (§8.13, ADR [0049](decisiones/0049-mcp-gateway.md) §9). Solo lo recibe un agente nuevo: uno anterior no manda esos campos |
+| 400 | `proxy_tunnels_off` | La petición trae `claims.upgrade` (el *handshake* de un túnel WebSocket), o el grant que se sube usa túneles (`v: 5`), y el interruptor `proxy_tunnels` de la cuenta está apagado (§8.16, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
 | 404 | `not_found` | No existe **o no eres miembro** (no se distingue a propósito) |
 | 404 | `sandbox_not_found` | Las rutas de §8.8 no conocen ese sandbox: este proxy nunca registró su `sandbox.issued`. Solo este código le dice al proxy que puede olvidar el fin pendiente de un sandbox; el `not_found` genérico de una ruta que el servidor no tiene no dice nada de él. Los servidores anteriores responden `not_found` |
 | 409 | `conflict` | Versión vieja, ID repetido, estado incompatible (p. ej. editar algo en la papelera) |
@@ -901,7 +902,7 @@ y no se puede repetir más tarde.
 
 | Método y ruta | Respuesta |
 |---|---|
-| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, hosted_proxy? }` (`hosted_proxy`: §8.15) |
+| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, proxy_tunnels?, hosted_proxy? }` (`proxy_tunnels`: §8.16; `hosted_proxy`: §8.15) |
 
 Un agente pendiente, denegado o revocado solo puede consultar `me`, para
 saber en qué estado está. Una solicitud pendiente que caducó sale como
@@ -1623,6 +1624,29 @@ tuple("klav/v1/sig/hosted-proxy-registration", account_id(16), agent_id(16),
 - La marca es contabilidad del servidor, no una frontera de seguridad: lo que hace confiable al proxy alojado es la atestación que cada dispositivo verifica antes de envolverle nada (ADR 0051 §2.2). `AgentInfo` no la muestra.
 
 **En `GET /v1/agent/me`.** Solo un agente marcado `hosted` recibe `hosted_proxy: { entitled }`, con el derecho actual de la cuenta; el enclave deja de servir la cuenta cuando ve `entitled: false` (ADR 0051 §3.5). Cualquier otro agente, también un proxy propio de una cuenta con el derecho, recibe la respuesta de antes byte a byte.
+
+### 8.16 Túneles WebSocket (ADR 0052, capa 4)
+
+El [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) deja que `klav-proxy` abra túneles WebSocket con la credencial del perfil (parte 1). El servidor conoce el interruptor, la afirmación y el grant `v: 5` (capa 4); el proxy, el reenviador y la CLI llegan con las capas 5–7.
+
+**El interruptor de la cuenta.** `claims.upgrade` y un grant `v: 5` rompen la lista de aprobaciones y el `klav log verify` de un dispositivo anterior, así que van detrás de un interruptor por cuenta, `proxy_tunnels`, apagado por defecto en toda cuenta, vieja o nueva (como `mcp_gateway`, §8.13):
+
+| Método y ruta | Quién | Respuesta |
+|---|---|---|
+| `GET /v1/account/proxy-tunnels` | la persona (sesión) | `{ proxy_tunnels, since? }`; un servidor anterior responde `404` |
+| `POST /v1/account/proxy-tunnels` | la persona (sesión) | Lo enciende y responde como el `GET`. Repetirlo conserva el primer `since`. No hay ruta para apagarlo, y encenderlo no deja evento en la bitácora |
+
+- **Apagado:** el servidor rechaza con `400 proxy_tunnels_off`, antes de evaluar o registrar nada, un `POST /v1/agent/access` con `claims.upgrade` y un `POST /v1/agents/{id}/grant` cuyo grant usa túneles (un perfil con `tunnel` o una regla con `upgrades`). Toda otra respuesta es la de antes byte a byte: `GET /v1/agent/me` no trae `proxy_tunnels`.
+- **Encendido:** `GET /v1/agent/me` trae `proxy_tunnels: true`, y el servidor acepta los grants `v: 5` y los *handshakes*.
+
+**La afirmación** (`claims.upgrade: "websocket"`), en su gramática en toda ruta del agente, con el interruptor encendido o apagado; fuera de ella, `400` antes de evaluar o registrar nada:
+
+- solo con `permission: proxy` y `method: "GET"`; nunca con `mcp_tool` o `mcp_args`, ni con `local_client`;
+- contra el grant del proxy: el host (`claims.domain`) es un host de túnel de un perfil del elemento y la ruta está bajo el `path_prefix` de ese túnel. Y al revés, una llamada sin `upgrade` a un host de túnel también es `400`: un host de túnel no es un host de API.
+
+**La política y las aprobaciones.** El servidor evalúa el *handshake* con `Request.upgrade` (spec §13.4): solo una regla con `upgrades: [websocket]` lo deja pasar o pedir aprobación. La aprobación lleva `upgrade` en `claims`, bajo la firma de la persona, y su `target_key` añade la parte `["upgrade", "websocket"]` después del sandbox, así que una aprobación (una vez o con permiso por un tiempo) de un *handshake* nunca sirve a una llamada normal al mismo método y ruta, ni al revés. Las claves sin `upgrade` siguen siendo las de antes byte a byte.
+
+**La bitácora.** El evento `agent.access` de un *handshake* guarda el cuerpo firmado con `upgrade`; `klav log verify` lo acepta solo en la gramática de arriba, y da por manipulado un cuerpo o una aprobación con `upgrade` fuera de ella, o en una ruta que no es `access`.
 
 ## 9. Bitácora
 

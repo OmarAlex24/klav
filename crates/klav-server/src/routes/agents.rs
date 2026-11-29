@@ -363,6 +363,16 @@ async fn check_grant(
             "grant payload: wrong account or agent",
         ));
     }
+    // A grant that uses tunnels (`v: 5`, ADR 0052 §10) only while the
+    // account's switch is on: an older device can't read it, and the person
+    // turns the switch on only after updating every device.
+    if payload.uses_tunnels()
+        && crate::routes::account::proxy_tunnels_since(&state.db().pool, auth.account_id)
+            .await?
+            .is_none()
+    {
+        return Err(ApiError::proxy_tunnels_off());
+    }
     if payload.version != to_u64(current_version) + 1 {
         return Err(ApiError::stale(current_version));
     }
@@ -769,6 +779,12 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
     let mcp_gateway = crate::routes::account::mcp_gateway_since(&state.db().pool, auth.account_id)
         .await?
         .map(|_| true);
+    // WebSocket tunnels (ADR 0052 §10): said only while the switch is on,
+    // as `mcp_gateway`.
+    let proxy_tunnels =
+        crate::routes::account::proxy_tunnels_since(&state.db().pool, auth.account_id)
+            .await?
+            .map(|_| true);
     // Klav Cloud's hosted proxy (ADR 0051 §3.5): said only to the agents it
     // registered, so every other agent's answer stays byte for byte.
     let hosted: i64 = sqlx::query_scalar("SELECT hosted FROM agents WHERE id = $1")
@@ -798,6 +814,7 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         account_delete_at,
         gone_issuers,
         mcp_gateway,
+        proxy_tunnels,
         hosted_proxy,
     }))
 }

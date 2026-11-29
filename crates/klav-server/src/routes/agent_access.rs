@@ -129,6 +129,45 @@ pub(crate) async fn grant_of(state: &AppState, agent: AgentId) -> ApiResult<Gran
 }
 
 impl Grant {
+    /// A proxied call against the item's tunnel profiles (ADR 0052 §3),
+    /// checked before anything is evaluated or logged (`400`), as a local
+    /// client is: a handshake (`upgrade`) goes only to a tunnel host of a
+    /// profile of `item`, under that tunnel's path prefix, and a tunnel host
+    /// takes nothing but a handshake. The policy judges the rest; this keeps
+    /// a wide host rule from letting a handshake reach a host the person
+    /// never signed as a tunnel host. Grants without tunnels change nothing.
+    fn check_tunnel_target(&self, item: ItemId, claims: &Claims) -> ApiResult<()> {
+        let domain = claims.domain.as_deref().unwrap_or_default();
+        let tunnel = self
+            .profiles
+            .iter()
+            .filter(|p| p.item_id == item)
+            .filter_map(|p| p.tunnel.as_ref())
+            .find(|t| t.host_for(domain).is_some());
+        match (claims.upgrade, tunnel) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err(ApiError::bad_request(
+                "a tunnel host takes only a WebSocket handshake (claims.upgrade): it is not an API host",
+            )),
+            (Some(_), None) => Err(ApiError::bad_request(
+                "claims.upgrade: the host is not a tunnel host of this item's profile",
+            )),
+            (Some(_), Some(t)) => {
+                if claims
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| t.path_prefix.matches(path))
+                {
+                    Ok(())
+                } else {
+                    Err(ApiError::bad_request(
+                        "claims.upgrade: the path is not under the tunnel's path prefix",
+                    ))
+                }
+            }
+        }
+    }
+
     /// Whether the proxy's grant lets local client `name` use the MCP
     /// profile of `item` (ADR 0049 §3.2): what the server checks
     /// `AccessRequest::local_client` against.
@@ -174,15 +213,7 @@ pub(crate) const MAX_CLAIMED_TAG: usize = 128;
 /// start, which normalizes it and runs the rest after, and `passkey`,
 /// which refuses one not in normal form.
 pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
-    // WebSocket tunnels (ADR 0052 §10) are behind the account's
-    // `proxy_tunnels` switch, which this server does not have yet (layer
-    // 4): until then the claim is refused, never accepted and ignored, so
-    // a handshake is never judged as a plain request.
-    if claims.upgrade.is_some() {
-        return Err(ApiError::bad_request(
-            "claims.upgrade is not accepted: WebSocket tunnels are off on this server",
-        ));
-    }
+    check_upgrade_claims(permission, claims)?;
     let http = claims.method.is_some() || claims.path.is_some();
     if permission == Permission::Proxy {
         if claims.domain.is_none() || claims.method.is_none() || claims.path.is_none() {
@@ -194,6 +225,51 @@ pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiR
         return Err(ApiError::bad_request(
             "claims.method and claims.path are only for proxy",
         ));
+    }
+    Ok(())
+}
+
+/// A WebSocket tunnel's handshake (ADR 0052 §3), in its grammar: `upgrade`
+/// only with `proxy`, method `GET`, and never with the MCP gateway's tool
+/// claims. Refused (`400`) before anything is evaluated, stored or logged,
+/// on every route; the account's switch is checked apart, by [`access`] and
+/// again by [`checked`], so no route lets a handshake through with it off.
+/// `klav log verify` holds the log to the same grammar
+/// (`klav_client::agents::upgrade_fields_ok`).
+pub(crate) fn check_upgrade_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    if claims.upgrade.is_none() {
+        return Ok(());
+    }
+    if permission != Permission::Proxy {
+        return Err(ApiError::bad_request("claims.upgrade is only for proxy"));
+    }
+    if claims.method.as_deref() != Some("GET") {
+        return Err(ApiError::bad_request(
+            "claims.upgrade: a WebSocket handshake is a GET",
+        ));
+    }
+    if claims.mcp_tool.is_some() || claims.mcp_args.is_some() {
+        return Err(ApiError::bad_request(
+            "claims.upgrade: a WebSocket handshake is never an MCP tool call",
+        ));
+    }
+    Ok(())
+}
+
+/// `400 proxy_tunnels_off` for a handshake while the account's
+/// `proxy_tunnels` switch is off (ADR 0052 §10). Without `upgrade`,
+/// nothing is read.
+async fn check_tunnels_switch(
+    state: &AppState,
+    account: klav_core::ids::AccountId,
+    claims: &Claims,
+) -> ApiResult<()> {
+    if claims.upgrade.is_some()
+        && crate::routes::account::proxy_tunnels_since(&state.db().pool, account)
+            .await?
+            .is_none()
+    {
+        return Err(ApiError::proxy_tunnels_off());
     }
     Ok(())
 }
@@ -478,6 +554,17 @@ pub(crate) fn target_key(grant_version: u64, action: &Action<'_>) -> String {
     {
         parts.push(sandbox.to_string().into());
     }
+    // A WebSocket tunnel's handshake (ADR 0052 §3, §10): one nested array,
+    // `["upgrade", "websocket"]`, so it never reads as a sandbox or another
+    // position, and an approval for a handshake never serves a plain call
+    // to the same method and path, nor the other way round. Never with the
+    // MCP part (`check_upgrade_claims`). Keys without it stay what they
+    // always were.
+    if let Some(upgrade) = action.claims.upgrade
+        && let Some(parts) = key.as_array_mut()
+    {
+        parts.push(serde_json::json!(["upgrade", upgrade.as_str()]));
+    }
     if let Some(mcp) = mcp_key_part(action, true)
         && let Some(parts) = key.as_array_mut()
     {
@@ -527,6 +614,11 @@ fn mcp_key_part(action: &Action<'_>, with_args: bool) -> Option<serde_json::Valu
 /// request without a tool: its approvals serve their target key only.
 pub(crate) fn lease_key(grant_version: u64, action: &Action<'_>) -> Option<String> {
     action.claims.mcp_tool.as_ref()?;
+    // A handshake's approvals serve its target key only (and never come
+    // with a tool: `check_upgrade_claims`).
+    if action.claims.upgrade.is_some() {
+        return None;
+    }
     let full = target_key(grant_version, action);
     let mut key: serde_json::Value = serde_json::from_str(&full).ok()?;
     let parts = key.as_array_mut()?;
@@ -795,6 +887,7 @@ pub(crate) async fn checked(
     probe: bool,
 ) -> ApiResult<Gate> {
     check_claims(action.permission, action.claims)?;
+    check_tunnels_switch(state, auth.account_id, action.claims).await?;
     let result = gate(
         state,
         auth,
@@ -1641,6 +1734,12 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
     // A proxied call says where it goes; nothing else names a method or a
     // path (ADR 0036 §2). `checked` runs the same check for every route.
     check_http_claims(req.permission, &req.claims)?;
+    // A handshake is never a local client's (ADR 0052 §3, ADR 0049 §3.2).
+    if req.claims.upgrade.is_some() && req.local_client.is_some() {
+        return Err(ApiError::bad_request(
+            "claims.upgrade: a local client never opens a tunnel",
+        ));
+    }
     // The MCP gateway's fields only while the account's switch is on (ADR
     // 0049 §9), and only in their grammars: refused before anything is
     // evaluated or logged. Without them, nothing here reads the switch.
@@ -1658,6 +1757,10 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
             req.sandbox,
         )?;
     }
+    // A WebSocket tunnel's handshake only while the account's switch is on
+    // (ADR 0052 §10), refused before anything is evaluated or logged.
+    // Without `upgrade`, nothing here reads the switch.
+    check_tunnels_switch(&state, auth.account_id, &req.claims).await?;
     // A header value, never a file (ADR 0036 §2).
     if req.permission == Permission::Proxy && req.include_attachments {
         return Err(ApiError::bad_request("proxy never takes attachments"));
@@ -1696,6 +1799,9 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
         return Err(ApiError::bad_request(
             "local_client is not a local client of this proxy's grant for this item's MCP profile",
         ));
+    }
+    if req.permission == Permission::Proxy {
+        grant.check_tunnel_target(req.item_id, &req.claims)?;
     }
     let item = if req.permission == Permission::Proxy {
         granted_proxy_item(&state, &grant, req.item_id).await?
@@ -2317,24 +2423,174 @@ mod tests {
         assert_ne!(key(&tool_like, None, None).0, by_sandbox.0);
     }
 
-    #[test]
-    fn an_upgrade_claim_is_refused_until_tunnels_exist() {
-        let handshake = Claims {
+    fn handshake() -> Claims {
+        Claims {
             domain: Some("tunnel.example.com".into()),
             method: Some("GET".into()),
             path: Some("/tunnel/x".into()),
             upgrade: Some(klav_core::policy::Upgrade::Websocket),
             ..Claims::default()
-        };
-        for permission in [Permission::Proxy, Permission::Fill, Permission::Rotate] {
-            assert!(check_http_claims(permission, &handshake).is_err());
-            assert!(check_claims(permission, &handshake).is_err());
         }
+    }
+
+    /// ADR 0052 §3: `upgrade` only with `proxy` and `GET`, never with the
+    /// MCP gateway's tool claims, on every route that checks claims.
+    #[test]
+    fn an_upgrade_claim_keeps_its_grammar() {
+        let ok = handshake();
+        assert!(check_http_claims(Permission::Proxy, &ok).is_ok());
+        assert!(check_claims(Permission::Proxy, &ok).is_ok());
+        for permission in [
+            Permission::List,
+            Permission::Fill,
+            Permission::Inject,
+            Permission::Totp,
+            Permission::Reveal,
+            Permission::Update,
+            Permission::Create,
+            Permission::Delete,
+            Permission::Passkey,
+            Permission::Rotate,
+        ] {
+            let mut claims = ok.clone();
+            claims.method = None;
+            claims.path = None;
+            assert!(
+                check_http_claims(permission, &claims).is_err(),
+                "{permission:?}"
+            );
+            assert!(check_claims(permission, &claims).is_err(), "{permission:?}");
+        }
+        for method in ["POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
+            let claims = Claims {
+                method: Some(method.into()),
+                ..ok.clone()
+            };
+            assert!(
+                check_claims(Permission::Proxy, &claims).is_err(),
+                "{method}"
+            );
+        }
+        let tool = Claims {
+            mcp_tool: Some("query_logs".into()),
+            mcp_args: Some(klav_core::crypto::mcp::digest_text(&[1; 32])),
+            ..ok.clone()
+        };
+        assert!(check_claims(Permission::Proxy, &tool).is_err());
+        // Without `upgrade`, what was accepted still is.
         let plain = Claims {
             upgrade: None,
-            ..handshake
+            ..ok
         };
         assert!(check_claims(Permission::Proxy, &plain).is_ok());
+    }
+
+    /// ADR 0052 §3 and §10: a handshake's key is the plain call's with one
+    /// tagged part, so an approval or a lease for one never serves the
+    /// other; keys without `upgrade` are byte for byte what they were.
+    #[test]
+    fn an_upgrade_has_its_own_key_and_nothing_else_changes() {
+        let (vault, project, item) = (
+            VaultId::generate(),
+            ProjectId::generate(),
+            ItemId::generate(),
+        );
+        let tunnel = handshake();
+        let plain = Claims {
+            upgrade: None,
+            ..tunnel.clone()
+        };
+        let key = |claims: &Claims, sandbox| {
+            let action = Action {
+                permission: Permission::Proxy,
+                vault,
+                project,
+                item: Some(item),
+                claims,
+                reason: "",
+                attachments: &[],
+                sandbox,
+                local_client: None,
+                items: &[],
+            };
+            (target_key(5, &action), lease_key(5, &action))
+        };
+        let base = format!(
+            r#"[5,"proxy","{vault}","{project}","{item}","tunnel.example.com","GET","/tunnel/x""#
+        );
+        assert_eq!(key(&plain, None), (format!("{base}]"), None));
+        assert_eq!(
+            key(&tunnel, None),
+            (format!(r#"{base},["upgrade","websocket"]]"#), None)
+        );
+        let sandbox = klav_core::ids::SandboxId::generate();
+        assert_eq!(
+            key(&plain, Some(sandbox)).0,
+            format!(r#"{base},"{sandbox}"]"#)
+        );
+        assert_eq!(
+            key(&tunnel, Some(sandbox)).0,
+            format!(r#"{base},"{sandbox}",["upgrade","websocket"]]"#)
+        );
+        let keys = [
+            key(&plain, None).0,
+            key(&tunnel, None).0,
+            key(&plain, Some(sandbox)).0,
+            key(&tunnel, Some(sandbox)).0,
+        ];
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    /// Postgres refuses an index entry over 2704 bytes, and
+    /// `approvals_agent_target` holds `(agent_id, target_key, status)`. The
+    /// longest handshake key (a 253-byte host, the longest canonical path,
+    /// a sandbox and the upgrade part, at the largest grant version) still
+    /// fits with room for the agent, the status and the tuple's overhead.
+    #[test]
+    fn the_longest_upgrade_key_fits_the_indexes() {
+        let host = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        let path = format!(
+            "/tunnel/{}",
+            "x".repeat(klav_core::policy::MAX_HTTP_PATH - "/tunnel/".len())
+        );
+        assert!(policy::is_canonical_path(&path));
+        let claims = Claims {
+            domain: Some(host),
+            path: Some(path),
+            ..handshake()
+        };
+        check_claims(Permission::Proxy, &claims).expect("in grammar");
+        let action = Action {
+            permission: Permission::Proxy,
+            vault: VaultId::generate(),
+            project: ProjectId::generate(),
+            item: Some(ItemId::generate()),
+            claims: &claims,
+            reason: "",
+            attachments: &[],
+            sandbox: Some(klav_core::ids::SandboxId::generate()),
+            local_client: None,
+            items: &[],
+        };
+        let key = target_key(u64::MAX, &action);
+        let agent = AgentId::generate().to_string().len();
+        let status = ApprovalStatus::Pending.as_str().len().max("approved".len());
+        // Generous per-column and tuple headers.
+        assert!(
+            key.len() + agent + status + 64 <= 2704,
+            "{} bytes",
+            key.len()
+        );
     }
 
     #[test]

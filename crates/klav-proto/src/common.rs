@@ -73,6 +73,10 @@ pub enum ErrorCode {
     /// or `local_client`, and the account's `mcp_gateway` switch is off
     /// (400, ADR 0049 §9).
     McpGatewayOff,
+    /// The request carries `claims.upgrade` (a WebSocket tunnel's
+    /// handshake) or a grant that uses tunnels (`v: 5`), and the account's
+    /// `proxy_tunnels` switch is off (400, ADR 0052 §10).
+    ProxyTunnelsOff,
 }
 
 /// Body of every non-2xx JSON response.
