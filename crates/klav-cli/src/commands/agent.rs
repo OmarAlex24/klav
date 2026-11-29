@@ -18,7 +18,7 @@ use klav_sdk::{Agent, AgentState, KeyStore, KeyStoreChoice, Registration};
 use crate::backend::{Backend, call};
 use crate::cli::{
     AgentApproveArgs, AgentCommand, AgentLabelArgs, AgentPauseArgs, AgentRegisterArgs,
-    AgentResumeArgs, AgentStatusArgs, AgentTotpArgs, ApprovalCommand, KeyStoreArg,
+    AgentResumeArgs, AgentSearchArgs, AgentStatusArgs, AgentTotpArgs, ApprovalCommand, KeyStoreArg,
 };
 use crate::context::Ctx;
 use crate::error::{CliError, CliResult, usage};
@@ -38,6 +38,7 @@ pub(crate) async fn agent_cmd(ctx: &mut Ctx, cmd: AgentCommand) -> CliResult<()>
             Ok(())
         }
         AgentCommand::Approve(args) => approve(ctx, args).await,
+        AgentCommand::Search(args) => agent_search(ctx, args).await,
         AgentCommand::Totp(args) => agent_totp(ctx, args).await,
         AgentCommand::Run(args) => super::agent_actions::run_cmd(ctx, args).await,
         AgentCommand::Inject(args) => super::agent_actions::inject_cmd(ctx, args).await,
@@ -1250,6 +1251,71 @@ pub(crate) fn toml_scope() -> CliResult<Option<(String, String)>> {
         return Ok(None);
     };
     Ok(config.project_scope())
+}
+
+/// `klav agent search`: what `search_items` finds, with the standard field
+/// names of each item's type. Listing is checked by the grant's `list`
+/// permission on this side and asks the server for nothing but the sync,
+/// so it takes no reason, like `search_items`.
+async fn agent_search(ctx: &mut Ctx, args: AgentSearchArgs) -> CliResult<()> {
+    use klav_core::model::item::template;
+
+    let name = klav_sdk::config::pick(&ctx.home, args.agent.as_deref())?;
+    let agent = Agent::load(&ctx.home, &name)?;
+    let session = klav_sdk::Session::open(agent).await?;
+    let scope = toml_scope()?;
+    let scope = scope.as_ref().map(|(v, p)| (v.as_str(), p.as_str()));
+    let cwd = std::env::current_dir()?;
+    let filter = crate::search::Filter {
+        query: args.query.filter(|q| !q.trim().is_empty()),
+        vault: args.vault,
+        project: args.project,
+        kind: args.kind.map(super::item::list_kind),
+        repo_only: args.repo_only,
+        limit: Some(args.limit),
+    };
+    let found = crate::search::search(&session, scope, &cwd, &filter);
+    let fields =
+        |kind| -> Vec<&'static str> { template(kind).iter().map(|(n, _, _)| *n).collect() };
+    if args.json.json {
+        let mut out = found.to_json();
+        if let Some(items) = out["items"].as_array_mut() {
+            for (value, item) in items.iter_mut().zip(&found.items) {
+                value["fields"] = serde_json::json!(fields(item.kind));
+            }
+        }
+        return output::json(&out);
+    }
+    if let Some((repo, projects)) = &found.repo_context {
+        output::info(&format!(
+            "This repository ({repo}) is linked to {}: its items come first.",
+            projects.join(", ")
+        ));
+    }
+    if found.items.is_empty() {
+        output::info("No items match (only the items this agent may list are searched).");
+        return Ok(());
+    }
+    for item in &found.items {
+        output::line(&item.reference);
+        let kind = serde_json::to_value(item.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let mut about = format!(
+            "  {} ({kind}); fields: {}",
+            item.title,
+            fields(item.kind).join(", ")
+        );
+        if item.attachments > 0 {
+            about.push_str(&format!("; {} attached file(s)", item.attachments));
+        }
+        output::line(&about);
+    }
+    if found.truncated {
+        output::info(&format!("Truncated: {}.", found.note()));
+    }
+    Ok(())
 }
 
 async fn agent_totp(ctx: &mut Ctx, args: AgentTotpArgs) -> CliResult<()> {

@@ -1119,6 +1119,7 @@ contraseña ni el Secret Key (diseño §5, ADR
 klav agent register --name claude-code [--server URL] [--email ana@example.com] \
     [--note "para qué"] [--key-store auto|keychain|file] [--key-file PATH] [--json]
 klav agent status [--agent NOMBRE] [--wait] [--json]
+klav agent search [CONSULTA] [--vault V] [--project P] [--kind TIPO] [--repo-only] [--limit 50] [--agent NOMBRE] [--json]
 klav agent totp klav://Bóveda/Proyecto/Elemento --reason "por qué" [--wait 2m] [--approval ID]
 klav approval wait <id> [--timeout 10m] [--json]
 ```
@@ -1158,6 +1159,13 @@ klav approval wait <id> [--timeout 10m] [--json]
   - Si la persona pidió borrar la cuenta, `deleting:` dice cuándo
     (`account_delete_at` en `--json`, en milisegundos Unix). Con `--wait`
     sale con 8.
+- `search` es `search_items` sin MCP: los mismos elementos, en el mismo
+  orden y con los mismos límites (50 por defecto, 200 como máximo; avisa en
+  stderr si recortó). Imprime la referencia `klav://` exacta, el título, el
+  tipo y los nombres de campo del tipo; `--json` da lo de `search_items` más
+  `fields` en cada elemento. Nunca valores. Como `search_items`, no pide
+  motivo: listar lo decide el permiso `list` del grant en el lado del agente,
+  sin pedirle nada al servidor salvo la sincronización.
 - Con varios agentes en el mismo `KLAV_HOME`, elige uno con `--agent` o
   `KLAV_AGENT`.
 - **`totp`** genera el código como el agente. Por defecto `totp` está en

@@ -125,6 +125,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         "0.3.5",
         "985c93af1f0dfe3fd912c3cde1d6859a2b560cbe5f67442347859b176cf7965f",
     ),
+    (
+        "0.3.6",
+        "8f4600380646e5135b1deb1a54dc531aa4d45e53b146fd6235883ea385a926d0",
+    ),
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
