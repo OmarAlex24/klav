@@ -262,7 +262,7 @@ pub(crate) fn check_pg_claims(permission: Permission, claims: &Claims) -> ApiRes
 /// `400 pg_guard_off` for any `pg_*` claim while the account's `pg_guard`
 /// switch is off (ADR 0052 §10), whatever the permission. Without one,
 /// nothing is read.
-async fn check_pg_switch(
+pub(crate) async fn check_pg_switch(
     state: &AppState,
     account: klav_core::ids::AccountId,
     claims: &Claims,
