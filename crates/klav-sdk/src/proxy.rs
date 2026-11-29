@@ -319,32 +319,12 @@ impl Session {
 
     /// Uploads a sealed statement for `approval` with a signed
     /// `PUT /v1/agent/approvals/{id}/sealed` (ADR 0052 §9.6, the generic
-    /// sealed route of layer 14). The server keeps the approval hidden
+    /// sealed route of layer 14), whose body is the blob itself
+    /// ([`Agent::upload_sealed`]). The server keeps the approval hidden
     /// until the blob arrives. A server without the route answers an
     /// error, and the statement is not run.
     pub async fn put_sealed(&self, approval: ApprovalId, blob: &[u8]) -> ClientResult<()> {
-        let body = serde_json::to_vec(&serde_json::json!({
-            "blob": klav_proto::Blob::new(blob.to_vec()),
-        }))
-        .map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
-        let res = self
-            .agent
-            .send(
-                Method::PUT,
-                &format!("/v1/agent/approvals/{approval}/sealed"),
-                Some(&body),
-            )
-            .await?;
-        if res.status().is_success() {
-            Ok(())
-        } else {
-            Err(ClientError::Api {
-                status: res.status().as_u16(),
-                code: None,
-                message: "the server did not take the sealed statement".into(),
-                current_version: None,
-            })
-        }
+        self.agent.upload_sealed(approval, blob).await
     }
 
     /// A `2xx` for `call` when the policy here says `ask`: the server must

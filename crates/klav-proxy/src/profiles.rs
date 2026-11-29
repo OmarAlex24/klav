@@ -215,6 +215,13 @@ impl Profiles {
         }
     }
 
+    /// The names of the Postgres profiles, sorted.
+    pub fn pg_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.pg_by_name.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// The Postgres profile called `name`.
     pub fn pg(&self, name: &str) -> Option<&crate::pg::PgTarget> {
         self.pg_by_name.get(name)

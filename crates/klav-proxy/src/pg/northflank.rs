@@ -64,6 +64,10 @@ const MAX_POD: usize = 253;
 const PIPE: usize = 64 * 1024;
 /// Largest binary message the proxy sends into the tunnel.
 const CHUNK: usize = 16 * 1024;
+/// Longest one write may wait, either way, before the tunnel is broken: a
+/// stalled side never holds the pings, the deadline or the cut (as the
+/// relay's `SEND_WAIT`).
+const SEND_WAIT: Duration = Duration::from_secs(60);
 
 /// Where the info call found the addon: the tunnel host (checked against
 /// the signed `tunnel.hosts`) and the pod.
@@ -325,7 +329,7 @@ where
             } => break (1008, "klav_cut"),
             () = crate::proxy::sleep_until_or_never(deadline) => break (1000, "klav_tunnel_max_time"),
             _ = tick.tick() => {
-                if tx.send(Message::Ping(Bytes::new())).await.is_err() {
+                if !matches!(tokio::time::timeout(SEND_WAIT, tx.send(Message::Ping(Bytes::new()))).await, Ok(Ok(()))) {
                     return;
                 }
             }
@@ -333,7 +337,7 @@ where
                 Ok(0) | Err(_) => break (1000, ""),
                 Ok(n) => {
                     count(n);
-                    if tx.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+                    if !matches!(tokio::time::timeout(SEND_WAIT, tx.send(Message::binary(buf[..n].to_vec()))).await, Ok(Ok(()))) {
                         return;
                     }
                 }
@@ -345,7 +349,7 @@ where
                         break (1008, "klav_redacted_cut");
                     }
                     count(b.len());
-                    if to_session.write_all(&b).await.is_err() {
+                    if !matches!(tokio::time::timeout(SEND_WAIT, to_session.write_all(&b)).await, Ok(Ok(()))) {
                         break (1000, "");
                     }
                 }

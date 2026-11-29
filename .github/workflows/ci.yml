@@ -955,12 +955,18 @@ jobs:
           # layer 12): startup and SCRAM, the read-only session, the guard,
           # approvals, cancel, cuts and redaction, and klav-nitro-parent's
           # egress on 5432. The features of the `test` task's klav-proxy run,
-          # so its build is reused.
+          # so its build is reused. Layer 13's live test adds a real
+          # klav-server (built by the run above) deciding a session reached
+          # through a Northflank tunnel: the held DELETE, sealed, approved
+          # once and run against this PostgreSQL.
           if command -v cargo-nextest >/dev/null 2>&1; then
             cargo nextest run -p klav-proxy --features enclave-testkit,nitro-parent \
-              --locked --profile ci --no-tests=fail -E 'test(/^pg::e2e_tests::/)'
+              --locked --profile ci --no-tests=fail \
+              -E 'test(/^pg::e2e_tests::/) | test(/^tunnel_e2e_tests::a_held_delete_through_a_northflank_tunnel/)'
           else
             cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib pg::e2e_tests
+            cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib \
+              tunnel_e2e_tests::a_held_delete_through_a_northflank_tunnel
           fi
           EOF
 

@@ -49,10 +49,10 @@ const HOST: &str = "upstream.test";
 // --- The real PostgreSQL ---------------------------------------------------
 
 /// The admin URL's parts: `postgres://user:password@host:port/db`.
-struct AdminUrl {
+pub(crate) struct AdminUrl {
     user: String,
     password: String,
-    addr: SocketAddr,
+    pub(crate) addr: SocketAddr,
     db: String,
 }
 
@@ -116,11 +116,11 @@ async fn admin_rows(io: &mut Box<dyn ChannelIo>, sql: &str) -> Vec<Vec<Option<Ve
 }
 
 /// A database of its own and its roles, dropped at the end.
-struct Db {
-    admin: AdminUrl,
-    name: String,
-    owner: String,
-    owner_pw: String,
+pub(crate) struct Db {
+    pub(crate) admin: AdminUrl,
+    pub(crate) name: String,
+    pub(crate) owner: String,
+    pub(crate) owner_pw: String,
     reader: String,
     reader_pw: String,
     dropped: bool,
@@ -130,7 +130,7 @@ impl Db {
     /// A fresh database owned by a role that can write (the one-item
     /// profile), with a read-only role beside it (for `write_item_id`),
     /// and a table `t (id, v)` with three rows.
-    async fn new() -> Option<Self> {
+    pub(crate) async fn new() -> Option<Self> {
         let admin = admin_url()?;
         let tag: String = klav_core::crypto::random::array::<6>()
             .iter()
@@ -173,7 +173,7 @@ impl Db {
         Some(db)
     }
 
-    async fn count(&self) -> i64 {
+    pub(crate) async fn count(&self) -> i64 {
         let mut d = admin_conn(&self.admin, &self.name).await;
         let rows = admin_rows(&mut d, "SELECT count(*) FROM t").await;
         String::from_utf8(rows[0][0].clone().expect("a count"))
@@ -182,7 +182,7 @@ impl Db {
             .expect("a number")
     }
 
-    async fn drop_all(&mut self) {
+    pub(crate) async fn drop_all(&mut self) {
         if self.dropped {
             return;
         }
@@ -1367,6 +1367,8 @@ async fn serve_scripted<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     out.extend(wire::backend_key(1, 2).encode());
     out.extend(wire::ready(b'I').encode());
     io.write_all(&out).await.ok()?;
+    // The transaction status the proxy's approved writes look for.
+    let mut status = b'I';
     loop {
         let m = wire::read_msg(&mut io, wire::MAX_MESSAGE).await.ok()?;
         if m.tag != b'Q' {
@@ -1380,8 +1382,17 @@ async fn serve_scripted<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
             d.extend_from_slice(show.as_bytes());
             out.extend(Msg::new(b'D', d).encode());
         }
-        out.extend(Msg::new(b'C', b"SELECT 0\0".to_vec()).encode());
-        out.extend(wire::ready(b'I').encode());
+        let tag: &[u8] = if sql.starts_with(b"BEGIN") {
+            status = b'T';
+            b"BEGIN\0"
+        } else if sql.starts_with(b"COMMIT") || sql.starts_with(b"ROLLBACK") {
+            status = b'I';
+            b"COMMIT\0"
+        } else {
+            b"SELECT 0\0"
+        };
+        out.extend(Msg::new(b'C', tag.to_vec()).encode());
+        out.extend(wire::ready(status).encode());
         io.write_all(&out).await.ok()?;
     }
 }

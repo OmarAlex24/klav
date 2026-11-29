@@ -43,8 +43,8 @@ use upstream::{Dialer, Upstream};
 /// The proxy's Postgres state: the account's switch, how databases are
 /// reached, the cancel keys and the per-sandbox rates.
 pub struct PgState {
-    /// The account's `pg_guard` switch (ADR 0052 §10). Off until the server
-    /// advertises it (layer 14): while it is off no session opens.
+    /// The account's `pg_guard` switch (ADR 0052 §10), as `GET
+    /// /v1/agent/me` last advertised it: while it is off no session opens.
     guard: AtomicBool,
     dialer: Mutex<Option<Dialer>>,
     upstream: Mutex<Option<Upstream>>,
@@ -81,8 +81,8 @@ impl PgState {
         self.guard.load(Ordering::SeqCst)
     }
 
-    /// Sets what the server said of the switch.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Sets what the server said of the switch (the proxy's refresh,
+    /// [`crate::proxy::ProxyState::refresh_gone_issuers`]).
     pub(crate) fn set_guard(&self, on: bool) {
         self.guard.store(on, Ordering::SeqCst);
     }

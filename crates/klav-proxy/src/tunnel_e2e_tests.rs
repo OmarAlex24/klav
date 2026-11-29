@@ -19,7 +19,8 @@ use klav_client::item_grants::ItemGrantRequest;
 use klav_client::proxy_admin::PairingCheck;
 use klav_core::crypto::sandbox::{SandboxPackage, decode_package};
 use klav_core::policy::{
-    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, Upgrade,
+    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, SqlClass,
+    Upgrade,
 };
 use klav_proto::agent::{ProxyProfile, TunnelProfile};
 use klav_sdk::Agent;
@@ -334,6 +335,10 @@ pub(crate) struct Setup {
     tunnels: Option<reqwest::Client>,
     /// The proxy's client for calls (the channel tests' by default).
     upstream: Option<reqwest::Client>,
+    /// A signed `northflank_addon` Postgres profile `postgres` (layer 13),
+    /// with the `pg_guard` switch on and an item holding this role and
+    /// password, for this database; the sandbox gets both profiles.
+    pg: Option<(String, String, String)>,
     /// The provider, when the test started it first.
     provider: Option<Provider>,
     /// Klav Cloud's quotas, enforced as the enclave does.
@@ -359,6 +364,7 @@ impl Default for Setup {
             idle_secs: None,
             tunnels: None,
             upstream: None,
+            pg: None,
             provider: None,
             #[cfg(feature = "enclave")]
             cloud: None,
@@ -405,6 +411,29 @@ pub(crate) async fn world(setup: Setup) -> World {
             .proxy_tunnels
     );
     let loc = ana.find_item("Northflank").expect("item");
+    let pg_loc = match &setup.pg {
+        None => None,
+        Some((role, password, _)) => {
+            assert!(ana.turn_pg_guard_on().await.expect("switch").pg_guard);
+            let vault = ana.find_vault("Personal").expect("vault");
+            let project = ana.find_project(vault, "General").expect("project");
+            let mut item = klav_core::model::Item::from_template(
+                klav_core::model::ItemKind::Login,
+                "Postgres",
+            )
+            .expect("item");
+            item.field_mut("username")
+                .expect("username")
+                .set_value(role)
+                .expect("set");
+            item.field_mut("password")
+                .expect("password")
+                .set_value(password)
+                .expect("set");
+            ana.add_item(vault, project, &item).await.expect("add item");
+            Some(ana.find_item("Postgres").expect("item"))
+        }
+    };
     let mut handshake = get_on(loc.item, TUNNEL_HOST, "/tunnel");
     handshake.upgrades = vec![Upgrade::Websocket];
     handshake
@@ -414,36 +443,92 @@ pub(crate) async fn world(setup: Setup) -> World {
         proxy_rule(Effect::Allow, get_on(loc.item, "upstream.test", "/v1")),
         proxy_rule(setup.handshake, handshake),
     ];
+    if let Some(pg) = pg_loc {
+        // The session's access names the tunnel host (ADR 0052 §9.2), so
+        // the grant needs a read rule for each of the Northflank profile's
+        // tunnel hosts: reads allowed, writes asked.
+        let scope = |classes| Scope {
+            items: vec![pg.item],
+            domains: [TUNNEL_HOST, IMDS_HOST]
+                .iter()
+                .map(|h| DomainPattern::parse(h).expect("host"))
+                .collect(),
+            sql_classes: classes,
+            ..Scope::default()
+        };
+        rules.push(proxy_rule(Effect::Allow, scope(vec![SqlClass::Read])));
+        rules.push(proxy_rule(
+            Effect::Ask,
+            scope(vec![
+                SqlClass::Write,
+                SqlClass::Ddl,
+                SqlClass::Admin,
+                SqlClass::Unknown,
+            ]),
+        ));
+    }
     rules.extend(
         [Permission::Reveal, Permission::Inject, Permission::Fill]
             .into_iter()
             .map(|p| Rule::new(p, Effect::Deny)),
     );
+    let mut items = vec![loc];
+    let mut profiles = vec![ProxyProfile {
+        name: "northflank".into(),
+        item_id: loc.item,
+        field: None,
+        header: "authorization".into(),
+        prefix: "Bearer ".into(),
+        upstream: format!("https://upstream.test:{}", provider.port),
+        rate_per_minute: Some(1000),
+        mcp: None,
+        tunnel: Some(TunnelProfile {
+            hosts: vec![
+                TUNNEL_HOST.parse().expect("tunnel host"),
+                IMDS_HOST.parse().expect("tunnel host"),
+            ],
+            path_prefix: "/tunnel".parse().expect("prefix"),
+            idle_secs: setup.idle_secs,
+            max_secs: None,
+        }),
+        pg: None,
+    }];
+    let mut sandbox_profiles = vec!["northflank"];
+    if let Some(pg) = pg_loc {
+        items.push(pg);
+        profiles.push(ProxyProfile {
+            name: "postgres".into(),
+            item_id: pg.item,
+            field: None,
+            header: String::new(),
+            prefix: String::new(),
+            upstream: String::new(),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: Some(klav_proto::agent::PgProfile {
+                transport: klav_proto::agent::PgTransport::NorthflankAddon {
+                    profile: "northflank".into(),
+                    project: "horizon-stack".into(),
+                    addon: "postgres".into(),
+                    team: None,
+                    port: 5432,
+                },
+                databases: vec![setup.pg.as_ref().map_or_else(String::new, |p| p.2.clone())],
+                user_field: "username".into(),
+                tls: klav_proto::agent::PgTls::Off,
+                write_item_id: None,
+                allow_cleartext_over_tls: false,
+            }),
+        });
+        sandbox_profiles.push("postgres");
+    }
     let report = ana
         .grant_items(
             proxy.id(),
             ItemGrantRequest {
-                items: vec![loc],
-                profiles: vec![ProxyProfile {
-                    name: "northflank".into(),
-                    item_id: loc.item,
-                    field: None,
-                    header: "authorization".into(),
-                    prefix: "Bearer ".into(),
-                    upstream: format!("https://upstream.test:{}", provider.port),
-                    rate_per_minute: Some(1000),
-                    mcp: None,
-                    tunnel: Some(TunnelProfile {
-                        hosts: vec![
-                            TUNNEL_HOST.parse().expect("tunnel host"),
-                            IMDS_HOST.parse().expect("tunnel host"),
-                        ],
-                        path_prefix: "/tunnel".parse().expect("prefix"),
-                        idle_secs: setup.idle_secs,
-                        max_secs: None,
-                    }),
-                    pg: None,
-                }],
+                items,
+                profiles,
                 policy: Policy {
                     rules,
                     expires_at: None,
@@ -461,7 +546,7 @@ pub(crate) async fn world(setup: Setup) -> World {
         .prepare_issuer_add(
             "t3-code",
             &IssuerSpec {
-                profiles: vec!["northflank".into()],
+                profiles: sandbox_profiles.iter().map(|p| (*p).to_owned()).collect(),
                 url: URL.into(),
                 max_live: Some(2),
                 ..IssuerSpec::default()
@@ -516,7 +601,7 @@ pub(crate) async fn world(setup: Setup) -> World {
     state.set_tunnel_port(provider.port);
     // Reads the switch, as the proxy's refresh every 30 s does.
     state.refresh().await.expect("refresh");
-    let started = issuer_api::start(&mut t3, port, &request("chat-1", &["northflank"]))
+    let started = issuer_api::start(&mut t3, port, &request("chat-1", &sandbox_profiles))
         .await
         .expect("start");
     let package = decode_package(&started.package).expect("package");
@@ -1408,9 +1493,16 @@ fn serve_addon(w: &World, access: Arc<crate::pg::e2e_tests::Fake>) {
 /// The sandbox's Postgres connection: the channel's upgrade, then
 /// protocol 3.0, as `klav-forward` relays `psql`.
 async fn pg_connect(w: &World) -> Io {
+    pg_connect_to(w, "northflank").await
+}
+
+async fn pg_connect_to(w: &World, profile: &str) -> Io {
     let mut raw = Raw::with(&w.key, w.addr).await;
     raw.send(
-        b"POST /_klav/pg/northflank HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n",
+        format!(
+            "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n"
+        )
+        .as_bytes(),
     )
     .await
     .expect("send");
@@ -1443,9 +1535,17 @@ fn pg_error(msgs: &[crate::pg::wire::Msg]) -> Option<String> {
 }
 
 async fn pg_startup(io: &mut Io, bytes: &mut Vec<u8>) -> Vec<crate::pg::wire::Msg> {
+    pg_startup_on(io, "app", bytes).await
+}
+
+async fn pg_startup_on(
+    io: &mut Io,
+    database: &str,
+    bytes: &mut Vec<u8>,
+) -> Vec<crate::pg::wire::Msg> {
     io.write_all(&crate::pg::wire::startup_message(&[
         ("user", "whoever"),
-        ("database", "app"),
+        ("database", database),
     ]))
     .await
     .expect("startup");
@@ -1647,4 +1747,124 @@ async fn a_northflank_addon_is_reached_through_the_nitro_parent() {
     let reqs = w.provider.requests();
     assert!(reqs.iter().any(|r| r.target == INFO_PATH));
     assert!(reqs.iter().any(|r| r.target == TUNNEL_PATH));
+}
+
+/// The person's pending approval, once it shows (the server hides it until
+/// the sealed statement arrives).
+async fn pending_approval(ana: &mut Unlocked) -> klav_core::ids::ApprovalId {
+    let started = std::time::Instant::now();
+    loop {
+        let pending = ana.approvals(false).await.expect("approvals");
+        if let Some(a) = pending.first() {
+            return a.id;
+        }
+        assert!(started.elapsed() < 30 * SECOND, "the approval never showed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The real `klav-server` decides a Postgres session reached through a
+/// Northflank tunnel (ADR 0052 §9.2, §9.6; layers 13 and 14): a signed
+/// `v: 5` grant with the Northflank profile and a `northflank_addon`
+/// Postgres profile, the `pg_guard` switch read by the proxy's refresh,
+/// the session's access with the tunnel host as its domain, reads allowed,
+/// and a `DELETE` held while the proxy seals the exact SQL (`0x29`) and
+/// uploads it; the person opens it, checks it, and approves it once; the
+/// proxy runs that one write; the same statement asks again, and the person
+/// denies it. Against real PostgreSQL when `KLAV_TEST_DATABASE_URL` is set
+/// (SCRAM inside the tunnel, the row really gone), a scripted addon else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_delete_through_a_northflank_tunnel_is_approved_on_the_real_server() {
+    use crate::pg::e2e_tests::{Db, PG16, scripted_plain};
+    use klav_client::proxy_admin::SealedStatement;
+    let log = global_log();
+    let mut db = Db::new().await;
+    let (addon, role, password, database) = match &db {
+        Some(d) => (
+            d.admin.addr,
+            d.owner.clone(),
+            d.owner_pw.clone(),
+            d.name.clone(),
+        ),
+        None => (
+            SocketAddr::from(([127, 0, 0, 1], scripted_plain(PG16, "on").await)),
+            "app_user".to_owned(),
+            PG_PASSWORD.to_owned(),
+            "app".to_owned(),
+        ),
+    };
+    let mut w = world(Setup {
+        pg: Some((role, password.clone(), database.clone())),
+        ..Setup::default()
+    })
+    .await;
+    w.provider.nf.lock().expect("lock").addon = Some(addon);
+    assert!(
+        w.state.pg().guard_on(),
+        "the refresh read the pg_guard switch"
+    );
+    let mut io = pg_connect_to(&w, "postgres").await;
+    let mut bytes = Vec::new();
+    let got = pg_startup_on(&mut io, &database, &mut bytes).await;
+    assert_eq!(pg_error(&got), None);
+    let got = pg_query(&mut io, "SELECT 1", &mut bytes).await;
+    assert_eq!(pg_error(&got), None, "a read rides on the session's access");
+
+    let delete = "DELETE FROM t WHERE id = 1";
+    let held = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        let got = pg_query(&mut io, delete, &mut bytes).await;
+        (io, got, bytes)
+    });
+    let id = pending_approval(&mut w.ana).await;
+    match w.ana.approval_sealed_statement(id).await.expect("opened") {
+        Some(SealedStatement::Opened(opened)) => {
+            assert_eq!(opened.database(), database);
+            assert_eq!(opened.statement(), delete.as_bytes());
+        }
+        other => panic!("the sealed statement: {other:?}"),
+    }
+    let view = w.ana.find_approval(&id.to_string()).await.expect("listed");
+    w.ana
+        .decide_approval(id, true, None, &view.request_digest)
+        .await
+        .expect("approve");
+    let (mut io, got, more) = held.await.expect("the held statement");
+    bytes.extend(more);
+    assert_eq!(pg_error(&got), None, "the approved DELETE ran");
+    if let Some(d) = &db {
+        assert_eq!(d.count().await, 2, "one row gone, once");
+    }
+
+    // Once: the same statement asks again; the person denies it.
+    let held = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        let got = pg_query(&mut io, delete, &mut bytes).await;
+        (io, got, bytes)
+    });
+    let id = pending_approval(&mut w.ana).await;
+    let view = w.ana.find_approval(&id.to_string()).await.expect("listed");
+    w.ana
+        .decide_approval(id, false, None, &view.request_digest)
+        .await
+        .expect("deny");
+    let (io, got, more) = held.await.expect("the held statement");
+    bytes.extend(more);
+    let e = pg_error(&got).expect("denied");
+    assert!(e.contains("42501"), "{e}");
+    drop(io);
+    if let Some(d) = &db {
+        assert_eq!(d.count().await, 2);
+    }
+
+    let seen = String::from_utf8_lossy(&bytes);
+    assert!(!seen.contains(TOKEN) && !seen.contains(&password));
+    assert!(!log.text().contains(TOKEN) && !log.text().contains(&password));
+    let mut ana = w.ana;
+    ana.verify_audit()
+        .await
+        .expect("the chain verifies, Postgres claims and all");
+    if let Some(d) = db.as_mut() {
+        d.drop_all().await;
+    }
 }
