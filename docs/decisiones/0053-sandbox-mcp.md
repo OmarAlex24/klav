@@ -1,6 +1,6 @@
 # 0053 · Sandbox MCP: `klav-forward mcp`, a sandbox's read-only view of its own grant, and secret requests from inside a sandbox, through the pinned channel and without vault keys
 
-- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layer 1 (docs) and layer 5 (the proxy's view) are done; nothing else is built.
+- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`) and 5 (the proxy's view) are done; nothing else is built.
 - Date: 2026-11-29
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
 - Amends:
