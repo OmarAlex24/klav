@@ -701,7 +701,8 @@ fn item_grant_check(case: &Value) {
 
 /// Grants `v: 3` (spec §13.4, ADR 0036 §3–§4): the proxy's, with an issuer
 /// in `issuers`, and the issuer's, with `sandbox` and no projects. Both
-/// signed by the account like any grant.
+/// signed by the account like any grant. Then the proxy's `v: 6` (ADR 0053
+/// §9, Q3 (a)): the same issuer with `secret_requests`, the issuer opt-in.
 fn sandbox_grant_inputs() -> Vec<Value> {
     let account = AccountId::from_bytes(det::<16>("account"));
     let proxy_id = AgentId::from_bytes(det::<16>("proxy agent id"));
@@ -778,9 +779,20 @@ fn sandbox_grant_inputs() -> Vec<Value> {
             }
         }
     });
+    let mut proxy_secret_requests = proxy_payload.clone();
+    proxy_secret_requests["v"] = json!(6);
+    proxy_secret_requests["version"] = json!(3);
+    proxy_secret_requests["issued_at"] = json!(1_800_000_120_000u64);
+    proxy_secret_requests["issuers"][0]["secret_requests"] = json!(true);
     [
         ("proxy-with-issuer", "proxy", proxy_id, proxy_payload),
         ("issuer", "issuer", issuer_id, issuer_payload),
+        (
+            "proxy-with-issuer-secret-requests",
+            "proxy",
+            proxy_id,
+            proxy_secret_requests,
+        ),
     ]
     .into_iter()
     .map(|(name, who, id, payload)| {
@@ -829,8 +841,20 @@ fn sandbox_grant_compute(case: &Value) -> Value {
 fn sandbox_grant_check(case: &Value) {
     let (agent_keys, account_keys, account, agent) = sandbox_grant_parts(case);
     let payload: Value = serde_json::from_str(text(case, "grant_payload")).expect("payload");
-    assert_eq!(payload["v"], 3);
-    assert!(payload.get("issuers").is_some() || payload.get("sandbox").is_some());
+    match payload["v"].as_u64() {
+        Some(3) => {
+            assert!(payload.get("issuers").is_some() || payload.get("sandbox").is_some());
+        }
+        // ADR 0053 §9: `v: 6` only with an issuer's opt-in.
+        Some(6) => assert!(
+            payload["issuers"]
+                .as_array()
+                .expect("issuers")
+                .iter()
+                .any(|i| i["secret_requests"] == true)
+        ),
+        v => panic!("unexpected sandbox grant version {v:?}"),
+    }
     let grant = agent::GrantToSign {
         account,
         agent,
@@ -1326,6 +1350,7 @@ fn secret_request_inputs() -> Vec<Value> {
             item_id: Some(item_id),
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            attach_sandbox: None,
         })
         .expect("decision json");
 
@@ -1341,6 +1366,7 @@ fn secret_request_inputs() -> Vec<Value> {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            attach_sandbox: None,
         })
         .expect("decision json");
 
@@ -1374,6 +1400,7 @@ fn secret_request_inputs() -> Vec<Value> {
             item_id: None,
             field: None,
             proxy_profile: None,
+            attach_sandbox: None,
         })
         .expect("decision json");
 
@@ -1419,7 +1446,69 @@ fn secret_request_inputs() -> Vec<Value> {
             &update_proposal,
             &update_decision_denied,
         ),
+        sandbox_secret_request_case(&base),
     ]
+}
+
+/// ADR 0053 §3 and §5: a credential proxy seals a sandbox's proposal (no
+/// `vault_id` or `project_id`) with its own `agent_id`, and the person's
+/// decision attaches the new base-URL profile to that sandbox
+/// (`attach_sandbox`). The case names the request's `sandbox_id`, which the
+/// decision is checked against.
+fn sandbox_secret_request_case(base: &Value) -> Value {
+    let request = crate::ids::SecretRequestId::from_bytes(det("secret request sandbox"));
+    let proxy_id = AgentId::from_bytes(det("proxy agent id"));
+    let sandbox = SandboxId::from_bytes(det("sandbox id"));
+    let proposal = serde_json::to_string(&crate::secret_request::SecretRequestProposal {
+        v: 1,
+        mode: crate::secret_request::SecretRequestMode::Create,
+        kind: Some(crate::model::item::ItemKind::ApiKey),
+        title: Some("Maple API".into()),
+        vault_id: None,
+        project_id: None,
+        target_item_id: None,
+        field: "api_key".into(),
+        placeholder: Some("mpl_…".into()),
+        setup_url: Some("https://app.maple.dev/settings/api-keys".into()),
+        base_url: Some("https://api.maple.dev".into()),
+        urls: Vec::new(),
+        notes: None,
+        proxy_proposal: Some(crate::secret_request::ProxyProposal {
+            preset: None,
+            profile: "maple-api".into(),
+            upstream: "https://api.maple.dev".into(),
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            methods: vec!["GET".into()],
+            ask_methods: vec!["POST".into()],
+            path_prefixes: vec!["/v1".into()],
+            rate_per_minute: Some(60),
+        }),
+    })
+    .expect("proposal json");
+    let decision = serde_json::to_string(&crate::secret_request::SecretRequestDecision {
+        v: 1,
+        request_id: request,
+        agent_id: proxy_id,
+        status: crate::secret_request::SecretRequestStatus::Fulfilled,
+        in_grant: false,
+        vault_id: None,
+        project_id: None,
+        item_id: None,
+        field: Some("api_key".into()),
+        proxy_profile: Some("maple-api".into()),
+        attach_sandbox: Some(sandbox),
+    })
+    .expect("decision json");
+    let mut c = base.clone();
+    c["name"] = json!("sandbox-create-fulfilled-attach");
+    c["agent_id"] = json!(hx(proxy_id.as_bytes()));
+    c["sandbox_id"] = json!(hx(sandbox.as_bytes()));
+    c["request_id"] = json!(hx(request.as_bytes()));
+    c["ikm_e"] = json!(hx(&det::<32>("secret request ikm_e sandbox")));
+    c["proposal"] = json!(proposal);
+    c["decision"] = json!(decision);
+    c
 }
 
 fn secret_request_parts(
@@ -1480,7 +1569,27 @@ fn secret_request_check(case: &Value) {
     parsed_proposal.validate().expect("valid proposal");
     let parsed_decision: crate::secret_request::SecretRequestDecision =
         serde_json::from_str(decision_str).expect("valid decision json");
-    parsed_decision.validate().expect("valid decision");
+    if case.get("sandbox_id").is_some() {
+        // ADR 0053: a sandbox's request, checked against its sandbox; a
+        // reader that doesn't know the sandbox refuses `attach_sandbox`.
+        let sandbox = SandboxId::from_bytes(array(case, "sandbox_id"));
+        parsed_proposal
+            .validate_for_sandbox()
+            .expect("valid sandbox proposal");
+        parsed_decision
+            .validate_for(Some(sandbox))
+            .expect("valid sandbox decision");
+        assert_eq!(parsed_decision.attach_sandbox, Some(sandbox));
+        assert!(parsed_decision.validate().is_err());
+        assert!(
+            parsed_decision
+                .validate_for(Some(SandboxId::from_bytes(det("another sandbox"))))
+                .is_err()
+        );
+    } else {
+        parsed_decision.validate().expect("valid decision");
+        assert!(parsed_decision.attach_sandbox.is_none());
+    }
 
     let blob = bytes(case, "proposal_blob");
     let opened = agent::open_secret_request(&account, account_id, agent_id, request_id, &blob)
@@ -2531,7 +2640,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "sandbox-grant",
-            description: "Version 3 grants: the credential proxy's, with a sandbox issuer, and the issuer's, with its sandbox proxy and no projects, each signed by the account",
+            description: "Version 3 grants: the credential proxy's, with a sandbox issuer, and the issuer's, with its sandbox proxy and no projects, each signed by the account; and the proxy's version 6 grant, whose issuer's sandboxes may request secrets (ADR 0053)",
             spec: "§13.4",
             inputs: sandbox_grant_inputs,
             compute: sandbox_grant_compute,
@@ -2571,7 +2680,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "secret-request",
-            description: "Agent secret requests (ADR 0046): HPKE-sealed proposal blob (kind 0x25) and account-signed decisions (fulfilled in grant, fulfilled outside grant, denied)",
+            description: "Agent secret requests (ADR 0046): HPKE-sealed proposal blob (kind 0x25) and account-signed decisions (fulfilled in grant, fulfilled outside grant, denied), and a sandbox's request sealed by its credential proxy with a decision that attaches the new profile to that sandbox (ADR 0053)",
             spec: "§13.14",
             inputs: secret_request_inputs,
             compute: secret_request_compute,

@@ -16,7 +16,10 @@
 //! * [`SecretRequestDecision`]: the person's signed decision
 //!   (`klav/v1/sig/secret-request-decision`). Enforces T236: when the person
 //!   saves outside the agent's grant (`in_grant: false`), `vault_id`,
-//!   `project_id` and `item_id` are omitted.
+//!   `project_id` and `item_id` are omitted. A decision on a sandbox's
+//!   request (ADR 0053 §5, Q6 (a)) may carry `attach_sandbox`, checked
+//!   with [`SecretRequestDecision::validate_for`] against the request's
+//!   sandbox.
 //! * [`validate_setup_url`]: strict anti-phishing validation for agent-
 //!   suggested provider links (T235), including punycode/IDN detection.
 
@@ -26,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::ids::{AgentId, ItemId, ProjectId, SecretRequestId, VaultId};
+use crate::ids::{AgentId, ItemId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use crate::model::item::{ItemKind, validate_field_name};
 use crate::policy::{HttpMethod, PathPrefix};
 
@@ -635,6 +638,21 @@ impl SecretRequestProposal {
         }
         Ok(())
     }
+
+    /// [`Self::validate`] for a proposal a credential proxy seals on behalf
+    /// of one of its sandboxes (ADR 0053 §3.1, §11 n.º 4): a sandbox knows
+    /// no vault or project, so `vault_id` and `project_id` are omitted, and
+    /// the person's picker starts at their default. In `update` mode the
+    /// proxy fills `target_item_id` from the sandbox's own profile (Q5).
+    pub fn validate_for_sandbox(&self) -> Result<(), SecretRequestError> {
+        self.validate()?;
+        if self.vault_id.is_some() || self.project_id.is_some() {
+            return Err(SecretRequestError::Proposal(
+                "a sandbox's proposal omits `vault_id` and `project_id`",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The person's signed decision on a secret request (ADR 0046 §3).
@@ -671,11 +689,61 @@ pub struct SecretRequestDecision {
     /// the person enabled and confirmed the proxy grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_profile: Option<String>,
+    /// The sandbox that may use `proxy_profile` at once, until it ends (ADR
+    /// 0053 §5, Q6 (a)) — present **only** when `fulfilled`, with
+    /// `proxy_profile`, on a sandbox's request, and equal to that request's
+    /// sandbox. Omitted otherwise, so every other decision keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_sandbox: Option<SandboxId>,
 }
 
 impl SecretRequestDecision {
-    /// Checks every invariant of the decision before signing or accepting it.
+    /// Checks every invariant of the decision before signing or accepting
+    /// it, for a request that names no sandbox (ADR 0046). A decision with
+    /// `attach_sandbox` fails here: only [`Self::validate_for`], given the
+    /// request's sandbox, accepts one, so a reader that does not know which
+    /// sandbox asked fails closed.
     pub fn validate(&self) -> Result<(), SecretRequestError> {
+        self.validate_for(None)
+    }
+
+    /// [`Self::validate`] for a request whose `sandbox_id` is `sandbox`
+    /// (ADR 0053 §3.2, §5):
+    ///
+    /// * a sandbox's request is a credential proxy's, which has no projects,
+    ///   so `in_grant` is `false` and the decision carries no item ID (T302);
+    /// * `attach_sandbox` only on a sandbox's request, only when `fulfilled`
+    ///   with `proxy_profile`, and only equal to `sandbox` (T301). It does
+    ///   not have to match the proposal's profile name: the card may rename
+    ///   a taken one to `<name>-2` (Q7).
+    pub fn validate_for(&self, sandbox: Option<SandboxId>) -> Result<(), SecretRequestError> {
+        self.validate_base()?;
+        if sandbox.is_some() && self.in_grant {
+            return Err(SecretRequestError::Decision(
+                "a decision on a sandbox's request has `in_grant: false` (a proxy has no projects)",
+            ));
+        }
+        if let Some(attach) = self.attach_sandbox {
+            if sandbox.is_none() {
+                return Err(SecretRequestError::Decision(
+                    "`attach_sandbox` is only allowed on a sandbox's request",
+                ));
+            }
+            if sandbox != Some(attach) {
+                return Err(SecretRequestError::Decision(
+                    "`attach_sandbox` must name the sandbox that asked",
+                ));
+            }
+            if self.status != SecretRequestStatus::Fulfilled || self.proxy_profile.is_none() {
+                return Err(SecretRequestError::Decision(
+                    "`attach_sandbox` requires a fulfilled decision with `proxy_profile`",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_base(&self) -> Result<(), SecretRequestError> {
         if self.v != SECRET_REQUEST_FORMAT_VERSION {
             return Err(SecretRequestError::Version(self.v));
         }
@@ -687,6 +755,7 @@ impl SecretRequestDecision {
                     || self.item_id.is_some()
                     || self.field.is_some()
                     || self.proxy_profile.is_some()
+                    || self.attach_sandbox.is_some()
                 {
                     return Err(SecretRequestError::Decision(
                         "a denied decision must not carry item, grant or proxy fields",
@@ -939,6 +1008,7 @@ mod tests {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            attach_sandbox: None,
         };
         outside_grant_ok.validate().expect("valid outside grant");
 
@@ -957,6 +1027,7 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: None,
+            attach_sandbox: None,
         };
         assert!(in_grant_missing.validate().is_err());
 
@@ -971,12 +1042,113 @@ mod tests {
             item_id: None,
             field: None,
             proxy_profile: None,
+            attach_sandbox: None,
         };
         denied_ok.validate().expect("valid denied");
 
         let mut denied_with_proxy = denied_ok;
         denied_with_proxy.proxy_profile = Some("vercel-ai".into());
         assert!(denied_with_proxy.validate().is_err());
+    }
+
+    #[test]
+    fn attach_sandbox_is_bound_to_the_requests_sandbox_and_a_new_proxy_profile() {
+        let sandbox = SandboxId::generate();
+        let attach = SecretRequestDecision {
+            v: 1,
+            request_id: SecretRequestId::generate(),
+            agent_id: AgentId::generate(),
+            status: SecretRequestStatus::Fulfilled,
+            in_grant: false,
+            vault_id: None,
+            project_id: None,
+            item_id: None,
+            field: Some("api_key".into()),
+            // The card may rename a taken profile name (Q7), so the rule
+            // never ties it to the proposal's.
+            proxy_profile: Some("vercel-ai-2".into()),
+            attach_sandbox: Some(sandbox),
+        };
+        attach.validate_for(Some(sandbox)).expect("valid attach");
+
+        // A reader that doesn't know which sandbox asked fails closed.
+        assert!(attach.validate().is_err());
+        assert!(attach.validate_for(None).is_err());
+        // Another sandbox's ID.
+        assert!(attach.validate_for(Some(SandboxId::generate())).is_err());
+        // Only with a proxy grant.
+        let mut no_profile = attach.clone();
+        no_profile.proxy_profile = None;
+        assert!(no_profile.validate_for(Some(sandbox)).is_err());
+        // Never on a denial.
+        let denied = SecretRequestDecision {
+            status: SecretRequestStatus::Denied,
+            field: None,
+            proxy_profile: None,
+            ..attach.clone()
+        };
+        assert!(denied.validate_for(Some(sandbox)).is_err());
+        let mut denied_ok = denied;
+        denied_ok.attach_sandbox = None;
+        denied_ok
+            .validate_for(Some(sandbox))
+            .expect("a sandbox's denial");
+
+        // A sandbox's request is a proxy's: never `in_grant`, never IDs.
+        let in_grant = SecretRequestDecision {
+            in_grant: true,
+            vault_id: Some(VaultId::generate()),
+            project_id: Some(ProjectId::generate()),
+            item_id: Some(ItemId::generate()),
+            attach_sandbox: None,
+            ..attach.clone()
+        };
+        in_grant.validate().expect("valid for an agent's request");
+        assert!(in_grant.validate_for(Some(sandbox)).is_err());
+
+        // Without the field, a decision serializes as before (ADR 0046).
+        let mut plain = attach;
+        plain.attach_sandbox = None;
+        let json = serde_json::to_string(&plain).expect("json");
+        assert!(!json.contains("attach_sandbox"));
+        plain
+            .validate_for(Some(sandbox))
+            .expect("a sandbox's request without attach");
+    }
+
+    #[test]
+    fn a_sandbox_proposal_names_no_vault_or_project() {
+        let mut proposal = sample_create();
+        assert!(proposal.validate_for_sandbox().is_err());
+        proposal.project_id = None;
+        assert!(proposal.validate_for_sandbox().is_err());
+        proposal.vault_id = None;
+        proposal
+            .validate_for_sandbox()
+            .expect("valid sandbox create");
+
+        // `update` by the proxy's mapping of the sandbox's profile (Q5).
+        let update = SecretRequestProposal {
+            v: 1,
+            mode: SecretRequestMode::Update,
+            kind: None,
+            title: None,
+            vault_id: None,
+            project_id: None,
+            target_item_id: Some(ItemId::generate()),
+            field: "api_key".into(),
+            placeholder: None,
+            setup_url: None,
+            base_url: None,
+            urls: Vec::new(),
+            notes: None,
+            proxy_proposal: None,
+        };
+        update.validate_for_sandbox().expect("valid sandbox update");
+        // Everything `validate` refuses is still refused.
+        let mut bad = update;
+        bad.title = Some("Fake Bank".into());
+        assert!(bad.validate_for_sandbox().is_err());
     }
 
     #[test]
@@ -1035,6 +1207,7 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            attach_sandbox: None,
         };
         decision.validate().expect("valid decision");
         let decision_bytes = serde_json::to_vec(&decision).expect("json");

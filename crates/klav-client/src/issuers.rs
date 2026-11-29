@@ -324,6 +324,12 @@ impl Unlocked {
             profiles: profiles.clone(),
             max_ttl_secs,
             max_live,
+            // The opt-in of ADR 0053 (Q3 (a)) is kept as signed: re-adding
+            // an issuer never turns it on or off.
+            secret_requests: proxy_payload
+                .issuers
+                .iter()
+                .any(|i| i.agent_id == issuer.id && i.secret_requests),
         };
         let mut proxy_next = proxy_payload.clone();
         proxy_next.issuers.retain(|i| i.agent_id != issuer.id);

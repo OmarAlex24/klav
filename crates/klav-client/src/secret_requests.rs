@@ -383,6 +383,7 @@ pub(crate) fn build_fulfillment_decision(
         item_id: in_grant.then_some(item.id),
         field: Some(field),
         proxy_profile,
+        attach_sandbox: None,
     };
     decision
         .validate()
@@ -734,6 +735,7 @@ impl Unlocked {
             item_id: None,
             field: None,
             proxy_profile: None,
+            attach_sandbox: None,
         };
         decision
             .validate()
@@ -843,6 +845,8 @@ mod tests {
             decided_at: None,
             decision: None,
             signature: None,
+            sandbox_id: None,
+            sandbox_label: None,
         };
         let (opened, setup) = open_and_check_proposal(&identity, account_id, &info).unwrap();
         assert_eq!(opened, proposal);
@@ -933,6 +937,8 @@ mod tests {
             decided_at: Some(decided_at),
             decision: Some(Blob::new(bytes)),
             signature: Some(Blob::new(sig.to_bytes().to_vec())),
+            sandbox_id: None,
+            sandbox_label: None,
         };
         let verified = verify_decision(identity.public(), &info).unwrap().unwrap();
         assert_eq!(verified, inside);

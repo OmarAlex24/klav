@@ -81,6 +81,12 @@ pub enum ErrorCode {
     /// a Postgres profile or SQL rules, and the account's `pg_guard` switch
     /// is off (400, ADR 0052 §10).
     PgGuardOff,
+    /// The request carries `sandbox` (a credential proxy asking for a
+    /// secret on behalf of a sandbox), a decision with `attach_sandbox`, or
+    /// a grant whose issuer may let its sandboxes request secrets (`v: 6`),
+    /// and the account's `sandbox_secret_requests` switch is off (400, ADR
+    /// 0053 §9).
+    SandboxSecretRequestsOff,
 }
 
 /// Body of every non-2xx JSON response.
