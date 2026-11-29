@@ -2263,6 +2263,21 @@ pub struct LogLine {
     /// signed it (ADR 0049 §6): who called, where a local client is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<klav_core::ids::SandboxId>,
+    /// The WebSocket tunnel a proxied call opened (ADR 0052 §3), as the
+    /// proxy signed it: only when its claims keep their rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<crate::agents::TunnelClaim>,
+}
+
+/// The tunnel an `agent.access` event's signed body names (ADR 0052 §3).
+fn tunnel_of(e: &AuditEvent) -> Option<crate::agents::TunnelClaim> {
+    let body = e
+        .agent_proof
+        .as_ref()
+        .filter(|_| e.action == "agent.access")
+        .and_then(|p| p.body.as_ref())?;
+    let req = serde_json::from_slice::<AccessRequest>(body.as_bytes()).ok()?;
+    crate::agents::tunnel_claim(req.permission, &req.claims, req.local_client.as_deref())
 }
 
 /// The sandbox an `agent.access` event's signed body names, when its MCP
@@ -2878,6 +2893,7 @@ impl Unlocked {
                 mcp_tool,
                 local_client,
                 sandbox: sandbox_of(e),
+                tunnel: tunnel_of(e),
             };
             if filter.keeps(&line) {
                 out.push(line);
@@ -3031,6 +3047,7 @@ mod tests {
     #[test]
     fn the_filters_of_a_line_and_the_status() {
         let mut line = LogLine {
+            tunnel: None,
             seq: 3,
             at: 1,
             actor: "cursor".into(),
@@ -5195,6 +5212,7 @@ mod tests {
     #[test]
     fn a_security_card_is_never_decided() {
         let view = |security: Option<String>| crate::agents::ApprovalView {
+            tunnel: None,
             id: ApprovalId::generate(),
             status: klav_proto::agent::ApprovalStatus::Pending,
             agent_id: AgentId::generate(),

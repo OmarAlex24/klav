@@ -870,6 +870,8 @@ fn approval_item(a: klav_client::agents::ApprovalView, names: &mcp::McpNames) ->
         .as_ref()
         .and_then(|_| names.profile(Some(a.agent_id), a.item_id));
     ApprovalItem {
+        tunnel_host: a.tunnel.as_ref().map(|t| t.host.clone()),
+        tunnel_path: a.tunnel.map(|t| t.path),
         mcp_tool: a.mcp_tool,
         mcp_profile,
         local_client: a.local_client,
@@ -1036,6 +1038,8 @@ impl KlavCore {
         // A new account starts with the MCP gateway on: nothing older is
         // on it yet (ADR 0049, amendment of 2026-11-27).
         self.runtime.block_on(unlocked.start_with_mcp_gateway());
+        // And with WebSocket tunnels on (ADR 0052 §10).
+        self.runtime.block_on(unlocked.start_with_proxy_tunnels());
         self.publish(unlocked);
         Ok(klav_client::kit::render(&kit).to_string())
     }

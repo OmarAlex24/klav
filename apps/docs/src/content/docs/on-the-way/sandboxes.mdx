@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode, the MCP gate and the iPhone panel are still on the way.</Aside>
+<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode with WebSocket tunnels, the MCP gate and the iPhone panel are still on the way.</Aside>
 
 This page is for agents that work in disposable sandboxes: what goes wrong when a sandbox holds your API tokens, and how a credential proxy keeps them out.
 
@@ -105,6 +105,14 @@ Each commit appears twice, once for each of its two images (`join`, which the en
 ### Still on the way
 
 Opening it beyond invited beta accounts, the price of that tier, and running both of its zones at once. Today one zone serves and the other is on standby.
+
+## WebSocket tunnels (on the way)
+
+Some tools open a WebSocket tunnel to the provider, such as `northflank forward` to reach a database. Klav is building a way to send those through the sandbox's `HTTPS_PROXY`, so the proxy adds the token to the tunnel's handshake and the sandbox still holds none.
+
+- **You name the tunnel hosts.** `klav proxy grant ITEM --tunnels --tunnel-host HOST` (or `--tunnels-ask`, to approve each tunnel) signs the exact hosts the token may go to. A wildcard host (`*.example.com`) gives the token to any name one level under it, so Klav marks it in red.
+- **Each tunnel is one approval and one log entry,** with its host and path, on the Mac, the iPhone and in `klav approval show`.
+- **Not ready yet:** the hand test that confirms which host Northflank sends tunnels to hasn't run, so the `northflank` preset fills in no tunnel host.
 
 ## What it won't solve
 

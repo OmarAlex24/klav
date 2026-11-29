@@ -18,12 +18,13 @@ use klav_core::model::preferences::{ProxyMode, ProxySetting};
 use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, MAX_TOOL_PATTERN_LEN, MAX_TOOL_PATTERNS_PER_PROFILE,
     MAX_TOOL_PATTERNS_PER_RULE, MAX_TOOL_RULES_PER_PROFILE, PathPrefix, Permission, Policy, Rule,
-    Scope, ToolPattern,
+    Scope, ToolPattern, TunnelHost, Upgrade,
 };
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AgentStatus, GRANT_PAYLOAD_VERSION_ITEMS, GRANT_PAYLOAD_VERSION_MCP, GrantPayload, GrantedItem,
-    LocalClient, McpHeader, McpProfile, ProxyProfile,
+    AgentStatus, GRANT_PAYLOAD_VERSION_ITEMS, GRANT_PAYLOAD_VERSION_MCP,
+    GRANT_PAYLOAD_VERSION_TUNNELS, GrantPayload, GrantedItem, LocalClient, MAX_TUNNEL_HOSTS,
+    MAX_TUNNEL_PATH_PREFIX, McpHeader, McpProfile, ProxyProfile, TunnelProfile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -140,6 +141,51 @@ pub struct ProxyCredentialSpec {
     /// bytes an older `klavd` takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpSpec>,
+    /// WebSocket tunnels (ADR 0052 §2, §5): the hosts a handshake may
+    /// reach and whether each one asks. Absent for every other profile,
+    /// so a spec without it is the bytes an older `klavd` takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<TunnelSpec>,
+}
+
+/// The path a tunnel handshake must be under when the spec names none:
+/// Northflank's `/tunnel/projects/…` (ADR 0052 §2).
+pub const DEFAULT_TUNNEL_PATH_PREFIX: &str = "/tunnel";
+
+/// What `--tunnels`, `--tunnels-ask` and `--tunnel-host` add to a profile
+/// (ADR 0052 §2, §5, Q4 (a)): exact hosts by default, each signed and shown
+/// in full; a `*.base` host matches exactly one label and is shown as a
+/// warning (T287).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunnelSpec {
+    /// 1–4 tunnel hosts, each exact or `*.base`.
+    pub hosts: Vec<String>,
+    /// The path a handshake must be under ([`DEFAULT_TUNNEL_PATH_PREFIX`]
+    /// when empty).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path_prefix: String,
+    /// Each handshake asks the person first (`--tunnels-ask`), instead of
+    /// going through (`--tunnels`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
+}
+
+/// What a device or a proxy older than WebSocket tunnels does once the
+/// account turns them on or the proxy holds its first tunnel profile (ADR
+/// 0052 §10), said before presence.
+pub const OLDER_CLIENTS_TUNNELS: &str = "This is the account's first tunnel profile or turns the account's WebSocket tunnels on. Devices with a Klav older than tunnels then fail to load their approvals list and report tampering in `klav log verify` as soon as a tunnel is approved or logged, and a klav-proxy older than them refuses the new grant and stops serving every profile until it is updated. Devices do not report their Klav version, so nothing can check this for you: update Klav on every device (apps, CLI and klavd) and klav-proxy first";
+
+/// Said when a tunnel grant turns the account's switch on and nothing on
+/// the account can be older than it: the switch still can't be turned off.
+pub const PROXY_TUNNELS_TURNS_ON: &str = "This also turns the account's WebSocket tunnels on, which can't be turned off. This device is the account's only one and nothing older than tunnels can break; a device you add later needs a Klav that knows them";
+
+/// The warning for a wildcard tunnel host (ADR 0052 §2, T287).
+#[must_use]
+pub fn wildcard_tunnel_warning(host: &str) -> String {
+    format!(
+        "tunnel host {host} is a wildcard: it matches any name one label under it, and if anyone else can get such a name (a customer app on a shared domain), the real token goes to them. Use exact hosts unless you know only the provider's own infrastructure serves there"
+    )
 }
 
 /// What makes a credential an MCP profile (ADR 0049 §2.1, §5.3): the
@@ -207,6 +253,7 @@ impl ProxyPreset {
             ask_methods: list(self.ask_methods),
             rate_per_minute: None,
             mcp: None,
+            tunnel: None,
         }
     }
 }
@@ -473,6 +520,16 @@ pub struct ProxyChangeView {
     /// device is updated. Absent from an older client: no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp_first: bool,
+    /// The account's `proxy_tunnels` switch is off and this grant turns it
+    /// on before it signs (ADR 0052 §10). Absent from an older client: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turns_proxy_tunnels_on: bool,
+    /// This writes a tunnel profile while the switch is off or the proxy's
+    /// grant is older than `v: 5`: older devices and proxies break
+    /// ([`OLDER_CLIENTS_TUNNELS`]), so it needs the person's word that
+    /// every device is updated. Absent from an older client: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tunnels_first: bool,
 }
 
 /// How the proxy's six words are checked on its first credential.
@@ -527,6 +584,11 @@ impl PreparedProxyChange {
         if self.view.mcp_first && !every_device_updated {
             return Err(ClientError::Invalid(format!(
                 "{OLDER_CLIENTS_MCP}, then run it again with --every-device-is-updated"
+            )));
+        }
+        if self.view.tunnels_first && !every_device_updated {
+            return Err(ClientError::Invalid(format!(
+                "{OLDER_CLIENTS_TUNNELS}, then run it again with --every-device-is-updated"
             )));
         }
         Ok(())
@@ -692,6 +754,60 @@ impl Unlocked {
             Err(ClientError::Api { status: 404, .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// The account's `proxy_tunnels` switch (ADR 0052 §10): `None` from a
+    /// server older than tunnels (it answers `404`).
+    pub async fn proxy_tunnels_state(&mut self) -> ClientResult<Option<bool>> {
+        let res = self
+            .authed(
+                reqwest::Method::GET,
+                "/v1/account/proxy-tunnels",
+                &crate::api::Body::Empty,
+            )
+            .await;
+        match res {
+            Ok(res) => {
+                let switch: klav_proto::agent::ProxyTunnelsSwitch = crate::api::json(res).await?;
+                Ok(Some(switch.proxy_tunnels))
+            }
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the account's `proxy_tunnels` switch is on. An older server
+    /// is refused with a message that says so.
+    pub async fn proxy_tunnels_switch(&mut self) -> ClientResult<bool> {
+        self.proxy_tunnels_state().await?.ok_or_else(|| {
+            ClientError::Invalid(
+                "this Klav server is older than WebSocket tunnels (ADR 0052): update the server before granting a tunnel profile".into(),
+            )
+        })
+    }
+
+    /// Whether the account may hold a Klav or a klav-proxy older than
+    /// WebSocket tunnels, which turning them on would break (ADR 0052 §10):
+    /// what [`Self::may_hold_older_than_mcp_gateway`] counts, and also Klav
+    /// Cloud's proxy, whose deployed image may predate tunnels (nothing
+    /// here can tell). Fails closed.
+    pub async fn may_hold_older_than_proxy_tunnels(&mut self) -> bool {
+        if self.may_hold_older_than_mcp_gateway().await {
+            return true;
+        }
+        !matches!(
+            self.read_preferences(),
+            Ok(PreferencesRead::Read(ref p)) if p.proxy().mode != ProxyMode::Klav
+        )
+    }
+
+    /// Turns a new account's `proxy_tunnels` switch on right after signing
+    /// up, as [`Self::start_with_mcp_gateway`] does for the gateway: the
+    /// account has no other device and no proxy yet. Best effort and
+    /// silent: an older server answers `404`.
+    pub async fn start_with_proxy_tunnels(&mut self) {
+        // Ignored: see above.
+        let _ = self.turn_proxy_tunnels_on().await;
     }
 
     /// The account's proxy setting, its agent and what it holds.
@@ -1008,6 +1124,29 @@ impl Unlocked {
         } else if turns_mcp_gateway_on {
             warnings.push(MCP_GATEWAY_TURNS_ON.to_owned());
         }
+        // WebSocket tunnels (ADR 0052 §10): the same gate, with the
+        // `proxy_tunnels` switch and a `v: 5` grant.
+        let (turns_proxy_tunnels_on, tunnels_first) = if profile.tunnel.is_some() {
+            let on = self.proxy_tunnels_switch().await?;
+            let proxy_v5 = grant
+                .payload
+                .as_ref()
+                .is_some_and(|p| p.v >= GRANT_PAYLOAD_VERSION_TUNNELS);
+            let first = (!on || !proxy_v5) && self.may_hold_older_than_proxy_tunnels().await;
+            (!on, first)
+        } else {
+            (false, false)
+        };
+        if tunnels_first {
+            warnings.push(OLDER_CLIENTS_TUNNELS.to_owned());
+        } else if turns_proxy_tunnels_on {
+            warnings.push(PROXY_TUNNELS_TURNS_ON.to_owned());
+        }
+        if let Some(tunnel) = &profile.tunnel {
+            for host in tunnel.hosts.iter().filter(|h| h.is_wildcard()) {
+                warnings.push(wildcard_tunnel_warning(&host.to_string()));
+            }
+        }
         if let Some(mcp) = &spec.mcp {
             warnings.extend(tool_warnings(mcp));
         }
@@ -1069,6 +1208,8 @@ impl Unlocked {
             local_clients_losing,
             turns_mcp_gateway_on,
             mcp_first,
+            turns_proxy_tunnels_on,
+            tunnels_first,
         };
         check_candidate(&grant, &request)?;
         Ok((
@@ -1146,6 +1287,8 @@ impl Unlocked {
                     local_clients_losing: Vec::new(),
                     turns_mcp_gateway_on: false,
                     mcp_first: false,
+                    turns_proxy_tunnels_on: false,
+                    tunnels_first: false,
                 },
                 request: ItemGrantRequest::default(),
                 profile: None,
@@ -1201,6 +1344,8 @@ impl Unlocked {
             local_clients_losing,
             turns_mcp_gateway_on: false,
             mcp_first: false,
+            turns_proxy_tunnels_on: false,
+            tunnels_first: false,
         };
         check_candidate(&grant, &request)?;
         Ok(PreparedProxyChange {
@@ -1242,6 +1387,11 @@ impl Unlocked {
         // profiles with tool calls refused until it is on.
         if view.turns_mcp_gateway_on {
             self.turn_mcp_gateway_on().await?;
+        }
+        // The same for tunnels: the server takes no `v: 5` grant without
+        // the switch (ADR 0052 §10).
+        if view.turns_proxy_tunnels_on {
+            self.turn_proxy_tunnels_on().await?;
         }
         self.grant_items_at(
             view.agent_id,
@@ -1683,8 +1833,7 @@ pub fn credential_profile(
             endpoint: m.endpoint.clone(),
             headers: m.headers.clone(),
         }),
-        // Tunnels come with `--tunnels` (ADR 0052, layer 7).
-        tunnel: None,
+        tunnel: spec.tunnel.as_ref().map(tunnel_profile).transpose()?,
     };
     let (upstream_host, _) = profile.upstream_host().ok_or_else(|| {
         ClientError::Invalid(format!(
@@ -1696,7 +1845,97 @@ pub fn credential_profile(
     if let Some(mcp) = &spec.mcp {
         rules.extend(tool_rules(item, &rules, mcp)?);
     }
+    if let (Some(tunnel), Some(spec_tunnel)) = (&profile.tunnel, &spec.tunnel) {
+        if spec.mcp.is_some() {
+            return Err(ClientError::Invalid(
+                "an MCP profile forwards only its endpoint, never a tunnel: drop --tunnels".into(),
+            ));
+        }
+        if let Some(host) = tunnel.hosts.iter().find(|h| h.matches(&upstream_host)) {
+            return Err(ClientError::Invalid(format!(
+                "tunnel host {host} names the upstream {upstream_host}: a tunnel host is never an API host"
+            )));
+        }
+        rules.push(tunnel_rule(item, tunnel, spec_tunnel.ask)?);
+    }
     Ok((profile, rules))
+}
+
+/// The tunnel part of a profile (ADR 0052 §2): 1–4 hosts, each once, and
+/// the path prefix in full.
+fn tunnel_profile(spec: &TunnelSpec) -> ClientResult<TunnelProfile> {
+    let mut hosts: Vec<TunnelHost> = Vec::new();
+    for text in &spec.hosts {
+        let text = text.trim().trim_end_matches('.').to_ascii_lowercase();
+        let host = TunnelHost::parse(&text)
+            .map_err(|e| ClientError::Invalid(format!("--tunnel-host: {e}")))?;
+        if host.to_string().len() > MAX_GRANT_HOST_LEN {
+            return Err(ClientError::Invalid(format!(
+                "--tunnel-host: a host takes at most {MAX_GRANT_HOST_LEN} characters, so the confirmation can show it in full"
+            )));
+        }
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    if hosts.is_empty() {
+        return Err(ClientError::Invalid(
+            "a tunnel needs at least one --tunnel-host: the exact host the provider sends the WebSocket to".into(),
+        ));
+    }
+    if hosts.len() > MAX_TUNNEL_HOSTS {
+        return Err(ClientError::Invalid(format!(
+            "a tunnel names at most {MAX_TUNNEL_HOSTS} hosts"
+        )));
+    }
+    let path = if spec.path_prefix.trim().is_empty() {
+        DEFAULT_TUNNEL_PATH_PREFIX
+    } else {
+        spec.path_prefix.trim()
+    };
+    let path_prefix = PathPrefix::parse(path)
+        .map_err(|e| ClientError::Invalid(format!("tunnel path prefix {path:?}: {e}")))?;
+    if path_prefix.as_str().len() > MAX_TUNNEL_PATH_PREFIX {
+        return Err(ClientError::Invalid(format!(
+            "the tunnel path prefix takes at most {MAX_TUNNEL_PATH_PREFIX} bytes"
+        )));
+    }
+    Ok(TunnelProfile {
+        hosts,
+        path_prefix,
+        idle_secs: None,
+        max_secs: None,
+    })
+}
+
+/// The one rule that lets a tunnel's handshakes through (ADR 0052 §3,
+/// §5): `GET` on the tunnel hosts under the prefix, with `upgrades:
+/// [websocket]`, allowed or asked.
+fn tunnel_rule(item: ItemId, tunnel: &TunnelProfile, ask: bool) -> ClientResult<Rule> {
+    let domains = tunnel
+        .hosts
+        .iter()
+        .map(|h| {
+            DomainPattern::parse(&h.to_string()).map_err(|e| ClientError::Invalid(e.to_string()))
+        })
+        .collect::<ClientResult<Vec<_>>>()?;
+    Ok(Rule {
+        permission: Permission::Proxy,
+        effect: if ask { Effect::Ask } else { Effect::Allow },
+        scope: Scope {
+            items: vec![item],
+            domains,
+            methods: vec![
+                HttpMethod::parse("GET").map_err(|e| ClientError::Invalid(e.to_string()))?,
+            ],
+            path_prefixes: vec![tunnel.path_prefix.clone()],
+            upgrades: vec![Upgrade::Websocket],
+            ..Scope::default()
+        },
+        expires_at: None,
+        once: false,
+        origin: None,
+    })
 }
 
 /// The tool rules of an MCP profile (ADR 0049 §5.3): one rule per effect
@@ -2566,6 +2805,134 @@ mod tests {
             ..McpSpec::default()
         };
         assert!(tool_warnings(&every)[0].contains("every tool through"));
+    }
+
+    fn tunnel_spec(hosts: &[&str], ask: bool) -> ProxyCredentialSpec {
+        ProxyCredentialSpec {
+            methods: vec!["GET".into()],
+            ask_methods: Vec::new(),
+            tunnel: Some(TunnelSpec {
+                hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+                path_prefix: String::new(),
+                ask,
+            }),
+            ..spec()
+        }
+    }
+
+    /// `--tunnels` signs one rule: `GET` with `upgrades: [websocket]` on
+    /// the tunnel hosts under `/tunnel`, allowed (or asked with
+    /// `--tunnels-ask`). It lets no plain call reach a tunnel host, and no
+    /// handshake reach the API host (ADR 0052 §3).
+    #[test]
+    fn tunnels_sign_one_upgrade_rule_on_their_hosts() {
+        let item = ItemId::generate();
+        for (ask, want) in [(false, Effect::Allow), (true, Effect::Ask)] {
+            let (profile, rules) =
+                credential_profile(item, &tunnel_spec(&["tunnel.example.net"], ask)).unwrap();
+            let tunnel = profile.tunnel.as_ref().expect("tunnel");
+            assert_eq!(tunnel.path_prefix.as_str(), DEFAULT_TUNNEL_PATH_PREFIX);
+            assert_eq!(tunnel.hosts.len(), 1);
+            let upgrade: Vec<&Rule> = rules.iter().filter(|r| r.scope.uses_upgrades()).collect();
+            assert_eq!(upgrade.len(), 1);
+            assert_eq!(upgrade[0].effect, want);
+            let policy = Policy {
+                rules: rules.clone(),
+                expires_at: None,
+            };
+            let handshake = |host: &str, path: &str| Request {
+                upgrade: Some(Upgrade::Websocket),
+                ..call(item, "GET", host, path)
+            };
+            assert_eq!(
+                evaluate(
+                    &policy,
+                    &handshake("tunnel.example.net", "/tunnel/projects/p")
+                )
+                .effect,
+                want
+            );
+            assert_eq!(
+                evaluate(&policy, &handshake("tunnel.example.net", "/other")).effect,
+                Effect::Deny
+            );
+            assert_eq!(
+                evaluate(&policy, &handshake("api.example.com", "/v1/x")).effect,
+                Effect::Deny
+            );
+            assert_eq!(
+                evaluate(
+                    &policy,
+                    &call(item, "GET", "tunnel.example.net", "/tunnel/x")
+                )
+                .effect,
+                Effect::Deny
+            );
+            assert_eq!(
+                evaluate(&policy, &call(item, "GET", "api.example.com", "/v1/x")).effect,
+                Effect::Allow
+            );
+        }
+    }
+
+    /// Hosts are checked before anything is signed: none, too many, the
+    /// upstream's, a bad one, or with an MCP profile.
+    #[test]
+    fn tunnel_hosts_are_refused_before_signing() {
+        let item = ItemId::generate();
+        let refused = |spec: ProxyCredentialSpec, says: &str| {
+            let err = credential_profile(item, &spec).unwrap_err().to_string();
+            assert!(err.contains(says), "{err}");
+        };
+        refused(tunnel_spec(&[], false), "at least one --tunnel-host");
+        refused(
+            tunnel_spec(
+                &[
+                    "a.example.net",
+                    "b.example.net",
+                    "c.example.net",
+                    "d.example.net",
+                    "e.example.net",
+                ],
+                false,
+            ),
+            "at most 4",
+        );
+        refused(
+            tunnel_spec(&["api.example.com"], false),
+            "never an API host",
+        );
+        refused(tunnel_spec(&["*.example.com"], false), "never an API host");
+        refused(tunnel_spec(&["not a host"], false), "--tunnel-host");
+        let mut mcp = tunnel_spec(&["tunnel.example.net"], false);
+        mcp.path_prefixes = vec!["/mcp".into()];
+        mcp.mcp = Some(McpSpec {
+            endpoint: "/mcp".into(),
+            tools_allow: vec!["get_*".into()],
+            ..McpSpec::default()
+        });
+        refused(mcp, "never a tunnel");
+        // The same host twice is one host.
+        let (profile, _) = credential_profile(
+            item,
+            &tunnel_spec(&["tunnel.example.net", "TUNNEL.example.net"], false),
+        )
+        .unwrap();
+        assert_eq!(profile.tunnel.unwrap().hosts.len(), 1);
+    }
+
+    /// A spec without `tunnel` serializes as before, so an older `klavd`
+    /// still takes it, and the warning for a wildcard names it.
+    #[test]
+    fn a_spec_without_tunnel_is_the_bytes_an_older_klavd_takes() {
+        let json = serde_json::to_value(spec()).unwrap();
+        assert!(json.get("tunnel").is_none(), "{json}");
+        let with = serde_json::to_value(tunnel_spec(&["t.example.net"], false)).unwrap();
+        assert_eq!(
+            with["tunnel"],
+            serde_json::json!({"hosts": ["t.example.net"]})
+        );
+        assert!(wildcard_tunnel_warning("*.example.net").contains("*.example.net is a wildcard"));
     }
 
     /// A re-grant keeps the clients on the profiles that stay MCP

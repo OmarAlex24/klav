@@ -69,7 +69,11 @@ pub(crate) const NORTHFLANK_LOGIN_CHECK: (&str, &str) = ("GET", "/v1/login");
 /// a placeholder token. The proxy drops any `Authorization` a tool sends
 /// and adds the real one: the placeholder never leaves the sandbox as a
 /// credential. `--override` replaces a `klav` context left by an earlier
-/// start.
+/// start. With mode (b) (ADR 0052 §5), the eval line also puts
+/// `~/.klav-forward/bin` first in `PATH`, so this line and every later
+/// `northflank` run through its shim: REST calls still go to
+/// `127.0.0.1` (skipped by `NO_PROXY`), and only WebSocket tunnels go
+/// through `HTTPS_PROXY`.
 pub(crate) const NORTHFLANK_SETUP: &str = "northflank login -n klav -t klav-placeholder --override --host \"$KLAV_FORWARD_NORTHFLANK_URL\"";
 
 /// The profile whose sandboxes get [`MAPLE_SETUP`]: the one the `maple`

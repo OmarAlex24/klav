@@ -998,6 +998,8 @@ final class AppModel: ObservableObject {
         // An MCP tool call's reason is fixed text, profile and tool (T140).
         let reason = McpWords.isToolCall(approval)
             ? McpWords.presenceReason(approval, lease: leaseMinutes > 0)
+            : TunnelWords.isTunnel(approval)
+            ? TunnelWords.presenceReason(approval, lease: leaseMinutes > 0)
             : String(localized: "Approve \(approval.agent)’s request")
         if approve, !(await confirmPresence(reason)) {
             throw RequestError.notConfirmed

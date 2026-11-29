@@ -269,6 +269,18 @@ pub(crate) enum Prompt<'a> {
     /// Turn the account's MCP gateway on (ADR 0049 §9). Nothing turns it
     /// off.
     McpGatewayOn,
+    /// Approve a WebSocket tunnel through the credential proxy (ADR 0052
+    /// §3): fixed text, the tunnel host (which the server matched against
+    /// the rules the person signed) and the item. Never the path, the
+    /// agent's words or the caller. `lease`: tunnels for a while.
+    Tunnel {
+        host: &'a str,
+        target: Option<&'a str>,
+        lease: bool,
+    },
+    /// Turn the account's WebSocket tunnels on (ADR 0052 §10). Nothing
+    /// turns them off.
+    ProxyTunnelsOn,
     /// Approve an agent or replace its grant, with its projects as
     /// `vault/project`.
     Grant {
@@ -343,6 +355,9 @@ pub(crate) enum Prompt<'a> {
         /// An MCP profile (ADR 0049 §5.3): its endpoint and tool rules,
         /// and whether this turns the account's MCP gateway on.
         mcp: Option<&'a McpShown>,
+        /// WebSocket tunnels (ADR 0052 §2): every host in full, wildcards
+        /// called out (T287).
+        tunnel: Option<&'a TunnelShown>,
     },
     /// Take `item` away from the credential proxy `agent`; that many
     /// sandbox issuers lose a profile.
@@ -751,6 +766,7 @@ impl Prompt<'_> {
                     issuers_losing,
                     issuers_keeping,
                     mcp,
+                    tunnel,
                 },
                 lang,
             ) => proxy_grant(
@@ -770,6 +786,7 @@ impl Prompt<'_> {
                 first_on_account,
                 (issuers_losing, issuers_keeping),
                 mcp,
+                tunnel,
             ),
             (
                 Prompt::ProxyIssuerAdd {
@@ -889,6 +906,17 @@ impl Prompt<'_> {
                 },
                 _,
             ) => mcp_tool(lang, profile, tool, lease),
+            (Prompt::Tunnel { host, target, lease }, _) => {
+                tunnel(lang, host, target.map(name), lease)
+            }
+            (Prompt::ProxyTunnelsOn, Lang::En) => {
+                "turn on WebSocket tunnels for your account, which Klav apps older than them can’t read"
+                    .to_owned()
+            }
+            (Prompt::ProxyTunnelsOn, Lang::Es) => {
+                "activar los túneles WebSocket en tu cuenta, que las apps de Klav anteriores a ellos no saben leer"
+                    .to_owned()
+            }
             (Prompt::McpGatewayOn, Lang::En) => {
                 "turn on the MCP gateway for your account, which Klav apps older than it can’t read"
                     .to_owned()
@@ -1142,6 +1170,27 @@ fn mcp_tool(lang: Lang, profile: Option<&str>, tool: &str, lease: bool) -> Strin
     }
 }
 
+/// A WebSocket tunnel's approval (ADR 0052 §3).
+fn tunnel(lang: Lang, host: &str, target: Option<String>, lease: bool) -> String {
+    let host = tail(host, MAX_RULE_PIECE);
+    match (lang, lease, target) {
+        (Lang::En, false, Some(t)) => format!("open one WebSocket tunnel to {host} with {t}"),
+        (Lang::En, false, None) => format!("open one WebSocket tunnel to {host}"),
+        (Lang::En, true, Some(t)) => {
+            format!("let WebSocket tunnels to {host} with {t} open for a while")
+        }
+        (Lang::En, true, None) => format!("let WebSocket tunnels to {host} open for a while"),
+        (Lang::Es, false, Some(t)) => format!("abrir un túnel WebSocket a {host} con {t}"),
+        (Lang::Es, false, None) => format!("abrir un túnel WebSocket a {host}"),
+        (Lang::Es, true, Some(t)) => {
+            format!("dejar que se abran durante un rato túneles WebSocket a {host} con {t}")
+        }
+        (Lang::Es, true, None) => {
+            format!("dejar que se abran durante un rato túneles WebSocket a {host}")
+        }
+    }
+}
+
 fn request(lang: Lang, agent: &str, permission: Permission, target: Option<String>) -> String {
     let target = target.unwrap_or_else(|| {
         match lang {
@@ -1198,6 +1247,78 @@ pub(crate) struct McpShown {
     /// This turns the account's MCP gateway on, or is the proxy's first
     /// MCP profile: older devices and proxies break.
     pub(crate) first: bool,
+}
+
+/// What a profile's grant signs about WebSocket tunnels (ADR 0052 §2–§3),
+/// for the presence dialog.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct TunnelShown {
+    /// The tunnel hosts, each in full (`klav-client` caps them at 4).
+    pub(crate) hosts: Vec<String>,
+    /// The path a handshake must be under.
+    pub(crate) path: String,
+    /// Each handshake asks first.
+    pub(crate) ask: bool,
+    /// This turns the account's tunnels on, or is the proxy's first
+    /// tunnel profile: older devices and proxies break.
+    pub(crate) first: bool,
+}
+
+/// The tunnel part of a grant's dialog: hosts in full, a wildcard said
+/// in capitals (T287).
+fn tunnel_part(lang: Lang, t: &TunnelShown) -> String {
+    let mark = match lang {
+        Lang::En => " (WILDCARD)",
+        Lang::Es => " (COMODÍN)",
+    };
+    let mut wild = false;
+    let hosts: Vec<String> = t
+        .hosts
+        .iter()
+        .map(|h| {
+            let h = clean(h, MAX_RULE_PIECE);
+            if h.starts_with("*.") {
+                wild = true;
+                format!("{h}{mark}")
+            } else {
+                h
+            }
+        })
+        .collect();
+    let path = clean(&t.path, MAX_RULE_PIECE);
+    let mut text = match lang {
+        Lang::En => format!(
+            ". WebSocket tunnels to {} under {path}, {}",
+            hosts.join(", "),
+            if t.ask {
+                "asking you first for each"
+            } else {
+                "each one allowed"
+            }
+        ),
+        Lang::Es => format!(
+            ". Túneles WebSocket a {} bajo {path}, {}",
+            hosts.join(", "),
+            if t.ask {
+                "preguntándote antes por cada uno"
+            } else {
+                "todos permitidos"
+            }
+        ),
+    };
+    if wild {
+        text.push_str(match lang {
+            Lang::En => ". Any name one label under a wildcard gets the token",
+            Lang::Es => ". Cualquier nombre un nivel debajo de un comodín recibe el token",
+        });
+    }
+    if t.first {
+        text.push_str(match lang {
+            Lang::En => ". This turns your account's tunnels on: devices and klav-proxy without the latest Klav fail their approvals and log checks",
+            Lang::Es => ". Esto enciende los túneles de tu cuenta: los dispositivos y el klav-proxy sin la última versión de Klav fallan al cargar aprobaciones y al verificar el registro",
+        });
+    }
+    text
 }
 
 /// Most tool patterns of one effect the dialog names; the rest are
@@ -1407,6 +1528,7 @@ fn proxy_grant(
     first_on_account: bool,
     (issuers_losing, issuers_keeping): (usize, usize),
     mcp: Option<&McpShown>,
+    tunnel: Option<&TunnelShown>,
 ) -> String {
     let join = |list: &[String]| {
         list.iter()
@@ -1464,6 +1586,9 @@ fn proxy_grant(
             if let Some(mcp) = mcp {
                 text.push_str(&mcp_part(lang, mcp));
             }
+            if let Some(tunnel) = tunnel {
+                text.push_str(&tunnel_part(lang, tunnel));
+            }
             text.push_str(". The agent never sees its value");
             text.push_str(&issuers_lose(lang, issuers_losing));
             text.push_str(&issuers_keep(lang, issuers_keeping));
@@ -1482,6 +1607,9 @@ fn proxy_grant(
             let mut text = format!("{who} use {item} con {host}{how}: {methods}, en {paths}");
             if let Some(mcp) = mcp {
                 text.push_str(&mcp_part(lang, mcp));
+            }
+            if let Some(tunnel) = tunnel {
+                text.push_str(&tunnel_part(lang, tunnel));
             }
             text.push_str(". El agente nunca ve su valor");
             text.push_str(&issuers_lose(lang, issuers_losing));
@@ -2196,6 +2324,7 @@ mod tests {
             issuers_losing: 0,
             issuers_keeping: 0,
             mcp: None,
+            tunnel: None,
         };
         let v1 = ["/v1/projects".to_owned()];
         let narrow = grant(nf, &get, &[], &v1, None, false);
@@ -2234,6 +2363,7 @@ mod tests {
             issuers_losing: 0,
             issuers_keeping: 0,
             mcp: None,
+            tunnel: None,
         };
         assert_eq!(
             unusual.reason(Lang::En, None),
@@ -2331,6 +2461,7 @@ mod tests {
             issuers_losing: 0,
             issuers_keeping: 0,
             mcp: None,
+            tunnel: None,
         };
         assert!(!tricky.reason(Lang::En, None).contains('\u{202E}'));
         assert_eq!(
@@ -2470,6 +2601,7 @@ mod tests {
                 issuers_losing: issuers,
                 issuers_keeping: issuers,
                 mcp: None,
+                tunnel: None,
             };
             // The longest source in each language.
             (
@@ -2482,6 +2614,152 @@ mod tests {
         };
         assert_eq!(form(Some(&words), true, 0), (793, 832), "a pending proxy");
         assert_eq!(form(None, false, usize::MAX), (749, 784), "with issuers");
+    }
+
+    /// A grant with tunnels names every tunnel host, the prefix and allow
+    /// or ask, and calls a wildcard out (T287), in both languages; the
+    /// approval of one tunnel is fixed text with its host and item.
+    #[test]
+    fn tunnels_are_said_in_full_and_wildcards_called_out() {
+        let get = ["GET".to_owned()];
+        let root = ["/".to_owned()];
+        let nf = ItemShown {
+            title: "Northflank",
+            place: "Personal/Infra",
+            site: None,
+        };
+        let tunnel = TunnelShown {
+            hosts: vec!["t1.example.net".into(), "*.example.org".into()],
+            path: "/tunnel".into(),
+            ask: true,
+            first: false,
+        };
+        let prompt = Prompt::ProxyGrant {
+            agent: "klav-proxy",
+            item: nf,
+            host: "api.northflank.com",
+            port: None,
+            header: None,
+            field: None,
+            allowed: &get,
+            asked: &[],
+            paths: &root,
+            words: None,
+            first_on_account: false,
+            issuers_losing: 0,
+            issuers_keeping: 0,
+            mcp: None,
+            tunnel: Some(&tunnel),
+        };
+        let en = prompt.reason(Lang::En, None);
+        assert!(
+            en.contains(". WebSocket tunnels to t1.example.net, *.example.org (WILDCARD) under /tunnel, asking you first for each. Any name one label under a wildcard gets the token. The agent never sees its value"),
+            "{en}"
+        );
+        let es = prompt.reason(Lang::Es, None);
+        assert!(
+            es.contains(". Túneles WebSocket a t1.example.net, *.example.org (COMODÍN) bajo /tunnel, preguntándote antes por cada uno. Cualquier nombre un nivel debajo de un comodín recibe el token. El agente nunca ve su valor"),
+            "{es}"
+        );
+        let exact = TunnelShown {
+            hosts: vec!["t1.example.net".into()],
+            ask: false,
+            first: true,
+            ..tunnel.clone()
+        };
+        let prompt = match prompt {
+            Prompt::ProxyGrant {
+                agent,
+                item,
+                host,
+                port,
+                header,
+                field,
+                allowed,
+                asked,
+                paths,
+                words,
+                first_on_account,
+                issuers_losing,
+                issuers_keeping,
+                mcp,
+                ..
+            } => Prompt::ProxyGrant {
+                agent,
+                item,
+                host,
+                port,
+                header,
+                field,
+                allowed,
+                asked,
+                paths,
+                words,
+                first_on_account,
+                issuers_losing,
+                issuers_keeping,
+                mcp,
+                tunnel: Some(&exact),
+            },
+            _ => unreachable!(),
+        };
+        let en = prompt.reason(Lang::En, None);
+        assert!(
+            en.contains("under /tunnel, each one allowed. This turns your account's tunnels on"),
+            "{en}"
+        );
+        assert!(!en.contains("WILDCARD") && !en.contains("wildcard"), "{en}");
+        assert!(
+            prompt
+                .reason(Lang::Es, None)
+                .contains("todos permitidos. Esto enciende los túneles")
+        );
+        let once = Prompt::Tunnel {
+            host: "t1.example.net",
+            target: Some("Northflank"),
+            lease: false,
+        };
+        assert_eq!(
+            once.reason(Lang::En, None),
+            "open one WebSocket tunnel to t1.example.net with “Northflank”"
+        );
+        assert_eq!(
+            once.reason(Lang::Es, None),
+            "abrir un túnel WebSocket a t1.example.net con «Northflank»"
+        );
+        let lease = Prompt::Tunnel {
+            host: "t1.example.net",
+            target: None,
+            lease: true,
+        };
+        assert_eq!(
+            lease.reason(Lang::En, None),
+            "let WebSocket tunnels to t1.example.net open for a while"
+        );
+        assert_eq!(
+            Prompt::ProxyTunnelsOn.reason(Lang::Es, None),
+            "activar los túneles WebSocket en tu cuenta, que las apps de Klav anteriores a ellos no saben leer"
+        );
+    }
+
+    /// The longest tunnel part: four hosts of the longest a grant takes,
+    /// all wildcards, plus the switch, in both languages.
+    #[test]
+    fn the_longest_tunnel_part() {
+        let host = format!("*.{}.com", "h".repeat(60));
+        let t = TunnelShown {
+            hosts: vec![host; 4],
+            path: "p".repeat(32),
+            ask: true,
+            first: true,
+        };
+        assert_eq!(
+            (
+                tunnel_part(Lang::En, &t).chars().count(),
+                tunnel_part(Lang::Es, &t).chars().count()
+            ),
+            (577, 629)
+        );
     }
 
     /// Each issuer sentence of a grant, in both languages, one and many.
@@ -2509,6 +2787,7 @@ mod tests {
             issuers_losing: losing,
             issuers_keeping: keeping,
             mcp: None,
+            tunnel: None,
         };
         let base_en = "let your credential proxy “klav-proxy” use “Northflank” (in “Personal/Infra”) with api.northflank.com: GET, on /v1. The agent never sees its value";
         let base_es = "dejar que tu proxy de credenciales «klav-proxy» use «Northflank» (en «Personal/Infra») con api.northflank.com: GET, en /v1. El agente nunca ve su valor";

@@ -35,6 +35,10 @@ struct ShareDraft: Equatable {
     var prefix = "Bearer "
     var methods: [String: MethodUse] = ["GET": .through]
     var paths = "/"
+    /// WebSocket tunnels (ADR 0052 §2, §5): off, each handshake goes
+    /// through, or each asks first; and the hosts, comma-separated.
+    var tunnels: MethodUse = .off
+    var tunnelHosts = ""
 
     /// The methods a custom profile offers, in this order.
     static let methodNames = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -43,12 +47,22 @@ struct ShareDraft: Equatable {
     static let maxMethods = 4
     /// Most path prefixes (`MAX_GRANT_PATHS`).
     static let maxPaths = 3
+    /// Most tunnel hosts (`MAX_TUNNEL_HOSTS`).
+    static let maxTunnelHosts = 4
 
     /// Only these two have a main secret the proxy knows.
     static func hasMainSecret(_ kind: Kind) -> Bool { kind == .login || kind == .apiKey }
 
     var pathList: [String] {
         paths.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The tunnel hosts to sign: none while tunnels are off.
+    var tunnelHostList: [String] {
+        guard tunnels != .off else { return [] }
+        return tunnelHosts.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty }
     }
 
     func methods(_ use: MethodUse) -> [String] {
@@ -66,6 +80,8 @@ struct ShareDraft: Equatable {
             // Only where the sheet asks for it: a field typed for Custom and
             // left behind is never signed with a preset.
             if let kind, !Self.hasMainSecret(kind), !field.isEmpty { spec.field = field }
+            spec.tunnelHosts = tunnelHostList
+            spec.tunnelsAsk = tunnels == .asks
             return spec
         case .custom:
             return ProxyGrantSpecInput(
@@ -73,7 +89,8 @@ struct ShareDraft: Equatable {
                 upstream: upstream.trimmingCharacters(in: .whitespaces),
                 header: header.trimmingCharacters(in: .whitespaces).lowercased(),
                 prefix: prefix, field: field.isEmpty ? nil : field,
-                methods: methods(.through), askMethods: methods(.asks), pathPrefixes: pathList)
+                methods: methods(.through), askMethods: methods(.asks), pathPrefixes: pathList,
+                tunnelHosts: tunnelHostList, tunnelsAsk: tunnels == .asks)
         }
     }
 
@@ -81,6 +98,15 @@ struct ShareDraft: Equatable {
     func problem(presets: [ProxyPresetInfo], kind: Kind?) -> String? {
         if let kind, !Self.hasMainSecret(kind), field.trimmingCharacters(in: .whitespaces).isEmpty {
             return String(localized: "This item is neither a login nor an API key, so name the field that holds the value.")
+        }
+        if tunnels != .off {
+            let hosts = tunnelHostList
+            if hosts.isEmpty {
+                return String(localized: "Name the host the provider sends WebSocket tunnels to.")
+            }
+            if hosts.count > Self.maxTunnelHosts {
+                return String(localized: "A profile carries at most 4 tunnel hosts.")
+            }
         }
         guard how == .custom else { return nil }
         let name = profile.trimmingCharacters(in: .whitespaces)
@@ -236,7 +262,22 @@ struct SharedCredentialsBlock: View {
                                     .font(.mono(11)).foregroundStyle(Palette.gris)
                                     .lineLimit(1).truncationMode(.middle)
                             }
-                            .padding(.horizontal, 12).padding(.vertical, 9)
+                            .padding(.horizontal, 12).padding(.top, 9)
+                            .padding(.bottom, row.tunnelHosts.isEmpty ? 9 : 2)
+                            if !row.tunnelHosts.isEmpty {
+                                // Its WebSocket tunnel hosts (ADR 0052 §2),
+                                // a wildcard in red (T287).
+                                HStack(spacing: 6) {
+                                    Text("Tunnels").font(.ui(11.5)).foregroundStyle(Palette.gris)
+                                    ForEach(row.tunnelHosts, id: \.host) { t in
+                                        Text(verbatim: t.host).font(.mono(11))
+                                            .foregroundStyle(t.wildcard ? Palette.rojo : Palette.gris)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .lineLimit(1)
+                                .padding(.horizontal, 12).padding(.bottom, 9)
+                            }
                         }
                     }
                 }
@@ -338,10 +379,63 @@ struct ShareCredentialSheet: View {
             }
             .padding(.top, 14)
         }
+        tunnelsSection.padding(.top, 24)
         if chosen != nil, let why = draft.problem(presets: presets, kind: chosen?.kind) {
             Text(verbatim: why).font(.ui(12.5)).foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
+        }
+    }
+
+    /// WebSocket tunnels (ADR 0052 §2, §5): off by default; the hosts are
+    /// the person's to type, exact by default, each wildcard in red (T287).
+    @ViewBuilder
+    private var tunnelsSection: some View {
+        SectionLabel("WebSocket tunnels").padding(.bottom, 8)
+        FieldBlock {
+            HStack(alignment: .top, spacing: 10) {
+                Text("Tunnels through the sandbox’s HTTPS proxy, such as northflank forward. Off unless you turn them on.")
+                    .font(.ui(12)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                MethodChoice(use: $draft.tunnels)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+        }
+        if draft.tunnels != .off {
+            labelled("Tunnel hosts") {
+                input($draft.tunnelHosts, key: "tunnelHosts", prompt: "tunnel.example.com")
+            }
+            .padding(.top, 12)
+            Text("Exact hosts, separated by commas. The token goes only to these hosts, under /tunnel.")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+            tunnelHostsList(draft.tunnelHostList.map { ($0, TunnelWords.isWildcard($0)) })
+        }
+    }
+
+    /// Each host on its own line, a wildcard in red with what it means.
+    @ViewBuilder
+    private func tunnelHostsList(_ hosts: [(String, Bool)]) -> some View {
+        if !hosts.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(hosts, id: \.0) { host, wildcard in
+                    HStack(spacing: 6) {
+                        Text(verbatim: host).font(.mono(12.5))
+                            .foregroundStyle(wildcard ? Palette.rojo : Palette.tinta)
+                        if wildcard {
+                            Text("Wildcard").font(.ui(11, .medium)).foregroundStyle(Palette.rojo)
+                        }
+                    }
+                }
+                if hosts.contains(where: { $0.1 }) {
+                    Text(verbatim: TunnelWords.wildcardWarning)
+                        .font(.ui(12)).foregroundStyle(Palette.rojo)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 8)
         }
     }
 
@@ -513,8 +607,27 @@ struct ShareCredentialSheet: View {
             }
             Rule()
             line("Paths", p.pathPrefixes.joined(separator: ", "), mono: true)
+            if !p.tunnelHosts.isEmpty {
+                Rule()
+                line("Tunnels", TunnelWords.use(ask: p.tunnelsAsk))
+                Rule()
+                line("Tunnel path", p.tunnelPath ?? "", mono: true)
+                Rule()
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("Tunnel hosts").font(.ui(12.5)).foregroundStyle(Palette.gris).frame(width: 104, alignment: .leading)
+                    tunnelHostsList(p.tunnelHosts.map { ($0.host, $0.wildcard) }).padding(.top, -8)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+            }
         }
         .padding(.top, 20)
+        if p.turnsProxyTunnelsOn {
+            Text("This also turns WebSocket tunnels on for your account. They can’t be turned off.")
+                .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 14)
+        }
 
         if p.replaces {
             Notice(text: String(localized: "The proxy already holds this item. This replaces how it’s used."), tone: .info)
@@ -530,9 +643,15 @@ struct ShareCredentialSheet: View {
         }
         if p.needsEveryDeviceUpdated {
             VStack(alignment: .leading, spacing: 8) {
-                Text("This is the first credential your account shares one by one. Devices with an older Klav then stop listing agents and loading requests, for good, and they don’t report their version, so Klav can’t check them for you.")
-                    .font(.ui(13)).foregroundStyle(Palette.tinta)
-                    .fixedSize(horizontal: false, vertical: true)
+                if p.tunnelHosts.isEmpty {
+                    Text("This is the first credential your account shares one by one. Devices with an older Klav then stop listing agents and loading requests, for good, and they don’t report their version, so Klav can’t check them for you.")
+                        .font(.ui(13)).foregroundStyle(Palette.tinta)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Devices and klav-proxy with a Klav older than tunnels then fail to load approvals and to check the log, and a klav-proxy that old stops serving until it’s updated. Devices don’t report their version, so Klav can’t check them for you.")
+                        .font(.ui(13)).foregroundStyle(Palette.tinta)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 CheckRow(state: everyDeviceUpdated ? .on : .off,
                          label: String(localized: "Klav is updated on every device: apps, CLI and klavd"),
                          action: { everyDeviceUpdated.toggle() }) {
@@ -640,6 +759,10 @@ struct ShareCredentialSheet: View {
                     draft.upstream = "https://api.cloudflare.com"
                     draft.methods = ["GET": .through, "POST": .through, "DELETE": .asks]
                     draft.paths = "/client/v4"
+                }
+                if Snapshot.shareTunnels {
+                    draft.tunnels = .through
+                    draft.tunnelHosts = "tunnel.example.net, *.tunnels.example.org"
                 }
                 if Snapshot.reviewShare { await review() }
             }

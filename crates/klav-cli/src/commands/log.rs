@@ -180,6 +180,18 @@ fn mcp_what(
     if l.permission.as_deref() != Some("proxy") {
         return None;
     }
+    if let Some(t) = &l.tunnel {
+        // A WebSocket tunnel (ADR 0052 §3): one handshake, as signed.
+        let mut text = format!(
+            "WebSocket tunnel {}{} (via proxy, according to the proxy)",
+            t.host, t.path
+        );
+        if let Some(o) = &l.outcome {
+            text.push_str(" → ");
+            text.push_str(o);
+        }
+        return Some(text);
+    }
     let profile = l.item_id.and_then(|i| profiles.get(&i));
     if l.mcp_tool.is_none() && profile.is_none() {
         return None;
@@ -427,6 +439,7 @@ mod tests {
 
     fn line(action: &str, by_agent: bool, agent_name: Option<&str>) -> LogLine {
         LogLine {
+            tunnel: None,
             seq: 1,
             at: 1,
             actor: if by_agent { "bot" } else { "you" }.into(),
@@ -523,5 +536,23 @@ mod tests {
         assert!(mcp_what(&l, &Default::default()).is_none());
         l.permission = Some("fill".into());
         assert!(mcp_what(&l, &profiles).is_none());
+    }
+
+    /// ADR 0052 §3: a tunnel's handshake reads as one line with its host
+    /// and path, as the proxy signed them.
+    #[test]
+    fn a_tunnel_reads_with_its_host_and_path() {
+        let mut l = line("agent.access", true, Some("klav-proxy"));
+        l.permission = Some("proxy".into());
+        l.outcome = Some("allow".into());
+        l.tunnel = Some(klav_client::agents::TunnelClaim {
+            upgrade: "websocket".into(),
+            host: "t1.example.net".into(),
+            path: "/tunnel/x".into(),
+        });
+        assert_eq!(
+            mcp_what(&l, &Default::default()).unwrap(),
+            "WebSocket tunnel t1.example.net/tunnel/x (via proxy, according to the proxy) → allow"
+        );
     }
 }

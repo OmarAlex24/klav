@@ -465,6 +465,7 @@ pub(crate) fn carries_password(request: &Request) -> bool {
         | Request::ProxyRevoke { password, .. }
         | Request::ProxyIssuerAdd { password, .. }
         | Request::ProxyIssuerRemove { password, .. }
+        | Request::ProxyTunnelsOn { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password, .. }
         | Request::GeneratedValue { password, .. }
@@ -1698,6 +1699,40 @@ impl DaemonEngine {
         password: Option<String>,
     ) -> KlavResult<bool> {
         self.call(Request::McpGatewayOn {
+            every_device_updated,
+            password: password.map(SecretText::new),
+        })
+    }
+
+    /// The account's WebSocket tunnels switch (ADR 0052 §10): `on` is
+    /// `None` from a server older than tunnels, and turning it on needs
+    /// «update every device first» when the account may hold an older
+    /// device or proxy (a `klavd` older than that check says it does).
+    pub fn proxy_tunnels(&self) -> KlavResult<crate::proxy_grant::ProxyTunnelsInfo> {
+        let on: Option<bool> = self
+            .call_new::<Option<bool>>(Request::ProxyTunnels)?
+            .flatten();
+        let needs_update_warning = on == Some(false)
+            && self
+                .call_new::<bool>(Request::ProxyTunnelsOlder)?
+                .unwrap_or(true);
+        Ok(crate::proxy_grant::ProxyTunnelsInfo {
+            on,
+            needs_update_warning,
+        })
+    }
+
+    /// Turns the account's WebSocket tunnels on (ADR 0052 §10), after the
+    /// sheet's «update every device first» when
+    /// `ProxyTunnelsInfo::needs_update_warning`: `every_device_updated` is
+    /// that acknowledgement, and `klavd` checks again. Asks for Touch ID
+    /// unless `password`, and unless already on. Nothing turns it off.
+    pub fn turn_proxy_tunnels_on_with_password(
+        &self,
+        every_device_updated: bool,
+        password: Option<String>,
+    ) -> KlavResult<bool> {
+        self.call(Request::ProxyTunnelsOn {
             every_device_updated,
             password: password.map(SecretText::new),
         })

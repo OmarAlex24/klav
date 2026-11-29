@@ -1510,9 +1510,10 @@ fn wants(
     profiles: &std::collections::HashMap<klav_core::ids::ItemId, String>,
 ) -> String {
     let permission = klav_sdk::session::permission_name(a.permission);
-    match &a.mcp_tool {
-        Some(tool) => format!("{permission} {} · {tool}", profile_of(a, profiles)),
-        None => permission,
+    match (&a.mcp_tool, &a.tunnel) {
+        (Some(tool), _) => format!("{permission} {} · {tool}", profile_of(a, profiles)),
+        (None, Some(t)) => format!("{permission} WebSocket tunnel {}{}", t.host, t.path),
+        (None, None) => permission,
     }
 }
 
@@ -1576,6 +1577,16 @@ fn approval_lines(
         lines.push(format!("  tool:    {tool}   (according to the MCP server)"));
         lines.push(
             "  args:    not shown. Approving once binds these exact arguments; --for lets this tool run with any arguments for that long".to_owned(),
+        );
+    }
+    if let Some(t) = &a.tunnel {
+        // ADR 0052 §3: one handshake, the proxy's word of where.
+        lines.push(format!(
+            "  tunnel:  WebSocket to {}{}   (according to the proxy)",
+            t.host, t.path
+        ));
+        lines.push(
+            "  covers:  approving once opens this one tunnel; --for lets tunnels to this host open for that long".to_owned(),
         );
     }
     lines.push(format!("  on:      {}", a.target));
@@ -1895,6 +1906,7 @@ mod tests {
 
     fn mcp_view(security: Option<String>) -> ApprovalView {
         ApprovalView {
+            tunnel: None,
             id: klav_core::ids::ApprovalId::generate(),
             status: klav_proto::agent::ApprovalStatus::Pending,
             agent_id: klav_core::ids::AgentId::generate(),
@@ -1960,5 +1972,33 @@ mod tests {
             "{lines:?}"
         );
         assert!(refuse_security(&card).is_err());
+    }
+
+    /// ADR 0052 §3: a WebSocket tunnel's card names the host and path as
+    /// the proxy's word, and what "once" and `--for` cover.
+    #[test]
+    fn a_tunnel_approval_card_says_host_and_path() {
+        let mut view = mcp_view(None);
+        view.mcp_tool = None;
+        view.local_client = None;
+        view.tunnel = Some(klav_client::agents::TunnelClaim {
+            upgrade: "websocket".into(),
+            host: "t1.example.net".into(),
+            path: "/tunnel/projects/p".into(),
+        });
+        let lines = approval_lines(&view, &Default::default());
+        for shown in [
+            "  tunnel:  WebSocket to t1.example.net/tunnel/projects/p   (according to the proxy)",
+            "approving once opens this one tunnel",
+        ] {
+            assert!(
+                lines.iter().any(|l| l.contains(shown)),
+                "{shown}: {lines:?}"
+            );
+        }
+        assert_eq!(
+            wants(&view, &Default::default()),
+            "proxy WebSocket tunnel t1.example.net/tunnel/projects/p"
+        );
     }
 }

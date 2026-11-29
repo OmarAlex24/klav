@@ -1584,12 +1584,42 @@
         }
       }
     },
+    "A profile carries at most 4 tunnel hosts.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un perfil admite como mucho 4 hosts de túnel."
+          }
+        }
+      }
+    },
+    "A wildcard gives the token to any name one level under it. If anyone else can get such a name, like an app on a shared domain, the token reaches them. Use exact hosts unless only the provider’s own servers live there.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un comodín le entrega el token a cualquier nombre un nivel por debajo. Si alguien más puede conseguir uno de esos nombres, como una app en un dominio compartido, el token le llega. Usa hosts exactos salvo que ahí solo vivan los servidores del propio proveedor."
+          }
+        }
+      }
+    },
     "An item this Mac no longer sees": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Un elemento que esta Mac ya no ve"
+          }
+        }
+      }
+    },
+    "Approve once opens this one tunnel. Approve 15 min lets tunnels to this host open for 15 minutes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«Aprobar una vez» abre solo este túnel. «Aprobar 15 min» deja que se abran túneles a este host durante 15 minutos."
           }
         }
       }
@@ -1670,6 +1700,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "A tu medida"
+          }
+        }
+      }
+    },
+    "Devices and klav-proxy with a Klav older than tunnels then fail to load approvals and to check the log, and a klav-proxy that old stops serving until it’s updated. Devices don’t report their version, so Klav can’t check them for you.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los dispositivos y el klav-proxy con un Klav anterior a los túneles dejarán de cargar aprobaciones y de verificar el registro, y un klav-proxy así de viejo deja de servir hasta que lo actualices. Los dispositivos no informan su versión, así que Klav no puede revisarlos por ti."
+          }
+        }
+      }
+    },
+    "Each one asks you first": {
+      "comment": "WebSocket tunnels: each handshake asks",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cada uno te pregunta antes"
+          }
+        }
+      }
+    },
+    "Each one goes through": {
+      "comment": "WebSocket tunnels: each handshake is allowed",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cada uno pasa sin preguntar"
+          }
+        }
+      }
+    },
+    "Exact hosts, separated by commas. The token goes only to these hosts, under /tunnel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hosts exactos, separados por comas. El token solo va a estos hosts, bajo /tunnel."
           }
         }
       }
@@ -1785,6 +1857,17 @@
         }
       }
     },
+    "Let WebSocket tunnels to %@ open for 15 minutes": {
+      "comment": "Face ID reason: approve tunnels to a host for a while",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que se abran túneles WebSocket a %@ durante 15 minutos"
+          }
+        }
+      }
+    },
     "Loading your vault…": {
       "localizations": {
         "es": {
@@ -1811,6 +1894,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribe la cabecera en la que va el valor."
+          }
+        }
+      }
+    },
+    "Name the host the provider sends WebSocket tunnels to.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe el host al que el proveedor manda los túneles WebSocket."
           }
         }
       }
@@ -1881,6 +1974,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir en Klav"
+          }
+        }
+      }
+    },
+    "Open one WebSocket tunnel to %@": {
+      "comment": "Face ID reason: approve one tunnel to a host",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir un túnel WebSocket a %@"
+          }
+        }
+      }
+    },
+    "opened a WebSocket tunnel to %@": {
+      "comment": "Activity: what an agent did, after its name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "abrió un túnel WebSocket a %@"
           }
         }
       }
@@ -2045,6 +2160,16 @@
         }
       }
     },
+    "This also turns WebSocket tunnels on for your account. They can’t be turned off.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto también activa los túneles WebSocket en tu cuenta, y no se pueden desactivar."
+          }
+        }
+      }
+    },
     "This API key has no value to copy yet.": {
       "localizations": {
         "es": {
@@ -2105,6 +2230,46 @@
         }
       }
     },
+    "Tunnel hosts": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hosts de túnel"
+          }
+        }
+      }
+    },
+    "Tunnel path": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ruta del túnel"
+          }
+        }
+      }
+    },
+    "Tunnels": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túneles"
+          }
+        }
+      }
+    },
+    "Tunnels through the sandbox’s HTTPS proxy, such as northflank forward. Off unless you turn them on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túneles por el proxy HTTPS del sandbox, como northflank forward. Apagados salvo que los actives."
+          }
+        }
+      }
+    },
     "Waiting for its first credential. You’ll compare its 6 words when you share one.": {
       "localizations": {
         "es": {
@@ -2115,12 +2280,44 @@
         }
       }
     },
+    "WebSocket tunnel to %@ (according to the proxy)": {
+      "comment": "An approval card's line for a WebSocket tunnel: host and path",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túnel WebSocket a %@ (según el proxy)"
+          }
+        }
+      }
+    },
+    "WebSocket tunnels": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túneles WebSocket"
+          }
+        }
+      }
+    },
     "Where calls go": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Adónde van las llamadas"
+          }
+        }
+      }
+    },
+    "Wildcard": {
+      "comment": "A tunnel host written as *.base",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comodín"
           }
         }
       }

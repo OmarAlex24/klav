@@ -47,6 +47,47 @@ pub struct ProxyGrantSpecInput {
     pub ask_methods: Vec<String>,
     /// Path prefixes (`/`: every path).
     pub path_prefixes: Vec<String>,
+    /// WebSocket tunnel hosts (ADR 0052 §2): empty, no tunnels. Each
+    /// exact, or `*.base` for one label (shown in red, T287).
+    #[uniffi(default = [])]
+    pub tunnel_hosts: Vec<String>,
+    /// Each tunnel handshake asks first (`--tunnels-ask`).
+    #[uniffi(default = false)]
+    pub tunnels_ask: bool,
+}
+
+/// The account's WebSocket tunnels switch, for the Mac's sheet (ADR 0052
+/// §10). Only the Mac's `DaemonEngine` gives it.
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyTunnelsInfo {
+    /// `None`: the server is older than tunnels.
+    pub on: Option<bool>,
+    /// Turning it on needs «update every device first».
+    pub needs_update_warning: bool,
+}
+
+/// A tunnel host as the sheet shows it (ADR 0052 §2, T287).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TunnelHostInfo {
+    pub host: String,
+    /// `*.base`: any name one label under it gets the token.
+    pub wildcard: bool,
+}
+
+fn tunnel_host_infos(profile: Option<&klav_proto::agent::ProxyProfile>) -> Vec<TunnelHostInfo> {
+    profile
+        .and_then(|p| p.tunnel.as_ref())
+        .map(|t| {
+            t.hosts
+                .iter()
+                .map(|h| TunnelHostInfo {
+                    host: h.to_string(),
+                    wildcard: h.is_wildcard(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A preset the sheet offers, with the spec it makes.
@@ -80,6 +121,12 @@ fn spec_input(s: &ProxyCredentialSpec) -> ProxyGrantSpecInput {
         methods: s.methods.clone(),
         ask_methods: s.ask_methods.clone(),
         path_prefixes: s.path_prefixes.clone(),
+        tunnel_hosts: s
+            .tunnel
+            .as_ref()
+            .map(|t| t.hosts.clone())
+            .unwrap_or_default(),
+        tunnels_ask: s.tunnel.as_ref().is_some_and(|t| t.ask),
     }
 }
 
@@ -107,6 +154,13 @@ pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> ProxyCredentialSpe
         ask_methods: list(&input.ask_methods),
         rate_per_minute: None,
         mcp: None,
+        tunnel: Some(list(&input.tunnel_hosts))
+            .filter(|hosts| !hosts.is_empty())
+            .map(|hosts| klav_client::proxy_admin::TunnelSpec {
+                hosts,
+                path_prefix: String::new(),
+                ask: input.tunnels_ask,
+            }),
     }
 }
 
@@ -147,9 +201,24 @@ pub struct ProxyGrantPreviewInfo {
     pub path_prefixes: Vec<String>,
     /// The proxy already held the item: this replaces its profile.
     pub replaces: bool,
-    /// The account's first per-item grant, or its first MCP profile: older
-    /// devices break, so the person says every device is updated first.
+    /// The account's first per-item grant, or its first MCP or tunnel
+    /// profile: older devices break, so the person says every device is
+    /// updated first.
     pub needs_every_device_updated: bool,
+    /// WebSocket tunnels this signs (ADR 0052 §2): every host, wildcards
+    /// marked (T287); empty without tunnels.
+    #[uniffi(default = [])]
+    pub tunnel_hosts: Vec<TunnelHostInfo>,
+    /// The path a handshake must be under.
+    #[uniffi(default = None)]
+    pub tunnel_path: Option<String>,
+    /// Each handshake asks first.
+    #[uniffi(default = false)]
+    pub tunnels_ask: bool,
+    /// This turns the account's WebSocket tunnels on, which can't be
+    /// turned off.
+    #[uniffi(default = false)]
+    pub turns_proxy_tunnels_on: bool,
     /// What the person should know before confirming, in English from
     /// `klav-client` (the hosting-provider and older-devices warnings).
     pub warnings: Vec<String>,
@@ -160,10 +229,16 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
     let mut allowed = Vec::new();
     let mut asked = Vec::new();
     let mut paths = Vec::new();
+    let mut tunnels_ask = false;
     let credential = view.credential.as_ref();
     for rule in credential.map(|c| c.rules.as_slice()).unwrap_or_default() {
-        // Tool rules name tools, not methods (ADR 0049 §5.3).
+        // Tool rules name tools, not methods (ADR 0049 §5.3); a tunnel
+        // rule lets handshakes through, not calls (ADR 0052 §3).
         if !rule.mcp_tools.is_empty() {
+            continue;
+        }
+        if !rule.upgrades.is_empty() {
+            tunnels_ask |= rule.effect == Effect::Ask;
             continue;
         }
         let into = match rule.effect {
@@ -202,7 +277,13 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
         ask_methods: asked,
         path_prefixes: paths,
         replaces: view.replaces,
-        needs_every_device_updated: view.first_on_account || view.mcp_first,
+        needs_every_device_updated: view.first_on_account || view.mcp_first || view.tunnels_first,
+        tunnel_hosts: tunnel_host_infos(profile),
+        tunnel_path: profile
+            .and_then(|p| p.tunnel.as_ref())
+            .map(|t| t.path_prefix.as_str().to_owned()),
+        tunnels_ask,
+        turns_proxy_tunnels_on: view.turns_proxy_tunnels_on,
         warnings: view
             .warnings
             .iter()
@@ -259,6 +340,9 @@ pub struct ProxyCredentialRowInfo {
     pub title: String,
     pub profile: Option<String>,
     pub upstream: Option<String>,
+    /// Its WebSocket tunnel hosts (ADR 0052 §2), wildcards marked.
+    #[uniffi(default = [])]
+    pub tunnel_hosts: Vec<TunnelHostInfo>,
 }
 
 /// The account's credential proxy, for «Share a credential…»: who it is,
@@ -315,6 +399,7 @@ pub(crate) fn credential_proxy_info(
                 title: klav_core::text::shown(&c.title, 120),
                 profile: c.profile.as_ref().map(|p| p.name.clone()),
                 upstream: c.profile.as_ref().map(|p| p.upstream.clone()),
+                tunnel_hosts: tunnel_host_infos(c.profile.as_ref()),
             })
             .collect(),
         hosted,
@@ -501,6 +586,8 @@ mod tests {
             local_clients_losing: vec![],
             turns_mcp_gateway_on: false,
             mcp_first: false,
+            tunnels_first: false,
+            turns_proxy_tunnels_on: false,
         }
     }
 
@@ -567,5 +654,74 @@ mod tests {
         assert_eq!(info.mode, CredentialProxyMode::Klav);
         assert!(info.pending);
         assert!(!info.can_share);
+    }
+
+    /// ADR 0052 §2–§3: the sheet's tunnel hosts become the spec's tunnel,
+    /// and the preview says the tunnel apart from the API's hosts and
+    /// methods, with wildcards marked (T287).
+    #[test]
+    fn the_preview_says_tunnels_apart() {
+        let mut input = spec_input(&PROXY_PRESETS[0].spec());
+        assert!(credential_spec(&input).tunnel.is_none());
+        input.tunnel_hosts = vec![
+            " t1.example.net ".into(),
+            "*.example.org".into(),
+            " ".into(),
+        ];
+        input.tunnels_ask = true;
+        let spec = credential_spec(&input);
+        let t = spec.tunnel.clone().expect("tunnel");
+        assert_eq!(t.hosts, ["t1.example.net", "*.example.org"]);
+        assert!(t.ask);
+        assert_eq!(spec_input(&spec).tunnel_hosts, t.hosts);
+        let item = ItemId::generate();
+        let (profile, rules) = klav_client::proxy_admin::credential_profile(item, &spec).unwrap();
+        let mut v = view(false, false);
+        v.tunnels_first = true;
+        v.turns_proxy_tunnels_on = true;
+        v.credential = Some(ProxyCredentialView {
+            item_id: item,
+            title: "Northflank".into(),
+            profile: Some(profile),
+            rules: rules
+                .iter()
+                .map(|r| ProxyRuleView {
+                    effect: r.effect,
+                    methods: r
+                        .scope
+                        .methods
+                        .iter()
+                        .map(|m| m.as_str().to_owned())
+                        .collect(),
+                    hosts: r.scope.domains.iter().map(ToString::to_string).collect(),
+                    path_prefixes: r
+                        .scope
+                        .path_prefixes
+                        .iter()
+                        .map(|p| p.as_str().to_owned())
+                        .collect(),
+                    mcp_tools: Vec::new(),
+                    upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
+                })
+                .collect(),
+        });
+        let info = preview_info(&v);
+        assert_eq!(info.hosts, ["api.northflank.com"]);
+        assert_eq!(info.path_prefixes, ["/"]);
+        assert_eq!(
+            info.tunnel_hosts,
+            [
+                TunnelHostInfo {
+                    host: "t1.example.net".into(),
+                    wildcard: false
+                },
+                TunnelHostInfo {
+                    host: "*.example.org".into(),
+                    wildcard: true
+                },
+            ]
+        );
+        assert_eq!(info.tunnel_path.as_deref(), Some("/tunnel"));
+        assert!(info.tunnels_ask && info.turns_proxy_tunnels_on && info.needs_every_device_updated);
     }
 }
