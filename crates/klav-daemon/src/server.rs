@@ -5987,6 +5987,7 @@ mod tests {
             hosts: vec!["api.example.com".into()],
             path_prefixes: paths.iter().map(|p| (*p).to_owned()).collect(),
             mcp_tools: Vec::new(),
+            upgrades: Vec::new(),
         };
         let mut view = ProxyChangeView {
             agent_id: AgentId::from_bytes([1; 16]),
@@ -6043,6 +6044,7 @@ mod tests {
                 upstream: upstream.into(),
                 rate_per_minute: None,
                 mcp: None,
+                tunnel: None,
             };
         let credential = view.credential.as_mut().expect("credential");
         credential.profile = Some(profile("https://api.example.com", "authorization", None));

@@ -266,6 +266,10 @@ pub struct ProxyRuleView {
     /// The MCP tool patterns it names (ADR 0049 §5.3; empty: none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_tools: Vec<String>,
+    /// The protocol upgrades it names (ADR 0052 §3; empty: none): a rule
+    /// with `websocket` lets tunnel handshakes through, and nothing else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upgrades: Vec<String>,
 }
 
 /// A local MCP client the proxy's grant names (ADR 0049 §3.2): never its
@@ -1662,6 +1666,8 @@ pub fn credential_profile(
             endpoint: m.endpoint.clone(),
             headers: m.headers.clone(),
         }),
+        // Tunnels come with `--tunnels` (ADR 0052, layer 7).
+        tunnel: None,
     };
     let (upstream_host, _) = profile.upstream_host().ok_or_else(|| {
         ClientError::Invalid(format!(
@@ -2177,6 +2183,7 @@ fn credential_view(
                     .iter()
                     .map(|p| p.as_str().to_owned())
                     .collect(),
+                upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
             })
             .collect(),
     }
@@ -2217,6 +2224,7 @@ mod tests {
             method: Some(method.into()),
             path: Some(path.into()),
             mcp_tool: None,
+            upgrade: None,
             now: 0,
         }
     }

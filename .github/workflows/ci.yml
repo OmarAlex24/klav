@@ -824,6 +824,9 @@ jobs:
           # their vectors: no binary turns the feature on yet, so the
           # workspace run above does not build it.
           cargo test -p klav-core --features nitro-attestation --locked --lib nitro
+          # klav-core's ephemeral sandbox CA (ADR 0052 layer 2): klav-forward
+          # turns it on at layer 6, so until then nothing else builds it.
+          cargo test -p klav-core --features sandbox-ca --locked --lib sandbox_ca
           # The enclave engine and klav-nitro-parent (ADR 0051 layer 3), with
           # klav-core's fake NSM: no default build turns them on. The real
           # /dev/nsm and vsock code compiles here, on Linux.
@@ -902,6 +905,8 @@ jobs:
           cargo clippy -p klav-daemon --no-default-features --lib --locked -- -D warnings
           # klav-core with the Nitro attestation feature (ADR 0051).
           cargo clippy -p klav-core --features nitro-attestation --all-targets --locked -- -D warnings
+          # klav-core with the sandbox CA feature (ADR 0052 layer 2).
+          cargo clippy -p klav-core --features sandbox-ca --all-targets --locked -- -D warnings
           # The enclave build as it ships, and with its tests (ADR 0051 layer 3).
           cargo clippy -p klav-proxy --features enclave,nitro-parent --locked -- -D warnings
           cargo clippy -p klav-proxy --features enclave-testkit,nitro-parent --all-targets --locked -- -D warnings

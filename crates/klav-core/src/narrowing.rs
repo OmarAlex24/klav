@@ -194,6 +194,10 @@ fn scope_inside(inner: &Scope, outer: &Scope) -> bool {
         // never inside one without, nor the other way round.
         && inner.mcp_tools.is_empty() == outer.mcp_tools.is_empty()
         && subset(&inner.mcp_tools, &outer.mcp_tools)
+        // The same for upgrades (ADR 0052 §3): a rule with `upgrades`
+        // applies only to an upgrade, one without only denies it.
+        && inner.upgrades.is_empty() == outer.upgrades.is_empty()
+        && subset(&inner.upgrades, &outer.upgrades)
 }
 
 #[cfg(test)]
@@ -454,9 +458,10 @@ mod tests {
                     .map(|t| t.parse::<ToolPattern>().unwrap())
                     .collect(),
             ),
+            picks(vec![crate::policy::Upgrade::Websocket]),
         )
             .prop_map(
-                |(vaults, projects, tags, domains, hours, items, mcp_tools)| Scope {
+                |(vaults, projects, tags, domains, hours, items, mcp_tools, upgrades)| Scope {
                     vaults,
                     projects,
                     tags,
@@ -464,6 +469,7 @@ mod tests {
                     hours,
                     items,
                     mcp_tools,
+                    upgrades,
                     ..Scope::default()
                 },
             )
@@ -499,9 +505,10 @@ mod tests {
             prop::option::of(0u8..3),
             0u64..(7 * 24 * 3600),
             prop::option::of(prop::sample::select(vec!["get_logs", "get_x", "delete_x"])),
+            prop::option::of(Just(crate::policy::Upgrade::Websocket)),
         )
             .prop_map(
-                |(permission, v, p, tags, domain, it, offset, tool)| Request {
+                |(permission, v, p, tags, domain, it, offset, tool, upgrade)| Request {
                     permission,
                     vault: Target {
                         id: vault(v),
@@ -517,6 +524,7 @@ mod tests {
                     method: Some("GET".into()),
                     path: Some("/v1".into()),
                     mcp_tool: tool.map(str::to_owned),
+                    upgrade,
                     // Before, at and after each expiry, across a week of hours.
                     now: T0 - 3600 + offset,
                 },

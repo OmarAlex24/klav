@@ -1830,6 +1830,7 @@ mod tests {
             method: None,
             path: None,
             mcp_tool: None,
+            upgrade: None,
             now: 1_800_000_000,
         };
         // A grant with defaults only, and one with an explicit rule.

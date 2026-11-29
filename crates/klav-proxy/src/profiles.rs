@@ -194,6 +194,9 @@ impl Profile {
             mcp_tool: None,
             mcp_args: None,
             local_client: None,
+            // WebSocket handshakes come with the mode (b) relay (ADR 0052,
+            // layer 5).
+            upgrade: None,
         }
     }
 
@@ -508,6 +511,7 @@ mod tests {
             upstream: "https://api.example.com".into(),
             rate_per_minute: None,
             mcp,
+            tunnel: None,
         };
         let key = |item| GrantedItemKey {
             ctx: ItemContext {

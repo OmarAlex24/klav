@@ -13,7 +13,7 @@
 //! (spec §13.3), in the `Klav-*` headers below.
 
 use klav_core::ids::{AccountId, AgentId, ApprovalId, ItemId, ProjectId, TaskId, VaultId};
-use klav_core::policy::{Permission, Policy};
+use klav_core::policy::{PathPrefix, Permission, Policy, TunnelHost, Upgrade};
 use serde::{Deserialize, Serialize};
 
 use crate::Blob;
@@ -195,6 +195,11 @@ pub const GRANT_PAYLOAD_VERSION_SANDBOXES: u32 = 3;
 /// `local_clients`. A superset of version 3. Older runtimes and servers
 /// reject it: they fail closed.
 pub const GRANT_PAYLOAD_VERSION_MCP: u32 = 4;
+/// Version of the grant payload with WebSocket tunnels (ADR 0052 §10):
+/// tunnel profiles (`ProxyProfile::tunnel`) and rules with `upgrades`. A
+/// superset of version 4. Older runtimes and servers reject it: they fail
+/// closed.
+pub const GRANT_PAYLOAD_VERSION_TUNNELS: u32 = 5;
 
 /// What an agent may do (the signed part of a grant).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +384,19 @@ pub const MAX_MCP_ENDPOINT: usize = 64;
 pub const MAX_MCP_HEADERS: usize = 4;
 /// Longest value of an MCP profile's fixed header.
 pub const MAX_MCP_HEADER_VALUE: usize = 128;
+/// Most tunnel hosts one profile may carry (ADR 0052 §2).
+pub const MAX_TUNNEL_HOSTS: usize = 4;
+/// Longest tunnel path prefix: the confirmation shows it in full, like a
+/// rule's path prefixes (ADR 0052 §2).
+pub const MAX_TUNNEL_PATH_PREFIX: usize = 32;
+/// Idle limit of a tunnel without `idle_secs` (ADR 0052 §4).
+pub const DEFAULT_TUNNEL_IDLE_SECS: u32 = 900;
+/// Longest idle limit a tunnel may have.
+pub const MAX_TUNNEL_IDLE_SECS: u32 = 3600;
+/// Total limit of a tunnel without `max_secs` (ADR 0052 §4): 8 h.
+pub const DEFAULT_TUNNEL_MAX_SECS: u32 = 8 * 60 * 60;
+/// Longest total limit a tunnel may have: 24 h.
+pub const MAX_TUNNEL_MAX_SECS: u32 = 24 * 60 * 60;
 /// Calls per minute of a profile without `rate_per_minute` (ADR 0036 §8).
 pub const DEFAULT_PROFILE_RATE: u32 = 60;
 /// Most calls per minute a profile may allow.
@@ -455,6 +473,57 @@ pub struct McpHeader {
     pub value: String,
 }
 
+/// What lets a profile open WebSocket tunnels (ADR 0052 §2–§4): the hosts
+/// they may reach and under which path. The rules that let a handshake
+/// through are `proxy` rules with `upgrades: [websocket]` for the profile's
+/// item; this says only where the proxy accepts one at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunnelProfile {
+    /// 1–4 hosts, each exact or `*.base` for exactly one label
+    /// ([`klav_core::policy::TunnelHost`]). Never the upstream's host.
+    pub hosts: Vec<TunnelHost>,
+    /// The path a handshake must be under ([`PathPrefix`]), at most
+    /// [`MAX_TUNNEL_PATH_PREFIX`] bytes: `/tunnel` covers
+    /// `/tunnel/projects/…`.
+    pub path_prefix: PathPrefix,
+    /// Seconds with no data frame either way before the proxy closes the
+    /// tunnel (default [`DEFAULT_TUNNEL_IDLE_SECS`], at most
+    /// [`MAX_TUNNEL_IDLE_SECS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_secs: Option<u32>,
+    /// Longest a tunnel lives, never past the sandbox's expiry (default
+    /// [`DEFAULT_TUNNEL_MAX_SECS`], at most [`MAX_TUNNEL_MAX_SECS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_secs: Option<u32>,
+}
+
+impl TunnelProfile {
+    /// The idle limit, in seconds.
+    pub fn idle_secs(&self) -> u32 {
+        self.idle_secs.unwrap_or(DEFAULT_TUNNEL_IDLE_SECS)
+    }
+
+    /// The total limit, in seconds.
+    pub fn max_secs(&self) -> u32 {
+        self.max_secs.unwrap_or(DEFAULT_TUNNEL_MAX_SECS)
+    }
+
+    /// The tunnel host `host` matches, if any.
+    pub fn host_for(&self, host: &str) -> Option<&TunnelHost> {
+        self.hosts.iter().find(|t| t.matches(host))
+    }
+}
+
+/// Whether two tunnel hosts can name the same host.
+fn tunnel_hosts_overlap(a: &TunnelHost, b: &TunnelHost) -> bool {
+    match (a.is_wildcard(), b.is_wildcard()) {
+        (false, false) | (true, true) => a == b,
+        (false, true) => b.matches(a.base()),
+        (true, false) => a.matches(b.base()),
+    }
+}
+
 /// A recipe signed by the account (ADR 0036 §2): which item's value goes
 /// in which header, and where requests through it go. The hosts, methods
 /// and paths it may reach are the `proxy` rules of the policy for its item;
@@ -488,6 +557,10 @@ pub struct ProxyProfile {
     /// filters the JSON-RPC on `endpoint` and forwards nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpProfile>,
+    /// WebSocket tunnels (`v: 5`, ADR 0052 §2): mode (b) hosts the proxy
+    /// relays a signed handshake to, with this profile's credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<TunnelProfile>,
 }
 
 impl ProxyProfile {
@@ -546,6 +619,60 @@ impl ProxyProfile {
         }
         if let Some(mcp) = &self.mcp {
             self.check_mcp(mcp)?;
+        }
+        if let Some(tunnel) = &self.tunnel {
+            self.check_tunnel(tunnel)?;
+        }
+        Ok(())
+    }
+
+    fn check_tunnel(&self, tunnel: &TunnelProfile) -> Result<(), String> {
+        if self.mcp.is_some() {
+            return Err(format!(
+                "profile {}: an MCP profile forwards only its endpoint, never a tunnel",
+                self.name
+            ));
+        }
+        if tunnel.hosts.is_empty() || tunnel.hosts.len() > MAX_TUNNEL_HOSTS {
+            return Err(format!(
+                "profile {}: a tunnel names 1–{MAX_TUNNEL_HOSTS} hosts",
+                self.name
+            ));
+        }
+        for (i, host) in tunnel.hosts.iter().enumerate() {
+            if tunnel.hosts[..i]
+                .iter()
+                .any(|other| tunnel_hosts_overlap(host, other))
+            {
+                return Err(format!(
+                    "profile {}: tunnel host {host} appears twice or overlaps another",
+                    self.name
+                ));
+            }
+        }
+        if tunnel.path_prefix.as_str().len() > MAX_TUNNEL_PATH_PREFIX {
+            return Err(format!(
+                "profile {}: the tunnel path prefix takes at most {MAX_TUNNEL_PATH_PREFIX} bytes",
+                self.name
+            ));
+        }
+        if tunnel
+            .idle_secs
+            .is_some_and(|s| s == 0 || s > MAX_TUNNEL_IDLE_SECS)
+        {
+            return Err(format!(
+                "profile {}: the tunnel idle_secs must be 1–{MAX_TUNNEL_IDLE_SECS}",
+                self.name
+            ));
+        }
+        if tunnel
+            .max_secs
+            .is_some_and(|s| s == 0 || s > MAX_TUNNEL_MAX_SECS)
+        {
+            return Err(format!(
+                "profile {}: the tunnel max_secs must be 1–{MAX_TUNNEL_MAX_SECS}",
+                self.name
+            ));
         }
         Ok(())
     }
@@ -636,6 +763,9 @@ impl GrantPayload {
                 "a grant with MCP profiles, tool rules or local clients must be version 4".into(),
             );
         }
+        if self.v < GRANT_PAYLOAD_VERSION_TUNNELS && self.uses_tunnels() {
+            return Err("a grant with tunnel profiles or upgrade rules must be version 5".into());
+        }
         match self.v {
             GRANT_PAYLOAD_VERSION => {
                 if !self.items.is_empty() || !self.profiles.is_empty() || self.policy.needs_v2() {
@@ -673,6 +803,12 @@ impl GrantPayload {
                         "a version 4 grant carries MCP profiles, tool rules or local clients"
                             .into(),
                     );
+                }
+                self.check_sandboxes()?;
+            }
+            GRANT_PAYLOAD_VERSION_TUNNELS => {
+                if !self.uses_tunnels() {
+                    return Err("a version 5 grant carries tunnel profiles or upgrade rules".into());
                 }
                 self.check_sandboxes()?;
             }
@@ -723,9 +859,12 @@ impl GrantPayload {
                 ));
             }
             let (host, _) = profile.upstream_host().unwrap_or_default();
+            // A rule with `upgrades` matches only a tunnel's handshake, never
+            // a plain call, so it does not reach the upstream (ADR 0052 §3).
             let reachable = self.policy.rules.iter().any(|r| {
                 r.permission == Permission::Proxy
                     && r.effect != klav_core::policy::Effect::Deny
+                    && !r.scope.uses_upgrades()
                     && r.scope.items.contains(&profile.item_id)
                     && r.scope.domains.iter().any(|d| d.matches(&host))
             });
@@ -739,6 +878,7 @@ impl GrantPayload {
                 let endpoint = self.policy.rules.iter().any(|r| {
                     r.permission == Permission::Proxy
                         && r.effect != klav_core::policy::Effect::Deny
+                        && !r.scope.uses_upgrades()
                         && r.scope.items.contains(&profile.item_id)
                         && r.scope.domains.iter().any(|d| d.matches(&host))
                         && r.scope
@@ -754,7 +894,89 @@ impl GrantPayload {
                 }
             }
         }
-        self.check_mcp()
+        self.check_mcp()?;
+        self.check_tunnels()
+    }
+
+    /// Whether the payload uses anything of `v: 5` (ADR 0052 §10).
+    pub fn uses_tunnels(&self) -> bool {
+        self.profiles.iter().any(|p| p.tunnel.is_some()) || self.policy.needs_v5()
+    }
+
+    /// The `v: 5` rules (ADR 0052 §2–§3), across profiles:
+    ///
+    /// * a rule with `upgrades` names only items of tunnel profiles, and at
+    ///   least one;
+    /// * every tunnel host is reached by a `proxy` rule for its item that
+    ///   allows or asks, names `upgrades`, has a host pattern that covers
+    ///   the whole tunnel host and a path prefix that covers the tunnel's;
+    /// * no tunnel host can name a profile's upstream host or another
+    ///   profile's tunnel host: the proxy picks the profile by the host of
+    ///   a mode (b) `CONNECT`, so each host belongs to one profile, and a
+    ///   tunnel host is never an API host.
+    fn check_tunnels(&self) -> Result<(), String> {
+        let tunnel_items: std::collections::HashSet<ItemId> = self
+            .profiles
+            .iter()
+            .filter(|p| p.tunnel.is_some())
+            .map(|p| p.item_id)
+            .collect();
+        for rule in self.policy.rules.iter().filter(|r| r.scope.uses_upgrades()) {
+            if rule.scope.items.is_empty()
+                || !rule.scope.items.iter().all(|i| tunnel_items.contains(i))
+            {
+                return Err(
+                    "a rule with upgrades names only items of tunnel profiles, and at least one"
+                        .into(),
+                );
+            }
+        }
+        for profile in &self.profiles {
+            let Some(tunnel) = &profile.tunnel else {
+                continue;
+            };
+            for host in &tunnel.hosts {
+                for other in &self.profiles {
+                    let (upstream, _) = other.upstream_host().unwrap_or_default();
+                    if host.matches(&upstream) {
+                        return Err(format!(
+                            "profile {}: tunnel host {host} names the upstream of profile {}: a tunnel host is never an API host",
+                            profile.name, other.name
+                        ));
+                    }
+                    if other.name != profile.name
+                        && other
+                            .tunnel
+                            .as_ref()
+                            .is_some_and(|t| t.hosts.iter().any(|o| tunnel_hosts_overlap(host, o)))
+                    {
+                        return Err(format!(
+                            "profile {}: tunnel host {host} is also a tunnel host of profile {}",
+                            profile.name, other.name
+                        ));
+                    }
+                }
+                let reachable = self.policy.rules.iter().any(|r| {
+                    r.permission == Permission::Proxy
+                        && r.effect != klav_core::policy::Effect::Deny
+                        && r.scope.uses_upgrades()
+                        && r.scope.items.contains(&profile.item_id)
+                        && r.scope.domains.iter().any(|d| host.covered_by(d))
+                        && (r.scope.path_prefixes.is_empty()
+                            || r.scope
+                                .path_prefixes
+                                .iter()
+                                .any(|p| p.matches(tunnel.path_prefix.as_str())))
+                });
+                if !reachable {
+                    return Err(format!(
+                        "profile {}: no proxy rule with upgrades lets its item reach tunnel host {host}",
+                        profile.name
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `released` (ADR 0032 §3.1): at most [`MAX_RELEASED`] items, each
@@ -953,18 +1175,21 @@ impl GrantPayload {
 
     /// The `v` to write when re-signing a grant that had `previous`: what
     /// it carries now, never lowering 2 to 1 (older clients already read
-    /// it as 2), 3 only while it carries `issuers` or `sandbox`, and 4 only
-    /// while it carries something of the MCP gateway.
+    /// it as 2), 3 only while it carries `issuers` or `sandbox`, 4 only
+    /// while it carries something of the MCP gateway, and 5 only while it
+    /// carries something of the WebSocket tunnels.
     pub fn version_after(&self, previous: u32) -> u32 {
         self.needed_version()
             .max(previous.min(GRANT_PAYLOAD_VERSION_ITEMS))
     }
 
-    /// The `v` this payload needs: 4 with anything of the MCP gateway, 3
-    /// with sandbox issuers or a sandbox proxy, 2 with items, profiles or
-    /// proxy rules, else 1.
+    /// The `v` this payload needs: 5 with anything of the WebSocket
+    /// tunnels, 4 with anything of the MCP gateway, 3 with sandbox issuers
+    /// or a sandbox proxy, 2 with items, profiles or proxy rules, else 1.
     pub fn needed_version(&self) -> u32 {
-        if self.uses_mcp() {
+        if self.uses_tunnels() {
+            GRANT_PAYLOAD_VERSION_TUNNELS
+        } else if self.uses_mcp() {
             GRANT_PAYLOAD_VERSION_MCP
         } else if !self.issuers.is_empty() || self.sandbox.is_some() {
             GRANT_PAYLOAD_VERSION_SANDBOXES
@@ -1260,6 +1485,11 @@ pub struct Claims {
     /// the arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_args: Option<String>,
+    /// The protocol upgrade of the request the proxy builds: `websocket`
+    /// for a tunnel's handshake (`proxy`, ADR 0052 §3). Only while the
+    /// account's `proxy_tunnels` switch is on (ADR 0052 §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<Upgrade>,
 }
 
 /// `POST /v1/agent/access`: use an item (`list` for its metadata, `fill`,
@@ -2105,6 +2335,294 @@ mod tests {
             !json.contains("mcp") && !json.contains("local_clients"),
             "{json}"
         );
+    }
+
+    /// The `v: 2` vector with a tunnel (ADR 0052 §2–§3): one exact tunnel
+    /// host and one rule with `upgrades: [websocket]` on it. Version 5,
+    /// and only 5.
+    fn tunnel_grant() -> GrantPayload {
+        let mut payload = vector();
+        payload.profiles[0].tunnel = Some(TunnelProfile {
+            hosts: vec!["tunnel.railway.app".parse().unwrap()],
+            path_prefix: "/tunnel".parse().unwrap(),
+            idle_secs: None,
+            max_secs: None,
+        });
+        let mut tunnel = payload.policy.rules[0].clone();
+        tunnel.scope.domains = vec!["tunnel.railway.app".parse().unwrap()];
+        tunnel.scope.methods = vec!["GET".parse().unwrap()];
+        tunnel.scope.path_prefixes = vec!["/tunnel".parse().unwrap()];
+        tunnel.scope.upgrades = vec![klav_core::policy::Upgrade::Websocket];
+        payload.policy.rules.push(tunnel);
+        payload.v = payload.needed_version();
+        payload
+    }
+
+    #[test]
+    fn a_tunnel_grant_is_version_5_and_round_trips() {
+        let payload = tunnel_grant();
+        assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_TUNNELS);
+        assert!(payload.uses_tunnels() && !payload.uses_mcp());
+        payload.check_format().expect("valid v5");
+        let json = serde_json::to_vec(&payload).unwrap();
+        let back: GrantPayload = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back, payload);
+        assert_eq!(serde_json::to_vec(&back).unwrap(), json);
+        let text = String::from_utf8(json).unwrap();
+        assert!(
+            text.contains(r#""tunnel":{"hosts":["tunnel.railway.app"],"path_prefix":"/tunnel"}"#),
+            "{text}"
+        );
+        assert!(text.contains(r#""upgrades":["websocket"]"#), "{text}");
+        let tunnel = payload.profiles[0].tunnel.as_ref().unwrap();
+        assert_eq!(tunnel.idle_secs(), DEFAULT_TUNNEL_IDLE_SECS);
+        assert_eq!(tunnel.max_secs(), DEFAULT_TUNNEL_MAX_SECS);
+        assert!(tunnel.host_for("tunnel.railway.app").is_some());
+        assert!(tunnel.host_for("backboard.railway.app").is_none());
+        // Anything of v5 under an older `v` fails closed, and a v5 without
+        // it is refused too.
+        for v in [1, 2, 3, 4] {
+            let mut older = payload.clone();
+            older.v = v;
+            assert!(older.check_format().is_err(), "v{v}");
+        }
+        let mut only_rule = payload.clone();
+        only_rule.profiles[0].tunnel = None;
+        assert_eq!(only_rule.needed_version(), GRANT_PAYLOAD_VERSION_TUNNELS);
+        assert!(
+            only_rule.check_format().is_err(),
+            "a rule with upgrades needs a tunnel profile"
+        );
+        let mut bare = vector();
+        bare.v = GRANT_PAYLOAD_VERSION_TUNNELS;
+        assert!(bare.check_format().is_err());
+        let mut v6 = payload.clone();
+        v6.v = 6;
+        assert!(v6.check_format().is_err());
+        // An MCP grant without a tunnel stays 4; with a tunnel on another
+        // profile it is 5, a superset of 4, and valid only as 5.
+        assert_eq!(mcp_grant().needed_version(), GRANT_PAYLOAD_VERSION_MCP);
+        let mut both = mcp_grant();
+        let mut extra = payload.items[0].clone();
+        extra.item_id = ItemId::generate();
+        both.items.push(extra.clone());
+        let mut profile = payload.profiles[0].clone();
+        profile.name = "railway-tunnel".into();
+        profile.item_id = extra.item_id;
+        profile.upstream = "https://api.railway.app".into();
+        both.profiles.push(profile);
+        for rule in payload
+            .policy
+            .rules
+            .iter()
+            .filter(|r| r.permission == Permission::Proxy)
+        {
+            let mut rule = rule.clone();
+            rule.scope.items = vec![extra.item_id];
+            if !rule.scope.uses_upgrades() {
+                rule.scope.domains = vec!["api.railway.app".parse().unwrap()];
+            }
+            both.policy.rules.push(rule);
+        }
+        assert!(both.uses_mcp() && both.uses_tunnels());
+        assert_eq!(both.needed_version(), GRANT_PAYLOAD_VERSION_TUNNELS);
+        both.v = GRANT_PAYLOAD_VERSION_MCP;
+        assert!(both.check_format().is_err());
+        both.v = GRANT_PAYLOAD_VERSION_TUNNELS;
+        both.check_format()
+            .expect("MCP and a tunnel in one v5 grant");
+        // Without the tunnel parts it goes back to 2, never below.
+        let mut plain = payload.clone();
+        plain.profiles[0].tunnel = None;
+        plain.policy.rules.pop();
+        assert_eq!(
+            plain.version_after(GRANT_PAYLOAD_VERSION_TUNNELS),
+            GRANT_PAYLOAD_VERSION_ITEMS
+        );
+        // A v2 grant never names `tunnel` or `upgrades`.
+        let json = serde_json::to_string(&vector()).unwrap();
+        assert!(
+            !json.contains("tunnel") && !json.contains("upgrades"),
+            "{json}"
+        );
+        // An older runtime's `ProxyProfile` and `Scope` reject the fields:
+        // unknown fields and values fail to parse.
+        let mut wire = serde_json::to_value(&payload).unwrap();
+        wire["profiles"][0]["tunnel"]["extra"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<GrantPayload>(wire).is_err());
+        let mut wire = serde_json::to_value(&payload).unwrap();
+        wire["policy"]["rules"][4]["scope"]["upgrades"] = serde_json::json!(["h2c"]);
+        assert!(serde_json::from_value::<GrantPayload>(wire).is_err());
+        let mut wire = serde_json::to_value(&payload).unwrap();
+        wire["profiles"][0]["tunnel"]["hosts"] = serde_json::json!(["*.*.railway.app"]);
+        assert!(serde_json::from_value::<GrantPayload>(wire).is_err());
+    }
+
+    /// The signed `v: 5` grant of `docs/vectores/tunnel-grant.json` is a
+    /// valid payload. Grants are kept as signed, so only what it says
+    /// matters, not its key order.
+    #[test]
+    fn the_tunnel_grant_vector_is_a_valid_version_5_payload() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/vectores/tunnel-grant.json"
+        ))
+        .expect("vector file");
+        let file: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let case = file["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "tunnel-grant")
+            .expect("tunnel-grant case");
+        let text = case["grant_payload"].as_str().expect("payload");
+        let payload: GrantPayload = serde_json::from_str(text).expect("a GrantPayload");
+        payload.check_format().expect("valid v5");
+        assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_TUNNELS);
+        assert_eq!(payload.needed_version(), GRANT_PAYLOAD_VERSION_TUNNELS);
+        let tunnel = payload.profiles[0].tunnel.as_ref().expect("tunnel");
+        assert_eq!(tunnel.hosts.len(), 2);
+        assert!(tunnel.host_for("eu-1.tunnels.railway.app").is_some());
+        let again: GrantPayload =
+            serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
+        assert_eq!(again, payload);
+    }
+
+    #[test]
+    fn tunnel_profiles_and_upgrade_rules_follow_their_rules() {
+        let bad = |edit: &dyn Fn(&mut GrantPayload)| {
+            let mut payload = tunnel_grant();
+            edit(&mut payload);
+            payload.check_format().err()
+        };
+        fn tunnel(p: &mut GrantPayload) -> &mut TunnelProfile {
+            p.profiles[0].tunnel.as_mut().unwrap()
+        }
+        let host = |t: &str| t.parse::<TunnelHost>().unwrap();
+        // Hosts: 1–4, never twice or overlapping.
+        assert!(bad(&|p| tunnel(p).hosts.clear()).is_some());
+        assert!(
+            bad(&|p| {
+                let t = tunnel(p);
+                t.hosts = (0..5).map(|i| host(&format!("t{i}.railway.app"))).collect();
+            })
+            .is_some()
+        );
+        assert!(bad(&|p| tunnel(p).hosts.push(host("tunnel.railway.app"))).is_some());
+        // `*.railway.app` overlaps `tunnel.railway.app`, and would also
+        // name the upstream `backboard.railway.app`.
+        assert!(bad(&|p| tunnel(p).hosts.push(host("*.railway.app"))).is_some());
+        // A tunnel host is never an API host, its own or another's.
+        let err = bad(&|p| {
+            tunnel(p).hosts = vec![host("backboard.railway.app")];
+            p.policy.rules[4].scope.domains = vec!["backboard.railway.app".parse().unwrap()];
+        })
+        .expect("upstream as a tunnel host");
+        assert!(err.contains("never an API host"), "{err}");
+        // Path prefix: at most 32 bytes.
+        assert!(
+            bad(&|p| tunnel(p).path_prefix = format!("/{}", "a".repeat(32)).parse().unwrap())
+                .is_some()
+        );
+        // Limits.
+        for (idle, max) in [
+            (Some(0), None),
+            (Some(MAX_TUNNEL_IDLE_SECS + 1), None),
+            (None, Some(0)),
+            (None, Some(MAX_TUNNEL_MAX_SECS + 1)),
+        ] {
+            assert!(
+                bad(&|p| {
+                    tunnel(p).idle_secs = idle;
+                    tunnel(p).max_secs = max;
+                })
+                .is_some(),
+                "{idle:?} {max:?}"
+            );
+        }
+        let mut limits = tunnel_grant();
+        tunnel(&mut limits).idle_secs = Some(MAX_TUNNEL_IDLE_SECS);
+        tunnel(&mut limits).max_secs = Some(MAX_TUNNEL_MAX_SECS);
+        limits.check_format().expect("limits at their caps");
+        // An MCP profile never tunnels.
+        assert!(
+            bad(&|p| {
+                p.profiles[0].mcp = Some(McpProfile {
+                    endpoint: "/graphql".into(),
+                    headers: Vec::new(),
+                });
+            })
+            .is_some()
+        );
+        // Every tunnel host needs a rule with upgrades that reaches it,
+        // and an `ask` rule is enough.
+        let err = bad(&|p| {
+            p.policy.rules[4].scope.upgrades.clear();
+        })
+        .expect("no rule with upgrades");
+        assert!(err.contains("no proxy rule with upgrades"), "{err}");
+        assert!(bad(&|p| p.policy.rules[4].effect = klav_core::policy::Effect::Deny).is_some());
+        assert!(
+            bad(&|p| p.policy.rules[4].scope.path_prefixes = vec!["/other".parse().unwrap()])
+                .is_some()
+        );
+        assert!(
+            bad(&|p| p.policy.rules[4].scope.domains = vec!["other.railway.app".parse().unwrap()])
+                .is_some()
+        );
+        // A rule with upgrades never reaches the upstream: the plain rule
+        // still has to.
+        let err = bad(&|p| {
+            p.policy.rules[0].effect = klav_core::policy::Effect::Deny;
+            p.policy.rules[4]
+                .scope
+                .domains
+                .push("backboard.railway.app".parse().unwrap());
+        })
+        .expect("only an upgrade rule on the upstream");
+        assert!(err.contains("no proxy rule lets its item reach"), "{err}");
+        let mut ask = tunnel_grant();
+        ask.policy.rules[4].effect = klav_core::policy::Effect::Ask;
+        ask.check_format().expect("--tunnels-ask");
+        // A wildcard tunnel host needs a wildcard rule at or above its base.
+        let mut wild = tunnel_grant();
+        tunnel(&mut wild).hosts = vec![host("*.tunnel.railway.app")];
+        assert!(wild.check_format().is_err());
+        wild.policy.rules[4].scope.domains = vec!["*.tunnel.railway.app".parse().unwrap()];
+        wild.check_format().expect("wildcard covered");
+        // A rule with upgrades names only items of tunnel profiles.
+        assert!(bad(&|p| p.policy.rules[4].scope.items = vec![ItemId::generate()]).is_some());
+        // Upgrades only in `proxy` rules.
+        assert!(
+            bad(&|p| {
+                p.policy.rules[1].scope.upgrades = vec![klav_core::policy::Upgrade::Websocket];
+                p.policy.rules[1].scope.items = p.policy.rules[0].scope.items.clone();
+            })
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn the_upgrade_claim_is_omitted_when_absent() {
+        let plain = Claims {
+            domain: Some("api.example.com".into()),
+            ..Claims::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"domain":"api.example.com"}"#
+        );
+        let handshake = Claims {
+            upgrade: Some(klav_core::policy::Upgrade::Websocket),
+            ..plain
+        };
+        let json = serde_json::to_string(&handshake).unwrap();
+        assert_eq!(
+            json,
+            r#"{"domain":"api.example.com","upgrade":"websocket"}"#
+        );
+        assert_eq!(serde_json::from_str::<Claims>(&json).unwrap(), handshake);
+        assert!(serde_json::from_str::<Claims>(r#"{"upgrade":"h2c"}"#).is_err());
     }
 
     #[test]

@@ -78,6 +78,7 @@ fn profile(name: &str, item: ItemId, host: &str, mcp: Option<&str>) -> ProxyProf
             endpoint: endpoint.into(),
             headers: Vec::new(),
         }),
+        tunnel: None,
     }
 }
 
@@ -715,4 +716,49 @@ async fn the_longest_mcp_keys_fit_the_indexes() {
     let id = w.pending(body(1)).await;
     w.decide(id, 60_000).await;
     assert_eq!(w.status(body(2)).await, StatusCode::OK);
+}
+
+/// ADR 0052 §10: until the `proxy_tunnels` switch exists (layer 4), a
+/// WebSocket handshake's `upgrade` claim is refused on every route that
+/// takes claims, before anything is evaluated or logged, so it is never
+/// judged as a plain request nor kept where older devices would read it.
+#[tokio::test]
+async fn an_upgrade_claim_is_refused_and_never_logged() {
+    let w = world().await.granted().await;
+    let plain = json!({
+        "item_id": w.rest.0, "permission": "proxy", "reason": "list",
+        "claims": {"domain": REST, "method": "GET", "path": "/v1/projects"},
+    });
+    assert_eq!(w.status(plain.clone()).await, StatusCode::OK);
+    let mut wrong = Vec::new();
+    for (what, permission) in [
+        ("a proxy handshake", "proxy"),
+        ("an upgrade on fill", "fill"),
+    ] {
+        let mut body = plain.clone();
+        body["permission"] = permission.into();
+        body["claims"]["upgrade"] = "websocket".into();
+        if permission != "proxy" {
+            let claims = body["claims"].as_object_mut().expect("claims");
+            claims.remove("method");
+            claims.remove("path");
+        }
+        let res = w.access(body.clone()).await;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if status != StatusCode::BAD_REQUEST || !text.contains("claims.upgrade") {
+            wrong.push(format!("{what}: {status} {text}"));
+        }
+        w.server
+            .refused_unlogged(
+                &w.ana,
+                what,
+                StatusCode::BAD_REQUEST,
+                w.access(body),
+                &mut wrong,
+            )
+            .await;
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(w.status(plain).await, StatusCode::OK);
 }

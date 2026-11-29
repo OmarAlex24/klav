@@ -51,6 +51,10 @@ pub struct ProxyCall<'a> {
     /// The local client the call comes from (ADR 0049 §3.2), sent as
     /// `local_client` only while the account's `mcp_gateway` switch is on.
     pub local_client: Option<&'a str>,
+    /// The protocol upgrade the call asks for (ADR 0052 §3): `websocket`
+    /// for a tunnel's handshake, evaluated by the policy and sent as
+    /// `claims.upgrade`.
+    pub upgrade: Option<policy::Upgrade>,
 }
 
 /// What the server answered.
@@ -104,6 +108,7 @@ impl Session {
                 path: Some(call.path.to_owned()),
                 now: now_secs(),
                 mcp_tool: call.mcp_tool.map(str::to_owned),
+                upgrade: call.upgrade,
             },
         )
     }
@@ -148,6 +153,7 @@ impl Session {
                 path: Some(call.path.to_owned()),
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 mcp_args: call.mcp_args.map(str::to_owned),
+                upgrade: call.upgrade,
             },
             approval_id: None,
             task_id: None,
@@ -391,6 +397,7 @@ mod tests {
             mcp_tool: tool,
             mcp_args: args,
             local_client: local,
+            upgrade: None,
         }
     }
 

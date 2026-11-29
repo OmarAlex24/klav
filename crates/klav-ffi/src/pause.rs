@@ -347,6 +347,7 @@ mod tests {
                     upstream: "https://api.northflank.com".into(),
                     rate_per_minute: None,
                     mcp: None,
+                    tunnel: None,
                 }],
                 policy: Policy::default(),
                 v: 3,

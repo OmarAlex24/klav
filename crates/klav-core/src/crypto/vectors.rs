@@ -2362,6 +2362,14 @@ fn files() -> Vec<VectorFile> {
             check: secret_key_check,
         },
         VectorFile {
+            name: "tunnel-grant",
+            description: "WebSocket tunnels (ADR 0052): tunnel hosts and how they match, how a handshake is evaluated (upgrades), and a signed grant v: 5 with a tunnel profile",
+            spec: "§13.4",
+            inputs: tunnel_inputs,
+            compute: tunnel_compute,
+            check: tunnel_check,
+        },
+        VectorFile {
             name: "mcp-gateway",
             description: "MCP gateway (ADR 0049): local client tokens (klc1_) and their digest, the argument digest, tool patterns and how a tool call is evaluated",
             spec: "§13.16",
@@ -3247,6 +3255,194 @@ fn agent_check(case: &Value) {
     .expect("audit head");
 }
 
+// ---------------------------------------------------------- tunnel grant --
+
+/// The `v: 2` payload of `item-grant.json` made a `v: 5` one (ADR 0052
+/// §2–§3, §10): the `railway` profile gains a tunnel, and one rule lets a
+/// WebSocket handshake through to the tunnel host under its prefix.
+fn tunnel_payload() -> Value {
+    let base = item_grant_inputs().remove(0);
+    let mut payload: Value =
+        serde_json::from_str(text(&base, "grant_payload")).expect("item grant payload");
+    let item = payload["items"][0]["item_id"].clone();
+    payload["v"] = json!(5);
+    payload["profiles"][0]["tunnel"] = json!({
+        "hosts": ["tunnel.railway.app", "*.tunnels.railway.app"],
+        "path_prefix": "/tunnel",
+        "idle_secs": 900,
+        "max_secs": 28_800
+    });
+    let rules = payload["policy"]["rules"].as_array_mut().expect("rules");
+    rules.insert(
+        1,
+        json!({
+            "permission": "proxy",
+            "effect": "allow",
+            "scope": {
+                "domains": ["tunnel.railway.app", "*.tunnels.railway.app"],
+                "items": [item],
+                "methods": ["GET"],
+                "path_prefixes": ["/tunnel"],
+                "upgrades": ["websocket"]
+            }
+        }),
+    );
+    payload
+}
+
+fn tunnel_inputs() -> Vec<Value> {
+    let item = det::<16>("item");
+    let agent_id = det::<16>("proxy agent id");
+    let payload = tunnel_payload();
+    vec![
+        json!({
+            "name": "tunnel-hosts",
+            "hosts": ["tunnel.railway.app", "*.tunnels.railway.app"],
+            "candidates": [
+                "tunnel.railway.app",
+                "TUNNEL.railway.app.",
+                "a.tunnel.railway.app",
+                "railway.app",
+                "eu-1.tunnels.railway.app",
+                "tunnels.railway.app",
+                "a.eu-1.tunnels.railway.app",
+                "eu_1.tunnels.railway.app",
+                "tunnel.railway.app.evil.dev",
+                ""
+            ],
+            "invalid": [
+                "", "*", "*.", "*.com", "com", "*.*.railway.app", "a.*.railway.app",
+                "a*.railway.app", "Tunnel.railway.app", "tunnel.railway.app.",
+                "tunnel_1.railway.app", "tunnel.railway.app:443", "https://tunnel.railway.app",
+                "tunnel.railway.app/tunnel", " tunnel.railway.app", "túnel.railway.app",
+                "10.0.0.1", "*.10.0.0.1", "127.1", "[::1]"
+            ],
+        }),
+        json!({
+            "name": "evaluation",
+            "policy": payload["policy"].clone(),
+            "item_id": hx(&item),
+            "requests": [
+                {"domain": "backboard.railway.app", "method": "POST", "path": "/graphql", "upgrade": null},
+                {"domain": "backboard.railway.app", "method": "POST", "path": "/graphql", "upgrade": "websocket"},
+                {"domain": "tunnel.railway.app", "method": "GET", "path": "/tunnel/projects/p/addons/a", "upgrade": "websocket"},
+                {"domain": "tunnel.railway.app", "method": "GET", "path": "/tunnel/projects/p/addons/a", "upgrade": null},
+                {"domain": "tunnel.railway.app", "method": "GET", "path": "/v1/projects", "upgrade": "websocket"},
+                {"domain": "tunnel.railway.app", "method": "POST", "path": "/tunnel/x", "upgrade": "websocket"},
+                {"domain": "eu-1.tunnels.railway.app", "method": "GET", "path": "/tunnel/x", "upgrade": "websocket"},
+                {"domain": "elsewhere.example.com", "method": "GET", "path": "/tunnel/x", "upgrade": "websocket"}
+            ],
+        }),
+        json!({
+            "name": "tunnel-grant",
+            "account_id": hx(&det::<16>("account")),
+            "agent_id": hx(&agent_id),
+            "agent_x25519_seed": hx(&det::<32>("proxy x25519")),
+            "agent_ed25519_seed": hx(&det::<32>("proxy ed25519")),
+            "account_x25519_seed": hx(&det::<32>("identity x25519")),
+            "account_ed25519_seed": hx(&det::<32>("identity ed25519")),
+            "grant_payload": serde_json::to_string(&payload).expect("serializes"),
+        }),
+    ]
+}
+
+fn tunnel_compute(case: &Value) -> Value {
+    use crate::policy::{TunnelHost, Upgrade};
+    if case.get("hosts").is_some() {
+        let matches: serde_json::Map<String, Value> = case["hosts"]
+            .as_array()
+            .expect("hosts")
+            .iter()
+            .map(|h| {
+                let h = h.as_str().expect("host");
+                let host: TunnelHost = h.parse().expect("valid tunnel host");
+                let hit: Vec<&str> = case["candidates"]
+                    .as_array()
+                    .expect("candidates")
+                    .iter()
+                    .map(|c| c.as_str().expect("candidate"))
+                    .filter(|c| host.matches(c))
+                    .collect();
+                (h.to_owned(), json!({"base": host.base(), "matches": hit}))
+            })
+            .collect();
+        return json!({"matches": matches});
+    }
+    if case.get("requests").is_some() {
+        let policy: crate::policy::Policy =
+            serde_json::from_value(case["policy"].clone()).expect("policy");
+        let item = ItemId::from_bytes(array::<16>(case, "item_id"));
+        let effects: Vec<Value> = case["requests"]
+            .as_array()
+            .expect("requests")
+            .iter()
+            .map(|r| {
+                let upgrade: Option<Upgrade> =
+                    serde_json::from_value(r["upgrade"].clone()).expect("upgrade");
+                let request = crate::policy::Request {
+                    permission: Permission::Proxy,
+                    vault: crate::policy::Target {
+                        id: VaultId::from_bytes([1; 16]),
+                        name: String::new(),
+                    },
+                    project: crate::policy::Target {
+                        id: ProjectId::from_bytes([2; 16]),
+                        name: String::new(),
+                    },
+                    tags: Vec::new(),
+                    domain: r["domain"].as_str().map(str::to_owned),
+                    item: Some(item),
+                    method: r["method"].as_str().map(str::to_owned),
+                    path: r["path"].as_str().map(str::to_owned),
+                    mcp_tool: None,
+                    upgrade,
+                    now: 0,
+                };
+                serde_json::to_value(crate::policy::evaluate(&policy, &request).effect)
+                    .expect("effect")
+            })
+            .collect();
+        return json!({"effects": effects});
+    }
+    sandbox_grant_compute(case)
+}
+
+fn tunnel_check(case: &Value) {
+    if let Some(invalid) = case.get("invalid") {
+        for h in invalid.as_array().expect("invalid") {
+            let h = h.as_str().expect("string");
+            assert!(
+                h.parse::<crate::policy::TunnelHost>().is_err(),
+                "accepted {h:?}"
+            );
+        }
+        return;
+    }
+    if case.get("grant_payload").is_none() {
+        return;
+    }
+    let (agent_keys, account_keys, account, agent) = sandbox_grant_parts(case);
+    let payload: Value = serde_json::from_str(text(case, "grant_payload")).expect("payload");
+    assert_eq!(payload["v"], 5);
+    assert!(payload["profiles"][0].get("tunnel").is_some());
+    let grant = agent::GrantToSign {
+        account,
+        agent,
+        agent_public: agent_keys.public(),
+        payload: text(case, "grant_payload").as_bytes(),
+    };
+    agent::verify_grant(
+        account_keys.public(),
+        &grant,
+        &sign::Signature::from_bytes(array(case, "grant_signature")),
+    )
+    .expect("grant");
+    // The policy reads, with its tunnel rule naming `websocket`.
+    let policy: crate::policy::Policy =
+        serde_json::from_value(payload["policy"].clone()).expect("policy");
+    assert!(policy.needs_v5());
+}
+
 // ------------------------------------------------------------- mcp gateway --
 
 /// The policy of ADR 0049 §5.3's example: the session rule (methods, no
@@ -3407,6 +3603,7 @@ fn mcp_compute(case: &Value) -> Value {
                 method: Some("POST".into()),
                 path: Some("/mcp".into()),
                 mcp_tool: t.as_str().map(str::to_owned),
+                upgrade: None,
                 now: 0,
             };
             serde_json::to_value(crate::policy::evaluate(&policy, &request).effect).expect("effect")

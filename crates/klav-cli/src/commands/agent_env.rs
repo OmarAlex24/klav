@@ -228,6 +228,7 @@ fn decide(policy: &Policy, listing: &EnvironmentListing, now: u64) -> Decision {
             path: None,
             mcp_tool: None,
             now,
+            upgrade: None,
         },
     )
 }
@@ -331,6 +332,7 @@ pub(crate) async fn reference_warnings(
                     path: None,
                     mcp_tool: None,
                     now,
+                    upgrade: None,
                 },
             );
             if decision.effect == Effect::Deny {
