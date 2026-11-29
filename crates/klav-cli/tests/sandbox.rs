@@ -134,11 +134,48 @@ enum Fake {
     Script(Vec<String>),
 }
 
+/// Reads a single HTTP/1.1 request (headers plus `Content-Length` body, if
+/// any) so closing the socket afterwards sends TCP FIN rather than racing into
+/// TCP RST (`Connection reset by peer`) on Linux when unread request bytes
+/// remain in the kernel buffer.
+fn drain_request(stream: &mut std::net::TcpStream) {
+    use std::io::Read;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => seen.extend_from_slice(&buf[..n]),
+        }
+    };
+    let headers = String::from_utf8_lossy(&seen[..header_end]);
+    let body_len = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    let mut remaining = body_len.saturating_sub(seen.len() - header_end);
+    while remaining > 0 {
+        let want = remaining.min(buf.len());
+        match stream.read(&mut buf[..want]) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => remaining -= n,
+        }
+    }
+}
+
 /// A listener on a free loopback port that treats each connection as
 /// `fake` says; returns its port and a channel that gets one message per
 /// connection.
 fn fake_proxy(fake: Fake) -> (String, std::sync::mpsc::Receiver<()>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port().to_string();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -150,7 +187,10 @@ fn fake_proxy(fake: Fake) -> (String, std::sync::mpsc::Receiver<()>) {
             let _ = tx.send(());
             match &fake {
                 Fake::Hang => held.push(stream),
-                Fake::Drop => drop(stream),
+                Fake::Drop => {
+                    drain_request(&mut stream);
+                    drop(stream);
+                }
                 Fake::Answer(_) | Fake::Script(_) => {
                     let response = match &fake {
                         Fake::Script(all) => {
@@ -161,14 +201,7 @@ fn fake_proxy(fake: Fake) -> (String, std::sync::mpsc::Receiver<()>) {
                         Fake::Answer(r) => r.clone(),
                         _ => unreachable!(),
                     };
-                    let mut seen = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                        match stream.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => seen.extend_from_slice(&buf[..n]),
-                        }
-                    }
+                    drain_request(&mut stream);
                     let _ = stream.write_all(response.as_bytes());
                 }
             }
