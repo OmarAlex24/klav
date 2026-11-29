@@ -49,16 +49,14 @@ impl PgTarget {
             _ => None,
         }
     }
-
-    /// The host the claims name.
-    pub(crate) fn host(&self) -> &str {
-        self.direct().map_or("", |(h, _)| h)
-    }
 }
 
 /// A session's access: opening it, or its 60 s re-check.
 pub(crate) struct SessionAsk<'a> {
     pub(crate) profile: &'a PgTarget,
+    /// `claims.domain`: the database host, or the tunnel host (ADR 0052
+    /// §9.2).
+    pub(crate) host: &'a str,
     pub(crate) sandbox: SandboxId,
     pub(crate) database: &'a str,
     pub(crate) recheck: bool,
@@ -67,6 +65,8 @@ pub(crate) struct SessionAsk<'a> {
 /// One non-read statement or batch.
 pub(crate) struct StatementAsk<'a> {
     pub(crate) profile: &'a PgTarget,
+    /// `claims.domain`, as the session's.
+    pub(crate) host: &'a str,
     pub(crate) sandbox: SandboxId,
     pub(crate) classification: &'a Classification,
     pub(crate) statement: PgStatement<'a>,
@@ -209,7 +209,7 @@ pub(crate) fn credential_of(
 /// The proxy's call for a Postgres access: no method and no path go to
 /// the server (`klav-sdk` drops them when `pg` is set).
 fn pg_call<'a>(
-    profile: &'a PgTarget,
+    host: &'a str,
     item: ItemId,
     sandbox: SandboxId,
     pg: PgCall<'a>,
@@ -217,7 +217,7 @@ fn pg_call<'a>(
 ) -> ProxyCall<'a> {
     ProxyCall {
         item,
-        host: profile.host(),
+        host,
         method: "",
         path: "",
         tags: &[],
@@ -246,7 +246,7 @@ impl PgAccess for ServerAccess {
                 "Postgres session from a sandbox"
             };
             let call = pg_call(
-                ask.profile,
+                ask.host,
                 ask.profile.item,
                 ask.sandbox,
                 PgCall {
@@ -282,7 +282,7 @@ impl PgAccess for ServerAccess {
             let sql = klav_core::crypto::mcp::digest_text(&digest);
             let verbs = ask.classification.claim_verbs();
             let call = pg_call(
-                ask.profile,
+                ask.host,
                 item,
                 ask.sandbox,
                 PgCall {
@@ -425,6 +425,7 @@ mod tests {
         let small = b"DELETE FROM t".to_vec();
         let ask = |s: &'static [u8]| StatementAsk {
             profile: &target,
+            host: "db.example.com",
             sandbox: SandboxId::generate(),
             classification: &c,
             statement: PgStatement {

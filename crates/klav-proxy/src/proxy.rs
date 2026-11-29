@@ -789,13 +789,13 @@ impl ProxyState {
             .clone()
     }
 
-    /// The names of the profiles it holds.
+    /// The names of the profiles it holds, Postgres profiles included.
     pub(crate) fn profile_names(&self) -> Vec<String> {
-        self.profiles()
-            .all()
-            .into_iter()
-            .map(|p| p.name.clone())
-            .collect()
+        let profiles = self.profiles();
+        let mut names: Vec<String> = profiles.all().into_iter().map(|p| p.name.clone()).collect();
+        // A sandbox may be given a Postgres profile too (ADR 0052 §6).
+        names.extend(profiles.pg_names());
+        names
     }
 
     /// The proxy's own agent ID.
@@ -1152,10 +1152,10 @@ impl ProxyState {
     }
 
     /// Which issuers the server no longer counts (ADR 0036 E3.3), and
-    /// whether the account's `mcp_gateway` (ADR 0049 §9) and
-    /// `proxy_tunnels` (ADR 0052 §10) switches are on: asked only while the
-    /// grant names issuers, MCP profiles or tunnels, under the session's
-    /// read lock. On an error the last answers stay.
+    /// whether the account's `mcp_gateway` (ADR 0049 §9), `proxy_tunnels`
+    /// and `pg_guard` (ADR 0052 §10) switches are on: asked only while the
+    /// grant names issuers, MCP profiles, tunnels or Postgres profiles,
+    /// under the session's read lock. On an error the last answers stay.
     pub(crate) async fn refresh_gone_issuers(&self) -> Result<(), ClientError> {
         let session = self.session.read().await;
         let issuers = !session.grant().payload.issuers.is_empty();
@@ -1171,8 +1171,14 @@ impl ProxyState {
             .profiles
             .iter()
             .any(|p| p.tunnel.is_some());
-        let (gone, gateway, tunnels_on) = if !issuers && !mcp && !tunnels {
-            (Vec::new(), false, false)
+        let pg = session
+            .grant()
+            .payload
+            .profiles
+            .iter()
+            .any(|p| p.pg.is_some());
+        let (gone, gateway, tunnels_on, pg_on) = if !issuers && !mcp && !tunnels && !pg {
+            (Vec::new(), false, false, false)
         } else {
             let res = session
                 .agent()
@@ -1188,6 +1194,7 @@ impl ProxyState {
                 if issuers { me.gone_issuers } else { Vec::new() },
                 me.mcp_gateway == Some(true),
                 me.proxy_tunnels == Some(true),
+                me.pg_guard == Some(true),
             )
         };
         drop(session);
@@ -1196,6 +1203,7 @@ impl ProxyState {
             .store(gateway, std::sync::atomic::Ordering::SeqCst);
         self.proxy_tunnels
             .store(tunnels_on, std::sync::atomic::Ordering::SeqCst);
+        self.pg().set_guard(pg_on);
         Ok(())
     }
 }
