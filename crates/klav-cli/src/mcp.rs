@@ -36,10 +36,6 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const KNOWN_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
 /// Longest JSON-RPC message accepted on stdin (layer 04).
 const MAX_LINE: usize = 4 << 20;
-/// Items `search_items` returns unless asked for fewer.
-const SEARCH_LIMIT: usize = 50;
-/// Most items `search_items` returns at once.
-const MAX_SEARCH_LIMIT: usize = 200;
 /// Longest wait for the person a tool call may ask for.
 const MAX_WAIT: Duration = Duration::from_secs(600);
 /// Longest command a tool call may run.
@@ -573,76 +569,23 @@ impl Server {
         let scope = scope.as_ref().map(|(v, p)| (v.as_str(), p.as_str()));
         match name {
             "search_items" => {
-                let query = arg(args, "query").map(str::to_owned);
-                let vault = arg(args, "vault").map(str::to_lowercase);
-                let project = arg(args, "project").map(str::to_lowercase);
-                let kind = arg(args, "type").map(kind).transpose()?;
-                let repo_only = args
-                    .get("repo_only")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let detected_repo = crate::project::detect_git_repo(&self.cwd, "origin");
+                let filter = crate::search::Filter {
+                    query: arg(args, "query").map(str::to_owned),
+                    vault: arg(args, "vault").map(str::to_owned),
+                    project: arg(args, "project").map(str::to_owned),
+                    kind: arg(args, "type").map(kind).transpose()?,
+                    repo_only: args
+                        .get("repo_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    limit: args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                };
+                let cwd = self.cwd.clone();
                 let session = self.session().await?;
-                // ADR 0032 §2 + T125: only projects already in this agent's signed
-                // grant are matched against the local Git remote.
-                let matched_projects: Vec<(String, String)> = detected_repo
-                    .as_deref()
-                    .map(|r| session.projects_for_repo(r))
-                    .unwrap_or_default();
-                let mut items: Vec<_> = session
-                    .items(scope, query.as_deref())
-                    .into_iter()
-                    .filter(|i| vault.as_deref().is_none_or(|v| i.vault.to_lowercase() == v))
-                    .filter(|i| {
-                        project
-                            .as_deref()
-                            .is_none_or(|p| i.project.to_lowercase() == p)
-                    })
-                    .filter(|i| kind.is_none_or(|k| i.kind == k))
-                    .filter(|i| {
-                        !repo_only
-                            || matched_projects.iter().any(|(v, p)| {
-                                i.vault.eq_ignore_ascii_case(v) && i.project.eq_ignore_ascii_case(p)
-                            })
-                    })
-                    .collect();
-                // Prioritize items in projects linked to the current repo when the
-                // caller did not pin a specific project.
-                if project.is_none() && !matched_projects.is_empty() {
-                    items.sort_by_key(|i| {
-                        let in_repo = matched_projects.iter().any(|(v, p)| {
-                            i.vault.eq_ignore_ascii_case(v) && i.project.eq_ignore_ascii_case(p)
-                        });
-                        !in_repo
-                    });
-                }
-                let limit = args
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .map_or(SEARCH_LIMIT, |n| usize::try_from(n).unwrap_or(usize::MAX))
-                    .clamp(1, MAX_SEARCH_LIMIT);
-                let truncated = items.len() > limit;
-                let items = &items[..items.len().min(limit)];
-                let mut out = json!({ "items": items });
-                if let Some(repo) = detected_repo
-                    && !matched_projects.is_empty()
-                {
-                    let project_names: Vec<String> = matched_projects
-                        .iter()
-                        .map(|(v, p)| format!("{v}/{p}"))
-                        .collect();
-                    out["repo_context"] = json!({
-                        "repo": repo,
-                        "projects": project_names,
-                    });
-                }
-                if truncated {
-                    out["truncated"] = json!(true);
-                    out["note"] = json!(format!(
-                        "only the first {limit}: narrow the query, vault, project or type"
-                    ));
-                }
-                Ok(out)
+                Ok(crate::search::search(session, scope, &cwd, &filter).to_json())
             }
             "get_item" => {
                 let reference = self.expand(required(args, "ref")?)?;

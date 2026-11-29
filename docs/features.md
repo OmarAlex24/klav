@@ -130,11 +130,11 @@ An agent has its own identity and a grant you approve: a set of projects and a p
 
 ### The tools an agent uses
 
-`klav mcp` gives an agent these tools. The CLI has `klav agent run|inject|fill|totp|task|browser` for the same actions without MCP, and the SDK has them for code.
+`klav mcp` gives an agent these tools. The CLI has `klav agent search|run|inject|fill|totp|task|browser` for the same actions without MCP, and the SDK has them for code.
 
 | Tool | What it does | CLI without MCP | SDK |
 |---|---|---|---|
-| `search_items`, `get_item` | Find items and read their metadata, never values | — | Rust `Session::items`, `Session::item_info` |
+| `search_items`, `get_item` | Find items and read their metadata, never values | `klav agent search` | Rust `Session::items`, `Session::item_info` |
 | `fill_login` | Type a login into a browser page, optionally submit | `klav agent fill` | Rust `fill`; Node `fill` |
 | `fill_card` | Type a card into a browser page | `klav agent fill` | Rust `fill` |
 | `run_with_secrets` | Run a command with secrets in its environment; the output comes back redacted | `klav agent run` | Rust `run`; Node `run` |

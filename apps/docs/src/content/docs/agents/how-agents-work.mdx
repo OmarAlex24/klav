@@ -53,7 +53,7 @@ By default an agent gets actions, not values. Klav puts the secret where it is u
 
 | The agent asks to… | It gets back |
 |---|---|
-| Find items (`search_items`, `get_item`) | Titles, references, kinds and field names. Never values |
+| Find items (`search_items`, `get_item`, `klav agent search`) | Titles, references, kinds and field names. Never values |
 | Fill a login or card (`fill_login`, `fill_card`, `klav agent fill`) | The names of the fields it filled and, after a submit, the origin the page reached |
 | Run a command (`run_with_secrets`, `klav agent run`) | The command's output, with each value replaced by `[redacted by klav]` |
 | Write a file (`inject_file`, `klav agent inject`) | The file's path, never its content |

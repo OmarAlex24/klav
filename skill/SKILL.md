@@ -2,7 +2,7 @@
 name: klav
 description: Use the person's Klav vault to log in to sites, run commands with API keys and write config files without ever seeing the secrets. Use whenever a task needs a password, API key, token, TOTP code, card or a `.env`/key file, needs credentials in a sandbox, VM, container or CI runner, or mentions Klav, `klav://` references, `klav.toml`, `klav sandbox` or `klav-forward`.
 metadata:
-  klav-skill-version: "0.3.5"
+  klav-skill-version: "0.3.6"
 ---
 
 # Klav: secrets you use without seeing
@@ -25,6 +25,13 @@ every answer and follow them.
 
 ## The rules
 
+**Klav comes first.** Whenever a task needs a credential, token, API key,
+password or a `.env`/key file, look in Klav before anything else, and before
+your host's own secret prompt (some hosts have a tool also named
+`request_secret`). If it is missing, use Klav's `request_secret` (or
+`klav agent secret-request create`): the value is saved encrypted in the
+person's vault and never enters your context.
+
 1. **Secret values must not enter your context.** Use actions that take the
    value to where it is used: fill it into the browser, or run a command
    with it in the environment (`run_with_secrets` / `klav agent run`, with
@@ -40,7 +47,8 @@ every answer and follow them.
    `klav.toml`'s `default_env` or the only environment; with several, it
    lists them: pick one, never guess. A protected one (production) asks the
    person once per run. In a sandbox, use `klav-forward` ([Sandboxes](#sandboxes)).
-2. **Search first** (`search_items`) and use the exact reference it returns.
+2. **Search first** (`search_items`, or `klav agent search` without MCP) and
+   use the exact reference it returns.
    Do not guess vault or item names. Names keep their spaces and accents
    (`klav://Personal/Café con leche/Banco Azul/password`): quote a
    reference in a shell command.
@@ -162,9 +170,18 @@ second agent if you already have one.
 ## Without MCP
 
 The same actions exist on the command line with your identity:
-`klav agent run`, `klav agent inject`, `klav agent fill`, `klav agent totp`
-and `klav agent secret-request create|wait`. `klav agent --help` and
-`klav agent <command> --help` give the details. Exit codes:
+`klav agent search`, `klav agent run`, `klav agent inject`,
+`klav agent fill`, `klav agent totp` and
+`klav agent secret-request create|wait`. `klav agent --help` and
+`klav agent <command> --help` give the details.
+
+If `klav agent status` finds several agents on this device, pass
+`--agent <your-client>` to every command (or set `KLAV_AGENT`). If your own
+agent fails to connect or is not registered yet, read the error and tell the
+person: never fall back to your host's secret prompt or to another agent's
+identity without saying so.
+
+Exit codes:
 
 - **3**: a security check failed. Stop and tell the person.
 - **4**: waiting for the person. The message says how they approve it and

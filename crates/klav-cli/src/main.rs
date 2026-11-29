@@ -18,6 +18,7 @@ mod mcp;
 mod output;
 mod presence;
 mod project;
+mod search;
 mod secret_files;
 mod skill;
 mod task_file;

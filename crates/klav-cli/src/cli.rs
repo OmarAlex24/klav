@@ -810,6 +810,10 @@ pub(crate) enum AgentCommand {
     /// The account's agents (person side).
     #[command(alias = "ls")]
     List(JsonFlag),
+    /// Find the items this agent may list, by title, user name, URL or tag
+    /// (agent side, like `search_items` in `klav mcp`): exact `klav://`
+    /// references and field names, never values.
+    Search(AgentSearchArgs),
     /// Current one-time password of an item, as the agent (agent side;
     /// `totp` is `ask` by default).
     Totp(AgentTotpArgs),
@@ -969,6 +973,33 @@ pub(crate) struct AgentStatusArgs {
     /// Wait until the person approves or denies it.
     #[arg(long)]
     pub(crate) wait: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AgentSearchArgs {
+    /// Text in the title, user name or URL, or a tag (default: every item,
+    /// up to `--limit`).
+    pub(crate) query: Option<String>,
+    /// Only this vault.
+    #[arg(long)]
+    pub(crate) vault: Option<String>,
+    /// Only this project.
+    #[arg(long)]
+    pub(crate) project: Option<String>,
+    /// Only this type (`search_items` calls it `type`).
+    #[arg(long, value_name = "TYPE", alias = "type")]
+    pub(crate) kind: Option<ListKindArg>,
+    /// Only items of granted projects linked to this Git repository.
+    #[arg(long)]
+    pub(crate) repo_only: bool,
+    /// At most this many items (max 200).
+    #[arg(long, value_name = "N", default_value_t = crate::search::SEARCH_LIMIT)]
+    pub(crate) limit: usize,
+    /// Agent name (default: `$KLAV_AGENT` or the only one).
+    #[arg(long)]
+    pub(crate) agent: Option<String>,
     #[command(flatten)]
     pub(crate) json: JsonFlag,
 }

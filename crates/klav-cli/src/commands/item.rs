@@ -23,7 +23,7 @@ pub(crate) fn kind(arg: KindArg) -> ItemKind {
     }
 }
 
-fn list_kind(arg: ListKindArg) -> ItemKind {
+pub(crate) fn list_kind(arg: ListKindArg) -> ItemKind {
     match arg {
         ListKindArg::Login => ItemKind::Login,
         ListKindArg::Card => ItemKind::Card,

@@ -224,17 +224,48 @@ impl Body<'_> {
     }
 }
 
-/// Network errors without the URL (it may contain IDs, never secrets, but
-/// keeps messages short).
+/// A network error as one short line, without the URL (it may contain IDs,
+/// never secrets) but with its cause: `connection failed: tcp connect
+/// error: Connection refused (os error 61)`, `the request timed out`, or
+/// reqwest's summary followed by the chain of `source()` messages.
 pub fn without_url(e: &reqwest::Error) -> String {
-    let mut msg = e.to_string();
-    if let Some(url) = e.url() {
-        msg = msg.replace(url.as_str(), "");
+    let url = e
+        .url()
+        .map(|u| (u.as_str().to_owned(), u.host_str().map(str::to_owned)));
+    // reqwest ends its message with ` for url (…)`, and a nested error may
+    // name the URL too: drop the clause, and put the host for a bare URL.
+    let clean = |text: String| -> String {
+        let mut text = match text.find(" for url (") {
+            Some(i) => text[..i].to_owned(),
+            None => text,
+        };
+        if let Some((full, host)) = &url {
+            text = text.replace(full.as_str(), host.as_deref().unwrap_or("the server"));
+        }
+        text.trim().to_owned()
+    };
+    let mut causes: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(e);
+    while let Some(err) = source {
+        let text = clean(err.to_string());
+        // Layers often repeat the message of the error they wrap.
+        if !text.is_empty() && !causes.iter().any(|c| c == &text || c.ends_with(&text)) {
+            causes.push(text);
+        }
+        source = err.source();
     }
-    if e.is_connect() {
-        return format!("connection failed ({})", msg.trim());
+    let summary = if e.is_timeout() {
+        "the request timed out".to_owned()
+    } else if e.is_connect() {
+        "connection failed".to_owned()
+    } else {
+        clean(e.to_string())
+    };
+    if causes.is_empty() {
+        summary
+    } else {
+        format!("{summary}: {}", causes.join(": "))
     }
-    msg.trim().to_owned()
 }
 
 /// Decodes a successful JSON response, or turns an error response into a
@@ -377,6 +408,85 @@ mod tests {
 
     async fn get(url: &str) -> Response {
         http_client().unwrap().get(url).send().await.unwrap()
+    }
+
+    const ID: &str = "0b9e5c7a-item-id";
+
+    /// No empty `for url ()`, the reason kept, and no ID of the path or
+    /// the query in the message.
+    fn assert_clean(msg: &str) {
+        assert!(!msg.contains("url ("), "{msg}");
+        assert!(!msg.contains("()"), "{msg}");
+        assert!(!msg.contains(ID), "{msg}");
+        assert!(!msg.contains("/v1/"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn without_url_keeps_why_a_connection_was_refused() {
+        // A port nobody listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let err = http_client()
+            .unwrap()
+            .get(format!("http://{addr}/v1/items/{ID}?vault={ID}"))
+            .send()
+            .await
+            .unwrap_err();
+        let msg = without_url(&err);
+        assert_clean(&msg);
+        assert!(msg.starts_with("connection failed: "), "{msg}");
+        assert!(msg.to_lowercase().contains("refused"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn without_url_says_the_request_timed_out() {
+        // Accepts, never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept().await {
+                held.push(s);
+            }
+        });
+        let err = http_client()
+            .unwrap()
+            .get(format!("http://{addr}/v1/items/{ID}?vault={ID}"))
+            .timeout(std::time::Duration::from_millis(100))
+            .send()
+            .await
+            .unwrap_err();
+        let msg = without_url(&err);
+        assert_clean(&msg);
+        assert!(msg.starts_with("the request timed out"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn without_url_keeps_the_summary_of_other_errors() {
+        // The server closes the connection before answering.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            drop(s);
+        });
+        let err = http_client()
+            .unwrap()
+            .get(format!("http://{addr}/v1/items/{ID}?vault={ID}"))
+            .send()
+            .await
+            .unwrap_err();
+        let msg = without_url(&err);
+        assert_clean(&msg);
+        assert!(msg.starts_with("error sending request: "), "{msg}");
+        // Each message of the chain once.
+        let parts: Vec<&str> = msg.split(": ").collect();
+        let mut unique = parts.clone();
+        unique.dedup();
+        assert_eq!(parts, unique, "{msg}");
     }
 
     #[tokio::test]
