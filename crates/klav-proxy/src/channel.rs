@@ -28,6 +28,8 @@
 //!     key ([`crate::claims::claim`]);
 //!   - `GET /_klav/status` says which sandbox the key is bound to;
 //!   - `POST /_klav/release` ends it with `released`;
+//!   - `GET /_klav/sandbox` is the sandbox's read-only view of its own
+//!     profiles and rules ([`crate::view`], ADR 0053 §2);
 //!   - any other path is a call to one of the sandbox's profiles, as mode
 //!     (a) on the loopback listener: `/<profile>/<path>`.
 //!
@@ -314,6 +316,7 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .route(CLAIM, post(claim))
         .route(STATUS, get(status))
         .route(RELEASE, post(release))
+        .route(crate::view::ROUTE, get(crate::view::serve))
         .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
         .fallback(call)
         .with_state(state)
@@ -832,12 +835,12 @@ async fn claim(
 /// loopback port, so the key alone does not say a program asked. Checked
 /// before the sandbox is looked up, so it ends nothing, spends nothing and
 /// counts as no activity.
-fn from_a_page(headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn from_a_page(headers: &HeaderMap) -> Option<Response> {
     crate::proxy::not_forwarder_own(headers).then(|| {
         fixed(
             StatusCode::FORBIDDEN,
             "klav_not_allowed",
-            "Klav's credential proxy takes a sandbox's status and release only from its forwarder or a program addressed to 127.0.0.1 or localhost, and refuses requests that carry a browser's Origin or Sec-Fetch-Site header.",
+            "Klav's credential proxy takes a sandbox's status, view and release only from its forwarder or a program addressed to 127.0.0.1 or localhost, and refuses requests that carry a browser's Origin or Sec-Fetch-Site header.",
             STOP,
         )
     })

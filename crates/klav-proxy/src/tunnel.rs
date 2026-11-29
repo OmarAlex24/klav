@@ -153,11 +153,7 @@ pub(crate) fn hosts(state: &ProxyState, names: &[String]) -> Vec<String> {
         if profile.mcp.is_some() {
             continue;
         }
-        out.insert(if profile.upstream.port == 443 {
-            profile.upstream.host.clone()
-        } else {
-            format!("{}:{}", profile.upstream.host, profile.upstream.port)
-        });
+        out.insert(profile.upstream_shown());
         for host in profile.tunnel.iter().flat_map(|t| &t.hosts) {
             out.insert(host.to_string());
         }

@@ -1217,7 +1217,11 @@ async fn list_inner(
         .filter_map(|n| state.pg().profile(&state.profiles(), &n))
         .map(|p| json!({ "profile": p.name, "databases": p.pg.databases }))
         .collect();
-    let mut answer = json!({ "sandboxes": mine, "mcp": mcp });
+    // This proxy serves each sandbox its own view on the channel (ADR 0053
+    // §2, §4): `klav sandbox start` adds the `klav-sandbox` MCP lines only
+    // when it reads this. An older proxy omits it; an older `klav` ignores
+    // it.
+    let mut answer = json!({ "sandboxes": mine, "mcp": mcp, "sandbox_view": true });
     if !pg.is_empty() {
         answer["pg"] = serde_json::Value::Array(pg);
     }

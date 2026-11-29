@@ -123,12 +123,165 @@ impl McpEndpoint {
     }
 }
 
+/// A `proxy` rule of the grant as a sandbox may read it in its view (ADR
+/// 0053 §2, Q9, risk 126): what the rule allows, asks for or denies on one
+/// profile. Built only from the dimensions listed here: never the items,
+/// vaults, projects or tags it names, nor a host that is not this
+/// profile's. Hours, vaults, projects and tags only show as `conditional`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ShownRule {
+    /// `allow`, `ask` or `deny`.
+    pub effect: &'static str,
+    /// «Ask every time» (ADR 0032 §4.2); omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+    /// The hosts of this profile the rule covers (its upstream as `host`
+    /// or `host:port`, and its tunnel hosts as signed). Omitted on a
+    /// Postgres profile, whose rules are judged by item and SQL class.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// HTTP methods; empty: any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<String>,
+    /// Path prefixes; empty: any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// MCP tool patterns (ADR 0049 §5.3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// Protocol upgrades (ADR 0052 §3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub upgrades: Vec<String>,
+    /// SQL classes (ADR 0052 §7).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sql_classes: Vec<String>,
+    /// Unix time (seconds) from which it no longer applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// It also depends on something the view does not show (hours, a
+    /// vault, a project or a tag); omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub conditional: bool,
+}
+
+impl ShownRule {
+    /// Whether it still applies at `now_secs`.
+    pub fn in_force(&self, now_secs: u64) -> bool {
+        self.expires_at.is_none_or(|t| now_secs < t)
+    }
+}
+
+/// A host a profile reaches: how its view writes it, and what a rule's
+/// domain is matched against.
+struct Reached {
+    shown: String,
+    host: ReachedHost,
+}
+
+enum ReachedHost {
+    /// An upstream or a Postgres `direct` host.
+    Exact(String),
+    /// A tunnel host, exact or `*.base`.
+    Tunnel(klav_core::policy::TunnelHost),
+}
+
+impl Reached {
+    /// Whether `domain` names this host or some of the hosts it stands for.
+    fn within(&self, domain: &klav_core::policy::DomainPattern) -> bool {
+        match &self.host {
+            ReachedHost::Exact(host) => domain.matches(host),
+            ReachedHost::Tunnel(t) => {
+                let text = domain.to_string();
+                t.covered_by(domain) || (!text.starts_with('*') && t.matches(&text))
+            }
+        }
+    }
+}
+
+/// The `proxy` rules of `policy` that can apply to a profile using one of
+/// `items` and reaching `reached`, as its view shows them, each once. A rule with no items or no
+/// domains (only a `deny` may have none, [`klav_core::policy::Policy::check_proxy`])
+/// applies to every item or host; a rule that names domains shows only
+/// those of `reached` it covers, and none of a host that is not this
+/// profile's. `with_hosts` is false for a Postgres profile.
+fn shown_rules(
+    policy: &klav_core::policy::Policy,
+    items: &[ItemId],
+    reached: &[Reached],
+    with_hosts: bool,
+) -> Vec<ShownRule> {
+    use klav_core::policy::{Effect, Permission};
+    policy
+        .rules
+        .iter()
+        .filter(|r| r.permission == Permission::Proxy)
+        .filter(|r| r.scope.items.is_empty() || items.iter().any(|i| r.scope.items.contains(i)))
+        .filter_map(|r| {
+            let covered: Vec<&Reached> = reached
+                .iter()
+                .filter(|h| {
+                    r.scope.domains.is_empty() || r.scope.domains.iter().any(|d| h.within(d))
+                })
+                .collect();
+            if covered.is_empty() && !r.scope.domains.is_empty() {
+                return None;
+            }
+            let s = &r.scope;
+            Some(ShownRule {
+                effect: match r.effect {
+                    Effect::Allow => "allow",
+                    Effect::Ask => "ask",
+                    Effect::Deny => "deny",
+                },
+                once: r.once,
+                hosts: if with_hosts {
+                    covered.iter().map(|h| h.shown.clone()).collect()
+                } else {
+                    Vec::new()
+                },
+                methods: s.methods.iter().map(|m| m.as_str().to_owned()).collect(),
+                paths: s.path_prefixes.iter().map(ToString::to_string).collect(),
+                tools: s.mcp_tools.iter().map(ToString::to_string).collect(),
+                upgrades: s.upgrades.iter().map(|u| u.as_str().to_owned()).collect(),
+                sql_classes: s
+                    .sql_classes
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+                expires_at: r.expires_at,
+                conditional: !(s.hours.is_empty()
+                    && s.vaults.is_empty()
+                    && s.projects.is_empty()
+                    && s.tags.is_empty()),
+            })
+        })
+        .collect()
+}
+
+/// The hosts an HTTP profile reaches: its upstream and its tunnel hosts.
+fn reached_by(p: &Profile) -> Vec<Reached> {
+    let mut out = vec![Reached {
+        shown: p.upstream_shown(),
+        host: ReachedHost::Exact(p.upstream.host.clone()),
+    }];
+    for t in p.tunnel.iter().flat_map(|t| &t.hosts) {
+        out.push(Reached {
+            shown: t.to_string(),
+            host: ReachedHost::Tunnel(t.clone()),
+        });
+    }
+    out
+}
+
 /// The profiles of the grant in force, by name.
 #[derive(Debug, Clone, Default)]
 pub struct Profiles {
     by_name: HashMap<String, Profile>,
     /// The Postgres profiles (ADR 0052 §7), apart: they serve no HTTP.
     pg_by_name: HashMap<String, crate::pg::PgTarget>,
+    /// Each profile's rules as a sandbox's view shows them (ADR 0053 §2),
+    /// HTTP and Postgres alike.
+    shown: HashMap<String, Vec<ShownRule>>,
 }
 
 impl Profiles {
@@ -200,9 +353,36 @@ impl Profiles {
                 },
             );
         }
+        let policy = &grant.payload.policy;
+        let mut shown = HashMap::new();
+        for p in by_name.values() {
+            shown.insert(
+                p.name.clone(),
+                shown_rules(policy, &[p.item], &reached_by(p), true),
+            );
+        }
+        for t in pg_by_name.values() {
+            // The host its accesses name (ADR 0052 §9.2): the database's,
+            // or the tunnel hosts of the Northflank profile it goes
+            // through. Only to choose its rules: never shown.
+            let reached = match &t.pg.transport {
+                klav_proto::agent::PgTransport::Direct { host, .. } => vec![Reached {
+                    shown: String::new(),
+                    host: ReachedHost::Exact(host.clone()),
+                }],
+                klav_proto::agent::PgTransport::NorthflankAddon { profile, .. } => {
+                    by_name.get(profile).map(reached_by).unwrap_or_default()
+                }
+            };
+            // A non-read statement's access names the write item when
+            // there is one (ADR 0052 §9.3): its rules are this profile's.
+            let items: Vec<ItemId> = std::iter::once(t.item).chain(t.pg.write_item_id).collect();
+            shown.insert(t.name.clone(), shown_rules(policy, &items, &reached, false));
+        }
         Self {
             by_name,
             pg_by_name,
+            shown,
         }
     }
 
@@ -212,7 +392,14 @@ impl Profiles {
         Self {
             by_name: list.into_iter().map(|p| (p.name.clone(), p)).collect(),
             pg_by_name: HashMap::new(),
+            shown: HashMap::new(),
         }
+    }
+
+    /// The rules of the profile called `name` as a sandbox's view shows
+    /// them, lapsed ones included ([`ShownRule::in_force`]).
+    pub fn shown_rules(&self, name: &str) -> &[ShownRule] {
+        self.shown.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// The names of the Postgres profiles, sorted.
@@ -251,6 +438,16 @@ impl Profiles {
 }
 
 impl Profile {
+    /// Its upstream as a sandbox's view and status write it: `host`, or
+    /// `host:port` off 443.
+    pub fn upstream_shown(&self) -> String {
+        if self.upstream.port == 443 {
+            self.upstream.host.clone()
+        } else {
+            format!("{}:{}", self.upstream.host, self.upstream.port)
+        }
+    }
+
     /// The call to ask the server for: this profile's item and host, with
     /// the method and path exactly as they will be sent.
     pub fn call<'a>(
@@ -688,5 +885,237 @@ mod tests {
             pg.write_item_id = Some(klav_core::ids::ItemId::generate());
         }
         assert!(Profiles::from_grant(&grant).pg("postgres").is_none());
+    }
+
+    mod shown {
+        use super::*;
+        use klav_core::policy::{
+            DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
+            SqlClass, ToolPattern, TunnelHost,
+        };
+
+        fn domains(hosts: &[&str]) -> Vec<DomainPattern> {
+            hosts
+                .iter()
+                .map(|h| DomainPattern::parse(h).unwrap())
+                .collect()
+        }
+
+        fn proxy(effect: Effect, scope: Scope) -> Rule {
+            Rule {
+                scope,
+                ..Rule::new(Permission::Proxy, effect)
+            }
+        }
+
+        /// `api.example.com` on 443, with the tunnel hosts `ws.example.com`
+        /// and `*.t.example.com`.
+        fn tunnelled(item: ItemId) -> Profile {
+            let mut p = profile(None);
+            p.item = item;
+            p.tunnel = Some(Tunnel {
+                hosts: vec![
+                    TunnelHost::parse("ws.example.com").unwrap(),
+                    TunnelHost::parse("*.t.example.com").unwrap(),
+                ],
+                path_prefix: PathPrefix::parse("/tunnel").unwrap(),
+                idle: std::time::Duration::from_secs(60),
+                max: std::time::Duration::from_secs(600),
+            });
+            p
+        }
+
+        fn shown(policy: &Policy, p: &Profile) -> Vec<ShownRule> {
+            shown_rules(policy, &[p.item], &reached_by(p), true)
+        }
+
+        #[test]
+        fn a_rule_shared_with_another_item_shows_only_this_profiles_hosts() {
+            let (mine, theirs) = (ItemId::generate(), ItemId::generate());
+            let policy = Policy {
+                rules: vec![proxy(
+                    Effect::Allow,
+                    Scope {
+                        items: vec![mine, theirs],
+                        domains: domains(&["api.example.com", "hidden.example.org"]),
+                        methods: vec![HttpMethod::parse("GET").unwrap()],
+                        path_prefixes: vec![PathPrefix::parse("/v1").unwrap()],
+                        ..Scope::default()
+                    },
+                )],
+                expires_at: None,
+            };
+            let mut p = profile(None);
+            p.item = mine;
+            let rules = shown(&policy, &p);
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].effect, "allow");
+            assert_eq!(rules[0].hosts, ["api.example.com"]);
+            assert_eq!(rules[0].methods, ["GET"]);
+            assert_eq!(rules[0].paths, ["/v1"]);
+            let text = serde_json::to_string(&rules).unwrap();
+            assert!(!text.contains("hidden.example.org"), "{text}");
+            assert!(!text.contains(&theirs.to_string()), "{text}");
+            assert!(!text.contains(&mine.to_string()), "{text}");
+        }
+
+        #[test]
+        fn a_deny_with_no_items_shows_only_where_it_reaches_this_profile() {
+            let item = ItemId::generate();
+            let policy = Policy {
+                rules: vec![
+                    // Every item, only another profile's host: not shown.
+                    proxy(
+                        Effect::Deny,
+                        Scope {
+                            domains: domains(&["hidden.example.org"]),
+                            ..Scope::default()
+                        },
+                    ),
+                    // Every item and host: shown, with all of this profile's.
+                    proxy(
+                        Effect::Deny,
+                        Scope {
+                            methods: vec![HttpMethod::parse("PUT").unwrap()],
+                            ..Scope::default()
+                        },
+                    ),
+                    // Another item: not shown.
+                    proxy(
+                        Effect::Allow,
+                        Scope {
+                            items: vec![ItemId::generate()],
+                            domains: domains(&["api.example.com"]),
+                            ..Scope::default()
+                        },
+                    ),
+                    // Not a `proxy` rule: not shown.
+                    Rule::new(Permission::Reveal, Effect::Deny),
+                ],
+                expires_at: None,
+            };
+            let rules = shown(&policy, &tunnelled(item));
+            assert_eq!(rules.len(), 1, "{rules:?}");
+            assert_eq!(rules[0].effect, "deny");
+            assert_eq!(rules[0].methods, ["PUT"]);
+            assert_eq!(
+                rules[0].hosts,
+                ["api.example.com", "ws.example.com", "*.t.example.com"]
+            );
+        }
+
+        #[test]
+        fn tunnel_hosts_show_when_a_rule_covers_some_of_them() {
+            let item = ItemId::generate();
+            let rule = |hosts: &[&str]| {
+                proxy(
+                    Effect::Allow,
+                    Scope {
+                        items: vec![item],
+                        domains: domains(hosts),
+                        upgrades: vec![klav_core::policy::Upgrade::Websocket],
+                        ..Scope::default()
+                    },
+                )
+            };
+            let p = tunnelled(item);
+            for (hosts, want) in [
+                (
+                    &["*.example.com"][..],
+                    &["api.example.com", "ws.example.com", "*.t.example.com"][..],
+                ),
+                (&["a.t.example.com"][..], &["*.t.example.com"][..]),
+                (&["*.t.example.com"][..], &["*.t.example.com"][..]),
+                // The wildcard's base itself is none of the hosts it names.
+                (&["t.example.com"][..], &[][..]),
+                (&["ws.example.com"][..], &["ws.example.com"][..]),
+            ] {
+                let policy = Policy {
+                    rules: vec![rule(hosts)],
+                    expires_at: None,
+                };
+                let rules = shown(&policy, &p);
+                let got: Vec<&str> = rules
+                    .first()
+                    .map(|r| r.hosts.iter().map(String::as_str).collect())
+                    .unwrap_or_default();
+                assert_eq!(got, want, "{hosts:?}");
+                if let Some(r) = rules.first() {
+                    assert_eq!(r.upgrades, ["websocket"]);
+                }
+            }
+        }
+
+        #[test]
+        fn hidden_dimensions_show_only_as_conditional_and_tools_and_classes_as_signed() {
+            let item = ItemId::generate();
+            let policy = Policy {
+                rules: vec![
+                    proxy(
+                        Effect::Ask,
+                        Scope {
+                            items: vec![item],
+                            domains: domains(&["api.example.com"]),
+                            tags: vec!["secret-tag-name".into()],
+                            mcp_tools: vec![ToolPattern::parse("create_*").unwrap()],
+                            ..Scope::default()
+                        },
+                    ),
+                    Rule {
+                        once: true,
+                        expires_at: Some(100),
+                        ..proxy(
+                            Effect::Ask,
+                            Scope {
+                                items: vec![item],
+                                domains: domains(&["api.example.com"]),
+                                sql_classes: vec![SqlClass::Write, SqlClass::Ddl],
+                                ..Scope::default()
+                            },
+                        )
+                    },
+                ],
+                expires_at: None,
+            };
+            let mut p = profile(None);
+            p.item = item;
+            let rules = shown(&policy, &p);
+            assert!(rules[0].conditional);
+            assert_eq!(rules[0].tools, ["create_*"]);
+            let text = serde_json::to_string(&rules).unwrap();
+            assert!(!text.contains("secret-tag-name"), "{text}");
+            assert!(rules[1].once && !rules[1].conditional);
+            assert_eq!(rules[1].sql_classes, ["write", "ddl"]);
+            assert!(rules[1].in_force(99) && !rules[1].in_force(100));
+            // A Postgres profile's rules carry no host.
+            let pg = shown_rules(&policy, &[item], &reached_by(&p), false);
+            assert!(pg.iter().all(|r| r.hosts.is_empty()));
+            // The closed set of keys, and nothing else.
+            let keys: std::collections::BTreeSet<String> = serde_json::to_value(&rules)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|r| r.as_object().unwrap().keys().cloned().collect::<Vec<_>>())
+                .collect();
+            for k in &keys {
+                assert!(
+                    [
+                        "effect",
+                        "once",
+                        "hosts",
+                        "methods",
+                        "paths",
+                        "tools",
+                        "upgrades",
+                        "sql_classes",
+                        "expires_at",
+                        "conditional"
+                    ]
+                    .contains(&k.as_str()),
+                    "{k}"
+                );
+            }
+        }
     }
 }
