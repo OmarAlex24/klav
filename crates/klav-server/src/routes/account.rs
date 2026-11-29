@@ -19,7 +19,10 @@ use axum::{Extension, Json, Router};
 use klav_core::crypto::opaque;
 use klav_core::ids::AccountId;
 use klav_proto::Blob;
-use klav_proto::agent::{HostedProxyStatus, McpGatewaySwitch, PgGuardSwitch, ProxyTunnelsSwitch};
+use klav_proto::agent::{
+    HostedProxyStatus, McpGatewaySwitch, PgGuardSwitch, ProxyTunnelsSwitch,
+    SandboxSecretRequestsSwitch,
+};
 use klav_proto::auth::{
     AccountDeleteFinishRequest, AccountDeleteStartRequest, AccountDeleteStartResponse,
     AccountDeletion, AccountInfo,
@@ -51,6 +54,10 @@ pub(super) fn router() -> Router<AppState> {
             get(proxy_tunnels).post(proxy_tunnels_on),
         )
         .route("/v1/account/pg-guard", get(pg_guard).post(pg_guard_on))
+        .route(
+            "/v1/account/sandbox-secret-requests",
+            get(sandbox_secret_requests).post(sandbox_secret_requests_on),
+        )
         .route("/v1/account/hosted-proxy", get(hosted_proxy))
 }
 
@@ -217,6 +224,62 @@ async fn pg_guard_on(State(state): State<AppState>, auth: Auth) -> ApiResult<Jso
     let since = pg_guard_since(pool, auth.account_id).await?;
     Ok(Json(PgGuardSwitch {
         pg_guard: since.is_some(),
+        since,
+    }))
+}
+
+/// When the account's `sandbox_secret_requests` switch was turned on (Unix
+/// ms), or `None` while it is off (ADR 0053 §9).
+pub(crate) async fn sandbox_secret_requests_since<'e, E>(
+    db: E,
+    account: AccountId,
+) -> ApiResult<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let since: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT sandbox_secret_requests_at FROM accounts WHERE id = $1")
+            .bind(account.to_string())
+            .fetch_optional(db)
+            .await?;
+    Ok(since.flatten())
+}
+
+/// `GET /v1/account/sandbox-secret-requests`: the switch, for the person's
+/// sheet. An older server answers `404`, and the sheet says it can't do
+/// this yet.
+async fn sandbox_secret_requests(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<SandboxSecretRequestsSwitch>> {
+    let since = sandbox_secret_requests_since(&state.db().pool, auth.account_id).await?;
+    Ok(Json(SandboxSecretRequestsSwitch {
+        sandbox_secret_requests: since.is_some(),
+        since,
+    }))
+}
+
+/// `POST /v1/account/sandbox-secret-requests`: turns the switch on (ADR 0053
+/// §9), only in the person's session, after the sheet's "update every
+/// device first", as `pg_guard` and `mcp_gateway`. Nothing turns it off: the
+/// grants, requests and decisions made with it stay as they were. Turning it
+/// on again keeps its first time. It writes no audit event.
+async fn sandbox_secret_requests_on(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<SandboxSecretRequestsSwitch>> {
+    let pool = &state.db().pool;
+    sqlx::query(
+        "UPDATE accounts SET sandbox_secret_requests_at = $1 \
+         WHERE id = $2 AND sandbox_secret_requests_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(auth.account_id.to_string())
+    .execute(pool)
+    .await?;
+    let since = sandbox_secret_requests_since(pool, auth.account_id).await?;
+    Ok(Json(SandboxSecretRequestsSwitch {
+        sandbox_secret_requests: since.is_some(),
         since,
     }))
 }

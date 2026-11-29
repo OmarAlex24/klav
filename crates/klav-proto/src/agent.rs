@@ -2360,6 +2360,20 @@ pub struct PgGuardSwitch {
     pub since: Option<i64>,
 }
 
+/// `GET /v1/account/sandbox-secret-requests` and `POST
+/// /v1/account/sandbox-secret-requests` (ADR 0053 §9): the account's switch
+/// for secret requests a credential proxy raises on behalf of one of its
+/// live sandboxes, decisions with `attach_sandbox` and `v: 6` grants. `POST`
+/// turns it on, and nothing turns it off. An older server answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxSecretRequestsSwitch {
+    /// Whether the switch is on.
+    pub sandbox_secret_requests: bool,
+    /// When it was turned on (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
 /// The blob kind a pending approval waits for before the person's devices
 /// see it, from its claims (ADR 0052 §9.6, the generic form of ADR 0041
 /// §5.3): `0x29` (a sealed Postgres statement) for one statement's access,

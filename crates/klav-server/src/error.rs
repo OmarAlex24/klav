@@ -99,10 +99,9 @@ impl ApiError {
 
     /// `400 sandbox_secret_requests_off` (ADR 0053 §9): a secret request
     /// that names a `sandbox`, a decision with `attach_sandbox`, or a grant
-    /// whose issuer may let its sandboxes request secrets (`v: 6`). Until
-    /// the server has the account's switch (ADR 0053 layer 3), it is always
-    /// off: an older device's `klav log verify` and grant reader reject
-    /// those bytes.
+    /// whose issuer may let its sandboxes request secrets (`v: 6`), while
+    /// the account's switch is off: an older device's `klav log verify` and
+    /// grant reader reject those bytes.
     pub(crate) fn sandbox_secret_requests_off() -> Self {
         Self::Coded(
             StatusCode::BAD_REQUEST,
