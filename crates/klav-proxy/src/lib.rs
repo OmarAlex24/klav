@@ -31,6 +31,7 @@ pub mod net;
 #[cfg(feature = "nitro-parent")]
 pub mod parent;
 pub mod paths;
+pub mod pg;
 pub mod profiles;
 pub mod proxy;
 pub mod rate;
