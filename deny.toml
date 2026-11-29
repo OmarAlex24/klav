@@ -45,6 +45,14 @@ ignore = [
   # pulls only on Linux behind its non-default `enclave` feature (ADR 0051
   # §5.2, Q4 (a)). The ban on serde_cbor below allows that one wrapper.
   { id = "RUSTSEC-2021-0127", reason = "serde_cbor only through aws-nitro-enclaves-nsm-api, Linux klav-proxy `enclave` feature (ADR 0051 Q4)" },
+  # curve25519-dalek 4.1.3 comes in only through opaque-ke 4.0.1 / voprf 0.5.0
+  # (which pin 4.x; no patched 4.x release exists). On 4.0.0–4.1.3, the AVX-512
+  # backend affected by RUSTSEC-2026-0620 is only enabled on nightly Rust, and
+  # Klav builds only on stable Rust. curve25519-dalek 5.x (used by ed25519-dalek,
+  # x25519-dalek and hpke) is updated to 5.1.0, and the ban in [bans] below
+  # rejects any 5.x before 5.1.0 so this ignore never hides an unpatched 5.0.0.
+  # Revisit when opaque-ke moves to curve25519-dalek 5.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via opaque-ke 4) only enables AVX-512 on nightly; Klav compiles on stable, and 5.x is >= 5.1.0" },
 ]
 
 [licenses]
@@ -105,6 +113,10 @@ deny = [
   # vulnerable 0.7 out of p256's path (ADR 0020 §6). The workspace pins
   # elliptic-curve >= 0.14.3 (crypto-bigint ^0.7.8) in klav-core.
   { crate = "crypto-bigint:>=0.7.0, <0.7.6", reason = "RUSTSEC-2026-0387: passkeys need crypto-bigint >= 0.7.6 (ADR 0020 §6)" },
+  # RUSTSEC-2026-0620 (AVX-512 scalar multiplication bug) is fixed in
+  # curve25519-dalek 5.1.0; the advisory is ignored by ID for opaque-ke's
+  # 4.1.3 (stable Rust is unaffected), so this keeps unpatched 5.0.x out.
+  { crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620: curve25519-dalek 5.x needs >= 5.1.0" },
 ]
 
 [sources]
