@@ -7,7 +7,7 @@
 //! the same explicit flags make.
 
 use klav_client::proxy_admin::{
-    MAX_GRANT_METHODS, McpSpec, ProxyCredentialSpec, credential_profile,
+    MAX_GRANT_METHODS, McpSpec, ProxyCredentialSpec, TunnelSpec, credential_profile,
 };
 use klav_core::ids::ItemId;
 use klav_core::policy::Effect;
@@ -123,6 +123,7 @@ impl Preset {
             ask_methods: list(self.ask_methods),
             rate_per_minute: None,
             mcp: None,
+            tunnel: None,
         }
     }
 }
@@ -226,6 +227,7 @@ fn mcp_spec(args: &ProxyGrantArgs, url: &str) -> CliResult<ProxyCredentialSpec> 
             tools_ask: args.tools_ask.clone(),
             tools_deny: args.tools_deny.clone(),
         }),
+        tunnel: None,
     })
 }
 
@@ -328,6 +330,7 @@ pub(crate) fn grant_spec(
             return Err(untested_gateway_preset(name, what));
         }
     }
+    let tunnel = tunnel_spec(args)?;
     if let Some(url) = &args.mcp_url {
         return Ok((mcp_spec(args, url)?, None));
     }
@@ -363,13 +366,55 @@ pub(crate) fn grant_spec(
         ask_methods: list(&args.ask_methods, |p| p.ask_methods),
         rate_per_minute: args.rate,
         mcp: None,
+        tunnel: None,
     };
     let Some(preset) = preset else {
-        return Ok((spec, None));
+        return Ok((
+            ProxyCredentialSpec {
+                tunnel: tunnel.clone(),
+                ..spec
+            },
+            None,
+        ));
     };
     within_method_limit(&spec, preset)?;
-    let note = note_for(preset, &spec);
-    Ok((spec, Some(note)))
+    // The note judges the API part; tunnels are said apart, since no
+    // preset fills tunnel hosts yet (ADR 0052 §2, layer 8).
+    let mut note = note_for(preset, &spec);
+    if let Some(t) = &tunnel {
+        note.push_str(&format!(
+            " With {}, WebSocket handshakes to the tunnel hosts below {}. Klav has not confirmed which host {} sends tunnels to yet: check each host you typed.",
+            if t.ask { "--tunnels-ask" } else { "--tunnels" },
+            if t.ask { "ask you first" } else { "also go through" },
+            preset.name
+        ));
+    }
+    Ok((ProxyCredentialSpec { tunnel, ..spec }, Some(note)))
+}
+
+/// The tunnels `--tunnels`, `--tunnels-ask`, `--tunnel-host` and
+/// `--tunnel-path` ask for (ADR 0052 §5, Q4 (a)). Hosts are never filled
+/// in for the person: no preset knows its provider's tunnel host until
+/// the hand test confirms it (layer 8).
+fn tunnel_spec(args: &ProxyGrantArgs) -> CliResult<Option<TunnelSpec>> {
+    if !args.tunnels && !args.tunnels_ask {
+        if !args.tunnel_hosts.is_empty() || args.tunnel_path.is_some() {
+            return Err(usage(
+                "--tunnel-host and --tunnel-path need --tunnels (each handshake goes through) or --tunnels-ask (each asks you first)",
+            ));
+        }
+        return Ok(None);
+    }
+    if args.tunnel_hosts.is_empty() {
+        return Err(usage(
+            "name the host the provider sends WebSocket tunnels to with --tunnel-host HOST (exact; Klav fills none in for you yet)",
+        ));
+    }
+    Ok(Some(TunnelSpec {
+        hosts: args.tunnel_hosts.clone(),
+        path_prefix: args.tunnel_path.clone().unwrap_or_default(),
+        ask: args.tunnels_ask,
+    }))
 }
 
 /// A preset plus the flags may name more methods than one credential
@@ -930,5 +975,93 @@ mod tests {
             "DELETE",
         ];
         assert!(Cli::try_parse_from(argv).is_err());
+    }
+
+    /// ADR 0052 §5, Q4 (a): `--tunnels` adds the hosts it names, allowed;
+    /// `--tunnels-ask` asks; neither works without `--tunnel-host`, and a
+    /// host without either is refused. The preset's note says the hosts
+    /// are the person's to check.
+    #[test]
+    fn tunnels_need_their_hosts_and_say_whose_they_are() {
+        let s = spec(&[
+            "--preset",
+            "northflank",
+            "--tunnels",
+            "--tunnel-host",
+            "t1.example.net",
+        ]);
+        let t = s.tunnel.clone().expect("tunnel");
+        assert_eq!(t.hosts, ["t1.example.net"]);
+        assert!(!t.ask && t.path_prefix.is_empty());
+        let (_, note) = grant_spec(&args(&[
+            "--preset",
+            "northflank",
+            "--tunnels-ask",
+            "--tunnel-host",
+            "t1.example.net",
+            "--tunnel-path",
+            "/ws",
+        ]))
+        .unwrap();
+        assert!(note.unwrap().contains(
+            "--tunnels-ask, WebSocket handshakes to the tunnel hosts below ask you first"
+        ));
+        let asked = spec(&[
+            "--preset",
+            "northflank",
+            "--tunnels-ask",
+            "--tunnel-host",
+            "t1.example.net",
+            "--tunnel-path",
+            "/ws",
+        ]);
+        let t = asked.tunnel.unwrap();
+        assert!(t.ask);
+        assert_eq!(t.path_prefix, "/ws");
+        // Without a preset, the same.
+        let own = spec(&[
+            "--profile",
+            "nf",
+            "--upstream",
+            "https://api.example.com",
+            "--header",
+            "authorization",
+            "--method",
+            "GET",
+            "--path-prefix",
+            "/",
+            "--tunnels",
+            "--tunnel-host",
+            "t.example.net",
+        ]);
+        assert!(own.tunnel.is_some());
+        // clap refuses --tunnels without a host, and both flags at once.
+        let argv = |extra: &[&str]| {
+            let mut v = vec![
+                "klav",
+                "proxy",
+                "grant",
+                "Northflank",
+                "--preset",
+                "northflank",
+            ];
+            v.extend_from_slice(extra);
+            Cli::try_parse_from(v)
+        };
+        assert!(argv(&["--tunnels"]).is_err());
+        assert!(argv(&["--tunnels-ask"]).is_err());
+        assert!(
+            argv(&[
+                "--tunnels",
+                "--tunnels-ask",
+                "--tunnel-host",
+                "a.example.net"
+            ])
+            .is_err()
+        );
+        assert!(
+            refused(&["--preset", "northflank", "--tunnel-host", "a.example.net"])
+                .contains("need --tunnels")
+        );
     }
 }

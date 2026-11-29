@@ -819,6 +819,48 @@ pub struct ApprovalView {
     /// «Add to the task» are not offered, whatever the server sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_asks: bool,
+    /// A WebSocket tunnel's handshake through the credential proxy (ADR
+    /// 0052 §3), from the proxy's signed claims: only once they keep the
+    /// rules the server enforces ([`upgrade_fields_ok`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<TunnelClaim>,
+}
+
+/// What a WebSocket tunnel's handshake names (ADR 0052 §3): the tunnel
+/// host and the path under the signed prefix, both the proxy's word of
+/// what the sandbox asked for. Cleaned and capped for one line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelClaim {
+    /// The upgrade, `websocket`.
+    pub upgrade: String,
+    /// The tunnel host.
+    pub host: String,
+    /// The path, without its query.
+    pub path: String,
+}
+
+/// Longest tunnel path shown on a card or a log line.
+const MAX_TUNNEL_PATH_SHOWN: usize = 160;
+
+/// The tunnel of a request's claims, when it names one and keeps
+/// [`upgrade_fields_ok`].
+pub(crate) fn tunnel_claim(
+    permission: Permission,
+    claims: &klav_proto::agent::Claims,
+    local_client: Option<&str>,
+) -> Option<TunnelClaim> {
+    let upgrade = claims.upgrade?;
+    if !upgrade_fields_ok(permission, claims, local_client) {
+        return None;
+    }
+    Some(TunnelClaim {
+        upgrade: upgrade.to_string(),
+        host: klav_core::text::shown(claims.domain.as_deref().unwrap_or_default(), 128),
+        path: klav_core::text::shown(
+            claims.path.as_deref().unwrap_or_default(),
+            MAX_TUNNEL_PATH_SHOWN,
+        ),
+    })
 }
 
 /// An item an environment's approval also covers (ADR 0032 §3.1).
@@ -963,7 +1005,15 @@ impl Unlocked {
             .get(&request.vault_id)
             .map(|v| v.meta.name().to_owned())
             .unwrap_or_else(|| request.vault_id.to_string());
-        let mcp_ok = approval_mcp_ok(&request);
+        let local = request
+            .caller
+            .as_ref()
+            .and_then(|c| c.local_client.as_deref());
+        // A handshake claim out of its rules is a security card, as an MCP
+        // field out of its grammar is (ADR 0052 §3, ADR 0049 §5.4).
+        let mcp_ok = approval_mcp_ok(&request)
+            && upgrade_fields_ok(request.permission, &request.claims, local);
+        let tunnel = tunnel_claim(request.permission, &request.claims, local).filter(|_| mcp_ok);
         let (target, target_name) = match request.item_id {
             Some(item) => {
                 let summary = self
@@ -1026,6 +1076,7 @@ impl Unlocked {
                 items_warning: self.bundle_warning(&request),
                 always_asks: !request.items.is_empty()
                     || request.item_id.is_some_and(|item| self.always_asks(item)),
+                tunnel,
             },
             request,
         ))

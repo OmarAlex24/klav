@@ -22,7 +22,8 @@ use super::agent::{with_presence, with_presence_skipping};
 use crate::backend::{Backend, call};
 use crate::cli::{
     ProxyCloudCommand, ProxyCommand, ProxyGrantArgs, ProxyIssuerAddArgs, ProxyIssuerCommand,
-    ProxyIssuerRemoveArgs, ProxyRevokeArgs, ProxyUseArgs, ProxyUseMode,
+    ProxyIssuerRemoveArgs, ProxyRevokeArgs, ProxyTunnelsCommand, ProxyTunnelsEnableArgs,
+    ProxyUseArgs, ProxyUseMode,
 };
 use crate::context::Ctx;
 use crate::error::{CliError, CliResult, EXIT_SECURITY, usage};
@@ -67,7 +68,90 @@ pub(crate) async fn proxy_cmd(ctx: &mut Ctx, cmd: ProxyCommand) -> CliResult<()>
         ProxyCommand::Cloud(ProxyCloudCommand::Reset(flag)) => {
             cloud(ctx, CloudAction::Reset, flag.json).await
         }
+        ProxyCommand::Tunnels(ProxyTunnelsCommand::Status(flag)) => {
+            tunnels_status(ctx, flag.json).await
+        }
+        ProxyCommand::Tunnels(ProxyTunnelsCommand::Enable(args)) => tunnels_enable(ctx, args).await,
     }
+}
+
+/// The account's `proxy_tunnels` switch: `Some(on)`, or `None` from a
+/// server older than tunnels.
+async fn tunnels_state(ctx: &mut Ctx) -> CliResult<Option<bool>> {
+    Ok(match ctx.backend().await? {
+        Backend::Direct(u) => u.proxy_tunnels_state().await?,
+        Backend::Daemon(d) => call(d, Request::ProxyTunnels).await.map_err(older_klavd)?,
+    })
+}
+
+/// `klav proxy tunnels status` (ADR 0052 §10).
+async fn tunnels_status(ctx: &mut Ctx, json: bool) -> CliResult<()> {
+    let state = tunnels_state(ctx).await?;
+    if json {
+        return output::json(&serde_json::json!({ "proxy_tunnels": state }));
+    }
+    output::line(tunnels_line(state));
+    Ok(())
+}
+
+fn tunnels_line(state: Option<bool>) -> &'static str {
+    match state {
+        Some(true) => "WebSocket tunnels: on (they can't be turned off)",
+        Some(false) => {
+            "WebSocket tunnels: off. `klav proxy grant ITEM --tunnels --tunnel-host HOST …` or `klav proxy tunnels enable` turns them on"
+        }
+        None => "WebSocket tunnels: this Klav server is older than them (ADR 0052)",
+    }
+}
+
+/// `klav proxy tunnels enable` (ADR 0052 §10): refused without the
+/// person's word when the account may hold something older; `klavd` asks
+/// for Touch ID and checks it all again.
+async fn tunnels_enable(ctx: &mut Ctx, args: ProxyTunnelsEnableArgs) -> CliResult<()> {
+    use klav_client::proxy_admin::OLDER_CLIENTS_TUNNELS;
+    match tunnels_state(ctx).await? {
+        None => {
+            return Err(CliError::Other(
+                "this Klav server is older than WebSocket tunnels (ADR 0052): update the server first".into(),
+            ));
+        }
+        Some(true) => {
+            if args.json.json {
+                return output::json(&serde_json::json!({ "proxy_tunnels": true }));
+            }
+            output::info("WebSocket tunnels are already on.");
+            return Ok(());
+        }
+        Some(false) => {}
+    }
+    let older = match ctx.backend().await? {
+        Backend::Direct(u) => u.may_hold_older_than_proxy_tunnels().await,
+        Backend::Daemon(d) => call::<bool>(d, Request::ProxyTunnelsOlder)
+            .await
+            .unwrap_or(true),
+    };
+    if older {
+        output::warn(OLDER_CLIENTS_TUNNELS);
+        if !args.every_device_updated {
+            return Err(usage(
+                "update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated",
+            ));
+        }
+    }
+    let on: bool = match ctx.backend().await? {
+        Backend::Direct(u) => u.turn_proxy_tunnels_on().await?.proxy_tunnels,
+        Backend::Daemon(_) => with_presence(ctx, |password| Request::ProxyTunnelsOn {
+            every_device_updated: args.every_device_updated,
+            password,
+        })
+        .await
+        .map_err(older_klavd)?,
+    };
+    if args.json.json {
+        return output::json(&serde_json::json!({ "proxy_tunnels": on }));
+    }
+    output::info(tunnels_line(Some(on)));
+    Ok(())
 }
 
 /// `klav proxy use klav`, `klav proxy cloud stop` and `reset` (ADR 0051):
@@ -303,6 +387,11 @@ async fn grant(ctx: &mut Ctx, args: ProxyGrantArgs) -> CliResult<()> {
     if preview.mcp_first && !args.every_device_updated {
         return Err(usage(
             "this MCP profile needs every device and klav-proxy on a Klav with the MCP gateway (see the warning above): update them first, then run it again with --every-device-is-updated",
+        ));
+    }
+    if preview.tunnels_first && !args.every_device_updated {
+        return Err(usage(
+            "this tunnel profile needs every device and klav-proxy on a Klav with WebSocket tunnels (see the warning above): update them first, then run it again with --every-device-is-updated",
         ));
     }
     // A convenience: klavd's prompt shows the words of the key it signs
@@ -986,6 +1075,24 @@ fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
                     lines.push(format!("      mcp header {}: {}", h.name, quoted(&h.value)));
                 }
             }
+            if let Some(t) = &p.tunnel {
+                lines.push(format!(
+                    "      tunnels   WebSocket under {} (idle {} min, at most {} h)",
+                    t.path_prefix.as_str(),
+                    t.idle_secs() / 60,
+                    t.max_secs() / 3600
+                ));
+                for host in &t.hosts {
+                    lines.push(format!(
+                        "      tunnel host {host}{}",
+                        if host.is_wildcard() {
+                            "   WILDCARD: any name one label under it gets the token"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+            }
         }
         None => lines.push(format!("  {title} (no profile)")),
     }
@@ -1004,10 +1111,16 @@ fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
             any(&rule.methods),
             rule.hosts.join(","),
             any(&rule.path_prefixes),
-            if is_mcp && rule.effect != klav_core::policy::Effect::Deny {
-                "   (the MCP session: connect and list tools, never a tool call)"
+            if !rule.upgrades.is_empty() {
+                // A tunnel rule (ADR 0052 §3): handshakes only.
+                format!(
+                    "   ({} handshakes only, never a plain call)",
+                    rule.upgrades.join(",")
+                )
+            } else if is_mcp && rule.effect != klav_core::policy::Effect::Deny {
+                "   (the MCP session: connect and list tools, never a tool call)".to_owned()
             } else {
-                ""
+                String::new()
             }
         ));
     }
@@ -1316,5 +1429,63 @@ mod tests {
             issuers_lines(&[]),
             ["No sandbox issuers (`klav proxy issuer add`)."]
         );
+    }
+
+    /// ADR 0052 §2–§3: a tunnel profile lists each host in full, calls a
+    /// wildcard out (T287), and marks its rule as handshakes only.
+    #[test]
+    fn a_tunnel_profile_shows_its_hosts_and_rule() {
+        use klav_client::proxy_admin::{ProxyCredentialSpec, TunnelSpec, credential_profile};
+        let item = ItemId::generate();
+        let spec = ProxyCredentialSpec {
+            profile: "northflank".into(),
+            upstream: "https://api.northflank.com".into(),
+            header: "authorization".into(),
+            methods: vec!["GET".into()],
+            path_prefixes: vec!["/".into()],
+            tunnel: Some(TunnelSpec {
+                hosts: vec!["t1.example.net".into(), "*.example.org".into()],
+                path_prefix: String::new(),
+                ask: true,
+            }),
+            ..ProxyCredentialSpec::default()
+        };
+        let (profile, rules) = credential_profile(item, &spec).unwrap();
+        let credential = ProxyCredentialView {
+            item_id: item,
+            title: "Northflank".into(),
+            profile: Some(profile),
+            rules: rules
+                .iter()
+                .map(|r| klav_client::proxy_admin::ProxyRuleView {
+                    effect: r.effect,
+                    methods: r
+                        .scope
+                        .methods
+                        .iter()
+                        .map(|m| m.as_str().to_owned())
+                        .collect(),
+                    hosts: r.scope.domains.iter().map(ToString::to_string).collect(),
+                    path_prefixes: r
+                        .scope
+                        .path_prefixes
+                        .iter()
+                        .map(|p| p.as_str().to_owned())
+                        .collect(),
+                    mcp_tools: Vec::new(),
+                    upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
+                })
+                .collect(),
+        };
+        let lines = credential_lines(&credential);
+        for shown in [
+            "      tunnels   WebSocket under /tunnel (idle 15 min, at most 8 h)",
+            "      tunnel host t1.example.net",
+            "      tunnel host *.example.org   WILDCARD: any name one label under it gets the token",
+            "      ask       GET t1.example.net,*.example.org /tunnel   (websocket handshakes only, never a plain call)",
+        ] {
+            assert!(lines.iter().any(|l| l == shown), "{shown}: {lines:#?}");
+        }
+        assert!(tunnels_line(Some(false)).contains("klav proxy tunnels enable"));
     }
 }

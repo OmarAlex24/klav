@@ -213,6 +213,7 @@ mod tests {
 
     fn line(outcome: &str, approval: Option<ApprovalId>, task: Option<TaskId>) -> LogLine {
         LogLine {
+            tunnel: None,
             seq: 1,
             at: 10,
             actor: "cursor".into(),

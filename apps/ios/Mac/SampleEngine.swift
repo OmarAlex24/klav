@@ -15,10 +15,10 @@ import Foundation
 /// change (ADR 0033, amendment of 2026-11-10); `-KlavSamplePresence YES`
 /// has the presence gate on (ADR 0041): with `-KlavSampleNoTouchID YES`,
 /// values ask for the master password (`sample`) until its window opens.
-/// `-KlavSampleMcp card|security|off|off-alone` adds an MCP tool call's
-/// card, a security card, or has the account's MCP gateway off with an own
-/// proxy (the warning first) or with this Mac alone (no warning, ADR 0049
-/// amendment of 2026-11-27).
+/// `-KlavSampleMcp card|security|tunnel|off|off-alone` adds an MCP tool
+/// call's card, a security card, a WebSocket tunnel's card (ADR 0052), or
+/// has the account's MCP gateway off with an own proxy (the warning first)
+/// or with this Mac alone (no warning, ADR 0049 amendment of 2026-11-27).
 /// `-KlavSampleCloud on|unverified|lost`: Klav Cloud's proxy (ADR 0051).
 final class SampleEngine: MacEngine, @unchecked Sendable {
     private let mutex = NSLock()
@@ -211,6 +211,14 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                              domain: "api.maple.dev", createdAt: now - 5_000, expiresAt: now + 290_000, task: nil,
                              requestDigest: "sample-ap3", mcpTool: "delete_service", mcpProfile: "maple",
                              localClient: "claude-code"))
+        case "tunnel":
+            // A WebSocket tunnel's handshake (ADR 0052 §3).
+            approvalList.append(
+                ApprovalItem(id: "ap3", status: "pending", agentId: "ag-proxy", agent: "klav-proxy", permission: "proxy",
+                             target: "klav://Trabajo/Infra/Northflank", reason: "WebSocket tunnel from a sandbox",
+                             domain: "tunnel.example.net", createdAt: now - 5_000, expiresAt: now + 290_000, task: nil,
+                             requestDigest: "sample-ap3", sandboxId: "0193aaaa-0000-7000-8000-000000000001",
+                             tunnelHost: "tunnel.example.net", tunnelPath: "/tunnel/projects/horizon/addons/postgres"))
         case "security":
             approvalList.append(
                 ApprovalItem(id: "ap3", status: "pending", agentId: "ag-proxy", agent: "klav-proxy", permission: "proxy",
@@ -2354,7 +2362,10 @@ extension SampleEngine {
             hosts: [host], allowedMethods: spec.methods.filter { !spec.askMethods.contains($0) },
             askMethods: spec.askMethods, pathPrefixes: spec.pathPrefixes,
             replaces: held.contains { $0.itemId == item.id },
-            needsEveryDeviceUpdated: sampleProxy.firstOnAccount, warnings: warnings)
+            needsEveryDeviceUpdated: sampleProxy.firstOnAccount || !spec.tunnelHosts.isEmpty,
+            tunnelHosts: spec.tunnelHosts.map { TunnelHostInfo(host: $0, wildcard: $0.hasPrefix("*.")) },
+            tunnelPath: spec.tunnelHosts.isEmpty ? nil : "/tunnel", tunnelsAsk: spec.tunnelsAsk,
+            turnsProxyTunnelsOn: !spec.tunnelHosts.isEmpty, warnings: warnings)
     }
 
     func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,

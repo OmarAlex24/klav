@@ -153,6 +153,8 @@ pub(crate) async fn signup_cmd(ctx: &mut Ctx, args: SignupArgs) -> CliResult<()>
     // A new account starts with the MCP gateway on: nothing older is on
     // it yet (ADR 0049, amendment of 2026-11-27).
     unlocked.start_with_mcp_gateway().await;
+    // And with WebSocket tunnels on, for the same reason (ADR 0052 §10).
+    unlocked.start_with_proxy_tunnels().await;
     for w in unlocked.warnings() {
         output::warn(w);
     }

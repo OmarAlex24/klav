@@ -109,6 +109,12 @@ pub struct LogEntryInfo {
     /// just before this one, the row stands for (folded, ADR 0049 §6).
     #[uniffi(default = 0)]
     pub folded: u32,
+    /// A WebSocket tunnel a proxied call opened (ADR 0052 §3): its host
+    /// and path, as the proxy signed them. Both or neither.
+    #[uniffi(default = None)]
+    pub tunnel_host: Option<String>,
+    #[uniffi(default = None)]
+    pub tunnel_path: Option<String>,
 }
 
 /// How an agent's use went, for the app to say in words.
@@ -246,6 +252,8 @@ pub(crate) fn log_entry(l: LogLine, names: &McpNames) -> LogEntryInfo {
     let mcp_session =
         proxied && l.mcp_tool.is_none() && (l.local_client.is_some() || mcp_profile.is_some());
     LogEntryInfo {
+        tunnel_host: l.tunnel.as_ref().map(|t| t.host.clone()),
+        tunnel_path: l.tunnel.as_ref().map(|t| t.path.clone()),
         mcp_tool: l.mcp_tool.clone(),
         mcp_profile,
         local_client: l.local_client.clone(),
@@ -351,6 +359,7 @@ mod tests {
 
     fn line(actor: &str, by_agent: bool) -> LogLine {
         LogLine {
+            tunnel: None,
             seq: 7,
             at: 1_000,
             actor: actor.into(),

@@ -60,6 +60,7 @@ enum ActivityWords {
     /// agent; «approved a request», «paused every agent»… for the person.
     static func did(_ e: LogEntryInfo) -> String {
         if e.action == "agent.access", let mcp = McpWords.did(e) { return mcp }
+        if e.action == "agent.access", let tunnel = TunnelWords.did(e) { return tunnel }
         let site = e.domain.map { self.site($0) }
         switch (e.action, e.permission) {
         case ("agent.access", "fill"):

@@ -1192,6 +1192,32 @@ pub(crate) enum ProxyCommand {
     /// check it, stop using it, or set it up again.
     #[command(subcommand)]
     Cloud(ProxyCloudCommand),
+    /// The account's WebSocket tunnels switch (ADR 0052 §10): whether the
+    /// server takes tunnel profiles and their approvals, and turning it
+    /// on. Nothing turns it off.
+    #[command(subcommand)]
+    Tunnels(ProxyTunnelsCommand),
+}
+
+/// `klav proxy tunnels …` (ADR 0052 §10).
+#[derive(Debug, Subcommand)]
+pub(crate) enum ProxyTunnelsCommand {
+    /// Whether the account's WebSocket tunnels are on.
+    Status(JsonFlag),
+    /// Turn them on: devices and klav-proxy older than tunnels then fail
+    /// their approvals list and log checks. Asks for Touch ID. `klav proxy
+    /// grant --tunnels` turns them on by itself.
+    Enable(ProxyTunnelsEnableArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ProxyTunnelsEnableArgs {
+    /// Every device and klav-proxy runs a Klav with WebSocket tunnels:
+    /// needed when the account has another device or a proxy.
+    #[arg(long = "every-device-is-updated")]
+    pub(crate) every_device_updated: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
 }
 
 /// `klav proxy cloud …` (ADR 0051 §6.3, §4.4): Klav Cloud's proxy, which
@@ -1525,6 +1551,27 @@ pub(crate) struct ProxyGrantArgs {
     /// Most calls per minute through this profile.
     #[arg(long = "rate", value_name = "PER_MINUTE")]
     pub(crate) rate: Option<u32>,
+    /// WebSocket tunnels through the sandbox's HTTPS_PROXY (ADR 0052):
+    /// each handshake to a `--tunnel-host` under `--tunnel-path` goes
+    /// through with the real token. Needs at least one `--tunnel-host`.
+    #[arg(long, conflicts_with_all = ["tunnels_ask", "mcp_url"], requires = "tunnel_hosts")]
+    pub(crate) tunnels: bool,
+    /// As `--tunnels`, but each handshake asks you first.
+    #[arg(
+        long = "tunnels-ask",
+        conflicts_with = "mcp_url",
+        requires = "tunnel_hosts"
+    )]
+    pub(crate) tunnels_ask: bool,
+    /// A host the provider sends WebSocket tunnels to (repeatable, at most
+    /// 4): exact (`tunnel.example.com`), or `*.example.com` for exactly
+    /// one label under it, which gives the token to anyone who can get
+    /// such a name. Use exact hosts.
+    #[arg(long = "tunnel-host", value_name = "HOST")]
+    pub(crate) tunnel_hosts: Vec<String>,
+    /// The path a tunnel handshake must be under (default `/tunnel`).
+    #[arg(long = "tunnel-path", value_name = "PREFIX", requires = "tunnel_hosts")]
+    pub(crate) tunnel_path: Option<String>,
     /// The proxy's 6 pairing words, for its first credential (asked if
     /// missing).
     #[arg(long, value_name = "WORDS")]
@@ -1533,7 +1580,8 @@ pub(crate) struct ProxyGrantArgs {
     /// for the account's first one, which older devices cannot read. With
     /// `--mcp-url`, also that every device and klav-proxy run a Klav with
     /// the MCP gateway: needed for the first MCP profile, which turns the
-    /// account's MCP gateway on.
+    /// account's MCP gateway on. With `--tunnels`, the same for WebSocket
+    /// tunnels.
     #[arg(long = "every-device-is-updated")]
     pub(crate) every_device_updated: bool,
     #[command(flatten)]

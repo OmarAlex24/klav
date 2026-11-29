@@ -114,6 +114,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::ProxyIssuerRemove { .. }
         | Request::LocalClientChange { .. }
         | Request::McpGatewayOn { .. }
+        | Request::ProxyTunnelsOn { .. }
         | Request::ResumeAgents { .. }
         | Request::CancelAccountDeletion { .. }
         | Request::ConfirmPresence { .. }
@@ -192,6 +193,8 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::LocalClientPreview { .. }
         | Request::McpGateway
         | Request::McpGatewayOlder
+        | Request::ProxyTunnels
+        | Request::ProxyTunnelsOlder
         | Request::PauseAgents { .. }
         | Request::AuditLog { .. }
         | Request::VerifyAudit

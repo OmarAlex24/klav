@@ -2434,6 +2434,7 @@ fn person_write(request: &Request) -> bool {
             | Request::ProxyIssuerRemove { .. }
             | Request::LocalClientChange { .. }
             | Request::McpGatewayOn { .. }
+            | Request::ProxyTunnelsOn { .. }
             | Request::ResumeAgents { .. }
             | Request::DenyAgent { .. }
             | Request::AgentRotateConfirm { .. }
@@ -2483,6 +2484,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::LocalClientPreview { .. }
         | Request::McpGateway
         | Request::McpGatewayOlder
+        | Request::ProxyTunnels
+        | Request::ProxyTunnelsOlder
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -2544,6 +2547,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::ProxyIssuerRemove { .. }
         | Request::LocalClientChange { .. }
         | Request::McpGatewayOn { .. }
+        | Request::ProxyTunnelsOn { .. }
         | Request::PauseAgents { .. }
         | Request::ResumeAgents { .. }
         | Request::ConfirmPresence { .. }
@@ -3770,6 +3774,7 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::ProxyIssuerRemove { password, .. }
         | Request::LocalClientChange { password, .. }
         | Request::McpGatewayOn { password, .. }
+        | Request::ProxyTunnelsOn { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
         // Only a change that lowers the protection asks, and only the
@@ -4686,13 +4691,22 @@ async fn dispatch(
                     Some(_) => mcp_profile(u, &view).await,
                     None => None,
                 };
-                let prompt = match &view.mcp_tool {
-                    Some(tool) => Prompt::McpTool {
+                let prompt = match (&view.mcp_tool, &view.tunnel) {
+                    (Some(tool), _) => Prompt::McpTool {
                         profile: profile.as_deref(),
                         tool,
                         lease: lease_secs.is_some(),
                     },
-                    None => Prompt::Request {
+                    // A WebSocket tunnel (ADR 0052 §3): fixed text, the
+                    // tunnel host the server matched against the signed
+                    // rules, and the item. Never the path or the agent's
+                    // words.
+                    (None, Some(tunnel)) => Prompt::Tunnel {
+                        host: &tunnel.host,
+                        target: view.target_name.as_deref(),
+                        lease: lease_secs.is_some(),
+                    },
+                    (None, None) => Prompt::Request {
                         agent: &view.agent,
                         permission: view.permission,
                         target: view.target_name.as_deref(),
@@ -5108,6 +5122,33 @@ async fn dispatch(
             }
             confirm(Prompt::McpGatewayOn, password)?;
             u.turn_mcp_gateway_on().await.map_err(e)?;
+            ok(true, warnings)
+        }
+        Request::ProxyTunnels => ok(u.proxy_tunnels_state().await.map_err(e)?, warnings),
+        Request::ProxyTunnelsOlder => ok(u.may_hold_older_than_proxy_tunnels().await, warnings),
+        Request::ProxyTunnelsOn {
+            every_device_updated,
+            password,
+        } => {
+            // As `McpGatewayOn`: checked here, never taken from the app's
+            // sheet (ADR 0052 §10).
+            match u.proxy_tunnels_state().await.map_err(e)? {
+                None => {
+                    return Err(e(ClientError::Invalid(
+                        "this Klav server is older than WebSocket tunnels (ADR 0052): update the server first".into(),
+                    )));
+                }
+                Some(true) => return ok(true, warnings),
+                Some(false) => {}
+            }
+            if !every_device_updated && u.may_hold_older_than_proxy_tunnels().await {
+                return Err(e(ClientError::Invalid(format!(
+                    "{}. Then confirm that every device is updated",
+                    klav_client::proxy_admin::OLDER_CLIENTS_TUNNELS
+                ))));
+            }
+            confirm(Prompt::ProxyTunnelsOn, password)?;
+            u.turn_proxy_tunnels_on().await.map_err(e)?;
             ok(true, warnings)
         }
         Request::ProxyRevoke { item, password } => {
@@ -6020,6 +6061,8 @@ mod tests {
             local_clients_losing: Vec::new(),
             turns_mcp_gateway_on: false,
             mcp_first: false,
+            tunnels_first: false,
+            turns_proxy_tunnels_on: false,
         };
         let shown = GrantShown::of(&view);
         assert_eq!(
@@ -6060,6 +6103,40 @@ mod tests {
         assert_eq!(
             (other.port, other.header, other.field),
             (Some(8443), Some("x-api-key".into()), Some("token".into()))
+        );
+
+        // A tunnel rule (ADR 0052 §3) is said apart: its host, `GET` and
+        // prefix never join the API's.
+        let credential = view.credential.as_mut().expect("credential");
+        let mut p = profile("https://api.example.com", "authorization", None);
+        p.tunnel = Some(klav_proto::agent::TunnelProfile {
+            hosts: vec!["*.tunnel.example.net".parse().expect("host")],
+            path_prefix: "/tunnel".parse().expect("prefix"),
+            idle_secs: None,
+            max_secs: None,
+        });
+        credential.profile = Some(p);
+        credential.rules.push(ProxyRuleView {
+            effect: Effect::Ask,
+            methods: vec!["GET".into()],
+            hosts: vec!["*.tunnel.example.net".into()],
+            path_prefixes: vec!["/tunnel".into()],
+            mcp_tools: Vec::new(),
+            upgrades: vec!["websocket".into()],
+        });
+        view.tunnels_first = true;
+        let tunnel = GrantShown::of(&view);
+        assert_eq!(tunnel.host, "api.example.com");
+        assert_eq!(tunnel.paths, ["/v1", "/v2"]);
+        assert_eq!(tunnel.asked, ["DELETE", "PATCH"]);
+        assert_eq!(
+            tunnel.tunnel,
+            Some(crate::prompt::TunnelShown {
+                hosts: vec!["*.tunnel.example.net".into()],
+                path: "/tunnel".into(),
+                ask: true,
+                first: true,
+            })
         );
     }
 
@@ -6379,6 +6456,8 @@ struct GrantShown {
     paths: Vec<String>,
     /// An MCP profile's endpoint and tool rules (ADR 0049 §5.3).
     mcp: Option<crate::prompt::McpShown>,
+    /// A profile's WebSocket tunnels (ADR 0052 §2–§3).
+    tunnel: Option<crate::prompt::TunnelShown>,
 }
 
 impl GrantShown {
@@ -6389,6 +6468,7 @@ impl GrantShown {
             return shown;
         };
         let mut hosts = Vec::new();
+        let mut tunnel_ask = false;
         let mut mcp = crate::prompt::McpShown {
             first: view.mcp_first,
             ..Default::default()
@@ -6403,6 +6483,14 @@ impl GrantShown {
                     Effect::Deny => &mut mcp.deny,
                 };
                 into.extend(rule.mcp_tools.iter().cloned());
+                continue;
+            }
+            // A tunnel rule lets handshakes through, not API calls: its
+            // hosts, `GET` and prefix are said apart (ADR 0052 §3).
+            if !rule.upgrades.is_empty() {
+                if rule.effect == Effect::Ask {
+                    tunnel_ask = true;
+                }
                 continue;
             }
             let into = match rule.effect {
@@ -6441,6 +6529,14 @@ impl GrantShown {
                 }
                 shown.mcp = Some(mcp);
             }
+            if let Some(t) = &profile.tunnel {
+                shown.tunnel = Some(crate::prompt::TunnelShown {
+                    hosts: t.hosts.iter().map(ToString::to_string).collect(),
+                    path: t.path_prefix.as_str().to_owned(),
+                    ask: tunnel_ask,
+                    first: view.tunnels_first,
+                });
+            }
         }
         shown
     }
@@ -6473,6 +6569,7 @@ fn grant_prompt<'a>(
         issuers_losing: view.issuers_losing.len(),
         issuers_keeping: keeping,
         mcp: shown.mcp.as_ref(),
+        tunnel: shown.tunnel.as_ref(),
     }
 }
 

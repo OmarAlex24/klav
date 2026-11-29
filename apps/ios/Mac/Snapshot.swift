@@ -51,6 +51,8 @@ import AppKit
 ///   -KlavSheet shareCredential    «Share a credential…» there, with an item chosen
 ///   -KlavSheet reviewShare        its review, for that item and Northflank
 ///   -KlavShareCustom YES          with either, «Custom» filled in instead
+///   -KlavShareTunnels YES         with either, WebSocket tunnels on with an
+///                                 exact host and a wildcard (ADR 0052)
 ///   -KlavSampleFirstShare YES     the next share is the account's first one by
 ///                                 one: the review asks that every device is updated
 ///   -KlavSampleCloud pending      Klav Cloud's proxy just used, waiting for
@@ -92,6 +94,9 @@ enum Snapshot {
     static var reviewShare: Bool { UserDefaults.standard.string(forKey: "KlavSheet") == "reviewShare" }
     /// `-KlavShareCustom YES`: the sheet on «Custom», filled in.
     static var shareCustom: Bool { UserDefaults.standard.bool(forKey: "KlavShareCustom") }
+    /// `-KlavShareTunnels YES`: with WebSocket tunnels on, an exact host
+    /// and a wildcard (ADR 0052 §2, T287).
+    static var shareTunnels: Bool { UserDefaults.standard.bool(forKey: "KlavShareTunnels") }
 
     /// The Settings tab `-KlavSettingsTab` names (`mac` or `account`).
     static var settingsTab: String? { UserDefaults.standard.string(forKey: "KlavSettingsTab") }

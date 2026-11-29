@@ -545,6 +545,14 @@ pub struct ApprovalItem {
     /// it either way, before any prompt.
     #[uniffi(default = false)]
     pub security: bool,
+    /// A WebSocket tunnel's handshake through the credential proxy (ADR
+    /// 0052 §3): the tunnel host and the path, the proxy's word of what
+    /// the sandbox asked for. Only once they keep the rules the server
+    /// enforces; both or neither.
+    #[uniffi(default = None)]
+    pub tunnel_host: Option<String>,
+    #[uniffi(default = None)]
+    pub tunnel_path: Option<String>,
 }
 
 /// The running task an approval request falls outside of (ADR 0021 §6).

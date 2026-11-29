@@ -2493,6 +2493,10 @@ klav proxy grant ELEMENTO --profile NOMBRE --mcp-url https://HOST[:PUERTO]/RUTA 
     [--header CABECERA] [--prefix "Bearer "] [--field CAMPO] [--mcp-header NOMBRE:VALOR]… \
     [--tools-allow PATRÓN,…] [--tools-ask PATRÓN,…] [--tools-deny PATRÓN,…] \
     [--rate POR_MINUTO] [--words "…"] [--every-device-is-updated] [--json]
+klav proxy grant ELEMENTO … --tunnels | --tunnels-ask --tunnel-host HOST… \
+    [--tunnel-path PREFIJO] [--every-device-is-updated] [--json]
+klav proxy tunnels status [--json]
+klav proxy tunnels enable [--every-device-is-updated] [--json]
 klav proxy revoke ELEMENTO [--json]
 klav proxy issuer add AGENTE --profile PERFIL… --url tls://HOST:PUERTO \
     [--max-ttl 8h] [--max-live 3] [--inject-ask] [--words "…"] \
@@ -2774,6 +2778,34 @@ klav proxy local init --email CORREO [--server URL] [--json]
   - `status` muestra, en un perfil MCP, la línea `mcp` y las reglas de
     herramientas; con `--json`, `profile.mcp` y `rules[].mcp_tools`, y
     `local_clients` (`name`, `profiles`; nunca el token ni su resumen).
+- **Túneles WebSocket** (ADR 0052 §2–§5, capa 7): `--tunnels` o
+  `--tunnels-ask` con al menos un `--tunnel-host` (hasta 4) añaden al
+  perfil un `tunnel` y una regla `GET` con `upgrades: [websocket]` en esos
+  hosts, bajo `/tunnel` (o `--tunnel-path`). Con `--tunnels` cada
+  *handshake* pasa; con `--tunnels-ask` cada uno te pregunta. Sirven con un
+  perfil propio y con `--preset northflank`, que no rellena ningún host
+  hasta que la prueba a mano de la capa 8 confirme el `targetDomain` de
+  Northflank: sin `--tunnel-host` se rechaza, y un `--tunnel-host` sin
+  `--tunnels` también. No caben con `--mcp-url`.
+  - Un host es exacto (`tunnel.example.com`) o `*.base`, que vale un solo
+    nivel y le da el token a cualquiera que consiga ese nombre (T287): la
+    hoja, `status` y el diálogo de Touch ID lo marcan como `WILDCARD` y
+    avisan. Un host del túnel nunca puede ser el de la API.
+  - La hoja muestra `tunnels`, cada `tunnel host` y la regla con
+    `(websocket handshakes only, never a plain call)`. Con `--json`,
+    `profile.tunnel` y `rules[].upgrades`.
+  - **El primer perfil con túneles** (interruptor `proxy_tunnels` apagado o
+    grant del proxy anterior a `v: 5`) pide `--every-device-is-updated`
+    como el primer perfil MCP, y también con el proxy de Klav Cloud, cuya
+    imagen puede ser anterior. Tras Touch ID, `klav` enciende el interruptor
+    y luego firma. `klav signup` crea la cuenta con él encendido.
+  - **`tunnels status`** dice si el interruptor está encendido; **`tunnels
+    enable`** lo enciende (pide Touch ID, y `--every-device-is-updated`
+    cuando puede haber algo anterior). No se apaga.
+  - `klav approval show|ls` muestra en un túnel `tunnel:  WebSocket to
+    HOST/RUTA (according to the proxy)` y qué cubre aprobar una vez o
+    `--for`; `klav log` lo escribe como `WebSocket tunnel HOST/RUTA (via
+    proxy, according to the proxy)`.
 - **`revoke ELEMENTO`** le quita una credencial al proxy y cambia la llave
   del elemento (ADR 0036 §18). Después recuerda rotar el token en su
   proveedor: el proxy lo tuvo en memoria. La última no se quita así: eso es

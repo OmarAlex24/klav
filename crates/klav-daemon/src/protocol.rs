@@ -578,6 +578,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
     },
+    /// The account's `proxy_tunnels` switch (ADR 0052 §10): `true` or
+    /// `false`, or `null` from a server older than tunnels.
+    ProxyTunnels,
+    /// Whether turning WebSocket tunnels on needs the person's word that
+    /// every device and the proxy are updated (ADR 0052 §10): as
+    /// `mcp_gateway_older`, and also with Klav Cloud's proxy. A `klavd`
+    /// older than this answers that the request is malformed, which the
+    /// apps read as `true`.
+    ProxyTunnelsOlder,
+    /// Turns the account's `proxy_tunnels` switch on (ADR 0052 §10).
+    /// Refused unless `every_device_updated` acknowledges what older
+    /// devices and proxies lose, when the account may hold one; asks for
+    /// presence unless it is already on. Nothing turns it off. Answer:
+    /// `true`.
+    ProxyTunnelsOn {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every_device_updated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
     /// Takes `item` away from the account's proxy and changes its key
     /// (ADR 0036 §18). Asks for presence.
     ProxyRevoke {

@@ -314,6 +314,7 @@ mod tests {
 
     fn approval(agent: AgentId, item: ItemId) -> ApprovalView {
         ApprovalView {
+            tunnel: None,
             id: ApprovalId::generate(),
             status: ApprovalStatus::Pending,
             agent_id: agent,
@@ -341,6 +342,7 @@ mod tests {
 
     fn proxied(agent: AgentId, item: ItemId, tool: Option<&str>) -> LogLine {
         LogLine {
+            tunnel: None,
             seq: 1,
             at: 1_000,
             actor: "klav-proxy".into(),

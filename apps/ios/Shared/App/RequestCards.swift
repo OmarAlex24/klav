@@ -145,6 +145,18 @@ struct ApprovalCard<Model: RequestsModel>: View {
                     .foregroundStyle(Palette.tinta)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let tunnel = TunnelWords.line(approval) {
+                // A WebSocket tunnel's handshake (ADR 0052 §3): the host
+                // and path, the proxy's word, and what each button covers.
+                Text(verbatim: tunnel)
+                    .font(.ui(13, relativeTo: .footnote))
+                    .foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: TunnelWords.onceNote)
+                    .font(.ui(12, relativeTo: .caption))
+                    .foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let domain = approval.domain {
                 // The agent names the site; nothing checked it.
                 Text("Site: \(domain) (according to the agent)")
