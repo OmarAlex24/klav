@@ -102,7 +102,7 @@ fn tunnel_host_infos(profile: Option<&klav_proto::agent::ProxyProfile>) -> Vec<T
 /// A preset the sheet offers, with the spec it makes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProxyPresetInfo {
-    /// `northflank`, `maple`.
+    /// `northflank`, `maple`, `anthropic`, `openai` or `github`.
     pub name: String,
     pub spec: ProxyGrantSpecInput,
 }
@@ -522,7 +522,7 @@ mod tests {
         let presets = proxy_presets();
         assert_eq!(
             presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["northflank", "maple"]
+            ["northflank", "maple", "anthropic", "openai", "github"]
         );
         // Through the sheet and back, the spec klavd checks is the preset's.
         for (shown, shared) in presets.iter().zip(PROXY_PRESETS) {

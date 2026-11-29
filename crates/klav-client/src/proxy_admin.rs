@@ -350,8 +350,54 @@ pub const MAPLE_PRESET: ProxyPreset = ProxyPreset {
     path_prefixes: &["/mcp"],
 };
 
+/// Anthropic's API: the API key in `x-api-key` to the paths under `/v1`
+/// of `api.anthropic.com`; `POST` goes through and none asks.
+pub const ANTHROPIC_PRESET: ProxyPreset = ProxyPreset {
+    name: "anthropic",
+    profile: "anthropic",
+    upstream: "https://api.anthropic.com",
+    header: "x-api-key",
+    prefix: "",
+    methods: &["POST"],
+    ask_methods: &[],
+    path_prefixes: &["/v1"],
+};
+
+/// OpenAI's API: the API key in `Authorization: Bearer` to the paths under
+/// `/v1` of `api.openai.com`; `POST` and `GET` go through, none asks.
+pub const OPENAI_PRESET: ProxyPreset = ProxyPreset {
+    name: "openai",
+    profile: "openai",
+    upstream: "https://api.openai.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["POST", "GET"],
+    ask_methods: &[],
+    path_prefixes: &["/v1"],
+};
+
+/// GitHub's API: the token in `Authorization: Bearer` to every path of
+/// `api.github.com`; `GET`, `POST` and `PATCH` go through and `DELETE`
+/// asks, the four methods one credential may carry.
+pub const GITHUB_PRESET: ProxyPreset = ProxyPreset {
+    name: "github",
+    profile: "github",
+    upstream: "https://api.github.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["GET", "POST", "PATCH"],
+    ask_methods: &["DELETE"],
+    path_prefixes: &["/"],
+};
+
 /// The presets, in the order the apps offer them.
-pub const PROXY_PRESETS: [ProxyPreset; 2] = [NORTHFLANK_PRESET, MAPLE_PRESET];
+pub const PROXY_PRESETS: [ProxyPreset; 5] = [
+    NORTHFLANK_PRESET,
+    MAPLE_PRESET,
+    ANTHROPIC_PRESET,
+    OPENAI_PRESET,
+    GITHUB_PRESET,
+];
 
 /// What a device or a proxy older than the MCP gateway does once the
 /// account turns it on or the proxy holds its first MCP profile (ADR 0049
@@ -3036,6 +3082,32 @@ mod tests {
             sql_class: None,
             now: 0,
         }
+    }
+
+    /// Every preset the apps and the CLI offer is valid as written, before
+    /// any flag changes it.
+    #[test]
+    fn the_proxy_presets_validate_with_their_written_shape() {
+        assert_eq!(
+            PROXY_PRESETS.iter().map(|p| p.name).collect::<Vec<_>>(),
+            ["northflank", "maple", "anthropic", "openai", "github"]
+        );
+        for preset in PROXY_PRESETS {
+            let item = ItemId::generate();
+            let spec = preset.spec();
+            let (profile, rules) = credential_profile(item, &spec)
+                .unwrap_or_else(|err| panic!("{}: {err}", preset.name));
+            assert_eq!(profile.name, preset.profile);
+            assert_eq!(profile.upstream, preset.upstream);
+            assert_eq!(profile.header, preset.header);
+            assert_eq!(profile.prefix, preset.prefix);
+            assert!(!rules.is_empty(), "{}", preset.name);
+        }
+        let github = GITHUB_PRESET.spec();
+        assert_eq!(
+            github.methods.len() + github.ask_methods.len(),
+            MAX_GRANT_METHODS
+        );
     }
 
     #[test]

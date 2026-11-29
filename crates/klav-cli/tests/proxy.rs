@@ -613,7 +613,10 @@ fn the_northflank_preset_shows_and_grants_its_profile() {
     // (exit code 2) that grant nothing.
     for (name, says) in [
         ("railway", "mode (b)"),
-        ("heroku", "the presets are northflank, maple"),
+        (
+            "heroku",
+            "the presets are northflank, maple, anthropic, openai, github",
+        ),
     ] {
         let refused = person
             .unlocked(

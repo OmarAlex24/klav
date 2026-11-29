@@ -176,10 +176,65 @@ final class ShareCredentialTests: XCTestCase {
     // MARK: The sheet's choices
 
     func testThePresetsAreTheCLIs() {
-        XCTAssertEqual(proxyPresets().map(\.name), ["northflank", "maple"])
-        let maple = proxyPresets().first { $0.name == "maple" }!.spec
+        XCTAssertEqual(proxyPresets().map(\.name), ["northflank", "maple", "anthropic", "openai", "github"])
+        let presets = proxyPresets()
+        let maple = presets.first { $0.name == "maple" }!.spec
         XCTAssertEqual(maple.upstream, "https://api.maple.dev")
         XCTAssertEqual(maple.pathPrefixes, ["/mcp"])
+        let anthropic = presets.first { $0.name == "anthropic" }!.spec
+        XCTAssertEqual(anthropic.upstream, "https://api.anthropic.com")
+        XCTAssertEqual(anthropic.header, "x-api-key")
+        XCTAssertEqual(anthropic.prefix, "")
+        XCTAssertEqual(anthropic.methods, ["POST"])
+        XCTAssertEqual(anthropic.pathPrefixes, ["/v1"])
+        let openai = presets.first { $0.name == "openai" }!.spec
+        XCTAssertEqual(openai.upstream, "https://api.openai.com")
+        XCTAssertEqual(openai.header, "authorization")
+        XCTAssertEqual(openai.prefix, "Bearer ")
+        XCTAssertEqual(openai.methods, ["POST", "GET"])
+        XCTAssertEqual(openai.pathPrefixes, ["/v1"])
+        let github = presets.first { $0.name == "github" }!.spec
+        XCTAssertEqual(github.upstream, "https://api.github.com")
+        XCTAssertEqual(github.methods, ["GET", "POST", "PATCH"])
+        XCTAssertEqual(github.askMethods, ["DELETE"])
+        XCTAssertEqual(github.pathPrefixes, ["/"])
+        XCTAssertEqual(ShareWords.presetName("anthropic"), "Anthropic")
+        XCTAssertEqual(ShareWords.presetName("openai"), "OpenAI")
+        XCTAssertEqual(ShareWords.presetName("github"), "GitHub")
+        XCTAssertNotNil(ShareWords.presetNote("anthropic"))
+        XCTAssertNotNil(ShareWords.presetNote("openai"))
+        XCTAssertNotNil(ShareWords.presetNote("github"))
+    }
+
+    /// The LLM gateway starter fills everything but the host, keeps the
+    /// item already chosen and only becomes reviewable once the host is there.
+    func testTheLlmGatewayStarterFillsCustomAndKeepsTheItem() {
+        let presets = proxyPresets()
+        var draft = ShareDraft()
+        draft.itemId = "i-openai"
+        draft.how = .custom
+        draft.profile = "old"
+        draft.upstream = "https://api.example.com"
+        draft.header = "x-old"
+        draft.prefix = ""
+        draft.methods = ["GET": .through, "DELETE": .asks]
+        draft.paths = "/"
+        draft.fillLlmGateway()
+        XCTAssertEqual(draft.itemId, "i-openai")
+        XCTAssertEqual(draft.profile, "cliproxy")
+        XCTAssertEqual(draft.upstream, "https://")
+        XCTAssertEqual(draft.header, "authorization")
+        XCTAssertEqual(draft.prefix, "Bearer ")
+        XCTAssertEqual(draft.methods(.through), ["POST"])
+        XCTAssertTrue(draft.methods(.asks).isEmpty)
+        XCTAssertEqual(draft.paths, "/v1")
+        XCTAssertNil(draft.spec(presets: presets, kind: .apiKey), "the host is still missing")
+        draft.upstream = "https://llm.example.com"
+        let spec = draft.spec(presets: presets, kind: .apiKey)
+        XCTAssertEqual(spec?.profile, "cliproxy")
+        XCTAssertEqual(spec?.upstream, "https://llm.example.com")
+        XCTAssertEqual(spec?.methods, ["POST"])
+        XCTAssertEqual(spec?.pathPrefixes, ["/v1"])
     }
 
     func testADraftNeedsWhatKlavdWouldRefuse() {
@@ -225,5 +280,10 @@ final class ShareCredentialTests: XCTestCase {
                        "Atestado: compártele una credencial para activarlo.")
         XCTAssertEqual(say("They match"), "Coinciden")
         XCTAssertEqual(say("method.through"), "Pasa")
+        XCTAssertEqual(say("LLM gateway (cliproxy)"), "Pasarela LLM (cliproxy)")
+        XCTAssertEqual(say("Fills a bearer profile for your gateway; type its host next."),
+                       "Rellena un perfil con bearer para tu pasarela; después escribe su host.")
+        XCTAssertEqual(say("Your GitHub token as a bearer, to every path of api.github.com. GET, POST and PATCH go through, and each DELETE asks you first. Use a fine-grained personal access token scoped to the repositories you want."),
+                       "Tu token de GitHub como bearer, a cualquier ruta de api.github.com. GET, POST y PATCH pasan, y cada DELETE te pregunta antes. Usa un token de acceso personal de granularidad fina limitado a los repositorios que quieras.")
     }
 }
