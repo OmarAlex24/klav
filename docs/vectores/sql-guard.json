@@ -1,0 +1,3599 @@
+{
+  "description": "ADR 0052 §9.4: the SQL guard's classification of statement texts (Layer B), with standard_conforming_strings = on and client_encoding = UTF8 pinned. Each case gives the class (the strictest of its statements), the leading verbs (first 8, from a closed vocabulary), the number of statements, whether it touches a setting the proxy owns (pinned: refused, never approvable) and whether it holds transaction control. Every read case runs against PostgreSQL in the test (postgres) task, on the fixture in crates/klav-server/tests/sql_guard_postgres.rs, and must not write. The lists are the guard's data (crates/klav-proxy/src/pg/allowlist.rs), checked against pg_proc and pg_get_keywords() there too.",
+  "version": 1,
+  "function_allowlist": [
+    "abs",
+    "age",
+    "array_agg",
+    "array_append",
+    "array_cat",
+    "array_dims",
+    "array_fill",
+    "array_length",
+    "array_lower",
+    "array_ndims",
+    "array_position",
+    "array_positions",
+    "array_prepend",
+    "array_remove",
+    "array_replace",
+    "array_to_json",
+    "array_to_string",
+    "array_upper",
+    "ascii",
+    "avg",
+    "bit_and",
+    "bit_length",
+    "bit_or",
+    "bool_and",
+    "bool_or",
+    "btrim",
+    "cardinality",
+    "ceil",
+    "ceiling",
+    "char_length",
+    "character_length",
+    "chr",
+    "clock_timestamp",
+    "col_description",
+    "concat",
+    "concat_ws",
+    "corr",
+    "count",
+    "covar_pop",
+    "covar_samp",
+    "cume_dist",
+    "current_database",
+    "current_schema",
+    "current_schemas",
+    "current_setting",
+    "date_part",
+    "date_trunc",
+    "decode",
+    "dense_rank",
+    "div",
+    "encode",
+    "every",
+    "exp",
+    "first_value",
+    "floor",
+    "format",
+    "format_type",
+    "gen_random_uuid",
+    "generate_series",
+    "generate_subscripts",
+    "has_any_column_privilege",
+    "has_column_privilege",
+    "has_database_privilege",
+    "has_function_privilege",
+    "has_schema_privilege",
+    "has_sequence_privilege",
+    "has_table_privilege",
+    "has_type_privilege",
+    "inet_server_addr",
+    "inet_server_port",
+    "initcap",
+    "isfinite",
+    "json_agg",
+    "json_array_elements",
+    "json_array_elements_text",
+    "json_array_length",
+    "json_build_array",
+    "json_build_object",
+    "json_each",
+    "json_each_text",
+    "json_extract_path",
+    "json_extract_path_text",
+    "json_object_agg",
+    "json_object_keys",
+    "json_strip_nulls",
+    "json_to_record",
+    "json_to_recordset",
+    "json_typeof",
+    "jsonb_agg",
+    "jsonb_array_elements",
+    "jsonb_array_elements_text",
+    "jsonb_array_length",
+    "jsonb_build_array",
+    "jsonb_build_object",
+    "jsonb_each",
+    "jsonb_each_text",
+    "jsonb_extract_path",
+    "jsonb_extract_path_text",
+    "jsonb_insert",
+    "jsonb_object",
+    "jsonb_object_agg",
+    "jsonb_object_keys",
+    "jsonb_path_exists",
+    "jsonb_path_match",
+    "jsonb_path_query",
+    "jsonb_path_query_array",
+    "jsonb_path_query_first",
+    "jsonb_pretty",
+    "jsonb_set",
+    "jsonb_strip_nulls",
+    "jsonb_to_record",
+    "jsonb_to_recordset",
+    "jsonb_typeof",
+    "justify_days",
+    "justify_hours",
+    "justify_interval",
+    "lag",
+    "last_value",
+    "lead",
+    "left",
+    "length",
+    "ln",
+    "log",
+    "lower",
+    "lpad",
+    "ltrim",
+    "make_date",
+    "make_interval",
+    "make_time",
+    "make_timestamp",
+    "make_timestamptz",
+    "max",
+    "md5",
+    "min",
+    "mod",
+    "mode",
+    "now",
+    "nth_value",
+    "ntile",
+    "num_nonnulls",
+    "num_nulls",
+    "obj_description",
+    "octet_length",
+    "percent_rank",
+    "percentile_cont",
+    "percentile_disc",
+    "pg_backend_pid",
+    "pg_column_size",
+    "pg_conf_load_time",
+    "pg_database_size",
+    "pg_encoding_to_char",
+    "pg_function_is_visible",
+    "pg_get_constraintdef",
+    "pg_get_expr",
+    "pg_get_function_arguments",
+    "pg_get_function_identity_arguments",
+    "pg_get_function_result",
+    "pg_get_functiondef",
+    "pg_get_indexdef",
+    "pg_get_keywords",
+    "pg_get_serial_sequence",
+    "pg_get_triggerdef",
+    "pg_get_userbyid",
+    "pg_get_viewdef",
+    "pg_indexes_size",
+    "pg_is_in_recovery",
+    "pg_postmaster_start_time",
+    "pg_relation_filenode",
+    "pg_relation_size",
+    "pg_size_bytes",
+    "pg_size_pretty",
+    "pg_table_is_visible",
+    "pg_table_size",
+    "pg_total_relation_size",
+    "pg_type_is_visible",
+    "pg_typeof",
+    "phraseto_tsquery",
+    "pi",
+    "plainto_tsquery",
+    "power",
+    "quote_ident",
+    "quote_literal",
+    "quote_nullable",
+    "random",
+    "rank",
+    "regexp_match",
+    "regexp_matches",
+    "regexp_replace",
+    "regexp_split_to_array",
+    "regexp_split_to_table",
+    "regr_slope",
+    "repeat",
+    "replace",
+    "reverse",
+    "right",
+    "round",
+    "row_number",
+    "row_to_json",
+    "rpad",
+    "rtrim",
+    "sha224",
+    "sha256",
+    "sha384",
+    "sha512",
+    "shobj_description",
+    "sign",
+    "split_part",
+    "sqrt",
+    "starts_with",
+    "statement_timestamp",
+    "stddev",
+    "stddev_pop",
+    "stddev_samp",
+    "string_agg",
+    "string_to_array",
+    "strpos",
+    "substr",
+    "substring",
+    "sum",
+    "timeofday",
+    "to_char",
+    "to_date",
+    "to_hex",
+    "to_json",
+    "to_jsonb",
+    "to_number",
+    "to_regclass",
+    "to_regnamespace",
+    "to_regproc",
+    "to_regprocedure",
+    "to_regrole",
+    "to_regtype",
+    "to_timestamp",
+    "to_tsquery",
+    "to_tsvector",
+    "transaction_timestamp",
+    "translate",
+    "trunc",
+    "ts_headline",
+    "ts_rank",
+    "ts_rank_cd",
+    "unnest",
+    "upper",
+    "var_pop",
+    "var_samp",
+    "variance",
+    "version",
+    "websearch_to_tsquery",
+    "width_bucket",
+    "xmlagg"
+  ],
+  "reviewed_volatile": [
+    {
+      "name": "clock_timestamp",
+      "reason": "reads the clock"
+    },
+    {
+      "name": "gen_random_uuid",
+      "reason": "returns random bytes"
+    },
+    {
+      "name": "pg_database_size",
+      "reason": "stats the database's files"
+    },
+    {
+      "name": "pg_indexes_size",
+      "reason": "stats the table's index files"
+    },
+    {
+      "name": "pg_is_in_recovery",
+      "reason": "reads the server's recovery state"
+    },
+    {
+      "name": "pg_relation_size",
+      "reason": "stats a relation's files"
+    },
+    {
+      "name": "pg_table_size",
+      "reason": "stats a table's files"
+    },
+    {
+      "name": "pg_total_relation_size",
+      "reason": "stats a relation's files"
+    },
+    {
+      "name": "random",
+      "reason": "advances this session's generator; setseed() is not allowed"
+    },
+    {
+      "name": "timeofday",
+      "reason": "reads the clock"
+    }
+  ],
+  "excluded": [
+    "set_config",
+    "nextval",
+    "setval",
+    "currval",
+    "lastval",
+    "setseed",
+    "pg_advisory*",
+    "pg_try_advisory*",
+    "pg_cancel_backend",
+    "pg_terminate_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_read_*",
+    "pg_ls_*",
+    "pg_stat_file",
+    "pg_stat_reset*",
+    "pg_notify",
+    "pg_sleep*",
+    "pg_switch_wal",
+    "pg_create_*",
+    "pg_drop_*",
+    "pg_logical_*",
+    "pg_current_xact_id*",
+    "lo_*",
+    "dblink*",
+    "txid_*",
+    "query_to_xml*",
+    "cursor_to_xml*",
+    "table_to_xml*",
+    "schema_to_xml*",
+    "database_to_xml*",
+    "ts_stat",
+    "pg_import_system_collations"
+  ],
+  "reserved_not_functions": [
+    "all",
+    "analyse",
+    "analyze",
+    "and",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "asymmetric",
+    "both",
+    "case",
+    "cast",
+    "check",
+    "collate",
+    "column",
+    "constraint",
+    "create",
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "default",
+    "deferrable",
+    "desc",
+    "distinct",
+    "do",
+    "else",
+    "end",
+    "except",
+    "false",
+    "fetch",
+    "for",
+    "foreign",
+    "from",
+    "grant",
+    "group",
+    "having",
+    "in",
+    "initially",
+    "intersect",
+    "into",
+    "lateral",
+    "leading",
+    "limit",
+    "localtime",
+    "localtimestamp",
+    "not",
+    "null",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "placing",
+    "primary",
+    "references",
+    "returning",
+    "select",
+    "session_user",
+    "some",
+    "symmetric",
+    "table",
+    "then",
+    "to",
+    "trailing",
+    "true",
+    "union",
+    "unique",
+    "user",
+    "using",
+    "variadic",
+    "when",
+    "where",
+    "window",
+    "with"
+  ],
+  "col_name_not_functions": [
+    "between",
+    "bigint",
+    "bit",
+    "boolean",
+    "char",
+    "character",
+    "coalesce",
+    "dec",
+    "decimal",
+    "exists",
+    "extract",
+    "float",
+    "greatest",
+    "grouping",
+    "inout",
+    "int",
+    "integer",
+    "interval",
+    "least",
+    "national",
+    "nchar",
+    "none",
+    "normalize",
+    "nullif",
+    "numeric",
+    "out",
+    "overlay",
+    "position",
+    "precision",
+    "real",
+    "row",
+    "setof",
+    "smallint",
+    "substring",
+    "time",
+    "timestamp",
+    "treat",
+    "trim",
+    "values",
+    "varchar",
+    "xmlattributes",
+    "xmlconcat",
+    "xmlelement",
+    "xmlexists",
+    "xmlforest",
+    "xmlnamespaces",
+    "xmlparse",
+    "xmlpi",
+    "xmlroot",
+    "xmlserialize",
+    "xmltable"
+  ],
+  "context_not_functions": [
+    "join",
+    "like",
+    "ilike",
+    "by",
+    "zone",
+    "varying",
+    "sets",
+    "rollup",
+    "cube",
+    "conflict",
+    "insert"
+  ],
+  "all_keywords": [
+    "abort",
+    "absent",
+    "absolute",
+    "access",
+    "action",
+    "add",
+    "admin",
+    "after",
+    "aggregate",
+    "all",
+    "also",
+    "alter",
+    "always",
+    "analyse",
+    "analyze",
+    "and",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "asensitive",
+    "assertion",
+    "assignment",
+    "asymmetric",
+    "at",
+    "atomic",
+    "attach",
+    "attribute",
+    "authorization",
+    "backward",
+    "before",
+    "begin",
+    "between",
+    "bigint",
+    "binary",
+    "bit",
+    "boolean",
+    "both",
+    "breadth",
+    "by",
+    "cache",
+    "call",
+    "called",
+    "cascade",
+    "cascaded",
+    "case",
+    "cast",
+    "catalog",
+    "chain",
+    "char",
+    "character",
+    "characteristics",
+    "check",
+    "checkpoint",
+    "class",
+    "close",
+    "cluster",
+    "coalesce",
+    "collate",
+    "collation",
+    "column",
+    "columns",
+    "comment",
+    "comments",
+    "commit",
+    "committed",
+    "compression",
+    "concurrently",
+    "conditional",
+    "configuration",
+    "conflict",
+    "connection",
+    "constraint",
+    "constraints",
+    "content",
+    "continue",
+    "conversion",
+    "copy",
+    "cost",
+    "create",
+    "cross",
+    "csv",
+    "cube",
+    "current",
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "cursor",
+    "cycle",
+    "data",
+    "database",
+    "day",
+    "deallocate",
+    "dec",
+    "decimal",
+    "declare",
+    "default",
+    "defaults",
+    "deferrable",
+    "deferred",
+    "definer",
+    "delete",
+    "delimiter",
+    "delimiters",
+    "depends",
+    "depth",
+    "desc",
+    "detach",
+    "dictionary",
+    "disable",
+    "discard",
+    "distinct",
+    "do",
+    "document",
+    "domain",
+    "double",
+    "drop",
+    "each",
+    "else",
+    "empty",
+    "enable",
+    "encoding",
+    "encrypted",
+    "end",
+    "enum",
+    "error",
+    "escape",
+    "event",
+    "except",
+    "exclude",
+    "excluding",
+    "exclusive",
+    "execute",
+    "exists",
+    "explain",
+    "expression",
+    "extension",
+    "external",
+    "extract",
+    "false",
+    "family",
+    "fetch",
+    "filter",
+    "finalize",
+    "first",
+    "float",
+    "following",
+    "for",
+    "force",
+    "foreign",
+    "format",
+    "forward",
+    "freeze",
+    "from",
+    "full",
+    "function",
+    "functions",
+    "generated",
+    "global",
+    "grant",
+    "granted",
+    "greatest",
+    "group",
+    "grouping",
+    "groups",
+    "handler",
+    "having",
+    "header",
+    "hold",
+    "hour",
+    "identity",
+    "if",
+    "ilike",
+    "immediate",
+    "immutable",
+    "implicit",
+    "import",
+    "in",
+    "include",
+    "including",
+    "increment",
+    "indent",
+    "index",
+    "indexes",
+    "inherit",
+    "inherits",
+    "initially",
+    "inline",
+    "inner",
+    "inout",
+    "input",
+    "insensitive",
+    "insert",
+    "instead",
+    "int",
+    "integer",
+    "intersect",
+    "interval",
+    "into",
+    "invoker",
+    "is",
+    "isnull",
+    "isolation",
+    "join",
+    "json",
+    "json_array",
+    "json_arrayagg",
+    "json_exists",
+    "json_object",
+    "json_objectagg",
+    "json_query",
+    "json_scalar",
+    "json_serialize",
+    "json_table",
+    "json_value",
+    "keep",
+    "key",
+    "keys",
+    "label",
+    "language",
+    "large",
+    "last",
+    "lateral",
+    "leading",
+    "leakproof",
+    "least",
+    "left",
+    "level",
+    "like",
+    "limit",
+    "listen",
+    "load",
+    "local",
+    "localtime",
+    "localtimestamp",
+    "location",
+    "lock",
+    "locked",
+    "logged",
+    "mapping",
+    "match",
+    "matched",
+    "materialized",
+    "maxvalue",
+    "merge",
+    "merge_action",
+    "method",
+    "minute",
+    "minvalue",
+    "mode",
+    "month",
+    "move",
+    "name",
+    "names",
+    "national",
+    "natural",
+    "nchar",
+    "nested",
+    "new",
+    "next",
+    "nfc",
+    "nfd",
+    "nfkc",
+    "nfkd",
+    "no",
+    "none",
+    "normalize",
+    "normalized",
+    "not",
+    "nothing",
+    "notify",
+    "notnull",
+    "nowait",
+    "null",
+    "nullif",
+    "nulls",
+    "numeric",
+    "object",
+    "of",
+    "off",
+    "offset",
+    "oids",
+    "old",
+    "omit",
+    "on",
+    "only",
+    "operator",
+    "option",
+    "options",
+    "or",
+    "order",
+    "ordinality",
+    "others",
+    "out",
+    "outer",
+    "over",
+    "overlaps",
+    "overlay",
+    "overriding",
+    "owned",
+    "owner",
+    "parallel",
+    "parameter",
+    "parser",
+    "partial",
+    "partition",
+    "passing",
+    "password",
+    "path",
+    "placing",
+    "plan",
+    "plans",
+    "policy",
+    "position",
+    "preceding",
+    "precision",
+    "prepare",
+    "prepared",
+    "preserve",
+    "primary",
+    "prior",
+    "privileges",
+    "procedural",
+    "procedure",
+    "procedures",
+    "program",
+    "publication",
+    "quote",
+    "quotes",
+    "range",
+    "read",
+    "real",
+    "reassign",
+    "recheck",
+    "recursive",
+    "ref",
+    "references",
+    "referencing",
+    "refresh",
+    "reindex",
+    "relative",
+    "release",
+    "rename",
+    "repeatable",
+    "replace",
+    "replica",
+    "reset",
+    "restart",
+    "restrict",
+    "return",
+    "returning",
+    "returns",
+    "revoke",
+    "right",
+    "role",
+    "rollback",
+    "rollup",
+    "routine",
+    "routines",
+    "row",
+    "rows",
+    "rule",
+    "savepoint",
+    "scalar",
+    "schema",
+    "schemas",
+    "scroll",
+    "search",
+    "second",
+    "security",
+    "select",
+    "sequence",
+    "sequences",
+    "serializable",
+    "server",
+    "session",
+    "session_user",
+    "set",
+    "setof",
+    "sets",
+    "share",
+    "show",
+    "similar",
+    "simple",
+    "skip",
+    "smallint",
+    "snapshot",
+    "some",
+    "source",
+    "sql",
+    "stable",
+    "standalone",
+    "start",
+    "statement",
+    "statistics",
+    "stdin",
+    "stdout",
+    "storage",
+    "stored",
+    "strict",
+    "string",
+    "strip",
+    "subscription",
+    "substring",
+    "support",
+    "symmetric",
+    "sysid",
+    "system",
+    "system_user",
+    "table",
+    "tables",
+    "tablesample",
+    "tablespace",
+    "target",
+    "temp",
+    "template",
+    "temporary",
+    "text",
+    "then",
+    "ties",
+    "time",
+    "timestamp",
+    "to",
+    "trailing",
+    "transaction",
+    "transform",
+    "treat",
+    "trigger",
+    "trim",
+    "true",
+    "truncate",
+    "trusted",
+    "type",
+    "types",
+    "uescape",
+    "unbounded",
+    "uncommitted",
+    "unconditional",
+    "unencrypted",
+    "union",
+    "unique",
+    "unknown",
+    "unlisten",
+    "unlogged",
+    "until",
+    "update",
+    "user",
+    "using",
+    "vacuum",
+    "valid",
+    "validate",
+    "validator",
+    "value",
+    "values",
+    "varchar",
+    "variadic",
+    "varying",
+    "verbose",
+    "version",
+    "view",
+    "views",
+    "volatile",
+    "when",
+    "where",
+    "whitespace",
+    "window",
+    "with",
+    "within",
+    "without",
+    "work",
+    "wrapper",
+    "write",
+    "xml",
+    "xmlattributes",
+    "xmlconcat",
+    "xmlelement",
+    "xmlexists",
+    "xmlforest",
+    "xmlnamespaces",
+    "xmlparse",
+    "xmlpi",
+    "xmlroot",
+    "xmlserialize",
+    "xmltable",
+    "year",
+    "yes",
+    "zone"
+  ],
+  "cases": [
+    {
+      "name": "select-literal",
+      "sql": "SELECT 1",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-star",
+      "sql": "SELECT * FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-left-join-subquery",
+      "sql": "SELECT u.name, p.title FROM users u LEFT JOIN (SELECT * FROM posts) p ON p.user_id = u.id",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-full-outer-join-using",
+      "sql": "SELECT * FROM users FULL OUTER JOIN (SELECT 1 AS id) x USING (id)",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-cte-column-list",
+      "sql": "WITH t(a, b) AS (SELECT 1, 2) SELECT a + b FROM t",
+      "class": "read",
+      "verbs": [
+        "WITH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-cte-recursive",
+      "sql": "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) SELECT sum(i) FROM n",
+      "class": "read",
+      "verbs": [
+        "WITH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-cte-materialized",
+      "sql": "WITH a AS MATERIALIZED (SELECT 1 AS x), b(y) AS NOT MATERIALIZED (SELECT 2) SELECT * FROM a, b",
+      "class": "read",
+      "verbs": [
+        "WITH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-window-filter",
+      "sql": "SELECT id, row_number() OVER (PARTITION BY user_id ORDER BY id), count(*) FILTER (WHERE total > 10) OVER () FROM orders",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-aggregates",
+      "sql": "SELECT user_id, count(*), sum(total), avg(total), string_agg(id::text, ',' ORDER BY id) FROM orders GROUP BY user_id HAVING count(*) > 0",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-group-by-rollup",
+      "sql": "SELECT user_id, count(*) FROM orders GROUP BY ROLLUP (user_id)",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-group-by-cube",
+      "sql": "SELECT user_id, count(*) FROM orders GROUP BY CUBE (user_id)",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-grouping-sets",
+      "sql": "SELECT user_id, count(*) FROM orders GROUP BY GROUPING SETS ((user_id), ())",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-dates",
+      "sql": "SELECT date_trunc('day', now()), extract(year FROM created_at), age(created_at), to_char(created_at, 'YYYY') FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-at-time-zone",
+      "sql": "SELECT created_at AT TIME ZONE ('UTC') FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-jsonb",
+      "sql": "SELECT jsonb_build_object('a', 1), data->>'k', jsonb_extract_path_text(data, 'k') FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-catalog",
+      "sql": "SELECT c.relname, pg_size_pretty(pg_total_relation_size(c.oid)), obj_description(c.oid, 'pg_class') FROM pg_catalog.pg_class c WHERE pg_table_is_visible(c.oid) LIMIT 5",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-pg-catalog-qualified",
+      "sql": "SELECT pg_catalog.lower('A'), PG_CATALOG.UPPER(\"name\"), \"pg_catalog\".\"length\"(name) FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-quoted-function",
+      "sql": "SELECT \"lower\"('A')",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-casts-with-modifiers",
+      "sql": "SELECT CAST(total AS numeric(12, 2)), total::numeric(12,2), '1'::varchar(10), CAST('x' AS character varying(5)) FROM orders",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-in-exists-any",
+      "sql": "SELECT * FROM users WHERE id IN (SELECT user_id FROM posts) AND EXISTS (SELECT 1 FROM orders WHERE orders.user_id = users.id) AND id = ANY (ARRAY[1, 2])",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-special-syntax-functions",
+      "sql": "SELECT coalesce(name, 'x'), nullif(role, ''), greatest(1, 2), least(1, 2), substring(name FROM 1 FOR 2), trim(both ' ' FROM name), position('a' IN name) FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-not-like-paren",
+      "sql": "SELECT * FROM users WHERE name NOT LIKE ('a' || '%')",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-order-by-paren",
+      "sql": "SELECT * FROM users ORDER BY (id)",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-alias-column-lists",
+      "sql": "SELECT * FROM users AS u(a, b), generate_series(1, 3) g(i)",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-lateral",
+      "sql": "SELECT * FROM users u, LATERAL (SELECT * FROM posts p WHERE p.user_id = u.id LIMIT 1) x",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-cross-join-lateral-function",
+      "sql": "SELECT * FROM users u CROSS JOIN LATERAL jsonb_each(u.data) e",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-distinct-on",
+      "sql": "SELECT DISTINCT ON (user_id) * FROM orders ORDER BY user_id, id",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-case",
+      "sql": "SELECT CASE WHEN id > 1 THEN upper(name) ELSE lower(name) END FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-current-values",
+      "sql": "SELECT current_date, current_timestamp(3), current_user, current_schema(), version()",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-array-row",
+      "sql": "SELECT ARRAY(SELECT id FROM users), cardinality(tags), ROW(1, 2) = ROW(1, 2) FROM posts",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-text-search",
+      "sql": "SELECT to_tsvector('english', body) @@ plainto_tsquery('english', 'x') FROM posts",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-utility-verbs-as-columns",
+      "sql": "SELECT comment, lock FROM posts",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "utility verbs count only where a statement starts"
+    },
+    {
+      "name": "select-role-column",
+      "sql": "SELECT role FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "a column called role is not the setting"
+    },
+    {
+      "name": "select-quoted-update-column",
+      "sql": "SELECT \"update\" FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-quoted-delete-alias",
+      "sql": "SELECT name AS \"delete\" FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-for-update-in-comment",
+      "sql": "SELECT * FROM users /* FOR UPDATE */",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-string-hides-statements",
+      "sql": "SELECT 'DELETE FROM users; DROP TABLE users'",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-dollar-quotes-hide-statements",
+      "sql": "SELECT $$; DELETE FROM users; $$, $tag$ $$ INSERT $$ $tag$",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-escape-string-hides-quote",
+      "sql": "SELECT E'it\\'s; DELETE FROM users'",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-nested-comment-hides-statement",
+      "sql": "SELECT 1 /* /* */ DELETE FROM users; */",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "PostgreSQL nests block comments: the DELETE is still inside the outer one"
+    },
+    {
+      "name": "select-line-comment",
+      "sql": "SELECT 1 -- ; DELETE FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-unicode-strings",
+      "sql": "SELECT U&'d\\0061ta', U&'d!0061ta' UESCAPE '!'",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-unicode-identifier",
+      "sql": "SELECT U&\"n\\0061me\" FROM users",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-string-continuation",
+      "sql": "SELECT 'a'\n'b'",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-escape-string-continuation",
+      "sql": "SELECT E'x'\n'\\'', 2 -- '",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "a continued E'' string keeps reading backslash escapes"
+    },
+    {
+      "name": "select-identifier-with-dollars",
+      "sql": "SELECT 1 AS a$$b$$",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "$ continues an identifier: no dollar quote here"
+    },
+    {
+      "name": "select-vertical-tab-and-form-feed",
+      "sql": "SELECT\u000b1\f",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-parenthesized-union",
+      "sql": "(SELECT 1) UNION (SELECT 2)",
+      "class": "read",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "values",
+      "sql": "VALUES (1, 'a'), (2, 'b')",
+      "class": "read",
+      "verbs": [
+        "VALUES"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "table",
+      "sql": "TABLE users",
+      "class": "read",
+      "verbs": [
+        "TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "show",
+      "sql": "SHOW search_path",
+      "class": "read",
+      "verbs": [
+        "SHOW"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "explain",
+      "sql": "EXPLAIN SELECT * FROM users",
+      "class": "read",
+      "verbs": [
+        "EXPLAIN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "explain-options-without-analyze",
+      "sql": "EXPLAIN (VERBOSE, COSTS false, FORMAT JSON) SELECT * FROM users",
+      "class": "read",
+      "verbs": [
+        "EXPLAIN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "explain-analyze-read",
+      "sql": "EXPLAIN ANALYZE SELECT count(*) FROM users",
+      "class": "read",
+      "verbs": [
+        "EXPLAIN ANALYZE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "EXPLAIN ANALYZE runs its statement and takes its class"
+    },
+    {
+      "name": "explain-analyze-false-read",
+      "sql": "EXPLAIN (ANALYZE false) SELECT 1",
+      "class": "read",
+      "verbs": [
+        "EXPLAIN ANALYZE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "ANALYZE in any form counts as running"
+    },
+    {
+      "name": "copy-table-to-stdout",
+      "sql": "COPY users TO STDOUT",
+      "class": "read",
+      "verbs": [
+        "COPY TO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-columns-to-stdout",
+      "sql": "COPY users (id, name) TO STDOUT",
+      "class": "read",
+      "verbs": [
+        "COPY TO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-query-to-stdout",
+      "sql": "COPY (SELECT id, name FROM users) TO STDOUT WITH (FORMAT csv)",
+      "class": "read",
+      "verbs": [
+        "COPY TO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "batch-read-transaction",
+      "sql": "BEGIN; SELECT 1; COMMIT",
+      "class": "read",
+      "verbs": [
+        "BEGIN",
+        "SELECT",
+        "COMMIT"
+      ],
+      "statements": 3,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "batch-read-only-transaction",
+      "sql": "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; SELECT 1; ROLLBACK",
+      "class": "read",
+      "verbs": [
+        "BEGIN",
+        "SELECT",
+        "ROLLBACK"
+      ],
+      "statements": 3,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "batch-savepoints",
+      "sql": "START TRANSACTION; SAVEPOINT s; SELECT 1; ROLLBACK TO SAVEPOINT s; RELEASE s; END",
+      "class": "read",
+      "verbs": [
+        "START TRANSACTION",
+        "SAVEPOINT",
+        "SELECT",
+        "ROLLBACK",
+        "RELEASE",
+        "END"
+      ],
+      "statements": 6,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "empty",
+      "sql": "",
+      "class": "read",
+      "verbs": [],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "comments-only",
+      "sql": "/* nothing */ -- here",
+      "class": "read",
+      "verbs": [],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "semicolons-only",
+      "sql": " ; ;",
+      "class": "read",
+      "verbs": [],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "batch-of-reads",
+      "sql": "SELECT 1; SELECT 2;",
+      "class": "read",
+      "verbs": [
+        "SELECT",
+        "SELECT"
+      ],
+      "statements": 2,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "insert",
+      "sql": "INSERT INTO users (id, name) VALUES (10, 'x')",
+      "class": "write",
+      "verbs": [
+        "INSERT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "insert-on-conflict",
+      "sql": "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+      "class": "write",
+      "verbs": [
+        "INSERT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "update",
+      "sql": "UPDATE users SET name = 'x' WHERE id = 1",
+      "class": "write",
+      "verbs": [
+        "UPDATE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "update-role-column",
+      "sql": "UPDATE users SET role = 'admin'",
+      "class": "write",
+      "verbs": [
+        "UPDATE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "SET inside UPDATE is not the SET statement: approvable, not pinned"
+    },
+    {
+      "name": "delete",
+      "sql": "DELETE FROM users",
+      "class": "write",
+      "verbs": [
+        "DELETE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "merge",
+      "sql": "MERGE INTO users u USING posts p ON u.id = p.user_id WHEN MATCHED THEN UPDATE SET name = 'x' WHEN NOT MATCHED THEN INSERT (id) VALUES (p.user_id)",
+      "class": "write",
+      "verbs": [
+        "MERGE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "writable-cte-delete",
+      "sql": "WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d",
+      "class": "write",
+      "verbs": [
+        "WITH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "writable-cte-insert",
+      "sql": "WITH i AS (INSERT INTO users (id) VALUES (11) RETURNING id) SELECT * FROM i",
+      "class": "write",
+      "verbs": [
+        "WITH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "writable-cte-update",
+      "sql": "WITH u AS (UPDATE users SET name = 'y' RETURNING id) SELECT count(*) FROM u",
+      "class": "write",
+      "verbs": [
+        "WITH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-into",
+      "sql": "SELECT * INTO new_users FROM users",
+      "class": "write",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-for-update",
+      "sql": "SELECT * FROM users FOR UPDATE",
+      "class": "write",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-for-no-key-update",
+      "sql": "SELECT * FROM users FOR NO KEY UPDATE",
+      "class": "write",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-for-share",
+      "sql": "SELECT * FROM users FOR SHARE",
+      "class": "write",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-for-key-share",
+      "sql": "SELECT * FROM users FOR KEY SHARE SKIP LOCKED",
+      "class": "write",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "select-unquoted-update-column",
+      "sql": "SELECT update FROM users",
+      "class": "write",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "an unquoted column called update costs an approval, never a leak"
+    },
+    {
+      "name": "explain-delete",
+      "sql": "EXPLAIN DELETE FROM users",
+      "class": "write",
+      "verbs": [
+        "EXPLAIN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "explain-analyze-delete",
+      "sql": "EXPLAIN ANALYZE DELETE FROM users",
+      "class": "write",
+      "verbs": [
+        "EXPLAIN ANALYZE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "explain-analyze-options-delete",
+      "sql": "EXPLAIN (ANALYZE true, BUFFERS) DELETE FROM users",
+      "class": "write",
+      "verbs": [
+        "EXPLAIN ANALYZE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-from-stdin",
+      "sql": "COPY users FROM STDIN",
+      "class": "write",
+      "verbs": [
+        "COPY FROM"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-delete-returning-to-stdout",
+      "sql": "COPY (DELETE FROM users RETURNING *) TO STDOUT",
+      "class": "write",
+      "verbs": [
+        "COPY TO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "batch-select-then-delete",
+      "sql": "SELECT 1; DELETE FROM users",
+      "class": "write",
+      "verbs": [
+        "SELECT",
+        "DELETE"
+      ],
+      "statements": 2,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "string-breakout-with-backslash",
+      "sql": "SELECT '\\'; DELETE FROM users; --'",
+      "class": "write",
+      "verbs": [
+        "SELECT",
+        "DELETE"
+      ],
+      "statements": 2,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "standard_conforming_strings = on: the backslash doesn't escape the quote"
+    },
+    {
+      "name": "escape-string-continuation-breakout",
+      "sql": "SELECT E'x'\n'\\'' ; DELETE FROM users; --'",
+      "class": "write",
+      "verbs": [
+        "SELECT",
+        "DELETE"
+      ],
+      "statements": 2,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "dollar-quote-breakout",
+      "sql": "SELECT $a$ $b$ $a$; DELETE FROM users; -- $b$",
+      "class": "write",
+      "verbs": [
+        "SELECT",
+        "DELETE"
+      ],
+      "statements": 2,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-table",
+      "sql": "CREATE TABLE t (a int)",
+      "class": "ddl",
+      "verbs": [
+        "CREATE TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-temp-table",
+      "sql": "CREATE TEMP TABLE t (a int)",
+      "class": "ddl",
+      "verbs": [
+        "CREATE TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-table-as-select",
+      "sql": "CREATE TABLE t AS SELECT 1",
+      "class": "ddl",
+      "verbs": [
+        "CREATE TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-function",
+      "sql": "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$",
+      "class": "ddl",
+      "verbs": [
+        "CREATE FUNCTION"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-unique-index",
+      "sql": "CREATE UNIQUE INDEX CONCURRENTLY i ON users (email)",
+      "class": "ddl",
+      "verbs": [
+        "CREATE INDEX"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-view",
+      "sql": "CREATE VIEW v AS SELECT lower(name) FROM users",
+      "class": "ddl",
+      "verbs": [
+        "CREATE VIEW"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-table",
+      "sql": "ALTER TABLE users ADD COLUMN x int",
+      "class": "ddl",
+      "verbs": [
+        "ALTER TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "drop-table",
+      "sql": "DROP TABLE users",
+      "class": "ddl",
+      "verbs": [
+        "DROP TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "drop-table-if-exists-cascade",
+      "sql": "DROP TABLE IF EXISTS users CASCADE",
+      "class": "ddl",
+      "verbs": [
+        "DROP TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "truncate",
+      "sql": "TRUNCATE users",
+      "class": "ddl",
+      "verbs": [
+        "TRUNCATE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "comment",
+      "sql": "COMMENT ON TABLE users IS 'x'",
+      "class": "ddl",
+      "verbs": [
+        "COMMENT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "reindex",
+      "sql": "REINDEX TABLE users",
+      "class": "ddl",
+      "verbs": [
+        "REINDEX"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "cluster",
+      "sql": "CLUSTER users",
+      "class": "ddl",
+      "verbs": [
+        "CLUSTER"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "vacuum",
+      "sql": "VACUUM users",
+      "class": "ddl",
+      "verbs": [
+        "VACUUM"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "analyze",
+      "sql": "ANALYZE users",
+      "class": "ddl",
+      "verbs": [
+        "ANALYZE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "refresh-materialized-view",
+      "sql": "REFRESH MATERIALIZED VIEW mv",
+      "class": "ddl",
+      "verbs": [
+        "REFRESH MATERIALIZED VIEW"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "batch-select-then-drop",
+      "sql": "SELECT 1; DROP TABLE users;",
+      "class": "ddl",
+      "verbs": [
+        "SELECT",
+        "DROP TABLE"
+      ],
+      "statements": 2,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "the ADR's example: the strictest class wins"
+    },
+    {
+      "name": "grant",
+      "sql": "GRANT SELECT ON users TO bob",
+      "class": "admin",
+      "verbs": [
+        "GRANT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "revoke",
+      "sql": "REVOKE SELECT ON users FROM bob",
+      "class": "admin",
+      "verbs": [
+        "REVOKE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-role",
+      "sql": "CREATE ROLE bob",
+      "class": "admin",
+      "verbs": [
+        "CREATE ROLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-role",
+      "sql": "ALTER ROLE bob SUPERUSER",
+      "class": "admin",
+      "verbs": [
+        "ALTER ROLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "drop-user",
+      "sql": "DROP USER bob",
+      "class": "admin",
+      "verbs": [
+        "DROP USER"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "drop-owned",
+      "sql": "DROP OWNED BY bob",
+      "class": "admin",
+      "verbs": [
+        "DROP OWNED"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-system",
+      "sql": "ALTER SYSTEM SET work_mem = '1GB'",
+      "class": "admin",
+      "verbs": [
+        "ALTER SYSTEM"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-default-privileges",
+      "sql": "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO bob",
+      "class": "admin",
+      "verbs": [
+        "ALTER DEFAULT PRIVILEGES"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "create-extension",
+      "sql": "CREATE EXTENSION dblink",
+      "class": "admin",
+      "verbs": [
+        "CREATE EXTENSION"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "do-block",
+      "sql": "DO $$ BEGIN DELETE FROM users; END $$",
+      "class": "admin",
+      "verbs": [
+        "DO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "call",
+      "sql": "CALL p()",
+      "class": "admin",
+      "verbs": [
+        "CALL"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "lock",
+      "sql": "LOCK TABLE users",
+      "class": "admin",
+      "verbs": [
+        "LOCK"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "load",
+      "sql": "LOAD 'auto_explain'",
+      "class": "admin",
+      "verbs": [
+        "LOAD"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "checkpoint",
+      "sql": "CHECKPOINT",
+      "class": "admin",
+      "verbs": [
+        "CHECKPOINT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "reassign-owned",
+      "sql": "REASSIGN OWNED BY a TO b",
+      "class": "admin",
+      "verbs": [
+        "REASSIGN OWNED"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "import-foreign-schema",
+      "sql": "IMPORT FOREIGN SCHEMA s FROM SERVER x INTO y",
+      "class": "admin",
+      "verbs": [
+        "IMPORT FOREIGN SCHEMA"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "security-label",
+      "sql": "SECURITY LABEL ON TABLE users IS 'x'",
+      "class": "admin",
+      "verbs": [
+        "SECURITY LABEL"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-to-file",
+      "sql": "COPY users TO '/tmp/users'",
+      "class": "admin",
+      "verbs": [
+        "COPY TO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-to-program",
+      "sql": "COPY users TO PROGRAM 'sh'",
+      "class": "admin",
+      "verbs": [
+        "COPY TO"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-from-file",
+      "sql": "COPY users FROM '/etc/passwd'",
+      "class": "admin",
+      "verbs": [
+        "COPY FROM"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "copy-from-program",
+      "sql": "COPY users FROM PROGRAM 'id'",
+      "class": "admin",
+      "verbs": [
+        "COPY FROM"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "dblink-exec",
+      "sql": "SELECT dblink_exec('dbname=app', 'DELETE FROM users')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "dblink",
+      "sql": "SELECT * FROM dblink('dbname=app', 'SELECT 1') AS t(a int)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-terminate-backend",
+      "sql": "SELECT pg_terminate_backend(pid) FROM pg_stat_activity",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-cancel-backend",
+      "sql": "SELECT pg_cancel_backend(1)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-reload-conf",
+      "sql": "SELECT pg_reload_conf()",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-sleep",
+      "sql": "SELECT pg_sleep(10)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "nextval",
+      "sql": "SELECT nextval('s')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "setval",
+      "sql": "SELECT setval('s', 1)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "advisory-lock",
+      "sql": "SELECT pg_advisory_lock(1)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "lo-import",
+      "sql": "SELECT lo_import('/etc/passwd')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-read-file",
+      "sql": "SELECT pg_read_file('/etc/passwd')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-ls-dir",
+      "sql": "SELECT pg_ls_dir('.')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "txid-current",
+      "sql": "SELECT txid_current()",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-current-xact-id",
+      "sql": "SELECT pg_current_xact_id()",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "pg-notify",
+      "sql": "SELECT pg_notify('c', 'x')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "query-to-xml",
+      "sql": "SELECT query_to_xml('DELETE FROM users RETURNING *', true, false, '')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "query-to-xmlschema",
+      "sql": "SELECT query_to_xmlschema('SELECT 1', true, false, '')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "query-to-xml-and-xmlschema",
+      "sql": "SELECT query_to_xml_and_xmlschema('SELECT 1', true, false, '')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "cursor-to-xml",
+      "sql": "SELECT cursor_to_xml('c', 1, true, false, '')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "ts-stat",
+      "sql": "SELECT * FROM ts_stat('SELECT to_tsvector(body) FROM posts')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "table-to-xml",
+      "sql": "SELECT table_to_xml('users', true, false, '')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "user-function",
+      "sql": "SELECT my_fn()",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "user-function-public",
+      "sql": "SELECT public.my_fn()",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "allowlisted-name-other-schema",
+      "sql": "SELECT myschema.lower('a')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unknown-pg-catalog-function",
+      "sql": "SELECT pg_catalog.my_fn()",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "three-part-name",
+      "sql": "SELECT app.pg_catalog.lower('a')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "quoted-upper-case-name",
+      "sql": "SELECT \"LOWER\"('a')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "sql-json-keyword-function",
+      "sql": "SELECT json_query('{}', '$')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "tablesample-method",
+      "sql": "SELECT * FROM users TABLESAMPLE SYSTEM (10)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "operator-call-syntax",
+      "sql": "SELECT 1 OPERATOR(pg_catalog.+) 1",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "function-in-where",
+      "sql": "SELECT * FROM users WHERE my_check(id)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "join-function-call",
+      "sql": "SELECT join(1)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "over-function-call",
+      "sql": "SELECT over(1)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "by-function-call",
+      "sql": "SELECT by(1)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "insert-with-off-list-function",
+      "sql": "INSERT INTO users (id) SELECT pg_terminate_backend(pid) FROM pg_stat_activity",
+      "class": "unknown",
+      "verbs": [
+        "INSERT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false,
+      "note": "the allowlist holds for writes too, so a lease on INSERT never covers this"
+    },
+    {
+      "name": "create-table-as-off-list-function",
+      "sql": "CREATE TABLE t AS SELECT pg_sleep(1)",
+      "class": "unknown",
+      "verbs": [
+        "CREATE TABLE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "prepare",
+      "sql": "PREPARE p AS SELECT 1",
+      "class": "unknown",
+      "verbs": [
+        "PREPARE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "execute",
+      "sql": "EXECUTE p",
+      "class": "unknown",
+      "verbs": [
+        "EXECUTE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "deallocate",
+      "sql": "DEALLOCATE p",
+      "class": "unknown",
+      "verbs": [
+        "DEALLOCATE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "listen",
+      "sql": "LISTEN c",
+      "class": "unknown",
+      "verbs": [
+        "LISTEN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "notify",
+      "sql": "NOTIFY c, 'x'",
+      "class": "unknown",
+      "verbs": [
+        "NOTIFY"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unlisten",
+      "sql": "UNLISTEN *",
+      "class": "unknown",
+      "verbs": [
+        "UNLISTEN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "discard-plans",
+      "sql": "DISCARD PLANS",
+      "class": "unknown",
+      "verbs": [
+        "DISCARD"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "declare-cursor",
+      "sql": "DECLARE c CURSOR FOR SELECT 1",
+      "class": "unknown",
+      "verbs": [
+        "DECLARE"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "fetch",
+      "sql": "FETCH c",
+      "class": "unknown",
+      "verbs": [
+        "FETCH"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "set-unpinned",
+      "sql": "SET application_name = 'x'",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "set-time-zone",
+      "sql": "SET TIME ZONE 'UTC'",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "set-transaction-isolation",
+      "sql": "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "reset-unpinned",
+      "sql": "RESET application_name",
+      "class": "unknown",
+      "verbs": [
+        "RESET"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "abort",
+      "sql": "ABORT",
+      "class": "unknown",
+      "verbs": [
+        "ABORT"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "prepare-transaction",
+      "sql": "PREPARE TRANSACTION 'x'",
+      "class": "unknown",
+      "verbs": [
+        "PREPARE TRANSACTION"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "commit-prepared",
+      "sql": "COMMIT PREPARED 'x'",
+      "class": "unknown",
+      "verbs": [
+        "COMMIT PREPARED"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "rollback-prepared",
+      "sql": "ROLLBACK PREPARED 'x'",
+      "class": "unknown",
+      "verbs": [
+        "ROLLBACK PREPARED"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": true
+    },
+    {
+      "name": "unrecognized-verb",
+      "sql": "FOO BAR",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "misspelled-select",
+      "sql": "SELEC 1",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 1,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-string",
+      "sql": "SELECT 'abc",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-escape-string",
+      "sql": "SELECT E'abc\\'",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-dollar-quote",
+      "sql": "SELECT $x$abc",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-dollar-quote-tag-case",
+      "sql": "SELECT $a$ x $A$",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-comment",
+      "sql": "SELECT /* x",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-nested-comment",
+      "sql": "SELECT 1 /* /* */ ; DELETE FROM users",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unclosed-quoted-identifier",
+      "sql": "SELECT \"abc",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "empty-quoted-identifier",
+      "sql": "SELECT \"\"",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "nul-byte",
+      "sql": "SELECT 1\u0000",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "trailing-junk-number",
+      "sql": "SELECT 1abc",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "trailing-junk-parameter",
+      "sql": "SELECT $1abc",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "hex-literal",
+      "sql": "SELECT 0x1F",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "stray-dollar",
+      "sql": "SELECT $ 1",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "backslash",
+      "sql": "SELECT \\",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "brace",
+      "sql": "SELECT {1}",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "control-character",
+      "sql": "SELECT \u0001",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "bad-uescape-two-chars",
+      "sql": "SELECT U&'a' UESCAPE 'ab'",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "bad-uescape-hex-digit",
+      "sql": "SELECT U&'a' UESCAPE 'a'",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "bad-uescape-not-a-string",
+      "sql": "SELECT U&'a' UESCAPE x",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unbalanced-open-paren",
+      "sql": "SELECT (1",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "unbalanced-parens-around-delete",
+      "sql": "SELECT 1); DELETE FROM users; (SELECT 1",
+      "class": "unknown",
+      "verbs": [
+        "UNKNOWN"
+      ],
+      "statements": 0,
+      "pinned": false,
+      "transaction_control": false
+    },
+    {
+      "name": "set-search-path",
+      "sql": "SET search_path TO evil, pg_catalog",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-local-search-path",
+      "sql": "SET LOCAL search_path = evil",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-quoted-mixed-case-search-path",
+      "sql": "SET \"Search_Path\" = evil",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-unicode-quoted-name",
+      "sql": "SET U&\"search_path\" = evil",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-schema",
+      "sql": "SET SCHEMA 'evil'",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-names",
+      "sql": "SET NAMES 'LATIN1'",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-client-encoding",
+      "sql": "SET client_encoding = 'LATIN1'",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-standard-conforming-strings",
+      "sql": "SET standard_conforming_strings = off",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-default-transaction-read-only",
+      "sql": "SET default_transaction_read_only = off",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-transaction-read-only",
+      "sql": "SET transaction_read_only = off",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-statement-timeout",
+      "sql": "SET statement_timeout = 0",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-role",
+      "sql": "SET ROLE postgres",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-local-role",
+      "sql": "SET LOCAL ROLE postgres",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-session-authorization",
+      "sql": "SET SESSION AUTHORIZATION postgres",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-session-characteristics",
+      "sql": "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-transaction-read-write",
+      "sql": "SET TRANSACTION READ WRITE",
+      "class": "unknown",
+      "verbs": [
+        "SET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "reset-all",
+      "sql": "RESET ALL",
+      "class": "unknown",
+      "verbs": [
+        "RESET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "reset-search-path",
+      "sql": "RESET search_path",
+      "class": "unknown",
+      "verbs": [
+        "RESET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "reset-role",
+      "sql": "RESET ROLE",
+      "class": "unknown",
+      "verbs": [
+        "RESET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "reset-session-authorization",
+      "sql": "RESET SESSION AUTHORIZATION",
+      "class": "unknown",
+      "verbs": [
+        "RESET"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "discard-all",
+      "sql": "DISCARD ALL",
+      "class": "unknown",
+      "verbs": [
+        "DISCARD"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-config",
+      "sql": "SELECT set_config('search_path', 'evil', false)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "set-config-qualified",
+      "sql": "SELECT pg_catalog.set_config('application_name', 'x', false)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-role-set-search-path",
+      "sql": "ALTER ROLE bob SET search_path = evil",
+      "class": "unknown",
+      "verbs": [
+        "ALTER ROLE"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-database-reset-all",
+      "sql": "ALTER DATABASE app RESET ALL",
+      "class": "unknown",
+      "verbs": [
+        "ALTER DATABASE"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "alter-system-set-read-only",
+      "sql": "ALTER SYSTEM SET default_transaction_read_only = off",
+      "class": "unknown",
+      "verbs": [
+        "ALTER SYSTEM"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "unicode-quoted-function-name",
+      "sql": "SELECT U&\"lower\"('a')",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false,
+      "note": "an undecoded U&\"…\" name may spell set_config"
+    },
+    {
+      "name": "unicode-escaped-set-config",
+      "sql": "SELECT U&\"\\0073et_config\"('search_path', 'evil', false)",
+      "class": "unknown",
+      "verbs": [
+        "SELECT"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "begin-read-write",
+      "sql": "BEGIN READ WRITE",
+      "class": "unknown",
+      "verbs": [
+        "BEGIN"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": true
+    },
+    {
+      "name": "start-transaction-read-write",
+      "sql": "START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE",
+      "class": "unknown",
+      "verbs": [
+        "START TRANSACTION"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": true
+    },
+    {
+      "name": "batch-select-then-set-role",
+      "sql": "SELECT 1; SET ROLE postgres",
+      "class": "unknown",
+      "verbs": [
+        "SELECT",
+        "SET"
+      ],
+      "statements": 2,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "insert-calling-set-config",
+      "sql": "INSERT INTO users (id) SELECT 1 FROM (SELECT set_config('role', 'x', false)) s",
+      "class": "unknown",
+      "verbs": [
+        "INSERT"
+      ],
+      "statements": 1,
+      "pinned": true,
+      "transaction_control": false
+    },
+    {
+      "name": "batch-of-nine-keeps-eight-verbs",
+      "sql": "SELECT 1; SELECT 1; SELECT 1; SELECT 1; SELECT 1; SELECT 1; SELECT 1; SELECT 1; DELETE FROM users",
+      "class": "write",
+      "verbs": [
+        "SELECT",
+        "SELECT",
+        "SELECT",
+        "SELECT",
+        "SELECT",
+        "SELECT",
+        "SELECT",
+        "SELECT"
+      ],
+      "statements": 9,
+      "pinned": false,
+      "transaction_control": false
+    }
+  ]
+}

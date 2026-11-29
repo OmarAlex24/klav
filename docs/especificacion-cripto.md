@@ -579,6 +579,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `mcp-gateway.json` | la pasarela MCP: tokens de cliente local (`klc1_`) con su resumen y tokens que hay que rechazar, el resumen de los argumentos (también reordenados y ausentes), la coincidencia de los patrones de herramienta con patrones inválidos, y la evaluación de una llamada con herramienta (§13.4, §13.16) |
 | `tunnel-grant.json` | los túneles WebSocket: hosts de túnel con su `base` y con qué coinciden, hosts que hay que rechazar, la evaluación de un *handshake* (`upgrade`) contra una política con regla de túnel, y un `GrantPayload` `v: 5` con un perfil con `tunnel`, su mensaje y la firma de la cuenta (§13.4) |
 | `pg-proxy.json` | el proxy de Postgres: el intercambio SCRAM-SHA-256 de RFC 7677 §3 transcrito del RFC, un SCRAM-SHA-256-PLUS de Klav con `tls-server-end-point`, SASLprep y 600 000 iteraciones, el tope de iteraciones (cuentas aceptadas y rechazadas), resúmenes `pg_sql` (consulta simple, NULL frente a vacío, un formato para todos), una sentencia sellada (`0x29`) que se abre y recalcula su `pg_sql`, y la evaluación de las clases SQL (§13.4, §13.17). Los casos SCRAM se comprueban solo con `--features pg-scram` |
+| `sql-guard.json` | el clasificador SQL del proxy de Postgres (capa B, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.4): textos de sentencias con su clase, sus verbos, su número de sentencias y si tocan un ajuste fijado o control de transacciones, más las listas del clasificador (funciones permitidas de `pg_catalog`, excluidas y palabras clave). No es criptografía: lo comprueban `klav-proxy` y, contra PostgreSQL real, la tarea `test (postgres)` (§13.17) |
 | `nitro-attestation.json` | atestación de Nitro (ADR 0051): la raíz fijada, un documento real de un enclave en modo *debug* y otro del enclave de Klav, una cadena sintética con un documento que verifica y documentos mutados que hay que rechazar, las llaves por cuenta, el vínculo, la inscripción y el `info` del traspaso (§15). Solo con `--features nitro-attestation` |
 | `enclave-manifest.json` | manifiesto de los enclaves (ADR 0051): el mensaje firmado, manifiestos que se aceptan y que se rechazan, con llaves de prueba (§15.5). Solo con `--features nitro-attestation` |
 | `hosted-proxy-registration.json` | la marca de la llave de servicio del proxy alojado sobre el registro de un agente, como la comprueba el servidor con su llave pública Ed25519, en dos generaciones, y una marca de otra generación que hay que rechazar (§15.8). Sin feature: corre con `cargo test -p klav-core` |
@@ -1186,7 +1187,15 @@ texto en claro = lp(base) ‖ lp(sentencia) ‖ lp(formatos) ‖ parámetros
 - El texto en claro mide como mucho **64 KiB** (65 536 bytes; el blob, 65 586). Una sentencia más larga no se sella: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Su `pg_sql` sí se calcula.
 - El dispositivo abre el blob, recalcula `pg_sql` con lo que abrió y muestra una tarjeta de seguridad si no es la `pg_sql` de la aprobación. La ruta que sube el blob y su borrado llegan con la capa 14.
 
-Vectores: `pg-proxy.json` (§11).
+**El clasificador SQL** (capa B, `klav_proxy::pg::classify`, ADR 0052 §9.4). No es criptografía ni un formato con versión, pero sus casos viven en `sql-guard.json` y lo que decide entra en las afirmaciones (`pg_class`, `pg_verbs`):
+
+- Un léxico exacto de PostgreSQL con `standard_conforming_strings = on` y `UTF8` fijados: comentarios `--` y `/* */` anidados, cadenas `'…'`, `E'…'`, `N'…'`, `B'…'`, `X'…'` y `U&'…'` (con `UESCAPE` válido), la continuación de una cadena tras un salto de línea en el mismo modo, cotización con dólares, identificadores entre comillas y `U&"…"`. Lo que no lexa (sin cerrar, NUL, `1abc`, `\`, paréntesis desparejados, más de 1 MiB, bytes que no son UTF-8) es `unknown`.
+- Un lote se parte en `;` y toma la clase más restrictiva (el orden de `SqlClass`); sin sentencias es `read`.
+- `read` exige el verbo inicial de §9.4, ninguna palabra `INSERT`, `UPDATE`, `DELETE`, `MERGE` o `INTO` ni bloqueo de filas fuera de cadenas y comentarios, y que cada llamada (un nombre seguido de `(` donde PostgreSQL no puede leer gramática) sea de la lista permitida, sin calificar o calificada como `pg_catalog`. La regla de llamadas vale también para las escrituras, para que una concesión de `INSERT` no cubra una llamada fuera de la lista.
+- Un ajuste fijado (`SET`, `RESET`, `set_config()` o una llamada a un nombre `U&"…"`, que no se decodifica, `BEGIN READ WRITE`, `ALTER ROLE … SET`, `DISCARD ALL`; `statement_timeout` con cualquier valor) marca `pinned`: rechazado, nunca aprobable.
+- Los verbos salen de un vocabulario cerrado y cada uno pasa `pg_verb_ok`.
+
+Vectores: `pg-proxy.json` y `sql-guard.json` (§11).
 
 ## 14. Passkeys
 
