@@ -1277,13 +1277,36 @@ impl Verifier<'_> {
                         "event {seq}: the approval request names a protocol upgrade the server never accepts"
                     )));
                 }
-                // ADR 0052 §10: no Postgres claims before `pg_guard`.
-                if request.claims.uses_pg() {
+                // ADR 0052 §9.6: Postgres claims only in their grammar,
+                // never for a local client, and a lease never on a class
+                // that always asks (`admin`, `unknown`, §13 #11).
+                if !crate::agents::pg_fields_ok(
+                    request.permission,
+                    &request.claims,
+                    request
+                        .caller
+                        .as_ref()
+                        .and_then(|c| c.local_client.as_deref()),
+                ) {
                     return Err(tampered(format!(
                         "event {seq}: the approval request names Postgres claims the server never accepts"
                     )));
                 }
                 let approve = e.outcome.as_deref() == Some("approve");
+                if approve
+                    && e.lease_until.unwrap_or(0) != 0
+                    && matches!(
+                        request.claims.pg_class,
+                        Some(
+                            klav_core::policy::SqlClass::Admin
+                                | klav_core::policy::SqlClass::Unknown
+                        )
+                    )
+                {
+                    return Err(tampered(format!(
+                        "event {seq}: a lease on a Postgres statement of a class that always asks"
+                    )));
+                }
                 let ok = agent::verify_approval(
                     self.account,
                     &ApprovalToSign {
@@ -1583,8 +1606,8 @@ fn mcp_refused(entry: &Entry) -> AuditError {
     ))
 }
 
-/// ADR 0052 §10: the server refuses every `pg_*` claim before it logs
-/// until the account's `pg_guard` switch exists (layer 14).
+/// ADR 0052 §9.6: the server refuses `pg_*` claims out of their grammar
+/// (and on every route but `access`) before it logs.
 fn pg_refused(entry: &Entry) -> AuditError {
     tampered(format!(
         "event {} ({}): the signed body names Postgres claims the server never accepts",
@@ -1654,7 +1677,13 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
                 ) {
                     return Err(upgrade_refused(entry));
                 }
-                if req.claims.uses_pg() {
+                // The Postgres proxy's claims (ADR 0052 §9.6): the server
+                // refuses them out of their grammar before it logs.
+                if !crate::agents::pg_fields_ok(
+                    req.permission,
+                    &req.claims,
+                    req.local_client.as_deref(),
+                ) {
                     return Err(pg_refused(entry));
                 }
                 // The server refuses a sandbox on anything but `proxy`
@@ -5056,20 +5085,24 @@ mod tests {
         assert!(w.check(vec![w.granted(), fill], &w.listed()).is_err());
     }
 
-    /// ADR 0052 §10, layer 10: the server refuses every `pg_*` claim
-    /// before it logs until `pg_guard` (layer 14), so a signed access that
-    /// names one is tampering, on any permission.
+    /// ADR 0052 §9.6, layer 14: a signed access with the Postgres claims
+    /// verifies in their grammar (on `proxy`, a host and a database, and a
+    /// statement's class, verbs and digest), and is tampering out of it, on
+    /// another permission, or for a local client.
     #[test]
-    fn postgres_claims_are_tampering_until_pg_guard() {
+    fn postgres_claims_verify_only_in_grammar() {
         let w = World::new();
-        let access = |permission: &str, claims: serde_json::Value| {
-            let body = serde_json::to_vec(&serde_json::json!({
+        let access = |permission: &str, claims: serde_json::Value, local: bool| {
+            let mut body = serde_json::json!({
                 "item_id": w.item,
                 "permission": permission,
                 "reason": "psql",
                 "claims": claims,
-            }))
-            .unwrap();
+            });
+            if local {
+                body["local_client"] = "claude".into();
+            }
+            let body = serde_json::to_vec(&body).unwrap();
             let mut e = w.signed("agent.access", "POST", "/v1/agent/access", Some(&body), AT);
             e.item_id = Some(w.item);
             e.permission = serde_json::from_value(permission.into()).ok();
@@ -5079,24 +5112,46 @@ mod tests {
             e
         };
         let digest = klav_core::crypto::mcp::digest_text(&[4; 32]);
-        for (permission, claims) in [
+        let session = serde_json::json!({"domain": "db.example.com", "pg_database": "app"});
+        let statement = serde_json::json!({"domain": "db.example.com", "pg_database": "app",
+            "pg_class": "write", "pg_verbs": ["DELETE"], "pg_sql": digest});
+        for claims in [&session, &statement] {
+            w.check(
+                vec![w.granted(), access("proxy", claims.clone(), false)],
+                &w.listed(),
+            )
+            .unwrap();
+        }
+        for (permission, claims, local) in [
+            ("proxy", session.clone(), true),
             (
                 "proxy",
-                serde_json::json!({"domain": "db.example.com", "pg_database": "app"}),
+                serde_json::json!({"domain": "db.example.com", "pg_class": "write",
+                    "pg_verbs": ["DELETE"], "pg_sql": digest}),
+                false,
             ),
             (
                 "proxy",
                 serde_json::json!({"domain": "db.example.com", "pg_database": "app",
-                    "pg_class": "write", "pg_verbs": ["DELETE"], "pg_sql": digest}),
+                    "pg_class": "read", "pg_verbs": ["SELECT"], "pg_sql": digest}),
+                false,
             ),
+            (
+                "proxy",
+                serde_json::json!({"domain": "db.example.com", "method": "GET", "path": "/",
+                    "pg_database": "app"}),
+                false,
+            ),
+            ("fill", statement.clone(), false),
             (
                 "fill",
                 serde_json::json!({"domain": "db.example.com", "pg_class": "ddl"}),
+                false,
             ),
         ] {
             let err = w
                 .check(
-                    vec![w.granted(), access(permission, claims.clone())],
+                    vec![w.granted(), access(permission, claims.clone(), local)],
                     &w.listed(),
                 )
                 .expect_err("tampering");
@@ -5105,6 +5160,101 @@ mod tests {
                 "{claims}: {err}"
             );
         }
+    }
+
+    /// ADR 0052 §9.6, §13 #11: an approval for a Postgres statement
+    /// verifies, once or with a lease on `write`; a lease on `admin` or
+    /// `unknown`, or claims out of their grammar, are tampering.
+    #[test]
+    fn an_approval_for_a_postgres_statement_verifies_only_in_grammar() {
+        use klav_core::policy::SqlClass;
+        let w = World::new();
+        let approval_for = |class: SqlClass, database: Option<&str>, lease: i64| {
+            let approval = ApprovalId::generate();
+            let request = serde_json::to_vec(&ApprovalRequest {
+                v: 1,
+                approval_id: approval,
+                agent_id: w.agent,
+                agent_name: "proxy".into(),
+                permission: Permission::Proxy,
+                vault_id: VaultId::generate(),
+                project_id: ProjectId::generate(),
+                item_id: Some(w.item),
+                reason: "psql".into(),
+                claims: Claims {
+                    domain: Some("db.example.com".into()),
+                    pg_database: database.map(str::to_owned),
+                    pg_class: Some(class),
+                    pg_verbs: vec!["DELETE".into()],
+                    pg_sql: Some(klav_core::crypto::mcp::digest_text(&[4; 32])),
+                    ..Claims::default()
+                },
+                grant_version: 1,
+                requested_at: AT,
+                caller: Some(klav_proto::agent::ApprovalCaller {
+                    sandbox_id: Some(klav_core::ids::SandboxId::generate()),
+                    local_client: None,
+                }),
+                items: Vec::new(),
+            })
+            .unwrap();
+            let parsed: ApprovalRequest = serde_json::from_slice(&request).unwrap();
+            let lease_until = if lease > 0 { 5 + lease } else { 0 };
+            let signature = agent::sign_approval(
+                &w.keys,
+                &ApprovalToSign {
+                    approval,
+                    agent: w.agent,
+                    request: &request,
+                    approve: true,
+                    lease_until_ms: u64::try_from(lease_until).unwrap(),
+                    decided_at_ms: 5,
+                },
+            );
+            let mut e = AuditEvent::new(ActorKind::Person, "approval.decided");
+            e.at = AT;
+            e.agent_id = Some(w.agent);
+            e.approval_id = Some(approval);
+            e.vault_id = Some(parsed.vault_id);
+            e.project_id = Some(parsed.project_id);
+            e.item_id = parsed.item_id;
+            e.permission = Some(parsed.permission);
+            e.outcome = Some("approve".into());
+            e.lease_until = Some(lease_until);
+            e.decided_at = Some(5);
+            e.signed = Some(Blob::new(request));
+            e.account_signature = Some(Blob::new(signature.to_bytes().to_vec()));
+            e
+        };
+        for (class, lease) in [
+            (SqlClass::Write, 0),
+            (SqlClass::Write, 60_000),
+            (SqlClass::Ddl, 60_000),
+            (SqlClass::Admin, 0),
+            (SqlClass::Unknown, 0),
+        ] {
+            w.check(
+                vec![w.granted(), approval_for(class, Some("app"), lease)],
+                &w.listed(),
+            )
+            .unwrap();
+        }
+        for class in [SqlClass::Admin, SqlClass::Unknown] {
+            assert_rejected(
+                w.check(
+                    vec![w.granted(), approval_for(class, Some("app"), 60_000)],
+                    &w.listed(),
+                ),
+                "always asks",
+            );
+        }
+        assert_rejected(
+            w.check(
+                vec![w.granted(), approval_for(SqlClass::Write, None, 0)],
+                &w.listed(),
+            ),
+            "Postgres claims",
+        );
     }
 
     /// ADR 0052 §10: an approval for a handshake verifies, and one whose

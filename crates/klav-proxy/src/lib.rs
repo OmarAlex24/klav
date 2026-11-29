@@ -57,6 +57,8 @@ mod mcp_e2e_tests;
 #[cfg(test)]
 mod mode_b_e2e_tests;
 #[cfg(test)]
+mod pg_guard_e2e_tests;
+#[cfg(test)]
 mod sandbox_e2e_tests;
 #[cfg(test)]
 mod tunnel_e2e_tests;

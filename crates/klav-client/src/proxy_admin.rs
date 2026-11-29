@@ -810,6 +810,150 @@ impl Unlocked {
         let _ = self.turn_proxy_tunnels_on().await;
     }
 
+    /// Turns the account's `pg_guard` switch on (ADR 0052 §10): the server
+    /// then takes the `pg_*` claims, grants with a Postgres profile or SQL
+    /// rules, and sealed statements, and `GET /v1/agent/me` advertises it
+    /// to the proxy. Nothing turns it off. Only the request: the sheet that
+    /// first asks the person to update every device is the client's
+    /// ([`Self::may_hold_older_than_pg_guard`]). An older server answers
+    /// `404`.
+    pub async fn turn_pg_guard_on(&mut self) -> ClientResult<klav_proto::agent::PgGuardSwitch> {
+        self.send_json(
+            reqwest::Method::POST,
+            "/v1/account/pg-guard",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// The account's `pg_guard` switch (ADR 0052 §10): `None` from a server
+    /// older than the Postgres proxy (it answers `404`).
+    pub async fn pg_guard_state(&mut self) -> ClientResult<Option<bool>> {
+        let res = self
+            .authed(
+                reqwest::Method::GET,
+                "/v1/account/pg-guard",
+                &crate::api::Body::Empty,
+            )
+            .await;
+        match res {
+            Ok(res) => {
+                let switch: klav_proto::agent::PgGuardSwitch = crate::api::json(res).await?;
+                Ok(Some(switch.pg_guard))
+            }
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the account's `pg_guard` switch is on. An older server is
+    /// refused with a message that says so.
+    pub async fn pg_guard_switch(&mut self) -> ClientResult<bool> {
+        self.pg_guard_state().await?.ok_or_else(|| {
+            ClientError::Invalid(
+                "this Klav server is older than the Postgres proxy (ADR 0052): update the server before granting a Postgres profile".into(),
+            )
+        })
+    }
+
+    /// Whether the account may hold a Klav or a klav-proxy older than the
+    /// Postgres proxy, which turning `pg_guard` on would break (ADR 0052
+    /// §10): what [`Self::may_hold_older_than_proxy_tunnels`] counts, Klav
+    /// Cloud's proxy included. Fails closed.
+    pub async fn may_hold_older_than_pg_guard(&mut self) -> bool {
+        self.may_hold_older_than_proxy_tunnels().await
+    }
+
+    /// The sealed blob of pending approval `id` (ADR 0052 §9.6: kind `0x29`,
+    /// the exact SQL), as the server holds it, or `None` when it has none
+    /// (an approval that needs none, or one already decided or expired,
+    /// whose blob is deleted). The caller opens it with the account's
+    /// identity and checks it against the approval's digest
+    /// (`klav_core::crypto::pg::open_pg_statement`); nothing here trusts
+    /// it.
+    pub async fn approval_sealed_blob(
+        &mut self,
+        id: klav_core::ids::ApprovalId,
+    ) -> ClientResult<Option<Vec<u8>>> {
+        let res = self
+            .authed(
+                reqwest::Method::GET,
+                &format!("/v1/approvals/{id}"),
+                &crate::api::Body::Empty,
+            )
+            .await?;
+        let info: klav_proto::agent::ApprovalInfo = crate::api::json(res).await?;
+        if info.id != id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another approval than {id}"
+            )));
+        }
+        Ok(info.sealed_blob.map(klav_proto::Blob::into_bytes))
+    }
+
+    /// The exact SQL of pending approval `id` (ADR 0052 §9.6), opened from
+    /// its sealed blob (kind `0x29`) with the account's identity and checked
+    /// against the digest the person signs: `None` when the server holds no
+    /// blob, [`SealedStatement::TooLarge`] for the marker of a statement over
+    /// 64 KiB (the card offers only "Deny"). A blob that doesn't open, or
+    /// whose statement isn't the approval's `pg_sql`, is a security error:
+    /// the card shows the `security` card and nothing can be approved.
+    pub async fn approval_sealed_statement(
+        &mut self,
+        id: klav_core::ids::ApprovalId,
+    ) -> ClientResult<Option<SealedStatement>> {
+        let res = self
+            .authed(
+                reqwest::Method::GET,
+                &format!("/v1/approvals/{id}"),
+                &crate::api::Body::Empty,
+            )
+            .await?;
+        let info: klav_proto::agent::ApprovalInfo = crate::api::json(res).await?;
+        let request: klav_proto::agent::ApprovalRequest =
+            serde_json::from_slice(info.request.as_bytes())
+                .map_err(|e| ClientError::Corrupt(format!("approval {id}: {e}")))?;
+        if info.id != id || request.approval_id != id || request.agent_id != info.agent_id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another approval than {id}"
+            )));
+        }
+        let Some(blob) = info.sealed_blob else {
+            return Ok(None);
+        };
+        let (Some(item), Some(digest)) = (request.item_id, request.claims.pg_sql.as_deref()) else {
+            return Err(ClientError::Security(format!(
+                "approval {id} carries a sealed statement but no Postgres digest"
+            )));
+        };
+        if blob.as_bytes() == klav_proto::agent::SEALED_TOO_LARGE {
+            return Ok(Some(SealedStatement::TooLarge));
+        }
+        let opened = klav_core::crypto::pg::open_pg_statement(
+            &self.identity,
+            self.account.account_id,
+            request.agent_id,
+            item,
+            blob.as_bytes(),
+        )
+        .map_err(|_| {
+            ClientError::Security(format!(
+                "the sealed statement of approval {id} does not open"
+            ))
+        })?;
+        let recomputed = opened.digest(request.agent_id, item).map_err(|_| {
+            ClientError::Security(format!(
+                "the sealed statement of approval {id} is malformed"
+            ))
+        })?;
+        if klav_core::crypto::mcp::digest_text(&recomputed) != digest {
+            return Err(ClientError::Security(format!(
+                "the sealed statement of approval {id} is not the one the approval names (pg_sql)"
+            )));
+        }
+        Ok(Some(SealedStatement::Opened(opened)))
+    }
+
     /// The account's proxy setting, its agent and what it holds.
     pub async fn proxy_status(&mut self) -> ClientResult<ProxyStatus> {
         self.sync().await?;
@@ -2961,4 +3105,14 @@ mod tests {
         );
         assert!(warnings[1].contains("token stops working"), "{warnings:?}");
     }
+}
+
+/// What [`Unlocked::approval_sealed_statement`] found in an approval's sealed
+/// blob (ADR 0052 §9.6).
+#[derive(Debug)]
+pub enum SealedStatement {
+    /// The statement, checked against the approval's `pg_sql`.
+    Opened(klav_core::crypto::pg::OpenedPgStatement),
+    /// Over 64 KiB, never sealed: shown as "too large", deny only.
+    TooLarge,
 }

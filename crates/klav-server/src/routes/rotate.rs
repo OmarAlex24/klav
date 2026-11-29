@@ -168,6 +168,9 @@ async fn start(
     // (proxy only) is refused like on every other route, before anything
     // is read or written (before ADR 0036 this body was a 400 at parse
     // time).
+    // A `pg_*` claim while the account's `pg_guard` is off answers
+    // `400 pg_guard_off`, as on every agent route (ADR 0052 §10).
+    crate::routes::agent_access::check_pg_switch(&state, auth.account_id, &req.claims).await?;
     crate::routes::agent_access::check_http_claims(Permission::Rotate, &req.claims)?;
     let reason = check_reason(&req.reason)?;
     let host = req

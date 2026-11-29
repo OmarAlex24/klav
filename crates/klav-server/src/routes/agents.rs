@@ -363,14 +363,16 @@ async fn check_grant(
             "grant payload: wrong account or agent",
         ));
     }
-    // A grant that uses the Postgres proxy (`v: 5`, ADR 0052 §10) waits for
-    // the account's `pg_guard` switch, which this server does not have yet
-    // (layer 14): refused whatever `proxy_tunnels` says, so an older device
-    // never meets one.
-    if payload.uses_pg() {
-        return Err(ApiError::bad_request(
-            "grant payload: Postgres profiles and SQL rules are not accepted on this server yet",
-        ));
+    // A grant that uses the Postgres proxy (`v: 5`, ADR 0052 §10) only
+    // while the account's `pg_guard` switch is on, whatever `proxy_tunnels`
+    // says: an older device can't read it, and the person turns the switch
+    // on only after updating every device.
+    if payload.uses_pg()
+        && crate::routes::account::pg_guard_since(&state.db().pool, auth.account_id)
+            .await?
+            .is_none()
+    {
+        return Err(ApiError::pg_guard_off());
     }
     // A grant that uses tunnels (`v: 5`, ADR 0052 §10) only while the
     // account's switch is on: an older device can't read it, and the person
@@ -585,7 +587,8 @@ async fn grant(
     }
     // Requests asked under the old grant are void.
     sqlx::query(
-        "UPDATE approvals SET status = 'expired' WHERE agent_id = $1 AND status = 'pending'",
+        "UPDATE approvals SET status = 'expired', sealed_blob = NULL \
+         WHERE agent_id = $1 AND status = 'pending'",
     )
     .bind(agent_id.to_string())
     .execute(&mut *tx)
@@ -704,7 +707,7 @@ async fn revoke(
         return Err(ApiError::conflict("the agent changed meanwhile: try again"));
     }
     sqlx::query(
-        "UPDATE approvals SET status = 'denied', decided_at = $1 \
+        "UPDATE approvals SET status = 'denied', decided_at = $1, sealed_blob = NULL \
          WHERE agent_id = $2 AND status = 'pending'",
     )
     .bind(now)
@@ -794,6 +797,11 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         crate::routes::account::proxy_tunnels_since(&state.db().pool, auth.account_id)
             .await?
             .map(|_| true);
+    // The Postgres proxy (ADR 0052 §10): said only while the switch is on,
+    // as `mcp_gateway`.
+    let pg_guard = crate::routes::account::pg_guard_since(&state.db().pool, auth.account_id)
+        .await?
+        .map(|_| true);
     // Klav Cloud's hosted proxy (ADR 0051 §3.5): said only to the agents it
     // registered, so every other agent's answer stays byte for byte.
     let hosted: i64 = sqlx::query_scalar("SELECT hosted FROM agents WHERE id = $1")
@@ -824,6 +832,7 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         gone_issuers,
         mcp_gateway,
         proxy_tunnels,
+        pg_guard,
         hosted_proxy,
     }))
 }

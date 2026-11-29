@@ -35,6 +35,41 @@ const LIST_LIMIT: i64 = 100;
 pub(crate) const APPROVAL_COLUMNS: &str = "id, agent_id, status, request, created_at, expires_at, \
      decided_at, lease_until, signature, used_at";
 
+/// The person's devices see an approval only once it has the sealed blob
+/// it waits for, if any (ADR 0052 §9.6, ADR 0041 §5.3): listed, read and
+/// decided only then. Every approval asked before `pg_guard` needs none.
+const VISIBLE: &str = "(sealed_kind IS NULL OR sealed_at IS NOT NULL)";
+
+/// The person's view of an approval: [`approval_from_row`] with the sealed
+/// blob (`sealed_blob` must be selected), only while it is pending. The
+/// blob is deleted when the approval is decided or expires; one that
+/// expired unread may still be stored until the purge, and is not handed
+/// out.
+fn person_approval_from_row(row: &AnyRow, now: i64) -> ApiResult<ApprovalInfo> {
+    let mut info = approval_from_row(row, now)?;
+    if info.status == ApprovalStatus::Pending {
+        info.sealed_blob = row
+            .try_get::<Option<Vec<u8>>, _>("sealed_blob")?
+            .map(Blob::new);
+    }
+    Ok(info)
+}
+
+/// Deletes the sealed blobs of approvals no longer pending (ADR 0052 §9.6):
+/// those that expired unread, since pending requests expire lazily, and any
+/// other a decision left behind. Run by the periodic purge.
+pub(crate) async fn purge_sealed(state: &AppState, now: i64) -> ApiResult<u64> {
+    let purged = sqlx::query(
+        "UPDATE approvals SET sealed_blob = NULL \
+         WHERE sealed_blob IS NOT NULL AND (status <> $1 OR expires_at <= $2)",
+    )
+    .bind(ApprovalStatus::Pending.as_str())
+    .bind(now)
+    .execute(&state.db().pool)
+    .await?;
+    Ok(purged.rows_affected())
+}
+
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/approvals", get(list))
@@ -71,12 +106,14 @@ pub(crate) fn approval_from_row(row: &AnyRow, now: i64) -> ApiResult<ApprovalInf
             .try_get::<Option<Vec<u8>>, _>("signature")?
             .map(Blob::new),
         used_at: row.try_get("used_at")?,
+        sealed_blob: None,
     })
 }
 
 async fn fetch(state: &AppState, auth: &Auth, id: ApprovalId) -> ApiResult<AnyRow> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {APPROVAL_COLUMNS}, grant_version FROM approvals WHERE id = $1 AND account_id = $2"
+        "SELECT {APPROVAL_COLUMNS}, grant_version, sealed_blob FROM approvals \
+         WHERE id = $1 AND account_id = $2 AND {VISIBLE}"
     )))
     .bind(id.to_string())
     .bind(auth.account_id.to_string())
@@ -88,8 +125,8 @@ async fn fetch(state: &AppState, auth: &Auth, id: ApprovalId) -> ApiResult<AnyRo
 /// `GET /v1/approvals`: pending requests and the last decided ones.
 async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<ApprovalList>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {APPROVAL_COLUMNS} FROM approvals WHERE account_id = $1 \
-         ORDER BY created_at DESC LIMIT {LIST_LIMIT}"
+        "SELECT {APPROVAL_COLUMNS}, sealed_blob FROM approvals WHERE account_id = $1 \
+         AND {VISIBLE} ORDER BY created_at DESC LIMIT {LIST_LIMIT}"
     )))
     .bind(auth.account_id.to_string())
     .fetch_all(&state.db().pool)
@@ -98,7 +135,7 @@ async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Appro
     Ok(Json(ApprovalList {
         approvals: rows
             .iter()
-            .map(|r| approval_from_row(r, now))
+            .map(|r| person_approval_from_row(r, now))
             .collect::<ApiResult<_>>()?,
     }))
 }
@@ -109,7 +146,7 @@ async fn get_one(
     Path(approval_id): Path<String>,
 ) -> ApiResult<Json<ApprovalInfo>> {
     let row = fetch(&state, &auth, path_id(&approval_id)?).await?;
-    approval_from_row(&row, now_ms()).map(Json)
+    person_approval_from_row(&row, now_ms()).map(Json)
 }
 
 /// `POST /v1/approvals/{id}/decide`: a signed decision on a pending
@@ -160,12 +197,14 @@ async fn decide(
     if agent_status != AgentStatus::Active
         || agent.try_get::<i64, _>("grant_version")? != grant_version
     {
-        sqlx::query("UPDATE approvals SET status = $1 WHERE id = $2 AND status = $3")
-            .bind(ApprovalStatus::Expired.as_str())
-            .bind(id.to_string())
-            .bind(ApprovalStatus::Pending.as_str())
-            .execute(&state.db().pool)
-            .await?;
+        sqlx::query(
+            "UPDATE approvals SET status = $1, sealed_blob = NULL WHERE id = $2 AND status = $3",
+        )
+        .bind(ApprovalStatus::Expired.as_str())
+        .bind(id.to_string())
+        .bind(ApprovalStatus::Pending.as_str())
+        .execute(&state.db().pool)
+        .await?;
         return Err(ApiError::conflict(
             "the agent was revoked or its grant changed: the request expired",
         ));
@@ -253,7 +292,7 @@ async fn decide(
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
     let updated = sqlx::query(
         "UPDATE approvals SET status = $1, decided_at = $2, lease_until = $3, signature = $4, \
-         task_id = $8 WHERE id = $5 AND status = $6 AND expires_at > $7",
+         task_id = $8, sealed_blob = NULL WHERE id = $5 AND status = $6 AND expires_at > $7",
     )
     .bind(status.as_str())
     .bind(req.decided_at)
@@ -275,5 +314,5 @@ async fn decide(
     // Wake the agent's long-poll at once (ADR 0015 §4).
     state.approval_decided(id);
     let row = fetch(&state, &auth, id).await?;
-    approval_from_row(&row, now_ms()).map(Json)
+    person_approval_from_row(&row, now_ms()).map(Json)
 }

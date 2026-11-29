@@ -49,6 +49,7 @@ SQL, rutas de archivos, trazas):
 | 403 | `quota_exceeded` | La escritura pasaría a la cuenta por encima de una cuota (adjuntos, datos de la bóveda, elementos o bóvedas); el mensaje dice cuál, cuánto se usa y el máximo (§7, ADR 0048 §3.2). No es `413`: aquí `413` es un cuerpo demasiado grande |
 | 400 | `mcp_gateway_off` | La petición trae `claims.mcp_tool`, `claims.mcp_args` o `local_client` y el interruptor `mcp_gateway` de la cuenta está apagado (§8.13, ADR [0049](decisiones/0049-mcp-gateway.md) §9). Solo lo recibe un agente nuevo: uno anterior no manda esos campos |
 | 400 | `proxy_tunnels_off` | La petición trae `claims.upgrade` (el *handshake* de un túnel WebSocket), o el grant que se sube usa túneles (`v: 5`), y el interruptor `proxy_tunnels` de la cuenta está apagado (§8.16, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
+| 400 | `pg_guard_off` | La petición trae una afirmación `claims.pg_*` (el proxy de Postgres), o el grant que se sube tiene un perfil de Postgres o una regla con `sql_classes`, y el interruptor `pg_guard` de la cuenta está apagado (§8.17, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
 | 404 | `not_found` | No existe **o no eres miembro** (no se distingue a propósito) |
 | 404 | `sandbox_not_found` | Las rutas de §8.8 no conocen ese sandbox: este proxy nunca registró su `sandbox.issued`. Solo este código le dice al proxy que puede olvidar el fin pendiente de un sandbox; el `not_found` genérico de una ruta que el servidor no tiene no dice nada de él. Los servidores anteriores responden `not_found` |
 | 409 | `conflict` | Versión vieja, ID repetido, estado incompatible (p. ej. editar algo en la papelera) |
@@ -1019,6 +1020,7 @@ deniega todo, también `passkey` y `rotate` dentro de una tarea.
 | `POST /v1/agent/items/{id}/trash` | `{ reason, claims?, approval_id?, task_id? }` | `200 { approval_id? }` · `202` |
 | `POST /v1/agent/approvals` | `{ permission, vault_id, project_id, item_id?, reason, claims?, task_id? }` | `200 { approval_id?, task_id? }` · `202` pendiente · `403` |
 | `GET /v1/agent/approvals/{id}?wait=N` | — | `ApprovalInfo` (con `wait`, *long-poll*) |
+| `PUT /v1/agent/approvals/{id}/sealed` | el blob sellado, en bruto | `204` · `400` · `404` · `409` (§8.17) |
 
 - **`person_version`** (ADR [0030](decisiones/0030-ronda-de-seguridad-2026-11.md) §7): si un agente escribió la versión actual
   (`item.author_agent_id`), `access` manda también `{ version, wrapped_key,
@@ -1153,7 +1155,12 @@ deniega todo, también `passkey` y `rotate` dentro de una tarea.
     crear la solicitud;
   - `created_at`, `expires_at` (10 minutos después), `decided_at?`,
     `lease_until?`, `signature?` y `used_at?` (cuándo se gastó una
-    aprobación de un solo uso).
+    aprobación de un solo uso);
+  - `sealed_blob?`: solo en las rutas de la persona, solo mientras está
+    pendiente y solo si el agente subió el blob sellado que esa solicitud
+    espera (§8.17). Una solicitud que espera un blob no aparece en
+    `GET /v1/approvals`, y `GET` y `decide` responden `404`, hasta que
+    llega.
 - **`ApprovalRequest`:** `{ v, approval_id, agent_id, agent_name, permission,
   vault_id, project_id, item_id?, reason, claims, grant_version, requested_at }`.
 - **`task_id`** («Añadir a la tarea», ADR [0021](decisiones/0021-solicitudes-de-tarea.md) §6): la tarea vigente
@@ -1668,15 +1675,40 @@ El [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) deja 
 
 **La bitácora.** El evento `agent.access` de un *handshake* guarda el cuerpo firmado con `upgrade`; `klav log verify` lo acepta solo en la gramática de arriba, y da por manipulado un cuerpo o una aprobación con `upgrade` fuera de ella, o en una ruta que no es `access`.
 
-### 8.17 El proxy de Postgres (ADR 0052, capa 10)
+### 8.17 El proxy de Postgres (ADR 0052, capas 10 y 14)
 
-La parte 2 del [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) añade al grant `v: 5` los perfiles de Postgres (`ProxyProfile.pg`) y las reglas con `sql_classes`, y a `claims` las afirmaciones `pg_database`, `pg_class`, `pg_verbs` y `pg_sql` (especificación §13.4 y §13.17). El interruptor `pg_guard` de la cuenta llega con la capa 14; hasta entonces:
+La parte 2 del [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) añade al grant `v: 5` los perfiles de Postgres (`ProxyProfile.pg`) y las reglas con `sql_classes`, y a `claims` las afirmaciones `pg_database`, `pg_class`, `pg_verbs` y `pg_sql` (especificación §13.4 y §13.17). El servidor conoce el interruptor, las afirmaciones, sus claves y la ruta del blob sellado (capa 14); el proxy, el reenviador y las apps llegan con las capas 11–13, 15 y 16.
 
-- un `POST /v1/agents/{id}/grant` cuyo grant tiene un perfil de Postgres o una regla con `sql_classes` recibe `400` («Postgres profiles and SQL rules are not accepted on this server yet»), con `proxy_tunnels` encendido o apagado, y no se guarda;
-- toda ruta del agente que lleva `claims` (`POST /v1/agent/access`, la rotación y las passkeys) rechaza con `400` («claims.pg_* are not accepted») una petición con cualquiera de esas afirmaciones, con cualquier permiso, antes de evaluar o registrar nada;
-- `klav log verify` da por manipulado un cuerpo firmado o una aprobación que las lleve.
+**El interruptor de la cuenta.** Las afirmaciones `pg_*`, los grants con un perfil de Postgres y la ruta del blob sellado rompen la lista de aprobaciones y el `klav log verify` de un dispositivo anterior, así que van detrás de un interruptor por cuenta, `pg_guard`, apagado por defecto en toda cuenta, vieja o nueva, aparte de `proxy_tunnels` (§8.16):
 
-Toda otra respuesta es la de antes byte a byte, y `GET /v1/agent/me` no trae `pg_guard`.
+| Método y ruta | Quién | Respuesta |
+|---|---|---|
+| `GET /v1/account/pg-guard` | la persona (sesión) | `{ pg_guard, since? }`; un servidor anterior responde `404` |
+| `POST /v1/account/pg-guard` | la persona (sesión) | Lo enciende y responde como el `GET`. Repetirlo conserva el primer `since`. No hay ruta para apagarlo, y encenderlo no deja evento en la bitácora |
+
+- **Apagado:** el servidor rechaza con `400 pg_guard_off`, antes de evaluar o registrar nada, un `POST /v1/agents/{id}/grant` cuyo grant tiene un perfil de Postgres o una regla con `sql_classes` (con `proxy_tunnels` encendido o apagado), y toda petición del agente con cualquier afirmación `pg_*`, con cualquier permiso. Toda otra respuesta es la de antes byte a byte: `GET /v1/agent/me` no trae `pg_guard`, y ninguna `ApprovalInfo` trae `sealed_blob`.
+- **Encendido:** `GET /v1/agent/me` trae `pg_guard: true`, y el servidor acepta esos grants y las afirmaciones en su gramática.
+
+**Las afirmaciones**, en su gramática en toda ruta del agente; fuera de ella, `400` antes de evaluar o registrar nada:
+
+- solo con `permission: proxy`, con `claims.domain` (el host de la base) y `pg_database`, y sin `method`, `path`, `upgrade`, `mcp_tool` ni `mcp_args`; nunca con `local_client`;
+- el acceso de una sesión lleva solo la base, y se evalúa como `read`;
+- el de una sentencia que no es `read` añade `pg_class` (`write`, `ddl`, `admin` o `unknown`), de 1 a 8 `pg_verbs` del vocabulario cerrado y el resumen `pg_sql` en su única escritura.
+
+**La política y las aprobaciones.** El servidor evalúa con `Request.sql_class` (spec §13.4). El `target_key` de una aprobación añade, después del sandbox, la parte `["pg", base, clase, pg_sql]` (`""` si falta), así que «una vez» es la misma sentencia con los mismos parámetros en la misma base (T292), y una aprobación de una sentencia nunca sirve a la sesión ni a una llamada HTTP. Un permiso por un tiempo sobre `write` o `ddl` sirve a la misma clase y el mismo primer verbo, en la misma base y el mismo sandbox, con cualquier SQL (clave `["pg-lease", base, clase, verbo]`). `admin` y `unknown` piden aprobación cada vez: `decide` rechaza con `400` un permiso por un tiempo sobre ellas (ADR 0052 §13 #11). Una sentencia nunca pasa por una tarea. La solicitud firmada lleva `caller` con el sandbox. Las claves sin afirmaciones `pg_*` siguen siendo las de antes byte a byte.
+
+**El blob sellado** (la forma genérica de la ruta del [ADR 0041](decisiones/0041-presence-for-values-and-the-inject-card.md) §5.3, que reutilizarán el ADR 0041 con `0x24` y el ADR 0049 con `0x27`). La aprobación de una sentencia (con `pg_class`) espera el blob `0x29` con el SQL exacto, sellado con HPKE a la identidad de la cuenta (spec §13.17):
+
+- **Oculta hasta que llega:** no aparece en `GET /v1/approvals`, `GET /v1/approvals/{id}` y `decide` responden `404`, y no se manda la notificación. Si el blob no llega, vence a los 10 minutos sin mostrarse nunca. El agente la sigue con `GET /v1/agent/approvals/{id}` como cualquier otra.
+- **`PUT /v1/agent/approvals/{id}/sealed`**, firmado por el agente; el cuerpo es el blob en bruto:
+  - solo el agente que pidió la aprobación: la de otro agente, o una desconocida, es `404`;
+  - solo una aprobación que espera un blob (`400` si no), del tipo que espera: el servidor lee solo el byte de versión (`0x01`), el de tipo y la longitud, sin abrirlo. Para `0x29`, de 51 a 65 586 bytes (`header(2) ‖ enc(32) ‖ ciphertext ‖ tag(16)`, con hasta 64 KiB de texto en claro), o exactamente `0x01 0x29`, que dice que la sentencia pasaba de 64 KiB y no se selló: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Otra cosa es `400`;
+  - una vez y mientras está pendiente: una segunda subida, o una después de decidirse o vencer, es `409` y no cambia nada;
+  - responde `204` y no deja evento en la bitácora (es una entrega, no una acción; el `agent.access` con `pg_sql` se registró al pedirla).
+- **Después:** la aprobación aparece en los dispositivos de la persona con `sealed_blob`, y se manda la notificación de aprobación de siempre, con texto fijo y sin la sentencia (T294). El dispositivo abre el blob, recalcula `pg_sql` y muestra una tarjeta de seguridad si no coincide.
+- **Borrado:** el servidor borra el blob al decidirse la aprobación (aprobada o denegada), al vencer o al revocarse el agente o cambiar su grant, y la purga periódica borra el de una que venció sin leerse. Después, `sealed_blob` ya no aparece.
+
+**La bitácora.** El evento `agent.access` de una sesión o de una sentencia guarda el cuerpo firmado con sus afirmaciones; `klav log verify` las acepta solo en la gramática de arriba, y da por manipulado un cuerpo o una aprobación con afirmaciones `pg_*` fuera de ella, en una ruta que no es `access`, o una aprobación con permiso por un tiempo sobre `admin` o `unknown`.
 
 ## 9. Bitácora
 

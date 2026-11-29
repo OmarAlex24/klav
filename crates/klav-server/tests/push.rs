@@ -330,6 +330,151 @@ async fn approvals_and_registrations_reach_the_phone_without_details() {
     assert_eq!(count(db).await, 0);
 }
 
+/// ADR 0052 §9.6 (T294): a Postgres statement's approval is not pushed
+/// when it is asked, only once its sealed SQL arrives, and the push is the
+/// fixed approval one: no verb, no SQL, no profile.
+#[tokio::test]
+async fn a_statement_is_pushed_only_once_its_sealed_sql_arrives() {
+    use klav_core::policy::{DomainPattern, Effect, Rule, Scope, SqlClass};
+    use klav_proto::agent::{PgProfile, PgTls, PgTransport, ProxyProfile};
+    let keys = tempfile::tempdir().expect("tempdir");
+    let (apns_config, public, mut rx) = mock_apns(keys.path()).await;
+    let server = TestServer::start_with(|c| c.push.apns = Some(apns_config)).await;
+    let creds = server.signup("ana@example.com", "pw").await;
+    let laptop = server.login(&creds, "laptop").await;
+    let phone = server.login(&creds, "iPhone").await;
+    let res = server
+        .put_auth(&phone, "/v1/devices/current/push")
+        .json(&json!({"token": PHONE, "environment": "sandbox"}))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let vault = server.create_vault(&laptop).await;
+    let project = server.create_project(&laptop, &vault).await;
+    let item = login_item("Postgres secret-profile-name", "app_rw", "pg-password");
+    let (key, _) = server.create_item(&laptop, &vault, &project, &item).await;
+    let proxy = TestAgent::new();
+    server
+        .register_agent_ok(&proxy, "ana@example.com", "proxy")
+        .await;
+    assert_eq!(next(&mut rx).await.body["klav"]["type"], "agent");
+    let res = server
+        .post_auth(&laptop, "/v1/account/pg-guard")
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(res.status(), StatusCode::OK);
+    let scope = |classes| Scope {
+        items: vec![item.id()],
+        domains: vec![DomainPattern::parse("db.example.com").expect("host")],
+        sql_classes: classes,
+        ..Scope::default()
+    };
+    let mut rules = vec![
+        Rule {
+            scope: scope(vec![SqlClass::Read]),
+            ..Rule::new(Permission::Proxy, Effect::Allow)
+        },
+        Rule {
+            scope: scope(vec![SqlClass::Write]),
+            ..Rule::new(Permission::Proxy, Effect::Ask)
+        },
+    ];
+    rules.extend(
+        [Permission::Reveal, Permission::Inject, Permission::Fill]
+            .into_iter()
+            .map(|p| Rule::new(p, Effect::Deny)),
+    );
+    let signed = TestServer::build_item_grant(
+        &laptop,
+        &proxy,
+        1,
+        Policy {
+            rules,
+            expires_at: None,
+        },
+        &[(&vault, &project, item.id(), &key)],
+        vec![ProxyProfile {
+            name: "postgres".into(),
+            item_id: item.id(),
+            field: None,
+            header: String::new(),
+            prefix: String::new(),
+            upstream: String::new(),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: Some(PgProfile {
+                transport: PgTransport::Direct {
+                    host: "db.example.com".into(),
+                    port: 5432,
+                },
+                databases: vec!["app".into()],
+                user_field: "username".into(),
+                tls: PgTls::VerifyFull,
+                write_item_id: None,
+                allow_cleartext_over_tls: false,
+            }),
+        }],
+    );
+    let mut payload: klav_proto::agent::GrantPayload =
+        serde_json::from_slice(signed.payload.as_bytes()).expect("payload");
+    payload.v = payload.needed_version();
+    let grant = TestServer::sign_payload(&laptop, &proxy, &payload);
+    assert_eq!(
+        server.post_grant(&laptop, &proxy, &grant).await.status(),
+        StatusCode::OK
+    );
+    let res = server
+        .agent_call(
+            &proxy,
+            Method::POST,
+            "/v1/agent/access",
+            Some(&json!({
+                "item_id": item.id(), "permission": "proxy", "reason": "secret-reason-text",
+                "claims": {"domain": "db.example.com", "pg_database": "app", "pg_class": "write",
+                           "pg_verbs": ["DELETE"], "pg_sql": "A".repeat(43)},
+            })),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    let pending: PendingApproval = res.json().await.expect("pending");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(800), rx.recv())
+            .await
+            .is_err(),
+        "no push before the sealed SQL arrives"
+    );
+    let id = pending.pending_approval_id;
+    let path = format!("/v1/agent/approvals/{id}/sealed");
+    let mut blob = vec![0x01, 0x29];
+    blob.resize(klav_core::crypto::pg::PG_STATEMENT_BLOB_OVERHEAD + 8, 0x5a);
+    let signed = proxy.sign("PUT", &path, &blob, common::agent::now_ms());
+    let res = server
+        .agent_raw(&proxy, Method::PUT, &path, Some(&blob), &signed)
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let d = next(&mut rx).await;
+    assert_eq!(d.token, PHONE);
+    check_jwt(&d.headers, &public);
+    assert_eq!(
+        d.body["klav"],
+        json!({"type": "approval", "id": id.to_string()})
+    );
+    assert_eq!(d.body["aps"]["alert"]["loc-key"], "PUSH_APPROVAL_BODY");
+    let text = d.body.to_string();
+    for secret in [
+        "DELETE",
+        "secret-reason-text",
+        "secret-profile-name",
+        "postgres",
+        "\"app\"",
+    ] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}
+
 /// ADR 0037 §5.4: asking, canceling and the deletion itself reach the
 /// phones with a key and no ID; the last one reaches them although the
 /// deletion removed their tokens.

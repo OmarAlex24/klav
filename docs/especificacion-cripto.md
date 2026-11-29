@@ -1185,7 +1185,8 @@ texto en claro = lp(base) ‖ lp(sentencia) ‖ lp(formatos) ‖ parámetros
 
 - `formatos` y `parámetros` son los de `pg_sql`, así que el texto en claro se lee de vuelta exactamente a las entradas del resumen. El lector exige cada campo y nada después del último parámetro, y aplica los mismos límites.
 - El texto en claro mide como mucho **64 KiB** (65 536 bytes; el blob, 65 586). Una sentencia más larga no se sella: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Su `pg_sql` sí se calcula.
-- El dispositivo abre el blob, recalcula `pg_sql` con lo que abrió y muestra una tarjeta de seguridad si no es la `pg_sql` de la aprobación. La ruta que sube el blob y su borrado llegan con la capa 14.
+- El dispositivo abre el blob, recalcula `pg_sql` con lo que abrió y muestra una tarjeta de seguridad si no es la `pg_sql` de la aprobación.
+- **La entrega** (capa 14, `docs/api.md` §8.17): el agente lo sube con `PUT /v1/agent/approvals/{id}/sealed`, una vez, para su propia aprobación pendiente. El servidor no lo abre: solo comprueba `header` y que la longitud esté entre 51 y 65 586 bytes. Para una sentencia de más de 64 KiB, el agente sube solo `header` (`0x01 0x29`, 2 bytes): el dispositivo dice «demasiado grande para mostrar» y solo ofrece denegar. Un servidor que mande ese marcador, o cualquier blob que no abra, nunca consigue que se apruebe nada: la tarjeta solo puede denegar. El servidor borra el blob al decidirse o vencer la aprobación.
 
 **El clasificador SQL** (capa B, `klav_proxy::pg::classify`, ADR 0052 §9.4). No es criptografía ni un formato con versión, pero sus casos viven en `sql-guard.json` y lo que decide entra en las afirmaciones (`pg_class`, `pg_verbs`):
 

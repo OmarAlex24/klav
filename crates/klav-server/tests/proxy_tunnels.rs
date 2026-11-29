@@ -4,9 +4,8 @@
 //! profiles, and approvals keyed apart from plain calls. Runs on SQLite, and
 //! on Postgres when `KLAV_TEST_DATABASE_URL` says so.
 //!
-//! The Postgres proxy (ADR 0052 Part 2, layer 10) has no switch yet: its
-//! grants and claims are refused (`400`) whatever `proxy_tunnels` says,
-//! until layer 14 adds `pg_guard`.
+//! The Postgres proxy (ADR 0052 Part 2) has its own switch, `pg_guard`
+//! (layer 14, `tests/pg_guard.rs`): `proxy_tunnels` never opens it.
 //!
 //! "Safe with older clients": with the switch off (the default for every
 //! account), every answer an older client or agent can get is what it was.
@@ -545,12 +544,12 @@ async fn the_longest_handshake_keys_fit_the_indexes() {
     assert_eq!(w.status(body).await, StatusCode::OK);
 }
 
-/// ADR 0052 §10, layer 10: a grant with a Postgres profile and SQL rules,
-/// and every `pg_*` claim, are refused (`400`) until the `pg_guard` switch
-/// exists (layer 14), even with `proxy_tunnels` on, before anything is
+/// ADR 0052 §10: a grant with a Postgres profile and SQL rules, and every
+/// `pg_*` claim, are refused (`400 pg_guard_off`) while the `pg_guard`
+/// switch is off, even with `proxy_tunnels` on, before anything is
 /// evaluated, stored or logged. Everything else answers as before.
 #[tokio::test]
-async fn postgres_grants_and_claims_are_refused_until_pg_guard() {
+async fn postgres_grants_and_claims_wait_for_pg_guard_not_tunnels() {
     const DB: &str = "db.example.com";
     let w = world().await;
     let db_item = login_item("Postgres", "app_ro", "pg-password");
@@ -619,7 +618,7 @@ async fn postgres_grants_and_claims_are_refused_until_pg_guard() {
         let status = res.status();
         let text = res.text().await.unwrap_or_default();
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-        assert!(text.contains("Postgres profiles"), "{text}");
+        assert!(text.contains("\"pg_guard_off\""), "{text}");
     };
     refused_grant(w.post(&pg_payload(1)).await).await;
     assert_eq!(w.post(&w.plain_payload(1)).await.status(), StatusCode::OK);
@@ -668,9 +667,9 @@ async fn postgres_grants_and_claims_are_refused_until_pg_guard() {
             "item_id": w.item.0, "permission": permission,
             "reason": "psql", "claims": claims,
         });
-        let (status, _, message) = w.refused(body.clone()).await;
-        if status != StatusCode::BAD_REQUEST || !message.contains("claims.pg_") {
-            wrong.push(format!("{what}: {status} {message}"));
+        let (status, code, message) = w.refused(body.clone()).await;
+        if (status, code.as_str()) != (StatusCode::BAD_REQUEST, "pg_guard_off") {
+            wrong.push(format!("{what}: {status} {code} {message}"));
         }
         w.server
             .refused_unlogged(

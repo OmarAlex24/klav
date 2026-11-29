@@ -19,7 +19,7 @@ use axum::{Extension, Json, Router};
 use klav_core::crypto::opaque;
 use klav_core::ids::AccountId;
 use klav_proto::Blob;
-use klav_proto::agent::{HostedProxyStatus, McpGatewaySwitch, ProxyTunnelsSwitch};
+use klav_proto::agent::{HostedProxyStatus, McpGatewaySwitch, PgGuardSwitch, ProxyTunnelsSwitch};
 use klav_proto::auth::{
     AccountDeleteFinishRequest, AccountDeleteStartRequest, AccountDeleteStartResponse,
     AccountDeletion, AccountInfo,
@@ -50,6 +50,7 @@ pub(super) fn router() -> Router<AppState> {
             "/v1/account/proxy-tunnels",
             get(proxy_tunnels).post(proxy_tunnels_on),
         )
+        .route("/v1/account/pg-guard", get(pg_guard).post(pg_guard_on))
         .route("/v1/account/hosted-proxy", get(hosted_proxy))
 }
 
@@ -173,6 +174,49 @@ async fn proxy_tunnels_on(
     let since = proxy_tunnels_since(pool, auth.account_id).await?;
     Ok(Json(ProxyTunnelsSwitch {
         proxy_tunnels: since.is_some(),
+        since,
+    }))
+}
+
+/// When the account's `pg_guard` switch was turned on (Unix ms), or `None`
+/// while it is off (ADR 0052 §10).
+pub(crate) async fn pg_guard_since<'e, E>(db: E, account: AccountId) -> ApiResult<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let since: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT pg_guard_at FROM accounts WHERE id = $1")
+            .bind(account.to_string())
+            .fetch_optional(db)
+            .await?;
+    Ok(since.flatten())
+}
+
+/// `GET /v1/account/pg-guard`: the switch, for the person's sheet. An older
+/// server answers `404`, and the sheet says it can't do this yet.
+async fn pg_guard(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<PgGuardSwitch>> {
+    let since = pg_guard_since(&state.db().pool, auth.account_id).await?;
+    Ok(Json(PgGuardSwitch {
+        pg_guard: since.is_some(),
+        since,
+    }))
+}
+
+/// `POST /v1/account/pg-guard`: turns the switch on (ADR 0052 §10), only in
+/// the person's session, after the sheet's "update every device first", as
+/// `proxy_tunnels` and `mcp_gateway`. Nothing turns it off: the grants and
+/// approvals signed with it stay as signed. Turning it on again keeps its
+/// first time. It writes no audit event.
+async fn pg_guard_on(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<PgGuardSwitch>> {
+    let pool = &state.db().pool;
+    sqlx::query("UPDATE accounts SET pg_guard_at = $1 WHERE id = $2 AND pg_guard_at IS NULL")
+        .bind(now_ms())
+        .bind(auth.account_id.to_string())
+        .execute(pool)
+        .await?;
+    let since = pg_guard_since(pool, auth.account_id).await?;
+    Ok(Json(PgGuardSwitch {
+        pg_guard: since.is_some(),
         since,
     }))
 }

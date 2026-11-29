@@ -174,6 +174,12 @@ pub(crate) async fn purge_expired(state: &AppState, now: i64) -> ApiResult<Purge
     if tasks > 0 {
         tracing::info!(tasks, "tasks ended by expiry");
     }
+    // Approvals no longer pending lose their sealed blobs (ADR 0052 §9.6):
+    // one that expired unread is never marked expired otherwise.
+    let sealed = crate::routes::approvals::purge_sealed(state, now).await?;
+    if sealed > 0 {
+        tracing::info!(sealed, "sealed approval blobs swept");
+    }
     // Secret requests past their expiry lose their proposal blobs (ADR 0046 §1).
     let secret_requests = crate::routes::secret_requests::sweep(
         state,
