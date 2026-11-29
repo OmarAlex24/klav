@@ -1,0 +1,198 @@
+{
+  "cases": [
+    {
+      "candidates": [
+        "tunnel.railway.app",
+        "TUNNEL.railway.app.",
+        "a.tunnel.railway.app",
+        "railway.app",
+        "eu-1.tunnels.railway.app",
+        "tunnels.railway.app",
+        "a.eu-1.tunnels.railway.app",
+        "eu_1.tunnels.railway.app",
+        "tunnel.railway.app.evil.dev",
+        ""
+      ],
+      "hosts": [
+        "tunnel.railway.app",
+        "*.tunnels.railway.app"
+      ],
+      "invalid": [
+        "",
+        "*",
+        "*.",
+        "*.com",
+        "com",
+        "*.*.railway.app",
+        "a.*.railway.app",
+        "a*.railway.app",
+        "Tunnel.railway.app",
+        "tunnel.railway.app.",
+        "tunnel_1.railway.app",
+        "tunnel.railway.app:443",
+        "https://tunnel.railway.app",
+        "tunnel.railway.app/tunnel",
+        " tunnel.railway.app",
+        "túnel.railway.app",
+        "10.0.0.1",
+        "*.10.0.0.1",
+        "127.1",
+        "[::1]"
+      ],
+      "matches": {
+        "*.tunnels.railway.app": {
+          "base": "tunnels.railway.app",
+          "matches": [
+            "eu-1.tunnels.railway.app"
+          ]
+        },
+        "tunnel.railway.app": {
+          "base": "tunnel.railway.app",
+          "matches": [
+            "tunnel.railway.app",
+            "TUNNEL.railway.app."
+          ]
+        }
+      },
+      "name": "tunnel-hosts"
+    },
+    {
+      "effects": [
+        "allow",
+        "deny",
+        "allow",
+        "deny",
+        "deny",
+        "deny",
+        "allow",
+        "deny"
+      ],
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "name": "evaluation",
+      "policy": {
+        "rules": [
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "backboard.railway.app"
+              ],
+              "items": [
+                "c0ef1745-472f-70d1-965d-6c2983fb4c1b"
+              ],
+              "methods": [
+                "POST"
+              ],
+              "path_prefixes": [
+                "/graphql"
+              ]
+            }
+          },
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "tunnel.railway.app",
+                "*.tunnels.railway.app"
+              ],
+              "items": [
+                "c0ef1745-472f-70d1-965d-6c2983fb4c1b"
+              ],
+              "methods": [
+                "GET"
+              ],
+              "path_prefixes": [
+                "/tunnel"
+              ],
+              "upgrades": [
+                "websocket"
+              ]
+            }
+          },
+          {
+            "effect": "deny",
+            "permission": "reveal"
+          },
+          {
+            "effect": "deny",
+            "permission": "inject"
+          },
+          {
+            "effect": "deny",
+            "permission": "fill"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "domain": "backboard.railway.app",
+          "method": "POST",
+          "path": "/graphql",
+          "upgrade": null
+        },
+        {
+          "domain": "backboard.railway.app",
+          "method": "POST",
+          "path": "/graphql",
+          "upgrade": "websocket"
+        },
+        {
+          "domain": "tunnel.railway.app",
+          "method": "GET",
+          "path": "/tunnel/projects/p/addons/a",
+          "upgrade": "websocket"
+        },
+        {
+          "domain": "tunnel.railway.app",
+          "method": "GET",
+          "path": "/tunnel/projects/p/addons/a",
+          "upgrade": null
+        },
+        {
+          "domain": "tunnel.railway.app",
+          "method": "GET",
+          "path": "/v1/projects",
+          "upgrade": "websocket"
+        },
+        {
+          "domain": "tunnel.railway.app",
+          "method": "POST",
+          "path": "/tunnel/x",
+          "upgrade": "websocket"
+        },
+        {
+          "domain": "eu-1.tunnels.railway.app",
+          "method": "GET",
+          "path": "/tunnel/x",
+          "upgrade": "websocket"
+        },
+        {
+          "domain": "elsewhere.example.com",
+          "method": "GET",
+          "path": "/tunnel/x",
+          "upgrade": "websocket"
+        }
+      ]
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_ed25519_seed": "a19461aca3b30f3fafdd938e9d022973a39f1d6eab2527259347050131fdf9a7",
+      "agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "agent_public_identity": "010508fe8864dc3e1eaf0a7a982eaa7aaaa93d40b38dd4992bbd224f26c2ca860172c9886b6c30437999a6dd40f0166f9953d7d89a15e99cf2b8df286c6f42e74788",
+      "agent_x25519_seed": "fb8a6d831f8de86033afed466acc2fcc7b1a8cc7f5c6c5c8d5f8d200d8697664",
+      "grant_message": "000000176b6c61762f76312f7369672f6167656e742d6772616e7400000010a7745fc9c1fb8daabf635acb32603f6c0000001049f8511562395a33e4db3d011a6c153700000042010508fe8864dc3e1eaf0a7a982eaa7aaaa93d40b38dd4992bbd224f26c2ca860172c9886b6c30437999a6dd40f0166f9953d7d89a15e99cf2b8df286c6f42e747880000056c7b226163636f756e745f6964223a2261373734356663392d633166622d386461612d626636332d356163623332363033663663222c226167656e745f6964223a2234396638353131352d363233392d356133332d653464622d336430313161366331353337222c226973737565645f6174223a313830303030303030303030302c226974656d73223a5b7b226974656d5f6964223a2263306566313734352d343732662d373064312d393635642d366332393833666234633162222c226f776e65725f6163636f756e745f6964223a2261373734356663392d633166622d386461612d626636332d356163623332363033663663222c2270726f6a6563745f6964223a2264326162643436642d303934332d623237392d663564652d343638386139303036663634222c227368617265645f6b6579223a224153505362426e4243754e37536a334e486f6a6f72763668564e4f5f6e4a7674532d6867733436586e484973624c71694e3852573444565338357874556934685f44664f7a33343572783538396d5f414a444f3150396f384f6878374a575968495a3173624a6734524a56643741222c227661756c745f6964223a2262653935646535392d623631372d303335372d323561302d363266646634366136336631227d5d2c22706f6c696379223a7b2272756c6573223a5b7b22656666656374223a22616c6c6f77222c227065726d697373696f6e223a2270726f7879222c2273636f7065223a7b22646f6d61696e73223a5b226261636b626f6172642e7261696c7761792e617070225d2c226974656d73223a5b2263306566313734352d343732662d373064312d393635642d366332393833666234633162225d2c226d6574686f6473223a5b22504f5354225d2c22706174685f7072656669786573223a5b222f6772617068716c225d7d7d2c7b22656666656374223a22616c6c6f77222c227065726d697373696f6e223a2270726f7879222c2273636f7065223a7b22646f6d61696e73223a5b2274756e6e656c2e7261696c7761792e617070222c222a2e74756e6e656c732e7261696c7761792e617070225d2c226974656d73223a5b2263306566313734352d343732662d373064312d393635642d366332393833666234633162225d2c226d6574686f6473223a5b22474554225d2c22706174685f7072656669786573223a5b222f74756e6e656c225d2c227570677261646573223a5b22776562736f636b6574225d7d7d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a2272657665616c227d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a22696e6a656374227d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a2266696c6c227d5d7d2c2270726f66696c6573223a5b7b226669656c64223a2270617373776f7264222c22686561646572223a22617574686f72697a6174696f6e222c226974656d5f6964223a2263306566313734352d343732662d373064312d393635642d366332393833666234633162222c226e616d65223a227261696c776179222c22707265666978223a2242656172657220222c22726174655f7065725f6d696e757465223a33302c2274756e6e656c223a7b22686f737473223a5b2274756e6e656c2e7261696c7761792e617070222c222a2e74756e6e656c732e7261696c7761792e617070225d2c2269646c655f73656373223a3930302c226d61785f73656373223a32383830302c22706174685f707265666978223a222f74756e6e656c227d2c22757073747265616d223a2268747470733a2f2f6261636b626f6172642e7261696c7761792e617070227d5d2c2270726f6a65637473223a5b5d2c2276223a352c2276657273696f6e223a317d",
+      "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"tunnel.railway.app\",\"*.tunnels.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"GET\"],\"path_prefixes\":[\"/tunnel\"],\"upgrades\":[\"websocket\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"tunnel\":{\"hosts\":[\"tunnel.railway.app\",\"*.tunnels.railway.app\"],\"idle_secs\":900,\"max_secs\":28800,\"path_prefix\":\"/tunnel\"},\"upstream\":\"https://backboard.railway.app\"}],\"projects\":[],\"v\":5,\"version\":1}",
+      "grant_signature": "291f0a6a24e1092950104f168bcdefaa1b1272f13fb177fbe4a02ed9dc8a2af55e9e00aa677ec6150c82c0493ccff41914fcdc3a083a39488326ceb1711afd00",
+      "name": "tunnel-grant"
+    }
+  ],
+  "description": "WebSocket tunnels (ADR 0052): tunnel hosts and how they match, how a handshake is evaluated (upgrades), and a signed grant v: 5 with a tunnel profile",
+  "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
+  "format_version": 1,
+  "spec": "docs/especificacion-cripto.md §13.4"
+}

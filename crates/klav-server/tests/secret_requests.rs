@@ -445,6 +445,7 @@ async fn proxy_agent_is_refused() {
             upstream: "https://api.example.com".into(),
             rate_per_minute: None,
             mcp: None,
+            tunnel: None,
         }],
     );
     assert_eq!(

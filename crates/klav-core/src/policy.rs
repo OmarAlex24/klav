@@ -329,6 +329,168 @@ impl<'de> Deserialize<'de> for DomainPattern {
     }
 }
 
+// --------------------------------------------------------- tunnel hosts ----
+
+/// Error parsing a [`TunnelHost`].
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error(
+    "invalid tunnel host {0:?}: an exact host name like tunnel.example.com, or *.example.com for exactly one label under it"
+)]
+pub struct TunnelHostError(pub String);
+
+/// A host a profile's WebSocket tunnels may reach (ADR 0052 §2), as the
+/// person signs it in `ProxyProfile.tunnel.hosts`. Deliberately narrower
+/// than [`DomainPattern`]:
+///
+/// * `tunnel.example.com` matches exactly that host;
+/// * `*.example.com` matches **exactly one label** under `example.com`
+///   (`a.example.com`, never `example.com` itself or `a.b.example.com`),
+///   the wildcard of RFC 6125 §6.4.3 as a leaf certificate's SAN reads it.
+///
+/// Written one way only: lower-case ASCII labels of `a-z 0-9 -` (names in
+/// punycode), no trailing dot, no port, scheme or path, at most 253 bytes.
+/// An exact host has at least two labels, and a wildcard's base has at
+/// least two (`*.com` is refused), so neither is ever a bare top-level
+/// domain. IP literals ([`is_ip_literal`]), `*` alone, `*.*.…`, a `*`
+/// inside a label, underscores, spaces and upper case are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TunnelHost {
+    wildcard: bool,
+    /// The host, or for a wildcard the name under the `*.`.
+    base: String,
+}
+
+/// Longest [`TunnelHost`] as written, `*.` included.
+pub const MAX_TUNNEL_HOST: usize = 253;
+
+impl TunnelHost {
+    /// Parses a tunnel host.
+    pub fn parse(text: &str) -> Result<Self, TunnelHostError> {
+        let err = || TunnelHostError(text.to_owned());
+        if text.len() > MAX_TUNNEL_HOST {
+            return Err(err());
+        }
+        let (wildcard, base) = match text.strip_prefix("*.") {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        // `normalize_host` folds case and drops a trailing dot: the text
+        // must already be in that form, so the signed bytes are the ones
+        // that match.
+        if normalize_host(base).as_deref() != Some(base)
+            || !base.contains('.')
+            || is_ip_literal(base)
+        {
+            return Err(err());
+        }
+        Ok(Self {
+            wildcard,
+            base: base.to_owned(),
+        })
+    }
+
+    /// Whether this is a `*.base` host.
+    pub fn is_wildcard(&self) -> bool {
+        self.wildcard
+    }
+
+    /// The host, or for a wildcard the name under the `*.`: the `dNSName`
+    /// base of the sandbox CA's name constraints (ADR 0052 §1.1).
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Whether `host` matches: equal to an exact host, or one label under
+    /// a wildcard's base. `host` is normalized ([`normalize_host`]) first;
+    /// a host that is not a plausible name never matches.
+    pub fn matches(&self, host: &str) -> bool {
+        let Some(host) = normalize_host(host) else {
+            return false;
+        };
+        if !self.wildcard {
+            return host == self.base;
+        }
+        host.strip_suffix(&self.base)
+            .and_then(|label| label.strip_suffix('.'))
+            .is_some_and(|label| valid_label(label) && !label.contains('.'))
+    }
+
+    /// Whether every host this matches also matches `pattern`: what a grant
+    /// checks before a rule can reach a tunnel host.
+    pub fn covered_by(&self, pattern: &DomainPattern) -> bool {
+        if pattern.is_any() {
+            return true;
+        }
+        if !self.wildcard {
+            return pattern.matches(&self.base);
+        }
+        // `*.base` names hosts one label under `base`: a `DomainPattern`
+        // covers all of them only if it is a wildcard at `base` or above.
+        pattern.wildcard
+            && (self.base == pattern.base
+                || self
+                    .base
+                    .strip_suffix(&pattern.base)
+                    .is_some_and(|prefix| prefix.ends_with('.')))
+    }
+}
+
+impl fmt::Display for TunnelHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.wildcard {
+            write!(f, "*.{}", self.base)
+        } else {
+            f.write_str(&self.base)
+        }
+    }
+}
+
+impl FromStr for TunnelHost {
+    type Err = TunnelHostError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl Serialize for TunnelHost {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TunnelHost {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A protocol upgrade a `proxy` request asks for (ADR 0052 §3). A closed
+/// set: a value this build does not know fails to parse, so an older
+/// runtime rejects a rule or a claim that names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Upgrade {
+    /// `Upgrade: websocket` (RFC 6455): the handshake of a WebSocket tunnel.
+    Websocket,
+}
+
+impl Upgrade {
+    /// The name used on the wire and in files.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Upgrade::Websocket => "websocket",
+        }
+    }
+}
+
+impl fmt::Display for Upgrade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Error parsing an [`HttpMethod`] or a [`PathPrefix`].
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error(
@@ -902,6 +1064,13 @@ pub struct Scope {
     /// denies ([`evaluate`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_tools: Vec<ToolPattern>,
+    /// Protocol upgrades (the request's upgrade must be one of them). Only
+    /// in `proxy` rules, in a grant payload `v: 5` (ADR 0052 §3). A request
+    /// that asks for an upgrade is matched by a rule without `upgrades`
+    /// only if that rule denies ([`evaluate`]), and a rule with `upgrades`
+    /// matches only a request that asks for one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upgrades: Vec<Upgrade>,
 }
 
 fn selects<I: PartialEq>(selector: &Selector<I>, target: &Target<I>) -> bool {
@@ -930,6 +1099,7 @@ impl Scope {
             || !self.methods.is_empty()
             || !self.path_prefixes.is_empty()
             || !self.mcp_tools.is_empty()
+            || !self.upgrades.is_empty()
     }
 
     /// Whether the scope names HTTP methods or path prefixes: only `proxy`
@@ -943,6 +1113,12 @@ impl Scope {
     /// carry them (ADR 0049 §2.1).
     pub fn uses_mcp(&self) -> bool {
         !self.mcp_tools.is_empty()
+    }
+
+    /// Whether the scope names protocol upgrades: only a grant payload
+    /// `v: 5` may carry them (ADR 0052 §10).
+    pub fn uses_upgrades(&self) -> bool {
+        !self.upgrades.is_empty()
     }
 
     /// Whether the scope names vaults or projects only by ID (what the
@@ -981,6 +1157,10 @@ impl Scope {
                     .mcp_tool
                     .as_deref()
                     .is_some_and(|tool| self.mcp_tools.iter().any(|p| p.matches(tool))))
+            && (self.upgrades.is_empty()
+                || request
+                    .upgrade
+                    .is_some_and(|upgrade| self.upgrades.contains(&upgrade)))
     }
 }
 
@@ -1132,6 +1312,9 @@ pub enum ProxyRuleError {
     /// MCP tools in a rule that is not `proxy` (ADR 0049 §5.3).
     #[error("only `proxy` rules may name MCP tools, not `{0}` rules")]
     ToolsOutsideProxy(Permission),
+    /// Protocol upgrades in a rule that is not `proxy` (ADR 0052 §3).
+    #[error("only `proxy` rules may name protocol upgrades, not `{0}` rules")]
+    UpgradesOutsideProxy(Permission),
 }
 
 impl Policy {
@@ -1152,6 +1335,12 @@ impl Policy {
     /// rule that names MCP tools.
     pub fn needs_v4(&self) -> bool {
         self.rules.iter().any(|r| r.scope.uses_mcp())
+    }
+
+    /// Whether the policy needs a grant payload `v: 5` (ADR 0052 §10): a
+    /// rule that names protocol upgrades.
+    pub fn needs_v5(&self) -> bool {
+        self.rules.iter().any(|r| r.scope.uses_upgrades())
     }
 
     /// Whether some rule can let `proxy` through.
@@ -1179,6 +1368,9 @@ impl Policy {
             }
             if rule.permission != Permission::Proxy && rule.scope.uses_mcp() {
                 return Err(ProxyRuleError::ToolsOutsideProxy(rule.permission));
+            }
+            if rule.permission != Permission::Proxy && rule.scope.uses_upgrades() {
+                return Err(ProxyRuleError::UpgradesOutsideProxy(rule.permission));
             }
             if rule.permission == Permission::Proxy && rule.effect != Effect::Deny {
                 if rule.scope.items.is_empty() {
@@ -1325,6 +1517,9 @@ pub struct Request {
     /// The MCP tool a proxied `tools/call` names, or one the proxy checks
     /// while filtering `tools/list` (ADR 0049 §5.3).
     pub mcp_tool: Option<String>,
+    /// The protocol upgrade a proxied request asks for: a WebSocket
+    /// handshake (ADR 0052 §3). Only rules that name it can let it through.
+    pub upgrade: Option<Upgrade>,
     /// Current Unix time in seconds.
     pub now: u64,
 }
@@ -1339,8 +1534,9 @@ pub enum Reason {
     /// Decided by the rule at this index (the first one with the winning effect).
     Rule(usize),
     /// There are rules for the permission but none applies, or the
-    /// request names an MCP tool and no rule for it allows or asks
-    /// (ADR 0049 §5.3: no default lets a tool call through).
+    /// request names an MCP tool or asks for a protocol upgrade and no
+    /// rule for it allows or asks (ADR 0049 §5.3, ADR 0052 §3: no default
+    /// lets a tool call or an upgrade through).
     OutOfScope,
     /// The permission only exists inside an approved task (`passkey`,
     /// `rotate`, ADR 0021 §5): ask for one with `request_task`.
@@ -1399,16 +1595,23 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
     // `proxy` defaults to deny).
     // A tool call that is not a `proxy` call, or whose tool is outside the
     // grammar, is not judgeable either.
+    // An upgrade asked for outside `proxy` is not judgeable either.
     let unjudgeable = (request.permission == Permission::Proxy && !proxy_request_ok(request))
         || request
             .mcp_tool
             .as_deref()
-            .is_some_and(|tool| request.permission != Permission::Proxy || !tool_name_ok(tool));
+            .is_some_and(|tool| request.permission != Permission::Proxy || !tool_name_ok(tool))
+        || (request.upgrade.is_some() && request.permission != Permission::Proxy);
     // ADR 0049 §5.3 (Q3): a request that names an MCP tool is matched by a
     // rule without `mcp_tools` only if that rule denies, so the rule that
     // lets the MCP session through never allows a tool by itself, and a
     // tool no rule names is denied.
     let tool_call = request.mcp_tool.is_some();
+    // ADR 0052 §3, the same mechanism: a request that asks for a protocol
+    // upgrade is matched by a rule without `upgrades` only if that rule
+    // denies, so today's HTTP rules never let a WebSocket handshake
+    // through.
+    let upgrade = request.upgrade.is_some();
     let mut has_rules = false;
     let mut best: Option<(u8, usize)> = None;
     // The first inherited rule that matches (ADR 0032 §3.1).
@@ -1429,6 +1632,7 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         }
         if (unjudgeable && rule.effect != Effect::Deny)
             || (tool_call && rule.scope.mcp_tools.is_empty() && rule.effect != Effect::Deny)
+            || (upgrade && rule.scope.upgrades.is_empty() && rule.effect != Effect::Deny)
         {
             continue;
         }
@@ -1438,9 +1642,9 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         }
     }
     let decision = match (has_rules, best) {
-        // No default ever lets a tool call through: only a rule that
-        // names it does.
-        (false, _) if tool_call => deny(Reason::OutOfScope),
+        // No default ever lets a tool call or an upgrade through: only a
+        // rule that names it does.
+        (false, _) if tool_call || upgrade => deny(Reason::OutOfScope),
         (false, _) => Decision {
             effect: request.permission.default_effect(),
             reason: Reason::Default,
@@ -1590,6 +1794,7 @@ mod tests {
                 method: None,
                 path: None,
                 mcp_tool: None,
+                upgrade: None,
                 now: NOW,
             }
         }
@@ -2816,6 +3021,7 @@ mod tests {
                     methods,
                     path_prefixes,
                     mcp_tools: Vec::new(),
+                    upgrades: Vec::new(),
                 },
             )
     }
@@ -3038,6 +3244,7 @@ mod tests {
                     method,
                     path,
                     mcp_tool: None,
+                    upgrade: None,
                     now,
                 },
             )
@@ -3694,6 +3901,362 @@ mod tests {
             if d.once {
                 prop_assert!(policy.may_require_once(&request));
             }
+        }
+    }
+
+    // ------------------------------------ tunnels and upgrades (ADR 0052) --
+
+    #[test]
+    fn tunnel_hosts_parse_one_way_only() {
+        for ok in [
+            "tunnel.example.com",
+            "a-1.b2.example.co",
+            "*.example.com",
+            "*.tunnel.eu-west.northflank.com",
+            "xn--bcher-kva.example",
+        ] {
+            let host = TunnelHost::parse(ok).unwrap();
+            assert_eq!(host.to_string(), ok);
+            assert_eq!(serde_json::to_value(&host).unwrap(), ok);
+            assert_eq!(
+                serde_json::from_value::<TunnelHost>(serde_json::json!(ok)).unwrap(),
+                host
+            );
+        }
+        for bad in [
+            "",
+            "*",
+            "*.",
+            "*.com",
+            "com",
+            "localhost",
+            "*.*.example.com",
+            "a.*.example.com",
+            "a*.example.com",
+            "*a.example.com",
+            "**.example.com",
+            "Example.com",
+            "*.Example.com",
+            "example.com.",
+            "*.example.com.",
+            ".example.com",
+            "a..example.com",
+            "-a.example.com",
+            "a-.example.com",
+            "tunnel_1.example.com",
+            "tunnel.example.com:443",
+            "https://tunnel.example.com",
+            "tunnel.example.com/tunnel",
+            " tunnel.example.com",
+            "tunnel.example.com ",
+            "tunnel .example.com",
+            "tunnel.example.com\n",
+            "tunnel\u{0}.example.com",
+            "túnel.example.com",
+            "10.0.0.1",
+            "*.10.0.0.1",
+            "127.1",
+            "0x7f.1",
+            "[::1]",
+            "::1",
+        ] {
+            assert!(TunnelHost::parse(bad).is_err(), "{bad:?}");
+            assert!(
+                serde_json::from_value::<TunnelHost>(serde_json::json!(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        let long = format!("{}.example.com", vec!["a".repeat(63); 4].join("."));
+        assert!(long.len() > MAX_TUNNEL_HOST);
+        assert!(TunnelHost::parse(&long).is_err());
+    }
+
+    #[test]
+    fn a_wildcard_tunnel_host_matches_exactly_one_label() {
+        let exact = TunnelHost::parse("tunnel.example.com").unwrap();
+        assert!(exact.matches("tunnel.example.com"));
+        assert!(exact.matches("TUNNEL.example.com."));
+        assert!(!exact.matches("a.tunnel.example.com"));
+        assert!(!exact.matches("example.com"));
+        assert!(!exact.matches("tunnel.example.com.evil.dev"));
+        assert!(!exact.is_wildcard());
+        assert_eq!(exact.base(), "tunnel.example.com");
+
+        let wild = TunnelHost::parse("*.example.com").unwrap();
+        assert!(wild.is_wildcard());
+        assert_eq!(wild.base(), "example.com");
+        assert!(wild.matches("a.example.com"));
+        assert!(wild.matches("eu-1.example.com"));
+        assert!(!wild.matches("example.com"));
+        assert!(!wild.matches("a.b.example.com"));
+        assert!(!wild.matches("aexample.com"));
+        assert!(!wild.matches("a.example.com.evil.dev"));
+        assert!(!wild.matches(".example.com"));
+        assert!(!wild.matches("a_b.example.com"));
+        assert!(!wild.matches("*.example.com"));
+        assert!(!wild.matches(""));
+    }
+
+    #[test]
+    fn a_tunnel_host_is_covered_only_by_a_pattern_that_matches_all_it_names() {
+        let p = |t: &str| DomainPattern::parse(t).unwrap();
+        let exact = TunnelHost::parse("t.example.com").unwrap();
+        assert!(exact.covered_by(&p("t.example.com")));
+        assert!(exact.covered_by(&p("*.example.com")));
+        assert!(exact.covered_by(&p("*.t.example.com")));
+        assert!(!exact.covered_by(&p("example.com")));
+        assert!(!exact.covered_by(&p("u.example.com")));
+
+        let wild = TunnelHost::parse("*.tunnel.example.com").unwrap();
+        assert!(wild.covered_by(&p("*.tunnel.example.com")));
+        assert!(wild.covered_by(&p("*.example.com")));
+        assert!(!wild.covered_by(&p("tunnel.example.com")));
+        assert!(!wild.covered_by(&p("a.tunnel.example.com")));
+        assert!(!wild.covered_by(&p("*.a.tunnel.example.com")));
+        assert!(!wild.covered_by(&p("*.xtunnel.example.com")));
+        assert!(!wild.covered_by(&p("*.ample.com")));
+        assert!(wild.covered_by(&p("*")));
+    }
+
+    #[test]
+    fn upgrades_parse_as_a_closed_set() {
+        assert_eq!(
+            serde_json::to_value(Upgrade::Websocket).unwrap(),
+            "websocket"
+        );
+        assert_eq!(Upgrade::Websocket.to_string(), "websocket");
+        for bad in ["WebSocket", "h2c", "", "websocket "] {
+            assert!(serde_json::from_value::<Upgrade>(serde_json::json!(bad)).is_err());
+        }
+        let scope: Scope =
+            serde_json::from_value(serde_json::json!({"upgrades": ["websocket"]})).unwrap();
+        assert_eq!(scope.upgrades, vec![Upgrade::Websocket]);
+        assert!(serde_json::from_value::<Scope>(serde_json::json!({"upgrades": ["h2c"]})).is_err());
+        // Without upgrades, a scope keeps its bytes.
+        assert_eq!(serde_json::to_string(&Scope::default()).unwrap(), "{}");
+    }
+
+    /// The `northflank` preset with `--tunnels` (ADR 0052 §5): the API rule
+    /// on `api.northflank.com`, and the tunnel rule on the tunnel host.
+    fn tunnel_policy(tunnel_effect: Effect) -> Policy {
+        let item = ItemId::from_bytes([5; 16]);
+        let api = Rule {
+            scope: Scope {
+                items: vec![item],
+                domains: vec!["api.northflank.com".parse().unwrap()],
+                methods: vec![HttpMethod::parse("GET").unwrap()],
+                path_prefixes: vec![PathPrefix::parse("/").unwrap()],
+                ..Scope::default()
+            },
+            ..Rule::new(Permission::Proxy, Effect::Allow)
+        };
+        let tunnel = Rule {
+            scope: Scope {
+                items: vec![item],
+                domains: vec!["tunnel.example.com".parse().unwrap()],
+                methods: vec![HttpMethod::parse("GET").unwrap()],
+                path_prefixes: vec![PathPrefix::parse("/tunnel").unwrap()],
+                upgrades: vec![Upgrade::Websocket],
+                ..Scope::default()
+            },
+            ..Rule::new(Permission::Proxy, tunnel_effect)
+        };
+        Policy {
+            rules: vec![api, tunnel],
+            expires_at: None,
+        }
+    }
+
+    fn tunnel_request(domain: &str, path: &str, upgrade: Option<Upgrade>) -> Request {
+        let w = World::new();
+        Request {
+            domain: Some(domain.into()),
+            item: Some(ItemId::from_bytes([5; 16])),
+            method: Some("GET".into()),
+            path: Some(path.into()),
+            upgrade,
+            tags: Vec::new(),
+            ..w.request(Permission::Proxy)
+        }
+    }
+
+    #[test]
+    fn an_http_rule_never_lets_a_websocket_handshake_through() {
+        // Today's grant: only the API rule.
+        let mut today = tunnel_policy(Effect::Allow);
+        today.rules.truncate(1);
+        assert!(!today.needs_v5());
+        let ws = Some(Upgrade::Websocket);
+        assert_eq!(
+            evaluate(&today, &tunnel_request("api.northflank.com", "/v1/x", None)).effect,
+            Effect::Allow
+        );
+        let d = evaluate(&today, &tunnel_request("api.northflank.com", "/v1/x", ws));
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::OutOfScope));
+
+        let with = tunnel_policy(Effect::Allow);
+        assert!(with.needs_v5());
+        // A grant also denies reveal, inject and fill; the rules alone don't.
+        assert_eq!(
+            with.check_proxy(),
+            Err(ProxyRuleError::HandsOutValues(Permission::Reveal))
+        );
+        // The tunnel rule lets the handshake through on its host and prefix.
+        let d = evaluate(
+            &with,
+            &tunnel_request("tunnel.example.com", "/tunnel/projects/p", ws),
+        );
+        assert_eq!((d.effect, d.reason), (Effect::Allow, Reason::Rule(1)));
+        // Its own `upgrades` makes it apply only to an upgrade: a plain
+        // request to the tunnel host is out of scope.
+        assert_eq!(
+            evaluate(
+                &with,
+                &tunnel_request("tunnel.example.com", "/tunnel/projects/p", None)
+            )
+            .effect,
+            Effect::Deny
+        );
+        // Outside its prefix, or on the API host, the handshake is denied.
+        assert_eq!(
+            evaluate(&with, &tunnel_request("tunnel.example.com", "/other", ws)).effect,
+            Effect::Deny
+        );
+        assert_eq!(
+            evaluate(
+                &with,
+                &tunnel_request("api.northflank.com", "/tunnel/x", ws)
+            )
+            .effect,
+            Effect::Deny
+        );
+        // `--tunnels-ask`.
+        let ask = tunnel_policy(Effect::Ask);
+        assert_eq!(
+            evaluate(&ask, &tunnel_request("tunnel.example.com", "/tunnel/x", ws)).effect,
+            Effect::Ask
+        );
+    }
+
+    #[test]
+    fn a_deny_without_upgrades_still_denies_a_handshake() {
+        let mut policy = tunnel_policy(Effect::Allow);
+        policy.rules.push(Rule {
+            scope: Scope {
+                items: vec![ItemId::from_bytes([5; 16])],
+                domains: vec!["tunnel.example.com".parse().unwrap()],
+                ..Scope::default()
+            },
+            ..Rule::new(Permission::Proxy, Effect::Deny)
+        });
+        let d = evaluate(
+            &policy,
+            &tunnel_request("tunnel.example.com", "/tunnel/x", Some(Upgrade::Websocket)),
+        );
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::Rule(2)));
+    }
+
+    #[test]
+    fn no_default_lets_an_upgrade_through() {
+        let w = World::new();
+        for permission in [Permission::Inject, Permission::Fill, Permission::Proxy] {
+            let request = Request {
+                upgrade: Some(Upgrade::Websocket),
+                ..w.request(permission)
+            };
+            assert_eq!(
+                evaluate(&Policy::default(), &request).effect,
+                Effect::Deny,
+                "{permission}"
+            );
+        }
+        // An upgrade outside `proxy` is unjudgeable: a rule that names it
+        // still never lets it through.
+        let policy = Policy {
+            rules: vec![Rule {
+                scope: Scope {
+                    upgrades: vec![Upgrade::Websocket],
+                    ..Scope::default()
+                },
+                ..Rule::new(Permission::Inject, Effect::Allow)
+            }],
+            expires_at: None,
+        };
+        assert_eq!(
+            policy.check_proxy(),
+            Err(ProxyRuleError::UpgradesOutsideProxy(Permission::Inject))
+        );
+        let request = Request {
+            upgrade: Some(Upgrade::Websocket),
+            ..w.request(Permission::Inject)
+        };
+        assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
+    }
+
+    fn upgrade_policy() -> impl Strategy<Value = Policy> {
+        (policy(), prop::collection::vec(any::<bool>(), 6)).prop_map(|(mut policy, ups)| {
+            for (rule, up) in policy.rules.iter_mut().zip(ups) {
+                if up {
+                    rule.scope.upgrades = vec![Upgrade::Websocket];
+                }
+            }
+            policy
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
+
+        /// A request that asks for no upgrade gets what it got before ADR
+        /// 0052 from the same policy with every `upgrades` taken out, except
+        /// that a rule with `upgrades` never applies to it.
+        #[test]
+        fn prop_without_an_upgrade_rules_with_upgrades_never_apply(policy in upgrade_policy(), request in request()) {
+            prop_assert!(request.upgrade.is_none());
+            let mut without = policy.clone();
+            without.rules.retain(|r| r.scope.upgrades.is_empty());
+            let had = |p: &Policy| p.rules.iter().any(|r| r.permission == request.permission);
+            if had(&policy) == had(&without) {
+                prop_assert_eq!(evaluate(&policy, &request).effect, evaluate(&without, &request).effect);
+            }
+        }
+
+        /// An upgrade passes only through a live `proxy` rule that names
+        /// it; never by a default or a rule without `upgrades`.
+        #[test]
+        fn prop_an_upgrade_passes_only_by_a_rule_that_names_it(policy in upgrade_policy(), request in request()) {
+            let request = Request { upgrade: Some(Upgrade::Websocket), ..request };
+            let decision = evaluate(&policy, &request);
+            if decision.effect != Effect::Deny {
+                let Reason::Rule(i) = decision.reason else {
+                    return Err(TestCaseError::fail(format!("{decision:?} without a rule")));
+                };
+                let rule = &policy.rules[i];
+                prop_assert_eq!(request.permission, Permission::Proxy);
+                prop_assert!(rule.scope.upgrades.contains(&Upgrade::Websocket));
+                prop_assert!(rule.scope.matches(&request) && !rule.expired(request.now));
+            }
+        }
+
+        /// A live deny rule that matches denies an upgrade, `upgrades` or not.
+        #[test]
+        fn prop_a_matching_deny_always_denies_an_upgrade(policy in upgrade_policy(), request in request()) {
+            let request = Request { upgrade: Some(Upgrade::Websocket), ..request };
+            let denied = policy.expires_at.is_none_or(|t| request.now < t)
+                && policy.rules.iter().any(|r| r.permission == request.permission
+                    && r.effect == Effect::Deny
+                    && !r.expired(request.now)
+                    && r.scope.matches(&request));
+            if denied {
+                prop_assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
+            }
+        }
+
+        /// Rules without `upgrades` never allow or ask for an upgrade.
+        #[test]
+        fn prop_rules_without_upgrades_never_allow_an_upgrade(policy in policy(), request in request()) {
+            let request = Request { upgrade: Some(Upgrade::Websocket), ..request };
+            prop_assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
         }
     }
 }

@@ -29,6 +29,11 @@ nitro-attestation = ["dep:p384", "dep:x509-cert", "dep:der", "dep:spki"]
 # that accept them (`nitro::fake`), for the enclave tests of `klav-proxy`
 # (ADR 0051 layer 3). Tests only: it refuses to compile in a release build.
 nitro-testkit = ["nitro-attestation"]
+# The ephemeral sandbox CA of mode (b) (ADR 0052 §1.1, spec §13.10): a CA
+# that signs itself and one leaf for the sandbox's hosts, then is wiped, and
+# the leaf's TLS 1.3 signer. Only `klav-forward` turns it on; `klav-wasm`
+# never does.
+sandbox-ca = ["dep:x509-cert", "x509-cert/builder", "dep:der", "dep:spki"]
 
 [dependencies]
 aead-stream = { version = "0.6", default-features = false, features = ["alloc"] }

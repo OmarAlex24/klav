@@ -471,6 +471,7 @@ mod tests {
                         hosts: vec!["api.northflank.com".into()],
                         path_prefixes: vec!["/".into()],
                         mcp_tools: vec![],
+                        upgrades: Vec::new(),
                     },
                     ProxyRuleView {
                         effect: Effect::Ask,
@@ -478,6 +479,7 @@ mod tests {
                         hosts: vec!["api.northflank.com".into()],
                         path_prefixes: vec!["/".into()],
                         mcp_tools: vec![],
+                        upgrades: Vec::new(),
                     },
                     ProxyRuleView {
                         effect: Effect::Deny,
@@ -485,6 +487,7 @@ mod tests {
                         hosts: vec!["evil.example".into()],
                         path_prefixes: vec![],
                         mcp_tools: vec![],
+                        upgrades: Vec::new(),
                     },
                 ],
             }),

@@ -26,6 +26,8 @@ pub mod passkey;
 pub mod random;
 pub mod record;
 pub mod sandbox;
+#[cfg(feature = "sandbox-ca")]
+pub mod sandbox_ca;
 pub mod secret_key;
 pub mod share;
 pub mod sign;

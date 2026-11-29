@@ -526,6 +526,7 @@ mod tests {
                     path: Some(path.to_owned()),
                     now: 1,
                     mcp_tool: None,
+                    upgrade: None,
                 },
             )
             .effect
@@ -693,6 +694,7 @@ mod tests {
                         path: Some(path.to_owned()),
                         now: 1,
                         mcp_tool: None,
+                        upgrade: None,
                     },
                 )
                 .effect

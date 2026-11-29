@@ -478,6 +478,7 @@ impl Session {
                 path: None,
                 now: now_secs(),
                 mcp_tool: None,
+                upgrade: None,
             },
         )
     }
@@ -521,6 +522,7 @@ impl Session {
                 path: None,
                 now: now_secs(),
                 mcp_tool: None,
+                upgrade: None,
             },
         );
         Ok((granted.ctx.vault, decision))

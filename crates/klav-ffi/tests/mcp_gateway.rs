@@ -249,6 +249,7 @@ async fn setup(server: &ServerProcess, home: &std::path::Path, email: &str) -> M
         mcp_tool: tool,
         mcp_args: tool.map(|_| args.as_str()),
         local_client: Some("claude-code"),
+        upgrade: None,
     };
     // `initialize`, then `tools/list`: no tool claim, folded in the views.
     for _ in 0..2 {

@@ -387,6 +387,7 @@ fn profile(name: &str, item: ItemId, upstream: String, rate: u32) -> ProxyProfil
         upstream,
         rate_per_minute: Some(rate),
         mcp: None,
+        tunnel: None,
     }
 }
 

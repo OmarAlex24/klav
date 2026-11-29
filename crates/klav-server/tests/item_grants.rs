@@ -99,6 +99,7 @@ fn profile(name: &str, item: ItemId, host: &str) -> ProxyProfile {
         upstream: format!("https://{host}"),
         rate_per_minute: None,
         mcp: None,
+        tunnel: None,
     }
 }
 

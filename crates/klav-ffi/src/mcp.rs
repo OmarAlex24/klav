@@ -264,6 +264,7 @@ mod tests {
             hosts: vec!["api.maple.dev".into()],
             path_prefixes: vec!["/mcp".into()],
             mcp_tools: tools.iter().map(|t| (*t).to_owned()).collect(),
+            upgrades: Vec::new(),
         };
         ProxyStatus {
             mode: ProxyMode::Own,
@@ -284,6 +285,7 @@ mod tests {
                         endpoint: "/mcp".into(),
                         headers: Vec::new(),
                     }),
+                    tunnel: None,
                 }),
                 rules: vec![
                     rule(Effect::Allow, &[]),

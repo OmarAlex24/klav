@@ -573,6 +573,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `webauthn-l3.json` | vector oficial de WebAuthn nivel 3, «ES256 Credential with No Attestation», transcrito del texto: con la misma llave, AAGUID, `credential_id` y banderas, `klav-core` produce el mismo `attestationObject`, el mismo `authenticatorData`, el mismo `clientDataJSON` de la aserción y la misma firma (RFC 6979) (§14) |
 | `invite.json` | códigos de invitación: escritura canónica, otras escrituras que dan los mismos bytes (minúsculas, sin prefijo ni guiones, con espacios, con `I`/`L`/`O`), resumen, y códigos que hay que rechazar (§4.7) |
 | `mcp-gateway.json` | la pasarela MCP: tokens de cliente local (`klc1_`) con su resumen y tokens que hay que rechazar, el resumen de los argumentos (también reordenados y ausentes), la coincidencia de los patrones de herramienta con patrones inválidos, y la evaluación de una llamada con herramienta (§13.4, §13.16) |
+| `tunnel-grant.json` | los túneles WebSocket: hosts de túnel con su `base` y con qué coinciden, hosts que hay que rechazar, la evaluación de un *handshake* (`upgrade`) contra una política con regla de túnel, y un `GrantPayload` `v: 5` con un perfil con `tunnel`, su mensaje y la firma de la cuenta (§13.4) |
 | `nitro-attestation.json` | atestación de Nitro (ADR 0051): la raíz fijada, un documento real de un enclave en modo *debug* y otro del enclave de Klav, una cadena sintética con un documento que verifica y documentos mutados que hay que rechazar, las llaves por cuenta, el vínculo, la inscripción y el `info` del traspaso (§15). Solo con `--features nitro-attestation` |
 | `enclave-manifest.json` | manifiesto de los enclaves (ADR 0051): el mensaje firmado, manifiestos que se aceptan y que se rechazan, con llaves de prueba (§15.5). Solo con `--features nitro-attestation` |
 | `hosted-proxy-registration.json` | la marca de la llave de servicio del proxy alojado sobre el registro de un agente, como la comprueba el servidor con su llave pública Ed25519, en dos generaciones, y una marca de otra generación que hay que rechazar (§15.8). Sin feature: corre con `cargo test -p klav-core` |
@@ -788,6 +789,24 @@ payload v4      = payload v3 del proxy + { local_clients: [ { name, token_digest
 - **`v: 4` solo con algo de lo anterior**, y siempre con ello: un `v` menor con un perfil MCP, una regla con `mcp_tools` o `local_clients` se rechaza, y un `v: 4` sin nada de eso también. Al volver a emitir el grant, el cliente escribe el `v` que necesita lo que lleva, sin bajar de 2: vuelve a 3 o a 2 al quitar lo último de la pasarela.
 - Los clientes, `klavd`, el verificador de la bitácora, los servidores y los `klav-proxy` anteriores rechazan `v: 4` (`deny_unknown_fields`, versión desconocida): fallan cerrados. Un `klav-proxy` de las capas 1–3 lo lee pero **no sirve** ningún perfil MCP hasta la capa 4.
 
+**Versión 5: túneles WebSocket (ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §2, §3 y §10).** Un superconjunto de `v: 4` con dos cosas nuevas, las dos en el grant del proxy:
+
+```
+perfil con túnel = perfil + { tunnel: { hosts: [ host_de_túnel ], path_prefix, idle_secs?, max_secs? } }
+regla de proxy   = regla + { scope: { …, upgrades: [ "websocket" ] } }
+```
+
+- **`tunnel.hosts`:** de 1 a 4 **hosts de túnel** (`TunnelHost`), sin repetir ni solaparse. Un host de túnel es un nombre exacto (`tunnel.example.com`) o `*.base`, que coincide con **exactamente una etiqueta** bajo `base` (`a.base`, nunca `base` ni `a.b.base`): el comodín de RFC 6125 §6.4.3, como lo lee el SAN de un certificado. Es más estrecho que el `*.` de `DomainPattern`, que cubre cualquier profundidad. Se escribe de una sola manera: etiquetas de `[a-z0-9-]` en minúsculas ASCII (*punycode* para los nombres internacionales), sin punto final, puerto, esquema ni ruta, de 253 bytes como mucho. Un nombre exacto tiene al menos dos etiquetas, y la `base` de un comodín también (`*.com` se rechaza); se rechazan además los literales IP (la regla de `upstream`), `*` solo, `*.*.…`, un `*` dentro de una etiqueta, `_`, espacios y mayúsculas.
+- **Ningún host de túnel nombra el host de `upstream` de un perfil del grant** (el suyo incluido: un host de túnel nunca es un host de API, ADR 0052 §3), **ni un host de túnel de otro perfil**: el proxy elige el perfil por el host del `CONNECT` del modo (b), así que cada host es de un solo perfil.
+- **`tunnel.path_prefix`:** un prefijo de ruta como los de las reglas (canónico, sin `/` final salvo `/`), de 32 bytes como mucho. `/tunnel` cubre `/tunnel/projects/…`; el ADR lo escribe `/tunnel/`, y el formato lo escribe sin la `/` final, que la gramática de prefijos no admite.
+- **`tunnel.idle_secs`:** de 1 a 3600; 900 si falta. **`tunnel.max_secs`:** de 1 a 86 400; 28 800 (8 h) si falta. Si falta, el proxy usa el valor por defecto.
+- **Un perfil MCP nunca lleva `tunnel`:** solo reenvía su *endpoint*.
+- **`upgrades`:** una lista cerrada de *upgrades* de protocolo, solo en reglas de `proxy`; hoy un único valor, `websocket`. Un valor que el lector no conoce no se analiza, así que un lector anterior rechaza la regla. Una regla con `upgrades` nombra al menos un elemento, y todos sus elementos son de perfiles con `tunnel`.
+- **Cada host de túnel tiene una regla que lo alcanza:** una regla de `proxy` que no es `deny`, con `upgrades`, para el elemento del perfil, con un patrón de host que cubre **todo** el host de túnel (un exacto lo cubre un patrón que coincide con él; `*.base` solo lo cubre un `*.base` o un comodín más arriba) y, si nombra prefijos, uno que cubre `tunnel.path_prefix`. Al revés, una regla con `upgrades` no cuenta para que un perfil alcance su `upstream` ni su *endpoint* MCP: nunca coincide con una llamada normal.
+- **La evaluación** (ADR 0052 §3, el mismo mecanismo que `mcp_tools`): `Request.upgrade` dice el *upgrade* que pide una petición de `proxy`. Una petición con *upgrade* solo la alcanzan las reglas sin `upgrades` que deniegan; ninguna regla ni valor por defecto deja pasar un *upgrade* sin nombrarlo (sin reglas para el permiso, `deny`); y un *upgrade* con un permiso que no es `proxy` no se puede juzgar. Además, una regla con `upgrades` solo alcanza a una petición que pide uno de ellos, así que una petición normal a un host de túnel no la toca. Las reglas de hoy, sin `upgrades`, nunca dejan pasar el *handshake* de un túnel. Los vectores de `tunnel-grant.json` lo fijan.
+- **La afirmación `upgrade`** (`Claims.upgrade`, `"websocket"`) acompaña al acceso de cada *handshake*, y se omite cuando no hay *upgrade*. Hasta que el servidor tenga el interruptor `proxy_tunnels` de la cuenta (ADR 0052 §10, capa 4), el servidor la rechaza con `400` antes de evaluar o registrar nada.
+- **`v: 5` solo con algo de lo anterior**, y siempre con ello: un `v` menor con un perfil con `tunnel` o una regla con `upgrades` se rechaza, y un `v: 5` sin nada de eso también. Al volver a emitir el grant, el cliente escribe el `v` que necesita lo que lleva, sin bajar de 2: vuelve a 4, 3 o 2 al quitar lo último de los túneles. Los lectores anteriores rechazan `v: 5` (`deny_unknown_fields`, versión desconocida): fallan cerrados.
+
 **Entornos (ADR [0032](decisiones/0032-entornos-por-repositorio.md) §3.1 y §4), en cualquier versión.** Tres claves nuevas en la política y una en el payload, que no se escriben vacías o en falso, así que los grants sin ellas no cambian ni un byte:
 
 ```
@@ -965,6 +984,33 @@ resumen = SHA-256(tuple("klav/v1/sandbox/secret", sandbox_id(16), secreto(32)))
   - **El reenviador acepta al proxy** solo si presenta exactamente una llave, es un `spki` Ed25519 y `SHA-256(spki) = huella`, comparado en tiempo constante. No mira el nombre del servidor (la huella nombra al proxy, no el DNS) ni la fecha (una llave en bruto no vence).
   - **El proxy exige una llave al reenviador,** exactamente una y Ed25519, y no decide en el *handshake* si esa llave puede algo: una llave nueva es como empieza todo reclamo. Lo decide después, por `SHA-256(spki)` de la llave que el *handshake* probó, nunca por algo que diga la petición.
   - **Lo que firma cada llave.** La identidad del proxy firma en el canal solo el contenido de un `CertificateVerify` de servidor de TLS 1.3 (64 bytes `0x20`, `"TLS 1.3, server CertificateVerify"`, un `0x00` y un *hash* de 32 o 48 bytes). La llave del canal firma solo el de cliente. `klav-core` (`crypto::channel::TlsSigner`) rechaza cualquier otro mensaje, así que la llave de la identidad nunca sale de `klav-core` y el canal no la puede usar para firmar un mensaje de Klav.
+
+#### 13.10.1 Los certificados efímeros del modo (b)
+
+ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §1.1. Funciones en `klav-core::crypto::sandbox_ca`, detrás de la *feature* no predeterminada `sandbox-ca` (solo la activa `klav-forward`; `klav-wasm` nunca). La disposición es la de `x509-cert` con su *feature* `builder`; las firmas, las de `ed25519-dalek`. No es un formato de Klav con versión: son certificados X.509 v3 estándar que viven lo que vive el sandbox y que nadie guarda fuera de `~/.klav-forward/mode-b/`.
+
+`klav-forward up`, tras el reclamo, llama una vez a `issue(hosts, ahora, vence)` con los hosts que firmó la persona (los de `upstream` de los perfiles y sus hosts de túnel, cada uno como `TunnelHost`) y el vencimiento del sandbox. Recibe el certificado de la CA, el de la hoja y la llave de la hoja como `TlsSigner`. **La llave de la CA firma exactamente dos certificados, el suyo y la hoja, y se borra antes de que `issue` vuelva:** el firmante se niega a una tercera firma, la llave nunca sale de la función y `SigningKey` se pone a cero al soltarse. Así ningún proceso del sandbox, el reenviador incluido, puede emitir un certificado para un host que la persona no firmó, haga lo que haga un cliente con las restricciones de nombre de la CA.
+
+| | CA | Hoja |
+|---|---|---|
+| Llave | Ed25519 nueva (RFC 8410, el algoritmo sin parámetros) | Ed25519 nueva |
+| Sujeto | `CN=Klav sandbox CA` | `CN=Klav sandbox` |
+| Emisor | ella misma | el sujeto de la CA, byte a byte |
+| Serie | 16 bytes aleatorios, positivo (bit alto a 0, el siguiente a 1) | igual |
+| Validez | `ahora − 5 min` … `vence` | la misma |
+| *Basic constraints* (crítica) | CA, longitud de ruta 0 | no es CA |
+| *Key usage* (crítica) | `keyCertSign` | `digitalSignature` |
+| *Name constraints* (crítica) | `dNSName` permitidos: la `base` de cada host (el nombre exacto, o lo que sigue a `*.`) | — |
+| *Extended key usage* | — | `serverAuth` |
+| *Subject alternative names* | — | cada host tal cual (`*.base` para un comodín) |
+| *Subject key identifier* | `SHA-256(llave)` (los 32 bytes de la llave en bruto) | `SHA-256(llave)` |
+| *Authority key identifier* | — | el *subject key identifier* de la CA |
+
+- **Entradas que se rechazan:** ningún host, más de 30, un host repetido, y una validez vacía, que termina antes de `ahora` o que dura más de 24 horas (lo más que vive un sandbox, ADR 0036 §4). La gramática de `TunnelHost` (§13.4, versión 5) ya deja fuera los literales IP, `*` solo, `*.*`, mayúsculas, puertos y dominios de primer nivel sueltos.
+- **Lo que limita de verdad es la lista de SAN de la hoja.** Una restricción `dNSName` con `base` permite `base` y cualquier nombre debajo (RFC 5280 §4.2.1.10), más que un comodín de una etiqueta: la restricción es defensa en profundidad, y si un cliente la ignora no se abre nada, porque ya no queda llave para firmar otra hoja.
+- **La llave de la hoja firma solo el `CertificateVerify` de servidor de TLS 1.3** del servidor TLS local del reenviador (el mismo `TlsSigner` de arriba, del lado del servidor). Nunca sale de `klav-core`.
+- **PEM:** `ca.pem` y el certificado de la hoja se escriben en PEM (RFC 7468: base64 en líneas de 64 caracteres entre `-----BEGIN CERTIFICATE-----` y `-----END CERTIFICATE-----`). Nada de esto es secreto.
+- Sin vectores fijos: las llaves y las series son aleatorias por diseño. Las pruebas de `sandbox_ca` analizan los dos certificados con `x509-cert`, verifican las firmas Ed25519 y comprueban cada campo de la tabla.
 
 ### 13.11 La persona revoca sandboxes
 
@@ -1478,3 +1524,4 @@ firma = Ed25519(tuple("klav/v1/sig/hosted-proxy-registration", account_id(16), a
 | 2026-11-26 | **ADR 0051 en código, capa 5** (los clientes): §12.2: el propósito `hosted-proxy` de los datos locales (`0x41`), para `hosted-proxy.bin`. Ningún formato firmado, del servidor ni binario cambia: los clientes verifican con §15 (atestación, manifiesto y enlace) y firman la inscripción con la etiqueta `klav/v1/sig/hosted-proxy-enroll` que ya estaba; el ajuste `proxy` de §7.3 acepta `mode: "klav"` con `agent_id`. |
 | 2026-11-26 | **ADR 0051 §18: lo que encontró el hardware real.** §15.2: el lector CBOR acepta arreglos y mapas de longitud indefinida, que el NSM de un enclave en `c7g.large` emite; sigue rechazando cadenas indefinidas, el `break` suelto, longitudes y enteros que no están en forma corta y claves repetidas. `protected` se decodifica y debe ser exactamente `{1: -35}`; la firma sigue cubriendo sus bytes. En `nitro-attestation.json`, el caso `indefinite-length` pasa de `cbor_indefinite_length` a `ok` (su documento no cambia) y se añaden `indefinite-arrays-and-maps` (`ok`) e `indefinite-length-string` (`cbor_indefinite_length`); los demás valores no cambian. |
 | 2026-11-27 | **ADR 0051 §18: un documento real del enclave de Klav.** §15.7: `nitro-attestation.json` añade a `real_documents` el documento capturado de `proxy.klav.dev` en un `c7g.large` de `us-east-2a` (`expect_document` y `expect_measurement` `ok`). Muestra que el NSM real escribe con longitud indefinida solo el mapa de primer nivel del *payload*, no el arreglo `COSE_Sign1` ni `pcrs` ni `cabundle`. Ningún formato cambia y los demás valores tampoco. |
+| 2026-11-28 | **ADR 0052 en código, capas 2 y 3.** §13.4: grant `v: 5` (`ProxyProfile.tunnel` con `TunnelHost`, `Scope.upgrades`, la regla de evaluación de los *upgrades* y la afirmación `upgrade`); vector nuevo `tunnel-grant.json`. §13.10.1 nueva: la CA efímera del modo (b) y su hoja (*feature* `sandbox-ca`), sin vectores fijos porque sus llaves son aleatorias. Ningún formato ni vector existente cambia. |

@@ -499,6 +499,7 @@ impl Unlocked {
             method: None,
             path: None,
             mcp_tool: None,
+            upgrade: None,
             now: u64::try_from(now_ms() / 1000).unwrap_or(0),
         };
         let decision = policy::evaluate(&grant.policy, &request);

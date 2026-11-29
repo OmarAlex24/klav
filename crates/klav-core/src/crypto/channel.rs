@@ -84,6 +84,17 @@ impl TlsSigner {
         }
     }
 
+    /// The leaf key of a sandbox's mode (b) certificates (ADR 0052 §1.1),
+    /// made by [`super::sandbox_ca::issue`]: it signs only the server's
+    /// `CertificateVerify` of the forwarder's local TLS server.
+    #[cfg(feature = "sandbox-ca")]
+    pub(super) fn sandbox_leaf(key: SigningKey) -> Self {
+        Self {
+            key,
+            side: Side::Server,
+        }
+    }
+
     /// The side it signs for.
     pub fn side(&self) -> Side {
         self.side

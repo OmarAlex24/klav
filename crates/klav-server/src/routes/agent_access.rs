@@ -174,6 +174,15 @@ pub(crate) const MAX_CLAIMED_TAG: usize = 128;
 /// start, which normalizes it and runs the rest after, and `passkey`,
 /// which refuses one not in normal form.
 pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    // WebSocket tunnels (ADR 0052 §10) are behind the account's
+    // `proxy_tunnels` switch, which this server does not have yet (layer
+    // 4): until then the claim is refused, never accepted and ignored, so
+    // a handshake is never judged as a plain request.
+    if claims.upgrade.is_some() {
+        return Err(ApiError::bad_request(
+            "claims.upgrade is not accepted: WebSocket tunnels are off on this server",
+        ));
+    }
     let http = claims.method.is_some() || claims.path.is_some();
     if permission == Permission::Proxy {
         if claims.domain.is_none() || claims.method.is_none() || claims.path.is_none() {
@@ -401,6 +410,7 @@ fn policy_request(action: &Action<'_>, now: i64) -> policy::Request {
         method: action.claims.method.clone(),
         path: action.claims.path.clone(),
         mcp_tool: action.claims.mcp_tool.clone(),
+        upgrade: action.claims.upgrade,
         now: now_secs(now),
     }
 }
@@ -2305,6 +2315,26 @@ mod tests {
         // is an array, never a string slot.
         let tool_like = claims(Some(&sandbox.to_string()), Some(digest(1)));
         assert_ne!(key(&tool_like, None, None).0, by_sandbox.0);
+    }
+
+    #[test]
+    fn an_upgrade_claim_is_refused_until_tunnels_exist() {
+        let handshake = Claims {
+            domain: Some("tunnel.example.com".into()),
+            method: Some("GET".into()),
+            path: Some("/tunnel/x".into()),
+            upgrade: Some(klav_core::policy::Upgrade::Websocket),
+            ..Claims::default()
+        };
+        for permission in [Permission::Proxy, Permission::Fill, Permission::Rotate] {
+            assert!(check_http_claims(permission, &handshake).is_err());
+            assert!(check_claims(permission, &handshake).is_err());
+        }
+        let plain = Claims {
+            upgrade: None,
+            ..handshake
+        };
+        assert!(check_claims(Permission::Proxy, &plain).is_ok());
     }
 
     #[test]
