@@ -2503,10 +2503,12 @@ klav proxy grant ELEMENTO --preset postgres --pg-direct HOST:PUERTO | --pg-north
     [--words "…"] [--every-device-is-updated] [--json]
 klav proxy pg-guard status [--json]
 klav proxy pg-guard enable [--every-device-is-updated] [--json]
+klav proxy sandbox-secret-requests status [--json]
+klav proxy sandbox-secret-requests enable [--every-device-is-updated] [--json]
 klav proxy revoke ELEMENTO [--json]
 klav proxy issuer add AGENTE --profile PERFIL… --url tls://HOST:PUERTO \
-    [--max-ttl 8h] [--max-live 3] [--inject-ask] [--words "…"] \
-    [--every-device-is-updated] [--json]
+    [--max-ttl 8h] [--max-live 3] [--inject-ask] [--secret-requests | --no-secret-requests] \
+    [--words "…"] [--every-device-is-updated] [--json]
 klav proxy issuer remove AGENTE [--json]
 klav proxy sandboxes [--ended] [--json]
 klav proxy sandboxes revoke ID | --all [--wait] [--json]
@@ -2844,6 +2846,12 @@ klav proxy local init --email CORREO [--server URL] [--json]
   - **`pg-guard status`** dice si el interruptor está encendido; **`pg-guard
     enable`** lo enciende (Touch ID, y `--every-device-is-updated` cuando
     puede haber algo anterior). No se apaga.
+- **Solicitudes de secreto desde un sandbox** (ADR [0053](decisiones/0053-sandbox-mcp.md) §3, §9; la ruta del proxy que las crea llega con la capa 7):
+  - **`issuer add … --secret-requests`** deja que los sandboxes de ese emisor te pidan un secreto por el proxy (apagado por defecto; `--no-secret-requests` lo apaga, y sin ninguno de los dos se queda como estaba). La primera vez enciende el interruptor `sandbox_secret_requests` de la cuenta, que no se apaga, y firma el grant del proxy `v: 6`: pide `--every-device-is-updated` cuando puede haber un dispositivo o un `klav-proxy` anterior, que daría la bitácora por manipulada en cuanto un sandbox pida algo.
+  - **`sandbox-secret-requests status`** dice si el interruptor está encendido; **`sandbox-secret-requests enable`** lo enciende (Touch ID, y `--every-device-is-updated` cuando puede haber algo anterior). Cada emisor sigue necesitando su `--secret-requests`.
+  - **`klav secret-request show ID`** de un sandbox lleva la marca `[From a sandbox]`, la etiqueta del sandbox y su emisor sacados de la bitácora verificada («según el proxy»), nunca de la copia del servidor, y el proxy que pide en su nombre. Si la propuesta sellada nombra otro sandbox que la solicitud (cambiado o quitado), la tarjeta la rechaza por manipulada. Si propone un nombre de perfil que el proxy ya tiene, lo rechaza (T300), ofrece el primer `NOMBRE-2` libre y dice qué emisores usan el existente.
+  - **`klav secret-request fulfill ID --grant-proxy`** da el perfil con ese nombre libre (`--proxy-profile NOMBRE` elige otro libre; uno usado se rechaza antes de guardar nada). Solo da un perfil de URL base, y solo al proxy que pidió. **`--attach-sandbox`** (apagado por defecto, solo con `--grant-proxy`) deja además que el sandbox que pidió lo use ya, hasta que termine: va firmado en la decisión (`attach_sandbox`), Touch ID nombra el sandbox, y se rechaza si el sandbox terminó. Si termina entre la tarjeta y la decisión, el elemento queda guardado, el proxy tiene el perfil y la decisión sale sin añadirlo, con un aviso. `klav proxy sandboxes` muestra el perfil como «added by you for this sandbox».
+  - **`klav secret-request stop-sandbox ID`** («Parar este sandbox») revoca el sandbox que pidió, sin Touch ID, como `klav proxy sandboxes revoke`. **`klav secret-request stop-issuer ID`** («No dejar que los sandboxes de este emisor vuelvan a pedir») vuelve a firmar el grant del proxy con el permiso de ese emisor apagado, con Touch ID.
   - **`klav proxy status`** muestra el perfil, su transporte, las bases y
     una línea por regla con sus clases de SQL.
   - **`klav approval show ID`** de una sentencia abre el blob sellado,

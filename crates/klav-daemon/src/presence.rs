@@ -116,6 +116,8 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::McpGatewayOn { .. }
         | Request::ProxyTunnelsOn { .. }
         | Request::PgGuardOn { .. }
+        | Request::SandboxSecretRequestsOn { .. }
+        | Request::SecretRequestIssuerOff { .. }
         | Request::ResumeAgents { .. }
         | Request::CancelAccountDeletion { .. }
         | Request::ConfirmPresence { .. }
@@ -199,6 +201,8 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::ProxyTunnelsOlder
         | Request::PgGuard
         | Request::PgGuardOlder
+        | Request::SandboxSecretRequests
+        | Request::SandboxSecretRequestsOlder
         | Request::PauseAgents { .. }
         | Request::AuditLog { .. }
         | Request::VerifyAudit

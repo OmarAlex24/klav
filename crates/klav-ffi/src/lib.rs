@@ -644,6 +644,28 @@ pub(crate) fn secret_request_item(card: SecretRequestCard) -> SecretRequestItem 
                 project_id: p.to_string(),
             })
             .collect(),
+        from_sandbox: card.sandbox_id.is_some(),
+        sandbox_id: card.sandbox_id.map(|s| s.to_string()),
+        sandbox_label: card
+            .sandbox
+            .as_ref()
+            .map(|s| klav_core::text::shown(&s.label, MAX_AGENT_TEXT)),
+        sandbox_issuer_id: card.sandbox.as_ref().map(|s| s.issuer_id.to_string()),
+        sandbox_issuer: card
+            .sandbox
+            .as_ref()
+            .and_then(|s| s.issuer.as_deref())
+            .map(|n| klav_core::text::shown(n, MAX_AGENT_TEXT)),
+        sandbox_live: card.sandbox.as_ref().is_some_and(|s| s.live),
+        sandbox_expires_at: card.sandbox.as_ref().map(|s| s.expires_at),
+        proxy_profile_taken: card.proxy_profile_taken,
+        proxy_profile_suggested: card.proxy_profile_suggested,
+        proxy_issuers_keeping: card
+            .proxy_issuers_keeping
+            .iter()
+            .map(|n| klav_core::text::shown(n, MAX_AGENT_TEXT))
+            .collect(),
+        attach_available: card.attach_available,
     }
 }
 
@@ -665,6 +687,8 @@ pub(crate) fn fulfill_secret_request_input(
         every_device_updated: input.every_device_updated,
         shown_words: input.shown_words,
         proxy_credential: None,
+        proxy_profile: input.proxy_profile,
+        attach_sandbox: input.attach_sandbox,
     }
 }
 
@@ -677,6 +701,7 @@ pub(crate) fn fulfill_secret_request_output(
         in_grant: res.in_grant,
         proxy_profile: res.proxy_profile,
         proxy_warnings: res.proxy_warnings,
+        attached_sandbox: res.attached_sandbox.map(|s| s.to_string()),
     }
 }
 
@@ -1634,6 +1659,74 @@ impl KlavCore {
                 .runtime
                 .block_on(u.deny_secret_request(id, &proposal_digest))?;
             Ok(secret_request_item(card))
+        })
+    }
+
+    /// The card's "Don't let `<issuer>`'s sandboxes ask again" (ADR 0053
+    /// §3.3, T297): re-signs the proxy's grant with the opt-in of the issuer
+    /// whose sandbox raised `id` turned off. The issuer comes from the
+    /// verified audit log. The app checks Face ID first. `true` when every
+    /// grant was signed. ("Stop this sandbox" is `revoke_sandbox` with the
+    /// card's `agent_id` and `sandbox_id`.)
+    pub fn stop_issuer_secret_requests(&self, id: String) -> KlavResult<bool> {
+        self.with(|u| {
+            let id = secret_request_id(&id)?;
+            let prepared = self
+                .runtime
+                .block_on(u.prepare_secret_request_issuer_off(id))?;
+            let report = self.runtime.block_on(u.commit_issuer_change(prepared))?;
+            Ok(report.complete())
+        })
+    }
+
+    /// The account's sandbox secret requests switch (ADR 0053 §9): `on` is
+    /// `None` from a server older than it, and turning it on needs «update
+    /// every device first» when the account may hold an older device or
+    /// proxy.
+    pub fn sandbox_secret_requests(
+        &self,
+    ) -> KlavResult<crate::proxy_grant::SandboxSecretRequestsInfo> {
+        self.with(|u| {
+            let on = self.runtime.block_on(u.sandbox_secret_requests_state())?;
+            let needs_update_warning = on == Some(false)
+                && self
+                    .runtime
+                    .block_on(u.may_hold_older_than_sandbox_secret_requests());
+            Ok(crate::proxy_grant::SandboxSecretRequestsInfo {
+                on,
+                needs_update_warning,
+            })
+        })
+    }
+
+    /// Turns the account's sandbox secret requests on (ADR 0053 §9), after
+    /// the sheet's «update every device first» when the info says so:
+    /// `every_device_updated` is that acknowledgement, checked again here.
+    /// The app checks Face ID first. Nothing turns it off.
+    pub fn turn_sandbox_secret_requests_on(&self, every_device_updated: bool) -> KlavResult<bool> {
+        self.with(|u| {
+            match self.runtime.block_on(u.sandbox_secret_requests_state())? {
+                None => {
+                    return Err(KlavError::Invalid {
+                        message: "this Klav server is older than sandbox secret requests: update the server first".into(),
+                    });
+                }
+                Some(true) => return Ok(true),
+                Some(false) => {}
+            }
+            if !every_device_updated
+                && self
+                    .runtime
+                    .block_on(u.may_hold_older_than_sandbox_secret_requests())
+            {
+                return Err(KlavError::Invalid {
+                    message: klav_client::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS.into(),
+                });
+            }
+            Ok(self
+                .runtime
+                .block_on(u.turn_sandbox_secret_requests_on())?
+                .sandbox_secret_requests)
         })
     }
 

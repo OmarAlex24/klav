@@ -23,7 +23,7 @@ use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::local::{open_local_data, seal_local_data};
 use klav_core::crypto::sandbox::{RevokeScope, RevokeToSign, verify_revoke};
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
-use klav_core::ids::{AccountId, AgentId, ApprovalId, ItemId, SandboxId, TaskId};
+use klav_core::ids::{AccountId, AgentId, ApprovalId, ItemId, SandboxId, SecretRequestId, TaskId};
 use klav_core::policy::{Permission, normalize_host};
 use klav_core::secret_request::SecretRequestDecision;
 use klav_core::task::TaskRequest;
@@ -190,6 +190,20 @@ pub struct SandboxRecord {
     /// logging a request in flight, with the verifier's warning) is not
     /// marked: it stays as it would be without the revocation.
     pub proxy_revoked_at: Option<i64>,
+    /// Profiles the person attached to it from a secret request's card,
+    /// signed in their decision (`attach_sandbox`, ADR 0053 §5): shown
+    /// "added by you for this sandbox", apart from the issued `profiles`.
+    pub attached: Vec<AttachedProfile>,
+}
+
+/// A profile the person attached to a live sandbox in their signed decision
+/// on that sandbox's secret request (ADR 0053 §5, Q6 (a)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedProfile {
+    /// The proxy profile, as the decision signed it.
+    pub profile: String,
+    /// The secret request whose decision attached it.
+    pub request_id: SecretRequestId,
 }
 
 /// A proxy's current store epoch, as the chain shows it.
@@ -373,6 +387,8 @@ struct SandboxSeen {
     issued_at: i64,
     claimed_at: Option<i64>,
     end: Option<(SandboxEnd, i64)>,
+    /// Profiles the person attached by signature (ADR 0053 §5).
+    attached: Vec<AttachedProfile>,
 }
 
 /// The state of one pass over the chain.
@@ -395,6 +411,9 @@ struct Verifier<'a> {
     pause_clock: HashMap<Option<AgentId>, i64>,
     /// Every sandbox issued so far, and where its life stands.
     sandboxes: HashMap<SandboxId, SandboxSeen>,
+    /// Every secret request a credential proxy raised on behalf of one of
+    /// its sandboxes so far (ADR 0053 §3.2): the sandbox and the proxy.
+    sandbox_requests: HashMap<SecretRequestId, (SandboxId, AgentId)>,
     /// The last revocation by the person of each proxy and scope (`None`:
     /// `all`), as signed: each new one must be later (spec §13.11).
     revoke_clock: HashMap<(AgentId, Option<SandboxId>), i64>,
@@ -452,8 +471,12 @@ impl Verifier<'_> {
             )));
         }
         // Only the person's revocation names sandboxes this way: the
-        // account signs the one, and the chain backs the list.
+        // account signs the one, and the chain backs the list. A proxy's
+        // secret request names the one sandbox it asks for (ADR 0053 §3.2,
+        // checked in `secret_request_created`).
+        let names_its_sandbox = e.action == "secret_request.created" && e.sandbox_ids.is_empty();
         if e.action != "sandbox.revoke_requested"
+            && !names_its_sandbox
             && (e.sandbox_id.is_some() || !e.sandbox_ids.is_empty())
         {
             return Err(tampered(format!(
@@ -517,6 +540,7 @@ impl Verifier<'_> {
                 match route {
                     AgentRoute::RotateStart => self.change_started(entry),
                     AgentRoute::RotateFinish => self.started_change(entry),
+                    AgentRoute::SecretRequestCreate => self.secret_request_created(entry),
                     r if r.is_sandbox() => self.sandbox_step(entry, r),
                     _ => Ok(()),
                 }
@@ -593,6 +617,42 @@ impl Verifier<'_> {
                  could log a request already in flight, so this is a warning, not a failure)",
                 entry.seq, e.action
             ));
+        }
+    }
+
+    /// A credential proxy's secret request on behalf of one of its sandboxes
+    /// (ADR 0053 §3.2): the server names the sandbox on the event, since it
+    /// never keeps the signed body (layer 3), and only for a sandbox that
+    /// proxy issued earlier in the chain. A request for an ended sandbox is
+    /// a warning, never a failure: the server checks the sandbox is live
+    /// under the account's lock, with its own clock.
+    fn secret_request_created(&mut self, entry: &Entry) -> AuditResult<()> {
+        let e = &entry.event;
+        let Some(sandbox) = e.sandbox_id else {
+            return Ok(());
+        };
+        let seq = entry.seq;
+        let fail = |what: &str| tampered(format!("event {seq} ({}) {what}", e.action));
+        let proxy = e.agent_id.ok_or_else(|| fail("names no agent"))?;
+        let request = e
+            .secret_request_id
+            .ok_or_else(|| fail("names no secret request"))?;
+        let seen = self
+            .sandboxes
+            .get(&sandbox)
+            .filter(|s| s.proxy == proxy)
+            .ok_or_else(|| fail("names a sandbox that proxy did not issue earlier in the log"))?;
+        if seen.ended {
+            self.report.warnings.push(format!(
+                "event {seq} ({}): sandbox {sandbox} asked for a secret after its end",
+                e.action
+            ));
+        }
+        match self.sandbox_requests.insert(request, (sandbox, proxy)) {
+            Some(before) if before != (sandbox, proxy) => Err(fail(
+                "names another sandbox for a secret request seen before",
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -883,6 +943,7 @@ impl Verifier<'_> {
                         issued_at: e.at,
                         claimed_at: None,
                         end: None,
+                        attached: Vec::new(),
                     },
                 );
                 req.issuer_id
@@ -1446,8 +1507,18 @@ impl Verifier<'_> {
                     "event {seq}: the secret request decision is not readable"
                 ))
             })?;
-        decision.validate().map_err(|_| differs("decision"))?;
-        if decision.request_id != request || decision.agent_id != agent {
+        // A sandbox's request (ADR 0053 §3.2, §5): `in_grant: false`, and
+        // `attach_sandbox` only equal to the sandbox its created event
+        // named. A decision whose request names no sandbox in the chain
+        // can't attach one.
+        let sandbox = self.sandbox_requests.get(&request).copied();
+        decision
+            .validate_for(sandbox.map(|(s, _)| s))
+            .map_err(|_| differs("decision"))?;
+        if decision.request_id != request
+            || decision.agent_id != agent
+            || sandbox.is_some_and(|(_, proxy)| proxy != agent)
+        {
             return Err(differs("secret request"));
         }
         if e.outcome.as_deref() != Some(decision.status.as_str()) {
@@ -1476,6 +1547,20 @@ impl Verifier<'_> {
                 "event {seq} ({}): the account's signature does not verify",
                 e.action
             )));
+        }
+        if let (Some(attach), Some(profile)) = (decision.attach_sandbox, decision.proxy_profile)
+            && let Some(seen) = self.sandboxes.get_mut(&attach)
+        {
+            if seen.ended {
+                self.report.warnings.push(format!(
+                    "event {seq} ({}): a profile was attached to sandbox {attach} after its end",
+                    e.action
+                ));
+            }
+            seen.attached.push(AttachedProfile {
+                profile,
+                request_id: request,
+            });
         }
         self.report.account_signatures += 1;
         Ok(())
@@ -1791,12 +1876,10 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
             }
             AgentRoute::SecretRequestCreate => {
                 let req: CreateSecretRequest = parse_body(entry, body)?;
-                // A request for a sandbox (ADR 0053 §3.2) is refused by
-                // every server until the account's switch exists, and this
-                // verifier learns it at ADR 0053 layer 4: until then it is
-                // tampering, as for an older verifier.
-                if req.sandbox.is_some() {
-                    return Err(differs("secret request"));
+                // A request for a sandbox (ADR 0053 §3.2): the event names
+                // the sandbox the proxy signed, and only that one.
+                if req.sandbox != e.sandbox_id {
+                    return Err(differs("sandbox"));
                 }
                 if e.secret_request_id != Some(req.id)
                     || e.proposal_digest.as_ref() != Some(&req.proposal_digest)
@@ -1899,6 +1982,7 @@ fn verify_chain(
         rotations: HashSet::new(),
         pause_clock: HashMap::new(),
         sandboxes: HashMap::new(),
+        sandbox_requests: HashMap::new(),
         revoke_clock: HashMap::new(),
         store_epochs: HashSet::new(),
         paused: HashMap::new(),
@@ -1949,6 +2033,7 @@ fn verify_chain(
             claimed_at: s.claimed_at,
             end: s.end,
             revoked_by_person_at: s.revoked_at.iter().copied().max(),
+            attached: s.attached,
         })
         .collect();
     let at = |seq: u64| -> Option<[u8; 32]> {
@@ -5898,13 +5983,22 @@ mod tests {
             "signature does not verify",
         );
 
-        // A created event naming a sandbox (what the server writes for a
-        // proxy asking on behalf of one, ADR 0053 layer 3) is tampering for
-        // this verifier until ADR 0053 layer 4 (§9, T309).
+        // A created event naming a sandbox the chain never issued (ADR
+        // 0053 layer 4): the server can't make one up.
         let mut sandboxed = created.clone();
         sandboxed.sandbox_id = Some(klav_core::ids::SandboxId::generate());
         assert_rejected(
             w.check(vec![w.granted(), sandboxed, decided.clone()], &w.listed()),
+            "names a sandbox that proxy did not issue earlier in the log",
+        );
+        // The decided event never names one.
+        let mut decided_sandbox = decided.clone();
+        decided_sandbox.sandbox_id = Some(klav_core::ids::SandboxId::generate());
+        assert_rejected(
+            w.check(
+                vec![w.granted(), created.clone(), decided_sandbox],
+                &w.listed(),
+            ),
             "names a sandbox nobody signed",
         );
 
@@ -5914,6 +6008,211 @@ mod tests {
         assert_rejected(
             w.check(vec![w.granted(), created, bad_outcome], &w.listed()),
             "outcome differs",
+        );
+    }
+
+    impl World {
+        /// `secret_request.created` as the server writes it for a proxy
+        /// (`self.agent`) asking on behalf of `sandbox` (ADR 0053 layer 3):
+        /// no body, the sandbox on the event.
+        fn sandbox_request(
+            &self,
+            request: SecretRequestId,
+            sandbox: Option<SandboxId>,
+            digest: [u8; 32],
+        ) -> AuditEvent {
+            let mut created = self.signed(
+                "secret_request.created",
+                "POST",
+                "/v1/agent/secret-requests",
+                Some(b"{\"opaque\":true}"),
+                AT,
+            );
+            created.agent_proof.as_mut().unwrap().body = None;
+            created.secret_request_id = Some(request);
+            created.proposal_digest = Some(Blob::new(digest.to_vec()));
+            created.reason = Some("the sandbox needs Maple".into());
+            created.sandbox_id = sandbox;
+            created
+        }
+
+        /// The person's signed decision on `request`, as the server logs it.
+        fn decided_on(
+            &self,
+            request: SecretRequestId,
+            digest: [u8; 32],
+            decision: &SecretRequestDecision,
+        ) -> AuditEvent {
+            use klav_core::crypto::agent::sign_secret_request_decision;
+            let bytes = serde_json::to_vec(decision).unwrap();
+            let sig = sign_secret_request_decision(
+                &self.keys,
+                &SecretRequestDecisionToSign {
+                    request,
+                    agent: decision.agent_id,
+                    proposal_digest: &digest,
+                    decision: &bytes,
+                    decided_at_ms: u64::try_from(AT).unwrap(),
+                },
+            );
+            let mut decided = AuditEvent::new(ActorKind::Person, "secret_request.decided");
+            decided.agent_id = Some(decision.agent_id);
+            decided.secret_request_id = Some(request);
+            decided.proposal_digest = Some(Blob::new(digest.to_vec()));
+            decided.vault_id = decision.vault_id;
+            decided.project_id = decision.project_id;
+            decided.item_id = decision.item_id;
+            decided.outcome = Some(decision.status.as_str().into());
+            decided.decided_at = Some(AT);
+            decided.signed = Some(Blob::new(bytes));
+            decided.account_signature = Some(Blob::new(sig.to_bytes().to_vec()));
+            decided
+        }
+    }
+
+    /// ADR 0053 layer 4: a proxy's request for one of its sandboxes, and the
+    /// person's decision attaching the new profile to it, verify; the
+    /// sandbox's record shows the attached profile ("added by you for this
+    /// sandbox"). An attach to another sandbox, or on a request that named
+    /// none, is tampering.
+    #[test]
+    fn a_sandbox_secret_request_and_its_attach_verify() {
+        use klav_core::secret_request::{SECRET_REQUEST_FORMAT_VERSION, SecretRequestStatus};
+        let w = World::new();
+        let issuer = AgentId::generate();
+        let (sandbox, other) = (SandboxId::generate(), SandboxId::generate());
+        let request = SecretRequestId::generate();
+        let digest = [0x5a_u8; 32];
+        let attach = SecretRequestDecision {
+            v: SECRET_REQUEST_FORMAT_VERSION,
+            request_id: request,
+            agent_id: w.agent,
+            status: SecretRequestStatus::Fulfilled,
+            in_grant: false,
+            vault_id: None,
+            project_id: None,
+            item_id: None,
+            field: Some("api_key".into()),
+            proxy_profile: Some("maple-2".into()),
+            attach_sandbox: Some(sandbox),
+        };
+        let chain = |created: AuditEvent, decision: &SecretRequestDecision| {
+            vec![
+                w.granted(),
+                w.issued(sandbox, issuer),
+                w.issued(other, issuer),
+                w.claimed(sandbox),
+                created,
+                w.decided_on(request, digest, decision),
+            ]
+        };
+
+        let report = w
+            .check(
+                chain(w.sandbox_request(request, Some(sandbox), digest), &attach),
+                &w.listed(),
+            )
+            .unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let record = report
+            .sandboxes
+            .iter()
+            .find(|r| r.sandbox_id == sandbox)
+            .unwrap();
+        assert_eq!(record.profiles, ["railway"]);
+        assert_eq!(
+            record.attached,
+            [AttachedProfile {
+                profile: "maple-2".into(),
+                request_id: request,
+            }]
+        );
+        assert!(
+            report
+                .sandboxes
+                .iter()
+                .find(|r| r.sandbox_id == other)
+                .unwrap()
+                .attached
+                .is_empty()
+        );
+
+        // Without attach: verifies, nothing attached.
+        let plain = SecretRequestDecision {
+            attach_sandbox: None,
+            ..attach.clone()
+        };
+        let report = w
+            .check(
+                chain(w.sandbox_request(request, Some(sandbox), digest), &plain),
+                &w.listed(),
+            )
+            .unwrap();
+        assert!(report.sandboxes.iter().all(|r| r.attached.is_empty()));
+
+        // The attach names another sandbox than the request.
+        let elsewhere = SecretRequestDecision {
+            attach_sandbox: Some(other),
+            ..attach.clone()
+        };
+        assert_rejected(
+            w.check(
+                chain(
+                    w.sandbox_request(request, Some(sandbox), digest),
+                    &elsewhere,
+                ),
+                &w.listed(),
+            ),
+            "decision differs",
+        );
+        // An attach on a request that named no sandbox.
+        assert_rejected(
+            w.check(
+                chain(w.sandbox_request(request, None, digest), &attach),
+                &w.listed(),
+            ),
+            "decision differs",
+        );
+        // A sandbox's request is never `in_grant`.
+        let in_grant = SecretRequestDecision {
+            in_grant: true,
+            vault_id: Some(VaultId::generate()),
+            project_id: Some(ProjectId::generate()),
+            item_id: Some(w.item),
+            attach_sandbox: None,
+            ..attach.clone()
+        };
+        assert_rejected(
+            w.check(
+                chain(w.sandbox_request(request, Some(sandbox), digest), &in_grant),
+                &w.listed(),
+            ),
+            "decision differs",
+        );
+        // The request names a sandbox the chain never issued.
+        let foreign = w.sandbox_request(request, Some(SandboxId::generate()), digest);
+        assert_rejected(
+            w.check(chain(foreign, &plain), &w.listed()),
+            "did not issue earlier in the log",
+        );
+        // A request after the sandbox's end is a warning, never a failure:
+        // the server checks liveness with its own clock.
+        let report = w
+            .check(
+                vec![
+                    w.granted(),
+                    w.issued(sandbox, issuer),
+                    w.ended(sandbox, "ttl"),
+                    w.sandbox_request(request, Some(sandbox), digest),
+                    w.decided_on(request, digest, &plain),
+                ],
+                &w.listed(),
+            )
+            .unwrap();
+        assert!(
+            report.warnings.iter().any(|m| m.contains("after its end")),
+            "{:?}",
+            report.warnings
         );
     }
 }

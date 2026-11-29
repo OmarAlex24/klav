@@ -85,6 +85,10 @@ fn main() -> ExitCode {
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Debug builds of `server::dispatch` plus `fulfill_secret_request`
+        // exceed Tokio's 2 MiB default worker stack on Linux x86_64; match
+        // the OS main-thread stack size so workers never overflow.
+        .thread_stack_size(8 * 1024 * 1024)
         .build()
     {
         Ok(rt) => rt,

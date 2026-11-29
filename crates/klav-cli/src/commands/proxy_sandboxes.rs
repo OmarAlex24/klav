@@ -111,6 +111,9 @@ fn of_account_proxy(list: SandboxList) -> SandboxList {
         for p in &mut r.profiles {
             *p = shown(p);
         }
+        for a in &mut r.attached {
+            a.profile = shown(&a.profile);
+        }
     }
     if let Some(p) = &mut list.proxy {
         p.name = p.name.as_deref().map(shown);
@@ -304,7 +307,7 @@ fn row(r: &SandboxRow, now: i64) -> Vec<String> {
     vec![
         r.sandbox_id.to_string().chars().take(SHORT_ID).collect(),
         quoted(&r.label),
-        r.profiles.join(","),
+        profiles(r),
         issuer(r),
         if live {
             super::sandbox::expires_in(r.expires_at)
@@ -315,6 +318,18 @@ fn row(r: &SandboxRow, now: i64) -> Vec<String> {
             .map_or_else(|| "-".into(), |at| ago(now - at)),
         state(r),
     ]
+}
+
+/// The issued profiles, then those the person attached from a secret
+/// request's card (ADR 0053 §5), marked as theirs.
+fn profiles(r: &SandboxRow) -> String {
+    let mut all = r.profiles.clone();
+    all.extend(
+        r.attached
+            .iter()
+            .map(|a| format!("{} (added by you for this sandbox)", a.profile)),
+    );
+    all.join(",")
 }
 
 fn state(r: &SandboxRow) -> String {
@@ -1099,6 +1114,7 @@ mod tests {
             proxy_revoked_at: None,
             connected: None,
             last_seen_at: None,
+            attached: Vec::new(),
         }
     }
 

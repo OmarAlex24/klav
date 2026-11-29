@@ -1955,7 +1955,7 @@ async fn serve_connection(
                         caller.untyped = envelope.untyped;
                         caller
                     });
-                    let reply = route(
+                    let reply = Box::pin(route(
                         state,
                         conn,
                         lines,
@@ -1963,7 +1963,7 @@ async fn serve_connection(
                         caller.as_ref(),
                         envelope.shown,
                         envelope.request,
-                    )
+                    ))
                     .await;
                     if reply.is_ok()
                         && let Some(slot) = session.and_then(|s| s.upgrade())
@@ -2436,6 +2436,8 @@ fn person_write(request: &Request) -> bool {
             | Request::McpGatewayOn { .. }
             | Request::ProxyTunnelsOn { .. }
             | Request::PgGuardOn { .. }
+            | Request::SandboxSecretRequestsOn { .. }
+            | Request::SecretRequestIssuerOff { .. }
             | Request::ResumeAgents { .. }
             | Request::DenyAgent { .. }
             | Request::AgentRotateConfirm { .. }
@@ -2490,6 +2492,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::ProxyTunnelsOlder
         | Request::PgGuard
         | Request::PgGuardOlder
+        | Request::SandboxSecretRequests
+        | Request::SandboxSecretRequestsOlder
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -2553,6 +2557,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::McpGatewayOn { .. }
         | Request::ProxyTunnelsOn { .. }
         | Request::PgGuardOn { .. }
+        | Request::SandboxSecretRequestsOn { .. }
+        | Request::SecretRequestIssuerOff { .. }
         | Request::PauseAgents { .. }
         | Request::ResumeAgents { .. }
         | Request::ConfirmPresence { .. }
@@ -3724,7 +3730,7 @@ async fn handle(
             if let (Some(opening), Some(caller)) = (opens, caller) {
                 state.presence.open_window(caller, opening);
             }
-            let reply = dispatch(
+            let reply = Box::pin(dispatch(
                 state,
                 &slot,
                 &mut session,
@@ -3733,7 +3739,7 @@ async fn handle(
                 source,
                 caller,
                 behind,
-            )
+            ))
             .await;
             track(state, &mut session);
             reply
@@ -3781,6 +3787,8 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::McpGatewayOn { password, .. }
         | Request::ProxyTunnelsOn { password, .. }
         | Request::PgGuardOn { password, .. }
+        | Request::SandboxSecretRequestsOn { password, .. }
+        | Request::SecretRequestIssuerOff { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
         // Only a change that lowers the protection asks, and only the
@@ -4865,16 +4873,33 @@ async fn dispatch(
                     .as_deref()
                     .or_else(|| card.proposal.as_ref().and_then(|p| p.title.as_deref()))
                     .or(card.target_title.as_deref());
+                // ADR 0053 §5: the prompt names the sandbox an attach
+                // reaches, by its label in the verified log, never a field
+                // of the proposal.
+                let attach_to = match (input.attach_sandbox, card.sandbox.as_ref()) {
+                    (false, _) => None,
+                    (true, Some(sandbox)) if card.attach_available && sandbox.live => {
+                        Some(sandbox.label.as_str())
+                    }
+                    (true, _) => {
+                        return Err(e(ClientError::Invalid(
+                            "this request's sandbox can't get the profile now: it ended, or this is not a sandbox's request".into(),
+                        )));
+                    }
+                };
                 confirm(
                     Prompt::SecretRequestProxy {
                         agent: &card.agent,
                         title,
                         host,
+                        attach_to,
                     },
                     password,
                 )?;
             }
-            let result = u.fulfill_secret_request(card.id, &input).await.map_err(e)?;
+            let result = Box::pin(u.fulfill_secret_request(card.id, &input))
+                .await
+                .map_err(e)?;
             let mut warnings = warnings;
             warnings.extend(result.proxy_warnings.iter().cloned());
             ok(result, warnings)
@@ -5097,6 +5122,7 @@ async fn dispatch(
                     words: view.pending.then_some(view.pairing_code.as_str()),
                     inject_ask: view.inject_ask,
                     first_on_account: view.first_on_account,
+                    secret_requests: view.secret_requests_changes.then_some(view.secret_requests),
                 },
                 password,
             )?;
@@ -5229,6 +5255,60 @@ async fn dispatch(
             confirm(Prompt::PgGuardOn, password)?;
             u.turn_pg_guard_on().await.map_err(e)?;
             ok(true, warnings)
+        }
+        Request::SandboxSecretRequests => ok(
+            u.sandbox_secret_requests_state().await.map_err(e)?,
+            warnings,
+        ),
+        Request::SandboxSecretRequestsOlder => ok(
+            u.may_hold_older_than_sandbox_secret_requests().await,
+            warnings,
+        ),
+        Request::SandboxSecretRequestsOn {
+            every_device_updated,
+            password,
+        } => {
+            // As `PgGuardOn`: checked here, never taken from a sheet.
+            match u.sandbox_secret_requests_state().await.map_err(e)? {
+                None => {
+                    return Err(e(ClientError::Invalid(
+                        "this Klav server is older than sandbox secret requests (ADR 0053): update the server first".into(),
+                    )));
+                }
+                Some(true) => return ok(true, warnings),
+                Some(false) => {}
+            }
+            if !every_device_updated && u.may_hold_older_than_sandbox_secret_requests().await {
+                return Err(e(ClientError::Invalid(format!(
+                    "{}. Then confirm that every device is updated",
+                    klav_client::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS
+                ))));
+            }
+            confirm(Prompt::SandboxSecretRequestsOn, password)?;
+            u.turn_sandbox_secret_requests_on().await.map_err(e)?;
+            ok(true, warnings)
+        }
+        Request::SecretRequestIssuerOff { request, password } => {
+            let all = u.secret_requests(true).await.map_err(e)?;
+            let card =
+                klav_client::secret_requests::find_secret_request(&all, &request).map_err(e)?;
+            let prepared = u
+                .prepare_secret_request_issuer_off(card.id)
+                .await
+                .map_err(e)?;
+            let view = prepared.view();
+            // Fixed text: the issuer and the proxy as the server lists
+            // them, never a field of the proposal.
+            confirm(
+                Prompt::IssuerSecretRequestsOff {
+                    issuer: &view.issuer,
+                    proxy: &view.proxy,
+                },
+                password,
+            )?;
+            let mut warnings = warnings;
+            warnings.extend(view.warnings.iter().cloned());
+            ok(u.commit_issuer_change(prepared).await.map_err(e)?, warnings)
         }
         Request::ProxyRevoke { item, password } => {
             let prepared = u.prepare_proxy_revoke(&item).await.map_err(e)?;

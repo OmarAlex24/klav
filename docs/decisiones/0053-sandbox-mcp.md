@@ -1,6 +1,6 @@
 # 0053 · Sandbox MCP: `klav-forward mcp`, a sandbox's read-only view of its own grant, and secret requests from inside a sandbox, through the pinned channel and without vault keys
 
-- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`), 5 (the proxy's view) and 6 (`klav-forward mcp` with `sandbox_info`, the `klav-sandbox` setup lines and the skill) are done.
+- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`), 4 (`klav-client`, `klavd`, `klav-ffi`, `klav-cli`), 5 (the proxy's view) and 6 (`klav-forward mcp` with `sandbox_info`, the `klav-sandbox` setup lines and the skill) are done.
 - Date: 2026-11-29
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
 - Amends:
@@ -101,7 +101,7 @@ Agents that run inside a sandbox (Claude Code or Codex in Boat) should be able t
   1. finds the sandbox from the connection's key (`claims::bound`), never from the body;
   2. checks the account switch and the issuer's opt-in (Q3), the per-sandbox caps (Q4), and `SecretRequestProposal::validate` (`crates/klav-core/src/secret_request.rs:543`) and `ProxyProposal::validate` (`:420-490`);
   3. in `update` mode, maps `profile` to that profile's item (Q5), and refuses a profile the sandbox doesn't have with the same answer as an unknown one;
-  4. seals with `seal_secret_request` and the account identity **it pinned at pairing** (TOFU, ADR 0014 §1.4): `agent_id` in the `info` tuple is the proxy's;
+  4. seals with `seal_secret_request` and the account identity **it pinned at pairing** (TOFU, ADR 0014 §1.4): `agent_id` in the `info` tuple is the proxy's, and the sealed proposal names the sandbox (`sandbox_id`, layer 4 note in §9);
   5. posts `POST /v1/agent/secret-requests` signed as itself, with a new optional field `sandbox` (§3.2).
 - **What each party sees:**
 
@@ -202,6 +202,8 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
 | new, switch on | new | new | new | Sandbox MCP |
 
 **Note (layer 3, 2026-11-29): how the log names the sandbox.** The server never keeps the signed body of `secret_request.created` (ADR 0046 §1, so `proposal_blob` never enters the log), so `klav log verify` never re-parses `CreateSecretRequest.sandbox`, contrary to the first bullet above. The server instead writes the sandbox on the event as `sandbox_id`, attested by the server, as it writes the list of an `all` revocation. The proxy's signature covers the body digest (with `sandbox`), but a device can't recompute it. Every released verifier refuses a `secret_request.created` naming a sandbox ("names a sandbox nobody signed"), so the row "an older one left" holds as written. Layer 4 decides what the verifier accepts. Open for Omar: nothing the person's device can check binds a request to its sandbox, so a malicious server could show a card naming another sandbox of the same proxy, and an `attach_sandbox` signed on that card would follow it; the proxy still verifies the decision against the request it sent (T306).
+
+**Note (layer 4, 2026-11-29): the proposal names its sandbox.** Layer 4 closes the open point above, on the coordinating agent's brief, for Omar to confirm in review. `SecretRequestProposal` gains `sandbox_id`, the last field, omitted when absent (so every ADR 0046 proposal and vector keeps its bytes), sealed inside the `0x25` by the proxy (spec §13.14). The person's device requires it to equal the request's `sandbox_id`: `validate_for_sandbox(expected)` wants `Some(expected)`, and `validate()`, for a request that names no sandbox, refuses any. A server that shows a genuine sandbox proposal under another sandbox of the same proxy, or strips the sandbox to pass it off as the proxy's own, gets a card that refuses it as tampered, so the person never signs an `attach_sandbox` for the wrong sandbox. The limit, stated: HPKE in base mode doesn't authenticate the sender, so a server that seals a proposal of its own can name any sandbox; the proxy catches that one, since it checks the signed decision's `proposal_digest` against the proposal it sent (T306) and never attaches for a request it didn't raise. A proxy older than layer 7 raises no sandbox requests at all, so no proposal without the field exists in the wild; layer 2's vector without it is kept and is now refused. `klav log verify` accepts `sandbox_id` only on `secret_request.created` and only for a sandbox that proxy issued earlier in the chain; it checks a decision's `attach_sandbox` against that created event, and adds the attached profile to the sandbox's record. A request for a sandbox the chain shows as ended is a warning, never a failure (the server checks liveness with its own clock).
 
 ### 10. Threats (threat model §5.30)
 

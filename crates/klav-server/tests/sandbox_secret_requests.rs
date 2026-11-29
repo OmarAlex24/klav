@@ -402,6 +402,9 @@ impl World {
             urls: vec![],
             notes: (!create).then(|| title.into()),
             proxy_proposal: None,
+            // The proxy names the sandbox inside the sealed proposal too
+            // (ADR 0053 layer 4).
+            sandbox_id: sandbox,
         };
         let canonical = serde_json::to_vec(&proposal).expect("test");
         let digest = body_digest(&canonical);

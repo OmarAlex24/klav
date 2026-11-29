@@ -466,6 +466,8 @@ pub(crate) fn carries_password(request: &Request) -> bool {
         | Request::ProxyIssuerAdd { password, .. }
         | Request::ProxyIssuerRemove { password, .. }
         | Request::ProxyTunnelsOn { password, .. }
+        | Request::SandboxSecretRequestsOn { password, .. }
+        | Request::SecretRequestIssuerOff { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password, .. }
         | Request::GeneratedValue { password, .. }
@@ -1736,6 +1738,62 @@ impl DaemonEngine {
             every_device_updated,
             password: password.map(SecretText::new),
         })
+    }
+
+    /// The account's sandbox secret requests switch (ADR 0053 §9): `on` is
+    /// `None` from a server older than it, and turning it on needs «update
+    /// every device first» when the account may hold an older device or
+    /// proxy (a `klavd` older than that check says it does).
+    pub fn sandbox_secret_requests(
+        &self,
+    ) -> KlavResult<crate::proxy_grant::SandboxSecretRequestsInfo> {
+        let on: Option<bool> = self
+            .call_new::<Option<bool>>(Request::SandboxSecretRequests)?
+            .flatten();
+        let needs_update_warning = on == Some(false)
+            && self
+                .call_new::<bool>(Request::SandboxSecretRequestsOlder)?
+                .unwrap_or(true);
+        Ok(crate::proxy_grant::SandboxSecretRequestsInfo {
+            on,
+            needs_update_warning,
+        })
+    }
+
+    /// Turns the account's sandbox secret requests on (ADR 0053 §9), after
+    /// the sheet's «update every device first» when
+    /// `SandboxSecretRequestsInfo::needs_update_warning`:
+    /// `every_device_updated` is that acknowledgement, and `klavd` checks
+    /// again. Asks for Touch ID unless `password`, and unless already on.
+    /// Nothing turns it off.
+    pub fn turn_sandbox_secret_requests_on_with_password(
+        &self,
+        every_device_updated: bool,
+        password: Option<String>,
+    ) -> KlavResult<bool> {
+        self.call(Request::SandboxSecretRequestsOn {
+            every_device_updated,
+            password: password.map(SecretText::new),
+        })
+    }
+
+    /// The card's "Don't let `<issuer>`'s sandboxes ask again" (ADR 0053
+    /// §3.3, T297): `klavd` takes the issuer from the verified audit log,
+    /// asks for Touch ID (or takes the master password) naming it, and
+    /// re-signs the proxy's grant with its opt-in off. `true` when every
+    /// grant was signed. ("Stop this sandbox" is `revoke_sandbox` with the
+    /// card's `agent_id` and `sandbox_id`.)
+    pub fn stop_issuer_secret_requests_with_password(
+        &self,
+        id: String,
+        password: Option<String>,
+    ) -> KlavResult<bool> {
+        let report: klav_client::issuers::IssuerReport =
+            self.call(Request::SecretRequestIssuerOff {
+                request: id,
+                password: password.map(SecretText::new),
+            })?;
+        Ok(report.complete())
     }
 
     /// How much of the log this Mac has downloaded and verified, without

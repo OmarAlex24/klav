@@ -7,8 +7,12 @@
 
 use std::time::Duration;
 
+use klav_client::issuers::IssuerReport;
 use klav_client::ops::SecretText;
-use klav_client::secret_requests::{FulfillSecretRequest, FulfillSecretResult, SecretRequestCard};
+use klav_client::sandbox_revoke::RevokeOutcome;
+use klav_client::secret_requests::{
+    FulfillSecretRequest, FulfillSecretResult, SecretRequestCard, SecretRequestSandbox,
+};
 use klav_core::ids::SecretRequestId;
 use klav_core::model::item::ItemKind;
 use klav_core::secret_request::{ProxyProposal, SecretRequestMode};
@@ -94,6 +98,99 @@ pub(crate) async fn secret_request_cmd(ctx: &mut Ctx, cmd: SecretRequestCommand)
             ));
             Ok(())
         }
+        SecretRequestCommand::StopSandbox { id, json } => stop_sandbox(ctx, &id, json.json).await,
+        SecretRequestCommand::StopIssuer { id, json } => stop_issuer(ctx, &id, json.json).await,
+    }
+}
+
+/// The sandbox a card names, as the verified log shows it, or why the
+/// quick action can't run.
+fn card_sandbox(card: &SecretRequestCard) -> CliResult<&SecretRequestSandbox> {
+    if !card.from_sandbox() {
+        return Err(usage(format!(
+            "secret request {} is not from a sandbox",
+            card.id
+        )));
+    }
+    card.sandbox.as_ref().ok_or_else(|| {
+        CliError::Other(format!(
+            "secret request {} names a sandbox the verified audit log does not show: {}",
+            card.id,
+            card.proposal_error
+                .as_deref()
+                .unwrap_or("check `klav log verify`")
+        ))
+    })
+}
+
+/// "Stop this sandbox" (ADR 0053 §3.3): the person's revocation of the one
+/// sandbox, without presence, as `klav sandbox revoke`.
+async fn stop_sandbox(ctx: &mut Ctx, id: &str, json: bool) -> CliResult<()> {
+    let all = cards(ctx, true).await?;
+    let card = klav_client::secret_requests::find_secret_request(&all, id)?.clone();
+    let sandbox = card_sandbox(&card)?.clone();
+    let outcome: RevokeOutcome = match ctx.backend().await? {
+        Backend::Direct(u) => u.stop_secret_request_sandbox(card.id).await?,
+        Backend::Daemon(d) => {
+            call(
+                d,
+                Request::SandboxRevoke {
+                    proxy: card.agent_id,
+                    scope: sandbox.sandbox_id.to_string(),
+                },
+            )
+            .await?
+        }
+    };
+    if json {
+        return output::json(&outcome);
+    }
+    match outcome {
+        RevokeOutcome::Revoked { .. } => output::info(&format!(
+            "Stopped sandbox «{}» ({}): the server refuses it now; the proxy logs its end.",
+            sandbox.label, sandbox.sandbox_id
+        )),
+        RevokeOutcome::NotApplied { .. } => output::warn(
+            "Not applied: the server has a later revocation of this sandbox, too far ahead of this device's clock.",
+        ),
+    }
+    Ok(())
+}
+
+/// "Don't let ISSUER's sandboxes ask again" (ADR 0053 §3.3, T297): re-signs
+/// the proxy's grant with that issuer's opt-in off, with presence.
+async fn stop_issuer(ctx: &mut Ctx, id: &str, json: bool) -> CliResult<()> {
+    let all = cards(ctx, true).await?;
+    let card = klav_client::secret_requests::find_secret_request(&all, id)?.clone();
+    let sandbox = card_sandbox(&card)?.clone();
+    let report: IssuerReport = match ctx.backend().await? {
+        Backend::Direct(u) => {
+            let prepared = u.prepare_secret_request_issuer_off(card.id).await?;
+            u.commit_issuer_change(prepared).await?
+        }
+        Backend::Daemon(_) => {
+            with_presence(ctx, |password| Request::SecretRequestIssuerOff {
+                request: card.id.to_string(),
+                password,
+            })
+            .await?
+        }
+    };
+    if json {
+        output::json(&report)?;
+    } else if report.complete() {
+        output::info(&format!(
+            "The sandboxes of «{}» can no longer ask you for secrets.",
+            sandbox.issuer.as_deref().unwrap_or("the issuer")
+        ));
+    }
+    if report.complete() {
+        Ok(())
+    } else {
+        Err(CliError::Other(format!(
+            "the change is not finished: {}",
+            report.failed.as_deref().unwrap_or("run it again")
+        )))
     }
 }
 
@@ -154,6 +251,16 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
             "this secret request does not carry a proxy proposal; omit --grant-proxy",
         ));
     }
+    if args.attach_sandbox && !card.attach_available {
+        return Err(usage(match &card.sandbox {
+            None => "this secret request is not from a sandbox you can attach to; omit --attach-sandbox".to_owned(),
+            Some(s) if !s.live => format!(
+                "sandbox «{}» has ended; omit --attach-sandbox (a new sandbox gets the profile once you add it to its issuer)",
+                s.label
+            ),
+            Some(_) => "this sandbox can't get the profile now (the account's proxy is not the one that asked, or the name is taken); omit --attach-sandbox".to_owned(),
+        }));
+    }
 
     let field_name = args.field.clone().unwrap_or_else(|| proposal.field.clone());
 
@@ -198,6 +305,8 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         every_device_updated: args.every_device_updated,
         shown_words: args.words,
         proxy_credential: None,
+        proxy_profile: args.proxy_profile,
+        attach_sandbox: args.attach_sandbox,
     };
 
     let id = card.id;
@@ -254,6 +363,16 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
     if let Some(profile) = &result.proxy_profile {
         output::info(&format!("Granted credential proxy profile `{profile}`."));
     }
+    if result.attached_sandbox.is_some() {
+        let label = result
+            .card
+            .sandbox
+            .as_ref()
+            .map_or("the sandbox", |s| s.label.as_str());
+        output::info(&format!(
+            "«{label}» may use it now, until it ends (added by you for this sandbox)."
+        ));
+    }
     Ok(())
 }
 
@@ -275,16 +394,48 @@ fn card_target(card: &SecretRequestCard) -> String {
 
 fn print_card(card: &SecretRequestCard) {
     output::line(&format!(
-        "{}  {}  ({} · {})",
+        "{}  {}  ({} · {}){}",
         card.id,
         card.status.as_str(),
         card.mode.as_str(),
-        card.agent_id
+        card.agent_id,
+        if card.from_sandbox() {
+            "  [From a sandbox]"
+        } else {
+            ""
+        }
     ));
-    output::line(&format!(
-        "  agent:   «{}» (name set by the agent)",
-        card.agent
-    ));
+    if card.from_sandbox() {
+        match &card.sandbox {
+            Some(s) => {
+                output::line(&format!(
+                    "  sandbox: «{}» (a sandbox started by «{}», according to the proxy) · {}",
+                    s.label,
+                    s.issuer
+                        .as_deref()
+                        .unwrap_or("an issuer the server no longer lists"),
+                    s.sandbox_id
+                ));
+                if !s.live {
+                    output::warn(
+                        "This sandbox has ended: you can still save the item, but not attach the profile to it.",
+                    );
+                }
+            }
+            None => {
+                output::warn("This request names a sandbox the verified audit log does not show.")
+            }
+        }
+        output::line(&format!(
+            "  proxy:   «{}» asks on the sandbox's behalf",
+            card.agent
+        ));
+    } else {
+        output::line(&format!(
+            "  agent:   «{}» (name set by the agent)",
+            card.agent
+        ));
+    }
     output::line(&format!(
         "  reason:  {} (according to the agent)",
         card.reason
@@ -388,18 +539,50 @@ fn print_card(card: &SecretRequestCard) {
             if let Some(rate) = pp.rate_per_minute {
                 output::line(&format!("    rate:     {rate}/min"));
             }
+            if card.proxy_profile_taken {
+                output::warn(&format!(
+                    "Your credential proxy already has a profile named `{}`: a sandbox can't take it (T300). {}",
+                    pp.profile,
+                    match &card.proxy_profile_suggested {
+                        Some(s) => format!(
+                            "--grant-proxy grants it as `{s}` (or pick another with --proxy-profile)."
+                        ),
+                        None => "Pick a free name with --proxy-profile.".to_owned(),
+                    }
+                ));
+                if !card.proxy_issuers_keeping.is_empty() {
+                    output::line(&format!(
+                        "    `{}` is used by the sandboxes of: {}",
+                        pp.profile,
+                        card.proxy_issuers_keeping.join(", ")
+                    ));
+                }
+            }
+            if card.attach_available {
+                output::line(&format!(
+                    "    attach:   off by default; pass --attach-sandbox to let «{}» use it now, until it ends",
+                    card.sandbox
+                        .as_ref()
+                        .map_or("the sandbox", |s| s.label.as_str())
+                ));
+            }
         }
     }
     if let Some(decision) = &card.decision {
         output::line(&format!(
-            "  decision: {} (in_grant: {}{})",
+            "  decision: {} (in_grant: {}{}{})",
             decision.status.as_str(),
             decision.in_grant,
             decision
                 .proxy_profile
                 .as_deref()
                 .map(|p| format!(", proxy_profile: {p}"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if decision.attach_sandbox.is_some() {
+                ", attached to the sandbox"
+            } else {
+                ""
+            }
         ));
     }
 }

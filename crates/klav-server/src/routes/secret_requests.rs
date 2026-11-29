@@ -1323,6 +1323,7 @@ mod tests {
                 urls: vec![],
                 notes: None,
                 proxy_proposal: None,
+                sandbox_id: None,
             };
             proposal.validate().unwrap();
             let canonical = serde_json::to_vec(&proposal).unwrap();
@@ -1883,6 +1884,7 @@ mod tests {
                 path_prefixes: vec!["/v1".into()],
                 rate_per_minute: Some(60),
             }),
+            sandbox_id: None,
         };
         proposal.validate().unwrap();
         let canonical = serde_json::to_vec(&proposal).unwrap();

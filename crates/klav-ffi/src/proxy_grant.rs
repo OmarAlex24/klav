@@ -67,6 +67,15 @@ pub struct ProxyTunnelsInfo {
     pub needs_update_warning: bool,
 }
 
+/// The account's sandbox secret requests switch (ADR 0053 §9).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SandboxSecretRequestsInfo {
+    /// `None`: the server is older than sandbox secret requests.
+    pub on: Option<bool>,
+    /// Turning it on needs «update every device first».
+    pub needs_update_warning: bool,
+}
+
 /// A tunnel host as the sheet shows it (ADR 0052 §2, T287).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TunnelHostInfo {

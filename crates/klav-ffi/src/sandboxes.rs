@@ -185,6 +185,9 @@ pub struct SandboxInfo {
     pub connected: Option<bool>,
     /// Per the same heartbeat: the proxy's last word from it (proxy clock).
     pub last_seen_ms: Option<i64>,
+    /// Profiles the person attached to it from a secret request's card
+    /// (ADR 0053 §5), shown "added by you for this sandbox".
+    pub attached_profiles: Vec<String>,
 }
 
 /// The account's proxy, as this device sees it.
@@ -349,6 +352,7 @@ fn sandbox_info(r: SandboxRow, now: i64) -> SandboxInfo {
         revoked_by_person_ms: r.revoked_by_person_at,
         connected: r.connected,
         last_seen_ms: r.last_seen_at,
+        attached_profiles: r.attached.into_iter().map(|a| a.profile).collect(),
     }
 }
 
@@ -499,6 +503,7 @@ mod tests {
             proxy_revoked_at: None,
             connected: None,
             last_seen_at: None,
+            attached: Vec::new(),
         };
         let list = SandboxList {
             proxy: Some(ProxyView {
@@ -583,6 +588,7 @@ mod tests {
             proxy_revoked_at: Some(4),
             connected: None,
             last_seen_at: None,
+            attached: Vec::new(),
         };
         for (r, now, want) in [
             (row(true, true), 50, SandboxStatusInfo::Revoking),
@@ -655,6 +661,7 @@ mod tests {
             proxy_revoked_at: None,
             connected: None,
             last_seen_at: None,
+            attached: Vec::new(),
         };
         let active = SandboxRow {
             status: SandboxStatus::Active,

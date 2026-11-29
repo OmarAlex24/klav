@@ -539,11 +539,43 @@ pub struct SecretRequestProposal {
     /// Optional `klav-proxy` profile proposal for a sandbox credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_proposal: Option<ProxyProposal>,
+    /// The sandbox this proposal was raised for, written by the credential
+    /// proxy that seals it on that sandbox's behalf (ADR 0053 §3.1, §9 note
+    /// of layer 4). Sealed with the rest, so the server can't move a
+    /// genuine proposal to another sandbox or pass a sandbox's off as a
+    /// local agent's: the person's device checks it equals the request's
+    /// `sandbox_id` ([`Self::validate_for_sandbox`]). Absent on every other
+    /// proposal, so ADR 0046's bytes don't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_id: Option<SandboxId>,
 }
 
 impl SecretRequestProposal {
-    /// Checks every invariant of the proposal before sealing or displaying.
+    /// Checks every invariant of the proposal before sealing or displaying,
+    /// for a request that names no sandbox (ADR 0046). A proposal that
+    /// names one fails here: only [`Self::validate_for_sandbox`], given the
+    /// request's sandbox, accepts it, so a reader that doesn't know which
+    /// sandbox asked fails closed.
     pub fn validate(&self) -> Result<(), SecretRequestError> {
+        if self.sandbox_id.is_some() {
+            return Err(SecretRequestError::Proposal(
+                "this proposal names a sandbox, but the request names none",
+            ));
+        }
+        self.validate_base()
+    }
+
+    /// [`Self::validate`] for the request whose `sandbox_id` is `sandbox`
+    /// when there is one ([`Self::validate_for_sandbox`]), else for one
+    /// that names none.
+    pub fn validate_for(&self, sandbox: Option<SandboxId>) -> Result<(), SecretRequestError> {
+        match sandbox {
+            Some(sandbox) => self.validate_for_sandbox(sandbox),
+            None => self.validate(),
+        }
+    }
+
+    fn validate_base(&self) -> Result<(), SecretRequestError> {
         if self.v != SECRET_REQUEST_FORMAT_VERSION {
             return Err(SecretRequestError::Version(self.v));
         }
@@ -640,12 +672,31 @@ impl SecretRequestProposal {
     }
 
     /// [`Self::validate`] for a proposal a credential proxy seals on behalf
-    /// of one of its sandboxes (ADR 0053 §3.1, §11 n.º 4): a sandbox knows
-    /// no vault or project, so `vault_id` and `project_id` are omitted, and
-    /// the person's picker starts at their default. In `update` mode the
-    /// proxy fills `target_item_id` from the sandbox's own profile (Q5).
-    pub fn validate_for_sandbox(&self) -> Result<(), SecretRequestError> {
-        self.validate()?;
+    /// of one of its sandboxes (ADR 0053 §3.1, §11 n.º 4), for the request
+    /// whose `sandbox_id` is `expected`:
+    ///
+    /// * the proposal names that same sandbox (`sandbox_id`), so a server
+    ///   can't show a genuine proposal under another sandbox of the proxy,
+    ///   nor strip the sandbox to pass it off as the proxy's own (layer 4);
+    /// * a sandbox knows no vault or project, so `vault_id` and
+    ///   `project_id` are omitted, and the person's picker starts at their
+    ///   default. In `update` mode the proxy fills `target_item_id` from
+    ///   the sandbox's own profile (Q5).
+    pub fn validate_for_sandbox(&self, expected: SandboxId) -> Result<(), SecretRequestError> {
+        match self.sandbox_id {
+            Some(named) if named == expected => {}
+            Some(_) => {
+                return Err(SecretRequestError::Proposal(
+                    "this proposal names another sandbox than the request",
+                ));
+            }
+            None => {
+                return Err(SecretRequestError::Proposal(
+                    "a sandbox's proposal names its sandbox (`sandbox_id`)",
+                ));
+            }
+        }
+        self.validate_base()?;
         if self.vault_id.is_some() || self.project_id.is_some() {
             return Err(SecretRequestError::Proposal(
                 "a sandbox's proposal omits `vault_id` and `project_id`",
@@ -836,6 +887,7 @@ mod tests {
             urls: Vec::new(),
             notes: Some("Used by voz.mjs\nto generate narration".into()),
             proxy_proposal: Some(sample_proxy()),
+            sandbox_id: None,
         }
     }
 
@@ -859,6 +911,7 @@ mod tests {
             urls: Vec::new(),
             notes: None,
             proxy_proposal: None,
+            sandbox_id: None,
         };
         update.validate().expect("valid update");
     }
@@ -944,6 +997,7 @@ mod tests {
             urls: Vec::new(),
             notes: None,
             proxy_proposal: None,
+            sandbox_id: None,
         };
         assert!(update_with_title.validate().is_err());
 
@@ -1118,13 +1172,15 @@ mod tests {
 
     #[test]
     fn a_sandbox_proposal_names_no_vault_or_project() {
+        let sandbox = SandboxId::generate();
         let mut proposal = sample_create();
-        assert!(proposal.validate_for_sandbox().is_err());
+        proposal.sandbox_id = Some(sandbox);
+        assert!(proposal.validate_for_sandbox(sandbox).is_err());
         proposal.project_id = None;
-        assert!(proposal.validate_for_sandbox().is_err());
+        assert!(proposal.validate_for_sandbox(sandbox).is_err());
         proposal.vault_id = None;
         proposal
-            .validate_for_sandbox()
+            .validate_for_sandbox(sandbox)
             .expect("valid sandbox create");
 
         // `update` by the proxy's mapping of the sandbox's profile (Q5).
@@ -1143,12 +1199,53 @@ mod tests {
             urls: Vec::new(),
             notes: None,
             proxy_proposal: None,
+            sandbox_id: Some(sandbox),
         };
-        update.validate_for_sandbox().expect("valid sandbox update");
+        update
+            .validate_for_sandbox(sandbox)
+            .expect("valid sandbox update");
         // Everything `validate` refuses is still refused.
         let mut bad = update;
         bad.title = Some("Fake Bank".into());
-        assert!(bad.validate_for_sandbox().is_err());
+        assert!(bad.validate_for_sandbox(sandbox).is_err());
+    }
+
+    /// ADR 0053 layer 4: the sealed proposal names the sandbox it was
+    /// raised for, and the device checks it against the request's, so a
+    /// server can neither move a sandbox's proposal to another sandbox nor
+    /// strip the sandbox to pass it off as a local agent's.
+    #[test]
+    fn a_sandbox_proposal_is_bound_to_the_requests_sandbox() {
+        let sandbox = SandboxId::generate();
+        let mut proposal = sample_create();
+        proposal.vault_id = None;
+        proposal.project_id = None;
+        proposal.sandbox_id = Some(sandbox);
+        proposal
+            .validate_for(Some(sandbox))
+            .expect("the request's own sandbox");
+        // Another sandbox of the same proxy.
+        assert!(
+            proposal
+                .validate_for_sandbox(SandboxId::generate())
+                .is_err()
+        );
+        assert!(proposal.validate_for(Some(SandboxId::generate())).is_err());
+        // The request names no sandbox: the server stripped it.
+        assert!(proposal.validate().is_err());
+        assert!(proposal.validate_for(None).is_err());
+        // The proposal names none, but the request does: refused too.
+        let mut unbound = proposal.clone();
+        unbound.sandbox_id = None;
+        assert!(unbound.validate_for_sandbox(sandbox).is_err());
+        unbound
+            .validate()
+            .expect("reads as a request with no sandbox");
+        // Absent, it is not written, so ADR 0046's bytes don't change.
+        let json = serde_json::to_string(&unbound).expect("json");
+        assert!(!json.contains("sandbox_id"));
+        let json = serde_json::to_string(&proposal).expect("json");
+        assert!(json.ends_with(&format!(",\"sandbox_id\":\"{sandbox}\"}}")));
     }
 
     #[test]

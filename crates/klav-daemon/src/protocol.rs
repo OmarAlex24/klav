@@ -618,6 +618,32 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
     },
+    /// The account's `sandbox_secret_requests` switch (ADR 0053 §9): `true`
+    /// or `false`, or `null` from a server older than it.
+    SandboxSecretRequests,
+    /// Whether turning sandbox secret requests on needs the person's word
+    /// that every device and the proxy are updated: as `pg_guard_older`.
+    SandboxSecretRequestsOlder,
+    /// Turns the account's `sandbox_secret_requests` switch on (ADR 0053
+    /// §9), as `pg_guard_on`. Nothing turns it off. Answer: `true`.
+    SandboxSecretRequestsOn {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every_device_updated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// The card's "Don't let `<issuer>`'s sandboxes ask again" (ADR 0053
+    /// §3.3, T297): re-signs the proxy's grant with the opt-in of the issuer
+    /// whose sandbox raised `request` turned off. The issuer comes from the
+    /// verified audit log. Asks for presence, with the issuer's name.
+    /// Answer: [`klav_client::issuers::IssuerReport`]. ("Stop this
+    /// sandbox" is `sandbox_revoke` with the card's proxy and sandbox.)
+    SecretRequestIssuerOff {
+        /// Request ID or unique prefix.
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
     /// Takes `item` away from the account's proxy and changes its key
     /// (ADR 0036 §18). Asks for presence.
     ProxyRevoke {
@@ -2039,6 +2065,49 @@ mod tests {
         let all = line(serde_json::json!({"op": "sandbox_revoke", "proxy": proxy, "scope": "all"}))
             .expect("with its scope");
         assert!(matches!(all.request, Request::SandboxRevoke { scope, .. } if scope == "all"));
+    }
+
+    /// ADR 0053 layer 4: the switch, its "update every device" check, its
+    /// turning on and the card's "Don't let `<issuer>`'s sandboxes ask
+    /// again" are their own ops; a fulfillment's `attach_sandbox` and
+    /// `proxy_profile` are omitted when unset, so an older `klavd` (which
+    /// rejects unknown fields) reads every fulfillment it read before.
+    #[test]
+    fn sandbox_secret_request_ops_have_their_own_names() {
+        let line = |request: serde_json::Value| {
+            serde_json::from_value::<RequestEnvelope>(serde_json::json!({
+                "v": PROTOCOL_VERSION, "id": 1, "request": request,
+            }))
+            .expect("parses")
+            .request
+        };
+        assert!(matches!(
+            line(serde_json::json!({"op": "sandbox_secret_requests"})),
+            Request::SandboxSecretRequests
+        ));
+        assert!(matches!(
+            line(serde_json::json!({"op": "sandbox_secret_requests_older"})),
+            Request::SandboxSecretRequestsOlder
+        ));
+        assert!(matches!(
+            line(
+                serde_json::json!({"op": "sandbox_secret_requests_on", "every_device_updated": true})
+            ),
+            Request::SandboxSecretRequestsOn {
+                every_device_updated: true,
+                password: None
+            }
+        ));
+        assert!(matches!(
+            line(serde_json::json!({"op": "secret_request_issuer_off", "request": "abc"})),
+            Request::SecretRequestIssuerOff { request, password: None } if request == "abc"
+        ));
+        let input: klav_client::secret_requests::FulfillSecretRequest =
+            serde_json::from_value(serde_json::json!({"digest": "00", "secret": "x"}))
+                .expect("an older client's fulfillment");
+        assert!(!input.attach_sandbox && input.proxy_profile.is_none());
+        let back = serde_json::to_value(&input).expect("json");
+        assert!(back.get("attach_sandbox").is_none() && back.get("proxy_profile").is_none());
     }
 
     /// The flagged list is its own op: an older `klavd` cannot take it for

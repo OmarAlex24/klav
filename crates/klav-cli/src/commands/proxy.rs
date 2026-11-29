@@ -22,8 +22,8 @@ use super::agent::{with_presence, with_presence_skipping};
 use crate::backend::{Backend, call};
 use crate::cli::{
     ProxyCloudCommand, ProxyCommand, ProxyGrantArgs, ProxyIssuerAddArgs, ProxyIssuerCommand,
-    ProxyIssuerRemoveArgs, ProxyPgGuardCommand, ProxyRevokeArgs, ProxyTunnelsCommand,
-    ProxyTunnelsEnableArgs, ProxyUseArgs, ProxyUseMode,
+    ProxyIssuerRemoveArgs, ProxyPgGuardCommand, ProxyRevokeArgs, ProxySandboxSecretRequestsCommand,
+    ProxyTunnelsCommand, ProxyTunnelsEnableArgs, ProxyUseArgs, ProxyUseMode,
 };
 use crate::context::Ctx;
 use crate::error::{CliError, CliResult, EXIT_SECURITY, usage};
@@ -78,7 +78,102 @@ pub(crate) async fn proxy_cmd(ctx: &mut Ctx, cmd: ProxyCommand) -> CliResult<()>
         ProxyCommand::PgGuard(ProxyPgGuardCommand::Enable(args)) => {
             pg_guard_enable(ctx, args).await
         }
+        ProxyCommand::SandboxSecretRequests(ProxySandboxSecretRequestsCommand::Status(flag)) => {
+            sandbox_secret_requests_status(ctx, flag.json).await
+        }
+        ProxyCommand::SandboxSecretRequests(ProxySandboxSecretRequestsCommand::Enable(args)) => {
+            sandbox_secret_requests_enable(ctx, args).await
+        }
     }
+}
+
+/// The account's `sandbox_secret_requests` switch: `Some(on)`, or `None`
+/// from a server older than it.
+async fn sandbox_secret_requests_state(ctx: &mut Ctx) -> CliResult<Option<bool>> {
+    Ok(match ctx.backend().await? {
+        Backend::Direct(u) => u.sandbox_secret_requests_state().await?,
+        Backend::Daemon(d) => call(d, Request::SandboxSecretRequests)
+            .await
+            .map_err(older_klavd)?,
+    })
+}
+
+/// `klav proxy sandbox-secret-requests status` (ADR 0053 §9).
+async fn sandbox_secret_requests_status(ctx: &mut Ctx, json: bool) -> CliResult<()> {
+    let state = sandbox_secret_requests_state(ctx).await?;
+    if json {
+        return output::json(&serde_json::json!({ "sandbox_secret_requests": state }));
+    }
+    output::line(sandbox_secret_requests_line(state));
+    Ok(())
+}
+
+fn sandbox_secret_requests_line(state: Option<bool>) -> &'static str {
+    match state {
+        Some(true) => {
+            "Secret requests from sandboxes: on (it can't be turned off). Each issuer opts in with `klav proxy issuer add … --secret-requests`"
+        }
+        Some(false) => {
+            "Secret requests from sandboxes: off. `klav proxy issuer add … --secret-requests` or `klav proxy sandbox-secret-requests enable` turns them on"
+        }
+        None => "Secret requests from sandboxes: this Klav server is older than them (ADR 0053)",
+    }
+}
+
+/// `klav proxy sandbox-secret-requests enable` (ADR 0053 §9), as `pg-guard
+/// enable`.
+async fn sandbox_secret_requests_enable(
+    ctx: &mut Ctx,
+    args: ProxyTunnelsEnableArgs,
+) -> CliResult<()> {
+    use klav_client::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS;
+    match sandbox_secret_requests_state(ctx).await? {
+        None => {
+            return Err(CliError::Other(
+                "this Klav server is older than sandbox secret requests (ADR 0053): update the server first".into(),
+            ));
+        }
+        Some(true) => {
+            if args.json.json {
+                return output::json(&serde_json::json!({ "sandbox_secret_requests": true }));
+            }
+            output::info("Secret requests from sandboxes are already on.");
+            return Ok(());
+        }
+        Some(false) => {}
+    }
+    let older = match ctx.backend().await? {
+        Backend::Direct(u) => u.may_hold_older_than_sandbox_secret_requests().await,
+        Backend::Daemon(d) => call::<bool>(d, Request::SandboxSecretRequestsOlder)
+            .await
+            .unwrap_or(true),
+    };
+    if older {
+        output::warn(OLDER_CLIENTS_SANDBOX_REQUESTS);
+        if !args.every_device_updated {
+            return Err(usage(
+                "update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated",
+            ));
+        }
+    }
+    let on: bool = match ctx.backend().await? {
+        Backend::Direct(u) => {
+            u.turn_sandbox_secret_requests_on()
+                .await?
+                .sandbox_secret_requests
+        }
+        Backend::Daemon(_) => with_presence(ctx, |password| Request::SandboxSecretRequestsOn {
+            every_device_updated: args.every_device_updated,
+            password,
+        })
+        .await
+        .map_err(older_klavd)?,
+    };
+    if args.json.json {
+        return output::json(&serde_json::json!({ "sandbox_secret_requests": on }));
+    }
+    output::info(sandbox_secret_requests_line(Some(on)));
+    Ok(())
 }
 
 /// The account's `pg_guard` switch: `Some(on)`, or `None` from a server
@@ -564,6 +659,13 @@ async fn issuer_add(ctx: &mut Ctx, args: ProxyIssuerAddArgs) -> CliResult<()> {
         max_ttl_secs: args.max_ttl.map(|d| d.as_secs()),
         max_live: args.max_live,
         inject_ask: args.inject_ask,
+        secret_requests: if args.secret_requests {
+            Some(true)
+        } else if args.no_secret_requests {
+            Some(false)
+        } else {
+            None
+        },
     };
     let preview: IssuerChangeView = match ctx.backend().await? {
         Backend::Direct(u) => u.preview_issuer_add(&args.agent, &spec).await?,
@@ -593,6 +695,11 @@ async fn issuer_add(ctx: &mut Ctx, args: ProxyIssuerAddArgs) -> CliResult<()> {
         return Err(usage(format!(
             "this is the account's first sandbox issuer: update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated{words}",
         )));
+    }
+    if preview.sandbox_secret_requests_first && !args.every_device_updated {
+        return Err(usage(
+            "this lets sandboxes ask you for secrets for the first time: update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated",
+        ));
     }
     let words = if preview.pending {
         Some(confirm_agent_words(
@@ -707,6 +814,15 @@ fn issuer_lines(view: &IssuerChangeView) -> Vec<String> {
     if view.inject_ask {
         lines.push("  inject         each `inject` of it asks you first".into());
     }
+    lines.push(format!(
+        "  secrets        {}",
+        match (view.secret_requests, view.secret_requests_changes) {
+            (true, true) => "its sandboxes may ask you for secrets (new)",
+            (true, false) => "its sandboxes may ask you for secrets",
+            (false, true) => "its sandboxes can no longer ask you for secrets",
+            (false, false) => "its sandboxes can't ask you for secrets (--secret-requests)",
+        }
+    ));
     if view.pending {
         lines.push(format!(
             "It is pending: this approves it, with no projects. Its words are:\n\n    {}\n",
