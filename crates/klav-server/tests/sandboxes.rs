@@ -19,8 +19,8 @@ use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
 };
 use klav_proto::agent::{
-    GRANT_PAYLOAD_VERSION_SANDBOXES, GrantPayload, IssuerGrant, ProxyProfile, SandboxIssuer,
-    SandboxProxy, SignedGrant,
+    GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS, GRANT_PAYLOAD_VERSION_SANDBOXES, GrantPayload,
+    IssuerGrant, ProxyProfile, SandboxIssuer, SandboxProxy, SignedGrant,
 };
 use klav_proto::audit::{AuditEvent, AuditPage};
 use klav_proto::sandbox::{
@@ -214,6 +214,7 @@ impl World {
                 profiles: vec!["railway".into()],
                 max_ttl_secs: 3600,
                 max_live,
+                secret_requests: false,
             }],
             ..self.proxy_v2.clone()
         };
@@ -404,6 +405,54 @@ async fn code(res: reqwest::Response) -> (StatusCode, ErrorCode) {
     let status = res.status();
     let body: ErrorBody = res.json().await.expect("error body");
     (status, body.error)
+}
+
+/// ADR 0053 §9: a `v: 6` grant (an issuer whose sandboxes may request
+/// secrets) waits for the account's `sandbox_secret_requests` switch, which
+/// no server has before ADR 0053 layer 3; the same opt-in in a `v: 3` grant
+/// fails the format check.
+#[tokio::test]
+async fn an_issuer_opt_in_waits_for_the_sandbox_secret_requests_switch() {
+    let w = world().await;
+    w.make_issuer(1, 3).await;
+    let opt_in = |v: u32| GrantPayload {
+        v,
+        version: 3,
+        issued_at: now_ms(),
+        issuers: vec![SandboxIssuer {
+            agent_id: w.issuer.id,
+            public_identity: Blob::new(w.issuer.keys.public().encode().to_vec()),
+            profiles: vec!["railway".into()],
+            max_ttl_secs: 3600,
+            max_live: 3,
+            secret_requests: true,
+        }],
+        ..w.proxy_v2.clone()
+    };
+    let v6 = opt_in(GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS);
+    v6.check_format().expect("a well-formed v6 grant");
+    let res = w
+        .server
+        .post_grant(
+            &w.ana,
+            &w.proxy,
+            &TestServer::sign_payload(&w.ana, &w.proxy, &v6),
+        )
+        .await;
+    assert_eq!(
+        code(res).await,
+        (StatusCode::BAD_REQUEST, ErrorCode::SandboxSecretRequestsOff)
+    );
+    let v3 = opt_in(GRANT_PAYLOAD_VERSION_SANDBOXES);
+    let res = w
+        .server
+        .post_grant(
+            &w.ana,
+            &w.proxy,
+            &TestServer::sign_payload(&w.ana, &w.proxy, &v3),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -815,6 +864,7 @@ async fn an_issuer_listed_but_not_active_or_not_naming_the_proxy_is_refused() {
             profiles: vec!["railway".into()],
             max_ttl_secs: 3600,
             max_live: 3,
+            secret_requests: false,
         }],
         ..w.proxy_v2.clone()
     };

@@ -3,7 +3,7 @@
 //! HPKE-encrypted proposal metadata (never a secret value). The person enters
 //! the value on their own device and signs a [`klav_core::secret_request::SecretRequestDecision`].
 
-use klav_core::ids::{AgentId, ItemId, SecretRequestId};
+use klav_core::ids::{AgentId, ItemId, SandboxId, SecretRequestId};
 use klav_core::secret_request::SecretRequestMode;
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +76,12 @@ pub struct CreateSecretRequest {
     pub proposal_digest: Blob,
     /// Proposal sealed with HPKE to the account's X25519 identity (kind `0x25`).
     pub proposal_blob: Blob,
+    /// The live sandbox a credential proxy asks for (ADR 0053 §3.2). Only a
+    /// proxy sends it, never for itself, and only while the account's
+    /// `sandbox_secret_requests` switch is on. Omitted when absent, so ADR
+    /// 0046's bytes don't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxId>,
 }
 
 /// `POST /v1/agent/secret-requests` → `202`.
@@ -124,7 +130,24 @@ pub struct SecretRequestInfo {
     /// Account Ed25519 signature over the decision (spec §13.14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Blob>,
+    /// The sandbox the asking credential proxy named (ADR 0053 §3.2).
+    /// Absent for every other request. This struct accepts unknown fields,
+    /// so an older reader ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_id: Option<SandboxId>,
+    /// The sandbox's label as the proxy signed it in `sandbox.issued`, the
+    /// server's copy: a device shows the one from its verified chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_label: Option<String>,
 }
+
+/// Most pending secret requests one sandbox may hold (ADR 0053 §7, Q4).
+pub const MAX_PENDING_SANDBOX_SECRET_REQUESTS: i64 = 2;
+/// Most pending secret requests one credential proxy may hold across its
+/// sandboxes (ADR 0053 §7, Q4).
+pub const MAX_PENDING_PROXY_SECRET_REQUESTS: i64 = 10;
+/// Most secret requests one sandbox may create per hour (ADR 0053 §7, Q4).
+pub const MAX_SANDBOX_SECRET_REQUESTS_PER_HOUR: i64 = 6;
 
 /// `GET /v1/secret-requests`: the account's secret requests, newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,5 +187,57 @@ mod tests {
             );
         }
         assert_eq!(SecretRequestState::parse("other"), None);
+    }
+
+    /// ADR 0053 §3.2: the new fields are omitted when absent, so ADR 0046's
+    /// bytes don't change, and an older `SecretRequestInfo` reader (which
+    /// accepts unknown fields) reads a sandbox's request.
+    #[test]
+    fn sandbox_fields_are_omitted_when_absent_and_read_when_present() {
+        let create = CreateSecretRequest {
+            id: SecretRequestId::generate(),
+            mode: SecretRequestMode::Create,
+            target_item_id: None,
+            reason: "deploy".into(),
+            proposal_digest: Blob::from(vec![0u8; 32]),
+            proposal_blob: Blob::from(vec![1u8; 60]),
+            sandbox: None,
+        };
+        let text = serde_json::to_string(&create).unwrap();
+        assert!(!text.contains("sandbox"));
+        let with = CreateSecretRequest {
+            sandbox: Some(SandboxId::generate()),
+            ..create
+        };
+        let back: CreateSecretRequest =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
+
+        let info = SecretRequestInfo {
+            id: SecretRequestId::generate(),
+            agent_id: AgentId::generate(),
+            agent_name: "proxy".into(),
+            mode: SecretRequestMode::Create,
+            target_item_id: None,
+            reason: "deploy".into(),
+            proposal_digest: Blob::from(vec![0u8; 32]),
+            proposal_blob: None,
+            status: SecretRequestState::Pending,
+            created_at: 1,
+            expires_at: 2,
+            decided_at: None,
+            decision: None,
+            signature: None,
+            sandbox_id: None,
+            sandbox_label: None,
+        };
+        let text = serde_json::to_string(&info).unwrap();
+        assert!(!text.contains("sandbox"));
+        let mut value = serde_json::to_value(&info).unwrap();
+        value["sandbox_id"] = serde_json::json!(SandboxId::generate());
+        value["sandbox_label"] = serde_json::json!("ci-runner");
+        value["a_field_from_a_later_server"] = serde_json::json!(true);
+        let read: SecretRequestInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(read.sandbox_label.as_deref(), Some("ci-runner"));
     }
 }

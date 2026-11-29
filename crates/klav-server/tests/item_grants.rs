@@ -1227,6 +1227,7 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
         profiles: vec!["railway".into()],
         max_ttl_secs: 3600,
         max_live: 3,
+        secret_requests: false,
     };
     let proxy_with = |issuer: &TestAgent| GrantPayload {
         v: GRANT_PAYLOAD_VERSION_SANDBOXES,

@@ -374,6 +374,13 @@ async fn check_grant(
     {
         return Err(ApiError::pg_guard_off());
     }
+    // A grant whose issuer lets its sandboxes request secrets (`v: 6`, ADR
+    // 0053 §9) only while the account's `sandbox_secret_requests` switch is
+    // on, which no server has before ADR 0053 layer 3: an older device
+    // can't read it.
+    if payload.uses_sandbox_secret_requests() {
+        return Err(ApiError::sandbox_secret_requests_off());
+    }
     // A grant that uses tunnels (`v: 5`, ADR 0052 §10) only while the
     // account's switch is on: an older device can't read it, and the person
     // turns the switch on only after updating every device.
@@ -833,6 +840,9 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         mcp_gateway,
         proxy_tunnels,
         pg_guard,
+        // ADR 0053 §9: the switch arrives with layer 3; until then it is
+        // off, and off is absent.
+        sandbox_secret_requests: None,
         hosted_proxy,
     }))
 }

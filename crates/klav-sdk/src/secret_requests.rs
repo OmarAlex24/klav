@@ -142,6 +142,7 @@ impl Agent {
             reason: reason.trim().to_owned(),
             proposal_digest: Blob::new(digest.to_vec()),
             proposal_blob: Blob::new(blob),
+            sandbox: None,
         };
         let pending: PendingSecretRequest = self
             .call(Method::POST, "/v1/agent/secret-requests", Some(&req))
@@ -500,6 +501,8 @@ mod tests {
             decided_at: Some(decided_at),
             decision: Some(Blob::new(bytes)),
             signature: Some(Blob::new(sig.to_bytes().to_vec())),
+            sandbox_id: None,
+            sandbox_label: None,
         }
     }
 
@@ -521,6 +524,7 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: Some("stripe".into()),
+            attach_sandbox: None,
         };
         let info = signed_info(
             &account,
@@ -574,6 +578,7 @@ mod tests {
             item_id: None,
             field: None,
             proxy_profile: None,
+            attach_sandbox: None,
         };
         let denied_info = signed_info(&account, agent, digest, &denied, SecretRequestState::Denied);
         assert_eq!(

@@ -129,6 +129,7 @@ impl World {
                 reason: reason.into(),
                 proposal_digest: Blob::new(digest.to_vec()),
                 proposal_blob: Blob::new(blob),
+                sandbox: None,
             },
             digest,
         )
@@ -232,6 +233,7 @@ async fn create_decide_fulfill_clears_blob_and_audits() {
         item_id: Some(created_item),
         field: Some("api_key".into()),
         proxy_profile: None,
+        attach_sandbox: None,
     };
     let decide_req = w.sign_decision(id, &digest, &decision, decided_at);
     let res = w

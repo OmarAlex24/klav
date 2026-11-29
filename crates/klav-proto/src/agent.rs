@@ -201,6 +201,11 @@ pub const GRANT_PAYLOAD_VERSION_MCP: u32 = 4;
 /// `sql_classes`. A superset of version 4. Older runtimes and servers
 /// reject it: they fail closed.
 pub const GRANT_PAYLOAD_VERSION_TUNNELS: u32 = 5;
+/// Version of the grant payload with sandbox secret requests (ADR 0053
+/// §9, Q3 (a)): an issuer with `secret_requests` on the credential proxy's
+/// grant. A superset of version 5. Older runtimes and servers reject it:
+/// they fail closed.
+pub const GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS: u32 = 6;
 
 /// What an agent may do (the signed part of a grant).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +309,12 @@ pub struct SandboxIssuer {
     pub max_ttl_secs: u64,
     /// Most of its sandboxes alive at once.
     pub max_live: u32,
+    /// Whether its sandboxes may ask the person for a secret through the
+    /// proxy (ADR 0053 §3.2, Q3 (a)): the issuer opt-in, off by default.
+    /// Written only when `true` (`v: 6`), so every grant without it keeps
+    /// its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret_requests: bool,
 }
 
 /// A profile's name: 1 to [`MAX_PROFILE_NAME`] lower-case letters, digits
@@ -986,6 +997,12 @@ impl GrantPayload {
         if self.v < GRANT_PAYLOAD_VERSION_TUNNELS && self.uses_pg() {
             return Err("a grant with Postgres profiles or SQL rules must be version 5".into());
         }
+        if self.v < GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS && self.uses_sandbox_secret_requests() {
+            return Err(
+                "a grant with an issuer whose sandboxes may request secrets must be version 6"
+                    .into(),
+            );
+        }
         match self.v {
             GRANT_PAYLOAD_VERSION => {
                 if !self.items.is_empty() || !self.profiles.is_empty() || self.policy.needs_v2() {
@@ -1030,6 +1047,15 @@ impl GrantPayload {
                 if !self.uses_tunnels() && !self.uses_pg() {
                     return Err(
                         "a version 5 grant carries tunnel profiles, upgrade rules, Postgres profiles or SQL rules"
+                            .into(),
+                    );
+                }
+                self.check_sandboxes()?;
+            }
+            GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS => {
+                if !self.uses_sandbox_secret_requests() {
+                    return Err(
+                        "a version 6 grant carries an issuer whose sandboxes may request secrets"
                             .into(),
                     );
                 }
@@ -1127,6 +1153,13 @@ impl GrantPayload {
         self.check_mcp()?;
         self.check_tunnels()?;
         self.check_pg()
+    }
+
+    /// Whether the payload uses anything of `v: 6` (ADR 0053 §9, Q3 (a)):
+    /// an issuer whose sandboxes may request secrets. `check_sandboxes`
+    /// already keeps issuers to a proxy's grant.
+    pub fn uses_sandbox_secret_requests(&self) -> bool {
+        self.issuers.iter().any(|i| i.secret_requests)
     }
 
     /// Whether the payload uses the WebSocket tunnels of `v: 5` (ADR 0052
@@ -1522,11 +1555,15 @@ impl GrantPayload {
             .max(previous.min(GRANT_PAYLOAD_VERSION_ITEMS))
     }
 
-    /// The `v` this payload needs: 5 with anything of the WebSocket
-    /// tunnels or the Postgres proxy, 4 with anything of the MCP gateway, 3 with sandbox issuers
-    /// or a sandbox proxy, 2 with items, profiles or proxy rules, else 1.
+    /// The `v` this payload needs: 6 with an issuer whose sandboxes may
+    /// request secrets, 5 with anything of the WebSocket tunnels or the
+    /// Postgres proxy, 4 with anything of the MCP gateway, 3 with sandbox
+    /// issuers or a sandbox proxy, 2 with items, profiles or proxy rules,
+    /// else 1.
     pub fn needed_version(&self) -> u32 {
-        if self.uses_tunnels() || self.uses_pg() {
+        if self.uses_sandbox_secret_requests() {
+            GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS
+        } else if self.uses_tunnels() || self.uses_pg() {
             GRANT_PAYLOAD_VERSION_TUNNELS
         } else if self.uses_mcp() {
             GRANT_PAYLOAD_VERSION_MCP
@@ -1758,6 +1795,12 @@ pub struct AgentMe {
     /// servers never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pg_guard: Option<bool>,
+    /// `true` while the account's `sandbox_secret_requests` switch is on
+    /// (ADR 0053 §9): a credential proxy may ask for a secret on behalf of
+    /// one of its live sandboxes. Absent while it is off, so the answer
+    /// stays what it was. Older servers never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_secret_requests: Option<bool>,
     /// Only for an agent Klav Cloud's hosted proxy registered (ADR 0051
     /// §3.5): whether the account is still entitled to it. Absent for
     /// every other agent, so their answer stays what it was. Older servers
@@ -2624,7 +2667,8 @@ mod tests {
         );
     }
 
-    /// The `v: 3` payloads of `docs/vectores/sandbox-grant.json`.
+    /// The payloads of `docs/vectores/sandbox-grant.json`: the proxy's and
+    /// the issuer's `v: 3`, then the proxy's `v: 6` (ADR 0053).
     fn sandbox_vectors() -> Vec<GrantPayload> {
         let text = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2645,7 +2689,8 @@ mod tests {
 
     #[test]
     fn the_sandbox_vectors_are_valid_version_3_grants_and_only_3() {
-        let [proxy, issuer] = <[GrantPayload; 2]>::try_from(sandbox_vectors()).expect("two cases");
+        let [proxy, issuer, _] =
+            <[GrantPayload; 3]>::try_from(sandbox_vectors()).expect("three cases");
         for payload in [&proxy, &issuer] {
             assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_SANDBOXES);
             payload.check_format().expect("valid");
@@ -2673,9 +2718,84 @@ mod tests {
         assert!(own.check_format().is_err());
     }
 
+    /// ADR 0053 §9, Q3 (a): the issuer opt-in is a `v: 6` grant, only with
+    /// it and always with it; without it a grant keeps its bytes.
+    #[test]
+    fn the_issuer_opt_in_is_version_6_and_only_6() {
+        let [proxy_v3, _, proxy_v6] =
+            <[GrantPayload; 3]>::try_from(sandbox_vectors()).expect("three cases");
+        assert_eq!(proxy_v6.v, GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS);
+        proxy_v6.check_format().expect("valid v6");
+        assert!(proxy_v6.uses_sandbox_secret_requests());
+        assert_eq!(
+            proxy_v6.needed_version(),
+            GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS
+        );
+        assert!(proxy_v6.issuers[0].secret_requests);
+        // The same issuers as `v: 5` (or lower) fail closed.
+        for lower in [
+            GRANT_PAYLOAD_VERSION_SANDBOXES,
+            GRANT_PAYLOAD_VERSION_MCP,
+            GRANT_PAYLOAD_VERSION_TUNNELS,
+        ] {
+            let mut as_lower = proxy_v6.clone();
+            as_lower.v = lower;
+            assert!(as_lower.check_format().is_err(), "v: {lower}");
+        }
+        // A `v: 6` without the opt-in is refused, and it goes back to 3.
+        let mut off = proxy_v6.clone();
+        off.issuers[0].secret_requests = false;
+        assert!(off.check_format().is_err());
+        assert_eq!(off.version_after(6), GRANT_PAYLOAD_VERSION_SANDBOXES);
+        // Off is not written: the `v: 3` vector has no opt-in and no key.
+        assert!(!proxy_v3.issuers[0].secret_requests);
+        let json = serde_json::to_string(&proxy_v3).expect("json");
+        assert!(!json.contains("secret_requests"));
+        // Only a proxy's grant has issuers, opt-in or not.
+        let mut no_profiles = proxy_v6.clone();
+        no_profiles.profiles.clear();
+        assert!(no_profiles.check_format().is_err());
+        // An older reader of the same bytes fails closed: the field is
+        // unknown to its `deny_unknown_fields` issuer.
+        let issuer_json = serde_json::to_value(&proxy_v6.issuers[0]).expect("json");
+        assert_eq!(issuer_json["secret_requests"], true);
+    }
+
+    /// ADR 0053 §9: the switch in `/v1/agent/me` is absent while off.
+    #[test]
+    fn agent_me_omits_the_sandbox_secret_requests_switch_while_off() {
+        let me = AgentMe {
+            id: AgentId::generate(),
+            name: "proxy".into(),
+            status: AgentStatus::Active,
+            lapsed: false,
+            account_id: AccountId::generate(),
+            account_public_identity: Blob::new(vec![1; 66]),
+            grant: None,
+            paused: None,
+            account_delete_at: None,
+            gone_issuers: Vec::new(),
+            mcp_gateway: None,
+            proxy_tunnels: None,
+            pg_guard: None,
+            sandbox_secret_requests: None,
+            hosted_proxy: None,
+        };
+        let json = serde_json::to_string(&me).expect("json");
+        assert!(!json.contains("sandbox_secret_requests"));
+        let on = AgentMe {
+            sandbox_secret_requests: Some(true),
+            ..me
+        };
+        let back: AgentMe =
+            serde_json::from_str(&serde_json::to_string(&on).expect("json")).expect("reads");
+        assert_eq!(back.sandbox_secret_requests, Some(true));
+    }
+
     #[test]
     fn an_issuer_holds_at_most_six_of_the_grants_profiles() {
-        let [mut proxy, _] = <[GrantPayload; 2]>::try_from(sandbox_vectors()).expect("two cases");
+        let [mut proxy, _, _] =
+            <[GrantPayload; 3]>::try_from(sandbox_vectors()).expect("three cases");
         // Seven profiles, each on its own item (one profile per item) that
         // the proxy rules let reach the upstream.
         let (profile, item) = (proxy.profiles[0].clone(), proxy.items[0].clone());

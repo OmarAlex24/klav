@@ -358,6 +358,7 @@ mod tests {
                     profiles: vec!["northflank".into()],
                     max_ttl_secs: 3600,
                     max_live: 4,
+                    secret_requests: false,
                 }],
                 sandbox: None,
             }),

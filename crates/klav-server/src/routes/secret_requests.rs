@@ -133,6 +133,9 @@ fn info_from_row(row: &AnyRow, now: i64, include_blob: bool) -> ApiResult<Secret
         signature: row
             .try_get::<Option<Vec<u8>>, _>("signature")?
             .map(Blob::new),
+        // ADR 0053 §3.2: no request names a sandbox before layer 3.
+        sandbox_id: None,
+        sandbox_label: None,
     })
 }
 
@@ -257,6 +260,12 @@ async fn create(
         ));
     }
     let req: CreateSecretRequest = auth.json()?;
+    // A request for a sandbox (ADR 0053 §3.2) only from a proxy and only
+    // while the account's switch is on, which no server has before ADR 0053
+    // layer 3. A proxy already got `403` above.
+    if req.sandbox.is_some() {
+        return Err(ApiError::sandbox_secret_requests_off());
+    }
     validate_reason(&req.reason).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let reason = req.reason.trim().to_owned();
     if req.proposal_digest.as_bytes().len() != 32 {
@@ -537,6 +546,11 @@ async fn decide(
         u64::try_from(req.decided_at).map_err(|_| ApiError::bad_request("decided_at"))?;
     let decision: SecretRequestDecision = serde_json::from_slice(req.decision.as_bytes())
         .map_err(|e| ApiError::bad_request(format!("decision: {e}")))?;
+    // `attach_sandbox` (ADR 0053 §5) waits for the account's switch, which
+    // no server has before ADR 0053 layer 3; `validate` refuses it anyway.
+    if decision.attach_sandbox.is_some() {
+        return Err(ApiError::sandbox_secret_requests_off());
+    }
     decision
         .validate()
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -1026,6 +1040,7 @@ mod tests {
                     reason: reason.into(),
                     proposal_digest: Blob::new(digest.to_vec()),
                     proposal_blob: Blob::new(blob),
+                    sandbox: None,
                 },
                 digest,
             )
@@ -1140,6 +1155,7 @@ mod tests {
             item_id: Some(created_item),
             field: Some("api_key".into()),
             proxy_profile: None,
+            attach_sandbox: None,
         };
         let mut bad_decide = f.sign_decision(id, &digest, &decision, decided_at);
         let mut bad_sig = bad_decide.signature.as_bytes().to_vec();
@@ -1220,6 +1236,79 @@ mod tests {
         assert_eq!(decided_ev.item_id, Some(created_item));
         assert_eq!(decided_ev.vault_id, Some(f.vault_id));
         assert_eq!(decided_ev.project_id, Some(f.project_id));
+    }
+
+    /// ADR 0053 §9: until the server has the `sandbox_secret_requests`
+    /// switch (layer 3), a request that names a sandbox and a decision with
+    /// `attach_sandbox` get `400 sandbox_secret_requests_off`, and nothing
+    /// is stored or decided.
+    #[tokio::test]
+    async fn sandbox_fields_wait_for_the_switch() {
+        let f = Fixture::new().await;
+        let id = SecretRequestId::generate();
+        let (mut req, digest) =
+            f.make_request(id, f.agent_id, SecretRequestMode::Create, None, "deploy");
+        req.sandbox = Some(klav_core::ids::SandboxId::generate());
+        let (status, bytes) = f
+            .agent_req(
+                f.agent_id,
+                &f.agent_identity,
+                "POST",
+                "/v1/agent/secret-requests",
+                serde_json::to_vec(&req).unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let body: klav_proto::ErrorBody = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body.error, klav_proto::ErrorCode::SandboxSecretRequestsOff);
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secret_requests")
+            .fetch_one(&f.state.db().pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+
+        // The same request without `sandbox` is ADR 0046's, as before.
+        req.sandbox = None;
+        let (status, _) = f
+            .agent_req(
+                f.agent_id,
+                &f.agent_identity,
+                "POST",
+                "/v1/agent/secret-requests",
+                serde_json::to_vec(&req).unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let decision = SecretRequestDecision {
+            v: SECRET_REQUEST_FORMAT_VERSION,
+            request_id: id,
+            agent_id: f.agent_id,
+            status: SecretRequestStatus::Fulfilled,
+            in_grant: false,
+            vault_id: None,
+            project_id: None,
+            item_id: None,
+            field: Some("api_key".into()),
+            proxy_profile: Some("stripe".into()),
+            attach_sandbox: Some(klav_core::ids::SandboxId::generate()),
+        };
+        let decide = f.sign_decision(id, &digest, &decision, now_ms());
+        let (status, bytes) = f
+            .person_req(
+                "POST",
+                &format!("/v1/secret-requests/{id}/decide"),
+                serde_json::to_vec(&decide).unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let body: klav_proto::ErrorBody = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body.error, klav_proto::ErrorCode::SandboxSecretRequestsOff);
+        let (_, bytes) = f
+            .person_req("GET", &format!("/v1/secret-requests/{id}"), vec![])
+            .await;
+        let info: SecretRequestInfo = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(info.status, SecretRequestState::Pending);
+        assert!(info.sandbox_id.is_none() && info.sandbox_label.is_none());
     }
 
     #[tokio::test]
@@ -1511,6 +1600,7 @@ mod tests {
             reason: "Need Vercel AI Gateway key".into(),
             proposal_digest: Blob::new(digest.to_vec()),
             proposal_blob: Blob::new(blob.clone()),
+            sandbox: None,
         };
         let (status, _) = f
             .agent_req(
@@ -1566,6 +1656,7 @@ mod tests {
             item_id: Some(f.granted_item_id),
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            attach_sandbox: None,
         };
         let decision_bytes = serde_json::to_vec(&decision).unwrap();
         let sig = sign_secret_request_decision(

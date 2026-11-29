@@ -97,6 +97,20 @@ impl ApiError {
         )
     }
 
+    /// `400 sandbox_secret_requests_off` (ADR 0053 §9): a secret request
+    /// that names a `sandbox`, a decision with `attach_sandbox`, or a grant
+    /// whose issuer may let its sandboxes request secrets (`v: 6`). Until
+    /// the server has the account's switch (ADR 0053 layer 3), it is always
+    /// off: an older device's `klav log verify` and grant reader reject
+    /// those bytes.
+    pub(crate) fn sandbox_secret_requests_off() -> Self {
+        Self::Coded(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::SandboxSecretRequestsOff,
+            "secret requests from sandboxes are off for this account: the person turns them on once every device runs a Klav that knows them".into(),
+        )
+    }
+
     /// `400 pg_guard_off`: a `claims.pg_*` claim or a grant with a Postgres
     /// profile or SQL rules while the account's `pg_guard` switch is off
     /// (ADR 0052 §10).

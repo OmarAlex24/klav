@@ -1791,6 +1791,13 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
             }
             AgentRoute::SecretRequestCreate => {
                 let req: CreateSecretRequest = parse_body(entry, body)?;
+                // A request for a sandbox (ADR 0053 §3.2) is refused by
+                // every server until the account's switch exists, and this
+                // verifier learns it at ADR 0053 layer 4: until then it is
+                // tampering, as for an older verifier.
+                if req.sandbox.is_some() {
+                    return Err(differs("secret request"));
+                }
                 if e.secret_request_id != Some(req.id)
                     || e.proposal_digest.as_ref() != Some(&req.proposal_digest)
                 {
@@ -5841,6 +5848,7 @@ mod tests {
             item_id: Some(w.item),
             field: Some("api_key".into()),
             proxy_profile: Some("stripe".into()),
+            attach_sandbox: None,
         };
         let decision_bytes = serde_json::to_vec(&decision).unwrap();
         let sig = sign_secret_request_decision(
