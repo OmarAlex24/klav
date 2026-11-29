@@ -3673,3 +3673,99 @@ async fn use_klav_after_cloud_stop_enrolls_the_next_generation() {
     assert_eq!(status(own.id()), AgentStatus::Active);
     assert_eq!(status(boat), AgentStatus::Active);
 }
+
+/// ADR 0053 §8 (layer 5): Klav Cloud's enclave serves each sandbox its own
+/// view on the account's channel router, through a real `klav-forward`
+/// relaying the bytes as it does today. Two accounts on one enclave: each
+/// view names only its own sandbox and profile, and nothing of the other
+/// account, its sandbox or its token. A page's request is refused, and
+/// the view reaches no provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_enclave_serves_each_sandbox_its_own_view() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let enclave = world.enclave_with(&img, &server.url, QuotaLimits::default());
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let addr = channel(&enclave).await;
+    let upstream = Upstream::start().await;
+    let a = enroll_and_start(
+        &server,
+        &dir,
+        &enclave,
+        &api_base,
+        "ana@example.com",
+        "tok_live_account_a_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let b = enroll_and_start(
+        &server,
+        &dir,
+        &enclave,
+        &api_base,
+        "bo@example.com",
+        "tok_live_account_b_fedcba9876543210",
+        &upstream,
+    )
+    .await;
+    let (fwd_a, port_a) = forwarder(&a.package, addr, sni(&a.channel)).await;
+    fwd_a.claim(&a.package).await.expect("claim A");
+    let (fwd_b, port_b) = forwarder(&b.package, addr, sni(&b.channel)).await;
+    fwd_b.claim(&b.package).await.expect("claim B");
+
+    for (mine, theirs, port) in [(&a, &b, port_a), (&b, &a, port_b)] {
+        let (status, body) = call(port, crate::view::ROUTE).await;
+        assert_eq!(status, 200, "{body}");
+        let view: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(view["sandbox_id"], mine.package.sandbox_id.to_string());
+        assert_eq!(view["label"], "chat-1");
+        let profiles = view["profiles"].as_array().expect("profiles");
+        assert_eq!(profiles.len(), 1, "{view}");
+        assert_eq!(profiles[0]["name"], "northflank");
+        assert_eq!(profiles[0]["kind"], "http");
+        assert_eq!(profiles[0]["local_path"], "/northflank");
+        assert_eq!(
+            profiles[0]["upstream_host"],
+            format!("upstream.test:{}", upstream.port)
+        );
+        for word in [
+            theirs.package.sandbox_id.to_string(),
+            theirs.account_id.to_string(),
+            mine.account_id.to_string(),
+            theirs.token.clone(),
+            mine.token.clone(),
+            theirs.email.clone(),
+            mine.email.clone(),
+            "Northflank".to_owned(),
+            mine.issuer.id().to_string(),
+        ] {
+            assert!(!body.contains(&word), "{word:?} in {body}");
+        }
+        // A page in the sandbox, through the same forwarder: refused.
+        let res = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}{}", crate::view::ROUTE))
+            .header("origin", "http://evil.example")
+            .send()
+            .await
+            .expect("call");
+        assert_eq!(res.status().as_u16(), 403);
+        assert_eq!(
+            res.headers()
+                .get("klav-error")
+                .and_then(|v| v.to_str().ok()),
+            Some("klav_not_allowed")
+        );
+    }
+    assert!(
+        upstream.requests().is_empty(),
+        "the view reaches no provider"
+    );
+    drop((a.person, a.issuer, b.person, b.issuer));
+}

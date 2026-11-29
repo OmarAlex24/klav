@@ -1,6 +1,6 @@
 # 0053 · Sandbox MCP: `klav-forward mcp`, a sandbox's read-only view of its own grant, and secret requests from inside a sandbox, through the pinned channel and without vault keys
 
-- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layer 1 (docs) is done; nothing else is built.
+- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layer 1 (docs) and layer 5 (the proxy's view) are done; nothing else is built.
 - Date: 2026-11-29
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
 - Amends:
@@ -183,7 +183,7 @@ Agents that run inside a sandbox (Claude Code or Codex in Boat) should be able t
 ### 8. Klav Cloud's hosted proxy
 - **Same code, same routes.** The two channel routes and the store field land in `klav-proxy`; the enclave serves them on each account's channel router (ADR 0051 §19). The proxy calls `api.klav.dev` through the parent's existing egress for signed agent calls (ADR 0051 §1).
 - **New per-account quotas in the enclave** (ADR 0051 §3.3): 10 pending secret requests (the proxy cap above), 1 waiting control request per sandbox, and the view and request routes inside the account's existing requests-per-minute.
-- **Image and manifest:** a new image, its PCRs listed in the signed manifest before devices wrap anything for it. An older enclave answers the new routes from the fallback, as an unknown profile `_klav` (`crates/klav-proxy/src/proxy.rs:1592-1596`; the exact status is checked at layer 5), which `klav-forward mcp` turns into "the proxy is older than this forwarder".
+- **Image and manifest:** a new image, its PCRs listed in the signed manifest before devices wrap anything for it. An older enclave answers the new routes from the fallback, as an unknown profile `_klav` (`crates/klav-proxy/src/proxy.rs:1592-1596`; checked at layer 5: `403 klav_not_allowed`, "no profile with that name"), which `klav-forward mcp` turns into "the proxy is older than this forwarder".
 - **The parent sees none of it.** The proposal and the outcome travel inside the channel's TLS, which ends in the enclave (T276). Layer 7's end-to-end test taps the parent's relay, as ADR 0051 §19's test does, and checks that no title, URL, reason or profile name appears in it.
 
 ### 9. Safe with older clients, proxies, forwarders and servers
@@ -248,7 +248,7 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
 |---|---|---|
 | `claude mcp add --scope user NAME -- CMD` and `codex mcp add NAME -- CMD` register a stdio server in a Boat sandbox | Layer 6 | Other syntax from each CLI's docs; never config editing |
 | Claude Code and Codex load an MCP server added mid-session (only if Q12 (b)) | Before Q12 (b)'s layer | MCP profiles stay "new sandbox only" |
-| An older proxy answers `/_klav/sandbox` with `403 klav_not_allowed` (inferred from `crates/klav-proxy/src/proxy.rs:1592-1596`) | Layer 5 | `klav-forward mcp` maps whatever it answers to "update the proxy" |
+| An older proxy answers `/_klav/sandbox` with `403 klav_not_allowed` (inferred from `crates/klav-proxy/src/proxy.rs:1592-1596`) | Layer 5: **true**. With the loopback `Host` the forwarder relays, the fallback answers `403 klav_not_allowed` ("no profile with that name"); with `Host: klav-proxy`, `403 klav_not_allowed` too; on an unbound key, `401 klav_sandbox_revoked` (`view_e2e_tests::an_older_proxy_answers_the_view_from_its_call_fallback`) | `klav-forward mcp` maps whatever it answers to "update the proxy" |
 | Codex reads a stdio server's tool list without a bearer, and doesn't take a proxy `403` for a sign-in | Layer 10 | Its line is dropped and the skill says why |
 | A long wait on the channel isn't cut by Boat's network or the enclave's parent | Layers 7 and 10 | Shorter waits (10 s) |
 | The enclave's per-account state keeps the attached profiles across a hand-off as it keeps sandboxes | Layer 7 | The proxy re-reads attachments from the verified decisions of its sandboxes' requests at start |
