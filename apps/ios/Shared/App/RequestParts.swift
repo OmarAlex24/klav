@@ -27,6 +27,9 @@ enum RequestError: Error {
     case nothingChecked
     /// A security card (ADR 0049 §5.4, T260): nothing on it is decided.
     case securityCard
+    /// A SQL card that can't be approved that way (ADR 0052 §9.6): too
+    /// large, tampered, or a lease on `admin` or `unknown`.
+    case notApprovable
 }
 
 /// What an agent wants to do, as the extension's popup says it.
@@ -80,6 +83,7 @@ extension RequestError {
         case .notConfirmed: return String(localized: "It wasn’t confirmed that it’s you. Nothing was approved.")
         case .nothingChecked: return String(localized: "Check at least one permission, or deny the task")
         case .securityCard: return McpWords.securityText
+        case .notApprovable: return String(localized: "This statement can’t be approved that way. Nothing was approved.")
         }
     }
 }

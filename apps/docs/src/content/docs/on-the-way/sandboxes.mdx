@@ -114,6 +114,15 @@ Some tools open a WebSocket tunnel to the provider, such as `northflank forward`
 - **Each tunnel is one approval and one log entry,** with its host and path, on the Mac, the iPhone and in `klav approval show`.
 - **Not ready yet:** the hand test that confirms which host Northflank sends tunnels to hasn't run, so the `northflank` preset fills in no tunnel host.
 
+## Postgres with a SQL guard (on the way)
+
+Klav is building a Postgres proxy so an agent in a sandbox can query a database without its password. Reads go through; a write, a schema change or a statement Klav can't classify asks you first.
+
+- **You see the exact SQL.** The approval card on your Mac or iPhone opens the statement and its parameters from an encrypted copy only your devices can read, checks it's the one you're signing, and shows hidden characters (such as right-to-left marks) as visible codes.
+- **Some statements can only be denied:** one over 64 KiB, too large to show whole, or one whose encrypted copy doesn't match the request.
+- **"Approve 15 min" never covers admin or unknown statements.** Those ask every time.
+- **Activity shows the database and the verb** (`Postgres · app · DELETE`), never the SQL.
+
 ## What it won't solve
 
 - Whoever runs the sandbox sees what the agent sends and receives. The proxy keeps your tokens and your Klav keys out, not the data.

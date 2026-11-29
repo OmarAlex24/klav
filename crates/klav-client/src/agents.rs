@@ -824,6 +824,11 @@ pub struct ApprovalView {
     /// rules the server enforces ([`upgrade_fields_ok`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<TunnelClaim>,
+    /// A Postgres session or statement through the credential proxy (ADR
+    /// 0052 §9.6): the claims, and the statement opened from its sealed
+    /// blob and checked against `pg_sql`, or why it can't be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg: Option<crate::pg_approval::PgApproval>,
 }
 
 /// What a WebSocket tunnel's handshake names (ADR 0052 §3): the tunnel
@@ -1027,6 +1032,19 @@ impl Unlocked {
             && upgrade_fields_ok(request.permission, &request.claims, local)
             && pg_fields_ok(request.permission, &request.claims, local);
         let tunnel = tunnel_claim(request.permission, &request.claims, local).filter(|_| mcp_ok);
+        let always_asks =
+            !request.items.is_empty() || request.item_id.is_some_and(|item| self.always_asks(item));
+        // A Postgres statement (ADR 0052 §9.6): its sealed blob opened and
+        // checked here, every failure a deny-only state (T292).
+        let pg = crate::pg_approval::pg_approval(
+            &self.identity,
+            self.account.account_id,
+            &request,
+            info.sealed_blob.as_ref().map(klav_proto::Blob::as_bytes),
+            info.status == ApprovalStatus::Pending,
+            always_asks,
+        )
+        .filter(|_| mcp_ok);
         let (target, target_name) = match request.item_id {
             Some(item) => {
                 let summary = self
@@ -1087,9 +1105,9 @@ impl Unlocked {
                     })
                     .collect(),
                 items_warning: self.bundle_warning(&request),
-                always_asks: !request.items.is_empty()
-                    || request.item_id.is_some_and(|item| self.always_asks(item)),
+                always_asks,
                 tunnel,
+                pg,
             },
             request,
         ))
@@ -1173,6 +1191,10 @@ impl Unlocked {
         // breaks the MCP gateway's grammars is never signed, either way.
         let view = self.approval_view(&info)?.0;
         refuse_security_card(&view)?;
+        // A Postgres statement is approved only when shown whole and
+        // checked, and never leased on `admin` or `unknown` (ADR 0052
+        // §9.6, §13 #11): the log check treats such a lease as tampering.
+        crate::pg_approval::check_decision(view.pg.as_ref(), approve, lease.is_some())?;
         // A protected target always asks (ADR 0032 §3.1): no lease, even if
         // the request the server sent does not say so.
         if approve && lease.is_some() && view.always_asks {

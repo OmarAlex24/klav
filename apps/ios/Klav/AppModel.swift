@@ -994,12 +994,15 @@ final class AppModel: ObservableObject {
         // A security card is never decided (ADR 0049 §5.4); klav-client
         // refuses it too, but Face ID never asks for it.
         guard !approval.security else { throw RequestError.securityCard }
+        try PgWords.check(approval, approve: approve, lease: leaseMinutes > 0)
         guard let service else { return }
         // An MCP tool call's reason is fixed text, profile and tool (T140).
         let reason = McpWords.isToolCall(approval)
             ? McpWords.presenceReason(approval, lease: leaseMinutes > 0)
             : TunnelWords.isTunnel(approval)
             ? TunnelWords.presenceReason(approval, lease: leaseMinutes > 0)
+            : PgWords.isPg(approval)
+            ? PgWords.presenceReason(approval, lease: leaseMinutes > 0)
             : String(localized: "Approve \(approval.agent)’s request")
         if approve, !(await confirmPresence(reason)) {
             throw RequestError.notConfirmed
@@ -1051,6 +1054,7 @@ final class AppModel: ObservableObject {
     /// task, same end, and this request approved once.
     func addToTask(_ approval: ApprovalItem) async throws {
         guard !approval.security else { throw RequestError.securityCard }
+        try PgWords.check(approval, approve: true, lease: true)
         guard let service, let task = approval.task else { return }
         guard await confirmPresence(String(localized: "Add to \(approval.agent)’s task")) else {
             throw RequestError.notConfirmed

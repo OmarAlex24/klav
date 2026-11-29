@@ -1906,6 +1906,7 @@ mod tests {
 
     fn mcp_view(security: Option<String>) -> ApprovalView {
         ApprovalView {
+            pg: None,
             tunnel: None,
             id: klav_core::ids::ApprovalId::generate(),
             status: klav_proto::agent::ApprovalStatus::Pending,

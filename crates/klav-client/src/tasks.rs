@@ -1122,6 +1122,8 @@ impl Unlocked {
         }
         let (view, request) = self.approval_view(&info)?;
         crate::agents::refuse_security_card(&view)?;
+        // A task covers what a lease would (ADR 0052 §13 #11).
+        crate::pg_approval::check_decision(view.pg.as_ref(), true, true)?;
         // An «ask every time» target never goes into a task (ADR 0032 §4.2),
         // whatever the server sent.
         if view.always_asks {

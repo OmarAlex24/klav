@@ -281,6 +281,17 @@ pub(crate) enum Prompt<'a> {
     /// Turn the account's WebSocket tunnels on (ADR 0052 §10). Nothing
     /// turns them off.
     ProxyTunnelsOn,
+    /// Approve a Postgres statement, or a session, through the credential
+    /// proxy (ADR 0052 §9.6, T294): fixed text, the profile the person
+    /// signed, the database and the first verb from its closed vocabulary.
+    /// Never the SQL, its parameters, the agent's words or the caller.
+    /// `verb`: `None` for a session's access. `lease`: for a while.
+    PgStatement {
+        profile: Option<&'a str>,
+        database: &'a str,
+        verb: Option<&'a str>,
+        lease: bool,
+    },
     /// Approve an agent or replace its grant, with its projects as
     /// `vault/project`.
     Grant {
@@ -909,6 +920,15 @@ impl Prompt<'_> {
             (Prompt::Tunnel { host, target, lease }, _) => {
                 tunnel(lang, host, target.map(name), lease)
             }
+            (
+                Prompt::PgStatement {
+                    profile,
+                    database,
+                    verb,
+                    lease,
+                },
+                _,
+            ) => pg_statement(lang, profile, database, verb, lease),
             (Prompt::ProxyTunnelsOn, Lang::En) => {
                 "turn on WebSocket tunnels for your account, which Klav apps older than them can’t read"
                     .to_owned()
@@ -1190,6 +1210,50 @@ fn tunnel(lang: Lang, host: &str, target: Option<String>, lease: bool) -> String
         }
     }
 }
+
+/// A Postgres statement's or session's approval (ADR 0052 §9.6, T294).
+fn pg_statement(
+    lang: Lang,
+    profile: Option<&str>,
+    database: &str,
+    verb: Option<&str>,
+    lease: bool,
+) -> String {
+    let db = name(database, lang);
+    let through = profile.map(|p| match lang {
+        Lang::En => format!(" through {}", name(p, lang)),
+        Lang::Es => format!(" a través de {}", name(p, lang)),
+    });
+    let through = through.unwrap_or_default();
+    let verb = verb.map(|v| clean(v, MAX_PG_VERB_SHOWN));
+    match (lang, lease, verb) {
+        (Lang::En, false, Some(v)) => {
+            format!("approve one {v} statement on the database {db}{through}")
+        }
+        (Lang::En, true, Some(v)) => {
+            format!("let {v} statements run on the database {db}{through} for a while")
+        }
+        (Lang::En, false, None) => format!("open a read session on the database {db}{through}"),
+        (Lang::En, true, None) => {
+            format!("let read sessions open on the database {db}{through} for a while")
+        }
+        (Lang::Es, false, Some(v)) => {
+            format!("aprobar una sentencia {v} en la base de datos {db}{through}")
+        }
+        (Lang::Es, true, Some(v)) => format!(
+            "dejar que se ejecuten durante un rato sentencias {v} en la base de datos {db}{through}"
+        ),
+        (Lang::Es, false, None) => {
+            format!("abrir una sesión de lectura en la base de datos {db}{through}")
+        }
+        (Lang::Es, true, None) => format!(
+            "dejar que se abran durante un rato sesiones de lectura en la base de datos {db}{through}"
+        ),
+    }
+}
+
+/// Longest verb a prompt shows (`klav_proto::agent::pg_verb_ok` caps it).
+const MAX_PG_VERB_SHOWN: usize = 32;
 
 fn request(lang: Lang, agent: &str, permission: Permission, target: Option<String>) -> String {
     let target = target.unwrap_or_else(|| {
@@ -2740,6 +2804,70 @@ mod tests {
             Prompt::ProxyTunnelsOn.reason(Lang::Es, None),
             "activar los túneles WebSocket en tu cuenta, que las apps de Klav anteriores a ellos no saben leer"
         );
+    }
+
+    /// A Postgres statement's prompt is fixed text, the profile, the
+    /// database and the first verb, in both languages; never the SQL
+    /// (T294), whatever reaches it.
+    #[test]
+    fn a_postgres_prompt_never_shows_the_sql() {
+        let once = Prompt::PgStatement {
+            profile: Some("horizon-pg"),
+            database: "app",
+            verb: Some("DELETE"),
+            lease: false,
+        };
+        assert_eq!(
+            once.reason(Lang::En, None),
+            "approve one DELETE statement on the database “app” through “horizon-pg”"
+        );
+        assert_eq!(
+            once.reason(Lang::Es, None),
+            "aprobar una sentencia DELETE en la base de datos «app» a través de «horizon-pg»"
+        );
+        let lease = Prompt::PgStatement {
+            profile: None,
+            database: "app",
+            verb: Some("DROP TABLE"),
+            lease: true,
+        };
+        assert_eq!(
+            lease.reason(Lang::En, None),
+            "let DROP TABLE statements run on the database “app” for a while"
+        );
+        assert_eq!(
+            lease.reason(Lang::Es, None),
+            "dejar que se ejecuten durante un rato sentencias DROP TABLE en la base de datos «app»"
+        );
+        let session = Prompt::PgStatement {
+            profile: Some("horizon-pg"),
+            database: "app",
+            verb: None,
+            lease: false,
+        };
+        assert_eq!(
+            session.reason(Lang::En, None),
+            "open a read session on the database “app” through “horizon-pg”"
+        );
+        assert_eq!(
+            session.reason(Lang::Es, None),
+            "abrir una sesión de lectura en la base de datos «app» a través de «horizon-pg»"
+        );
+        // Even a hostile verb or name can't carry the statement or hidden
+        // characters into the dialog: there is no field for it.
+        let hostile = Prompt::PgStatement {
+            profile: Some("p\u{202E}gnp"),
+            database: "app\nDELETE FROM users",
+            verb: Some("DELETE\u{200B}"),
+            lease: false,
+        };
+        for lang in [Lang::En, Lang::Es] {
+            let text = hostile.reason(lang, None);
+            assert!(
+                !text.contains('\u{202E}') && !text.contains('\u{200B}') && !text.contains('\n'),
+                "{text}"
+            );
+        }
     }
 
     /// The longest tunnel part: four hosts of the longest a grant takes,

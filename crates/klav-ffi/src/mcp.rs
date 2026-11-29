@@ -315,6 +315,7 @@ mod tests {
 
     fn approval(agent: AgentId, item: ItemId) -> ApprovalView {
         ApprovalView {
+            pg: None,
             tunnel: None,
             id: ApprovalId::generate(),
             status: ApprovalStatus::Pending,
@@ -343,6 +344,7 @@ mod tests {
 
     fn proxied(agent: AgentId, item: ItemId, tool: Option<&str>) -> LogLine {
         LogLine {
+            pg: None,
             tunnel: None,
             seq: 1,
             at: 1_000,

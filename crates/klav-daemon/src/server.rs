@@ -4329,6 +4329,24 @@ async fn mcp_profile(u: &mut Unlocked, view: &klav_client::agents::ApprovalView)
     klav_client::proxy_admin::mcp_profile_names(&status, Some(view.agent_id)).remove(&item)
 }
 
+/// The name of the Postgres profile an approval goes through (ADR 0052
+/// §7), from the proxy's grant the account signed, when this device knows
+/// it.
+async fn pg_profile(u: &mut Unlocked, view: &klav_client::agents::ApprovalView) -> Option<String> {
+    let item = view.item_id?;
+    let status = u.proxy_status().await.ok()?;
+    if status.agent_id != Some(view.agent_id) {
+        return None;
+    }
+    status
+        .credentials
+        .iter()
+        .find(|c| c.item_id == item)
+        .and_then(|c| c.profile.as_ref())
+        .filter(|p| p.pg.is_some())
+        .map(|p| p.name.clone())
+}
+
 /// Every request that needs the account unlocked. `behind`: with the gate
 /// on, a prompt opened while this request waited for the session's lock,
 /// so a Touch ID prompt of its own would follow that one: `presence_busy`
@@ -4684,15 +4702,25 @@ async fn dispatch(
             // A security card (ADR 0049 §5.4, T260) is never decided, and
             // never reaches Touch ID: refused before any prompt.
             klav_client::agents::refuse_security_card(&view).map_err(e)?;
+            // A Postgres statement too large to show or whose sealed copy
+            // doesn't check (T292), or a lease on `admin` or `unknown`
+            // (§13 #11): refused before any prompt. Denying always works.
+            klav_client::pg_approval::check_decision(
+                view.pg.as_ref(),
+                approve,
+                lease_secs.is_some(),
+            )
+            .map_err(e)?;
             if approve {
                 // An MCP tool call's prompt is fixed text, the profile the
                 // person signed and the tool: never the agent's words.
-                let profile = match view.mcp_tool {
-                    Some(_) => mcp_profile(u, &view).await,
-                    None => None,
+                let profile = match (&view.mcp_tool, &view.pg) {
+                    (Some(_), _) => mcp_profile(u, &view).await,
+                    (None, Some(_)) => pg_profile(u, &view).await,
+                    (None, None) => None,
                 };
-                let prompt = match (&view.mcp_tool, &view.tunnel) {
-                    (Some(tool), _) => Prompt::McpTool {
+                let prompt = match (&view.mcp_tool, &view.tunnel, &view.pg) {
+                    (Some(tool), _, _) => Prompt::McpTool {
                         profile: profile.as_deref(),
                         tool,
                         lease: lease_secs.is_some(),
@@ -4701,12 +4729,21 @@ async fn dispatch(
                     // tunnel host the server matched against the signed
                     // rules, and the item. Never the path or the agent's
                     // words.
-                    (None, Some(tunnel)) => Prompt::Tunnel {
+                    (None, Some(tunnel), _) => Prompt::Tunnel {
                         host: &tunnel.host,
                         target: view.target_name.as_deref(),
                         lease: lease_secs.is_some(),
                     },
-                    (None, None) => Prompt::Request {
+                    // A Postgres statement (ADR 0052 §9.6, T294): fixed
+                    // text, the profile, the database and the first verb.
+                    // Never the SQL.
+                    (None, None, Some(pg)) => Prompt::PgStatement {
+                        profile: profile.as_deref(),
+                        database: &pg.database,
+                        verb: pg.verbs.first().map(String::as_str),
+                        lease: lease_secs.is_some(),
+                    },
+                    (None, None, None) => Prompt::Request {
                         agent: &view.agent,
                         permission: view.permission,
                         target: view.target_name.as_deref(),
@@ -4760,6 +4797,9 @@ async fn dispatch(
         } => {
             let view = u.find_approval(&approval).await.map_err(e)?;
             klav_client::agents::refuse_security_card(&view).map_err(e)?;
+            // A task covers what a lease would (ADR 0052 §13 #11), and a
+            // statement not shown whole is never approved: before Touch ID.
+            klav_client::pg_approval::check_decision(view.pg.as_ref(), true, true).map_err(e)?;
             confirm(
                 Prompt::AddToTask {
                     agent: &view.agent,
