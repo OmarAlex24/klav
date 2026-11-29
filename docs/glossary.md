@@ -465,6 +465,7 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | ronda de seguridad | security round | ADR 0030 |
 | ronda de consolidación | consolidation round | roadmap, Omar's decision of 2026-11-10 |
 | mapa de funciones | feature map | roadmap; `docs/features.md` |
+| mapa (de Desarrollo) | map | The Mac app's Development › Map and the «List \| Map» toggle in Sandboxes and MCP servers (docs/macos.md §13): where the vault's credentials are held and what uses them. UI «Mapa» |
 | superficie | surface | `docs/features.md`: where a capability lives (CLI, `klavd`, extension, iOS app, Mac app, `klav mcp`, SDK, skill) |
 | ola (de traducción) | wave | ADR 0031 |
 | *ruleset* (de `main`) | ruleset | ADR 0031 §6, ADR 0040. GitHub's rules on a branch: PR required, required checks, merge method |

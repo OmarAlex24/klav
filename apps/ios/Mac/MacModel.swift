@@ -11,6 +11,9 @@ let macLog = Logger(subsystem: "dev.klav.mac", category: "app")
 enum Section: Hashable {
     case vault(VaultFilter)
     case requests
+    /// Development › Map (docs/macos.md §13): where the vault's credentials
+    /// are held and what uses them, at a glance.
+    case map
     /// Development (ADR 0033, E1): the agents, their activity and the
     /// clients with their MCP entry and the skill.
     case agents

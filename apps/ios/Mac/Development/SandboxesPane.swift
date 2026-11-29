@@ -8,6 +8,11 @@ import SwiftUI
 struct SandboxesPane: View {
     @EnvironmentObject private var model: MacModel
     @State private var showEnded = false
+    /// «List» or «Map» (docs/macos.md §13); the list by default.
+    @AppStorage("KlavSandboxesView") private var mode: PaneMode = .list
+    /// The generation the map last read Klav Cloud's row in: flipping
+    /// between List and Map doesn't ask the enclave again.
+    @State private var cloudRead: Int?
 
     var body: some View {
         // Ages grow while the pane is open, without reading again.
@@ -15,7 +20,10 @@ struct SandboxesPane: View {
             let now = Int64(context.date.timeIntervalSince1970 * 1000)
             let board = model.sandboxBoard(now: now)
             VStack(spacing: 0) {
-                PaneHeader(title: "Sandboxes", detail: detail(board))
+                PaneHeader(title: "Sandboxes", detail: detail(board), accessory: AnyView(PaneModeToggle(mode: $mode)))
+                if mode == .map {
+                    map(board)
+                } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         if let integrity = model.sandboxIntegrity {
@@ -49,6 +57,7 @@ struct SandboxesPane: View {
                     .padding(.vertical, 24)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                }
             }
         }
         // While the pane is open it reads again every minute, so the proxy's
@@ -77,6 +86,61 @@ struct SandboxesPane: View {
             ShareCredentialSheet()
                 .environmentObject(model)
                 .frame(width: 560, height: 660)
+        }
+    }
+
+    /// The map: the vault, the proxies, the issuers, the live sandboxes and
+    /// the APIs they reach. What can't wait (a security problem, a theft
+    /// signal, the pause, a revocation the log didn't show) stays above it,
+    /// as in the list.
+    private func map(_ board: SandboxBoard?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let integrity = model.sandboxIntegrity {
+                SecurityBlock(text: integrity.text, detail: integrity.detail, command: integrity.command) {
+                    SmallAction(title: "Read again") { Task { await model.loadSandboxes(maxAge: 0) } }
+                        .fixedSize()
+                }
+            }
+            ForEach(model.unregisteredRevocations) { check in UnregisteredRevocationBlock(check: check) }
+            if let board {
+                if let security = board.security {
+                    SecurityBlock(text: SandboxWords.security(security, everyProxy: board.everyProxysRows),
+                                  command: { if case .preferencesByAgent = security { true } else { false } }())
+                }
+                if board.paused { PausedLine() }
+                // One red line each: the map shows the sandbox in red, and the
+                // list has the whole block with its actions.
+                ForEach(board.thefts, id: \.sandboxId) { theft in
+                    MapAlertLine(text: String(localized: "Theft signal in “\(AgentText.line(theft.label, max: 40))”")) { mode = .list }
+                }
+                ForEach(board.warnings, id: \.self) { warning in
+                    Notice(text: AgentText.line(warning, max: 300), tone: .info)
+                }
+            }
+            if let problem = model.sandboxProblem { Notice(text: problem) }
+            if let problem = model.cloudProxyProblem { Notice(text: problem) }
+            if let notice = model.shownSandboxNotice {
+                Notice(text: notice.text, tone: notice.error ? .error : .info)
+            }
+            if board == nil, model.sandboxProblem == nil, model.sandboxIntegrity == nil {
+                ProgressView().controlSize(.small).padding(.top, 40).frame(maxWidth: .infinity)
+            } else {
+                TopologyMapView(graph: TopologyBuilder.graph(.sandboxes, model.topologyInput(mcp: nil)),
+                                open: { node in
+                                    if node.opens == .sandboxes { mode = .list } else { model.openTopologyNode(node) }
+                                },
+                                share: { model.sharingCredential = true })
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Klav Cloud's row reads this in the list; the map has no row. The
+        // enclave limits attestations, so once per generation.
+        .task(id: model.generation) {
+            guard cloudRead != model.generation || model.credentialProxy == nil else { return }
+            cloudRead = model.generation
+            await model.loadCloudProxy()
         }
     }
 
@@ -184,6 +248,26 @@ struct SandboxesPane: View {
             }
             .disabled(model.readingSandboxes)
         }
+    }
+}
+
+/// A red line above the map, with «Open the list».
+private struct MapAlertLine: View {
+    let text: String
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Palette.rojo).frame(width: 7, height: 7)
+            Text(verbatim: text).font(.ui(13, .medium)).foregroundStyle(Palette.rojo)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            SmallAction(title: "Open the list", action: open).fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .overlay(Rectangle().strokeBorder(Palette.rojo, lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
 

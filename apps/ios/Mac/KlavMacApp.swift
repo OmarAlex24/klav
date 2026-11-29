@@ -210,6 +210,8 @@ struct KlavCommands: Commands {
                     .keyboardShortcut("7", modifiers: [.command])
                 Button("MCP servers") { model.section = .mcpServers }
                     .keyboardShortcut("8", modifiers: [.command])
+                Button("Map") { model.section = .map }
+                    .keyboardShortcut("9", modifiers: [.command])
             }
             .disabled(model.accountDeleted)
         }

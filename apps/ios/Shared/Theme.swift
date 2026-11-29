@@ -250,6 +250,10 @@ enum Icon {
     case layers
     /// A protected environment, or an item one protects: a padlock.
     case lock
+    /// A server: two stacked units (a credential proxy, the MCP gateway).
+    case server
+    /// The Mac's Map: three nodes and the wires between them.
+    case map
 
     func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height) / 16
@@ -330,6 +334,15 @@ enum Icon {
             path.addLine(to: p(6, 5.5))
             path.addArc(center: p(8, 5.5), radius: 2 * s, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
             path.addLine(to: p(10, 7.5))
+        case .server:
+            box(2.5, 3, 11, 4.5); box(2.5, 8.5, 11, 4.5)
+            dot(5, 5.25); dot(5, 10.75)
+        case .map:
+            box(2, 6.5, 3.5, 3.5); box(10.5, 2.5, 3.5, 3.5); box(10.5, 10, 3.5, 3.5)
+            path.move(to: p(5.5, 8.25))
+            path.addCurve(to: p(10.5, 4.25), control1: p(8, 8.25), control2: p(8, 4.25))
+            path.move(to: p(5.5, 8.25))
+            path.addCurve(to: p(10.5, 11.75), control1: p(8, 8.25), control2: p(8, 11.75))
         case .copy:
             path.addRect(CGRect(origin: p(5.5, 5.5), size: CGSize(width: 7 * s, height: 7 * s)))
             line(p(3.5, 10.5), p(3.5, 3.5), p(10.5, 3.5))
