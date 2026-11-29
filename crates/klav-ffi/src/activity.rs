@@ -258,8 +258,11 @@ pub(crate) fn log_entry(l: LogLine, names: &McpNames) -> LogEntryInfo {
     // A proxied message with no tool is a session message when it came
     // from a local client (only MCP profiles have them) or went through
     // an MCP profile.
-    let mcp_session =
-        proxied && l.mcp_tool.is_none() && (l.local_client.is_some() || mcp_profile.is_some());
+    // A Postgres access (ADR 0052 §9.6) is never an MCP session message.
+    let mcp_session = proxied
+        && l.mcp_tool.is_none()
+        && l.pg.is_none()
+        && (l.local_client.is_some() || mcp_profile.is_some());
     LogEntryInfo {
         tunnel_host: l.tunnel.as_ref().map(|t| t.host.clone()),
         tunnel_path: l.tunnel.as_ref().map(|t| t.path.clone()),

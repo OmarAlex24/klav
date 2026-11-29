@@ -284,8 +284,8 @@ const ESCAPE_OPEN: char = '⟨';
 
 /// Whether `c` is shown as `⟨U+XXXX⟩`: control, format, separator and
 /// unusual whitespace characters (T294), and the escape opener.
-fn escaped(c: char) -> bool {
-    if c == '\n' || c == '\t' || c == ' ' {
+fn escaped(c: char, keep_lines: bool) -> bool {
+    if c == ' ' || (keep_lines && (c == '\n' || c == '\t')) {
         return false;
     }
     c == ESCAPE_OPEN
@@ -298,10 +298,21 @@ fn escaped(c: char) -> bool {
 /// and tabs kept; control, *bidi*, zero-width and unusual whitespace
 /// characters as `⟨U+202E⟩`; bytes that aren't UTF-8 as `⟨0xFF⟩`.
 pub fn escape_sql(bytes: &[u8]) -> String {
+    escape(bytes, true)
+}
+
+/// A parameter's bytes as a card shows them: as [`escape_sql`], but line
+/// breaks and tabs escaped too, so a value can't draw a row of its own
+/// (`42'\n$2 = 'x`, T294).
+pub fn escape_param(bytes: &[u8]) -> String {
+    escape(bytes, false)
+}
+
+fn escape(bytes: &[u8], keep_lines: bool) -> String {
     let mut out = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
         for c in chunk.valid().chars() {
-            if escaped(c) {
+            if escaped(c, keep_lines) {
                 out.push_str(&format!("{ESCAPE_OPEN}U+{:04X}⟩", u32::from(c)));
             } else {
                 out.push(c);
@@ -334,7 +345,7 @@ fn params_shown(opened: &klav_core::crypto::pg::OpenedPgStatement) -> Vec<String
                     let hex: String = v.iter().map(|b| format!("{b:02x}")).collect();
                     format!("binary, {} bytes: 0x{hex}", v.len())
                 }
-                Some(v) => format!("'{}'", escape_sql(v)),
+                Some(v) => format!("'{}'", escape_param(v)),
             }
         })
         .collect()
@@ -436,6 +447,15 @@ mod tests {
         check_decision(Some(&card), true, true).unwrap();
         // Its Debug shows sizes, never the statement.
         assert!(!format!("{card:?}").contains("users"));
+    }
+
+    #[test]
+    fn a_parameter_cannot_draw_a_row_of_its_own() {
+        let forged = escape_param(b"42'\n$2 = 'harmless\t");
+        assert_eq!(forged, "42'⟨U+000A⟩$2 = 'harmless⟨U+0009⟩");
+        assert!(!forged.contains('\n') && !forged.contains('\t'));
+        // The statement keeps its lines.
+        assert_eq!(escape_sql(b"a\n\tb"), "a\n\tb");
     }
 
     #[test]

@@ -1041,7 +1041,9 @@ impl Unlocked {
             self.account.account_id,
             &request,
             info.sealed_blob.as_ref().map(klav_proto::Blob::as_bytes),
-            info.status == ApprovalStatus::Pending,
+            // Past its deadline the server may have purged the blob
+            // before flipping the status: closed, not tampered.
+            info.status == ApprovalStatus::Pending && info.expires_at > now_ms(),
             always_asks,
         )
         .filter(|_| mcp_ok);
