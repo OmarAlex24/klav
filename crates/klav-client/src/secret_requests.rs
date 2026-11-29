@@ -9,6 +9,14 @@
 //! (T234), enforces T236 when saving outside the asking agent's grant
 //! (`in_grant: false`, omitting `vault_id`/`project_id`/`item_id`), and signs
 //! the decision with `klav/v1/sig/secret-request-decision`.
+//!
+//! A request a credential proxy raises on behalf of one of its sandboxes
+//! (ADR 0053 §3) is shown with the sandbox as this device's verified audit
+//! chain has it (label, issuer, whether it still lives), never the server's
+//! copy (T299). Its sealed proposal must name that same sandbox, or the card
+//! refuses it (layer 4). The card refuses a profile name the proxy already
+//! has and offers `<name>-2` (Q7, T300), and may attach the new base-URL
+//! profile to the live sandbox that asked (`attach_sandbox`, Q6).
 
 use std::collections::HashMap;
 
@@ -18,7 +26,7 @@ use klav_core::crypto::agent::{
 };
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
-use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, SecretRequestId, VaultId};
+use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use klav_core::model::item::{FieldKind, ItemKind, validate_field_name};
 use klav_core::secret_request::{
     ProxyProposal, SECRET_REQUEST_FORMAT_VERSION, SecretRequestDecision, SecretRequestMode,
@@ -32,10 +40,35 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::api::Body;
+use crate::audit::SandboxRecord;
 use crate::error::{ClientError, ClientResult};
 use crate::ops::{FieldInput, ItemPatch, NewItem, SecretText};
 use crate::proxy_admin::{PairingCheck, ProxyCredentialSpec};
+use crate::sandboxes::SandboxStatus;
 use crate::session::{ItemSummary, Unlocked, now_ms};
+
+/// The sandbox a credential proxy asked for (ADR 0053 §3.3), as this
+/// device's verified audit chain shows it: never the server's copy (T299).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRequestSandbox {
+    /// The sandbox.
+    pub sandbox_id: SandboxId,
+    /// Its label, as the proxy signed it in `sandbox.issued`: the issuer's
+    /// text, shown "according to the proxy" (risk 123).
+    pub label: String,
+    /// The issuer that started it, as the proxy signed it.
+    pub issuer_id: AgentId,
+    /// The issuer's name, as the server lists it (absent when it no longer
+    /// does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// Where it stands, by the chain and this device's clock.
+    pub status: SandboxStatus,
+    /// Whether it still lives: only then may the card attach a profile.
+    pub live: bool,
+    /// When it expires, as the proxy signed it (Unix ms).
+    pub expires_at: i64,
+}
 
 /// Validated `setup_url` surfaced on a [`SecretRequestCard`] (T235).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,12 +137,48 @@ pub struct SecretRequestCard {
     /// Verified decision once fulfilled or denied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<SecretRequestDecision>,
+    /// The server says a credential proxy raised this request on behalf of
+    /// this sandbox (ADR 0053 §3.2): the card shows the "From a sandbox"
+    /// badge. Absent for every other request and from an older `klavd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_id: Option<SandboxId>,
+    /// With `sandbox_id`: that sandbox as this device's verified chain
+    /// shows it. Absent when the chain could not be checked or does not
+    /// show it, and then a pending card has a `proposal_error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SecretRequestSandbox>,
+    /// A sandbox's proposal names a profile the proxy already has: the
+    /// card refuses that name (Q7, T300) and offers
+    /// [`Self::proxy_profile_suggested`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxy_profile_taken: bool,
+    /// With `proxy_profile_taken`: the first free `<name>-N`, the name the
+    /// proxy grant uses unless the person picks another free one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_profile_suggested: Option<String>,
+    /// With `proxy_profile_taken`: the issuers whose sandboxes use the
+    /// existing profile of that name (their names), which a grant under it
+    /// would re-point.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proxy_issuers_keeping: Vec<String>,
+    /// The card may offer "Also let this sandbox use it now" (Q6 (a)): a
+    /// sandbox's pending request, the sandbox still live, a base-URL proxy
+    /// proposal, and the account's credential proxy is the one that asked.
+    /// Unchecked by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach_available: bool,
 }
 
 impl SecretRequestCard {
     /// Whether the person can still fulfill or deny this request.
     pub fn is_pending(&self) -> bool {
         self.status == SecretRequestState::Pending
+    }
+
+    /// Whether a credential proxy raised it on behalf of a sandbox (the
+    /// "From a sandbox" badge).
+    pub fn from_sandbox(&self) -> bool {
+        self.sandbox_id.is_some()
     }
 }
 
@@ -165,7 +234,19 @@ pub struct FulfillSecretRequest {
     /// Optional edited proxy credential spec (defaults to
     /// `proxy_spec_from_proposal(&proposal.proxy_proposal, field)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_credential: Option<ProxyCredentialSpec>,
+    pub proxy_credential: Option<Box<ProxyCredentialSpec>>,
+    /// The profile name to grant under, in place of the proposal's (ADR
+    /// 0053 Q7). For a sandbox's request whose name is taken, the default
+    /// is [`SecretRequestCard::proxy_profile_suggested`]; a taken name is
+    /// refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_profile: Option<String>,
+    /// Also let the sandbox that asked use the new profile now, until it
+    /// ends (ADR 0053 §5, Q6 (a)): only with `grant_proxy`, only for a
+    /// live sandbox's request and a base-URL profile. Unchecked by default;
+    /// signed inside the decision (`attach_sandbox`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach_sandbox: bool,
 }
 
 /// Result of fulfilling a secret request.
@@ -183,6 +264,92 @@ pub struct FulfillSecretResult {
     /// Any warnings produced by the optional proxy grant step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_warnings: Vec<String>,
+    /// The sandbox the signed decision attached the profile to (ADR 0053
+    /// §5), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_sandbox: Option<SandboxId>,
+}
+
+/// A credential proxy's profile names, and its issuers with the profile
+/// names each may use.
+type ProxyProfiles = (Vec<String>, Vec<(AgentId, Vec<String>)>);
+
+/// What every card of one answer is built against: the agents' verified
+/// grants and names, the account's proxy, and, only when a request names a
+/// sandbox, the sandboxes of the verified audit chain.
+#[derive(Default)]
+struct CardContext {
+    /// Projects in each agent's verified grant.
+    projects: HashMap<AgentId, Vec<(VaultId, ProjectId)>>,
+    /// Each credential proxy's profile names, and its issuers with theirs.
+    proxies: HashMap<AgentId, ProxyProfiles>,
+    /// Agents' names, as the server lists them.
+    names: HashMap<AgentId, String>,
+    /// The account's credential proxy, from this device's preferences.
+    current_proxy: Option<AgentId>,
+    /// The verified chain's sandboxes, or why the chain did not verify;
+    /// `None` when no request names a sandbox (the chain is not fetched).
+    sandboxes: Option<Result<Vec<SandboxRecord>, String>>,
+    /// This device's clock.
+    now: i64,
+}
+
+impl CardContext {
+    fn projects_of(&self, agent: AgentId) -> Vec<(VaultId, ProjectId)> {
+        self.projects.get(&agent).cloned().unwrap_or_default()
+    }
+
+    fn profiles_of(&self, proxy: AgentId) -> &[String] {
+        self.proxies.get(&proxy).map_or(&[], |(p, _)| p.as_slice())
+    }
+
+    /// The sandbox `info` names, as the verified chain has it, and only if
+    /// the asking proxy issued it; else why the card can't show it.
+    fn sandbox_of(&self, info: &SecretRequestInfo) -> Option<Result<SecretRequestSandbox, String>> {
+        let wanted = info.sandbox_id?;
+        let records = match self.sandboxes.as_ref() {
+            Some(Ok(records)) => records,
+            Some(Err(why)) => {
+                return Some(Err(format!(
+                    "this request names a sandbox, which only the verified audit log can show, and the log did not verify: {why}"
+                )));
+            }
+            None => return Some(Err("the audit log was not checked".into())),
+        };
+        let Some(record) = records
+            .iter()
+            .find(|r| r.sandbox_id == wanted && r.proxy == info.agent_id)
+        else {
+            return Some(Err(format!(
+                "the verified audit log shows no sandbox {wanted} started through the proxy that asked"
+            )));
+        };
+        let status = crate::sandboxes::status(record, self.now);
+        Some(Ok(SecretRequestSandbox {
+            sandbox_id: wanted,
+            label: record.label.clone(),
+            issuer_id: record.issuer,
+            issuer: self.names.get(&record.issuer).cloned(),
+            status,
+            live: matches!(status, SandboxStatus::Waiting | SandboxStatus::Active),
+            expires_at: record.expires_at,
+        }))
+    }
+}
+
+/// The first `<name>-N` (N from 2) that is a valid profile name and not in
+/// `taken` (ADR 0053 Q7): what the card offers for a sandbox's proposal
+/// whose name the proxy already has.
+pub fn free_profile_name(name: &str, taken: &[String]) -> Option<String> {
+    use klav_proto::agent::{MAX_PROFILE_NAME, profile_name_ok};
+    (2u32..1000).find_map(|n| {
+        let suffix = format!("-{n}");
+        let room = MAX_PROFILE_NAME.saturating_sub(suffix.len());
+        let base: String = name.chars().take(room).collect();
+        let base = base.trim_end_matches('-');
+        let candidate = format!("{base}{suffix}");
+        (profile_name_ok(&candidate) && !taken.iter().any(|t| t == &candidate)).then_some(candidate)
+    })
 }
 
 /// Converts a validated [`ProxyProposal`] into a [`ProxyCredentialSpec`] for
@@ -267,8 +434,18 @@ fn open_and_check_proposal(
     }
     let proposal: SecretRequestProposal =
         serde_json::from_slice(&plaintext).map_err(|e| format!("proposal JSON is invalid: {e}"))?;
+    // ADR 0053 layer 4: the sealed proposal names the sandbox the server
+    // says asked, and only then. A server that moves a sandbox's proposal
+    // to another sandbox of the proxy, or strips the sandbox to pass it off
+    // as a local agent's, gets a card that refuses it.
+    if proposal.sandbox_id != info.sandbox_id {
+        return Err(
+            "the proposal names another sandbox than the server says asked: it was tampered with"
+                .into(),
+        );
+    }
     proposal
-        .validate()
+        .validate_for(info.sandbox_id)
         .map_err(|e| format!("proposal failed validation: {e}"))?;
     if proposal.mode != info.mode {
         return Err("proposal mode does not match request mode".into());
@@ -340,7 +517,7 @@ pub fn verify_decision(
     })?;
     let decision: SecretRequestDecision = serde_json::from_slice(bytes.as_bytes())
         .map_err(|e| ClientError::Corrupt(format!("secret request {}: decision: {e}", info.id)))?;
-    decision.validate().map_err(|e| {
+    decision.validate_for(info.sandbox_id).map_err(|e| {
         ClientError::Security(format!(
             "the decision of secret request {} is invalid: {e}",
             info.id
@@ -363,7 +540,10 @@ pub fn verify_decision(
 }
 
 /// Builds a [`SecretRequestDecision`] enforcing T236: when `in_grant` is
-/// `false`, `vault_id`, `project_id` and `item_id` are omitted.
+/// `false`, `vault_id`, `project_id` and `item_id` are omitted. For a
+/// sandbox's request (`sandbox`), `attach_sandbox` may name it (ADR 0053
+/// §5), checked by [`SecretRequestDecision::validate_for`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_fulfillment_decision(
     request_id: SecretRequestId,
     agent_id: AgentId,
@@ -371,6 +551,8 @@ pub(crate) fn build_fulfillment_decision(
     in_grant: bool,
     field: String,
     proxy_profile: Option<String>,
+    sandbox: Option<SandboxId>,
+    attach_sandbox: Option<SandboxId>,
 ) -> ClientResult<SecretRequestDecision> {
     let decision = SecretRequestDecision {
         v: SECRET_REQUEST_FORMAT_VERSION,
@@ -383,10 +565,10 @@ pub(crate) fn build_fulfillment_decision(
         item_id: in_grant.then_some(item.id),
         field: Some(field),
         proxy_profile,
-        attach_sandbox: None,
+        attach_sandbox,
     };
     decision
-        .validate()
+        .validate_for(sandbox)
         .map_err(|e| ClientError::Invalid(e.to_string()))?;
     Ok(decision)
 }
@@ -406,35 +588,79 @@ impl Unlocked {
         crate::api::json(res).await
     }
 
-    async fn agent_projects_map(&mut self) -> HashMap<AgentId, Vec<(VaultId, ProjectId)>> {
-        let mut map = HashMap::new();
+    /// What the cards of `infos` are built against (see [`CardContext`]).
+    /// The audit chain is verified only when one of them names a sandbox,
+    /// once for all of them; a chain that does not verify fails only the
+    /// sandbox cards.
+    async fn card_context(&mut self, infos: &[&SecretRequestInfo]) -> CardContext {
+        let mut ctx = CardContext {
+            now: now_ms(),
+            ..CardContext::default()
+        };
         if let Ok(agents) = self.agents().await {
             for a in agents {
+                ctx.names.insert(a.id, a.name.clone());
                 if let Some(grant) = a.grant {
                     let projects = grant
                         .projects
                         .into_iter()
                         .map(|p| (p.vault_id, p.project_id))
                         .collect();
-                    map.insert(a.id, projects);
+                    ctx.projects.insert(a.id, projects);
+                    if !grant.profiles.is_empty() || !grant.issuers.is_empty() {
+                        ctx.proxies.insert(
+                            a.id,
+                            (
+                                grant.profiles.into_iter().map(|p| p.name).collect(),
+                                grant
+                                    .issuers
+                                    .into_iter()
+                                    .map(|i| (i.agent_id, i.profiles))
+                                    .collect(),
+                            ),
+                        );
+                    }
                 }
             }
         }
-        map
+        if let Ok(crate::preferences::PreferencesRead::Read(p)) = self.read_preferences() {
+            ctx.current_proxy = p.proxy().agent_id;
+        }
+        if infos.iter().any(|i| i.sandbox_id.is_some()) {
+            ctx.sandboxes = Some(
+                self.verify_audit_with_agents()
+                    .await
+                    .map(|(report, _)| report.sandboxes)
+                    .map_err(|e| ClientError::from(e).to_string()),
+            );
+        }
+        ctx
     }
 
     fn build_secret_request_card(
         &self,
         info: &SecretRequestInfo,
-        agent_projects: Vec<(VaultId, ProjectId)>,
+        ctx: &CardContext,
     ) -> ClientResult<SecretRequestCard> {
-        let (proposal, setup_url, proposal_error) = if info.status == SecretRequestState::Pending {
+        let pending = info.status == SecretRequestState::Pending;
+        let (mut proposal, setup_url, mut proposal_error) = if pending {
             match open_and_check_proposal(&self.identity, self.account.account_id, info) {
                 Ok((p, s)) => (Some(p), s, None),
                 Err(err) => (None, None, Some(err)),
             }
         } else {
             (None, None, None)
+        };
+        let sandbox = match ctx.sandbox_of(info) {
+            Some(Ok(sandbox)) => Some(sandbox),
+            Some(Err(why)) => {
+                if pending && proposal_error.is_none() {
+                    proposal_error = Some(why);
+                    proposal = None;
+                }
+                None
+            }
+            None => None,
         };
         let decision = verify_decision(self.identity.public(), info)?;
         let (target_reference, target_title, target_kind) = match info.target_item_id {
@@ -451,6 +677,33 @@ impl Unlocked {
             },
             None => (None, None, None),
         };
+        // Q7 (T300): a sandbox's proposal never takes a profile name the
+        // proxy already has.
+        let mut proxy_profile_taken = false;
+        let mut proxy_profile_suggested = None;
+        let mut proxy_issuers_keeping = Vec::new();
+        let mut attach_available = false;
+        if let (Some(sandbox), Some(pp)) = (
+            &sandbox,
+            proposal.as_ref().and_then(|p| p.proxy_proposal.as_ref()),
+        ) {
+            let profiles = ctx.profiles_of(info.agent_id);
+            if profiles.iter().any(|p| p == &pp.profile) {
+                proxy_profile_taken = true;
+                proxy_profile_suggested = free_profile_name(&pp.profile, profiles);
+                if let Some((_, issuers)) = ctx.proxies.get(&info.agent_id) {
+                    proxy_issuers_keeping = issuers
+                        .iter()
+                        .filter(|(_, names)| names.iter().any(|n| n == &pp.profile))
+                        .map(|(id, _)| ctx.names.get(id).cloned().unwrap_or_else(|| id.to_string()))
+                        .collect();
+                }
+            }
+            attach_available = pending
+                && sandbox.live
+                && ctx.current_proxy == Some(info.agent_id)
+                && (!proxy_profile_taken || proxy_profile_suggested.is_some());
+        }
         Ok(SecretRequestCard {
             id: info.id,
             status: info.status,
@@ -469,8 +722,14 @@ impl Unlocked {
             proposal,
             proposal_error,
             setup_url,
-            agent_projects,
+            agent_projects: ctx.projects_of(info.agent_id),
             decision,
+            sandbox_id: info.sandbox_id,
+            sandbox,
+            proxy_profile_taken,
+            proxy_profile_suggested,
+            proxy_issuers_keeping,
+            attach_available,
         })
     }
 
@@ -481,31 +740,24 @@ impl Unlocked {
             .authed(Method::GET, "/v1/secret-requests", &Body::Empty)
             .await?;
         let list: SecretRequestList = crate::api::json(res).await?;
-        let projects_by_agent = self.agent_projects_map().await;
-        let mut cards = Vec::new();
-        for info in list.secret_requests {
-            if !all && info.status != SecretRequestState::Pending {
-                continue;
-            }
-            let projects = projects_by_agent
-                .get(&info.agent_id)
-                .cloned()
-                .unwrap_or_default();
-            cards.push(self.build_secret_request_card(&info, projects)?);
-        }
-        Ok(cards)
+        let shown: Vec<&SecretRequestInfo> = list
+            .secret_requests
+            .iter()
+            .filter(|info| all || info.status == SecretRequestState::Pending)
+            .collect();
+        let ctx = self.card_context(&shown).await;
+        shown
+            .into_iter()
+            .map(|info| self.build_secret_request_card(info, &ctx))
+            .collect()
     }
 
     /// Loads one secret request by full ID or unique prefix.
     pub async fn secret_request(&mut self, wanted: &str) -> ClientResult<SecretRequestCard> {
         if let Ok(id) = wanted.trim().parse::<SecretRequestId>() {
             let info = self.secret_request_info(id).await?;
-            let projects = self
-                .agent_projects_map()
-                .await
-                .remove(&info.agent_id)
-                .unwrap_or_default();
-            return self.build_secret_request_card(&info, projects);
+            let ctx = self.card_context(&[&info]).await;
+            return self.build_secret_request_card(&info, &ctx);
         }
         let cards = self.secret_requests(true).await?;
         Ok(find_secret_request(&cards, wanted)?.clone())
@@ -541,18 +793,14 @@ impl Unlocked {
                 "secret request {id} changed since it was shown; reload and review it again"
             )));
         }
-        let projects = self
-            .agent_projects_map()
-            .await
-            .remove(&info.agent_id)
-            .unwrap_or_default();
-        let card = self.build_secret_request_card(&info, projects.clone())?;
-        if let Some(err) = card.proposal_error {
+        let ctx = self.card_context(&[&info]).await;
+        let card = self.build_secret_request_card(&info, &ctx)?;
+        if let Some(err) = card.proposal_error.clone() {
             return Err(ClientError::Security(format!(
                 "secret request {id} cannot be fulfilled: {err}"
             )));
         }
-        let proposal = card.proposal.ok_or_else(|| {
+        let proposal = card.proposal.clone().ok_or_else(|| {
             ClientError::Security(format!("secret request {id} has no decrypted proposal"))
         })?;
 
@@ -562,6 +810,28 @@ impl Unlocked {
             .unwrap_or_else(|| proposal.field.clone());
         validate_field_name(&field)
             .map_err(|_| ClientError::Invalid(format!("invalid field name {field:?}")))?;
+
+        // Everything that can refuse is checked before the item is written.
+        let spec = if input.grant_proxy {
+            let mut spec = match (&input.proxy_credential, &proposal.proxy_proposal) {
+                (Some(s), _) => (**s).clone(),
+                (None, Some(pp)) => proxy_spec_from_proposal(pp, &field),
+                (None, None) => {
+                    return Err(ClientError::Invalid(
+                        "grant_proxy requested, but neither the proposal nor the caller supplied a proxy profile".into(),
+                    ));
+                }
+            };
+            if let Some(name) = &input.proxy_profile {
+                spec.profile = name.trim().to_owned();
+            } else if let Some(suggested) = &card.proxy_profile_suggested {
+                spec.profile = suggested.clone();
+            }
+            Some(spec)
+        } else {
+            None
+        };
+        let attach = check_sandbox_fulfillment(&card, &ctx, input, spec.as_ref())?;
 
         let item = match proposal.mode {
             SecretRequestMode::Create => {
@@ -638,16 +908,7 @@ impl Unlocked {
 
         let mut proxy_profile = None;
         let mut proxy_warnings = Vec::new();
-        if input.grant_proxy {
-            let spec = match (&input.proxy_credential, &proposal.proxy_proposal) {
-                (Some(s), _) => s.clone(),
-                (None, Some(pp)) => proxy_spec_from_proposal(pp, &field),
-                (None, None) => {
-                    return Err(ClientError::Invalid(
-                        "grant_proxy requested, but neither the proposal nor the caller supplied a proxy profile".into(),
-                    ));
-                }
-            };
+        if let Some(spec) = spec {
             let prepared = self
                 .prepare_proxy_grant(&item.id.to_string(), &spec, PairingCheck::InPrompt)
                 .await?;
@@ -672,26 +933,58 @@ impl Unlocked {
             proxy_profile = Some(spec.profile);
         }
 
-        let in_grant = projects
-            .iter()
-            .any(|(v, p)| *v == item.vault_id && *p == item.project_id);
+        // A sandbox's request is a proxy's, which has no projects (T302).
+        let in_grant = info.sandbox_id.is_none()
+            && card
+                .agent_projects
+                .iter()
+                .any(|(v, p)| *v == item.vault_id && *p == item.project_id);
         let decision = build_fulfillment_decision(
             id,
             info.agent_id,
             &item,
             in_grant,
-            field,
+            field.clone(),
             proxy_profile.clone(),
+            info.sandbox_id,
+            attach,
         )?;
-        let decided_card = self
-            .send_secret_request_decision(&info, &decision, projects)
-            .await?;
+        let mut attached_sandbox = attach;
+        let decided_card = match self
+            .send_secret_request_decision(&info, &decision, &ctx)
+            .await
+        {
+            // The sandbox ended between the card and the decision (T308):
+            // the item is saved and the proxy has the profile, so decide
+            // again without attaching it rather than leave the request
+            // pending.
+            Err(ClientError::Api { status: 409, .. }) if attach.is_some() => {
+                let decision = build_fulfillment_decision(
+                    id,
+                    info.agent_id,
+                    &item,
+                    in_grant,
+                    field,
+                    proxy_profile.clone(),
+                    info.sandbox_id,
+                    None,
+                )?;
+                attached_sandbox = None;
+                proxy_warnings.push(
+                    "this sandbox ended before your decision reached the server: the item is saved and your credential proxy has the profile, but that sandbox can't use it. A new sandbox can, once you add the profile to its issuer".into(),
+                );
+                self.send_secret_request_decision(&info, &decision, &ctx)
+                    .await?
+            }
+            other => other?,
+        };
         Ok(FulfillSecretResult {
             card: decided_card,
             item,
             in_grant,
             proxy_profile,
             proxy_warnings,
+            attached_sandbox,
         })
     }
 
@@ -719,11 +1012,7 @@ impl Unlocked {
                 "secret request {id} changed since it was shown; reload and review it again"
             )));
         }
-        let projects = self
-            .agent_projects_map()
-            .await
-            .remove(&info.agent_id)
-            .unwrap_or_default();
+        let ctx = self.card_context(&[&info]).await;
         let decision = SecretRequestDecision {
             v: SECRET_REQUEST_FORMAT_VERSION,
             request_id: id,
@@ -738,17 +1027,55 @@ impl Unlocked {
             attach_sandbox: None,
         };
         decision
-            .validate()
+            .validate_for(info.sandbox_id)
             .map_err(|e| ClientError::Invalid(e.to_string()))?;
-        self.send_secret_request_decision(&info, &decision, projects)
+        self.send_secret_request_decision(&info, &decision, &ctx)
             .await
+    }
+
+    /// "Stop this sandbox" on a sandbox's secret request card (ADR 0053
+    /// §3.3): the person's revocation of that one sandbox (ADR 0036 E2.3),
+    /// without presence. The sandbox and its proxy come from the verified
+    /// chain, never from the server's copy of the request.
+    pub async fn stop_secret_request_sandbox(
+        &mut self,
+        id: SecretRequestId,
+    ) -> ClientResult<crate::sandbox_revoke::RevokeOutcome> {
+        let (proxy, sandbox) = self.secret_request_origin(id).await?;
+        self.revoke_sandboxes_outcome(
+            proxy,
+            klav_proto::sandbox::RevokeTarget::One(sandbox.sandbox_id),
+        )
+        .await
+    }
+
+    /// The asking proxy and its sandbox, as the verified chain shows them,
+    /// for a sandbox's secret request.
+    pub(crate) async fn secret_request_origin(
+        &mut self,
+        id: SecretRequestId,
+    ) -> ClientResult<(AgentId, SecretRequestSandbox)> {
+        let info = self.secret_request_info(id).await?;
+        if info.id != id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another secret request than {id}"
+            )));
+        }
+        let ctx = self.card_context(&[&info]).await;
+        match ctx.sandbox_of(&info) {
+            Some(Ok(sandbox)) => Ok((info.agent_id, sandbox)),
+            Some(Err(why)) => Err(ClientError::Security(why)),
+            None => Err(ClientError::Invalid(format!(
+                "secret request {id} is not from a sandbox"
+            ))),
+        }
     }
 
     async fn send_secret_request_decision(
         &mut self,
         info: &SecretRequestInfo,
         decision: &SecretRequestDecision,
-        projects: Vec<(VaultId, ProjectId)>,
+        ctx: &CardContext,
     ) -> ClientResult<SecretRequestCard> {
         let digest: [u8; 32] = info
             .proposal_digest
@@ -780,8 +1107,81 @@ impl Unlocked {
                 },
             )
             .await?;
-        self.build_secret_request_card(&decided, projects)
+        if decided.id != info.id || decided.sandbox_id != info.sandbox_id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another secret request than {}",
+                info.id
+            )));
+        }
+        self.build_secret_request_card(&decided, ctx)
     }
+}
+
+/// The checks of a sandbox's request before anything is written (ADR 0053
+/// §3.3, §5): the profile name is free (Q7), only a base-URL profile, only
+/// to the proxy that asked, and an attach only with a proxy grant to a live
+/// sandbox. Returns the sandbox to attach, if any.
+fn check_sandbox_fulfillment(
+    card: &SecretRequestCard,
+    ctx: &CardContext,
+    input: &FulfillSecretRequest,
+    spec: Option<&ProxyCredentialSpec>,
+) -> ClientResult<Option<SandboxId>> {
+    let Some(sandbox_id) = card.sandbox_id else {
+        if input.attach_sandbox {
+            return Err(ClientError::Invalid(
+                "attach_sandbox is only for a secret request from a sandbox".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    let sandbox = card.sandbox.as_ref().ok_or_else(|| {
+        ClientError::Security(format!(
+            "secret request {} names a sandbox the verified audit log does not show",
+            card.id
+        ))
+    })?;
+    if let Some(spec) = spec {
+        if spec.mcp.is_some() || spec.tunnel.is_some() || spec.pg.is_some() {
+            return Err(ClientError::Invalid(
+                "a sandbox's request may get only a base-URL proxy profile: grant an MCP, Postgres or tunnel profile with `klav proxy grant`".into(),
+            ));
+        }
+        if ctx
+            .profiles_of(card.agent_id)
+            .iter()
+            .any(|p| p == &spec.profile)
+        {
+            return Err(ClientError::Invalid(format!(
+                "your credential proxy already has a profile named {:?}: a sandbox's request can't take it (it would change it for every sandbox that uses it){}",
+                spec.profile,
+                card.proxy_profile_suggested
+                    .as_deref()
+                    .map(|s| format!("; grant it as {s:?}"))
+                    .unwrap_or_default()
+            )));
+        }
+        if ctx.current_proxy != Some(card.agent_id) {
+            return Err(ClientError::Invalid(
+                "your account's credential proxy is not the one that asked: save the item without the proxy grant".into(),
+            ));
+        }
+    }
+    if !input.attach_sandbox {
+        return Ok(None);
+    }
+    if spec.is_none() {
+        return Err(ClientError::Invalid(
+            "attaching the profile to the sandbox needs the proxy grant too".into(),
+        ));
+    }
+    if !sandbox.live {
+        return Err(ClientError::Invalid(format!(
+            "sandbox {:?} has ended: save the item without attaching the profile to it",
+            sandbox.label
+        )));
+    }
+    Ok(Some(sandbox_id))
 }
 
 #[cfg(test)]
@@ -816,6 +1216,7 @@ mod tests {
                 path_prefixes: vec!["/v1".into()],
                 rate_per_minute: Some(60),
             }),
+            sandbox_id: None,
         }
     }
 
@@ -897,6 +1298,8 @@ mod tests {
             false,
             "api_key".into(),
             Some("stripe".into()),
+            None,
+            None,
         )
         .unwrap();
         assert!(!outside.in_grant);
@@ -906,9 +1309,17 @@ mod tests {
         assert_eq!(outside.proxy_profile.as_deref(), Some("stripe"));
 
         // In grant: IDs included and signature round-trips.
-        let inside =
-            build_fulfillment_decision(req_id, agent_id, &item, true, "api_key".into(), None)
-                .unwrap();
+        let inside = build_fulfillment_decision(
+            req_id,
+            agent_id,
+            &item,
+            true,
+            "api_key".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let digest = [0x42u8; 32];
         let bytes = serde_json::to_vec(&inside).unwrap();
         let decided_at = 1_700_000_000_000i64;
@@ -951,5 +1362,330 @@ mod tests {
         assert_eq!(spec.profile, "stripe");
         assert_eq!(spec.field.as_deref(), Some("api_key"));
         assert!(!spec.ask);
+    }
+
+    /// A pending sandbox's request sealed by `proxy` for `sandbox`, with
+    /// the proposal naming `named` (ADR 0053 layer 4).
+    fn sandbox_info(
+        identity: &IdentityKeyPair,
+        account_id: AccountId,
+        proxy: AgentId,
+        sandbox: Option<SandboxId>,
+        named: Option<SandboxId>,
+    ) -> SecretRequestInfo {
+        let req_id = SecretRequestId::generate();
+        let mut proposal = sample_proposal();
+        proposal.sandbox_id = named;
+        let canonical = serde_json::to_vec(&proposal).unwrap();
+        let digest = agent::body_digest(&canonical);
+        let blob =
+            seal_secret_request(identity.public(), account_id, proxy, req_id, &canonical).unwrap();
+        SecretRequestInfo {
+            id: req_id,
+            agent_id: proxy,
+            agent_name: "klav-proxy".into(),
+            mode: SecretRequestMode::Create,
+            target_item_id: None,
+            reason: "the sandbox needs Stripe".into(),
+            proposal_digest: Blob::new(digest.to_vec()),
+            proposal_blob: Some(Blob::new(blob)),
+            status: SecretRequestState::Pending,
+            created_at: 1_700_000_000_000,
+            expires_at: 1_700_003_600_000,
+            decided_at: None,
+            decision: None,
+            signature: None,
+            sandbox_id: sandbox,
+            sandbox_label: Some("server's label".into()),
+        }
+    }
+
+    /// ADR 0053 layer 4: a server can't move a sandbox's proposal to
+    /// another sandbox of the proxy, nor strip the sandbox to show it as the
+    /// proxy's own, nor label a local agent's proposal as a sandbox's.
+    #[test]
+    fn a_proposal_naming_another_sandbox_than_the_request_is_tampered() {
+        let account_id = AccountId::generate();
+        let identity = IdentityKeyPair::generate();
+        let proxy = AgentId::generate();
+        let sandbox = SandboxId::generate();
+
+        let honest = sandbox_info(&identity, account_id, proxy, Some(sandbox), Some(sandbox));
+        let (opened, _) = open_and_check_proposal(&identity, account_id, &honest).unwrap();
+        assert_eq!(opened.sandbox_id, Some(sandbox));
+
+        // Swapped: the server names another sandbox of the same proxy.
+        let mut swapped = honest.clone();
+        swapped.sandbox_id = Some(SandboxId::generate());
+        let err = open_and_check_proposal(&identity, account_id, &swapped).unwrap_err();
+        assert!(err.contains("tampered"), "{err}");
+
+        // Stripped: the server drops the sandbox to show it as the
+        // proxy's own request.
+        let mut stripped = honest;
+        stripped.sandbox_id = None;
+        let err = open_and_check_proposal(&identity, account_id, &stripped).unwrap_err();
+        assert!(err.contains("tampered"), "{err}");
+
+        // A proposal that names no sandbox, shown as a sandbox's.
+        let unnamed = sandbox_info(&identity, account_id, proxy, Some(sandbox), None);
+        let err = open_and_check_proposal(&identity, account_id, &unnamed).unwrap_err();
+        assert!(err.contains("tampered"), "{err}");
+    }
+
+    #[test]
+    fn a_taken_profile_name_gets_the_next_free_suffix() {
+        let taken = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            free_profile_name("github", &taken(&["github"])).as_deref(),
+            Some("github-2")
+        );
+        assert_eq!(
+            free_profile_name("github", &taken(&["github", "github-2", "github-3"])).as_deref(),
+            Some("github-4")
+        );
+        // Never longer than a profile name may be.
+        let long = "a".repeat(klav_proto::agent::MAX_PROFILE_NAME);
+        let free = free_profile_name(&long, &taken(&[long.as_str()])).unwrap();
+        assert!(klav_proto::agent::profile_name_ok(&free), "{free}");
+        assert!(free.ends_with("-2"));
+        // A trailing `-` is not doubled.
+        assert_eq!(
+            free_profile_name("a-", &taken(&["a-"])).as_deref(),
+            Some("a-2")
+        );
+    }
+
+    fn origin(live: bool) -> SecretRequestSandbox {
+        SecretRequestSandbox {
+            sandbox_id: SandboxId::generate(),
+            label: "ci-runner".into(),
+            issuer_id: AgentId::generate(),
+            issuer: Some("boat".into()),
+            status: if live {
+                SandboxStatus::Active
+            } else {
+                SandboxStatus::Ended
+            },
+            live,
+            expires_at: 1,
+        }
+    }
+
+    fn card_for(proxy: AgentId, sandbox: Option<SecretRequestSandbox>) -> SecretRequestCard {
+        SecretRequestCard {
+            id: SecretRequestId::generate(),
+            status: SecretRequestState::Pending,
+            agent_id: proxy,
+            agent: "klav-proxy".into(),
+            mode: SecretRequestMode::Create,
+            target_item_id: None,
+            target_reference: None,
+            target_title: None,
+            target_kind: None,
+            reason: String::new(),
+            created_at: 0,
+            expires_at: 1,
+            decided_at: None,
+            proposal_digest: String::new(),
+            proposal: Some(sample_proposal()),
+            proposal_error: None,
+            setup_url: None,
+            agent_projects: Vec::new(),
+            decision: None,
+            sandbox_id: sandbox.as_ref().map(|s| s.sandbox_id),
+            sandbox,
+            proxy_profile_taken: false,
+            proxy_profile_suggested: None,
+            proxy_issuers_keeping: Vec::new(),
+            attach_available: false,
+        }
+    }
+
+    fn fulfill_input(grant_proxy: bool, attach_sandbox: bool) -> FulfillSecretRequest {
+        FulfillSecretRequest {
+            digest: String::new(),
+            secret: SecretText::new("sk_test"),
+            vault: None,
+            project: None,
+            title: None,
+            field: None,
+            urls: None,
+            notes: None,
+            allow_duplicate: false,
+            grant_proxy,
+            proxy_base_version: None,
+            every_device_updated: false,
+            shown_words: None,
+            proxy_credential: None,
+            proxy_profile: None,
+            attach_sandbox,
+        }
+    }
+
+    /// Q6 (a) and Q7: the checks before anything is written. An attach
+    /// only with the proxy grant, to a live sandbox, of a base-URL profile
+    /// under a free name, through the proxy that asked.
+    #[test]
+    fn a_sandbox_fulfillment_attaches_only_a_free_base_url_profile_to_a_live_sandbox() {
+        let proxy = AgentId::generate();
+        let mut ctx = CardContext {
+            current_proxy: Some(proxy),
+            ..CardContext::default()
+        };
+        ctx.proxies
+            .insert(proxy, (vec!["github".into()], Vec::new()));
+        let spec = proxy_spec_from_proposal(
+            sample_proposal().proxy_proposal.as_ref().unwrap(),
+            "api_key",
+        );
+        let live = card_for(proxy, Some(origin(true)));
+        let sandbox = live.sandbox_id;
+
+        // Attach, with the grant, to a live sandbox: the decision names it.
+        assert_eq!(
+            check_sandbox_fulfillment(&live, &ctx, &fulfill_input(true, true), Some(&spec))
+                .unwrap(),
+            sandbox
+        );
+        // Unchecked by default: nothing attached.
+        assert_eq!(
+            check_sandbox_fulfillment(&live, &ctx, &fulfill_input(true, false), Some(&spec))
+                .unwrap(),
+            None
+        );
+        // Never without the proxy grant.
+        assert!(check_sandbox_fulfillment(&live, &ctx, &fulfill_input(false, true), None).is_err());
+        // Never to an ended sandbox.
+        let ended = card_for(proxy, Some(origin(false)));
+        assert!(
+            check_sandbox_fulfillment(&ended, &ctx, &fulfill_input(true, true), Some(&spec))
+                .is_err()
+        );
+        // The grant without attach still works for an ended sandbox.
+        assert_eq!(
+            check_sandbox_fulfillment(&ended, &ctx, &fulfill_input(true, false), Some(&spec))
+                .unwrap(),
+            None
+        );
+        // Never an MCP, Postgres or tunnel profile.
+        let mut mcp = spec.clone();
+        mcp.mcp = Some(Default::default());
+        assert!(
+            check_sandbox_fulfillment(&live, &ctx, &fulfill_input(true, false), Some(&mcp))
+                .is_err()
+        );
+        // Q7: a taken name is refused, even typed in by the caller.
+        let mut taken = spec.clone();
+        taken.profile = "github".into();
+        let err = check_sandbox_fulfillment(&live, &ctx, &fulfill_input(true, false), Some(&taken))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("already has a profile named"),
+            "{err}"
+        );
+        // Only through the proxy that asked.
+        let other = CardContext {
+            current_proxy: Some(AgentId::generate()),
+            ..CardContext::default()
+        };
+        assert!(
+            check_sandbox_fulfillment(&live, &other, &fulfill_input(true, false), Some(&spec))
+                .is_err()
+        );
+        // A local agent's request never attaches.
+        let local = card_for(proxy, None);
+        assert!(
+            check_sandbox_fulfillment(&local, &ctx, &fulfill_input(true, true), Some(&spec))
+                .is_err()
+        );
+        assert_eq!(
+            check_sandbox_fulfillment(&local, &ctx, &fulfill_input(true, false), Some(&spec))
+                .unwrap(),
+            None
+        );
+    }
+
+    /// The decision on a sandbox's request: never `in_grant`, and
+    /// `attach_sandbox` only equal to the request's sandbox.
+    #[test]
+    fn a_sandbox_decision_is_built_for_its_sandbox() {
+        let sandbox = SandboxId::generate();
+        let item = ItemSummary {
+            id: ItemId::generate(),
+            vault_id: VaultId::generate(),
+            project_id: ProjectId::generate(),
+            reference: "klav://Personal/Default/Maple".into(),
+            vault: "Personal".into(),
+            project: "Default".into(),
+            kind: ItemKind::ApiKey,
+            title: "Maple".into(),
+            username: None,
+            urls: vec![],
+            confirmed_urls: vec![],
+            pending_urls: vec![],
+            tags: vec![],
+            version: 1,
+            updated_at: 0,
+            trashed: false,
+            passkey: None,
+            author_agent_id: None,
+            protected_by: Vec::new(),
+        };
+        let (req, proxy) = (SecretRequestId::generate(), AgentId::generate());
+        let attach = build_fulfillment_decision(
+            req,
+            proxy,
+            &item,
+            false,
+            "api_key".into(),
+            Some("github-2".into()),
+            Some(sandbox),
+            Some(sandbox),
+        )
+        .unwrap();
+        assert_eq!(attach.attach_sandbox, Some(sandbox));
+        assert!(attach.item_id.is_none());
+        // Another sandbox, an attach without a profile, or `in_grant` on a
+        // sandbox's request: refused before signing.
+        assert!(
+            build_fulfillment_decision(
+                req,
+                proxy,
+                &item,
+                false,
+                "api_key".into(),
+                Some("github-2".into()),
+                Some(sandbox),
+                Some(SandboxId::generate()),
+            )
+            .is_err()
+        );
+        assert!(
+            build_fulfillment_decision(
+                req,
+                proxy,
+                &item,
+                false,
+                "api_key".into(),
+                None,
+                Some(sandbox),
+                Some(sandbox),
+            )
+            .is_err()
+        );
+        assert!(
+            build_fulfillment_decision(
+                req,
+                proxy,
+                &item,
+                true,
+                "api_key".into(),
+                None,
+                Some(sandbox),
+                None,
+            )
+            .is_err()
+        );
     }
 }

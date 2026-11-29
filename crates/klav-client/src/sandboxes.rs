@@ -324,6 +324,12 @@ pub struct SandboxRow {
     /// Per the same heartbeat: the proxy's last word from it (proxy clock).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<i64>,
+    /// Profiles the person attached to it from a secret request's card
+    /// (ADR 0053 §5), from their signed decisions in the verified chain:
+    /// shown "added by you for this sandbox". Absent from an older
+    /// `klavd`: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<crate::audit::AttachedProfile>,
 }
 
 /// Why there is no heartbeat that counts.
@@ -679,7 +685,7 @@ impl SandboxRow {
 
 /// Where a sandbox stands at `now`, by the chain alone. An end the proxy
 /// logged wins over its revocation, which only says no end can follow.
-fn status(r: &SandboxRecord, now: i64) -> SandboxStatus {
+pub(crate) fn status(r: &SandboxRecord, now: i64) -> SandboxStatus {
     if r.end.is_some() {
         SandboxStatus::Ended
     } else if r.proxy_revoked_at.is_some() {
@@ -838,6 +844,7 @@ fn assemble(f: &Fetched<'_>) -> Result<(SandboxList, Option<Mark>), Refused> {
                 proxy_revoked_at: r.proxy_revoked_at,
                 connected: None,
                 last_seen_at: None,
+                attached: r.attached.clone(),
             }
         })
         .collect();
@@ -1032,6 +1039,7 @@ mod tests {
             end: end.map(|r| (r, 3)),
             revoked_by_person_at: revoked.then_some(2),
             proxy_revoked_at: None,
+            attached: Vec::new(),
         }
     }
 
@@ -1108,6 +1116,7 @@ mod tests {
             proxy_revoked_at: None,
             connected: None,
             last_seen_at: None,
+            attached: Vec::new(),
         }
     }
 

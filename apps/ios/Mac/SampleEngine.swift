@@ -1004,7 +1004,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 item: item,
                 inGrant: true,
                 proxyProfile: input.grantProxy ? card.proxyProposal?.profile : nil,
-                proxyWarnings: []
+                proxyWarnings: [],
+                attachedSandbox: nil
             )
         }
     }
@@ -1834,7 +1835,7 @@ enum SandboxSamples {
         SandboxInfo(sandboxId: id, proxyId: proxy, issuerId: issuer, issuerName: issuerName, label: label,
                     profiles: profiles, issuedMs: issued, expiresMs: expires, claimedMs: claimed, status: status,
                     endReason: end, endedMs: ended, revokedByPersonMs: revoked, connected: connected,
-                    lastSeenMs: seen)
+                    lastSeenMs: seen, attachedProfiles: [])
     }
 
     static func proxyInfo(now: Int64, paused: Bool = false, sentAgo: Int64? = 2 * 60_000, quiet: Bool = false,

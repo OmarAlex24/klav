@@ -109,6 +109,7 @@ impl World {
             urls: vec![],
             notes: None,
             proxy_proposal: None,
+            sandbox_id: None,
         };
         proposal.validate().expect("test");
         let canonical = serde_json::to_vec(&proposal).expect("test");
@@ -472,6 +473,7 @@ async fn proxy_agent_is_refused() {
         urls: vec![],
         notes: None,
         proxy_proposal: None,
+        sandbox_id: None,
     };
     let canonical = serde_json::to_vec(&proposal).unwrap();
     let digest = body_digest(&canonical);

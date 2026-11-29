@@ -194,6 +194,16 @@ pub const OLDER_CLIENTS_PG: &str = "This is the account's first Postgres profile
 /// the account can be older than it.
 pub const PG_GUARD_TURNS_ON: &str = "This also turns the account's Postgres guard (pg_guard) on, which can't be turned off. This device is the account's only one and nothing older than it can break; a device you add later needs a Klav that knows it";
 
+/// What older devices and proxies lose once an issuer's sandboxes may first
+/// ask for secrets, which turns the account's `sandbox_secret_requests`
+/// switch on (ADR 0053 §9, Q3 (a)): shown before it, and in the refusal
+/// without `--every-device-is-updated`.
+pub const OLDER_CLIENTS_SANDBOX_REQUESTS: &str = "This lets sandboxes ask you for secrets: it turns the account's sandbox secret requests on, which can't be turned off, and gives the credential proxy's grant a format older versions cannot read. Devices with a Klav older than sandbox secret requests then report tampering in `klav log verify`, and stop loading their sandbox list, as soon as a sandbox asks for a secret, and a klav-proxy older than them refuses the new grant and stops serving every profile until it is updated. Devices do not report their Klav version, so nothing can check this for you: update Klav on every device (apps, CLI and klavd) and klav-proxy first";
+
+/// What the person is told when turning the switch on can break nothing
+/// older (ADR 0053 §9).
+pub const SANDBOX_SECRET_REQUESTS_TURNS_ON: &str = "This also turns the account's sandbox secret requests on, which can't be turned off. Nothing older than them can break on this account; a device you add later needs a Klav that knows them";
+
 /// Risk 114 (ADR 0052 §12), said on every Postgres grant.
 pub const PG_READS_SEE_WHAT_THE_ROLE_SEES: &str = "Reads go through without asking: the sandbox reads every row the item's database role can read. Table, column and row limits belong to PostgreSQL (a role, row-level security or views)";
 
@@ -924,7 +934,8 @@ impl Unlocked {
     /// on behalf of a live sandbox, decisions with `attach_sandbox` and
     /// `v: 6` grants, and `GET /v1/agent/me` advertises it to the proxy.
     /// Nothing turns it off. Only the request: the sheet that first asks the
-    /// person to update every device arrives with ADR 0053 layer 4. An older
+    /// person to update every device is the caller's
+    /// ([`Self::may_hold_older_than_sandbox_secret_requests`]). An older
     /// server answers `404`.
     pub async fn turn_sandbox_secret_requests_on(
         &mut self,
@@ -956,6 +967,14 @@ impl Unlocked {
             Err(ClientError::Api { status: 404, .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether the account may hold a Klav or a klav-proxy older than
+    /// sandbox secret requests, which turning them on would break (ADR 0053
+    /// §9): what [`Self::may_hold_older_than_pg_guard`] counts, Klav Cloud's
+    /// proxy included. Fails closed.
+    pub async fn may_hold_older_than_sandbox_secret_requests(&mut self) -> bool {
+        self.may_hold_older_than_pg_guard().await
     }
 
     /// Whether the account's `pg_guard` switch is on. An older server is

@@ -619,6 +619,25 @@ pub(crate) enum SecretRequestCommand {
         #[command(flatten)]
         json: JsonFlag,
     },
+    /// "Stop this sandbox": revoke the sandbox that raised a secret
+    /// request (ADR 0053 §3.3), as `klav sandbox revoke` does.
+    #[command(name = "stop-sandbox")]
+    StopSandbox {
+        /// Secret request ID (or unique prefix).
+        id: String,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
+    /// "Don't let ISSUER's sandboxes ask again": turn off the secret
+    /// requests of the issuer whose sandbox raised this request (ADR 0053
+    /// §3.3). Asks for Touch ID.
+    #[command(name = "stop-issuer")]
+    StopIssuer {
+        /// Secret request ID (or unique prefix).
+        id: String,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -659,6 +678,16 @@ pub(crate) struct SecretRequestFulfillArgs {
     /// The proxy's 6 pairing words (only for the proxy's first credential).
     #[arg(long, value_name = "WORDS")]
     pub(crate) words: Option<String>,
+    /// The profile name to grant under, in place of the proposal's. A
+    /// sandbox's request never takes a name the proxy already has: its
+    /// default is the free `NAME-2` the card shows.
+    #[arg(long = "proxy-profile", value_name = "NAME", requires = "grant_proxy")]
+    pub(crate) proxy_profile: Option<String>,
+    /// Also let the sandbox that asked use the new profile now, until it
+    /// ends (ADR 0053 §5; off by default). Only with --grant-proxy, only for
+    /// a live sandbox and a base-URL profile.
+    #[arg(long = "attach-sandbox", requires = "grant_proxy")]
+    pub(crate) attach_sandbox: bool,
     /// Confirm every device runs a Klav with per-item grants (only for the
     /// account's first per-item grant).
     #[arg(long = "every-device-is-updated")]
@@ -1201,6 +1230,23 @@ pub(crate) enum ProxyCommand {
     /// turning it on.
     #[command(subcommand, name = "pg-guard")]
     PgGuard(ProxyPgGuardCommand),
+    /// The account's secret requests from sandboxes (ADR 0053 §9): whether
+    /// a credential proxy may ask you for a secret on behalf of a sandbox,
+    /// and turning it on. Nothing turns it off. Each issuer still opts in
+    /// with `klav proxy issuer add --secret-requests`.
+    #[command(subcommand, name = "sandbox-secret-requests")]
+    SandboxSecretRequests(ProxySandboxSecretRequestsCommand),
+}
+
+/// `klav proxy sandbox-secret-requests …` (ADR 0053 §9).
+#[derive(Debug, Subcommand)]
+pub(crate) enum ProxySandboxSecretRequestsCommand {
+    /// Whether the account's secret requests from sandboxes are on.
+    Status(JsonFlag),
+    /// Turn them on: devices and klav-proxy older than them then fail
+    /// their log checks once a sandbox asks. Asks for Touch ID. `klav
+    /// proxy issuer add --secret-requests` turns them on by itself.
+    Enable(ProxyTunnelsEnableArgs),
 }
 
 /// `klav proxy pg-guard …` (ADR 0052 §10).
@@ -1437,6 +1483,15 @@ pub(crate) struct ProxyIssuerAddArgs {
     /// creates the sandbox).
     #[arg(long = "inject-ask")]
     pub(crate) inject_ask: bool,
+    /// Let its sandboxes ask you for a secret through the proxy (ADR 0053,
+    /// off by default). The first time, this turns the account's sandbox
+    /// secret requests on.
+    #[arg(long = "secret-requests", conflicts_with = "no_secret_requests")]
+    pub(crate) secret_requests: bool,
+    /// Stop its sandboxes from asking you for secrets. Without either flag
+    /// the issuer keeps what it had (off for a new one).
+    #[arg(long = "no-secret-requests")]
+    pub(crate) no_secret_requests: bool,
     /// The agent's 6 pairing words, when it is still pending (asked if
     /// missing).
     #[arg(long, value_name = "WORDS")]

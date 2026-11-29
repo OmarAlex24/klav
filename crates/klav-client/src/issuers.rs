@@ -54,6 +54,12 @@ pub struct IssuerSpec {
     /// Put `inject` in `ask` in the issuer's grant (ADR 0036 E6.2, Q-D).
     #[serde(default)]
     pub inject_ask: bool,
+    /// Whether its sandboxes may ask the person for secrets through the
+    /// proxy (ADR 0053 Q3 (a), `--secret-requests`): `Some(true)` turns the
+    /// opt-in on, `Some(false)` off, and `None` keeps it as signed (off for
+    /// a new issuer). Absent from an older client: kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_requests: Option<bool>,
 }
 
 /// What an issuer change does, to show before presence. Names, limits,
@@ -106,6 +112,23 @@ pub struct IssuerChangeView {
     /// Warnings to show before presence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Its sandboxes may ask the person for secrets once this is signed
+    /// (ADR 0053 Q3 (a)). Absent from an older client: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret_requests: bool,
+    /// This changes the opt-in (on or off), not only the issuer's limits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret_requests_changes: bool,
+    /// The account's `sandbox_secret_requests` switch is off and this turns
+    /// it on before the proxy's grant is signed (ADR 0053 §9).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turns_sandbox_secret_requests_on: bool,
+    /// This turns the opt-in on while the switch is off or the proxy's
+    /// grant holds none yet, and the account may hold an older device or
+    /// proxy: it needs the person's word that every device is updated
+    /// ([`crate::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox_secret_requests_first: bool,
 }
 
 /// A checked issuer change, ready to sign.
@@ -144,6 +167,12 @@ impl PreparedIssuerChange {
         if self.view.first_on_account && !every_device_updated {
             return Err(ClientError::Invalid(format!(
                 "this is the account's first sandbox issuer. {OLDER_CLIENTS_ISSUERS}, then run it again with --every-device-is-updated"
+            )));
+        }
+        if self.view.sandbox_secret_requests_first && !every_device_updated {
+            return Err(ClientError::Invalid(format!(
+                "{}, then run it again with --every-device-is-updated",
+                crate::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS
             )));
         }
         Ok(())
@@ -318,18 +347,21 @@ impl Unlocked {
             }
             None => Some(IssuerNext::First { policy, sandbox }),
         };
+        // The opt-in of ADR 0053 (Q3 (a)) is kept as signed unless the
+        // person asks (`--secret-requests`): re-adding an issuer never
+        // turns it on or off by itself, and a new issuer starts off.
+        let kept = proxy_payload
+            .issuers
+            .iter()
+            .any(|i| i.agent_id == issuer.id && i.secret_requests);
+        let secret_requests = spec.secret_requests.unwrap_or(kept);
         let entry = SandboxIssuer {
             agent_id: issuer.id,
             public_identity: Blob::new(issuer_public.encode().to_vec()),
             profiles: profiles.clone(),
             max_ttl_secs,
             max_live,
-            // The opt-in of ADR 0053 (Q3 (a)) is kept as signed: re-adding
-            // an issuer never turns it on or off.
-            secret_requests: proxy_payload
-                .issuers
-                .iter()
-                .any(|i| i.agent_id == issuer.id && i.secret_requests),
+            secret_requests,
         };
         let mut proxy_next = proxy_payload.clone();
         proxy_next.issuers.retain(|i| i.agent_id != issuer.id);
@@ -343,6 +375,12 @@ impl Unlocked {
         }
         let first_on_account = !self.any_sandbox_grant().await?;
         let mut warnings = Vec::new();
+        let (turns_on, requests_first) = if secret_requests && !kept {
+            self.sandbox_requests_switch(&proxy_payload, &mut warnings)
+                .await?
+        } else {
+            (false, false)
+        };
         if first_on_account {
             warnings.push(OLDER_CLIENTS_ISSUERS.to_owned());
         } else if issuer_current.as_ref().is_none_or(|p| p.sandbox.is_none()) {
@@ -393,6 +431,10 @@ impl Unlocked {
             issuer_changes: issuer_next.is_some(),
             proxy_changes: proxy_next.is_some(),
             warnings,
+            secret_requests,
+            secret_requests_changes: secret_requests != kept,
+            turns_sandbox_secret_requests_on: turns_on,
+            sandbox_secret_requests_first: requests_first,
         };
         Ok(PreparedIssuerChange {
             view,
@@ -402,6 +444,151 @@ impl Unlocked {
             proxy_public: proxy.public,
             proxy_next,
         })
+    }
+
+    /// Whether turning an issuer's opt-in on also turns the account's
+    /// `sandbox_secret_requests` switch on, and whether it needs the
+    /// person's word that every device is updated (ADR 0053 §9): the
+    /// switch is off or the proxy's grant has no opt-in yet, and the
+    /// account may hold an older device or proxy. An older server is
+    /// refused. Pushes what the person should read.
+    async fn sandbox_requests_switch(
+        &mut self,
+        proxy_payload: &GrantPayload,
+        warnings: &mut Vec<String>,
+    ) -> ClientResult<(bool, bool)> {
+        let on = self.sandbox_secret_requests_state().await?.ok_or_else(|| {
+            ClientError::Invalid(
+                "this Klav server is older than sandbox secret requests (ADR 0053): update the server before letting sandboxes ask for secrets".into(),
+            )
+        })?;
+        let first = (!on || !proxy_payload.uses_sandbox_secret_requests())
+            && self.may_hold_older_than_sandbox_secret_requests().await;
+        if first {
+            warnings.push(crate::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS.to_owned());
+        } else if !on {
+            warnings.push(crate::proxy_admin::SANDBOX_SECRET_REQUESTS_TURNS_ON.to_owned());
+        }
+        Ok((!on, first))
+    }
+
+    /// Checks turning `agent`'s opt-in on or off (ADR 0053 Q3 (a)): only the
+    /// proxy's grant changes, re-signed with the issuer's `secret_requests`
+    /// as asked. Off is the card's "Don't let `<issuer>`'s sandboxes ask
+    /// again" (T297); on is `klav proxy issuer add --secret-requests`'s
+    /// effect for an issuer already there.
+    pub async fn prepare_issuer_secret_requests(
+        &mut self,
+        agent: &str,
+        on: bool,
+    ) -> ClientResult<PreparedIssuerChange> {
+        let proxy = self.current_proxy().await?;
+        let Some(proxy_payload) = proxy.payload.clone() else {
+            return Err(ClientError::Invalid(format!(
+                "the proxy {:?} holds no credentials yet",
+                proxy.name
+            )));
+        };
+        let issuer = self.agent(agent).await?;
+        let Some(entry) = proxy_payload
+            .issuers
+            .iter()
+            .find(|i| i.agent_id == issuer.id)
+            .cloned()
+        else {
+            return Err(ClientError::Invalid(format!(
+                "agent {:?} is not an issuer of the proxy {:?}",
+                issuer.name, proxy.name
+            )));
+        };
+        if entry.secret_requests == on {
+            return Err(ClientError::Invalid(format!(
+                "the sandboxes of {:?} {} already",
+                issuer.name,
+                if on {
+                    "may ask for secrets"
+                } else {
+                    "can't ask for secrets"
+                }
+            )));
+        }
+        let issuer_public = PublicIdentity::decode(entry.public_identity.as_bytes())
+            .map_err(|_| ClientError::Corrupt("issuer identity in the proxy's grant".into()))?;
+        let mut warnings = Vec::new();
+        let (turns_on, first) = if on {
+            self.sandbox_requests_switch(&proxy_payload, &mut warnings)
+                .await?
+        } else {
+            (false, false)
+        };
+        let mut proxy_next = proxy_payload.clone();
+        for i in &mut proxy_next.issuers {
+            if i.agent_id == issuer.id {
+                i.secret_requests = on;
+            }
+        }
+        let url = self
+            .agent(&issuer.id.to_string())
+            .await
+            .ok()
+            .and_then(|a| a.grant)
+            .and_then(|g| g.sandbox)
+            .and_then(|s| s.proxy)
+            .map(|p| p.url)
+            .unwrap_or_default();
+        let view = IssuerChangeView {
+            issuer_id: issuer.id,
+            issuer: issuer.name.clone(),
+            pending: false,
+            pairing_code: pairing_code(&issuer_public),
+            proxy_id: proxy.id,
+            proxy: proxy.name.clone(),
+            remove: false,
+            url,
+            profiles: entry.profiles.clone(),
+            max_ttl_secs: entry.max_ttl_secs,
+            max_live: entry.max_live,
+            inject_allowed: false,
+            inject_ask: false,
+            first_on_account: false,
+            proxy_base_version: proxy_payload.version,
+            issuer_base_version: 0,
+            issuer_changes: false,
+            proxy_changes: true,
+            warnings,
+            secret_requests: on,
+            secret_requests_changes: true,
+            turns_sandbox_secret_requests_on: turns_on,
+            sandbox_secret_requests_first: first,
+        };
+        Ok(PreparedIssuerChange {
+            view,
+            issuer_public,
+            issuer_current: None,
+            issuer_next: None,
+            proxy_public: proxy.public,
+            proxy_next: Some(proxy_next),
+        })
+    }
+
+    /// The card's "Don't let `<issuer>`'s sandboxes ask again" (ADR 0053
+    /// §3.3, T297): the issuer of the sandbox that raised secret request
+    /// `id`, from the verified chain, with its opt-in turned off. Signed
+    /// with [`Self::commit_issuer_change`], after presence.
+    pub async fn prepare_secret_request_issuer_off(
+        &mut self,
+        id: klav_core::ids::SecretRequestId,
+    ) -> ClientResult<PreparedIssuerChange> {
+        let (proxy, sandbox) = self.secret_request_origin(id).await?;
+        let prepared = self
+            .prepare_issuer_secret_requests(&sandbox.issuer_id.to_string(), false)
+            .await?;
+        if prepared.view.proxy_id != proxy {
+            return Err(ClientError::Invalid(
+                "the sandbox that asked was started through another credential proxy than the account's".into(),
+            ));
+        }
+        Ok(prepared)
     }
 
     /// What [`Self::prepare_issuer_add`] would sign, with every check but
@@ -496,6 +683,10 @@ impl Unlocked {
             issuer_changes: issuer_next.is_some(),
             proxy_changes: proxy_next.is_some(),
             warnings: Vec::new(),
+            secret_requests: false,
+            secret_requests_changes: false,
+            turns_sandbox_secret_requests_on: false,
+            sandbox_secret_requests_first: false,
         };
         Ok(PreparedIssuerChange {
             view,
@@ -570,6 +761,14 @@ impl Unlocked {
                 }
             }
             if let Some(next) = proxy_next {
+                // After presence and before signing: the server takes no
+                // `v: 6` grant without the switch (ADR 0053 §9).
+                if view.turns_sandbox_secret_requests_on
+                    && let Err(e) = self.turn_sandbox_secret_requests_on().await
+                {
+                    report.failed = Some(format!("turning sandbox secret requests on: {e}"));
+                    return Ok(report);
+                }
                 match self.reissue_grant(view.proxy_id, &proxy_public, next).await {
                     Ok(_) => report.proxy_done = true,
                     Err(e) => report.failed = Some(format!("changing the proxy's grant: {e}")),

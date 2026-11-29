@@ -1319,6 +1319,36 @@ pub struct SecretRequestItem {
     /// Projects in the asking agent's verified grant, so the card can badge
     /// "Shared with `<agent>`" vs "Not shared with `<agent>`".
     pub agent_projects: Vec<SecretRequestProjectPair>,
+    /// A credential proxy raised it on behalf of a sandbox (ADR 0053
+    /// §3.3): the card shows the "From a sandbox" badge, and `agent_id` is
+    /// the proxy's (pass it with `sandbox_id` to `revoke_sandbox` for
+    /// "Stop this sandbox").
+    pub from_sandbox: bool,
+    /// The sandbox the server says asked.
+    pub sandbox_id: Option<String>,
+    /// Its label from this device's verified audit log (signed by the
+    /// proxy; shown "according to the proxy"). Absent when the log could
+    /// not show it, and then `proposal_error` refuses fulfillment.
+    pub sandbox_label: Option<String>,
+    /// The issuer that started it, from the verified log.
+    pub sandbox_issuer_id: Option<String>,
+    /// The issuer's name, as the server lists it (sanitized).
+    pub sandbox_issuer: Option<String>,
+    /// The sandbox still lives (waiting or active).
+    pub sandbox_live: bool,
+    /// When the sandbox expires (Unix ms), as the proxy signed it.
+    pub sandbox_expires_at: Option<i64>,
+    /// The proposal's profile name is taken on the proxy: refused (Q7,
+    /// T300); the card offers `proxy_profile_suggested` instead.
+    pub proxy_profile_taken: bool,
+    /// With `proxy_profile_taken`: the free `<name>-N` the grant uses.
+    pub proxy_profile_suggested: Option<String>,
+    /// With `proxy_profile_taken`: issuers whose sandboxes use the existing
+    /// profile of that name.
+    pub proxy_issuers_keeping: Vec<String>,
+    /// The card may offer "Also let this sandbox use it now" (Q6 (a)),
+    /// unchecked by default, under the proxy toggle.
+    pub attach_available: bool,
 }
 
 /// Values the person enters to fulfill a pending secret request (ADR 0046).
@@ -1351,6 +1381,15 @@ pub struct SecretRequestFulfillInput {
     pub every_device_updated: bool,
     /// Proxy pairing words shown (first grant for a pending proxy).
     pub shown_words: Option<String>,
+    /// The profile name to grant under (ADR 0053 Q7): `None` takes the
+    /// proposal's, or `proxy_profile_suggested` when it is taken.
+    #[uniffi(default = None)]
+    pub proxy_profile: Option<String>,
+    /// "Also let this sandbox use it now" (ADR 0053 Q6 (a)): only with
+    /// `grant_proxy`, only when the card's `attach_available`. Unchecked by
+    /// default.
+    #[uniffi(default = false)]
+    pub attach_sandbox: bool,
 }
 
 /// Result of fulfilling a secret request (ADR 0046). Carries no secret values.
@@ -1366,6 +1405,8 @@ pub struct SecretRequestFulfillOutput {
     pub proxy_profile: Option<String>,
     /// Warnings returned by the proxy grant step, if any.
     pub proxy_warnings: Vec<String>,
+    /// The sandbox the signed decision attached the profile to, if any.
+    pub attached_sandbox: Option<String>,
 }
 
 #[cfg(test)]

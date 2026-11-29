@@ -1335,6 +1335,7 @@ fn secret_request_inputs() -> Vec<Value> {
             path_prefixes: vec!["/v1".into()],
             rate_per_minute: Some(60),
         }),
+        sandbox_id: None,
     })
     .expect("proposal json");
 
@@ -1385,6 +1386,7 @@ fn secret_request_inputs() -> Vec<Value> {
         urls: Vec::new(),
         notes: None,
         proxy_proposal: None,
+        sandbox_id: None,
     })
     .expect("proposal json");
 
@@ -1446,7 +1448,8 @@ fn secret_request_inputs() -> Vec<Value> {
             &update_proposal,
             &update_decision_denied,
         ),
-        sandbox_secret_request_case(&base),
+        sandbox_secret_request_case(&base, false),
+        sandbox_secret_request_case(&base, true),
     ]
 }
 
@@ -1455,8 +1458,26 @@ fn secret_request_inputs() -> Vec<Value> {
 /// decision attaches the new base-URL profile to that sandbox
 /// (`attach_sandbox`). The case names the request's `sandbox_id`, which the
 /// decision is checked against.
-fn sandbox_secret_request_case(base: &Value) -> Value {
-    let request = crate::ids::SecretRequestId::from_bytes(det("secret request sandbox"));
+///
+/// With `bound` (ADR 0053 layer 4), the sealed proposal names that sandbox
+/// too (`sandbox_id`), which a device checks against the request's. The
+/// case without it is layer 2's, kept byte for byte: its proposal is now
+/// refused for a sandbox's request.
+fn sandbox_secret_request_case(base: &Value, bound: bool) -> Value {
+    let (request_label, ikm_label, name) = if bound {
+        (
+            "secret request sandbox bound",
+            "secret request ikm_e sandbox bound",
+            "sandbox-create-fulfilled-attach-bound",
+        )
+    } else {
+        (
+            "secret request sandbox",
+            "secret request ikm_e sandbox",
+            "sandbox-create-fulfilled-attach",
+        )
+    };
+    let request = crate::ids::SecretRequestId::from_bytes(det(request_label));
     let proxy_id = AgentId::from_bytes(det("proxy agent id"));
     let sandbox = SandboxId::from_bytes(det("sandbox id"));
     let proposal = serde_json::to_string(&crate::secret_request::SecretRequestProposal {
@@ -1484,6 +1505,7 @@ fn sandbox_secret_request_case(base: &Value) -> Value {
             path_prefixes: vec!["/v1".into()],
             rate_per_minute: Some(60),
         }),
+        sandbox_id: bound.then_some(sandbox),
     })
     .expect("proposal json");
     let decision = serde_json::to_string(&crate::secret_request::SecretRequestDecision {
@@ -1501,11 +1523,11 @@ fn sandbox_secret_request_case(base: &Value) -> Value {
     })
     .expect("decision json");
     let mut c = base.clone();
-    c["name"] = json!("sandbox-create-fulfilled-attach");
+    c["name"] = json!(name);
     c["agent_id"] = json!(hx(proxy_id.as_bytes()));
     c["sandbox_id"] = json!(hx(sandbox.as_bytes()));
     c["request_id"] = json!(hx(request.as_bytes()));
-    c["ikm_e"] = json!(hx(&det::<32>("secret request ikm_e sandbox")));
+    c["ikm_e"] = json!(hx(&det::<32>(ikm_label)));
     c["proposal"] = json!(proposal);
     c["decision"] = json!(decision);
     c
@@ -1566,16 +1588,26 @@ fn secret_request_check(case: &Value) {
     let decision_str = text(case, "decision");
     let parsed_proposal: crate::secret_request::SecretRequestProposal =
         serde_json::from_str(proposal_str).expect("valid proposal json");
-    parsed_proposal.validate().expect("valid proposal");
     let parsed_decision: crate::secret_request::SecretRequestDecision =
         serde_json::from_str(decision_str).expect("valid decision json");
     if case.get("sandbox_id").is_some() {
         // ADR 0053: a sandbox's request, checked against its sandbox; a
         // reader that doesn't know the sandbox refuses `attach_sandbox`.
         let sandbox = SandboxId::from_bytes(array(case, "sandbox_id"));
-        parsed_proposal
-            .validate_for_sandbox()
-            .expect("valid sandbox proposal");
+        let other = SandboxId::from_bytes(det("another sandbox"));
+        if parsed_proposal.sandbox_id.is_some() {
+            // Layer 4: the sealed proposal names the request's sandbox,
+            // and only that one.
+            parsed_proposal
+                .validate_for_sandbox(sandbox)
+                .expect("valid sandbox proposal");
+            assert!(parsed_proposal.validate().is_err());
+            assert!(parsed_proposal.validate_for_sandbox(other).is_err());
+        } else {
+            // Layer 2's case: a proposal that doesn't name its sandbox is
+            // refused for a sandbox's request since layer 4.
+            assert!(parsed_proposal.validate_for_sandbox(sandbox).is_err());
+        }
         parsed_decision
             .validate_for(Some(sandbox))
             .expect("valid sandbox decision");
@@ -1587,6 +1619,7 @@ fn secret_request_check(case: &Value) {
                 .is_err()
         );
     } else {
+        parsed_proposal.validate().expect("valid proposal");
         parsed_decision.validate().expect("valid decision");
         assert!(parsed_decision.attach_sandbox.is_none());
     }
@@ -2680,7 +2713,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "secret-request",
-            description: "Agent secret requests (ADR 0046): HPKE-sealed proposal blob (kind 0x25) and account-signed decisions (fulfilled in grant, fulfilled outside grant, denied), and a sandbox's request sealed by its credential proxy with a decision that attaches the new profile to that sandbox (ADR 0053)",
+            description: "Agent secret requests (ADR 0046): HPKE-sealed proposal blob (kind 0x25) and account-signed decisions (fulfilled in grant, fulfilled outside grant, denied), and a sandbox's request sealed by its credential proxy with a decision that attaches the new profile to that sandbox (ADR 0053), with and without the proposal naming its sandbox",
             spec: "§13.14",
             inputs: secret_request_inputs,
             compute: secret_request_compute,

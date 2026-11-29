@@ -348,6 +348,8 @@ impl Session {
             urls: spec.urls.clone(),
             notes: spec.notes.clone(),
             proxy_proposal: spec.proxy_proposal.clone(),
+            // Only a credential proxy names a sandbox (ADR 0053 §3.1).
+            sandbox_id: None,
         };
         let (pending, digest) = self
             .agent

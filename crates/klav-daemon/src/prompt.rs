@@ -295,6 +295,13 @@ pub(crate) enum Prompt<'a> {
     /// Turn the account's Postgres guard (`pg_guard`) on (ADR 0052 §10).
     /// Nothing turns it off.
     PgGuardOn,
+    /// Turn the account's secret requests from sandboxes
+    /// (`sandbox_secret_requests`) on (ADR 0053 §9). Nothing turns them off.
+    SandboxSecretRequestsOn,
+    /// Stop the sandboxes `issuer` starts through the credential proxy
+    /// `proxy` from asking for secrets (ADR 0053 §3.3, T297): fixed text,
+    /// the names the server lists, never a field of the proposal.
+    IssuerSecretRequestsOff { issuer: &'a str, proxy: &'a str },
     /// Approve an agent or replace its grant, with its projects as
     /// `vault/project`.
     Grant {
@@ -403,6 +410,10 @@ pub(crate) enum Prompt<'a> {
         words: Option<&'a str>,
         inject_ask: bool,
         first_on_account: bool,
+        /// The change to its opt-in for secret requests from its sandboxes
+        /// (ADR 0053 Q3 (a)): `Some(true)` on, `Some(false)` off, `None`
+        /// kept.
+        secret_requests: Option<bool>,
     },
     /// Stop `issuer` from starting sandboxes through `proxy`.
     ProxyIssuerRemove { issuer: &'a str, proxy: &'a str },
@@ -432,6 +443,10 @@ pub(crate) enum Prompt<'a> {
         agent: &'a str,
         title: Option<&'a str>,
         host: &'a str,
+        /// The label (from the verified audit log, signed by the proxy) of
+        /// the sandbox that asked, when the person also attaches the new
+        /// profile to it (ADR 0053 §5, Q6 (a)).
+        attach_to: Option<&'a str>,
     },
 }
 
@@ -828,6 +843,7 @@ impl Prompt<'_> {
                     words,
                     inject_ask,
                     first_on_account,
+                    secret_requests,
                 },
                 lang,
             ) => issuer_add(
@@ -839,6 +855,7 @@ impl Prompt<'_> {
                     profiles,
                     max_ttl_secs,
                     max_live,
+                    secret_requests,
                 },
                 words,
                 inject_ask,
@@ -955,6 +972,24 @@ impl Prompt<'_> {
                 "turn on the Postgres guard for your account, which Klav apps older than it can’t read"
                     .to_owned()
             }
+            (Prompt::SandboxSecretRequestsOn, Lang::En) => {
+                "turn on secret requests from sandboxes for your account, which Klav apps older than them can’t read"
+                    .to_owned()
+            }
+            (Prompt::SandboxSecretRequestsOn, Lang::Es) => {
+                "activar en tu cuenta las solicitudes de secretos desde sandboxes, que las apps de Klav anteriores a ellas no saben leer"
+                    .to_owned()
+            }
+            (Prompt::IssuerSecretRequestsOff { issuer, proxy }, Lang::En) => format!(
+                "stop the sandboxes {} starts through your credential proxy {} from asking you for secrets",
+                name(issuer),
+                name(proxy)
+            ),
+            (Prompt::IssuerSecretRequestsOff { issuer, proxy }, Lang::Es) => format!(
+                "impedir que los sandboxes que {} crea con tu proxy de credenciales {} te pidan secretos",
+                name(issuer),
+                name(proxy)
+            ),
             (Prompt::PgGuardOn, Lang::Es) => {
                 "activar la protección de Postgres en tu cuenta, que las apps de Klav anteriores a ella no saben leer"
                     .to_owned()
@@ -994,16 +1029,44 @@ impl Prompt<'_> {
                     widening(more, lang)
                 )
             }
-            (Prompt::SecretRequestProxy { agent, title, host }, Lang::En) => format!(
-                "save {} and let your credential proxy send it to {} (asked by {})",
+            (
+                Prompt::SecretRequestProxy {
+                    agent,
+                    title,
+                    host,
+                    attach_to,
+                },
+                Lang::En,
+            ) => format!(
+                "save {} and let your credential proxy send it to {}{} (asked by {})",
                 title.map_or_else(|| "an item".to_owned(), name),
                 clean(host, MAX_NAME),
+                attach_to
+                    .map(|label| format!(
+                        ", for the sandbox {} too, from now until it ends",
+                        name(label)
+                    ))
+                    .unwrap_or_default(),
                 name(agent)
             ),
-            (Prompt::SecretRequestProxy { agent, title, host }, Lang::Es) => format!(
-                "guardar {} y dejar que tu proxy de credenciales lo envíe a {} (pedido por {})",
+            (
+                Prompt::SecretRequestProxy {
+                    agent,
+                    title,
+                    host,
+                    attach_to,
+                },
+                Lang::Es,
+            ) => format!(
+                "guardar {} y dejar que tu proxy de credenciales lo envíe a {}{} (pedido por {})",
                 title.map_or_else(|| "un elemento".to_owned(), name),
                 clean(host, MAX_NAME),
+                attach_to
+                    .map(|label| format!(
+                        ", también para el sandbox {}, desde ahora y hasta que termine",
+                        name(label)
+                    ))
+                    .unwrap_or_default(),
                 name(agent)
             ),
         };
@@ -1820,6 +1883,7 @@ struct IssuerLimits<'a> {
     profiles: &'a [String],
     max_ttl_secs: u64,
     max_live: u32,
+    secret_requests: Option<bool>,
 }
 
 /// `8 h`, `90 min`: a TTL as the person typed it.
@@ -1864,6 +1928,11 @@ fn issuer_add(
             if inject_ask {
                 text.push_str(". Each `inject` of it will ask you first");
             }
+            match limits.secret_requests {
+                Some(true) => text.push_str(". Its sandboxes may ask you for secrets"),
+                Some(false) => text.push_str(". Its sandboxes can no longer ask you for secrets"),
+                None => {}
+            }
             if first_on_account {
                 text.push_str(
                     ". Devices and proxies without the latest Klav stop working with agents",
@@ -1883,6 +1952,11 @@ fn issuer_add(
             );
             if inject_ask {
                 text.push_str(". Cada `inject` suyo te preguntará antes");
+            }
+            match limits.secret_requests {
+                Some(true) => text.push_str(". Sus sandboxes podrán pedirte secretos"),
+                Some(false) => text.push_str(". Sus sandboxes ya no podrán pedirte secretos"),
+                None => {}
             }
             if first_on_account {
                 text.push_str(
@@ -2607,6 +2681,7 @@ mod tests {
             words: Some("acid bird cove dune echo fern"),
             inject_ask: true,
             first_on_account: false,
+            secret_requests: None,
         };
         assert_eq!(
             issuer.reason(Lang::En, None),
@@ -2623,10 +2698,11 @@ mod tests {
             words: None,
             inject_ask: false,
             first_on_account: true,
+            secret_requests: Some(true),
         };
         assert_eq!(
             active.reason(Lang::Es, None),
-            "dejar que «t3-code» cree sandboxes con tu proxy de credenciales «klav-proxy» en tls://proxy.example.com:8443: perfiles maple, hasta 1 a la vez, cada uno por 90 min como mucho. Los dispositivos y proxies sin la última versión de Klav dejan de funcionar con agentes"
+            "dejar que «t3-code» cree sandboxes con tu proxy de credenciales «klav-proxy» en tls://proxy.example.com:8443: perfiles maple, hasta 1 a la vez, cada uno por 90 min como mucho. Sus sandboxes podrán pedirte secretos. Los dispositivos y proxies sin la última versión de Klav dejan de funcionar con agentes"
         );
         assert_eq!(
             Prompt::ProxyIssuerRemove {
@@ -2748,7 +2824,7 @@ mod tests {
 
     /// The longest issuer dialog: a pending issuer, the account's first,
     /// 6 profiles of 32 characters, a 255-byte address, the inject
-    /// sentence and the source.
+    /// sentence, the sandbox secret requests opt-in and the source.
     #[test]
     fn the_longest_issuer_dialog() {
         let long = |c: char, n: usize| std::iter::repeat_n(c, n).collect::<String>();
@@ -2771,6 +2847,7 @@ mod tests {
             words: Some(&words),
             inject_ask: true,
             first_on_account: true,
+            secret_requests: Some(true),
         };
         let en = prompt.reason(Lang::En, Some(Source::Terminal));
         // The longest source in each language.
@@ -2783,7 +2860,7 @@ mod tests {
         }
         assert_eq!(
             (en.chars().count(), es.chars().count()),
-            (884, 918),
+            (923, 957),
             "the longest dialog"
         );
     }
@@ -3338,6 +3415,7 @@ mod tests {
             agent: "claude-code",
             title: Some("Stripe"),
             host: "api.stripe.com",
+            attach_to: None,
         };
         assert_eq!(
             prompt.reason(Lang::En, Some(Source::Terminal)),
@@ -3346,6 +3424,34 @@ mod tests {
         assert_eq!(
             prompt.reason(Lang::Es, Some(Source::App)),
             "guardar «Stripe» y dejar que tu proxy de credenciales lo envíe a api.stripe.com (pedido por «claude-code») (desde la app de Klav)"
+        );
+        // ADR 0053 §5: attaching names the sandbox (its label from the
+        // verified log), cleaned like every outside text.
+        let attach = Prompt::SecretRequestProxy {
+            agent: "klav-proxy",
+            title: Some("Maple"),
+            host: "api.maple.dev",
+            attach_to: Some("ci-runner\u{202E}"),
+        };
+        assert_eq!(
+            attach.reason(Lang::En, None),
+            "save “Maple” and let your credential proxy send it to api.maple.dev, for the sandbox “ci-runner” too, from now until it ends (asked by “klav-proxy”)"
+        );
+        assert_eq!(
+            attach.reason(Lang::Es, None),
+            "guardar «Maple» y dejar que tu proxy de credenciales lo envíe a api.maple.dev, también para el sandbox «ci-runner», desde ahora y hasta que termine (pedido por «klav-proxy»)"
+        );
+        assert_eq!(
+            Prompt::SandboxSecretRequestsOn.reason(Lang::En, None),
+            "turn on secret requests from sandboxes for your account, which Klav apps older than them can’t read"
+        );
+        assert_eq!(
+            Prompt::IssuerSecretRequestsOff {
+                issuer: "boat",
+                proxy: "klav-proxy"
+            }
+            .reason(Lang::Es, None),
+            "impedir que los sandboxes que «boat» crea con tu proxy de credenciales «klav-proxy» te pidan secretos"
         );
     }
 
