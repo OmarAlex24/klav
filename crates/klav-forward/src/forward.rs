@@ -78,15 +78,31 @@ pub struct Bound {
     /// `v: 1` an older forwarder reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Vec<String>>,
+    /// Its Postgres profiles (ADR 0052 §6), from a proxy with the Postgres
+    /// proxy; never written to `state.json` either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg: Option<Vec<crate::pg::Listed>>,
 }
 
 impl Bound {
-    /// The same sandbox without its mode (b) hosts: what `state.json` keeps.
+    /// The same sandbox without its mode (b) hosts and Postgres profiles:
+    /// what `state.json` keeps.
     pub fn without_hosts(&self) -> Self {
         Self {
             hosts: None,
+            pg: None,
             ..self.clone()
         }
+    }
+
+    /// Its profiles that serve HTTP: all but the Postgres ones.
+    pub fn http_profiles(&self) -> Vec<String> {
+        let pg = self.pg.as_deref().unwrap_or_default();
+        self.profiles
+            .iter()
+            .filter(|p| !pg.iter().any(|l| &l.profile == *p))
+            .cloned()
+            .collect()
     }
 }
 

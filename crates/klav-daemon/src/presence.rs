@@ -115,6 +115,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::LocalClientChange { .. }
         | Request::McpGatewayOn { .. }
         | Request::ProxyTunnelsOn { .. }
+        | Request::PgGuardOn { .. }
         | Request::ResumeAgents { .. }
         | Request::CancelAccountDeletion { .. }
         | Request::ConfirmPresence { .. }
@@ -165,6 +166,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::SetAgentLabel { .. }
         | Request::DenyAgent { .. }
         | Request::Approvals { .. }
+        | Request::ApprovalStatement { .. }
         | Request::DecideApproval { approve: false, .. }
         | Request::DecideTask { approve: false, .. }
         | Request::Tasks { .. }
@@ -195,6 +197,8 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::McpGatewayOlder
         | Request::ProxyTunnels
         | Request::ProxyTunnelsOlder
+        | Request::PgGuard
+        | Request::PgGuardOlder
         | Request::PauseAgents { .. }
         | Request::AuditLog { .. }
         | Request::VerifyAudit

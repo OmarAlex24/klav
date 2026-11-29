@@ -121,8 +121,8 @@ pub(crate) struct Db {
     pub(crate) name: String,
     pub(crate) owner: String,
     pub(crate) owner_pw: String,
-    reader: String,
-    reader_pw: String,
+    pub(crate) reader: String,
+    pub(crate) reader_pw: String,
     dropped: bool,
 }
 
@@ -253,7 +253,7 @@ fn fixture_acceptor() -> tokio_rustls::TlsAcceptor {
 
 /// Answers `SSLRequest` with `S`, ends TLS as `upstream.test`, and relays
 /// to `to` in plaintext.
-async fn tls_shim(to: SocketAddr) -> u16 {
+pub(crate) async fn tls_shim(to: SocketAddr) -> u16 {
     let acceptor = fixture_acceptor();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

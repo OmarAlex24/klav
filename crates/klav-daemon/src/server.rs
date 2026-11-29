@@ -2435,6 +2435,7 @@ fn person_write(request: &Request) -> bool {
             | Request::LocalClientChange { .. }
             | Request::McpGatewayOn { .. }
             | Request::ProxyTunnelsOn { .. }
+            | Request::PgGuardOn { .. }
             | Request::ResumeAgents { .. }
             | Request::DenyAgent { .. }
             | Request::AgentRotateConfirm { .. }
@@ -2469,6 +2470,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::Agents
         | Request::AgentLabels
         | Request::Approvals { .. }
+        | Request::ApprovalStatement { .. }
         | Request::Tasks { .. }
         | Request::TaskLog { .. }
         | Request::TaskProgress { .. }
@@ -2486,6 +2488,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::McpGatewayOlder
         | Request::ProxyTunnels
         | Request::ProxyTunnelsOlder
+        | Request::PgGuard
+        | Request::PgGuardOlder
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -2548,6 +2552,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::LocalClientChange { .. }
         | Request::McpGatewayOn { .. }
         | Request::ProxyTunnelsOn { .. }
+        | Request::PgGuardOn { .. }
         | Request::PauseAgents { .. }
         | Request::ResumeAgents { .. }
         | Request::ConfirmPresence { .. }
@@ -3775,6 +3780,7 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::LocalClientChange { password, .. }
         | Request::McpGatewayOn { password, .. }
         | Request::ProxyTunnelsOn { password, .. }
+        | Request::PgGuardOn { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
         // Only a change that lowers the protection asks, and only the
@@ -4690,6 +4696,13 @@ async fn dispatch(
             ok(u.grant_prepared(prepared).await.map_err(e)?, warnings)
         }
         Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
+        Request::ApprovalStatement { approval } => {
+            let view = u.find_approval(&approval).await.map_err(e)?;
+            ok(
+                u.approval_statement_view(view.id).await.map_err(e)?,
+                warnings,
+            )
+        }
         Request::DecideApproval {
             approval,
             approve,
@@ -5189,6 +5202,32 @@ async fn dispatch(
             }
             confirm(Prompt::ProxyTunnelsOn, password)?;
             u.turn_proxy_tunnels_on().await.map_err(e)?;
+            ok(true, warnings)
+        }
+        Request::PgGuard => ok(u.pg_guard_state().await.map_err(e)?, warnings),
+        Request::PgGuardOlder => ok(u.may_hold_older_than_pg_guard().await, warnings),
+        Request::PgGuardOn {
+            every_device_updated,
+            password,
+        } => {
+            // As `ProxyTunnelsOn`: checked here, never taken from a sheet.
+            match u.pg_guard_state().await.map_err(e)? {
+                None => {
+                    return Err(e(ClientError::Invalid(
+                        "this Klav server is older than the Postgres proxy (ADR 0052): update the server first".into(),
+                    )));
+                }
+                Some(true) => return ok(true, warnings),
+                Some(false) => {}
+            }
+            if !every_device_updated && u.may_hold_older_than_pg_guard().await {
+                return Err(e(ClientError::Invalid(format!(
+                    "{}. Then confirm that every device is updated",
+                    klav_client::proxy_admin::OLDER_CLIENTS_PG
+                ))));
+            }
+            confirm(Prompt::PgGuardOn, password)?;
+            u.turn_pg_guard_on().await.map_err(e)?;
             ok(true, warnings)
         }
         Request::ProxyRevoke { item, password } => {
@@ -6069,6 +6108,7 @@ mod tests {
             path_prefixes: paths.iter().map(|p| (*p).to_owned()).collect(),
             mcp_tools: Vec::new(),
             upgrades: Vec::new(),
+            sql_classes: Vec::new(),
         };
         let mut view = ProxyChangeView {
             agent_id: AgentId::from_bytes([1; 16]),
@@ -6102,6 +6142,8 @@ mod tests {
             turns_mcp_gateway_on: false,
             mcp_first: false,
             tunnels_first: false,
+            turns_pg_guard_on: false,
+            pg_first: false,
             turns_proxy_tunnels_on: false,
         };
         let shown = GrantShown::of(&view);
@@ -6164,6 +6206,7 @@ mod tests {
             path_prefixes: vec!["/tunnel".into()],
             mcp_tools: Vec::new(),
             upgrades: vec!["websocket".into()],
+            sql_classes: Vec::new(),
         });
         view.tunnels_first = true;
         let tunnel = GrantShown::of(&view);
@@ -6499,6 +6542,8 @@ struct GrantShown {
     mcp: Option<crate::prompt::McpShown>,
     /// A profile's WebSocket tunnels (ADR 0052 §2–§3).
     tunnel: Option<crate::prompt::TunnelShown>,
+    /// A Postgres profile (ADR 0052 §7).
+    pg: Option<crate::prompt::PgShown>,
 }
 
 impl GrantShown {
@@ -6532,6 +6577,10 @@ impl GrantShown {
                 if rule.effect == Effect::Ask {
                     tunnel_ask = true;
                 }
+                continue;
+            }
+            // A SQL rule governs statements, said with the profile below.
+            if !rule.sql_classes.is_empty() {
                 continue;
             }
             let into = match rule.effect {
@@ -6569,6 +6618,25 @@ impl GrantShown {
                     list.dedup();
                 }
                 shown.mcp = Some(mcp);
+            }
+            if let Some(pg) = &profile.pg {
+                use klav_core::policy::SqlClass;
+                shown.pg = Some(crate::prompt::PgShown {
+                    transport: match &pg.transport {
+                        klav_proto::agent::PgTransport::Direct { host, port } => {
+                            format!("{host}:{port}")
+                        }
+                        klav_proto::agent::PgTransport::NorthflankAddon {
+                            project, addon, ..
+                        } => format!("Northflank addon {project}/{addon}"),
+                    },
+                    databases: pg.databases.clone(),
+                    read_only: credential.rules.iter().any(|r| {
+                        r.effect == Effect::Deny && r.sql_classes.contains(&SqlClass::Write)
+                    }),
+                    write_item: pg.write_item_id.is_some(),
+                    first: view.pg_first,
+                });
             }
             if let Some(t) = &profile.tunnel {
                 shown.tunnel = Some(crate::prompt::TunnelShown {
@@ -6611,6 +6679,7 @@ fn grant_prompt<'a>(
         issuers_keeping: keeping,
         mcp: shown.mcp.as_ref(),
         tunnel: shown.tunnel.as_ref(),
+        pg: shown.pg.as_ref(),
     }
 }
 

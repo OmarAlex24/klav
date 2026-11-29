@@ -292,6 +292,9 @@ pub(crate) enum Prompt<'a> {
         verb: Option<&'a str>,
         lease: bool,
     },
+    /// Turn the account's Postgres guard (`pg_guard`) on (ADR 0052 §10).
+    /// Nothing turns it off.
+    PgGuardOn,
     /// Approve an agent or replace its grant, with its projects as
     /// `vault/project`.
     Grant {
@@ -369,6 +372,9 @@ pub(crate) enum Prompt<'a> {
         /// WebSocket tunnels (ADR 0052 §2): every host in full, wildcards
         /// called out (T287).
         tunnel: Option<&'a TunnelShown>,
+        /// A Postgres profile (ADR 0052 §7): how the database is reached
+        /// and what its SQL policy does.
+        pg: Option<&'a PgShown>,
     },
     /// Take `item` away from the credential proxy `agent`; that many
     /// sandbox issuers lose a profile.
@@ -765,6 +771,17 @@ impl Prompt<'_> {
                 Prompt::ProxyGrant {
                     agent,
                     item,
+                    words,
+                    first_on_account,
+                    pg: Some(pg),
+                    ..
+                },
+                lang,
+            ) => pg_grant(lang, &name(agent), &item.show(lang), words, first_on_account, pg),
+            (
+                Prompt::ProxyGrant {
+                    agent,
+                    item,
                     host,
                     port,
                     header,
@@ -778,6 +795,7 @@ impl Prompt<'_> {
                     issuers_keeping,
                     mcp,
                     tunnel,
+                    pg: None,
                 },
                 lang,
             ) => proxy_grant(
@@ -931,6 +949,14 @@ impl Prompt<'_> {
             ) => pg_statement(lang, profile, database, verb, lease),
             (Prompt::ProxyTunnelsOn, Lang::En) => {
                 "turn on WebSocket tunnels for your account, which Klav apps older than them can’t read"
+                    .to_owned()
+            }
+            (Prompt::PgGuardOn, Lang::En) => {
+                "turn on the Postgres guard for your account, which Klav apps older than it can’t read"
+                    .to_owned()
+            }
+            (Prompt::PgGuardOn, Lang::Es) => {
+                "activar la protección de Postgres en tu cuenta, que las apps de Klav anteriores a ella no saben leer"
                     .to_owned()
             }
             (Prompt::ProxyTunnelsOn, Lang::Es) => {
@@ -1311,6 +1337,106 @@ pub(crate) struct McpShown {
     /// This turns the account's MCP gateway on, or is the proxy's first
     /// MCP profile: older devices and proxies break.
     pub(crate) first: bool,
+}
+
+/// What a Postgres profile's grant signs (ADR 0052 §7), for the presence
+/// dialog.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct PgShown {
+    /// How the proxy reaches it (`db.example.com:5432`, or `Northflank
+    /// addon project/addon`).
+    pub(crate) transport: String,
+    /// Its databases.
+    pub(crate) databases: Vec<String>,
+    /// Writes, schema changes, admin and unknown statements are refused
+    /// (`--read-only`) instead of asking.
+    pub(crate) read_only: bool,
+    /// Approved writes run as a second item's role.
+    pub(crate) write_item: bool,
+    /// This turns the account's `pg_guard` on, or is the proxy's first
+    /// Postgres profile: older devices and proxies break.
+    pub(crate) first: bool,
+}
+
+/// The reason for a Postgres profile's grant (ADR 0052 §7): where, which
+/// databases, and what reads and every other statement do.
+fn pg_grant(
+    lang: Lang,
+    agent: &str,
+    item: &str,
+    words: Option<&str>,
+    first_on_account: bool,
+    pg: &PgShown,
+) -> String {
+    let transport = clean(&pg.transport, MAX_RULE_PIECE);
+    let databases = pg
+        .databases
+        .iter()
+        .map(|d| clean(d, MAX_RULE_PIECE))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let words = words.map(|w| clean(w, MAX_RULE_PIECE));
+    let mut text = match lang {
+        Lang::En => {
+            let who = match &words {
+                Some(w) => format!(
+                    "approve the pending agent {agent} (words: {w}) as your credential proxy and let it"
+                ),
+                None => format!("let your credential proxy {agent}"),
+            };
+            format!(
+                "{who} use {item} as a Postgres login to {transport}, database {databases}: reads allowed; writes, schema changes, admin and unknown statements {}",
+                if pg.read_only {
+                    "refused"
+                } else {
+                    "asking you first for each"
+                }
+            )
+        }
+        Lang::Es => {
+            let who = match &words {
+                Some(w) => format!(
+                    "aprobar el agente pendiente {agent} (palabras: {w}) como tu proxy de credenciales y dejar que"
+                ),
+                None => format!("dejar que tu proxy de credenciales {agent}"),
+            };
+            format!(
+                "{who} use {item} para entrar a Postgres en {transport}, base de datos {databases}: las lecturas pasan; las escrituras, los cambios de esquema, lo administrativo y lo que no reconozca {}",
+                if pg.read_only {
+                    "se rechazan"
+                } else {
+                    "te preguntan antes, una por una"
+                }
+            )
+        }
+    };
+    if pg.write_item {
+        text.push_str(match lang {
+            Lang::En => ". Approved writes run as a second item's role",
+            Lang::Es => ". Las escrituras aprobadas corren con el rol de un segundo elemento",
+        });
+    }
+    text.push_str(match lang {
+        Lang::En => {
+            ". The agent never sees the password, and reads see every row the role can read"
+        }
+        Lang::Es => {
+            ". El agente nunca ve la contraseña, y las lecturas ven cada fila que el rol puede leer"
+        }
+    });
+    if pg.first {
+        text.push_str(match lang {
+            Lang::En => ". This turns your account's Postgres guard on: devices and klav-proxy without the latest Klav fail their approvals and log checks",
+            Lang::Es => ". Esto enciende la protección de Postgres de tu cuenta: los dispositivos y el klav-proxy sin la última versión de Klav fallan al cargar aprobaciones y al verificar el registro",
+        });
+    }
+    if first_on_account {
+        text.push_str(match lang {
+            Lang::En => ". Devices without the latest Klav stop showing agents and requests",
+            Lang::Es => ". Los dispositivos sin la última versión de Klav dejan de mostrar agentes y solicitudes",
+        });
+    }
+    text
 }
 
 /// What a profile's grant signs about WebSocket tunnels (ADR 0052 §2–§3),
@@ -2389,6 +2515,7 @@ mod tests {
             issuers_keeping: 0,
             mcp: None,
             tunnel: None,
+            pg: None,
         };
         let v1 = ["/v1/projects".to_owned()];
         let narrow = grant(nf, &get, &[], &v1, None, false);
@@ -2428,6 +2555,7 @@ mod tests {
             issuers_keeping: 0,
             mcp: None,
             tunnel: None,
+            pg: None,
         };
         assert_eq!(
             unusual.reason(Lang::En, None),
@@ -2526,6 +2654,7 @@ mod tests {
             issuers_keeping: 0,
             mcp: None,
             tunnel: None,
+            pg: None,
         };
         assert!(!tricky.reason(Lang::En, None).contains('\u{202E}'));
         assert_eq!(
@@ -2564,6 +2693,56 @@ mod tests {
             }
             .reason(Lang::Es, None),
             "terminar de darle «Northflank» (en «Personal/Infra») con su clave nueva al agente «ci»"
+        );
+    }
+
+    /// ADR 0052 §7: a Postgres grant says where, which database, what reads
+    /// and every other statement do, and never an empty HTTP rule.
+    #[test]
+    fn a_postgres_grant_says_its_database_and_sql_policy() {
+        let item = ItemShown {
+            title: "App DB",
+            place: "Personal/Infra",
+            site: None,
+        };
+        let pg = PgShown {
+            transport: "db.example.com:5432".into(),
+            databases: vec!["app".into()],
+            read_only: false,
+            write_item: false,
+            first: true,
+        };
+        let prompt = |pg| Prompt::ProxyGrant {
+            agent: "klav-proxy",
+            item,
+            host: "",
+            port: None,
+            header: None,
+            field: None,
+            allowed: &[],
+            asked: &[],
+            paths: &[],
+            words: None,
+            first_on_account: false,
+            issuers_losing: 0,
+            issuers_keeping: 0,
+            mcp: None,
+            tunnel: None,
+            pg: Some(pg),
+        };
+        assert_eq!(
+            prompt(&pg).reason(Lang::En, None),
+            "let your credential proxy “klav-proxy” use “App DB” (in “Personal/Infra”) as a Postgres login to db.example.com:5432, database app: reads allowed; writes, schema changes, admin and unknown statements asking you first for each. The agent never sees the password, and reads see every row the role can read. This turns your account's Postgres guard on: devices and klav-proxy without the latest Klav fail their approvals and log checks"
+        );
+        let ro = PgShown {
+            read_only: true,
+            write_item: true,
+            first: false,
+            ..pg.clone()
+        };
+        assert_eq!(
+            prompt(&ro).reason(Lang::Es, None),
+            "dejar que tu proxy de credenciales «klav-proxy» use «App DB» (en «Personal/Infra») para entrar a Postgres en db.example.com:5432, base de datos app: las lecturas pasan; las escrituras, los cambios de esquema, lo administrativo y lo que no reconozca se rechazan. Las escrituras aprobadas corren con el rol de un segundo elemento. El agente nunca ve la contraseña, y las lecturas ven cada fila que el rol puede leer"
         );
     }
 
@@ -2666,6 +2845,7 @@ mod tests {
                 issuers_keeping: issuers,
                 mcp: None,
                 tunnel: None,
+                pg: None,
             };
             // The longest source in each language.
             (
@@ -2714,6 +2894,7 @@ mod tests {
             issuers_keeping: 0,
             mcp: None,
             tunnel: Some(&tunnel),
+            pg: None,
         };
         let en = prompt.reason(Lang::En, None);
         assert!(
@@ -2764,6 +2945,7 @@ mod tests {
                 issuers_keeping,
                 mcp,
                 tunnel: Some(&exact),
+                pg: None,
             },
             _ => unreachable!(),
         };
@@ -2803,6 +2985,10 @@ mod tests {
         assert_eq!(
             Prompt::ProxyTunnelsOn.reason(Lang::Es, None),
             "activar los túneles WebSocket en tu cuenta, que las apps de Klav anteriores a ellos no saben leer"
+        );
+        assert_eq!(
+            Prompt::PgGuardOn.reason(Lang::En, None),
+            "turn on the Postgres guard for your account, which Klav apps older than it can’t read"
         );
     }
 
@@ -2916,6 +3102,7 @@ mod tests {
             issuers_keeping: keeping,
             mcp: None,
             tunnel: None,
+            pg: None,
         };
         let base_en = "let your credential proxy “klav-proxy” use “Northflank” (in “Personal/Infra”) with api.northflank.com: GET, on /v1. The agent never sees its value";
         let base_es = "dejar que tu proxy de credenciales «klav-proxy» use «Northflank» (en «Personal/Infra») con api.northflank.com: GET, en /v1. El agente nunca ve su valor";

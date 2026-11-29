@@ -29,6 +29,7 @@ use klav_core::crypto::sandbox::decode_package;
 use klav_forward::forward::{self, Bound, Proxy, Refusal};
 use klav_forward::http;
 use klav_forward::mode_b::{self, ModeBState};
+use klav_forward::pg;
 use klav_forward::setup::{self, Claimed, DEFAULT_PORT, DEFAULT_PROFILE_FILE, State};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -82,6 +83,10 @@ enum Command {
         /// and the shims use, when the proxy names hosts for it.
         #[arg(long, default_value_t = mode_b::DEFAULT_PORT)]
         mode_b_port: u16,
+        /// The first local port of the Postgres listeners (ADR 0052), one
+        /// per Postgres profile in name order, when the sandbox has any.
+        #[arg(long, default_value_t = pg::DEFAULT_PORT)]
+        pg_port: u16,
         /// Where the state, the log and the fallback shell lines go
         /// (default: $KLAV_FORWARD_HOME or ~/.klav-forward).
         #[arg(long)]
@@ -170,6 +175,8 @@ enum Command {
         keep_alive_secs: u64,
         #[arg(long, default_value_t = mode_b::DEFAULT_PORT)]
         mode_b_port: u16,
+        #[arg(long, default_value_t = pg::DEFAULT_PORT)]
+        pg_port: u16,
     },
 }
 
@@ -178,11 +185,14 @@ enum Command {
 #[serde(tag = "result", rename_all = "snake_case")]
 enum Ready {
     Claimed {
-        sandbox: Bound,
+        sandbox: Box<Bound>,
         port: u16,
         /// Mode (b), when the proxy named hosts for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode_b: Option<ModeBReady>,
+        /// The Postgres listeners, when the sandbox has Postgres profiles.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pg: Vec<pg::Listener>,
         /// Why it has no control socket, if it has none: `down` cannot
         /// stop it then, and `up` says so.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +221,7 @@ fn main() -> ExitCode {
             daemon,
             port,
             mode_b_port,
+            pg_port,
             state_dir,
             profile_file,
             no_skill,
@@ -221,6 +232,7 @@ fn main() -> ExitCode {
             daemon,
             port,
             mode_b_port,
+            pg_port,
             state_dir: state_dir.unwrap_or_else(setup::default_state_dir),
             profile_file,
             no_skill,
@@ -264,9 +276,11 @@ fn main() -> ExitCode {
             claim_wait_secs,
             keep_alive_secs,
             mode_b_port,
+            pg_port,
         } => runtime().block_on(serve(
             port,
             mode_b_port,
+            pg_port,
             &state_dir,
             claim_wait_secs,
             Duration::from_secs(keep_alive_secs.max(1)),
@@ -322,6 +336,7 @@ struct UpArgs {
     daemon: bool,
     port: u16,
     mode_b_port: u16,
+    pg_port: u16,
     state_dir: PathBuf,
     profile_file: PathBuf,
     no_skill: bool,
@@ -408,6 +423,8 @@ fn up(args: &UpArgs) -> u8 {
         .arg(args.keep_alive_secs.to_string())
         .arg("--mode-b-port")
         .arg(args.mode_b_port.to_string())
+        .arg("--pg-port")
+        .arg(args.pg_port.to_string())
         .env_remove(PACKAGE_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
@@ -444,9 +461,10 @@ fn up(args: &UpArgs) -> u8 {
             sandbox,
             port,
             mode_b,
+            pg,
             no_down,
         }) => {
-            claimed(args, &sandbox, port, mode_b.as_ref());
+            claimed(args, &sandbox, port, mode_b.as_ref(), &pg);
             if let Some(why) = no_down {
                 eprintln!(
                     "klav-forward: this forwarder has no control socket ({why}), so `klav-forward down` cannot stop it or release its sandbox. A shorter --state-dir avoids this: a unix socket's path has at most 103 bytes on macOS and 107 on Linux."
@@ -610,18 +628,27 @@ fn shim_dir(state_dir: &Path, mode_b: Option<&ModeBState>) -> Option<PathBuf> {
 }
 
 /// After the claim: the shell lines, the skill, and what `up` says.
-fn claimed(args: &UpArgs, sandbox: &Bound, port: u16, mode_b: Option<&ModeBReady>) {
+fn claimed(
+    args: &UpArgs,
+    sandbox: &Bound,
+    port: u16,
+    mode_b: Option<&ModeBReady>,
+    listeners: &[pg::Listener],
+) {
     let on = match mode_b {
         Some(ModeBReady::On(state)) => Some(state),
         _ => None,
     };
     let shims = shim_dir(&args.state_dir, on);
-    let env = setup::write_env_with(
+    let env = setup::write_env_text(
         &args.profile_file,
         &args.state_dir,
-        port,
-        &sandbox.profiles,
-        shims.as_deref(),
+        &env_text(
+            port,
+            &http_profiles(&sandbox.profiles, listeners),
+            shims.as_deref(),
+            listeners,
+        ),
     );
     let skills = if args.no_skill {
         Vec::new()
@@ -639,6 +666,9 @@ fn claimed(args: &UpArgs, sandbox: &Bound, port: u16, mode_b: Option<&ModeBReady
         });
         if let Some(said) = mode_b {
             out["mode_b"] = mode_b_json(&args.state_dir, said);
+        }
+        if !listeners.is_empty() {
+            out["pg"] = pg_json(listeners);
         }
         println!("{out}");
         return;
@@ -662,6 +692,11 @@ fn claimed(args: &UpArgs, sandbox: &Bound, port: u16, mode_b: Option<&ModeBReady
             println!("Mode (b) (HTTPS_PROXY for tools that ignore a base URL) is off: {reason}");
         }
         None => {}
+    }
+    for line in pg::status_lines(listeners, &[]) {
+        if !line.starts_with("  ") {
+            println!("{line}");
+        }
     }
     match &env {
         Ok(setup::EnvWritten::There(p)) => println!("Shell lines: . {}", p.display()),
@@ -731,10 +766,69 @@ fn mode_b_json(state_dir: &Path, said: &ModeBReady) -> serde_json::Value {
     }
 }
 
+/// The profiles that serve HTTP: all but those with a Postgres listener.
+fn http_profiles(profiles: &[String], listeners: &[pg::Listener]) -> Vec<String> {
+    profiles
+        .iter()
+        .filter(|p| !listeners.iter().any(|l| &l.profile == *p))
+        .cloned()
+        .collect()
+}
+
+/// The shell lines: mode (a)'s URLs, mode (b)'s shims and the Postgres
+/// URLs. No secret.
+fn env_text(
+    port: u16,
+    http: &[String],
+    shims: Option<&Path>,
+    listeners: &[pg::Listener],
+) -> String {
+    let mut text = setup::env_lines_with(port, http, shims);
+    text.push_str(&pg::env_lines(listeners));
+    text
+}
+
+/// The Postgres listeners as `up --json`, `status --json` and `env --json`
+/// give them.
+fn pg_json(listeners: &[pg::Listener]) -> serde_json::Value {
+    serde_json::Value::Array(
+        listeners
+            .iter()
+            .map(|l| {
+                let mut v = serde_json::json!({
+                    "profile": l.profile,
+                    "databases": l.databases,
+                });
+                if !l.transport.is_empty() {
+                    v["transport"] = l.transport.clone().into();
+                }
+                match (l.port, &l.off) {
+                    (Some(port), _) => {
+                        v["port"] = port.into();
+                        v["urls"] = l
+                            .databases
+                            .iter()
+                            .map(|db| (db.clone(), serde_json::Value::from(pg::url(port, db))))
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                        if let Some(var) = pg::variable(&l.profile) {
+                            v["env"] = var.into();
+                        }
+                    }
+                    (None, Some(why)) => v["off"] = why.clone().into(),
+                    (None, None) => {}
+                }
+                v
+            })
+            .collect(),
+    )
+}
+
 /// The child: reads the package, claims, relays.
 async fn serve(
     port: u16,
     mode_b_port: u16,
+    pg_port: u16,
     state_dir: &Path,
     claim_wait_secs: u64,
     keep_alive: Duration,
@@ -847,10 +941,13 @@ async fn serve(
     // and port, before `up` returns (ADR 0052 §1.1).
     let (mode_b_said, mode_b) = start_mode_b(state_dir, mode_b_port, &sandbox).await;
     let pid = std::process::id();
+    // The Postgres listeners (ADR 0052 §6), before `up` returns.
+    let (listeners, pg_bound) = start_pg(state_dir, pg_port, &sandbox, pid).await;
     ready(&Ready::Claimed {
-        sandbox: sandbox.clone(),
+        sandbox: Box::new(sandbox.clone()),
         port,
         mode_b: mode_b_said,
+        pg: listeners,
         no_down,
     });
     forward::tracing_line(&format!("forwarding 127.0.0.1:{port}"));
@@ -879,6 +976,23 @@ async fn serve(
                 ),
                 mode_b::keep_seen(state_dir, seen, Duration::from_secs(2)),
             );
+        }
+    };
+    let pg_serving = {
+        let proxy = Arc::clone(&proxy);
+        async move {
+            if pg_bound.is_empty() {
+                return std::future::pending().await;
+            }
+            let slots = Arc::new(tokio::sync::Semaphore::new(pg::MAX_SESSIONS));
+            let all = pg_bound.into_iter().map(|(profile, listener)| {
+                forward::tracing_line(&format!(
+                    "postgres {profile}: 127.0.0.1:{}",
+                    listener.local_addr().map_or(0, |a| a.port())
+                ));
+                pg::serve(listener, profile, Arc::clone(&proxy), Arc::clone(&slots))
+            });
+            futures_join_all(all).await;
         }
     };
     // A host the proxy names later, which this forwarder's certificate
@@ -924,6 +1038,7 @@ async fn serve(
     let down = tokio::select! {
         () = forward::serve_sharing(listener, Arc::clone(&proxy), forward::RelayLimits::default(), calls) => Stop::Signal,
         () = mode_b_serving => Stop::Signal,
+        () = pg_serving => Stop::Signal,
         () = ended => Stop::Signal,
         refusal = forward::keep_alive_watching(Arc::clone(&proxy), keep_alive, state.sandbox.expires_at, watch_hosts) => Stop::Ended(refusal),
         stream = asked => Stop::Down(stream),
@@ -931,6 +1046,7 @@ async fn serve(
     // Mode (b)'s files go whatever stopped it: the trust lives no longer
     // than the forwarder that holds the leaf (T285).
     mode_b::remove_own_files(state_dir, pid);
+    pg::remove_own_state(state_dir, pid);
     // The listener went with `serve`: the port is free from here.
     let stream = match down {
         Stop::Down(stream) => Some(stream),
@@ -1058,6 +1174,59 @@ async fn start_mode_b(
             ))
         }
     }
+}
+
+/// The Postgres listeners after the claim (ADR 0052 §6): what `up` says,
+/// and the listeners that serve, by profile. What an earlier forwarder of
+/// this directory left goes first.
+async fn start_pg(
+    state_dir: &Path,
+    base: u16,
+    sandbox: &Bound,
+    pid: u32,
+) -> (Vec<pg::Listener>, Vec<(String, tokio::net::TcpListener)>) {
+    if let Err(e) = pg::remove_state(state_dir) {
+        forward::tracing_line(&format!(
+            "could not remove an earlier forwarder's Postgres state: {e}"
+        ));
+    }
+    let Some(listed) = sandbox.pg.as_deref().filter(|l| !l.is_empty()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut listeners = Vec::new();
+    let mut serving = Vec::new();
+    for (listener, tcp) in pg::bind(base, listed).await {
+        if let Some(why) = &listener.off {
+            forward::tracing_line(&format!("postgres {} is off: {why}", listener.profile));
+        }
+        if let Some(tcp) = tcp {
+            serving.push((listener.profile.clone(), tcp));
+        }
+        listeners.push(listener);
+    }
+    let state = pg::PgState {
+        v: pg::STATE_VERSION,
+        pid,
+        sandbox_id: sandbox.sandbox_id.clone(),
+        listeners: listeners.clone(),
+    };
+    if let Err(e) = pg::write_state(state_dir, &state) {
+        forward::tracing_line(&format!(
+            "could not save the Postgres listeners' state: {e}"
+        ));
+    }
+    (listeners, serving)
+}
+
+/// Runs every future of `all` until each ends.
+async fn futures_join_all<F: std::future::Future<Output = ()> + Send + 'static>(
+    all: impl IntoIterator<Item = F>,
+) {
+    let mut set = tokio::task::JoinSet::new();
+    for f in all {
+        set.spawn(f);
+    }
+    while set.join_next().await.is_some() {}
 }
 
 /// How the forwarder's serving ended.
@@ -1310,12 +1479,27 @@ async fn status(state_dir: &Path, json: bool) -> u8 {
         }
     };
     let mode_b = mode_b_status(state_dir, &sandbox);
+    let listeners = pg_listeners(state_dir, &sandbox.sandbox_id);
+    let live_pg = sandbox.pg.clone().unwrap_or_default();
+    // Postgres profiles the proxy lists and this forwarder has no listener
+    // for (an older forwarder's state, or a profile added later).
+    let pg_missing: Vec<String> = live_pg
+        .iter()
+        .filter(|l| !listeners.iter().any(|x| x.profile == l.profile))
+        .map(|l| l.profile.clone())
+        .collect();
     if json {
         let mut out = serde_json::json!({
             "status": "live",
             "sandbox": sandbox,
             "url": format!("http://127.0.0.1:{}", state.port),
         });
+        if !listeners.is_empty() {
+            out["pg"] = pg_json(&listeners);
+        }
+        if !pg_missing.is_empty() {
+            out["pg_missing"] = serde_json::json!(pg_missing);
+        }
         if let Some((said, seen, missing)) = &mode_b {
             let mut m = mode_b_json(state_dir, said);
             if let Some(seen) = seen {
@@ -1366,6 +1550,15 @@ async fn status(state_dir: &Path, json: bool) -> u8 {
                 );
             }
             None => {}
+        }
+        for line in pg::status_lines(&listeners, &live_pg) {
+            println!("{line}");
+        }
+        if !pg_missing.is_empty() {
+            println!(
+                "The proxy lists Postgres profile(s) {} that this forwarder has no listener for: a new sandbox (`klav sandbox start`) gets them.",
+                pg_missing.join(", ")
+            );
         }
     }
     0
@@ -1788,23 +1981,43 @@ fn env(state_dir: &Path, json: bool) -> u8 {
         .ok()
         .flatten()
         .filter(|m| m.sandbox_id == state.sandbox.sandbox_id);
+    let listeners = pg_listeners(state_dir, &state.sandbox.sandbox_id);
+    let http = http_profiles(&state.sandbox.profiles, &listeners);
     if json {
-        let mut out = setup::env_json(state.port, &state.sandbox.profiles);
+        let mut out = setup::env_json(state.port, &http);
         if let Some(m) = &mode_b {
             out["mode_b"] = mode_b_json(state_dir, &ModeBReady::On(m.clone()));
+        }
+        if !listeners.is_empty() {
+            for (var, url) in pg::env_pairs(&listeners) {
+                out["env"][var] = url.into();
+            }
+            out["pg"] = pg_json(&listeners);
         }
         println!("{out}");
     } else {
         print!(
             "{}",
-            setup::env_lines_with(
+            env_text(
                 state.port,
-                &state.sandbox.profiles,
-                shim_dir(state_dir, mode_b.as_ref()).as_deref()
+                &http,
+                shim_dir(state_dir, mode_b.as_ref()).as_deref(),
+                &listeners
             )
         );
     }
     0
+}
+
+/// The Postgres listeners of the forwarder of `sandbox_id`, if it wrote
+/// them.
+fn pg_listeners(state_dir: &Path, sandbox_id: &str) -> Vec<pg::Listener> {
+    pg::load_state(state_dir)
+        .ok()
+        .flatten()
+        .filter(|s| s.sandbox_id == sandbox_id)
+        .map(|s| s.listeners)
+        .unwrap_or_default()
 }
 
 /// `klav-forward run`: COMMAND with mode (b)'s variables (ADR 0052 §1.1),

@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode with WebSocket tunnels, the MCP gate and the iPhone panel are still on the way.</Aside>
+<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode with WebSocket tunnels, Postgres with an SQL guard, the MCP gate and the iPhone panel are still on the way.</Aside>
 
 This page is for agents that work in disposable sandboxes: what goes wrong when a sandbox holds your API tokens, and how a credential proxy keeps them out.
 
@@ -116,12 +116,15 @@ Some tools open a WebSocket tunnel to the provider, such as `northflank forward`
 
 ## Postgres with a SQL guard (on the way)
 
-Klav is building a Postgres proxy so an agent in a sandbox can query a database without its password. Reads go through; a write, a schema change or a statement Klav can't classify asks you first.
+An agent in a sandbox often needs a database. Klav is building a Postgres proxy so it can connect to `127.0.0.1` without the password: the proxy logs in with your vault item and checks every statement before it goes through.
 
-- **You see the exact SQL.** The approval card on your Mac or iPhone opens the statement and its parameters from an encrypted copy only your devices can read, checks it's the one you're signing, and shows hidden characters (such as right-to-left marks) as visible codes.
+- **Reads go through; the rest asks.** `klav proxy grant ITEM --preset postgres --pg-direct HOST:PORT --pg-database NAME` lets `SELECT` and the like through and asks you before writes, schema changes, admin statements and anything Klav can't classify. Add `--read-only` to refuse those instead.
+- **You see the exact SQL.** The approval card on your Mac, iPhone or in `klav approval show` opens the statement and its parameters from an encrypted copy only your devices can read, checks it's the one you're signing, and shows hidden characters (such as right-to-left marks) as visible codes.
 - **Some statements can only be denied:** one over 64 KiB, too large to show whole, or one whose encrypted copy doesn't match the request.
 - **"Approve 15 min" never covers admin or unknown statements.** Those ask every time.
-- **Activity shows the database and the verb** (`Postgres · app · DELETE`), never the SQL.
+- **The sandbox gets a URL, not a password.** After `eval "$(klav-forward env)"`, `psql "$KLAV_FORWARD_POSTGRES_DATABASE_URL"` works as usual, and Activity names the database and the verb (`Postgres · app · DELETE`), never the SQL.
+- **A read sees what the role sees.** Give the item a role of its own that can read only what the agent needs.
+- **Not ready yet:** the hand test from a real Boat sandbox is still missing.
 
 ## What it won't solve
 

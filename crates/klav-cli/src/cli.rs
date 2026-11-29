@@ -1197,6 +1197,21 @@ pub(crate) enum ProxyCommand {
     /// on. Nothing turns it off.
     #[command(subcommand)]
     Tunnels(ProxyTunnelsCommand),
+    /// The account's Postgres guard (ADR 0052 §10): whether it is on, and
+    /// turning it on.
+    #[command(subcommand, name = "pg-guard")]
+    PgGuard(ProxyPgGuardCommand),
+}
+
+/// `klav proxy pg-guard …` (ADR 0052 §10).
+#[derive(Debug, Subcommand)]
+pub(crate) enum ProxyPgGuardCommand {
+    /// Whether the account's Postgres guard is on.
+    Status(JsonFlag),
+    /// Turn it on: devices and klav-proxy older than the Postgres proxy
+    /// then fail their approvals list and log checks. Asks for Touch ID.
+    /// `klav proxy grant --preset postgres` turns it on by itself.
+    Enable(ProxyTunnelsEnableArgs),
 }
 
 /// `klav proxy tunnels …` (ADR 0052 §10).
@@ -1480,7 +1495,9 @@ pub(crate) struct ProxyGrantArgs {
     /// `railway` needs a mode the proxy does not have yet. The MCP
     /// gateway's presets (`github`, `cloudflare`, `linear`, `stripe`, and
     /// `maple` with tool rules) are refused until each passes its hand
-    /// test: use `--mcp-url` and `--tools-…` meanwhile.
+    /// test: use `--mcp-url` and `--tools-…` meanwhile. `postgres` (ADR
+    /// 0052): a database through `--pg-direct` or `--pg-northflank-addon`,
+    /// reads allowed, every other statement asks (`--read-only`: refused).
     #[arg(long, value_name = "NAME")]
     pub(crate) preset: Option<String>,
     /// Profile name: the first segment of the proxy's local URL
@@ -1572,6 +1589,52 @@ pub(crate) struct ProxyGrantArgs {
     /// The path a tunnel handshake must be under (default `/tunnel`).
     #[arg(long = "tunnel-path", value_name = "PREFIX", requires = "tunnel_hosts")]
     pub(crate) tunnel_path: Option<String>,
+    /// With `--preset postgres` (ADR 0052): writes, schema changes, admin
+    /// and unknown statements are refused instead of asking you.
+    #[arg(long)]
+    pub(crate) read_only: bool,
+    /// With `--preset postgres`: the database's public host name and port
+    /// (`db.example.com:5432`). The proxy connects with TLS and checks the
+    /// name; the password never reaches the sandbox.
+    #[arg(long, value_name = "HOST:PORT", conflicts_with = "pg_northflank_addon")]
+    pub(crate) pg_direct: Option<String>,
+    /// With `--preset postgres`: a Northflank addon (`PROJECT/ADDON`),
+    /// reached through Northflank's tunnel with the token of the profile
+    /// `--pg-via` (a `--tunnels` profile of the proxy, `northflank` by
+    /// default).
+    #[arg(long, value_name = "PROJECT/ADDON")]
+    pub(crate) pg_northflank_addon: Option<String>,
+    /// The Northflank profile whose token opens the addon's tunnel.
+    #[arg(long, value_name = "PROFILE", requires = "pg_northflank_addon")]
+    pub(crate) pg_via: Option<String>,
+    /// The Northflank team, for a team project.
+    #[arg(long, value_name = "TEAM", requires = "pg_northflank_addon")]
+    pub(crate) pg_team: Option<String>,
+    /// The addon's Postgres port (default 5432).
+    #[arg(long, value_name = "PORT", requires = "pg_northflank_addon")]
+    pub(crate) pg_addon_port: Option<u16>,
+    /// With `--preset postgres`: a database the sandbox may open
+    /// (repeatable, 1–4).
+    #[arg(long = "pg-database", value_name = "NAME")]
+    pub(crate) pg_databases: Vec<String>,
+    /// With `--preset postgres`: the item's field that holds the role name
+    /// (default `username`). The item's main secret is the password.
+    #[arg(long, value_name = "FIELD")]
+    pub(crate) pg_user: Option<String>,
+    /// With `--preset postgres`: TLS toward the database, `verify-full`
+    /// (default) or `none` (only on a Northflank addon, whose tunnel is
+    /// TLS already).
+    #[arg(long, value_name = "verify-full|none")]
+    pub(crate) pg_tls: Option<String>,
+    /// With `--preset postgres`: a second item whose role may write, used
+    /// only for writes you approve. The profile's item then holds a
+    /// read-only role (recommended).
+    #[arg(long, value_name = "ITEM")]
+    pub(crate) pg_write_item: Option<String>,
+    /// With `--preset postgres --pg-direct`: answer a cleartext password
+    /// request, inside the verified TLS. Prefer moving the role to SCRAM.
+    #[arg(long, requires = "pg_direct")]
+    pub(crate) pg_cleartext: bool,
     /// The proxy's 6 pairing words, for its first credential (asked if
     /// missing).
     #[arg(long, value_name = "WORDS")]
@@ -1581,7 +1644,7 @@ pub(crate) struct ProxyGrantArgs {
     /// `--mcp-url`, also that every device and klav-proxy run a Klav with
     /// the MCP gateway: needed for the first MCP profile, which turns the
     /// account's MCP gateway on. With `--tunnels`, the same for WebSocket
-    /// tunnels.
+    /// tunnels, and with `--preset postgres` for the Postgres guard.
     #[arg(long = "every-device-is-updated")]
     pub(crate) every_device_updated: bool,
     #[command(flatten)]

@@ -1207,7 +1207,21 @@ async fn list_inner(
                 .map(|m| json!({ "profile": p.name, "endpoint": m.endpoint }))
         })
         .collect();
-    Ok(Json(json!({ "sandboxes": mine, "mcp": mcp })).into_response())
+    // And its Postgres profiles (ADR 0052 §6): the forwarder exports their
+    // URLs, and `klav sandbox start` names them. Absent when it has none.
+    let pg: Vec<serde_json::Value> = state
+        .profiles()
+        .pg_names()
+        .into_iter()
+        .filter(|n| issuer.profiles.contains(n))
+        .filter_map(|n| state.pg().profile(&state.profiles(), &n))
+        .map(|p| json!({ "profile": p.name, "databases": p.pg.databases }))
+        .collect();
+    let mut answer = json!({ "sandboxes": mine, "mcp": mcp });
+    if !pg.is_empty() {
+        answer["pg"] = serde_json::Value::Array(pg);
+    }
+    Ok(Json(answer).into_response())
 }
 
 /// `POST /_klav/sandboxes/{id}/stop`: ends one of the caller's sandboxes

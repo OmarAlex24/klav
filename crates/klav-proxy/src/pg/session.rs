@@ -217,6 +217,9 @@ pub(crate) trait Host: Send + Sync {
     /// Registers the session to be cut when the sandbox ends or the person
     /// pauses (T295): before the access and before the database.
     fn register_cut(&self, sandbox: SandboxId) -> CutHandle;
+    /// What a session found of `dblink` and `postgres_fdw` in `database`
+    /// at its start (risk 117), for the forwarder's status.
+    fn report_extensions(&self, _profile: &str, _database: &str, _extensions: &[String]) {}
 }
 
 /// Everything one session needs.
@@ -441,6 +444,11 @@ where
             return Startup::Done("upstream");
         }
     };
+    ctx.host.report_extensions(
+        &ctx.profile.name,
+        &start.database,
+        &opened.remote_extensions,
+    );
     if !opened.remote_extensions.is_empty() {
         tracing::warn!(
             profile = ctx.profile.name,

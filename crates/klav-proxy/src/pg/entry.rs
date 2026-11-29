@@ -56,6 +56,10 @@ impl Host for StateHost {
     fn register_cut(&self, sandbox: SandboxId) -> CutHandle {
         self.0.register_cut(Some(sandbox))
     }
+
+    fn report_extensions(&self, profile: &str, database: &str, extensions: &[String]) {
+        self.0.pg().note_extensions(profile, database, extensions);
+    }
 }
 
 /// `POST /_klav/pg/<profile>`.

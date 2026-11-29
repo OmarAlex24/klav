@@ -1413,6 +1413,40 @@ pub(crate) async fn approval_cmd(ctx: &mut Ctx, cmd: ApprovalCommand) -> CliResu
             let profiles = mcp_profiles(ctx, std::slice::from_ref(&view)).await;
             print_approval(&view, &profiles);
             refuse_security(&view)?;
+            // A SQL statement (ADR 0052 §9.6): its exact SQL first, and
+            // nothing approved that the card can't show whole, nor a lease
+            // on admin or unknown SQL. `klav-client` checks both again
+            // where it signs.
+            if let Some(pg) = &view.pg {
+                let statement = approval_statement(ctx, &view).await?;
+                for line in statement_lines(&statement) {
+                    output::line(&line);
+                }
+                if let Some(problem) = statement.problem {
+                    return Err(usage(format!(
+                        "{}: run `klav approval deny {}`",
+                        problem.text(),
+                        view.id
+                    )));
+                }
+                if lease.is_some()
+                    && let Some(class) = pg.class
+                    && matches!(
+                        class,
+                        klav_core::policy::SqlClass::Admin | klav_core::policy::SqlClass::Unknown
+                    )
+                {
+                    return Err(usage(format!(
+                        "a lease never covers {} SQL: approve this statement once (without --for), or deny it",
+                        class
+                    )));
+                }
+                if add_to_task {
+                    return Err(usage(
+                        "a SQL statement is approved once or for a while, never into a task",
+                    ));
+                }
+            }
             // ADR 0032 §4.2: a protected target is approved once, never for
             // a while and never into a task.
             if view.always_asks && (lease.is_some() || add_to_task) {
@@ -1425,6 +1459,17 @@ pub(crate) async fn approval_cmd(ctx: &mut Ctx, cmd: ApprovalCommand) -> CliResu
                 return add_approval_to_task(ctx, &view).await;
             }
             let question = match (lease, view.mcp_tool.is_some()) {
+                (Some(d), _) if view.pg.is_some() => format!(
+                    "Approve {} statements on this database for {} min, with any SQL?",
+                    view.pg
+                        .as_ref()
+                        .and_then(|p| p.verbs.first())
+                        .map_or("these", String::as_str),
+                    d.as_secs() / 60
+                ),
+                (None, _) if view.pg.is_some() => {
+                    "Approve this exact statement once, with these parameters only?".to_owned()
+                }
                 (Some(d), true) => format!(
                     "Approve this tool for {} min, with any arguments?",
                     d.as_secs() / 60
@@ -1438,11 +1483,28 @@ pub(crate) async fn approval_cmd(ctx: &mut Ctx, cmd: ApprovalCommand) -> CliResu
         }
         ApprovalCommand::Show { id, json } => {
             let view = pending_approval(ctx, &id).await?;
+            // A SQL statement's exact SQL (ADR 0052 §9.6), from its sealed
+            // statement, checked against the digest "once" binds.
+            let statement = match &view.pg {
+                Some(_) if view.security.is_none() => Some(approval_statement(ctx, &view).await?),
+                _ => None,
+            };
             if json.json {
-                return output::json(&view);
+                let mut out =
+                    serde_json::to_value(&view).map_err(|e| CliError::Other(e.to_string()))?;
+                if let Some(s) = &statement {
+                    out["statement"] =
+                        serde_json::to_value(s).map_err(|e| CliError::Other(e.to_string()))?;
+                }
+                return output::json(&out);
             }
             let profiles = mcp_profiles(ctx, std::slice::from_ref(&view)).await;
             print_approval(&view, &profiles);
+            if let Some(s) = &statement {
+                for line in statement_lines(s) {
+                    output::line(&line);
+                }
+            }
             Ok(())
         }
         ApprovalCommand::Deny { id } => {
@@ -1459,6 +1521,48 @@ pub(crate) async fn approval_cmd(ctx: &mut Ctx, cmd: ApprovalCommand) -> CliResu
             json,
         } => approval_wait(ctx, &id, timeout, agent.as_deref(), json.json).await,
     }
+}
+
+/// The exact SQL of a SQL statement's approval (ADR 0052 §9.6), or why it
+/// can only be denied.
+async fn approval_statement(
+    ctx: &mut Ctx,
+    view: &ApprovalView,
+) -> CliResult<klav_client::proxy_admin::SealedStatementView> {
+    Ok(match ctx.backend().await? {
+        Backend::Direct(u) => u.approval_statement_view(view.id).await?,
+        Backend::Daemon(d) => call(
+            d,
+            Request::ApprovalStatement {
+                approval: view.id.to_string(),
+            },
+        )
+        .await
+        .map_err(super::proxy::older_klavd)?,
+    })
+}
+
+/// The card's statement lines (T294): every line of the exact SQL, escaped
+/// and marked as the agent's, then each parameter; or why it can only be
+/// denied.
+fn statement_lines(s: &klav_client::proxy_admin::SealedStatementView) -> Vec<String> {
+    if let Some(problem) = s.problem {
+        return vec![format!("  sql:     {}", problem.text())];
+    }
+    let mut lines = vec![format!(
+        "  statement ({} bytes, exactly as the agent sent it; \\u{{…}} and \\x.. mark characters a terminal would hide):",
+        s.length
+    )];
+    for line in s.statement.as_deref().unwrap_or_default().split('\n') {
+        lines.push(format!("    │ {line}"));
+    }
+    if s.params.is_empty() {
+        lines.push("  params:  none".to_owned());
+    }
+    for (i, p) in s.params.iter().enumerate() {
+        lines.push(format!("  ${}:      {p}", i + 1));
+    }
+    lines
 }
 
 /// The pending approval `wanted` (ID or unique prefix), as the person sees
@@ -1577,6 +1681,40 @@ fn approval_lines(
         lines.push(format!("  tool:    {tool}   (according to the MCP server)"));
         lines.push(
             "  args:    not shown. Approving once binds these exact arguments; --for lets this tool run with any arguments for that long".to_owned(),
+        );
+    }
+    if let Some(pg) = &a.pg {
+        // ADR 0052 §9.6: the class and verbs from a closed vocabulary; the
+        // exact SQL follows the card, from the sealed statement.
+        let profile = a
+            .item_id
+            .and_then(|i| profiles.get(&i).cloned())
+            .unwrap_or_else(|| "not in this proxy's grant".to_owned());
+        lines.push(format!("  profile: {profile}"));
+        let class_label = pg.class.map_or("session", |c| c.as_str());
+        lines.push(format!(
+            "  sql:     {} · {}   (according to the proxy)",
+            class_label,
+            if pg.verbs.is_empty() {
+                "no verb".to_owned()
+            } else {
+                pg.verbs.join(", ")
+            }
+        ));
+        lines.push(format!("  database: {}", pg.database));
+        lines.push(
+            if matches!(
+                pg.class,
+                Some(klav_core::policy::SqlClass::Admin | klav_core::policy::SqlClass::Unknown)
+            ) {
+                "  covers:  approving once runs exactly this statement with these parameters; --for never covers admin or unknown SQL".to_owned()
+            } else {
+                format!(
+                    "  covers:  approving once runs exactly this statement with these parameters; --for lets {} ({}) statements on this database run for that long, with any SQL",
+                    pg.verbs.first().map_or("these", String::as_str),
+                    class_label
+                )
+            },
         );
     }
     if let Some(t) = &a.tunnel {
@@ -1906,7 +2044,6 @@ mod tests {
 
     fn mcp_view(security: Option<String>) -> ApprovalView {
         ApprovalView {
-            pg: None,
             tunnel: None,
             id: klav_core::ids::ApprovalId::generate(),
             status: klav_proto::agent::ApprovalStatus::Pending,
@@ -1930,6 +2067,83 @@ mod tests {
             items: Vec::new(),
             items_warning: None,
             always_asks: false,
+            pg: None,
+        }
+    }
+
+    /// ADR 0052 §9.6, T294: a SQL statement's card names the class, verbs
+    /// and database (the proxy's word), what "once" and `--for` bind, and
+    /// then the exact SQL from the sealed statement, escaped; a statement
+    /// too large or tampered says only why it can be denied.
+    #[test]
+    fn a_sql_approval_card_shows_the_exact_statement() {
+        use klav_client::pg_approval::{PgApproval, PgStatementState};
+        use klav_client::proxy_admin::{SealedProblem, SealedStatementView};
+        use klav_core::policy::SqlClass;
+        let mut view = mcp_view(None);
+        view.mcp_tool = None;
+        view.local_client = None;
+        view.sandbox = Some(klav_core::ids::SandboxId::from_bytes([5; 16]));
+        view.pg = Some(PgApproval {
+            database: "app".into(),
+            class: Some(SqlClass::Write),
+            verbs: vec!["DELETE".into()],
+            state: PgStatementState::Shown,
+            sql: Some("DELETE FROM t WHERE id = $1".into()),
+            params: vec!["42".into()],
+            param_count: 1,
+            statement_len: 27,
+            can_approve: true,
+            can_lease: true,
+        });
+        let lines = approval_lines(&view, &std::collections::HashMap::new());
+        for shown in [
+            "  sql:     write · DELETE   (according to the proxy)",
+            "  database: app",
+        ] {
+            assert!(lines.iter().any(|l| l == shown), "{shown}: {lines:#?}");
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("--for lets DELETE (write) statements"))
+        );
+        view.pg.as_mut().unwrap().class = Some(SqlClass::Unknown);
+        view.pg.as_mut().unwrap().can_lease = false;
+        let lines = approval_lines(&view, &std::collections::HashMap::new());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("--for never covers admin or unknown SQL"))
+        );
+
+        let statement = SealedStatementView {
+            problem: None,
+            database: Some("app".into()),
+            statement: Some(klav_client::proxy_admin::visible_sql(
+                "DELETE FROM t\nWHERE id = $1 -- \u{202E}".as_bytes(),
+            )),
+            length: 35,
+            params: vec!["42".into()],
+        };
+        let lines = crate::commands::agent::statement_lines(&statement);
+        assert!(lines[0].contains("35 bytes"));
+        assert_eq!(lines[1], "    │ DELETE FROM t");
+        assert_eq!(lines[2], "    │ WHERE id = $1 -- \\u{202E}");
+        assert_eq!(lines[3], "  $1:      42");
+        for problem in [
+            SealedProblem::TooLarge,
+            SealedProblem::Tampered,
+            SealedProblem::Missing,
+        ] {
+            let lines = crate::commands::agent::statement_lines(&SealedStatementView {
+                problem: Some(problem),
+                database: None,
+                statement: None,
+                length: 0,
+                params: Vec::new(),
+            });
+            assert_eq!(lines, [format!("  sql:     {}", problem.text())]);
         }
     }
 

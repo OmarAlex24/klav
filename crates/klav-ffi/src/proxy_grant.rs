@@ -161,6 +161,9 @@ pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> ProxyCredentialSpe
                 path_prefix: String::new(),
                 ask: input.tunnels_ask,
             }),
+        // Postgres profiles come from the CLI for now (ADR 0052 layer 15);
+        // the apps' sheet gets them with layer 16.
+        pg: None,
     }
 }
 
@@ -557,6 +560,7 @@ mod tests {
                         path_prefixes: vec!["/".into()],
                         mcp_tools: vec![],
                         upgrades: Vec::new(),
+                        sql_classes: Vec::new(),
                     },
                     ProxyRuleView {
                         effect: Effect::Ask,
@@ -565,6 +569,7 @@ mod tests {
                         path_prefixes: vec!["/".into()],
                         mcp_tools: vec![],
                         upgrades: Vec::new(),
+                        sql_classes: Vec::new(),
                     },
                     ProxyRuleView {
                         effect: Effect::Deny,
@@ -573,6 +578,7 @@ mod tests {
                         path_prefixes: vec![],
                         mcp_tools: vec![],
                         upgrades: Vec::new(),
+                        sql_classes: Vec::new(),
                     },
                 ],
             }),
@@ -587,6 +593,8 @@ mod tests {
             turns_mcp_gateway_on: false,
             mcp_first: false,
             tunnels_first: false,
+            turns_pg_guard_on: false,
+            pg_first: false,
             turns_proxy_tunnels_on: false,
         }
     }
@@ -702,6 +710,7 @@ mod tests {
                         .collect(),
                     mcp_tools: Vec::new(),
                     upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
+                    sql_classes: r.scope.sql_classes.clone(),
                 })
                 .collect(),
         });

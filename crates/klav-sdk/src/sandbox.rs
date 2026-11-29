@@ -624,6 +624,39 @@ pub struct McpEndpoint {
     pub endpoint: String,
 }
 
+/// A Postgres profile this issuer's sandboxes may use, as the proxy lists
+/// it (ADR 0052 §6): its forwarder exports
+/// `KLAV_FORWARD_<PROFILE>_DATABASE_URL`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgListed {
+    /// The profile.
+    pub profile: String,
+    /// Its databases.
+    pub databases: Vec<String>,
+}
+
+/// What the proxy lists of this issuer's profiles: the MCP ones with their
+/// endpoints, and the Postgres ones. An older proxy lists fewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ProfileKinds {
+    /// MCP profiles.
+    #[serde(default)]
+    pub mcp: Vec<McpEndpoint>,
+    /// Postgres profiles.
+    #[serde(default)]
+    pub pg: Vec<PgListed>,
+}
+
+/// [`ProfileKinds`] at the proxy `route` names.
+pub async fn profile_kinds_at(
+    agent: &Agent,
+    route: &ProxyRoute,
+) -> Result<ProfileKinds, SandboxError> {
+    let bytes = call(agent, route, Method::GET, API, &[]).await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| ClientError::Network("the proxy's list is malformed".into()).into())
+}
+
 /// The MCP profiles this issuer's sandboxes may use at the proxy on
 /// `port`, with their endpoints. A proxy older than the MCP gateway lists
 /// none.
