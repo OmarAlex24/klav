@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use klav_client::Home;
@@ -28,6 +29,9 @@ struct FakeExtension {
     /// Requests whose answers [`FakeExtension::line`] skips: the master
     /// passwords [`FakeExtension::answer`] typed for the presence gate.
     skip: Vec<u64>,
+    /// Server-pushed events that arrived before the `ok` ack to a prior
+    /// `extension_reply` on the same socket.
+    queued_events: VecDeque<Value>,
 }
 
 impl FakeExtension {
@@ -41,25 +45,29 @@ impl FakeExtension {
             writer,
             next: 1,
             skip: Vec::new(),
+            queued_events: VecDeque::new(),
         };
-        ext.send(json!({ "op": "extension_attach", "browser": browser }))
+        let req_id = ext
+            .send(json!({ "op": "extension_attach", "browser": browser }))
             .await;
-        let answer = ext.line().await;
+        let answer = ext.read_ack(req_id).await;
         assert!(answer.get("ok").is_some(), "{answer}");
         ext
     }
 
-    async fn send(&mut self, request: Value) {
-        let line = json!({ "v": 1, "id": self.next, "request": request });
+    async fn send(&mut self, request: Value) -> u64 {
+        let req_id = self.next;
+        let line = json!({ "v": 1, "id": req_id, "request": request });
         self.next += 1;
         let mut bytes = serde_json::to_vec(&line).expect("json");
         bytes.push(b'\n');
         self.writer.write_all(&bytes).await.expect("write");
+        req_id
     }
 
-    /// The next line, past the answers to the master passwords typed for
-    /// the presence gate.
-    async fn line(&mut self) -> Value {
+    /// Reads the next line off the socket, skipping answers to the master
+    /// passwords typed for the presence gate.
+    async fn read_raw(&mut self) -> Value {
         loop {
             let mut line = String::new();
             tokio::time::timeout(Duration::from_secs(10), self.reader.read_line(&mut line))
@@ -78,6 +86,29 @@ impl FakeExtension {
                 }
                 None => return line,
             }
+        }
+    }
+
+    /// The next line, preferring any event that arrived while waiting for a
+    /// previous reply's ack.
+    async fn line(&mut self) -> Value {
+        if let Some(event) = self.queued_events.pop_front() {
+            return event;
+        }
+        self.read_raw().await
+    }
+
+    /// Waits for the response to `req_id`, buffering any server-pushed event
+    /// that races ahead of it on the socket.
+    async fn read_ack(&mut self, req_id: u64) -> Value {
+        loop {
+            let line = self.read_raw().await;
+            if line.get("event").is_some() {
+                self.queued_events.push_back(line);
+                continue;
+            }
+            assert_eq!(line["id"].as_u64(), Some(req_id), "{line}");
+            return line;
         }
     }
 
@@ -116,8 +147,8 @@ impl FakeExtension {
         let mut reply = answer(&event);
         reply["op"] = json!("extension_reply");
         reply["event"] = json!(id);
-        self.send(reply).await;
-        let ack = self.line().await;
+        let req_id = self.send(reply).await;
+        let ack = self.read_ack(req_id).await;
         assert!(ack.get("ok").is_some(), "{ack}");
         event
     }
@@ -278,10 +309,10 @@ async fn agents_fill_the_active_tab_through_the_extension() {
     assert_eq!(err.code, ErrorCode::NotFound);
 
     // An extension cannot answer an event sent to another one.
-    firefox
+    let req_id = firefox
         .send(json!({ "op": "extension_reply", "event": 1, "ok": {} }))
         .await;
-    let answer = firefox.line().await;
+    let answer = firefox.read_ack(req_id).await;
     assert_eq!(answer["error"]["code"], "not_found");
 
     let _ = stop.send(());
