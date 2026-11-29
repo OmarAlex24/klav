@@ -22,6 +22,8 @@ A native Klav flow where an agent proposes a secret it needs (creating a new ite
 ## Decision
 
 ### 1. The request: metadata only, HPKE-encrypted to the account
+> Note of 2026-11-29: [ADR 0053](0053-sandbox-mcp.md), accepted that day, narrows "credential proxies cannot request secrets" (the limits below, and Q2): a proxy may create a secret request **only on behalf of one of its live sandboxes**, naming it in a new optional `sandbox` field, never for itself, with per-sandbox caps (ADR 0053 §3 and §7).
+
 An active agent sends a signed **secret request** (`POST /v1/agent/secret-requests`, signed with `klav/v1/sig/agent-request` like every other agent call):
 
 **In the clear (stored by the server and logged):**
@@ -71,6 +73,8 @@ An active agent sends a signed **secret request** (`POST /v1/agent/secret-reques
 - **Who can request:** any active non-proxy agent with a valid grant — even if its grant denies `create` or `update` (or if it is a sandbox issuer with no projects at all) — because **the person**, not the agent, writes the item to the vault (Q2).
 
 ### 2. The person's card: built from the person's vault, never trusting agent text
+> Note of 2026-11-29: the `proxy_proposal` toggle below also shows for Klav Cloud's hosted proxy (`mode == klav`), as the code already allows; [ADR 0053](0053-sandbox-mcp.md) §1 ("Hosted parity") aligns the text. For a request from a sandbox, ADR 0053 §3.3 adds the "From a sandbox" badge, the profile-name collision rule and a second toggle that attaches the new profile to that sandbox.
+
 The request arrives in **Requests** across the Mac app, iOS (APNs push type `secret_request` with a random ID and no text, T75), the browser extension popup, and the CLI (`klav secret-request`).
 
 The person's client decrypts `proposal_blob` with the account's X25519 key, verifies `SHA-256(proposal_bytes) == proposal_digest`, and renders a single card:

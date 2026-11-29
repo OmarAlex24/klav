@@ -258,6 +258,7 @@ Batches, duplicate keys, trailing data, non-object messages, client responses ot
 - **Never logged:** bodies, arguments, descriptions, results and headers. Only the arguments' digest.
 
 ### 7. One endpoint per server, not an aggregator (Q1)
+> Note of 2026-11-29: this holds inside sandboxes too. [ADR 0053](0053-sandbox-mcp.md) §6 (Q8 (a)) keeps one client entry per remote MCP server there; its `klav-forward mcp` serves only Klav's own sandbox tools and never bridges or merges another server's tools.
 
 | | (a) One URL per upstream (`/maple/mcp`, `/cloudflare/mcp`) | (b) One `/mcp` that merges every granted upstream (`maple__query_logs`) |
 |---|---|---|
