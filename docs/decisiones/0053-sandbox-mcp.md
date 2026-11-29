@@ -1,6 +1,6 @@
 # 0053 · Sandbox MCP: `klav-forward mcp`, a sandbox's read-only view of its own grant, and secret requests from inside a sandbox, through the pinned channel and without vault keys
 
-- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`) and 5 (the proxy's view) are done; nothing else is built.
+- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`), 5 (the proxy's view) and 6 (`klav-forward mcp` with `sandbox_info`, the `klav-sandbox` setup lines and the skill) are done.
 - Date: 2026-11-29
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
 - Amends:
@@ -248,7 +248,7 @@ The server deploys when merged, so layers 2–3 get a "safe with older clients" 
 
 | Claim | Checked at | If false |
 |---|---|---|
-| `claude mcp add --scope user NAME -- CMD` and `codex mcp add NAME -- CMD` register a stdio server in a Boat sandbox | Layer 6 | Other syntax from each CLI's docs; never config editing |
+| `claude mcp add --scope user NAME -- CMD` and `codex mcp add NAME -- CMD` register a stdio server in a Boat sandbox | Layer 6: **true** for the syntax and the clients, outside Boat. Both lines, run twice under `sh -e` with `HOME` and `CODEX_HOME` of their own, leave one entry each in Claude Code 2.1.332 and Codex 0.166.0, and both clients start `klav-forward mcp` and list `sandbox_info` (Claude Code sends a `server/discover` probe first and goes on after its `-32601`; Codex asks for `2025-06-18`, Claude Code for `2025-11-25`). From a Boat sandbox: layer 10 | Other syntax from each CLI's docs; never config editing |
 | Claude Code and Codex load an MCP server added mid-session (only if Q12 (b)) | Before Q12 (b)'s layer | MCP profiles stay "new sandbox only" |
 | An older proxy answers `/_klav/sandbox` with `403 klav_not_allowed` (inferred from `crates/klav-proxy/src/proxy.rs:1592-1596`) | Layer 5: **true**. With the loopback `Host` the forwarder relays, the fallback answers `403 klav_not_allowed` ("no profile with that name"); with `Host: klav-proxy`, `403 klav_not_allowed` too; on an unbound key, `401 klav_sandbox_revoked` (`view_e2e_tests::an_older_proxy_answers_the_view_from_its_call_fallback`) | `klav-forward mcp` maps whatever it answers to "update the proxy" |
 | Codex reads a stdio server's tool list without a bearer, and doesn't take a proxy `403` for a sign-in | Layer 10 | Its line is dropped and the skill says why |

@@ -111,8 +111,11 @@ pub(crate) const MAPLE_SETUP: [&str; 2] = [
 /// profiles the proxy says are MCP profiles, with their endpoints. A
 /// `maple` profile the proxy does not list (an older proxy, or the MCP
 /// gate of ADR 0036) gets [`MAPLE_SETUP`] by name, as before; for `maple`
-/// at `/mcp` the generic lines are [`MAPLE_SETUP`], byte for byte.
-fn setup_lines(profiles: &[String], mcp: &[McpEndpoint]) -> Vec<String> {
+/// at `/mcp` the generic lines are [`MAPLE_SETUP`], byte for byte. Last,
+/// when the proxy serves the sandbox's view (`sandbox_view`, ADR 0053 §4),
+/// the two lines that register `klav-forward mcp` as `klav-sandbox`
+/// ([`klav_sdk::sandbox::SANDBOX_MCP_SETUP`]).
+fn setup_lines(profiles: &[String], mcp: &[McpEndpoint], sandbox_view: bool) -> Vec<String> {
     let mut lines: Vec<String> = SETUP.iter().map(|l| (*l).to_owned()).collect();
     if profiles.iter().any(|p| p == NORTHFLANK_PROFILE) {
         lines.push(NORTHFLANK_SETUP.to_owned());
@@ -126,8 +129,15 @@ fn setup_lines(profiles: &[String], mcp: &[McpEndpoint]) -> Vec<String> {
             None => {}
         }
     }
+    if sandbox_view {
+        lines.extend(sandbox::SANDBOX_MCP_SETUP.iter().map(|l| (*l).to_owned()));
+    }
     lines
 }
+
+/// What `start` adds when the proxy serves the sandbox's view (ADR 0053
+/// §4): what the `klav-sandbox` lines give the agent in the sandbox.
+const SANDBOX_MCP_NEXT: &str = " The `klav-sandbox` lines register `klav-forward mcp` with Claude Code and Codex, where installed: its `sandbox_info` tool tells the agent in the sandbox which profiles it may use, with their local URLs, rules, Postgres URLs and MCP client lines, and nothing else of the vault. It holds no key.";
 
 /// `profile`'s MCP endpoint, when the proxy lists it as an MCP profile and
 /// both are safe to put in a shell line as they are.
@@ -157,17 +167,12 @@ fn klav_forward_variable(profile: &str) -> Option<String> {
 }
 
 /// The two client lines of an MCP profile, as [`MAPLE_SETUP`] for any
-/// profile and endpoint.
+/// profile and endpoint: the forwarder's own text
+/// ([`klav_sdk::sandbox::mcp_client_lines`]), which `sandbox_info` repeats
+/// in the sandbox with the local URL in place of the variable.
 fn mcp_setup(profile: &str, endpoint: &str) -> [String; 2] {
     let var = klav_forward_variable(profile).unwrap_or_default();
-    [
-        format!(
-            "if command -v claude >/dev/null 2>&1; then claude mcp remove --scope user {profile} >/dev/null 2>&1 || true; claude mcp add --transport http --scope user {profile} \"${var}{endpoint}\" --header \"Authorization: Bearer klav-placeholder\"; fi"
-        ),
-        format!(
-            "if command -v codex >/dev/null 2>&1; then codex mcp add {profile} --url \"${var}{endpoint}\"; fi"
-        ),
-    ]
+    sandbox::mcp_client_lines(profile, &format!("${var}{endpoint}"))
 }
 
 /// `start`'s next step. With the `northflank` line, also what it needs
@@ -520,12 +525,15 @@ async fn start_cmd(ctx: &Ctx, args: SandboxStartArgs) -> CliResult<()> {
     let mcp = kinds.mcp;
     let mut next = start_next(id, &args.profiles, &mcp);
     next.push_str(&pg_next(&args.profiles, &kinds.pg));
+    if kinds.sandbox_view {
+        next.push_str(SANDBOX_MCP_NEXT);
+    }
     let view = StartedView {
         sandbox_id: id,
         label: &args.label,
         profiles: &args.profiles,
         expires_at: started.expires_at,
-        setup: setup_lines(&args.profiles, &mcp),
+        setup: setup_lines(&args.profiles, &mcp, kinds.sandbox_view),
         next: next.clone(),
     };
 
@@ -924,12 +932,12 @@ mod tests {
             &["maple"],
         ] {
             assert_eq!(
-                setup_lines(&profiles(without), &[])[..3],
+                setup_lines(&profiles(without), &[], false)[..3],
                 plain[..],
                 "{without:?}"
             );
             assert!(
-                !setup_lines(&profiles(without), &[])
+                !setup_lines(&profiles(without), &[], false)
                     .iter()
                     .any(|l| l.contains("northflank login")),
                 "{without:?}"
@@ -938,7 +946,7 @@ mod tests {
             assert!(!next.contains("northflank"), "{next}");
         }
         for with in [&["northflank"][..], &["railway", "northflank"]] {
-            let lines = setup_lines(&profiles(with), &[]);
+            let lines = setup_lines(&profiles(with), &[], false);
             assert_eq!(lines.len(), 4, "{lines:?}");
             assert_eq!(lines[..3], plain[..]);
             assert_eq!(
@@ -962,12 +970,12 @@ mod tests {
     fn the_maple_lines_come_only_with_its_profile() {
         let plain: Vec<String> = SETUP.iter().map(|l| (*l).to_owned()).collect();
         for without in [&[][..], &["northflank"], &["maple-eu"], &["Maple"]] {
-            let lines = setup_lines(&profiles(without), &[]);
+            let lines = setup_lines(&profiles(without), &[], false);
             assert!(!lines.iter().any(|l| l.contains("mcp add")), "{without:?}");
             let next = start_next(SandboxId::generate(), &profiles(without), &[]);
             assert!(!next.contains("maple"), "{next}");
         }
-        let lines = setup_lines(&profiles(&["maple"]), &[]);
+        let lines = setup_lines(&profiles(&["maple"]), &[], false);
         assert_eq!(lines[..3], plain[..]);
         assert_eq!(lines[3..], MAPLE_SETUP[..]);
         assert_eq!(
@@ -990,7 +998,7 @@ mod tests {
             );
         }
         // Both profiles: northflank's line, then maple's.
-        let both = setup_lines(&profiles(&["maple", "northflank"]), &[]);
+        let both = setup_lines(&profiles(&["maple", "northflank"]), &[], false);
         assert_eq!(both.len(), 6);
         assert!(both[3].starts_with("northflank login"));
         assert_eq!(both[4..], MAPLE_SETUP[..]);
@@ -1006,7 +1014,7 @@ mod tests {
     /// them depends on the sandbox, its package or the environment.
     #[test]
     fn the_setup_lines_never_hold_a_secret() {
-        let lines = setup_lines(&profiles(&["railway", "northflank", "maple"]), &[]);
+        let lines = setup_lines(&profiles(&["railway", "northflank", "maple"]), &[], false);
         for line in &lines {
             assert!(!line.contains(PACKAGE_ENV), "{line}");
             assert!(!line.contains("ksb1_"), "{line}");
@@ -1027,7 +1035,7 @@ mod tests {
         // profile names alone.
         assert_eq!(
             lines,
-            setup_lines(&profiles(&["railway", "northflank", "maple"]), &[])
+            setup_lines(&profiles(&["railway", "northflank", "maple"]), &[], false)
         );
     }
 
@@ -1042,7 +1050,7 @@ mod tests {
             endpoint: e.into(),
         };
         let listed = [mcp("maple", "/mcp"), mcp("acme-ops", "/v1/mcp")];
-        let lines = setup_lines(&profiles(&["acme-ops", "maple"]), &listed);
+        let lines = setup_lines(&profiles(&["acme-ops", "maple"]), &listed, false);
         assert_eq!(lines.len(), 3 + 4);
         assert_eq!(
             lines[3],
@@ -1059,13 +1067,47 @@ mod tests {
             "{next}"
         );
         // A profile the proxy does not list as MCP: no lines.
-        let plain = setup_lines(&profiles(&["acme-ops"]), &[]);
+        let plain = setup_lines(&profiles(&["acme-ops"]), &[], false);
         assert_eq!(plain.len(), 3);
         // Not shell-safe: no lines rather than a line a shell reads wrong.
         for bad in ["/m$(id)", "/m cp", "/m\"x"] {
-            let lines = setup_lines(&profiles(&["acme-ops"]), &[mcp("acme-ops", bad)]);
+            let lines = setup_lines(&profiles(&["acme-ops"]), &[mcp("acme-ops", bad)], false);
             assert_eq!(lines.len(), 3, "{bad}");
         }
+    }
+
+    /// ADR 0053 §4: with a proxy that serves the sandbox's view, the two
+    /// `klav-sandbox` lines come last, after every other line; with an
+    /// older proxy, none. They run the clients' own CLIs, never edit a
+    /// config file, and hold nothing of the sandbox.
+    #[test]
+    fn the_klav_sandbox_lines_come_only_with_the_view() {
+        let mcp = [McpEndpoint {
+            profile: "acme-ops".into(),
+            endpoint: "/v1/mcp".into(),
+        }];
+        let names = profiles(&["northflank", "acme-ops"]);
+        let without = setup_lines(&names, &mcp, false);
+        let with = setup_lines(&names, &mcp, true);
+        assert_eq!(without.len(), 3 + 1 + 2);
+        assert!(!without.iter().any(|l| l.contains("klav-sandbox")));
+        assert_eq!(with[..without.len()], without[..]);
+        assert_eq!(
+            with[without.len()..],
+            [
+                "if command -v claude >/dev/null 2>&1; then claude mcp remove --scope user klav-sandbox >/dev/null 2>&1 || true; claude mcp add --scope user klav-sandbox -- klav-forward mcp; fi",
+                "if command -v codex >/dev/null 2>&1; then codex mcp add klav-sandbox -- klav-forward mcp; fi",
+            ]
+        );
+        // Also with no profile that needs any other line.
+        let plain = setup_lines(&profiles(&["railway"]), &[], true);
+        assert_eq!(plain.len(), 5);
+        assert_eq!(plain[3..], sandbox::SANDBOX_MCP_SETUP[..]);
+        for line in &plain[3..] {
+            assert!(!line.contains(PACKAGE_ENV) && !line.contains("ksb1_"));
+            assert!(!line.contains(".claude.json") && !line.contains("config.toml"));
+        }
+        assert!(SANDBOX_MCP_NEXT.contains("sandbox_info"));
     }
 
     /// ADR 0052 §6: `start` names each Postgres profile's variable, which

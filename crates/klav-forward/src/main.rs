@@ -162,6 +162,15 @@ enum Command {
         #[arg(long)]
         if_other_package: bool,
     },
+    /// Klav's MCP server for this sandbox (stdio), registered as `klav-sandbox`
+    /// by the setup lines of `klav sandbox start`. Its `sandbox_info` tool
+    /// lists what this sandbox may use. It holds no key and asks the running
+    /// forwarder; stdout carries only MCP messages.
+    Mcp {
+        /// The state directory of `up`.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
     /// The forwarder itself, started by `up` (the package comes on stdin).
     #[command(hide = true)]
     Serve {
@@ -270,6 +279,15 @@ fn main() -> ExitCode {
                 runtime().block_on(down(&state_dir, json))
             }
         }
+        Command::Mcp { state_dir } => runtime().block_on(async {
+            let server =
+                klav_forward::mcp::Server::new(state_dir.unwrap_or_else(setup::default_state_dir));
+            let stdin = tokio::io::BufReader::new(tokio::io::stdin());
+            match klav_forward::mcp::serve(&server, stdin, tokio::io::stdout()).await {
+                Ok(()) => 0,
+                Err(_) => 1,
+            }
+        }),
         Command::Serve {
             port,
             state_dir,

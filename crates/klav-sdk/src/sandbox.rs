@@ -636,7 +636,8 @@ pub struct PgListed {
 }
 
 /// What the proxy lists of this issuer's profiles: the MCP ones with their
-/// endpoints, and the Postgres ones. An older proxy lists fewer.
+/// endpoints, and the Postgres ones; and whether it serves a sandbox's view
+/// of its grant. An older proxy lists fewer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ProfileKinds {
     /// MCP profiles.
@@ -645,7 +646,18 @@ pub struct ProfileKinds {
     /// Postgres profiles.
     #[serde(default)]
     pub pg: Vec<PgListed>,
+    /// The proxy serves `GET /_klav/sandbox` on the channel (ADR 0053 §2,
+    /// §4), so `klav-forward mcp`'s `sandbox_info` works in its sandboxes.
+    /// `false` from a proxy before it, which sends no such field.
+    #[serde(default)]
+    pub sandbox_view: bool,
 }
+
+/// The setup lines that register `klav-forward mcp` as `klav-sandbox`
+/// (ADR 0053 §4), and the client lines of a remote MCP profile (ADR 0049
+/// §7): the forwarder's own text, so `klav sandbox start` and the
+/// sandbox's `sandbox_info` print the same lines.
+pub use klav_forward::setup::{SANDBOX_MCP_SETUP, mcp_client_lines};
 
 /// [`ProfileKinds`] at the proxy `route` names.
 pub async fn profile_kinds_at(
@@ -721,6 +733,20 @@ mod tests {
 
     fn hex(agent: AgentId) -> String {
         data_encoding::HEXLOWER.encode(agent.as_bytes())
+    }
+
+    /// ADR 0053 §4: `sandbox_view` from a proxy that serves the view, and
+    /// `false` from an older one, whose answer has no such field.
+    #[test]
+    fn the_issuers_list_says_whether_the_proxy_serves_the_view() {
+        let new: ProfileKinds = serde_json::from_str(
+            r#"{"sandboxes":[],"mcp":[{"profile":"maple","endpoint":"/mcp"}],"sandbox_view":true}"#,
+        )
+        .expect("new");
+        assert!(new.sandbox_view);
+        assert_eq!(new.mcp.len(), 1);
+        let old: ProfileKinds = serde_json::from_str(r#"{"sandboxes":[],"mcp":[]}"#).expect("old");
+        assert!(!old.sandbox_view);
     }
 
     /// ADR 0051 §6.4: only the channel of the grant's own proxy agent

@@ -14,6 +14,10 @@ pub mod channel;
 pub mod forward;
 pub mod http;
 pub mod issuer;
+/// `klav-forward mcp` (ADR 0053 §4). In the library, unlike the binary's
+/// `control` and `skill`, so `klav-proxy`'s end-to-end tests drive it
+/// against a real proxy; the proxy itself never calls it.
+pub mod mcp;
 pub mod mode_b;
 pub mod pg;
 pub mod setup;

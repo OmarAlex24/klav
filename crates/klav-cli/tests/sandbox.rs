@@ -577,13 +577,23 @@ fn an_issuer_starts_lists_and_stops_sandboxes_without_printing_the_package() {
     // The setup lines: `klav-forward` and nothing secret. The forwarder's
     // `crates/klav-forward/tests/up.rs` runs the same lines, read from
     // `src/commands/sandbox.rs`, and checks them against this literal too.
+    // This proxy serves the sandbox's view (ADR 0053 §4), so the two
+    // `klav-sandbox` lines follow.
     assert_eq!(
         started["setup"],
         serde_json::json!([
             "klav-forward down --if-other-package",
             "klav-forward up --daemon",
-            "eval \"$(klav-forward env)\""
+            "eval \"$(klav-forward env)\"",
+            "if command -v claude >/dev/null 2>&1; then claude mcp remove --scope user klav-sandbox >/dev/null 2>&1 || true; claude mcp add --scope user klav-sandbox -- klav-forward mcp; fi",
+            "if command -v codex >/dev/null 2>&1; then codex mcp add klav-sandbox -- klav-forward mcp; fi"
         ])
+    );
+    assert!(
+        started["next"]
+            .as_str()
+            .expect("next")
+            .contains("`sandbox_info`")
     );
     assert!(
         started["next"]

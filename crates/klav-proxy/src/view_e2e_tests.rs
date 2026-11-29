@@ -895,3 +895,178 @@ async fn the_issuers_list_says_the_proxy_serves_the_view() {
     assert_eq!(answer["sandboxes"].as_array().expect("list").len(), 2);
     drop(w.ana);
 }
+
+/// Layer 6 end to end: `klav-forward mcp` (its `serve`, the code the
+/// binary runs over stdin and stdout) asks a real forwarder, which claimed
+/// a third sandbox of A's four profiles on the pinned channel and relays
+/// `GET /_klav/sandbox` like any call. `sandbox_info` gives each profile's
+/// local URL on that forwarder's port, the MCP client lines, the Postgres
+/// URL of the listener `up` would have opened, and nothing of the items,
+/// the vault, the issuer or the other sandboxes. Once the issuer stops the
+/// sandbox, the same call passes on the proxy's refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn sandbox_info_through_a_real_forwarder() {
+    use klav_core::crypto::channel::TlsSigner;
+    use klav_forward::{forward, mcp, pg, setup};
+
+    let mut w = world().await;
+    let started = issuer_api::start(&mut w.t3, w.port, &request("chat-mcp", &MINE))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    let proxy = forward::Proxy::new(
+        &format!("tls://{}", w.addr),
+        package.proxy_pin,
+        TlsSigner::channel_key(),
+    )
+    .expect("proxy");
+    let bound = proxy.claim(&package).await.expect("claim");
+    drop(package);
+    assert_eq!(bound.sandbox_id, started.sandbox_id.to_string());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(forward::serve_with(
+        listener,
+        Arc::new(proxy),
+        forward::RelayLimits::default(),
+    ));
+
+    // What `up` leaves: `state.json`, and `pg.json` with the listeners it
+    // opened (port 0: whatever the system gives).
+    let dir = tempfile::tempdir().expect("tempdir");
+    setup::save_state(
+        dir.path(),
+        &setup::State {
+            v: 1,
+            pid: std::process::id(),
+            port,
+            sandbox: bound.without_hosts(),
+        },
+    )
+    .expect("state");
+    let listed = bound.pg.clone().expect("the claim lists Postgres");
+    let opened = pg::bind(0, &listed).await;
+    let listeners: Vec<pg::Listener> = opened.iter().map(|(l, _)| l.clone()).collect();
+    let pg_port = listeners[0].port.expect("a listener");
+    pg::write_state(
+        dir.path(),
+        &pg::PgState {
+            v: pg::STATE_VERSION,
+            pid: std::process::id(),
+            sandbox_id: bound.sandbox_id.clone(),
+            listeners,
+        },
+    )
+    .expect("pg.json");
+
+    let server = mcp::Server::new(dir.path().to_owned());
+    let session = |input: &'static str| {
+        let server = &server;
+        async move {
+            let mut out = Vec::new();
+            mcp::serve(server, input.as_bytes(), &mut out)
+                .await
+                .expect("serve");
+            let lines: Vec<Value> = String::from_utf8(out)
+                .expect("utf-8")
+                .lines()
+                .map(|l| serde_json::from_str(l).expect("every line is JSON-RPC"))
+                .collect();
+            for l in &lines {
+                assert_eq!(l["jsonrpc"], "2.0", "{l}");
+            }
+            lines
+        }
+    };
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sandbox_info","arguments":{}}}"#,
+        "\n",
+    );
+    let lines = session(input).await;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "klav-sandbox");
+    assert_eq!(lines[1]["result"]["tools"][0]["name"], "sandbox_info");
+    let result = &lines[2]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let text = result["content"][0]["text"].as_str().expect("text");
+    w.never_in(text);
+    assert!(!text.contains(LABEL_B) && !text.contains("echo") && !text.contains("foxtrot"));
+    assert!(!text.contains(&w.a.id.to_string()) && !text.contains(&w.b.id.to_string()));
+    let info: Value = serde_json::from_str(text).expect("json");
+    let base = format!("http://127.0.0.1:{port}");
+    assert_eq!(info["sandbox_id"], started.sandbox_id.to_string());
+    assert_eq!(info["label"], "chat-mcp");
+    assert_eq!(info["url"], base);
+    assert_eq!(info["paused"], false);
+    assert_eq!(info["scope"], mcp::NOT_THE_VAULT);
+    let names: Vec<&str> = info["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .map(|p| p["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, MINE);
+
+    let alpha = profile(&info, "alpha");
+    assert_eq!(alpha["kind"], "http");
+    assert_eq!(alpha["local_url"], format!("{base}/alpha"));
+    assert_eq!(alpha["env"], "KLAV_FORWARD_ALPHA_URL");
+    assert_eq!(alpha["upstream_host"], "alpha.test:8443");
+    assert!(!alpha["rules"].as_array().expect("rules").is_empty());
+
+    let bravo = profile(&info, "bravo");
+    assert_eq!(bravo["kind"], "tunnel");
+    assert_eq!(
+        bravo["tunnel"]["hosts"],
+        serde_json::json!(["tunnel.bravo.test"])
+    );
+
+    let charlie = profile(&info, "charlie");
+    let url = format!("{base}/charlie/mcp");
+    assert_eq!(charlie["mcp"]["url"], url);
+    assert_eq!(
+        charlie["mcp"]["client_setup"],
+        serde_json::json!(setup::mcp_client_lines("charlie", &url))
+    );
+    let tools: Vec<&str> = charlie["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .flat_map(|r| r["tools"].as_array().into_iter().flatten())
+        .map(|t| t.as_str().expect("tool"))
+        .collect();
+    assert_eq!(tools, ["query_*", "create_*"]);
+
+    let delta = profile(&info, "delta");
+    assert_eq!(delta["kind"], "pg");
+    assert!(delta.get("local_url").is_none());
+    assert_eq!(delta["pg"]["urls"]["app"], pg::url(pg_port, "app"));
+    assert_eq!(delta["pg"]["env"], "KLAV_FORWARD_DELTA_DATABASE_URL");
+
+    // The issuer stops it: the forwarder relays the proxy's refusal.
+    assert!(
+        issuer_api::stop(&w.t3, w.port, started.sandbox_id)
+            .await
+            .expect("stop")
+    );
+    let lines = session(concat!(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sandbox_info"}}"#,
+        "\n",
+    ))
+    .await;
+    let result = &lines[0]["result"];
+    assert_eq!(result["isError"], true, "{result}");
+    let refused: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().expect("text")).expect("json");
+    assert_eq!(refused["error"], "klav_sandbox_revoked", "{refused}");
+    drop(opened);
+    drop(w.ana);
+}

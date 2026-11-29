@@ -3300,6 +3300,24 @@ klav sandbox stop ID | --all [--json]
       caracteres que una línea de órdenes leería distinto no da líneas. Si
       el proxy no contesta la lista, `start` entrega el paquete igual, sin
       líneas MCP salvo las de `maple`.
+    - **Al final, las dos de `klav-sandbox`** (ADR
+      [0053](decisiones/0053-sandbox-mcp.md) §4, capa 6), solo si la lista
+      del emisor trae `sandbox_view: true` (el proxy sirve la vista del
+      sandbox, `GET /_klav/sandbox`); con un proxy anterior, o si no
+      contesta la lista, no van:
+      ```sh
+      if command -v claude >/dev/null 2>&1; then claude mcp remove --scope user klav-sandbox >/dev/null 2>&1 || true; claude mcp add --scope user klav-sandbox -- klav-forward mcp; fi
+      if command -v codex >/dev/null 2>&1; then codex mcp add klav-sandbox -- klav-forward mcp; fi
+      ```
+      Registran `klav-forward mcp` (stdio, sin llave ni secreto) en Claude
+      Code y Codex donde estén instalados, con la CLI de cada uno y sin
+      editar su configuración. Su herramienta `sandbox_info` le dice al
+      agente del sandbox qué perfiles puede usar, con su URL local, sus
+      reglas, las URL de Postgres y las líneas de cada servidor MCP remoto,
+      y nada más de la bóveda ([api.md](api.md) §8.11). Comprobadas, dos
+      veces seguidas y con `sh -e`, con Claude Code 2.1.332 y Codex
+      0.166.0: los dos arrancan el servidor y listan su herramienta. El
+      `next` de `start` lo dice.
 
     Las líneas necesitan un `klav-forward` de esta versión de Klav o
     posterior, el primero con `down --if-other-package`. Con uno anterior,
@@ -3312,8 +3330,9 @@ klav sandbox stop ID | --all [--json]
     reclama termina por inactividad una hora después de empezar, o antes si
     su `--ttl` es menor.
   - `--json` da `{sandbox_id, label, profiles, expires_at, setup, next}`,
-    con esas líneas en `setup`: tres, más una con el perfil `northflank` y
-    dos por cada perfil MCP (o con el perfil `maple`).
+    con esas líneas en `setup`: tres, más una con el perfil `northflank`,
+    dos por cada perfil MCP (o con el perfil `maple`) y las dos de
+    `klav-sandbox` con un proxy que sirve la vista.
 - **`ls`** lista solo los sandboxes vivos de este emisor, preguntando al
   proxy: ID, etiqueta, perfiles, vencimiento y si ya se reclamó.
 - **`stop`** termina enseguida uno de los suyos, o todos con `--all`

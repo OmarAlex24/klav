@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode with WebSocket tunnels, Postgres with an SQL guard, the MCP gate and the iPhone panel are still on the way.</Aside>
+<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode with WebSocket tunnels, Postgres with an SQL guard, the MCP gate, Klav's tools inside the sandbox and the iPhone panel are still on the way.</Aside>
 
 This page is for agents that work in disposable sandboxes: what goes wrong when a sandbox holds your API tokens, and how a credential proxy keeps them out.
 
@@ -125,6 +125,15 @@ An agent in a sandbox often needs a database. Klav is building a Postgres proxy 
 - **The sandbox gets a URL, not a password.** After `eval "$(klav-forward env)"`, `psql "$KLAV_FORWARD_POSTGRES_DATABASE_URL"` works as usual, and Activity names the database and the verb (`Postgres · app · DELETE`), never the SQL.
 - **A read sees what the role sees.** Give the item a role of its own that can read only what the agent needs.
 - **Not ready yet:** the hand test from a real Boat sandbox is still missing.
+
+## Klav's tools inside the sandbox (on the way)
+
+An agent inside a sandbox can't see your vault, so it doesn't know which services it may call or at which local address. Klav is adding a small MCP server for it, `klav-forward mcp`, which holds no key and no secret.
+
+- **It shows what this sandbox was given.** Its `sandbox_info` tool lists the sandbox's profiles: each one's local URL, the host it reaches, the rules you signed (which methods, paths, MCP tools and SQL statements go through, ask you first, or are refused), the Postgres URLs (with no password) and the command that adds each remote MCP server to Claude Code or Codex.
+- **Nothing else of your vault.** No item names, no other profiles of the proxy, no other sandboxes. It can't search or read your vault.
+- **It sets itself up.** When your proxy supports it, the setup lines `klav sandbox start` prints add two more, which register the tool in Claude Code and Codex with their own commands, as `klav-sandbox`. Klav never edits their settings files.
+- **Not ready yet:** the Boat sandbox image with this version, and the hand test from a Boat sandbox. Asking you for a missing API key from inside a sandbox comes next.
 
 ## What it won't solve
 

@@ -129,6 +129,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         "0.3.6",
         "8f4600380646e5135b1deb1a54dc531aa4d45e53b146fd6235883ea385a926d0",
     ),
+    (
+        "0.3.7",
+        "02293270cfb5d33cc9bfaee69c9248d584b6d41eaa540b2f5e6d79c66620617f",
+    ),
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
@@ -478,6 +482,9 @@ mod tests {
             "message",
             // An error code of `klav-forward up`.
             "klav_forward_already_claimed",
+            // The tool of `klav-forward mcp` (ADR 0053 §4), not of `klav
+            // mcp`: that crate checks it against its own list.
+            "sandbox_info",
             // Field names of `request_secret` and pending responses (ADR 0046).
             "proxy_proposal",
             "wait_command",
