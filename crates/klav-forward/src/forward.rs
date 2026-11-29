@@ -71,6 +71,23 @@ pub struct Bound {
     pub profiles: Vec<String>,
     /// When it ends (Unix ms).
     pub expires_at: i64,
+    /// The hosts mode (b) opens for it (ADR 0052 §1, §10): its profiles'
+    /// upstreams (`host`, or `host:port` off 443) and tunnel hosts
+    /// (`*.base` for one label). `None` from a proxy older than mode (b),
+    /// which sends no such field; never written to `state.json`, whose
+    /// `v: 1` an older forwarder reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Vec<String>>,
+}
+
+impl Bound {
+    /// The same sandbox without its mode (b) hosts: what `state.json` keeps.
+    pub fn without_hosts(&self) -> Self {
+        Self {
+            hosts: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// A refusal, as the proxy (or the forwarder) words it (ADR 0036 §10).
@@ -411,6 +428,19 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
 /// `turn_wait`, it gets `klav_forward_busy`: never a hang.
 pub async fn serve_with(listener: TcpListener, proxy: Arc<Proxy>, limits: RelayLimits) {
     let calls = Arc::new(tokio::sync::Semaphore::new(limits.max_relayed));
+    serve_sharing(listener, proxy, limits, calls).await;
+}
+
+/// [`serve_with`], taking its call turns from `calls`: the forwarder's
+/// `max_relayed` channel connections, which mode (b)'s intercepted
+/// connections share ([`crate::mode_b::serve`]), so both together stay
+/// below the proxy's cap per key (ADR 0052 §4).
+pub async fn serve_sharing(
+    listener: TcpListener,
+    proxy: Arc<Proxy>,
+    limits: RelayLimits,
+    calls: Arc<tokio::sync::Semaphore>,
+) {
     let statuses = Arc::new(tokio::sync::Semaphore::new(STATUS_LANE));
     let waiting = Arc::new(tokio::sync::Semaphore::new(limits.max_waiting));
     // Connections past `max_waiting` being answered and closed, each for
@@ -462,7 +492,7 @@ pub async fn serve_with(listener: TcpListener, proxy: Arc<Proxy>, limits: RelayL
 }
 
 /// The forwarder's `klav_forward_busy` answer.
-fn busy_answer() -> Vec<u8> {
+pub(crate) fn busy_answer() -> Vec<u8> {
     let r = Refusal::busy();
     http::error_answer(
         r.status,
@@ -480,7 +510,7 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// then what the caller still sends is read and dropped for a moment
 /// ([`drain`]), so the close does not reset the connection before the
 /// caller reads it.
-async fn answer_and_close(mut local: TcpStream, answer: &[u8]) {
+pub(crate) async fn answer_and_close(mut local: TcpStream, answer: &[u8]) {
     let done = async {
         local.write_all(answer).await?;
         local.shutdown().await
@@ -572,16 +602,17 @@ async fn relay(
 /// At the end, the channel connection closes and `turn` goes back first;
 /// then what the caller still sends is read away ([`drain`]) so the
 /// local close does not reset the answer.
-pub(crate) async fn pump<R>(
-    local: TcpStream,
+pub(crate) async fn pump<L, R>(
+    local: L,
     remote: R,
     idle: Duration,
     turn: Option<tokio::sync::OwnedSemaphorePermit>,
 ) where
+    L: tokio::io::AsyncRead + tokio::io::AsyncWrite,
     R: tokio::io::AsyncRead + tokio::io::AsyncWrite,
 {
     use tokio::io::AsyncReadExt;
-    let (mut local_in, mut local_out) = local.into_split();
+    let (mut local_in, mut local_out) = tokio::io::split(local);
     let (mut remote_in, mut remote_out) = tokio::io::split(remote);
     let mut up = vec![0u8; 16 * 1024];
     let mut down = vec![0u8; 16 * 1024];
@@ -634,11 +665,22 @@ pub(crate) async fn pump<R>(
 /// give while the proxy still holds the sandbox. A pause, an expired
 /// sandbox, or a proxy out of reach, is logged and waited out.
 pub async fn keep_alive(proxy: Arc<Proxy>, every: Duration, expires_at: i64) -> Refusal {
+    keep_alive_watching(proxy, every, expires_at, |_| {}).await
+}
+
+/// [`keep_alive`], handing each live status to `live` (mode (b) compares
+/// its hosts with the ones its certificate names).
+pub async fn keep_alive_watching(
+    proxy: Arc<Proxy>,
+    every: Duration,
+    expires_at: i64,
+    mut live: impl FnMut(&Bound),
+) -> Refusal {
     let mut said_expired = false;
     loop {
         tokio::time::sleep(every).await;
         match proxy.status().await {
-            Ok(_) => {}
+            Ok(bound) => live(&bound),
             Err(r) if stops_on(&r, now_ms(), expires_at) => {
                 tracing_line(&format!("the sandbox ended ({}): {}", r.error, r.message));
                 return r;

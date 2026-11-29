@@ -422,6 +422,13 @@ pub fn profile_variable(profile: &str) -> Option<String> {
 /// The shell lines of mode (a): the forwarder's URL and each profile's
 /// base URL. No secret: the URLs are of `127.0.0.1`.
 pub fn env_lines(port: u16, profiles: &[String]) -> String {
+    env_lines_with(port, profiles, None)
+}
+
+/// [`env_lines`], and with mode (b)'s shims (ADR 0052 §1.1) their directory
+/// first in `PATH`: never `HTTPS_PROXY` itself, which only the shims and
+/// `klav-forward run` set, for one command each.
+pub fn env_lines_with(port: u16, profiles: &[String], shims: Option<&Path>) -> String {
     let base = format!("http://127.0.0.1:{port}");
     let mut out =
         String::from("# Written by klav-forward up (ADR 0036): local URLs only, no secrets.\n");
@@ -430,6 +437,12 @@ pub fn env_lines(port: u16, profiles: &[String]) -> String {
         if let Some(var) = profile_variable(profile) {
             out.push_str(&format!("export {var}='{base}/{profile}'\n"));
         }
+    }
+    if let Some(dir) = shims {
+        let dir = dir.to_string_lossy().replace('\'', r"'\''");
+        out.push_str(&format!(
+            "# Mode (b) (ADR 0052): shims that run these commands through klav-forward's HTTPS_PROXY.\nexport PATH='{dir}':\"$PATH\"\n"
+        ));
     }
     out
 }
@@ -485,7 +498,18 @@ pub fn write_env(
     port: u16,
     profiles: &[String],
 ) -> std::io::Result<EnvWritten> {
-    let text = env_lines(port, profiles);
+    write_env_with(wanted, state_dir, port, profiles, None)
+}
+
+/// [`write_env`] with [`env_lines_with`]'s shims.
+pub fn write_env_with(
+    wanted: &Path,
+    state_dir: &Path,
+    port: u16,
+    profiles: &[String],
+    shims: Option<&Path>,
+) -> std::io::Result<EnvWritten> {
+    let text = env_lines_with(port, profiles, shims);
     let public = |path: &Path| -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         write_private(path, text.as_bytes())?;
@@ -514,6 +538,7 @@ mod tests {
             label: "chat-1".into(),
             profiles: vec!["northflank".into(), "my-api".into()],
             expires_at: 1,
+            hosts: None,
         }
     }
 

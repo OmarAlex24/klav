@@ -15,8 +15,12 @@ build = "../klav-daemon/build.rs"
 # Only the sandbox package, the pin and the channel key: never an item,
 # a grant or an agent's key (ADR 0036 §5). Never `klav-sdk` or
 # `klav-client` (a test checks it).
-klav-core.workspace = true
-# The pinned channel (ADR 0036 §6): TLS 1.3 only, aws-lc-rs as the
+# Mode (b)'s ephemeral CA and leaf (ADR 0052 §1.1, §11): laid out and signed
+# in `klav-core` alone; the forwarder only holds the leaf's TLS 1.3 signer.
+# No new crate. `klav-wasm` never links this crate, so it never gets it.
+klav-core = { workspace = true, features = ["sandbox-ca"] }
+# The pinned channel (ADR 0036 §6), and mode (b)'s local TLS server for the
+# tools' own TLS (ADR 0052 §1.1, §11): TLS 1.3 only, aws-lc-rs as the
 # provider, never `ring` (ADR 0011). Both already locked through reqwest.
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }

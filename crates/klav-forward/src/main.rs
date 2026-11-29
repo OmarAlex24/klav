@@ -28,6 +28,7 @@ use klav_core::crypto::channel::TlsSigner;
 use klav_core::crypto::sandbox::decode_package;
 use klav_forward::forward::{self, Bound, Proxy, Refusal};
 use klav_forward::http;
+use klav_forward::mode_b::{self, ModeBState};
 use klav_forward::setup::{self, Claimed, DEFAULT_PORT, DEFAULT_PROFILE_FILE, State};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -77,6 +78,10 @@ enum Command {
         /// The local port.
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
+        /// The local port of mode (b), the HTTPS_PROXY that `klav-forward run`
+        /// and the shims use, when the proxy names hosts for it.
+        #[arg(long, default_value_t = mode_b::DEFAULT_PORT)]
+        mode_b_port: u16,
         /// Where the state, the log and the fallback shell lines go
         /// (default: $KLAV_FORWARD_HOME or ~/.klav-forward).
         #[arg(long)]
@@ -116,6 +121,24 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Run COMMAND with mode (b)'s HTTPS_PROXY and the sandbox's CA (ADR 0052),
+    /// for tools that ignore a base URL. Only COMMAND gets them: nothing is
+    /// exported shell-wide, and HTTP_PROXY is never set.
+    Run {
+        /// The state directory of `up`.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Check that PROFILE is one of this sandbox's profiles first.
+        #[arg(long)]
+        profile: Option<String>,
+        /// The shim of this command (written by `up`): runs the real one,
+        /// found in PATH without the shims' directory.
+        #[arg(long, hide = true)]
+        shim: Option<String>,
+        /// The command and its arguments.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Release this sandbox at the proxy and stop its forwarder, freeing the
     /// port. Exit 0 when nothing runs here too. A new forwarder needs a new
     /// package from `klav sandbox start`.
@@ -145,6 +168,8 @@ enum Command {
         claim_wait_secs: u64,
         #[arg(long, default_value_t = forward::KEEP_ALIVE.as_secs())]
         keep_alive_secs: u64,
+        #[arg(long, default_value_t = mode_b::DEFAULT_PORT)]
+        mode_b_port: u16,
     },
 }
 
@@ -155,6 +180,9 @@ enum Ready {
     Claimed {
         sandbox: Bound,
         port: u16,
+        /// Mode (b), when the proxy named hosts for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode_b: Option<ModeBReady>,
         /// Why it has no control socket, if it has none: `down` cannot
         /// stop it then, and `up` says so.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,12 +194,23 @@ enum Ready {
     },
 }
 
+/// What mode (b) became after the claim, when the proxy named hosts.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ModeBReady {
+    /// Serving, with these files.
+    On(ModeBState),
+    /// Off, and why (the port taken, the certificates or files failed).
+    Off { reason: String },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Up {
             daemon,
             port,
+            mode_b_port,
             state_dir,
             profile_file,
             no_skill,
@@ -181,6 +220,7 @@ fn main() -> ExitCode {
         } => up(&UpArgs {
             daemon,
             port,
+            mode_b_port,
             state_dir: state_dir.unwrap_or_else(setup::default_state_dir),
             profile_file,
             no_skill,
@@ -195,6 +235,17 @@ fn main() -> ExitCode {
         Command::Env { state_dir, json } => {
             env(&state_dir.unwrap_or_else(setup::default_state_dir), json)
         }
+        Command::Run {
+            state_dir,
+            profile,
+            shim,
+            command,
+        } => run(
+            &state_dir.unwrap_or_else(setup::default_state_dir),
+            profile.as_deref(),
+            shim.as_deref(),
+            &command,
+        ),
         Command::Down {
             state_dir,
             json,
@@ -212,8 +263,10 @@ fn main() -> ExitCode {
             state_dir,
             claim_wait_secs,
             keep_alive_secs,
+            mode_b_port,
         } => runtime().block_on(serve(
             port,
+            mode_b_port,
             &state_dir,
             claim_wait_secs,
             Duration::from_secs(keep_alive_secs.max(1)),
@@ -268,6 +321,7 @@ fn usage(message: &str, next: &str, json: bool) -> u8 {
 struct UpArgs {
     daemon: bool,
     port: u16,
+    mode_b_port: u16,
     state_dir: PathBuf,
     profile_file: PathBuf,
     no_skill: bool,
@@ -352,6 +406,8 @@ fn up(args: &UpArgs) -> u8 {
         .arg(args.claim_wait_secs.to_string())
         .arg("--keep-alive-secs")
         .arg(args.keep_alive_secs.to_string())
+        .arg("--mode-b-port")
+        .arg(args.mode_b_port.to_string())
         .env_remove(PACKAGE_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
@@ -387,9 +443,10 @@ fn up(args: &UpArgs) -> u8 {
         Some(Ready::Claimed {
             sandbox,
             port,
+            mode_b,
             no_down,
         }) => {
-            claimed(args, &sandbox, port);
+            claimed(args, &sandbox, port, mode_b.as_ref());
             if let Some(why) = no_down {
                 eprintln!(
                     "klav-forward: this forwarder has no control socket ({why}), so `klav-forward down` cannot stop it or release its sandbox. A shorter --state-dir avoids this: a unix socket's path has at most 103 bytes on macOS and 107 on Linux."
@@ -545,9 +602,27 @@ fn not_private(state_dir: &Path, fix: &Path, why: &str) -> Refusal {
     }
 }
 
+/// The shims' directory of mode (b), when it wrote any.
+fn shim_dir(state_dir: &Path, mode_b: Option<&ModeBState>) -> Option<PathBuf> {
+    mode_b
+        .filter(|m| !m.shims.is_empty())
+        .map(|_| state_dir.join(mode_b::BIN_DIR))
+}
+
 /// After the claim: the shell lines, the skill, and what `up` says.
-fn claimed(args: &UpArgs, sandbox: &Bound, port: u16) {
-    let env = setup::write_env(&args.profile_file, &args.state_dir, port, &sandbox.profiles);
+fn claimed(args: &UpArgs, sandbox: &Bound, port: u16, mode_b: Option<&ModeBReady>) {
+    let on = match mode_b {
+        Some(ModeBReady::On(state)) => Some(state),
+        _ => None,
+    };
+    let shims = shim_dir(&args.state_dir, on);
+    let env = setup::write_env_with(
+        &args.profile_file,
+        &args.state_dir,
+        port,
+        &sandbox.profiles,
+        shims.as_deref(),
+    );
     let skills = if args.no_skill {
         Vec::new()
     } else {
@@ -556,15 +631,16 @@ fn claimed(args: &UpArgs, sandbox: &Bound, port: u16) {
     };
     let env_path = env.as_ref().ok().map(|e| e.path().to_owned());
     if args.json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "sandbox": sandbox,
-                "url": format!("http://127.0.0.1:{port}"),
-                "env_file": env_path,
-                "skill": skills.iter().map(skill::Outcome::line).collect::<Vec<_>>(),
-            })
-        );
+        let mut out = serde_json::json!({
+            "sandbox": sandbox,
+            "url": format!("http://127.0.0.1:{port}"),
+            "env_file": env_path,
+            "skill": skills.iter().map(skill::Outcome::line).collect::<Vec<_>>(),
+        });
+        if let Some(said) = mode_b {
+            out["mode_b"] = mode_b_json(&args.state_dir, said);
+        }
+        println!("{out}");
         return;
     }
     println!(
@@ -576,6 +652,17 @@ fn claimed(args: &UpArgs, sandbox: &Bound, port: u16) {
     println!(
         "Calls go to http://127.0.0.1:{port}/<profile>/… and Klav's proxy adds the credential."
     );
+    match mode_b {
+        Some(ModeBReady::On(state)) => {
+            for line in mode_b_lines(&args.state_dir, state) {
+                println!("{line}");
+            }
+        }
+        Some(ModeBReady::Off { reason }) => {
+            println!("Mode (b) (HTTPS_PROXY for tools that ignore a base URL) is off: {reason}");
+        }
+        None => {}
+    }
     match &env {
         Ok(setup::EnvWritten::There(p)) => println!("Shell lines: . {}", p.display()),
         Ok(setup::EnvWritten::Fallback { wanted, written }) => println!(
@@ -597,8 +684,61 @@ fn claimed(args: &UpArgs, sandbox: &Bound, port: u16) {
     }
 }
 
+/// What `up` and `status` say of a mode (b) that serves.
+fn mode_b_lines(state_dir: &Path, state: &ModeBState) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Mode (b): HTTPS_PROXY=http://127.0.0.1:{} opens {} through Klav's proxy, for commands started with `klav-forward run -- COMMAND`{}. Other hosts pass through untouched.",
+        state.port,
+        state.hosts.join(", "),
+        if state.shims.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " or through a shim in {} ({})",
+                state_dir.join(mode_b::BIN_DIR).display(),
+                state.shims.join(", ")
+            )
+        }
+    )];
+    if state.system_roots.is_none() {
+        lines.push(format!(
+            "Mode (b) found no system CA bundle, so {} holds only the sandbox's CA: tools that read SSL_CERT_FILE trust only Klav's hosts while they run through it.",
+            state_dir.join(mode_b::DIR).join(mode_b::BUNDLE_FILE).display()
+        ));
+    }
+    lines.push(mode_b::RISK_120.to_owned());
+    lines
+}
+
+/// Mode (b) as `up --json` and `status --json` give it.
+fn mode_b_json(state_dir: &Path, said: &ModeBReady) -> serde_json::Value {
+    match said {
+        ModeBReady::On(state) => {
+            let mut out = serde_json::json!({
+                "state": "on",
+                "url": format!("http://127.0.0.1:{}", state.port),
+                "hosts": state.hosts,
+                "shims": state.shims,
+                "env": mode_b::run_env(state_dir, state),
+                "caveat": mode_b::RISK_120,
+            });
+            if !state.shims.is_empty() {
+                out["bin"] = state_dir.join(mode_b::BIN_DIR).display().to_string().into();
+            }
+            out
+        }
+        ModeBReady::Off { reason } => serde_json::json!({ "state": "off", "reason": reason }),
+    }
+}
+
 /// The child: reads the package, claims, relays.
-async fn serve(port: u16, state_dir: &Path, claim_wait_secs: u64, keep_alive: Duration) -> u8 {
+async fn serve(
+    port: u16,
+    mode_b_port: u16,
+    state_dir: &Path,
+    claim_wait_secs: u64,
+    keep_alive: Duration,
+) -> u8 {
     let mut text = Zeroizing::new(String::new());
     if std::io::stdin()
         .take(MAX_PACKAGE)
@@ -683,7 +823,8 @@ async fn serve(port: u16, state_dir: &Path, claim_wait_secs: u64, keep_alive: Du
         v: 1,
         pid: std::process::id(),
         port,
-        sandbox: sandbox.clone(),
+        // `state.json` stays `v: 1` as older forwarders read it.
+        sandbox: sandbox.without_hosts(),
     };
     if let Err(e) = setup::save_state(state_dir, &state) {
         forward::tracing_line(&format!("could not save its state: {e}"));
@@ -702,12 +843,59 @@ async fn serve(port: u16, state_dir: &Path, claim_wait_secs: u64, keep_alive: Du
             (None, Some(e))
         }
     };
+    // Mode (b), when the proxy named hosts for it: its certificates, files
+    // and port, before `up` returns (ADR 0052 §1.1).
+    let (mode_b_said, mode_b) = start_mode_b(state_dir, mode_b_port, &sandbox).await;
+    let pid = std::process::id();
     ready(&Ready::Claimed {
         sandbox: sandbox.clone(),
         port,
+        mode_b: mode_b_said,
         no_down,
     });
     forward::tracing_line(&format!("forwarding 127.0.0.1:{port}"));
+    let calls = Arc::new(tokio::sync::Semaphore::new(forward::MAX_RELAYED));
+    let certified = mode_b.as_ref().map(|(_, m)| m.hosts().clone());
+    let mode_b_serving = {
+        let (proxy, calls, state_dir) =
+            (Arc::clone(&proxy), Arc::clone(&calls), state_dir.to_owned());
+        async move {
+            let Some((listener, mode)) = mode_b else {
+                return std::future::pending().await;
+            };
+            forward::tracing_line(&format!(
+                "mode (b): HTTPS_PROXY on 127.0.0.1:{} for {}",
+                listener.local_addr().map_or(0, |a| a.port()),
+                mode.hosts().listed().join(", ")
+            ));
+            let seen = Arc::clone(mode.seen());
+            tokio::join!(
+                mode_b::serve(
+                    listener,
+                    proxy,
+                    mode,
+                    calls,
+                    forward::RelayLimits::default()
+                ),
+                mode_b::keep_seen(state_dir, seen, Duration::from_secs(2)),
+            );
+        }
+    };
+    // A host the proxy names later, which this forwarder's certificate
+    // does not: said once in the log (a new sandbox picks it up).
+    let mut said_missing = false;
+    let watch_hosts = move |live: &Bound| {
+        if let (Some(certified), Some(now)) = (&certified, &live.hosts) {
+            let missing = certified.missing_from(now);
+            if !missing.is_empty() && !said_missing {
+                said_missing = true;
+                forward::tracing_line(&format!(
+                    "mode (b): the proxy now names {} too, which this forwarder's certificate does not cover: they pass through until a new sandbox",
+                    missing.join(", ")
+                ));
+            }
+        }
+    };
     let ended = async {
         use tokio::signal::unix::{SignalKind, signal};
         let (Ok(mut term), Ok(mut hup)) = (
@@ -734,11 +922,15 @@ async fn serve(port: u16, state_dir: &Path, claim_wait_secs: u64, keep_alive: Du
     // A signal stops it without releasing; only `down` releases. A sandbox
     // the proxy ended stops it too, and frees the port (papercut 13).
     let down = tokio::select! {
-        () = forward::serve(listener, Arc::clone(&proxy)) => Stop::Signal,
+        () = forward::serve_sharing(listener, Arc::clone(&proxy), forward::RelayLimits::default(), calls) => Stop::Signal,
+        () = mode_b_serving => Stop::Signal,
         () = ended => Stop::Signal,
-        refusal = forward::keep_alive(Arc::clone(&proxy), keep_alive, state.sandbox.expires_at) => Stop::Ended(refusal),
+        refusal = forward::keep_alive_watching(Arc::clone(&proxy), keep_alive, state.sandbox.expires_at, watch_hosts) => Stop::Ended(refusal),
         stream = asked => Stop::Down(stream),
     };
+    // Mode (b)'s files go whatever stopped it: the trust lives no longer
+    // than the forwarder that holds the leaf (T285).
+    mode_b::remove_own_files(state_dir, pid);
     // The listener went with `serve`: the port is free from here.
     let stream = match down {
         Stop::Down(stream) => Some(stream),
@@ -788,6 +980,84 @@ async fn serve(port: u16, state_dir: &Path, claim_wait_secs: u64, keep_alive: Du
     )
     .await;
     0
+}
+
+/// Mode (b) after the claim (ADR 0052 §1.1): `None` when the proxy named
+/// no hosts (or is older than mode (b)); else what `up` says, and the
+/// listener with what it serves when it is on.
+async fn start_mode_b(
+    state_dir: &Path,
+    port: u16,
+    sandbox: &Bound,
+) -> (
+    Option<ModeBReady>,
+    Option<(tokio::net::TcpListener, Arc<mode_b::ModeB>)>,
+) {
+    // What an earlier forwarder of this directory left (one that crashed)
+    // goes first, whether mode (b) comes on or not.
+    if let Err(e) = mode_b::remove_files(state_dir) {
+        forward::tracing_line(&format!(
+            "could not remove an earlier mode (b)'s files: {e}"
+        ));
+    }
+    let Some(list) = sandbox.hosts.as_deref().filter(|h| !h.is_empty()) else {
+        return (None, None);
+    };
+    let off = |reason: String| {
+        forward::tracing_line(&format!("mode (b) is off: {reason}"));
+        (Some(ModeBReady::Off { reason }), None)
+    };
+    let (hosts, left_out) = mode_b::Hosts::parse(list);
+    if !left_out.is_empty() {
+        forward::tracing_line(&format!(
+            "mode (b): not a host name, passed through: {}",
+            left_out.join(", ")
+        ));
+    }
+    if hosts.is_empty() {
+        return off(format!(
+            "none of the hosts the proxy named is a host name ({})",
+            list.join(", ")
+        ));
+    }
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            return off(format!(
+                "127.0.0.1:{port} is not free ({e}). Mode (a) works as before; a new sandbox can pass `klav-forward up --mode-b-port <a free port>`"
+            ));
+        }
+    };
+    let port = listener.local_addr().map_or(port, |a| a.port());
+    let (ca, mode) = match mode_b::certificates(hosts, sandbox.expires_at) {
+        Ok(issued) => issued,
+        Err(e) => return off(e),
+    };
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return off(format!("cannot find this program for the shims: {e}")),
+    };
+    match mode_b::write_files(
+        state_dir,
+        &exe,
+        &ca,
+        &sandbox.sandbox_id,
+        port,
+        mode.hosts(),
+        &sandbox.profiles,
+    ) {
+        Ok(state) => (
+            Some(ModeBReady::On(state)),
+            Some((listener, Arc::new(mode))),
+        ),
+        Err(e) => {
+            let _ = mode_b::remove_files(state_dir);
+            off(format!(
+                "could not write its files in {}: {e}",
+                state_dir.join(mode_b::DIR).display()
+            ))
+        }
+    }
 }
 
 /// How the forwarder's serving ended.
@@ -1039,15 +1309,24 @@ async fn status(state_dir: &Path, json: bool) -> u8 {
             return exit_code(&r.error);
         }
     };
+    let mode_b = mode_b_status(state_dir, &sandbox);
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "status": "live",
-                "sandbox": sandbox,
-                "url": format!("http://127.0.0.1:{}", state.port),
-            })
-        );
+        let mut out = serde_json::json!({
+            "status": "live",
+            "sandbox": sandbox,
+            "url": format!("http://127.0.0.1:{}", state.port),
+        });
+        if let Some((said, seen, missing)) = &mode_b {
+            let mut m = mode_b_json(state_dir, said);
+            if let Some(seen) = seen {
+                m["seen"] = serde_json::json!(seen);
+            }
+            if !missing.is_empty() {
+                m["missing_hosts"] = serde_json::json!(missing);
+            }
+            out["mode_b"] = m;
+        }
+        println!("{out}");
     } else {
         println!(
             "Sandbox «{}» ({}) is live. Profiles: {}. Calls go to http://127.0.0.1:{}/<profile>/…",
@@ -1056,8 +1335,93 @@ async fn status(state_dir: &Path, json: bool) -> u8 {
             sandbox.profiles.join(", "),
             state.port
         );
+        match &mode_b {
+            Some((ModeBReady::On(m), seen, missing)) => {
+                for line in mode_b_lines(state_dir, m) {
+                    println!("{line}");
+                }
+                if let Some(seen) = seen {
+                    println!("{}", seen_line(seen));
+                    if !seen.passed_hosts.is_empty() {
+                        println!(
+                            "Recently passed through untouched (not Klav's hosts): {}.",
+                            seen.passed_hosts
+                                .iter()
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                    }
+                }
+                if !missing.is_empty() {
+                    println!(
+                        "The proxy now names {} too, which this forwarder's certificate does not cover: they pass through, with the placeholder, until a new sandbox (`klav sandbox start`).",
+                        missing.join(", ")
+                    );
+                }
+            }
+            Some((ModeBReady::Off { reason }, _, _)) => {
+                println!(
+                    "Mode (b) (HTTPS_PROXY for tools that ignore a base URL) is off: {reason}"
+                );
+            }
+            None => {}
+        }
     }
     0
+}
+
+/// Mode (b) as `status` reports it: on (with what it saw and the hosts the
+/// proxy names now that its certificate lacks), off and why, or nothing
+/// when the proxy names no hosts for this sandbox.
+fn mode_b_status(
+    state_dir: &Path,
+    live: &Bound,
+) -> Option<(ModeBReady, Option<mode_b::SeenFile>, Vec<String>)> {
+    if let Ok(Some(m)) = mode_b::load_state(state_dir)
+        && m.sandbox_id == live.sandbox_id
+    {
+        let missing = live
+            .hosts
+            .as_deref()
+            .map(|now| {
+                now.iter()
+                    .filter(|h| !m.hosts.contains(h))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some((ModeBReady::On(m), mode_b::load_seen(state_dir), missing));
+    }
+    let reason = match live.hosts.as_deref() {
+        None => "the proxy is older than mode (b): it names no hosts for it. Update klav-proxy to use it.".to_owned(),
+        Some([]) => return None,
+        Some(hosts) => format!(
+            "the proxy names {} for it, but this forwarder does not serve it; its log ({}) says why.",
+            hosts.join(", "),
+            state_dir.join(setup::LOG_FILE).display()
+        ),
+    };
+    Some((ModeBReady::Off { reason }, None, Vec::new()))
+}
+
+/// What mode (b) saw, in one line.
+fn seen_line(seen: &mode_b::SeenFile) -> String {
+    let mut line = format!(
+        "Mode (b) so far: {} connection(s) through Klav's proxy, {} passed through, {} refused by the proxy",
+        seen.intercepted, seen.passed, seen.refused
+    );
+    if let Some(r) = &seen.last_refusal {
+        line.push_str(&format!(" (last: {} {} {})", r.host, r.status, r.error));
+    }
+    line.push_str(&format!(", {} TLS handshake(s) failed", seen.tls_failed));
+    if let Some(h) = &seen.last_tls_failure {
+        line.push_str(&format!(
+            " (last: {h}; a tool that does not trust the sandbox's CA, sends another SNI, or needs HTTP/2)"
+        ));
+    }
+    line.push('.');
+    line
 }
 
 /// `down`: asks the forwarder of `state_dir`, over its control socket, to
@@ -1125,6 +1489,9 @@ async fn down(state_dir: &Path, json: bool) -> u8 {
         print_refusal(&cannot_stop(state_dir, state, &why, busy), json);
         return 1;
     }
+    // No forwarder holds the leaf: its mode (b) files trust nothing anyone
+    // serves, and they go.
+    let _ = mode_b::remove_files(state_dir);
     let message = if state.is_some() {
         "klav-forward is not running here (its state.json is from a forwarder that is gone): nothing to stop."
     } else {
@@ -1417,12 +1784,147 @@ fn env(state_dir: &Path, json: bool) -> u8 {
         }
         return 1;
     };
+    let mode_b = mode_b::load_state(state_dir)
+        .ok()
+        .flatten()
+        .filter(|m| m.sandbox_id == state.sandbox.sandbox_id);
     if json {
-        println!("{}", setup::env_json(state.port, &state.sandbox.profiles));
+        let mut out = setup::env_json(state.port, &state.sandbox.profiles);
+        if let Some(m) = &mode_b {
+            out["mode_b"] = mode_b_json(state_dir, &ModeBReady::On(m.clone()));
+        }
+        println!("{out}");
     } else {
-        print!("{}", setup::env_lines(state.port, &state.sandbox.profiles));
+        print!(
+            "{}",
+            setup::env_lines_with(
+                state.port,
+                &state.sandbox.profiles,
+                shim_dir(state_dir, mode_b.as_ref()).as_deref()
+            )
+        );
     }
     0
+}
+
+/// `klav-forward run`: COMMAND with mode (b)'s variables (ADR 0052 §1.1),
+/// replacing this process. Exit 2 for a usage error, 1 when mode (b) is
+/// not served here, 127 when the command is not found, 126 when it cannot
+/// run.
+fn run(state_dir: &Path, profile: Option<&str>, shim: Option<&str>, command: &[String]) -> u8 {
+    use std::os::unix::process::CommandExt;
+    let off = |why: &str| {
+        print_refusal(
+            &Refusal {
+                status: 0,
+                error: "klav_forward_mode_b_off".into(),
+                message: format!("Mode (b) (HTTPS_PROXY) is not served here: {why}."),
+                next: Some(
+                    "Use the profile's base URL from `klav-forward env` (mode (a)). If this tool ignores a base URL, tell the person: its profile needs a host signed for mode (b), and a new sandbox. Do not look for the token elsewhere."
+                        .into(),
+                ),
+            },
+            false,
+        );
+        1
+    };
+    let state = match mode_b::load_state(state_dir) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return off(
+                "the proxy named no hosts for this sandbox's profiles, or `klav-forward up` has not run",
+            );
+        }
+        Err(e) => return off(&e),
+    };
+    let forwarder = setup::load_state(state_dir).ok().flatten();
+    if forwarder
+        .as_ref()
+        .is_none_or(|f| f.sandbox.sandbox_id != state.sandbox_id)
+    {
+        return off("its files are from another forwarder than this state directory's");
+    }
+    let listening = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], state.port)),
+        Duration::from_secs(1),
+    );
+    if listening.is_err() {
+        return off(&format!(
+            "nothing listens on 127.0.0.1:{}, so its forwarder stopped (`klav-forward status` says why)",
+            state.port
+        ));
+    }
+    if let Some(profile) = profile {
+        let known = forwarder
+            .as_ref()
+            .is_some_and(|s| s.sandbox.profiles.iter().any(|p| p == profile));
+        if !known {
+            return usage(
+                &format!("`{profile}` is not one of this sandbox's profiles."),
+                "Run `klav-forward status` for its profiles.",
+                false,
+            );
+        }
+    }
+    let bin = state_dir.join(mode_b::BIN_DIR);
+    let (program, args, path) = match shim {
+        Some(name) => {
+            let path = path_without(&bin);
+            let Some(real) = find_in(&path, name) else {
+                eprintln!(
+                    "klav-forward: `{name}` is not installed (no `{name}` in PATH besides the shim in {}).",
+                    bin.display()
+                );
+                return 127;
+            };
+            (real.into_os_string(), command, Some(path))
+        }
+        None => {
+            let Some((program, args)) = command.split_first() else {
+                return usage(
+                    "`klav-forward run` needs a command.",
+                    "Example: klav-forward run -- northflank forward addon --project P --addon A",
+                    false,
+                );
+            };
+            (program.into(), args, None)
+        }
+    };
+    let mut child = std::process::Command::new(&program);
+    child.args(args).envs(mode_b::run_env(state_dir, &state));
+    if let Some(path) = path {
+        child.env("PATH", path);
+    }
+    let e = child.exec();
+    eprintln!(
+        "klav-forward: cannot run {}: {e}",
+        PathBuf::from(&program).display()
+    );
+    if e.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    }
+}
+
+/// `PATH` without `dir` (the shims'), so a shim finds the real command.
+fn path_without(dir: &Path) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let own = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let kept: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) != own)
+        .collect();
+    std::env::join_paths(kept).unwrap_or(path)
+}
+
+/// The first executable `name` in `path`.
+fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 #[cfg(test)]

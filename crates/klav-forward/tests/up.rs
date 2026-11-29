@@ -49,6 +49,8 @@ impl Drop for Dir {
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
     Claim,
+    /// A claim (and status) that names mode (b) hosts (ADR 0052 §1).
+    ClaimWithHosts,
     Revoked,
 }
 
@@ -143,12 +145,15 @@ async fn stand_in_at(
                 };
                 let head = String::from_utf8_lossy(&head).into_owned();
                 let line = head.lines().next().unwrap_or_default().to_owned();
-                let bound = serde_json::json!({
+                let mut bound = serde_json::json!({
                     "sandbox_id": sandbox.to_string(),
                     "label": "chat-1",
                     "profiles": ["northflank"],
                     "expires_at": 4_102_444_800_000_i64,
                 });
+                if answer == Answer::ClaimWithHosts {
+                    bound["hosts"] = serde_json::json!(["api.northflank.com", "*.tunnel.test"]);
+                }
                 let revoked = serde_json::json!({
                     "error": "klav_sandbox_revoked",
                     "message": "This sandbox can no longer use the proxy.",
@@ -371,6 +376,10 @@ async fn up_claims_runs_in_the_background_and_keeps_the_package_to_itself() {
         "{lines}"
     );
     assert_eq!(std::fs::read_to_string(&profile_file).unwrap(), lines);
+    // A proxy that names no mode (b) hosts: no mode (b) at all.
+    assert!(!lines.contains("PATH"), "{lines}");
+    assert!(!dir.0.join("state/mode-b").exists());
+    assert!(!dir.0.join("state/bin").exists());
     assert_eq!(
         std::fs::read_to_string(dir.0.join(".claude/skills/klav/SKILL.md")).unwrap(),
         SKILL
@@ -2875,4 +2884,251 @@ async fn down_if_other_package_takes_an_unreadable_marker_as_claimed() {
     assert_eq!(proxy.releases.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read(&marker).unwrap(), b"not a marker");
     drop(stop);
+}
+
+/// Mode (b) (ADR 0052 §1.1): a claim that names hosts gets the sandbox's
+/// CA, its bundle, a shim for `northflank` and `HTTPS_PROXY` on its own
+/// port; `env` puts the shims first in `PATH` and never exports
+/// `HTTPS_PROXY`; `run` and the shim set the variables for one command;
+/// `status` says what mode (b) opens and its caveat; anything but a
+/// `CONNECT` is refused, another host passes through; `down` removes it
+/// all, and `run` then refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn mode_b_runs_when_the_proxy_names_hosts_and_leaves_with_down() {
+    use tokio::io::AsyncReadExt;
+    let dir = Dir::new();
+    let sandbox = SandboxId::generate();
+    let proxy = stand_in(Answer::ClaimWithHosts, sandbox).await;
+    let package = package(&proxy, sandbox);
+    let mut stop = Kill(Vec::new());
+    let profile = dir.0.join("profile.sh");
+    let out = forward(
+        &dir.0,
+        Some(&package),
+        &[
+            "up",
+            "--daemon",
+            "--port",
+            "0",
+            "--mode-b-port",
+            "0",
+            "--no-skill",
+            "--profile-file",
+            profile.to_str().unwrap(),
+        ],
+    );
+    stop.after_up(&dir.0);
+    claimed_ok(&dir, &out);
+    let said = text(&out);
+    assert!(
+        said.contains("Mode (b): HTTPS_PROXY=http://127.0.0.1:"),
+        "{said}"
+    );
+    assert!(said.contains("api.northflank.com, *.tunnel.test"), "{said}");
+    assert!(said.contains("fail closed"), "{said}");
+
+    let state = dir.0.join("state");
+    let mb: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("mode-b/state.json")).unwrap()).unwrap();
+    let mb_port = u16::try_from(mb["port"].as_u64().unwrap()).unwrap();
+    assert_eq!(
+        mb["hosts"],
+        serde_json::json!(["api.northflank.com", "*.tunnel.test"])
+    );
+    assert_eq!(mb["shims"], serde_json::json!(["northflank"]));
+    // `state.json` keeps its `v: 1` form, without the hosts.
+    let main: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("state.json")).unwrap()).unwrap();
+    assert!(main["sandbox"].get("hosts").is_none(), "{main}");
+    // The CA and the bundle, public and never a key.
+    let ca = std::fs::read_to_string(state.join("mode-b/ca.pem")).unwrap();
+    assert!(ca.starts_with("-----BEGIN CERTIFICATE-----"), "{ca}");
+    let bundle = std::fs::read_to_string(state.join("mode-b/bundle.pem")).unwrap();
+    assert!(bundle.ends_with(&ca));
+    let mut all = String::new();
+    every_file(&state, &mut all);
+    assert!(!all.contains("PRIVATE KEY"));
+
+    // `env`: the shims first in PATH, never HTTPS_PROXY; the same lines
+    // as the profile file.
+    let env = forward(&dir.0, None, &["env"]);
+    let lines = String::from_utf8(env.stdout).unwrap();
+    assert!(
+        lines.contains(&format!(
+            "export PATH='{}':\"$PATH\"",
+            state.join("bin").display()
+        )),
+        "{lines}"
+    );
+    assert!(!lines.contains("export HTTPS_PROXY"), "{lines}");
+    assert!(!lines.contains("HTTPS_PROXY="), "{lines}");
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), lines);
+
+    // `status`: what mode (b) opens, and risk 120.
+    let status = forward(&dir.0, None, &["status"]);
+    assert!(status.status.success(), "{}", text(&status));
+    let said = text(&status);
+    assert!(
+        said.contains(&format!("HTTPS_PROXY=http://127.0.0.1:{mb_port}")),
+        "{said}"
+    );
+    assert!(said.contains("fail closed"), "{said}");
+    let status = forward(&dir.0, None, &["status", "--json"]);
+    let live: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(live["mode_b"]["state"], "on", "{live}");
+    assert_eq!(
+        live["mode_b"]["env"]["HTTPS_PROXY"],
+        format!("http://127.0.0.1:{mb_port}")
+    );
+
+    // `run`: the variables for this command only, never HTTP_PROXY.
+    let run = forward_command(&dir.0, &["run", "--", "/usr/bin/env"])
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    let seen = String::from_utf8_lossy(&run.stdout);
+    for line in [
+        format!("HTTPS_PROXY=http://127.0.0.1:{mb_port}"),
+        format!("https_proxy=http://127.0.0.1:{mb_port}"),
+        "NO_PROXY=127.0.0.1,localhost".to_owned(),
+        "NODE_USE_ENV_PROXY=1".to_owned(),
+        format!(
+            "NODE_EXTRA_CA_CERTS={}",
+            state.join("mode-b/ca.pem").display()
+        ),
+        format!(
+            "SSL_CERT_FILE={}",
+            state.join("mode-b/bundle.pem").display()
+        ),
+        format!(
+            "REQUESTS_CA_BUNDLE={}",
+            state.join("mode-b/bundle.pem").display()
+        ),
+        format!(
+            "CURL_CA_BUNDLE={}",
+            state.join("mode-b/bundle.pem").display()
+        ),
+    ] {
+        assert!(seen.lines().any(|l| l == line), "{line} in:\n{seen}");
+    }
+    assert!(
+        !seen.lines().any(|l| l.starts_with("HTTP_PROXY=")),
+        "{seen}"
+    );
+    // A profile it does not have is a usage error.
+    let run = forward(
+        &dir.0,
+        None,
+        &["run", "--profile", "nope", "--", "/usr/bin/true"],
+    );
+    assert_eq!(run.status.code(), Some(2), "{}", text(&run));
+
+    // The shim runs the real `northflank` (found after it in PATH), with
+    // the variables and its arguments, and without itself in PATH.
+    let fake = dir.0.join("fakebin");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(
+        fake.join("northflank"),
+        "#!/bin/sh\necho \"args: $*\"\necho \"proxy: $HTTPS_PROXY\"\necho \"path: $PATH\"\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            fake.join("northflank"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        state.join("bin").display(),
+        fake.display()
+    );
+    let shim = forward_command(&dir.0, &[])
+        .env("PATH", &path)
+        .arg0_shim(&state.join("bin/northflank"), &["forward", "addon"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&shim.stdout);
+    assert!(shim.status.success(), "{}", text(&shim));
+    assert!(said.contains("args: forward addon"), "{said}");
+    assert!(
+        said.contains(&format!("proxy: http://127.0.0.1:{mb_port}")),
+        "{said}"
+    );
+    assert!(
+        !said.contains(&state.join("bin").display().to_string()),
+        "{said}"
+    );
+
+    // Anything but a CONNECT: refused. Another host: passed through.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", mb_port))
+        .await
+        .unwrap();
+    tcp.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let res = klav_forward::http::read_answer(&mut tcp).await.unwrap();
+    assert_eq!(res.status, 405);
+    assert_eq!(res.header("klav-error"), Some("klav_not_allowed"));
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut s, _) = echo.accept().await.unwrap();
+        let mut buf = [0u8; 4];
+        s.read_exact(&mut buf).await.unwrap();
+        s.write_all(&buf).await.unwrap();
+    });
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", mb_port))
+        .await
+        .unwrap();
+    tcp.write_all(format!("CONNECT localhost:{echo_port} HTTP/1.1\r\n\r\nping").as_bytes())
+        .await
+        .unwrap();
+    let mut back = vec![0u8; "HTTP/1.1 200 Connection Established\r\n\r\nping".len()];
+    tcp.read_exact(&mut back).await.unwrap();
+    assert_eq!(back, b"HTTP/1.1 200 Connection Established\r\n\r\nping");
+    // None of it went to the proxy.
+    assert_eq!(proxy.calls.load(Ordering::SeqCst), 0);
+
+    // `down`: mode (b)'s files and the shims go with the forwarder.
+    let pid = state_pid(&dir.0).expect("state.json");
+    let (out, said, _) = down_json(&dir.0);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(said["status"], "stopped", "{said}");
+    assert!(gone(pid));
+    stop.forget(pid);
+    assert!(!state.join("mode-b").exists());
+    assert!(!state.join("bin").exists());
+    assert!(port_free(mb_port));
+    let run = forward(&dir.0, None, &["run", "--", "/usr/bin/true"]);
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+    assert!(
+        text(&run).contains("Mode (b) (HTTPS_PROXY) is not served here"),
+        "{}",
+        text(&run)
+    );
+    drop(stop);
+}
+
+/// Runs a shim script as a shell would, by its path.
+trait ShimCommand {
+    fn arg0_shim(&mut self, shim: &Path, args: &[&str]) -> Command;
+}
+
+impl ShimCommand for Command {
+    fn arg0_shim(&mut self, shim: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(shim);
+        c.args(args);
+        for (k, v) in self.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c
+    }
 }

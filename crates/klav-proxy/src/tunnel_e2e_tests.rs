@@ -42,8 +42,8 @@ use crate::sandbox_e2e_tests::{
 };
 
 /// The item's value (`sandbox_e2e_tests::account`).
-const TOKEN: &str = "token-0123456789";
-const TUNNEL_HOST: &str = "metadata.test";
+pub(crate) const TOKEN: &str = "token-0123456789";
+pub(crate) const TUNNEL_HOST: &str = "metadata.test";
 /// A tunnel host the person signed that resolves to the cloud metadata
 /// address: the proxy's network checks refuse it all the same.
 const IMDS_HOST: &str = "imds.test";
@@ -54,13 +54,13 @@ type Ws = WebSocketStream<Io>;
 
 /// One request as the fake provider saw it.
 #[derive(Debug, Clone)]
-struct Seen {
-    target: String,
+pub(crate) struct Seen {
+    pub(crate) target: String,
     headers: Vec<(String, String)>,
 }
 
 impl Seen {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(n, _)| n == name)
@@ -71,8 +71,8 @@ impl Seen {
 /// A fake provider on 127.0.0.1 for both of the fixture's names: plain
 /// HTTPS answers echo the `Authorization` they got, and a WebSocket
 /// handshake under `/tunnel` opens an echo server with a few commands.
-struct Provider {
-    port: u16,
+pub(crate) struct Provider {
+    pub(crate) port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
     pings: Arc<AtomicUsize>,
 }
@@ -114,7 +114,7 @@ impl Provider {
         Self { port, seen, pings }
     }
 
-    fn requests(&self) -> Vec<Seen> {
+    pub(crate) fn requests(&self) -> Vec<Seen> {
         self.seen.lock().expect("lock").clone()
     }
 }
@@ -264,7 +264,10 @@ fn get_on(item: klav_core::ids::ItemId, host: &str, prefix: &str) -> Scope {
 }
 
 /// How a world's grant and proxy are made.
-struct Setup {
+pub(crate) struct Setup {
+    /// Whether the world claims the sandbox itself (else a test's
+    /// forwarder does, with `World::package`).
+    pub(crate) claim: bool,
     /// What the tunnel's rule says of a handshake.
     handshake: Effect,
     /// The tunnel's idle limit.
@@ -278,9 +281,20 @@ struct Setup {
     cloud: Option<Arc<crate::enclave::quota::Quotas>>,
 }
 
+impl Setup {
+    /// The default world, left unclaimed for a test's own forwarder.
+    pub(crate) fn unclaimed() -> Self {
+        Self {
+            claim: false,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            claim: true,
             handshake: Effect::Allow,
             idle_secs: None,
             tunnels: None,
@@ -293,22 +307,22 @@ impl Default for Setup {
 
 /// A claimed sandbox whose `northflank` profile has the API host
 /// `upstream.test` and the tunnel host `metadata.test`.
-struct World {
+pub(crate) struct World {
     _server: ServerProcess,
     _dir: tempfile::TempDir,
     ana: Unlocked,
     t3: Agent,
     state: Arc<ProxyState>,
     port: u16,
-    addr: SocketAddr,
-    provider: Provider,
-    package: SandboxPackage,
+    pub(crate) addr: SocketAddr,
+    pub(crate) provider: Provider,
+    pub(crate) package: SandboxPackage,
     key: Arc<rustls::ClientConfig>,
     /// The answer to the claim.
     claimed: serde_json::Value,
 }
 
-async fn world(setup: Setup) -> World {
+pub(crate) async fn world(setup: Setup) -> World {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = match setup.provider {
@@ -442,10 +456,15 @@ async fn world(setup: Setup) -> World {
         .expect("start");
     let package = decode_package(&started.package).expect("package");
     let key = key(package.proxy_pin);
-    let mut claimer = Raw::with(&key, addr).await;
-    claimer.send(&claim_request(&package)).await.expect("send");
-    let (status, body) = claimer.answer(5 * SECOND).await.expect("claim answer");
-    assert_eq!(status, 200, "{body}");
+    let claimed = if setup.claim {
+        let mut claimer = Raw::with(&key, addr).await;
+        claimer.send(&claim_request(&package)).await.expect("send");
+        let (status, body) = claimer.answer(5 * SECOND).await.expect("claim answer");
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).expect("json")
+    } else {
+        serde_json::Value::Null
+    };
     World {
         _server: server,
         _dir: dir,
@@ -457,7 +476,7 @@ async fn world(setup: Setup) -> World {
         provider,
         package,
         key,
-        claimed: serde_json::from_str(&body).expect("json"),
+        claimed,
     }
 }
 
@@ -517,7 +536,7 @@ impl World {
         }
     }
 
-    fn api(&self) -> String {
+    pub(crate) fn api(&self) -> String {
         format!("upstream.test:{}", self.provider.port)
     }
 
