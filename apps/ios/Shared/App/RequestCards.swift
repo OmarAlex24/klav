@@ -191,8 +191,13 @@ struct ApprovalCard<Model: RequestsModel>: View {
                             .buttonStyle(SecondaryButtonStyle(compact: true))
                             .accessibilityHint(PgWords.leaseNote(pg))
                     }
-                    Button("Deny") { decide(approve: false, lease: 0) }
-                        .buttonStyle(actions == .denyOnly ? PrimaryButtonStyle(compact: true) : SecondaryButtonStyle(compact: true))
+                    if actions == .denyOnly {
+                        Button("Deny") { decide(approve: false, lease: 0) }
+                            .buttonStyle(PrimaryButtonStyle(compact: true))
+                    } else {
+                        Button("Deny") { decide(approve: false, lease: 0) }
+                            .buttonStyle(SecondaryButtonStyle(compact: true))
+                    }
                 }
                 .padding(.top, 6)
             }

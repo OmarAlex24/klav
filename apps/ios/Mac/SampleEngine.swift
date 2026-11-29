@@ -310,7 +310,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         }
         // An MCP card or a security card on its own, at the top of
         // Requests, for its screenshot.
-        if ["card", "security"].contains(defaults.string(forKey: "KlavSampleMcp")) {
+        if ["card", "security", "sql", "sql-admin", "sql-large", "sql-tampered"].contains(defaults.string(forKey: "KlavSampleMcp")) {
             approvalList.removeAll { $0.id != "ap3" }
             taskList.removeAll()
             agentList.removeAll { $0.status == "pending" }

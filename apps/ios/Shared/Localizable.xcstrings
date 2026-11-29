@@ -21445,7 +21445,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta sentencia pasa de 64 KiB y no cabe entera en pantalla, así que no se puede aprobar. Recházala y pídele al agente que la divida."
+            "value": "Esta sentencia pasa de 64 KiB y no cabe entera en pantalla, así que no se puede aprobar. Deniégala y pídele al agente que la divida."
           }
         }
       }
@@ -21456,7 +21456,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Falta el SQL exacto o no es la sentencia que nombra esta solicitud. Algo lo cambió por el camino, así que no se puede aprobar. Recházala."
+            "value": "Falta el SQL exacto o no es la sentencia que nombra esta solicitud. Algo lo cambió por el camino, así que no se puede aprobar. Deniégala."
           }
         }
       }
