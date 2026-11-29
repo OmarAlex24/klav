@@ -1955,7 +1955,7 @@ async fn serve_connection(
                         caller.untyped = envelope.untyped;
                         caller
                     });
-                    let reply = route(
+                    let reply = Box::pin(route(
                         state,
                         conn,
                         lines,
@@ -1963,7 +1963,7 @@ async fn serve_connection(
                         caller.as_ref(),
                         envelope.shown,
                         envelope.request,
-                    )
+                    ))
                     .await;
                     if reply.is_ok()
                         && let Some(slot) = session.and_then(|s| s.upgrade())
@@ -3730,7 +3730,7 @@ async fn handle(
             if let (Some(opening), Some(caller)) = (opens, caller) {
                 state.presence.open_window(caller, opening);
             }
-            let reply = dispatch(
+            let reply = Box::pin(dispatch(
                 state,
                 &slot,
                 &mut session,
@@ -3739,7 +3739,7 @@ async fn handle(
                 source,
                 caller,
                 behind,
-            )
+            ))
             .await;
             track(state, &mut session);
             reply
@@ -4897,7 +4897,9 @@ async fn dispatch(
                     password,
                 )?;
             }
-            let result = u.fulfill_secret_request(card.id, &input).await.map_err(e)?;
+            let result = Box::pin(u.fulfill_secret_request(card.id, &input))
+                .await
+                .map_err(e)?;
             let mut warnings = warnings;
             warnings.extend(result.proxy_warnings.iter().cloned());
             ok(result, warnings)
