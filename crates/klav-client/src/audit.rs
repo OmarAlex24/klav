@@ -1264,6 +1264,19 @@ impl Verifier<'_> {
                         "event {seq}: the approval request names an MCP tool or caller the server never accepts"
                     )));
                 }
+                // ADR 0052 §3: a handshake only in its grammar.
+                if !crate::agents::upgrade_fields_ok(
+                    request.permission,
+                    &request.claims,
+                    request
+                        .caller
+                        .as_ref()
+                        .and_then(|c| c.local_client.as_deref()),
+                ) {
+                    return Err(tampered(format!(
+                        "event {seq}: the approval request names a protocol upgrade the server never accepts"
+                    )));
+                }
                 let approve = e.outcome.as_deref() == Some("approve");
                 let ok = agent::verify_approval(
                     self.account,
@@ -1564,11 +1577,22 @@ fn mcp_refused(entry: &Entry) -> AuditError {
     ))
 }
 
+fn upgrade_refused(entry: &Entry) -> AuditError {
+    tampered(format!(
+        "event {} ({}): the signed body names a protocol upgrade the server never accepts",
+        entry.seq, entry.event.action
+    ))
+}
+
 /// Claims on a route that is not `access`: the server refuses MCP claims
-/// on every one of them (`check_claims`).
+/// and a protocol upgrade (ADR 0052 §3) on every one of them
+/// (`check_claims`).
 fn no_mcp_claims(entry: &Entry, claims: &klav_proto::agent::Claims) -> AuditResult<()> {
     if claims.mcp_tool.is_some() || claims.mcp_args.is_some() {
         return Err(mcp_refused(entry));
+    }
+    if claims.upgrade.is_some() {
+        return Err(upgrade_refused(entry));
     }
     Ok(())
 }
@@ -1602,6 +1626,15 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
                     req.sandbox,
                 ) {
                     return Err(mcp_refused(entry));
+                }
+                // A WebSocket tunnel's handshake (ADR 0052 §3): the
+                // server refuses it out of its grammar before it logs.
+                if !crate::agents::upgrade_fields_ok(
+                    req.permission,
+                    &req.claims,
+                    req.local_client.as_deref(),
+                ) {
+                    return Err(upgrade_refused(entry));
                 }
                 // The server refuses a sandbox on anything but `proxy`
                 // before it logs (ADR 0036 E3.3).
@@ -4897,6 +4930,157 @@ mod tests {
         fill.method = None;
         fill.path = None;
         assert!(w.check(vec![w.granted(), fill], &w.listed()).is_err());
+    }
+
+    /// ADR 0052 §3: a WebSocket handshake's signed access (`upgrade`)
+    /// verifies; one outside its grammar (not `proxy`, not `GET`, with a
+    /// tool or a local client), which the server refuses before it logs, is
+    /// tampering. A log without `upgrade` verifies as it always did.
+    #[test]
+    fn a_handshake_verifies_and_out_of_grammar_upgrades_are_tampering() {
+        let w = World::new();
+        let handshake = |permission: &str, method: &str, extra: serde_json::Value| {
+            let mut body = serde_json::json!({
+                "item_id": w.item,
+                "permission": permission,
+                "reason": "psql through the tunnel",
+                "claims": {
+                    "domain": "tunnel.example.com", "method": method,
+                    "path": "/tunnel/projects/p", "upgrade": "websocket",
+                },
+            });
+            if let serde_json::Value::Object(extra) = extra {
+                for (k, v) in extra {
+                    if k == "claims" {
+                        body["claims"]
+                            .as_object_mut()
+                            .unwrap()
+                            .extend(v.as_object().unwrap().clone());
+                    } else {
+                        body[k] = v;
+                    }
+                }
+            }
+            let body = serde_json::to_vec(&body).unwrap();
+            let mut e = w.signed("agent.access", "POST", "/v1/agent/access", Some(&body), AT);
+            e.item_id = Some(w.item);
+            e.permission = serde_json::from_value(permission.into()).ok();
+            e.reason = Some("psql through the tunnel".into());
+            e.domain = Some("tunnel.example.com".into());
+            e.method = Some(method.into());
+            e.path = Some("/tunnel/projects/p".into());
+            e.outcome = Some("allow".into());
+            e
+        };
+        let good = handshake("proxy", "GET", serde_json::json!({}));
+        let report = w.check(vec![w.granted(), good], &w.listed()).unwrap();
+        assert_eq!(report.agent_signatures, 1);
+        let with_sandbox = handshake(
+            "proxy",
+            "GET",
+            serde_json::json!({"sandbox": SandboxId::generate().to_string()}),
+        );
+        w.check(vec![w.granted(), with_sandbox], &w.listed())
+            .unwrap();
+        for (bad, why) in [
+            (handshake("proxy", "POST", serde_json::json!({})), "POST"),
+            (
+                handshake(
+                    "proxy",
+                    "GET",
+                    serde_json::json!({"claims": {
+                        "mcp_tool": "query_logs",
+                        "mcp_args": klav_core::crypto::mcp::digest_text(&[4; 32]),
+                    }}),
+                ),
+                "tool",
+            ),
+            (
+                handshake(
+                    "proxy",
+                    "GET",
+                    serde_json::json!({"local_client": "cursor"}),
+                ),
+                "local client",
+            ),
+        ] {
+            let err = w.check(vec![w.granted(), bad], &w.listed()).expect_err(why);
+            assert!(
+                format!("{err}").contains("protocol upgrade")
+                    || format!("{err}").contains("MCP tool or caller"),
+                "{why}: {err}"
+            );
+        }
+        // An upgrade on anything but `proxy`.
+        let mut fill = handshake("fill", "GET", serde_json::json!({}));
+        fill.method = None;
+        fill.path = None;
+        assert!(w.check(vec![w.granted(), fill], &w.listed()).is_err());
+    }
+
+    /// ADR 0052 §10: an approval for a handshake verifies, and one whose
+    /// upgrade breaks its grammar is tampering.
+    #[test]
+    fn an_approval_for_a_handshake_verifies_only_in_grammar() {
+        let w = World::new();
+        let approval_for = |method: &str| {
+            let approval = ApprovalId::generate();
+            let request = serde_json::to_vec(&ApprovalRequest {
+                v: 1,
+                approval_id: approval,
+                agent_id: w.agent,
+                agent_name: "proxy".into(),
+                permission: Permission::Proxy,
+                vault_id: VaultId::generate(),
+                project_id: ProjectId::generate(),
+                item_id: Some(w.item),
+                reason: "psql".into(),
+                claims: Claims {
+                    domain: Some("tunnel.example.com".into()),
+                    method: Some(method.into()),
+                    path: Some("/tunnel/x".into()),
+                    upgrade: Some(klav_core::policy::Upgrade::Websocket),
+                    ..Claims::default()
+                },
+                grant_version: 1,
+                requested_at: AT,
+                caller: None,
+                items: Vec::new(),
+            })
+            .unwrap();
+            let parsed: ApprovalRequest = serde_json::from_slice(&request).unwrap();
+            let signature = agent::sign_approval(
+                &w.keys,
+                &ApprovalToSign {
+                    approval,
+                    agent: w.agent,
+                    request: &request,
+                    approve: true,
+                    lease_until_ms: 0,
+                    decided_at_ms: 5,
+                },
+            );
+            let mut e = AuditEvent::new(ActorKind::Person, "approval.decided");
+            e.at = AT;
+            e.agent_id = Some(w.agent);
+            e.approval_id = Some(approval);
+            e.vault_id = Some(parsed.vault_id);
+            e.project_id = Some(parsed.project_id);
+            e.item_id = parsed.item_id;
+            e.permission = Some(parsed.permission);
+            e.outcome = Some("approve".into());
+            e.lease_until = Some(0);
+            e.decided_at = Some(5);
+            e.signed = Some(Blob::new(request));
+            e.account_signature = Some(Blob::new(signature.to_bytes().to_vec()));
+            e
+        };
+        w.check(vec![w.granted(), approval_for("GET")], &w.listed())
+            .unwrap();
+        assert_rejected(
+            w.check(vec![w.granted(), approval_for("POST")], &w.listed()),
+            "protocol upgrade",
+        );
     }
 
     #[test]

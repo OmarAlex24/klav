@@ -867,6 +867,24 @@ pub fn mcp_fields_ok(
             .is_none_or(|p| p.len() <= klav_proto::agent::MAX_MCP_ENDPOINT)
 }
 
+/// Whether a request's WebSocket handshake claim keeps the rules the server
+/// enforces (ADR 0052 §3): `upgrade` only with `proxy` and method `GET`,
+/// never with the MCP gateway's tool claims nor a local client. Without
+/// `upgrade`, always. `klav log verify` checks it on every signed access and
+/// approval request.
+pub fn upgrade_fields_ok(
+    permission: Permission,
+    claims: &klav_proto::agent::Claims,
+    local_client: Option<&str>,
+) -> bool {
+    claims.upgrade.is_none()
+        || (permission == Permission::Proxy
+            && claims.method.as_deref() == Some("GET")
+            && claims.mcp_tool.is_none()
+            && claims.mcp_args.is_none()
+            && local_client.is_none())
+}
+
 /// [`mcp_fields_ok`] for an approval request: its claims and its caller.
 pub(crate) fn approval_mcp_ok(request: &ApprovalRequest) -> bool {
     let (sandbox, local) = match &request.caller {

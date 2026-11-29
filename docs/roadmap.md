@@ -564,7 +564,7 @@ Omar lo pidió y lo aceptó el 2026-11-28, con la opción (a) recomendada en Q1�
 - [x] Capa 1 (documentos): ADR 0052 aceptado con las respuestas Q1–Q14 de Omar; modelo de amenazas §5.29 (T285–T296, riesgos 114–120); dependencias aprobadas en `AGENTS.md`; nota en el ADR 0036 §7; glosario, índice y roadmap
 - [x] Capa 2 (`klav-core`, feature `sandbox-ca`): firmante de CA efímera (dos firmas y borrado), `TlsSigner` de hoja y construcción de certificados con `x509-cert` `builder`; especificación §13.10
 - [x] Capa 3 (`klav-core` y `klav-proto`): grant `v: 5` (`tunnel`, `TunnelHost`, `Scope.upgrades`, `Request.upgrade` solo `deny`/`ask`/`allow`, `Claims.upgrade`) y vectores
-- [ ] Capa 4 (`klav-server`): interruptor `proxy_tunnels`, `upgrade` en `target_key` y `klav log verify` (revisión «seguro con clientes anteriores»)
+- [x] Capa 4 (`klav-server`): interruptor `proxy_tunnels`, `upgrade` en `target_key` y `klav log verify` (revisión «seguro con clientes anteriores»)
 - [ ] Capa 5 (`klav-proxy`): *upgrades* en el canal fijado, `CONNECT` del modo (b), `hosts` en reclamo y estado, relevo WebSocket por trama (`tokio-tungstenite`) con topes, *pings*, cortes y detectar-y-cortar; pruebas E2E también por `klav-nitro-parent`
 - [ ] Capa 6 (`klav-forward`): puerto 8791, certificados efímeros, *shims*, `klav-forward run` y líneas de estado; matriz de clientes en CI (`reqwest`, `curl`, Node `fetch`, undici `WebSocket` con `EnvHttpProxyAgent`, Go y Python)
 - [ ] Capa 7 (`klav-client`, `klav-cli`, Mac e iOS): `--tunnels` y `--tunnel-host`, ficha del perfil, línea de túnel en la tarjeta y encendido del interruptor

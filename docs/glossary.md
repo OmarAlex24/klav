@@ -488,6 +488,7 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | modo (b) | mode (b) | Sandbox `HTTPS_PROXY` interception with scoped per-tool shims and an ephemeral sandbox CA whose private key is wiped before any tool runs (ADR 0052 §1) |
 | host de túnel | tunnel host | A signed hostname (exact by default) authorized in a proxy profile to accept `Upgrade: websocket` tunnels, separate from the REST API host (ADR 0052 §2) |
 | túnel WebSocket | WebSocket tunnel | A frame-level WebSocket relay through `klav-proxy` with injected auth on the handshake, extensions stripped, and instant teardown on revocation (ADR 0052 §4) |
+| interruptor de túneles | proxy tunnels switch | ADR 0052 §10; the account's `proxy_tunnels`, off by default, turned on once with `POST /v1/account/proxy-tunnels`; `400 proxy_tunnels_off` for `claims.upgrade` or a `v: 5` grant while off |
 | perfil de Postgres | Postgres profile | A `klav-proxy` credential profile (`ProxyProfile.pg`) that authenticates to PostgreSQL via SCRAM-SHA-256 and enforces SQL classes without exposing the DB password to the sandbox (ADR 0052 §7) |
 | clase SQL | SQL class | One of the fail-closed statement categories (`read`, `write`, `ddl`, `admin`, `unknown`) evaluated by the SQL guard policy (ADR 0052 §9.4) |
 | guardia SQL / SQL guard | SQL guard | Two-layer protection in `klav-proxy` (PostgreSQL read-only session + strict fail-closed lexer) that lets reads pass and asks approval or denies writes/destructive statements (ADR 0052 §9) |

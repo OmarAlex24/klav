@@ -19,7 +19,7 @@ use axum::{Extension, Json, Router};
 use klav_core::crypto::opaque;
 use klav_core::ids::AccountId;
 use klav_proto::Blob;
-use klav_proto::agent::{HostedProxyStatus, McpGatewaySwitch};
+use klav_proto::agent::{HostedProxyStatus, McpGatewaySwitch, ProxyTunnelsSwitch};
 use klav_proto::auth::{
     AccountDeleteFinishRequest, AccountDeleteStartRequest, AccountDeleteStartResponse,
     AccountDeletion, AccountInfo,
@@ -45,6 +45,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/v1/account/mcp-gateway",
             get(mcp_gateway).post(mcp_gateway_on),
+        )
+        .route(
+            "/v1/account/proxy-tunnels",
+            get(proxy_tunnels).post(proxy_tunnels_on),
         )
         .route("/v1/account/hosted-proxy", get(hosted_proxy))
 }
@@ -118,6 +122,57 @@ async fn mcp_gateway_on(
     let since = mcp_gateway_since(pool, auth.account_id).await?;
     Ok(Json(McpGatewaySwitch {
         mcp_gateway: since.is_some(),
+        since,
+    }))
+}
+
+/// When the account's `proxy_tunnels` switch was turned on (Unix ms), or
+/// `None` while it is off (ADR 0052 §10).
+pub(crate) async fn proxy_tunnels_since<'e, E>(db: E, account: AccountId) -> ApiResult<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let since: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT proxy_tunnels_at FROM accounts WHERE id = $1")
+            .bind(account.to_string())
+            .fetch_optional(db)
+            .await?;
+    Ok(since.flatten())
+}
+
+/// `GET /v1/account/proxy-tunnels`: the switch, for the person's sheet. An
+/// older server answers `404`, and the sheet says it can't do this yet.
+async fn proxy_tunnels(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<ProxyTunnelsSwitch>> {
+    let since = proxy_tunnels_since(&state.db().pool, auth.account_id).await?;
+    Ok(Json(ProxyTunnelsSwitch {
+        proxy_tunnels: since.is_some(),
+        since,
+    }))
+}
+
+/// `POST /v1/account/proxy-tunnels`: turns the switch on (ADR 0052 §10),
+/// only in the person's session, after the sheet's "update every device
+/// first", as `mcp_gateway` (ADR 0049 §9). Nothing turns it off: the grants
+/// and approvals signed with it stay as signed. Turning it on again keeps
+/// its first time. It writes no audit event.
+async fn proxy_tunnels_on(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<ProxyTunnelsSwitch>> {
+    let pool = &state.db().pool;
+    sqlx::query(
+        "UPDATE accounts SET proxy_tunnels_at = $1 WHERE id = $2 AND proxy_tunnels_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(auth.account_id.to_string())
+    .execute(pool)
+    .await?;
+    let since = proxy_tunnels_since(pool, auth.account_id).await?;
+    Ok(Json(ProxyTunnelsSwitch {
+        proxy_tunnels: since.is_some(),
         since,
     }))
 }

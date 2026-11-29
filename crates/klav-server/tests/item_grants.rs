@@ -728,24 +728,26 @@ async fn method_and_path_are_refused_outside_proxy() {
     w.server
         .register_agent_ok(&bot, "ana@example.com", "bot")
         .await;
-    let ask = [
-        Permission::Fill,
-        Permission::Inject,
-        Permission::Totp,
-        Permission::Reveal,
-        Permission::Create,
-        Permission::Update,
-        Permission::Delete,
-    ]
-    .into_iter()
-    .map(|p| rule(p, Effect::Ask, Scope::default()))
-    .collect();
+    let asks = || {
+        [
+            Permission::Fill,
+            Permission::Inject,
+            Permission::Totp,
+            Permission::Reveal,
+            Permission::Create,
+            Permission::Update,
+            Permission::Delete,
+        ]
+        .into_iter()
+        .map(|p| rule(p, Effect::Ask, Scope::default()))
+        .collect()
+    };
     let grant = TestServer::build_grant(
         &w.ana,
         &bot,
         1,
         Policy {
-            rules: ask,
+            rules: asks(),
             expires_at: None,
         },
         &[(&w.vault, &w.project)],
@@ -756,7 +758,6 @@ async fn method_and_path_are_refused_outside_proxy() {
     );
     let http = json!({"domain": RAILWAY, "method": "GET", "path": "/x"});
     let only_method = json!({"method": "GET"});
-    let before = logged(&w).await;
 
     let key = ItemKey::generate();
     let new = login_item("New", "u", "p");
@@ -826,25 +827,81 @@ async fn method_and_path_are_refused_outside_proxy() {
         "/v1/agent/rotations".into(),
         json!({"item_id": w.bank, "reason": "r", "claims": http}),
     ));
-    for (method, path, body) in calls {
-        let res = w
-            .server
-            .agent_call(&bot, method.clone(), &path, Some(&body))
-            .await;
-        assert_eq!(
-            res.status(),
-            StatusCode::BAD_REQUEST,
-            "{method} {path} {body}"
-        );
-        // Refused for the method and path, not for another reason the
-        // route would also have (`passkey` and `rotate` are task-only).
-        let error: Value = res.json().await.expect("error body");
-        assert!(
-            error["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("only for proxy")),
-            "{method} {path} {body}: {error}"
-        );
+    // A WebSocket handshake's `upgrade` (ADR 0052 §3) is `proxy` only too,
+    // alone or with a method and path, whether or not the account's
+    // `proxy_tunnels` switch is on.
+    let mut with_upgrade = Vec::new();
+    for (method, path, body) in &calls {
+        if body["claims"] != http {
+            continue;
+        }
+        let mut both = body.clone();
+        both["claims"]["upgrade"] = "websocket".into();
+        let mut alone = body.clone();
+        alone["claims"] = json!({"domain": RAILWAY, "upgrade": "websocket"});
+        with_upgrade.push((method.clone(), path.clone(), both));
+        with_upgrade.push((method.clone(), path.clone(), alone));
+    }
+    // The switch-on pass, of the calls with `upgrade`, with an agent of
+    // its own and the same grant: each agent's rate limit counts one pass.
+    let bot_on = TestAgent::new();
+    w.server
+        .register_agent_ok(&bot_on, "ana@example.com", "bot-on")
+        .await;
+    let grant_on = TestServer::build_grant(
+        &w.ana,
+        &bot_on,
+        1,
+        Policy {
+            rules: asks(),
+            expires_at: None,
+        },
+        &[(&w.vault, &w.project)],
+    );
+    assert_eq!(
+        w.server
+            .post_grant(&w.ana, &bot_on, &grant_on)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let before = logged(&w).await;
+    calls.extend(with_upgrade.iter().cloned());
+    for switch in ["off", "on"] {
+        let (bot, calls) = if switch == "on" {
+            (&bot_on, &with_upgrade)
+        } else {
+            (&bot, &calls)
+        };
+        if switch == "on" {
+            let res = w
+                .server
+                .post_auth(&w.ana, "/v1/account/proxy-tunnels")
+                .send()
+                .await
+                .expect("request");
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        for (method, path, body) in calls {
+            let res = w
+                .server
+                .agent_call(bot, method.clone(), path, Some(body))
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::BAD_REQUEST,
+                "switch {switch}: {method} {path} {body}"
+            );
+            // Refused for the method and path, not for another reason the
+            // route would also have (`passkey` and `rotate` are task-only).
+            let error: Value = res.json().await.expect("error body");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("only for proxy")),
+                "switch {switch}: {method} {path} {body}: {error}"
+            );
+        }
     }
     assert_eq!(logged(&w).await, before, "nothing was logged or asked");
 }
