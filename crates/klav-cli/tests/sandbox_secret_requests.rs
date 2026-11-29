@@ -468,3 +468,49 @@ fn a_sandboxs_secret_request_from_the_persons_cli() {
     assert_eq!(left["status"], "expired", "{left}");
     person.run(&["log", "verify"], "").ok();
 }
+
+/// `klav proxy sandbox-secret-requests enable` on its own: off on a new
+/// account, refused without the person's word when the account may hold an
+/// older device or proxy, on afterwards, and a no-op the second time.
+#[test]
+fn the_switch_turns_on_from_the_cli() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let person = Device::new(root.path(), "person");
+    person.signup(&server, "ana@example.com");
+    let _stop = StopDaemon(Device::new(root.path(), "person"));
+    person.unlocked(&["unlock", "--idle-lock", "10m"], "").ok();
+    let status = || {
+        let out = person
+            .unlocked(
+                &["proxy", "sandbox-secret-requests", "status", "--json"],
+                "",
+            )
+            .ok();
+        json(&out)["sandbox_secret_requests"].clone()
+    };
+    assert_eq!(status(), false);
+
+    let enable = |extra: &[&str]| {
+        let mut args = vec!["proxy", "sandbox-secret-requests", "enable"];
+        args.extend_from_slice(extra);
+        person.unlocked(&args, "")
+    };
+    let first = enable(&[]);
+    if first.code != 0 {
+        // The account may hold an older device or proxy: nothing changes
+        // until the person says every one is updated.
+        assert!(
+            first.stderr.contains("--every-device-is-updated"),
+            "{}",
+            first.stderr
+        );
+        assert_eq!(status(), false);
+        enable(&["--every-device-is-updated"]).ok();
+    }
+    assert_eq!(status(), true);
+
+    let again = enable(&["--json"]).ok();
+    assert_eq!(json(&again)["sandbox_secret_requests"], true);
+    assert_eq!(status(), true);
+}
