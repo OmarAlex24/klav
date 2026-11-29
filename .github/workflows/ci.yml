@@ -810,6 +810,13 @@ jobs:
           bun "$CI_SCRIPTS/ci-task.ts" start test <<'EOF'
           set -euo pipefail
           cd "${CI_WORKDIR:-$GITHUB_WORKSPACE}"
+          # Mode (b)'s client matrix (ADR 0052 §15, klav-proxy's
+          # mode_b_e2e_tests): these clients must run here, so a missing one
+          # fails instead of being skipped. Node is the task's own (it uses
+          # "node": NODE_USE_ENV_PROXY needs 22.21 or later); Go runs when
+          # the runner has it.
+          export KLAV_CLIENT_MATRIX_REQUIRE=node,python,curl
+          node --version; python3 --version; curl --version | sed -n 1p; go version || true
           # nextest runs every test in a process of its own, as many at once
           # as there are CPUs, across all the test binaries; cargo test runs
           # the binaries one after another. Doc tests only run under cargo test.
@@ -824,9 +831,9 @@ jobs:
           # their vectors: no binary turns the feature on yet, so the
           # workspace run above does not build it.
           cargo test -p klav-core --features nitro-attestation --locked --lib nitro
-          # klav-core's ephemeral sandbox CA (ADR 0052 layer 2): klav-forward
-          # turns it on at layer 6, so until then nothing else builds it.
-          cargo test -p klav-core --features sandbox-ca --locked --lib sandbox_ca
+          # klav-core's ephemeral sandbox CA (ADR 0052 layer 2) needs no run of
+          # its own: klav-forward turns `sandbox-ca` on (layer 6), so the
+          # workspace run above builds and tests it.
           # The enclave engine and klav-nitro-parent (ADR 0051 layer 3), with
           # klav-core's fake NSM: no default build turns them on. The real
           # /dev/nsm and vsock code compiles here, on Linux.

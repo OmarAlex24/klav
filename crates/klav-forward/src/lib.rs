@@ -14,6 +14,7 @@ pub mod channel;
 pub mod forward;
 pub mod http;
 pub mod issuer;
+pub mod mode_b;
 pub mod setup;
 
 #[cfg(test)]

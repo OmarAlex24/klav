@@ -53,7 +53,7 @@ use rustls::{
 const SCHEME: SignatureScheme = SignatureScheme::ED25519;
 
 /// The provider: aws-lc-rs, as every Klav client (ADR 0011).
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
@@ -209,6 +209,27 @@ pub(crate) fn certified_with(
             spki,
         }),
     ))
+}
+
+/// `signer` (a server key) presented with the X.509 chain `chain`: mode
+/// (b)'s leaf ([`crate::mode_b`], ADR 0052 §1.1). The key is still a
+/// [`TlsSigner`], which signs a TLS 1.3 `CertificateVerify` and nothing
+/// else.
+pub(crate) fn certified_chain(
+    chain: Vec<CertificateDer<'static>>,
+    signer: TlsSigner,
+) -> Result<Arc<CertifiedKey>, Error> {
+    if signer.side() != Side::Server {
+        return Err(Error::General("a client key cannot serve TLS".into()));
+    }
+    let spki = signer.spki();
+    Ok(Arc::new(CertifiedKey::new(
+        chain,
+        Arc::new(ChannelKey {
+            signer: Arc::new(signer),
+            spki,
+        }),
+    )))
 }
 
 /// A [`TlsSigner`] as rustls's signing key.
