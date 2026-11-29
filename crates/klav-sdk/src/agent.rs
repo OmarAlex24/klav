@@ -685,6 +685,28 @@ impl Agent {
         self.call::<(), _>(Method::GET, &path, None).await
     }
 
+    /// Uploads the sealed blob pending approval `id` waits for (ADR 0052
+    /// §9.6: kind `0x29`, the exact SQL sealed to the account, or
+    /// [`klav_proto::agent::SEALED_TOO_LARGE`] for a statement over 64 KiB),
+    /// with `PUT /v1/agent/approvals/{id}/sealed`. Until it lands the
+    /// approval is hidden from the person's devices. The server takes it
+    /// once: a second upload, or one after the approval was decided or
+    /// expired, answers `409` (`ClientError::Api` with status 409); an
+    /// older server, `404`.
+    pub async fn upload_sealed(&self, id: ApprovalId, blob: &[u8]) -> ClientResult<()> {
+        let res = self
+            .send(
+                Method::PUT,
+                &format!("/v1/agent/approvals/{id}/sealed"),
+                Some(blob),
+            )
+            .await?;
+        if let Some(e) = Self::refused(&res) {
+            return Err(e);
+        }
+        api::empty(res).await
+    }
+
     /// Waits until the person decides on `id`, it expires, or `timeout`
     /// passes, with long-polls. Returns the last state.
     pub async fn wait_decision(

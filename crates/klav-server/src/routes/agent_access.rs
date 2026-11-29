@@ -24,7 +24,8 @@ use klav_proto::agent::{
     AgentItems, AgentProjectItems, AgentTrashItem, AgentTrashed, AgentUpdateItem, AgentWritten,
     ApprovalCaller, ApprovalInfo, ApprovalRequest, ApprovalStatus, Claims, GrantPayload,
     LocalClient, MAX_AGENT_ATTACHMENTS_BYTES, MAX_APPROVAL_ITEMS, MAX_APPROVAL_WAIT_SECS,
-    MAX_REASON, PasskeyAccess, PendingApproval, PersonVersion, ProxyProfile,
+    MAX_REASON, MAX_SEALED_BLOB, PasskeyAccess, PendingApproval, PersonVersion, ProxyProfile,
+    sealed_blob_ok, sealed_kind_for,
 };
 use klav_proto::audit::{ActorKind, AuditEvent};
 use klav_proto::task::TaskStatus;
@@ -65,6 +66,10 @@ pub(super) fn router() -> Router<AppState> {
         .route("/v1/agent/access", post(access))
         .route("/v1/agent/approvals", post(ask_first))
         .route("/v1/agent/approvals/{approval_id}", get(approval_status))
+        .route(
+            "/v1/agent/approvals/{approval_id}/sealed",
+            put(upload_sealed),
+        )
 }
 
 /// The agent's current grant, as signed.
@@ -213,9 +218,14 @@ pub(crate) const MAX_CLAIMED_TAG: usize = 128;
 /// start, which normalizes it and runs the rest after, and `passkey`,
 /// which refuses one not in normal form.
 pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
-    check_pg_claims(claims)?;
+    check_pg_claims(permission, claims)?;
     check_upgrade_claims(permission, claims)?;
     let http = claims.method.is_some() || claims.path.is_some();
+    // A Postgres access names a host and a database, never an HTTP request
+    // (`check_pg_claims` already held it to its grammar).
+    if permission == Permission::Proxy && claims.uses_pg() {
+        return Ok(());
+    }
     if permission == Permission::Proxy {
         if claims.domain.is_none() || claims.method.is_none() || claims.path.is_none() {
             return Err(ApiError::bad_request(
@@ -231,19 +241,50 @@ pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiR
 }
 
 /// The Postgres proxy's claims (`pg_database`, `pg_class`, `pg_verbs`,
-/// `pg_sql`, ADR 0052 §9.6) are behind the account's `pg_guard` switch,
-/// which this server does not have yet (layer 14): until then they are
-/// refused (`400`) on every route, before anything is evaluated, stored or
-/// logged, never accepted and ignored, so a statement is never judged as a
-/// plain request nor kept where older devices would read it. `klav log
-/// verify` holds the log to the same rule.
-pub(crate) fn check_pg_claims(claims: &Claims) -> ApiResult<()> {
-    if claims.uses_pg() {
+/// `pg_sql`, ADR 0052 §9.2, §9.6), in their grammar
+/// ([`Claims::pg_fields_ok`]): only with `proxy`, a host and a database and
+/// nothing of HTTP, MCP or upgrades; then a session's access (no class) or
+/// one statement's (a class other than `read`, 1–8 verbs from the closed
+/// vocabulary, and the `pg_sql` digest). Refused (`400`) before anything is
+/// evaluated, stored or logged, on every route; the account's `pg_guard`
+/// switch is checked before this, by [`access`] and by [`checked`]
+/// ([`check_pg_switch`]). `klav log verify` holds the log to the same
+/// grammar.
+pub(crate) fn check_pg_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    if !claims.pg_fields_ok(permission) {
         return Err(ApiError::bad_request(
-            "claims.pg_* are not accepted: the Postgres proxy is off on this server",
+            "claims.pg_* break their grammar: only with proxy, a host and a database (pg_database) and no method, path, upgrade or MCP claims; a statement adds pg_class (write, ddl, admin or unknown), 1–8 pg_verbs and its pg_sql digest",
         ));
     }
     Ok(())
+}
+
+/// `400 pg_guard_off` for any `pg_*` claim while the account's `pg_guard`
+/// switch is off (ADR 0052 §10), whatever the permission. Without one,
+/// nothing is read.
+async fn check_pg_switch(
+    state: &AppState,
+    account: klav_core::ids::AccountId,
+    claims: &Claims,
+) -> ApiResult<()> {
+    if claims.uses_pg()
+        && crate::routes::account::pg_guard_since(&state.db().pool, account)
+            .await?
+            .is_none()
+    {
+        return Err(ApiError::pg_guard_off());
+    }
+    Ok(())
+}
+
+/// Whether a Postgres statement's class always asks (ADR 0052 §13 #11): no
+/// lease ever serves `admin` or `unknown`, and the person approves each
+/// once.
+pub(crate) fn pg_always_once(claims: &Claims) -> bool {
+    matches!(
+        claims.pg_class,
+        Some(policy::SqlClass::Admin | policy::SqlClass::Unknown)
+    )
 }
 
 /// A WebSocket tunnel's handshake (ADR 0052 §3), in its grammar: `upgrade`
@@ -504,8 +545,8 @@ fn policy_request(action: &Action<'_>, now: i64) -> policy::Request {
         path: action.claims.path.clone(),
         mcp_tool: action.claims.mcp_tool.clone(),
         upgrade: action.claims.upgrade,
-        // Refused before here until the `pg_guard` switch (layer 14); a
-        // class the policy judges deny-only either way.
+        // Only while the account's `pg_guard` switch is on, in its grammar
+        // (`check_pg_claims`); a class the policy judges deny-only.
         sql_class: action.claims.sql_class(),
         now: now_secs(now),
     }
@@ -521,7 +562,7 @@ pub(crate) async fn approval_is_once(
     request: &ApprovalRequest,
     now: i64,
 ) -> ApiResult<bool> {
-    if !request.items.is_empty() {
+    if !request.items.is_empty() || pg_always_once(&request.claims) {
         return Ok(true);
     }
     let grant = grant_of(state, request.agent_id).await?;
@@ -590,6 +631,11 @@ pub(crate) fn target_key(grant_version: u64, action: &Action<'_>) -> String {
     {
         parts.push(mcp);
     }
+    if let Some(pg) = pg_key_part(action.claims)
+        && let Some(parts) = key.as_array_mut()
+    {
+        parts.push(pg);
+    }
     // An environment's approval for its protected items (ADR 0032 §3.1):
     // one nested array, `["items", …sorted IDs]`, so it never reads as
     // another position, and an approval for the environment alone never
@@ -628,11 +674,63 @@ fn mcp_key_part(action: &Action<'_>, with_args: bool) -> Option<serde_json::Valu
     ]))
 }
 
+/// The Postgres proxy's part of an approval's target key (ADR 0052 §9.6,
+/// T292), after method, path and sandbox: one nested array with fixed
+/// slots, `["pg", database, class, pg_sql]` (`""` for an absent one), so it
+/// never reads as a sandbox or another position, a session's access and a
+/// statement's never share a key, and "once" means the same statement with
+/// the same parameters on the same database. Never with the HTTP, upgrade
+/// or MCP parts (`check_pg_claims`). `None` without Postgres claims, whose
+/// keys stay what they always were.
+fn pg_key_part(claims: &Claims) -> Option<serde_json::Value> {
+    if !claims.uses_pg() {
+        return None;
+    }
+    Some(serde_json::json!([
+        "pg",
+        claims.pg_database.as_deref().unwrap_or_default(),
+        claims
+            .pg_class
+            .map(policy::SqlClass::as_str)
+            .unwrap_or_default(),
+        claims.pg_sql.as_deref().unwrap_or_default(),
+    ]))
+}
+
+/// The key a lease («for a while») on a Postgres statement also serves
+/// (ADR 0052 §9.6): the target key with `["pg-lease", database, class,
+/// first verb]` in place of the statement's part, so the same class and
+/// leading verb on the same database, for the same sandbox, with any SQL.
+/// Only `write` and `ddl`: `admin` and `unknown` always ask (§13 #11), and a
+/// session's access serves its own key.
+fn pg_lease_key(grant_version: u64, action: &Action<'_>) -> Option<String> {
+    let class = action.claims.pg_class?;
+    if !matches!(class, policy::SqlClass::Write | policy::SqlClass::Ddl) {
+        return None;
+    }
+    let verb = action.claims.pg_verbs.first()?;
+    let full = target_key(grant_version, action);
+    let mut key: serde_json::Value = serde_json::from_str(&full).ok()?;
+    let parts = key.as_array_mut()?;
+    parts.pop();
+    parts.push(serde_json::json!([
+        "pg-lease",
+        action.claims.pg_database.as_deref().unwrap_or_default(),
+        class.as_str(),
+        verb,
+    ]));
+    Some(key.to_string())
+}
+
 /// The key a lease («for a while») on an MCP tool call also serves (ADR
 /// 0049 §5.4, T261): the target key without the argument digest, so the
-/// same tool with any arguments, for the same caller. `None` for every
-/// request without a tool: its approvals serve their target key only.
+/// same tool with any arguments, for the same caller. A Postgres statement
+/// has its own ([`pg_lease_key`]). `None` for every other request: its
+/// approvals serve their target key only.
 pub(crate) fn lease_key(grant_version: u64, action: &Action<'_>) -> Option<String> {
+    if action.claims.uses_pg() {
+        return pg_lease_key(grant_version, action);
+    }
     action.claims.mcp_tool.as_ref()?;
     // A handshake's approvals serve its target key only (and never come
     // with a tool: `check_upgrade_claims`).
@@ -746,8 +844,12 @@ pub(crate) async fn gate(
         Effect::Ask => {
             // «Ask every time» (ADR 0032 §4.2), judged without trusting the
             // claims: no lease serves it and no task covers it, even one
-            // signed before the rule. A call with items is always once.
-            let once = !action.items.is_empty() || grant.policy.may_require_once(&request);
+            // signed before the rule. A call with items is always once, and
+            // so is a Postgres statement of class `admin` or `unknown` (ADR
+            // 0052 §13 #11).
+            let once = !action.items.is_empty()
+                || pg_always_once(action.claims)
+                || grant.policy.may_require_once(&request);
             let key = target_key(grant.version, action);
             let lease = if once {
                 None
@@ -772,7 +874,12 @@ pub(crate) async fn gate(
                     task: None,
                 });
             }
-            if !once && let Some(task) = task_for(state, auth, action, task_id).await? {
+            // A Postgres statement is approved on its own card, with its
+            // SQL, never through a task (tasks never hold `proxy` either).
+            if !once
+                && action.claims.pg_class.is_none()
+                && let Some(task) = task_for(state, auth, action, task_id).await?
+            {
                 if !probe {
                     spend_once_for_target(state, auth, &key, task, now).await?;
                 }
@@ -906,6 +1013,7 @@ pub(crate) async fn checked(
     task_id: Option<TaskId>,
     probe: bool,
 ) -> ApiResult<Gate> {
+    check_pg_switch(state, auth.account_id, action.claims).await?;
     check_claims(action.permission, action.claims)?;
     check_tunnels_switch(state, auth.account_id, action.claims).await?;
     let result = gate(
@@ -1356,7 +1464,8 @@ async fn ask(
     // Pending requests expire lazily: mark this agent's old ones, so the
     // unique index on pending targets only holds live requests.
     sqlx::query(
-        "UPDATE approvals SET status = $1 WHERE agent_id = $2 AND status = $3 AND expires_at <= $4",
+        "UPDATE approvals SET status = $1, sealed_blob = NULL \
+         WHERE agent_id = $2 AND status = $3 AND expires_at <= $4",
     )
     .bind(ApprovalStatus::Expired.as_str())
     .bind(auth.agent_id.to_string())
@@ -1379,16 +1488,26 @@ async fn ask(
     }
     // Who the call is for, under the person's signature (ADR 0049 §5.4),
     // only while the account's switch is on: otherwise the request's bytes
-    // stay what older devices read.
+    // stay what older devices read. A Postgres access names its sandbox
+    // too (ADR 0052 §9.6, the card's caller): it only exists while
+    // `pg_guard` is on, which only devices that read `caller` turn on.
     let caller = match (action.sandbox, action.local_client) {
         (None, None) => None,
-        (sandbox, local) => crate::routes::account::mcp_gateway_since(&mut *tx, auth.account_id)
-            .await?
-            .map(|_| ApprovalCaller {
+        (sandbox, local) => {
+            let named = action.claims.uses_pg()
+                || crate::routes::account::mcp_gateway_since(&mut *tx, auth.account_id)
+                    .await?
+                    .is_some();
+            named.then(|| ApprovalCaller {
                 sandbox_id: sandbox,
                 local_client: local.map(str::to_owned),
-            }),
+            })
+        }
     };
+    // A statement's request waits for its sealed SQL (ADR 0052 §9.6): hidden
+    // from the person's devices, and not notified, until the agent uploads
+    // it (`upload_sealed`).
+    let sealed_kind = sealed_kind_for(action.claims).map(i64::from);
     let request = ApprovalRequest {
         v: 1,
         approval_id: id,
@@ -1411,8 +1530,8 @@ async fn ask(
     let inserted = sqlx::query(
         "INSERT INTO approvals (id, account_id, agent_id, status, permission, vault_id, \
          project_id, item_id, request, grant_version, created_at, expires_at, target_key, \
-         lease_key) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+         lease_key, sealed_kind) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(id.to_string())
     .bind(auth.account_id.to_string())
@@ -1428,6 +1547,7 @@ async fn ask(
     .bind(expires_at)
     .bind(key)
     .bind(lease)
+    .bind(sealed_kind)
     .execute(&mut *tx)
     .await;
     match inserted {
@@ -1447,7 +1567,10 @@ async fn ask(
             }
             audit::append_in(&mut tx, auth.account_id, &mut event, now_ms()).await?;
             tx.commit().await?;
-            state.push(auth.account_id, PushKind::Approval, id.to_string());
+            // One that waits for a sealed blob is notified when it arrives.
+            if sealed_kind.is_none() {
+                state.push(auth.account_id, PushKind::Approval, id.to_string());
+            }
             Ok(PendingApproval {
                 pending_approval_id: id,
                 expires_at,
@@ -1751,9 +1874,20 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
             "access takes list, fill, inject, totp, reveal, proxy or update (to read before writing); use the item endpoints to write",
         ));
     }
+    // The Postgres proxy's claims only while the account's switch is on
+    // (ADR 0052 §10), refused before anything is evaluated or logged.
+    // Without them, nothing here reads the switch.
+    check_pg_switch(&state, auth.account_id, &req.claims).await?;
     // A proxied call says where it goes; nothing else names a method or a
     // path (ADR 0036 §2). `checked` runs the same check for every route.
     check_http_claims(req.permission, &req.claims)?;
+    // A Postgres session is a sandbox's, never a local client's (ADR 0052
+    // §14: no Postgres for local agents in v1).
+    if req.claims.uses_pg() && req.local_client.is_some() {
+        return Err(ApiError::bad_request(
+            "claims.pg_*: a local client never opens a Postgres session",
+        ));
+    }
     // A handshake is never a local client's (ADR 0052 §3, ADR 0049 §3.2).
     if req.claims.upgrade.is_some() && req.local_client.is_some() {
         return Err(ApiError::bad_request(
@@ -2282,6 +2416,86 @@ async fn approval_status(
     }
 }
 
+/// `PUT /v1/agent/approvals/{approval_id}/sealed`: the sealed blob a
+/// pending approval waits for (ADR 0052 §9.6; the generic form of ADR 0041
+/// §5.3's route, reused by ADR 0041 for `0x24` and ADR 0049 for `0x27`).
+/// The body is the blob, opaque to the server, which reads only its
+/// version and kind bytes and its length ([`sealed_blob_ok`]).
+///
+/// * Only the agent that asked: another agent's approval, or an unknown
+///   one, is `404`.
+/// * Only an approval whose request needs one (`400` otherwise), of the
+///   kind it needs and within its bounds (`400`).
+/// * Once, while pending: a second upload, or one after the approval was
+///   decided or expired, is `409` and changes nothing. One conditional
+///   write decides it, so two concurrent uploads never both land.
+///
+/// The approval then appears on the person's devices, with the blob, and is
+/// notified with the fixed approval push (never its SQL, T294). It writes
+/// no audit event: it is delivery, not an action; the `agent.access` with
+/// its `pg_sql` digest was logged when the request was made.
+async fn upload_sealed(
+    State(state): State<AppState>,
+    Path(approval_id): Path<String>,
+    auth: AgentAuth,
+) -> ApiResult<StatusCode> {
+    let id: ApprovalId = path_id(&approval_id)?;
+    let row = sqlx::query(
+        "SELECT status, expires_at, sealed_kind, sealed_at FROM approvals \
+         WHERE id = $1 AND agent_id = $2",
+    )
+    .bind(id.to_string())
+    .bind(auth.agent_id.to_string())
+    .fetch_optional(&state.db().pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let Some(kind) = row.try_get::<Option<i64>, _>("sealed_kind")? else {
+        return Err(ApiError::bad_request("this approval takes no sealed blob"));
+    };
+    let kind = u8::try_from(kind).map_err(|_| ApiError::Internal("corrupt sealed kind".into()))?;
+    let blob: &[u8] = &auth.body;
+    if blob.len() > MAX_SEALED_BLOB || !sealed_blob_ok(kind, blob) {
+        return Err(ApiError::bad_request(format!(
+            "the body must be one sealed blob of kind 0x{kind:02x} (version 0x01), at most {MAX_SEALED_BLOB} bytes"
+        )));
+    }
+    if row.try_get::<Option<i64>, _>("sealed_at")?.is_some() {
+        return Err(ApiError::conflict(
+            "the approval already has its sealed blob",
+        ));
+    }
+    let now = now_ms();
+    if effective_approval_status(
+        &row.try_get::<String, _>("status")?,
+        row.try_get("expires_at")?,
+        now,
+    )? != ApprovalStatus::Pending
+    {
+        return Err(ApiError::conflict(
+            "the approval is no longer pending: ask again",
+        ));
+    }
+    let stored = sqlx::query(
+        "UPDATE approvals SET sealed_blob = $1, sealed_at = $2 \
+         WHERE id = $3 AND agent_id = $4 AND status = $5 AND expires_at > $2 \
+         AND sealed_kind IS NOT NULL AND sealed_at IS NULL",
+    )
+    .bind(blob.to_vec())
+    .bind(now)
+    .bind(id.to_string())
+    .bind(auth.agent_id.to_string())
+    .bind(ApprovalStatus::Pending.as_str())
+    .execute(&state.db().pool)
+    .await?;
+    if stored.rows_affected() != 1 {
+        return Err(ApiError::conflict(
+            "the approval got its sealed blob, or was decided or expired, meanwhile",
+        ));
+    }
+    state.push(auth.account_id, PushKind::Approval, id.to_string());
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Returns when `id` is announced as decided (or announcements were lost).
 async fn decision_on(rx: &mut broadcast::Receiver<ApprovalId>, id: ApprovalId) {
     loop {
@@ -2613,22 +2827,39 @@ mod tests {
         );
     }
 
-    #[test]
-    fn postgres_claims_are_refused_until_the_pg_guard_exists() {
-        let session = Claims {
+    fn pg_session() -> Claims {
+        Claims {
             domain: Some("db.example.com".into()),
             pg_database: Some("app".into()),
             ..Claims::default()
-        };
-        let statement = Claims {
-            pg_class: Some(klav_core::policy::SqlClass::Write),
-            pg_verbs: vec!["DELETE".into()],
-            pg_sql: Some("A".repeat(43)),
-            ..session.clone()
-        };
-        let lone = [
+        }
+    }
+
+    fn pg_statement(class: klav_core::policy::SqlClass, verb: &str, digest: char) -> Claims {
+        Claims {
+            pg_class: Some(class),
+            pg_verbs: vec![verb.into()],
+            pg_sql: Some(digest.to_string().repeat(43)),
+            ..pg_session()
+        }
+    }
+
+    /// ADR 0052 §9.2, §9.6: the Postgres claims only in their grammar, on
+    /// `proxy`, with a host and a database and nothing of HTTP, MCP or
+    /// upgrades; the switch is the route's (`check_pg_switch`).
+    #[test]
+    fn postgres_claims_keep_their_grammar() {
+        use klav_core::policy::SqlClass;
+        let session = pg_session();
+        let statement = pg_statement(SqlClass::Write, "DELETE", 'A');
+        for ok in [&session, &statement] {
+            check_claims(Permission::Proxy, ok).expect("in grammar");
+            check_http_claims(Permission::Proxy, ok).expect("in grammar");
+        }
+        let wrong = [
+            // A lone part, or one without a database or a host.
             Claims {
-                pg_class: Some(klav_core::policy::SqlClass::Ddl),
+                pg_class: Some(SqlClass::Ddl),
                 ..Claims::default()
             },
             Claims {
@@ -2639,20 +2870,78 @@ mod tests {
                 pg_sql: Some("A".repeat(43)),
                 ..Claims::default()
             },
+            Claims {
+                domain: None,
+                ..session.clone()
+            },
+            Claims {
+                pg_database: None,
+                ..statement.clone()
+            },
+            // `read` is the session's access, never a statement's.
+            pg_statement(SqlClass::Read, "SELECT", 'A'),
+            // A statement without verbs or digest, or a session with one.
+            Claims {
+                pg_verbs: Vec::new(),
+                ..statement.clone()
+            },
+            Claims {
+                pg_sql: None,
+                ..statement.clone()
+            },
+            Claims {
+                pg_sql: Some("A".repeat(43)),
+                ..session.clone()
+            },
+            Claims {
+                pg_sql: Some(format!("{}=", "A".repeat(43))),
+                ..statement.clone()
+            },
+            Claims {
+                pg_verbs: vec!["delete".into()],
+                ..statement.clone()
+            },
+            Claims {
+                pg_database: Some("a b".into()),
+                ..session.clone()
+            },
+            // Never with HTTP, an upgrade or MCP.
+            Claims {
+                method: Some("GET".into()),
+                path: Some("/".into()),
+                ..session.clone()
+            },
+            Claims {
+                upgrade: Some(klav_core::policy::Upgrade::Websocket),
+                ..session.clone()
+            },
+            Claims {
+                mcp_tool: Some("query".into()),
+                mcp_args: Some("A".repeat(43)),
+                ..statement.clone()
+            },
         ];
-        for claims in [session, statement].iter().chain(lone.iter()) {
-            for permission in [
-                Permission::Proxy,
-                Permission::Fill,
-                Permission::Rotate,
-                Permission::Inject,
-            ] {
-                let err = check_claims(permission, claims).expect_err("refused");
-                assert!(format!("{err:?}").contains("claims.pg_"), "{err:?}");
+        for claims in &wrong {
+            let err = check_claims(Permission::Proxy, claims).expect_err("refused");
+            assert!(
+                format!("{err:?}").contains("claims.pg_"),
+                "{claims:?}: {err:?}"
+            );
+        }
+        // On any other permission, even in shape.
+        for permission in [
+            Permission::Fill,
+            Permission::Rotate,
+            Permission::Inject,
+            Permission::Reveal,
+        ] {
+            for claims in [&session, &statement] {
                 assert!(check_http_claims(permission, claims).is_err());
+                assert!(check_claims(permission, claims).is_err());
             }
         }
-        // Without them, a proxy call is what it was.
+        // Without them, a proxy call is what it was, and still needs its
+        // method and path.
         let plain = Claims {
             domain: Some("api.example.com".into()),
             method: Some("GET".into()),
@@ -2660,6 +2949,169 @@ mod tests {
             ..Claims::default()
         };
         assert!(check_claims(Permission::Proxy, &plain).is_ok());
+        let bare = Claims {
+            domain: Some("api.example.com".into()),
+            ..Claims::default()
+        };
+        assert!(check_claims(Permission::Proxy, &bare).is_err());
+    }
+
+    /// ADR 0052 §9.6 (T292, §13 #11): a Postgres access's key is the plain
+    /// key with one tagged part binding the database, the class and the
+    /// exact statement; a lease on `write` or `ddl` serves the same class
+    /// and first verb on the same database and sandbox; `admin` and
+    /// `unknown` have no lease and always ask. Keys without Postgres claims
+    /// are byte for byte what they were.
+    #[test]
+    fn postgres_keys_bind_the_statement_and_nothing_else_changes() {
+        use klav_core::policy::SqlClass;
+        let (vault, project, item) = (
+            VaultId::generate(),
+            ProjectId::generate(),
+            ItemId::generate(),
+        );
+        let key = |claims: &Claims, sandbox| {
+            let action = Action {
+                permission: Permission::Proxy,
+                vault,
+                project,
+                item: Some(item),
+                claims,
+                reason: "",
+                attachments: &[],
+                sandbox,
+                local_client: None,
+                items: &[],
+            };
+            (target_key(5, &action), lease_key(5, &action))
+        };
+        let base = format!(r#"[5,"proxy","{vault}","{project}","{item}","db.example.com""#);
+        let session = pg_session();
+        assert_eq!(
+            key(&session, None),
+            (format!(r#"{base},["pg","app","",""]]"#), None)
+        );
+        let a = "A".repeat(43);
+        let delete = pg_statement(SqlClass::Write, "DELETE", 'A');
+        let lease = format!(r#"{base},["pg-lease","app","write","DELETE"]]"#);
+        assert_eq!(
+            key(&delete, None),
+            (
+                format!(r#"{base},["pg","app","write","{a}"]]"#),
+                Some(lease.clone())
+            )
+        );
+        // Other SQL: another target, the same lease.
+        let other = pg_statement(SqlClass::Write, "DELETE", 'B');
+        assert_ne!(key(&other, None).0, key(&delete, None).0);
+        assert_eq!(key(&other, None).1, Some(lease.clone()));
+        // Another first verb: another lease (the target binds the SQL
+        // through its digest, not the verbs the proxy read from it).
+        let update = pg_statement(SqlClass::Write, "UPDATE", 'A');
+        assert!(key(&update, None).1.is_some_and(|l| l != lease));
+        // Another class or database: another target and lease.
+        for claims in [
+            pg_statement(SqlClass::Ddl, "DELETE", 'A'),
+            Claims {
+                pg_database: Some("other".into()),
+                ..delete.clone()
+            },
+        ] {
+            let (target, l) = key(&claims, None);
+            assert_ne!(target, key(&delete, None).0);
+            assert!(l.is_some_and(|l| l != lease));
+        }
+        // A sandbox goes before the part, in the target and the lease.
+        let sandbox = klav_core::ids::SandboxId::generate();
+        assert_eq!(
+            key(&delete, Some(sandbox)),
+            (
+                format!(r#"{base},"{sandbox}",["pg","app","write","{a}"]]"#),
+                Some(format!(
+                    r#"{base},"{sandbox}",["pg-lease","app","write","DELETE"]]"#
+                ))
+            )
+        );
+        // `admin` and `unknown`: no lease, always once.
+        for class in [SqlClass::Admin, SqlClass::Unknown] {
+            let claims = pg_statement(class, "GRANT", 'A');
+            assert_eq!(key(&claims, None).1, None);
+            assert!(pg_always_once(&claims));
+        }
+        assert!(!pg_always_once(&delete) && !pg_always_once(&session));
+        // A plain call on the same host is untouched.
+        let plain = Claims {
+            domain: Some("db.example.com".into()),
+            method: Some("GET".into()),
+            path: Some("/v1".into()),
+            ..Claims::default()
+        };
+        assert_eq!(key(&plain, None), (format!(r#"{base},"GET","/v1"]"#), None));
+    }
+
+    /// The longest Postgres key (a 253-byte host, a sandbox, a 63-byte
+    /// database, the longest class and the digest, at the largest grant
+    /// version) and its lease (with the longest verb) fit
+    /// `approvals_agent_target` and the lease index (see
+    /// [`the_longest_upgrade_key_fits_the_indexes`]).
+    #[test]
+    fn the_longest_postgres_key_fits_the_indexes() {
+        use klav_core::policy::SqlClass;
+        let host = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        let verb = format!(
+            "{} {} {}",
+            "A".repeat(10),
+            "B".repeat(10),
+            "C".repeat(klav_proto::agent::MAX_PG_VERB - 22)
+        );
+        assert!(klav_proto::agent::pg_verb_ok(&verb));
+        let claims = Claims {
+            domain: Some(host),
+            pg_database: Some("d".repeat(klav_core::crypto::pg::MAX_PG_DATABASE)),
+            pg_verbs: vec![verb; klav_proto::agent::MAX_PG_VERBS],
+            ..pg_statement(SqlClass::Unknown, "X", 'A')
+        };
+        check_claims(Permission::Proxy, &claims).expect("in grammar");
+        let action = Action {
+            permission: Permission::Proxy,
+            vault: VaultId::generate(),
+            project: ProjectId::generate(),
+            item: Some(ItemId::generate()),
+            claims: &claims,
+            reason: "",
+            attachments: &[],
+            sandbox: Some(klav_core::ids::SandboxId::generate()),
+            local_client: None,
+            items: &[],
+        };
+        let target = target_key(u64::MAX, &action);
+        let write = Claims {
+            pg_class: Some(SqlClass::Write),
+            ..claims.clone()
+        };
+        let lease = lease_key(
+            u64::MAX,
+            &Action {
+                claims: &write,
+                ..action
+            },
+        )
+        .expect("a lease");
+        let agent = AgentId::generate().to_string().len();
+        let status = ApprovalStatus::Pending.as_str().len().max("approved".len());
+        for key in [target, lease] {
+            assert!(
+                key.len() + agent + status + 64 <= 2704,
+                "{} bytes",
+                key.len()
+            );
+        }
     }
 
     #[test]

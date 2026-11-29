@@ -7,7 +7,7 @@ use crate::state::AppState;
 mod account;
 pub(crate) mod agent_access;
 pub(crate) mod agents;
-mod approvals;
+pub(crate) mod approvals;
 mod attachments;
 mod audit;
 mod auth;

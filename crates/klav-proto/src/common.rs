@@ -77,6 +77,10 @@ pub enum ErrorCode {
     /// handshake) or a grant that uses tunnels (`v: 5`), and the account's
     /// `proxy_tunnels` switch is off (400, ADR 0052 §10).
     ProxyTunnelsOff,
+    /// The request carries a Postgres claim (`claims.pg_*`) or a grant with
+    /// a Postgres profile or SQL rules, and the account's `pg_guard` switch
+    /// is off (400, ADR 0052 §10).
+    PgGuardOff,
 }
 
 /// Body of every non-2xx JSON response.

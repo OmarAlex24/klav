@@ -927,6 +927,18 @@ pub fn upgrade_fields_ok(
             && local_client.is_none())
 }
 
+/// Whether a request's Postgres claims keep the rules the server enforces
+/// (ADR 0052 §9.2, §9.6): [`klav_proto::agent::Claims::pg_fields_ok`], and
+/// never for a local client. Without them, always. `klav log verify` checks
+/// it on every signed access and approval request.
+pub fn pg_fields_ok(
+    permission: Permission,
+    claims: &klav_proto::agent::Claims,
+    local_client: Option<&str>,
+) -> bool {
+    !claims.uses_pg() || (claims.pg_fields_ok(permission) && local_client.is_none())
+}
+
 /// [`mcp_fields_ok`] for an approval request: its claims and its caller.
 pub(crate) fn approval_mcp_ok(request: &ApprovalRequest) -> bool {
     let (sandbox, local) = match &request.caller {
@@ -1012,7 +1024,8 @@ impl Unlocked {
         // A handshake claim out of its rules is a security card, as an MCP
         // field out of its grammar is (ADR 0052 §3, ADR 0049 §5.4).
         let mcp_ok = approval_mcp_ok(&request)
-            && upgrade_fields_ok(request.permission, &request.claims, local);
+            && upgrade_fields_ok(request.permission, &request.claims, local)
+            && pg_fields_ok(request.permission, &request.claims, local);
         let tunnel = tunnel_claim(request.permission, &request.claims, local).filter(|_| mcp_ok);
         let (target, target_name) = match request.item_id {
             Some(item) => {

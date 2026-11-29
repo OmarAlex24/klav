@@ -97,6 +97,17 @@ impl ApiError {
         )
     }
 
+    /// `400 pg_guard_off`: a `claims.pg_*` claim or a grant with a Postgres
+    /// profile or SQL rules while the account's `pg_guard` switch is off
+    /// (ADR 0052 §10).
+    pub(crate) fn pg_guard_off() -> Self {
+        Self::Coded(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::PgGuardOff,
+            "the Postgres proxy is off for this account (claims.pg_*, Postgres profiles and SQL rules): the person turns it on once every device runs a Klav that knows it".into(),
+        )
+    }
+
     /// `403 forbidden` to a hosted registration (ADR 0051 §8): one answer
     /// for every reason (no service key configured, a signature that
     /// doesn't verify, an unknown e-mail, another account, a deletion

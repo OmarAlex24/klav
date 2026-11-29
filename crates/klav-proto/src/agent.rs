@@ -1752,6 +1752,12 @@ pub struct AgentMe {
     /// Older servers never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_tunnels: Option<bool>,
+    /// `true` while the account's `pg_guard` switch is on (ADR 0052 §10):
+    /// the runtime may send the `pg_*` claims and upload sealed statements.
+    /// Absent while it is off, so the answer stays what it was. Older
+    /// servers never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_guard: Option<bool>,
     /// Only for an agent Klav Cloud's hosted proxy registered (ADR 0051
     /// §3.5): whether the account is still entitled to it. Absent for
     /// every other agent, so their answer stays what it was. Older servers
@@ -2298,6 +2304,61 @@ pub struct ProxyTunnelsSwitch {
     pub since: Option<i64>,
 }
 
+/// `GET /v1/account/pg-guard` and `POST /v1/account/pg-guard` (ADR 0052
+/// §10): the account's switch for the Postgres proxy's claims and the
+/// sealed-blob route. `POST` turns it on, and nothing turns it off. An
+/// older server answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgGuardSwitch {
+    /// Whether the switch is on.
+    pub pg_guard: bool,
+    /// When it was turned on (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// The blob kind a pending approval waits for before the person's devices
+/// see it, from its claims (ADR 0052 §9.6, the generic form of ADR 0041
+/// §5.3): `0x29` (a sealed Postgres statement) for one statement's access,
+/// `None` for every other request. The agent uploads it with `PUT
+/// /v1/agent/approvals/{id}/sealed`.
+pub fn sealed_kind_for(claims: &Claims) -> Option<u8> {
+    claims
+        .pg_class
+        .map(|_| klav_core::crypto::encoding::Kind::PgStatement as u8)
+}
+
+/// The body of `PUT /v1/agent/approvals/{id}/sealed` that says the
+/// statement was too large to seal (over 64 KiB, spec §13.17): the bare
+/// header of kind `0x29`. The person's devices show "too large to show"
+/// and offer only "Deny".
+pub const SEALED_TOO_LARGE: [u8; 2] = [0x01, 0x29];
+
+/// Whether `blob` has the shape of a sealed blob of `kind`, read without
+/// opening it: the version byte `0x01`, the kind, and a length within the
+/// kind's bounds. For `0x29`, a sealed statement
+/// (`klav_core::crypto::pg::PG_STATEMENT_BLOB_OVERHEAD` plus at most 64 KiB)
+/// or [`SEALED_TOO_LARGE`]. Every other kind is refused until its ADR adds
+/// it (`0x24` for ADR 0041, `0x27` for ADR 0049).
+pub fn sealed_blob_ok(kind: u8, blob: &[u8]) -> bool {
+    use klav_core::crypto::encoding::{FORMAT_V1, Kind};
+    use klav_core::crypto::pg::{MAX_SEALED_PG_STATEMENT, PG_STATEMENT_BLOB_OVERHEAD};
+    if blob.len() < 2 || blob[0] != FORMAT_V1 || blob[1] != kind {
+        return false;
+    }
+    if kind == Kind::PgStatement as u8 {
+        return blob == SEALED_TOO_LARGE
+            || (PG_STATEMENT_BLOB_OVERHEAD < blob.len()
+                && blob.len() <= PG_STATEMENT_BLOB_OVERHEAD + MAX_SEALED_PG_STATEMENT);
+    }
+    false
+}
+
+/// The longest body `PUT /v1/agent/approvals/{id}/sealed` takes, over every
+/// kind [`sealed_blob_ok`] knows.
+pub const MAX_SEALED_BLOB: usize = klav_core::crypto::pg::PG_STATEMENT_BLOB_OVERHEAD
+    + klav_core::crypto::pg::MAX_SEALED_PG_STATEMENT;
+
 /// An approval request as stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalInfo {
@@ -2325,6 +2386,12 @@ pub struct ApprovalInfo {
     /// When an approve-once decision was spent (Unix ms; ADR 0015).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_at: Option<i64>,
+    /// The sealed blob the agent uploaded for this request (ADR 0052 §9.6:
+    /// kind `0x29`, the exact SQL), opaque to the server, only to the
+    /// person's devices and only while the request is pending. Omitted
+    /// otherwise, so the answer for every other approval stays what it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_blob: Option<Blob>,
 }
 
 /// Longest `?wait=` of `GET /v1/agent/approvals/{id}` (seconds, ADR 0015).
@@ -2360,6 +2427,68 @@ pub struct DecideApproval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0052 §9.6: only a statement's access waits for a sealed blob,
+    /// and the server takes only one of kind `0x29` in its bounds, or the
+    /// "too large" marker, without opening it.
+    #[test]
+    fn sealed_blobs_are_read_by_their_header_and_length() {
+        use klav_core::crypto::pg::{MAX_SEALED_PG_STATEMENT, PG_STATEMENT_BLOB_OVERHEAD};
+        let session = Claims {
+            domain: Some("db.example.com".into()),
+            pg_database: Some("app".into()),
+            ..Claims::default()
+        };
+        assert_eq!(sealed_kind_for(&Claims::default()), None);
+        assert_eq!(sealed_kind_for(&session), None);
+        let statement = Claims {
+            pg_class: Some(SqlClass::Write),
+            ..session
+        };
+        assert_eq!(sealed_kind_for(&statement), Some(0x29));
+        let blob = |n: usize| {
+            let mut b = vec![0x01, 0x29];
+            b.resize(n, 0);
+            b
+        };
+        assert!(sealed_blob_ok(0x29, &SEALED_TOO_LARGE));
+        assert!(sealed_blob_ok(0x29, &blob(PG_STATEMENT_BLOB_OVERHEAD + 1)));
+        assert!(sealed_blob_ok(0x29, &blob(MAX_SEALED_BLOB)));
+        assert_eq!(
+            MAX_SEALED_BLOB,
+            PG_STATEMENT_BLOB_OVERHEAD + MAX_SEALED_PG_STATEMENT
+        );
+        for wrong in [
+            Vec::new(),
+            vec![0x01],
+            blob(3),
+            blob(PG_STATEMENT_BLOB_OVERHEAD),
+            blob(MAX_SEALED_BLOB + 1),
+            vec![0x02, 0x29],
+            vec![0x01, 0x24],
+        ] {
+            assert!(!sealed_blob_ok(0x29, &wrong), "{} bytes", wrong.len());
+        }
+        // No other kind until its ADR adds it.
+        assert!(!sealed_blob_ok(0x24, &[0x01, 0x24, 0, 0]));
+    }
+
+    /// "Safe with older clients": the new fields are omitted while unset.
+    #[test]
+    fn the_new_answers_add_nothing_while_unset() {
+        let info: ApprovalInfo = serde_json::from_value(serde_json::json!({
+            "id": klav_core::ids::ApprovalId::generate(),
+            "agent_id": AgentId::generate(),
+            "status": "pending",
+            "request": "",
+            "created_at": 1,
+            "expires_at": 2,
+        }))
+        .expect("info");
+        assert!(info.sealed_blob.is_none());
+        let back = serde_json::to_value(&info).expect("json");
+        assert!(back.get("sealed_blob").is_none(), "{back}");
+    }
 
     /// ADR 0051 §9: what agents send today registers as before, and
     /// `hosted_proxy` stays off the wire of every agent that isn't hosted.
