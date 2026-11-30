@@ -63,7 +63,7 @@ resource "aws_vpc_security_group_egress_rule" "https" {
 
 resource "aws_vpc_security_group_egress_rule" "postgres" {
   security_group_id = aws_security_group.parent.id
-  description       = "Egress on 5432 (enclave CONNECT to Postgres profiles' databases, ADR 0052)"
+  description       = "Egress on 5432 (enclave CONNECT to Postgres databases, ADR 0052)"
   ip_protocol       = "tcp"
   from_port         = 5432
   to_port           = 5432
