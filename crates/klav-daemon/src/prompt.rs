@@ -350,10 +350,12 @@ pub(crate) enum Prompt<'a> {
     /// `authorization` and taken from `field` when not the main secret,
     /// for the methods in `allowed` (and those in `asked`, asking first),
     /// on the path prefixes in `paths`: never cut (`klav-client` caps a
-    /// grant to what fits). The item's title can be cut, so its
-    /// `Vault/Project` and site come with it. Not shown: the profile's
-    /// name, the text before the value and the rate. `words` when this
-    /// approves the pending agent: the 6 words of the key klavd fetched.
+    /// grant to what fits). The item's title can be cut, so its site comes
+    /// with it; its `Vault/Project` is on the sheet the person read right
+    /// before, as are the profile's name, the text before the value, the
+    /// rate and every warning at length: the system dialog is narrow, so
+    /// it says each fact once and briefly. `words` when this approves the
+    /// pending agent: the 6 words of the key klavd fetched.
     /// `first_on_account` adds what older devices lose.
     ProxyGrant {
         agent: &'a str,
@@ -792,7 +794,7 @@ impl Prompt<'_> {
                     ..
                 },
                 lang,
-            ) => pg_grant(lang, &name(agent), &item.show(lang), words, first_on_account, pg),
+            ) => pg_grant(lang, &name(agent), &item.short(lang), words, first_on_account, pg),
             (
                 Prompt::ProxyGrant {
                     agent,
@@ -816,7 +818,7 @@ impl Prompt<'_> {
             ) => proxy_grant(
                 lang,
                 &name(agent),
-                &item.show(lang),
+                &item.short(lang),
                 &ProxyRules {
                     host,
                     port,
@@ -965,19 +967,19 @@ impl Prompt<'_> {
                 _,
             ) => pg_statement(lang, profile, database, verb, lease),
             (Prompt::ProxyTunnelsOn, Lang::En) => {
-                "turn on WebSocket tunnels for your account, which Klav apps older than them can’t read"
+                "turn on WebSocket tunnels for your account (older Klav apps can’t read them)"
                     .to_owned()
             }
             (Prompt::PgGuardOn, Lang::En) => {
-                "turn on the Postgres guard for your account, which Klav apps older than it can’t read"
+                "turn on the Postgres guard for your account (older Klav apps can’t read it)"
                     .to_owned()
             }
             (Prompt::SandboxSecretRequestsOn, Lang::En) => {
-                "turn on secret requests from sandboxes for your account, which Klav apps older than them can’t read"
+                "turn on secret requests from sandboxes for your account (older Klav apps can’t read them)"
                     .to_owned()
             }
             (Prompt::SandboxSecretRequestsOn, Lang::Es) => {
-                "activar en tu cuenta las solicitudes de secretos desde sandboxes, que las apps de Klav anteriores a ellas no saben leer"
+                "activar en tu cuenta las solicitudes de secretos desde sandboxes (las apps de Klav antiguas no las leen)"
                     .to_owned()
             }
             (Prompt::IssuerSecretRequestsOff { issuer, proxy }, Lang::En) => format!(
@@ -991,19 +993,19 @@ impl Prompt<'_> {
                 name(proxy)
             ),
             (Prompt::PgGuardOn, Lang::Es) => {
-                "activar la protección de Postgres en tu cuenta, que las apps de Klav anteriores a ella no saben leer"
+                "activar la protección de Postgres en tu cuenta (las apps de Klav antiguas no la leen)"
                     .to_owned()
             }
             (Prompt::ProxyTunnelsOn, Lang::Es) => {
-                "activar los túneles WebSocket en tu cuenta, que las apps de Klav anteriores a ellos no saben leer"
+                "activar los túneles WebSocket en tu cuenta (las apps de Klav antiguas no los leen)"
                     .to_owned()
             }
             (Prompt::McpGatewayOn, Lang::En) => {
-                "turn on the MCP gateway for your account, which Klav apps older than it can’t read"
+                "turn on the MCP gateway for your account (older Klav apps can’t read it)"
                     .to_owned()
             }
             (Prompt::McpGatewayOn, Lang::Es) => {
-                "activar el gateway MCP en tu cuenta, que las apps de Klav anteriores a él no saben leer"
+                "activar el gateway MCP en tu cuenta (las apps de Klav antiguas no lo leen)"
                     .to_owned()
             }
             (Prompt::DeleteAccount, Lang::En) => {
@@ -1038,12 +1040,12 @@ impl Prompt<'_> {
                 },
                 Lang::En,
             ) => format!(
-                "save {} and let your credential proxy send it to {}{} (asked by {})",
+                "save {} and share it via your proxy with {}{} (asked by {})",
                 title.map_or_else(|| "an item".to_owned(), name),
                 clean(host, MAX_NAME),
                 attach_to
                     .map(|label| format!(
-                        ", for the sandbox {} too, from now until it ends",
+                        ", also for sandbox {} until it ends",
                         name(label)
                     ))
                     .unwrap_or_default(),
@@ -1058,12 +1060,12 @@ impl Prompt<'_> {
                 },
                 Lang::Es,
             ) => format!(
-                "guardar {} y dejar que tu proxy de credenciales lo envíe a {}{} (pedido por {})",
+                "guardar {} y compartirlo mediante tu proxy con {}{} (pedido por {})",
                 title.map_or_else(|| "un elemento".to_owned(), name),
                 clean(host, MAX_NAME),
                 attach_to
                     .map(|label| format!(
-                        ", también para el sandbox {}, desde ahora y hasta que termine",
+                        ", también para el sandbox {} hasta que termine",
                         name(label)
                     ))
                     .unwrap_or_default(),
@@ -1407,7 +1409,7 @@ pub(crate) struct McpShown {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct PgShown {
     /// How the proxy reaches it (`db.example.com:5432`, or `Northflank
-    /// addon project/addon`).
+    /// project/addon`).
     pub(crate) transport: String,
     /// Its databases.
     pub(crate) databases: Vec<String>,
@@ -1421,8 +1423,9 @@ pub(crate) struct PgShown {
     pub(crate) first: bool,
 }
 
-/// The reason for a Postgres profile's grant (ADR 0052 §7): where, which
-/// databases, and what reads and every other statement do.
+/// The reason for a Postgres profile's grant (ADR 0052 §7), short enough
+/// for the system dialog: where, which databases, and whether everything
+/// but reads asks first or is refused. The sheet before it says the rest.
 fn pg_grant(
     lang: Lang,
     agent: &str,
@@ -1432,72 +1435,49 @@ fn pg_grant(
     pg: &PgShown,
 ) -> String {
     let transport = clean(&pg.transport, MAX_RULE_PIECE);
-    let databases = pg
+    let databases: Vec<String> = pg
         .databases
         .iter()
         .map(|d| clean(d, MAX_RULE_PIECE))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let words = words.map(|w| clean(w, MAX_RULE_PIECE));
-    let mut text = match lang {
-        Lang::En => {
-            let who = match &words {
-                Some(w) => format!(
-                    "approve the pending agent {agent} (words: {w}) as your credential proxy and let it"
-                ),
-                None => format!("let your credential proxy {agent}"),
-            };
-            format!(
-                "{who} use {item} as a Postgres login to {transport}, database {databases}: reads allowed; writes, schema changes, admin and unknown statements {}",
-                if pg.read_only {
-                    "refused"
-                } else {
-                    "asking you first for each"
-                }
-            )
-        }
-        Lang::Es => {
-            let who = match &words {
-                Some(w) => format!(
-                    "aprobar el agente pendiente {agent} (palabras: {w}) como tu proxy de credenciales y dejar que"
-                ),
-                None => format!("dejar que tu proxy de credenciales {agent}"),
-            };
-            format!(
-                "{who} use {item} para entrar a Postgres en {transport}, base de datos {databases}: las lecturas pasan; las escrituras, los cambios de esquema, lo administrativo y lo que no reconozca {}",
-                if pg.read_only {
-                    "se rechazan"
-                } else {
-                    "te preguntan antes, una por una"
-                }
-            )
-        }
+        .collect();
+    let target = match (databases.as_slice(), lang) {
+        ([], _) => transport,
+        ([one], _) => format!("{transport}/{one}"),
+        (many, Lang::En) => format!("{transport}, databases {}", many.join(", ")),
+        (many, Lang::Es) => format!("{transport}, bases de datos {}", many.join(", ")),
     };
+    let policy = match (pg.read_only, lang) {
+        (true, Lang::En) => "read-only",
+        (false, Lang::En) => "reads; ask the rest",
+        (true, Lang::Es) => "solo lectura",
+        (false, Lang::Es) => "lecturas; pregunta antes: lo demás",
+    };
+    let mut text = match lang {
+        Lang::En => format!(
+            "{} as Postgres {target} ({policy})",
+            grant_who(lang, agent, item, words)
+        ),
+        Lang::Es => format!(
+            "{} como Postgres {target} ({policy})",
+            grant_who(lang, agent, item, words)
+        ),
+    };
+    let mut extras = Vec::new();
     if pg.write_item {
-        text.push_str(match lang {
-            Lang::En => ". Approved writes run as a second item's role",
-            Lang::Es => ". Las escrituras aprobadas corren con el rol de un segundo elemento",
+        extras.push(match lang {
+            Lang::En => "approved writes run as a second item's role".to_owned(),
+            Lang::Es => "las escrituras aprobadas usan el rol de un segundo elemento".to_owned(),
         });
     }
-    text.push_str(match lang {
-        Lang::En => {
-            ". The agent never sees the password, and reads see every row the role can read"
-        }
-        Lang::Es => {
-            ". El agente nunca ve la contraseña, y las lecturas ven cada fila que el rol puede leer"
-        }
-    });
     if pg.first {
-        text.push_str(match lang {
-            Lang::En => ". This turns your account's Postgres guard on: devices and klav-proxy without the latest Klav fail their approvals and log checks",
-            Lang::Es => ". Esto enciende la protección de Postgres de tu cuenta: los dispositivos y el klav-proxy sin la última versión de Klav fallan al cargar aprobaciones y al verificar el registro",
-        });
+        extras.push(switch_on(lang, Switch::PgGuard));
     }
     if first_on_account {
-        text.push_str(match lang {
-            Lang::En => ". Devices without the latest Klav stop showing agents and requests",
-            Lang::Es => ". Los dispositivos sin la última versión de Klav dejan de mostrar agentes y solicitudes",
-        });
+        extras.push(older_apps(lang));
+    }
+    for extra in extras {
+        text.push_str("; ");
+        text.push_str(&extra);
     }
     text
 }
@@ -1518,20 +1498,19 @@ pub(crate) struct TunnelShown {
 }
 
 /// The tunnel part of a grant's dialog: hosts in full, a wildcard said
-/// in capitals (T287).
+/// in capitals (T287), the prefix, and allow or ask. What a wildcard
+/// matches is the sheet's to explain, in red.
 fn tunnel_part(lang: Lang, t: &TunnelShown) -> String {
     let mark = match lang {
         Lang::En => " (WILDCARD)",
         Lang::Es => " (COMODÍN)",
     };
-    let mut wild = false;
     let hosts: Vec<String> = t
         .hosts
         .iter()
         .map(|h| {
             let h = clean(h, MAX_RULE_PIECE);
             if h.starts_with("*.") {
-                wild = true;
                 format!("{h}{mark}")
             } else {
                 h
@@ -1539,39 +1518,64 @@ fn tunnel_part(lang: Lang, t: &TunnelShown) -> String {
         })
         .collect();
     let path = clean(&t.path, MAX_RULE_PIECE);
+    let under = match (path.as_str(), lang) {
+        ("" | "/", _) => String::new(),
+        (p, Lang::En) => format!(" under {p}"),
+        (p, Lang::Es) => format!(" bajo {p}"),
+    };
     let mut text = match lang {
         Lang::En => format!(
-            ". WebSocket tunnels to {} under {path}, {}",
+            "WebSocket tunnels to {}{under}, {}",
             hosts.join(", "),
-            if t.ask {
-                "asking you first for each"
-            } else {
-                "each one allowed"
-            }
+            if t.ask { "ask each" } else { "all allowed" }
         ),
         Lang::Es => format!(
-            ". Túneles WebSocket a {} bajo {path}, {}",
+            "túneles WebSocket a {}{under}, {}",
             hosts.join(", "),
             if t.ask {
-                "preguntándote antes por cada uno"
+                "pregunta antes"
             } else {
                 "todos permitidos"
             }
         ),
     };
-    if wild {
-        text.push_str(match lang {
-            Lang::En => ". Any name one label under a wildcard gets the token",
-            Lang::Es => ". Cualquier nombre un nivel debajo de un comodín recibe el token",
-        });
-    }
     if t.first {
-        text.push_str(match lang {
-            Lang::En => ". This turns your account's tunnels on: devices and klav-proxy without the latest Klav fail their approvals and log checks",
-            Lang::Es => ". Esto enciende los túneles de tu cuenta: los dispositivos y el klav-proxy sin la última versión de Klav fallan al cargar aprobaciones y al verificar el registro",
-        });
+        text.push_str("; ");
+        text.push_str(&switch_on(lang, Switch::Tunnels));
     }
     text
+}
+
+/// A one-way switch of the account a grant turns on. The sheet before
+/// the dialog says what older devices lose, and asks for the person's
+/// word (`--every-device-is-updated`).
+#[derive(Clone, Copy)]
+enum Switch {
+    McpGateway,
+    Tunnels,
+    PgGuard,
+}
+
+/// `enables the MCP gateway`: a switch a grant turns on, as a short tag.
+fn switch_on(lang: Lang, switch: Switch) -> String {
+    match (switch, lang) {
+        (Switch::McpGateway, Lang::En) => "enables the MCP gateway",
+        (Switch::McpGateway, Lang::Es) => "activa el gateway MCP",
+        (Switch::Tunnels, Lang::En) => "enables tunnels",
+        (Switch::Tunnels, Lang::Es) => "activa los túneles",
+        (Switch::PgGuard, Lang::En) => "enables the Postgres guard",
+        (Switch::PgGuard, Lang::Es) => "activa la protección de Postgres",
+    }
+    .to_owned()
+}
+
+/// What the account's first per-item grant costs older devices.
+fn older_apps(lang: Lang) -> String {
+    match lang {
+        Lang::En => "older Klav apps stop showing agents and requests",
+        Lang::Es => "las apps de Klav antiguas dejan de mostrar agentes y solicitudes",
+    }
+    .to_owned()
 }
 
 /// Most tool patterns of one effect the dialog names; the rest are
@@ -1594,61 +1598,48 @@ fn tools(list: &[String], lang: Lang) -> String {
     }
 }
 
-/// The tool part of an MCP grant's dialog.
-fn mcp_part(lang: Lang, mcp: &McpShown) -> String {
+/// The tool rules of an MCP grant's dialog: `all tools` when `*` is
+/// allowed (the other allowed patterns add nothing then), else the allowed
+/// patterns, then those asked for and those denied. Every tool no rule
+/// names is denied and hidden, which the sheet says.
+fn mcp_scope(lang: Lang, mcp: &McpShown) -> Vec<String> {
     let every = mcp.allow.iter().any(|p| p == "*");
     let mut parts = Vec::new();
     match lang {
         Lang::En => {
             if every {
-                parts.push("EVERY tool allowed".to_owned());
-            }
-            if !mcp.allow.is_empty() {
-                parts.push(format!("tools allowed: {}", tools(&mcp.allow, lang)));
+                parts.push("all tools".to_owned());
+            } else if !mcp.allow.is_empty() {
+                parts.push(format!("allow {}", tools(&mcp.allow, lang)));
             }
             if !mcp.ask.is_empty() {
-                parts.push(format!("asking you first for: {}", tools(&mcp.ask, lang)));
+                parts.push(format!("ask {}", tools(&mcp.ask, lang)));
             }
             if !mcp.deny.is_empty() {
-                parts.push(format!("denied: {}", tools(&mcp.deny, lang)));
+                parts.push(format!("deny {}", tools(&mcp.deny, lang)));
             }
-            let mut text = format!(
-                ". MCP server at {}; {}; every other tool is denied and hidden",
-                clean(&mcp.endpoint, MAX_RULE_PIECE),
-                parts.join("; ")
-            );
-            if mcp.first {
-                text.push_str(". This turns your account's MCP gateway on: devices and klav-proxy without the latest Klav fail their approvals and log checks");
+            if parts.is_empty() {
+                parts.push("no tools".to_owned());
             }
-            text
         }
         Lang::Es => {
             if every {
-                parts.push("TODAS las herramientas permitidas".to_owned());
-            }
-            if !mcp.allow.is_empty() {
-                parts.push(format!(
-                    "herramientas permitidas: {}",
-                    tools(&mcp.allow, lang)
-                ));
+                parts.push("todas las herramientas".to_owned());
+            } else if !mcp.allow.is_empty() {
+                parts.push(format!("permite: {}", tools(&mcp.allow, lang)));
             }
             if !mcp.ask.is_empty() {
-                parts.push(format!("preguntándote antes: {}", tools(&mcp.ask, lang)));
+                parts.push(format!("pregunta antes: {}", tools(&mcp.ask, lang)));
             }
             if !mcp.deny.is_empty() {
-                parts.push(format!("negadas: {}", tools(&mcp.deny, lang)));
+                parts.push(format!("niega: {}", tools(&mcp.deny, lang)));
             }
-            let mut text = format!(
-                ". Servidor MCP en {}; {}; cualquier otra herramienta queda negada y oculta",
-                clean(&mcp.endpoint, MAX_RULE_PIECE),
-                parts.join("; ")
-            );
-            if mcp.first {
-                text.push_str(". Esto enciende el gateway MCP de tu cuenta: los dispositivos y el klav-proxy sin la última versión de Klav fallan al cargar aprobaciones y al verificar el registro");
+            if parts.is_empty() {
+                parts.push("ninguna herramienta".to_owned());
             }
-            text
         }
     }
+    parts
 }
 
 /// What a proxy grant lets the proxy do with one credential.
@@ -1677,10 +1668,7 @@ impl ItemShown<'_> {
     /// `“GitHub” (github.com, in “Personal/Dev”)`.
     fn show(&self, lang: Lang) -> String {
         let title = name(self.title, lang);
-        let site = self
-            .site
-            .map(|s| tail(s, MAX_NAME))
-            .filter(|s| !s.is_empty());
+        let site = self.site();
         let place = (!self.place.trim().is_empty()).then(|| {
             let place = name(self.place, lang);
             match lang {
@@ -1694,6 +1682,23 @@ impl ItemShown<'_> {
         } else {
             format!("{title} ({})", parts.join(", "))
         }
+    }
+
+    /// `“GitHub” (github.com)`: a grant's dialog, which must fit the
+    /// system's narrow sheet. The `klav proxy grant` sheet and the apps'
+    /// sheet name the item's vault and project right before it.
+    fn short(&self, lang: Lang) -> String {
+        let title = name(self.title, lang);
+        match self.site() {
+            Some(site) => format!("{title} ({site})"),
+            None => title,
+        }
+    }
+
+    fn site(&self) -> Option<String> {
+        self.site
+            .map(|s| tail(s, MAX_NAME))
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -1740,37 +1745,76 @@ fn names(list: &[String], lang: Lang) -> String {
 /// puts on a grant, so `clean` never cuts one.
 const MAX_RULE_PIECE: usize = 128;
 
-/// What a grant or a revoke takes from sandbox issuers (none: nothing).
-/// A count, not names: the dialog stays bounded, and the CLI's preview
-/// names them and their profiles. It says "a profile" and not which: the
-/// count also holds the profiles of items that dropped out of the grant
-/// (purged or moved), which are not the one this request names.
+/// What a revoke takes from sandbox issuers (none: nothing). A count, not
+/// names: the dialog stays bounded, and the CLI's preview names them and
+/// their profiles. It says "a profile" and not which: the count also holds
+/// the profiles of items that dropped out of the grant (purged or moved),
+/// which are not the one this request names.
 fn issuers_lose(lang: Lang, n: usize) -> String {
     match (lang, n) {
         (_, 0) => String::new(),
-        (Lang::En, 1) => ". 1 sandbox issuer loses a profile".into(),
-        (Lang::En, n) => format!(". {n} sandbox issuers lose a profile"),
-        (Lang::Es, 1) => ". 1 emisor de sandboxes pierde un perfil".into(),
-        (Lang::Es, n) => format!(". {n} emisores de sandboxes pierden un perfil"),
+        (lang, n) => format!(". {}", issuers_losing(lang, n)),
     }
 }
 
-/// `. 2 sandbox issuers keep this profile, with these rules`: said
+/// `1 sandbox issuer loses a profile`, for `n` at least 1.
+fn issuers_losing(lang: Lang, n: usize) -> String {
+    match (lang, n) {
+        (Lang::En, 1) => "1 sandbox issuer loses a profile".into(),
+        (Lang::En, n) => format!("{n} sandbox issuers lose a profile"),
+        (Lang::Es, 1) => "1 emisor de sandboxes pierde un perfil".into(),
+        (Lang::Es, n) => format!("{n} emisores de sandboxes pierden un perfil"),
+    }
+}
+
+/// `2 sandbox issuers keep it with these rules`, for `n` at least 1: said
 /// whenever an issuer keeps the profile a grant writes, since a re-grant
 /// under the same name keeps them on it whatever its rules become.
-fn issuers_keep(lang: Lang, n: usize) -> String {
+fn issuers_keeping(lang: Lang, n: usize) -> String {
     match (lang, n) {
-        (_, 0) => String::new(),
-        (Lang::En, 1) => ". 1 sandbox issuer keeps this profile, with these rules".into(),
-        (Lang::En, n) => format!(". {n} sandbox issuers keep this profile, with these rules"),
-        (Lang::Es, 1) => ". 1 emisor de sandboxes conserva este perfil, con estas reglas".into(),
-        (Lang::Es, n) => {
-            format!(". {n} emisores de sandboxes conservan este perfil, con estas reglas")
-        }
+        (Lang::En, 1) => "1 sandbox issuer keeps it with these rules".into(),
+        (Lang::En, n) => format!("{n} sandbox issuers keep it with these rules"),
+        (Lang::Es, 1) => "1 emisor de sandboxes lo conserva con estas reglas".into(),
+        (Lang::Es, n) => format!("{n} emisores de sandboxes lo conservan con estas reglas"),
     }
 }
 
-/// The reason for a proxy grant: every host, method and path it signs.
+/// How a grant's dialog starts: `share “GitHub” via “klav-proxy”`, or,
+/// approving the pending proxy, its words first. `agent` and `item` are
+/// already cleaned and quoted.
+fn grant_who(lang: Lang, agent: &str, item: &str, words: Option<&str>) -> String {
+    match (words.map(|w| clean(w, MAX_RULE_PIECE)), lang) {
+        (Some(w), Lang::En) => format!("approve proxy {agent} (words: {w}) and share {item}"),
+        (Some(w), Lang::Es) => {
+            format!("aprobar el proxy {agent} (palabras: {w}) y compartir {item}")
+        }
+        (None, Lang::En) => format!("share {item} via {agent}"),
+        (None, Lang::Es) => format!("compartir {item} mediante {agent}"),
+    }
+}
+
+/// Where a grant sends the value: `api.example.com/v1` for one host and
+/// one path prefix, the host alone when a prefix is `/`, else `a.com,
+/// b.com under /v1, /v2`. `host` is already cleaned, with its port.
+fn destination(lang: Lang, host: &str, paths: &[String]) -> String {
+    let paths: Vec<String> = paths.iter().map(|p| clean(p, MAX_RULE_PIECE)).collect();
+    if paths.is_empty() || paths.iter().any(|p| p == "/") {
+        return host.to_owned();
+    }
+    match (paths.as_slice(), host.contains(", ")) {
+        ([one], false) if one.starts_with('/') => format!("{host}{one}"),
+        _ => match lang {
+            Lang::En => format!("{host} under {}", paths.join(", ")),
+            Lang::Es => format!("{host} bajo {}", paths.join(", ")),
+        },
+    }
+}
+
+/// The reason for a proxy grant, short enough for the system dialog (2–4
+/// lines): the item, the proxy, where the value goes, and what it may do
+/// there, with nothing the sheet before it already said at length. An MCP
+/// profile's only path is its endpoint and nothing asks by method there
+/// (`klav-client` refuses it), so it names its tools instead.
 #[allow(clippy::too_many_arguments)]
 fn proxy_grant(
     lang: Lang,
@@ -1779,7 +1823,7 @@ fn proxy_grant(
     rules: &ProxyRules<'_>,
     words: Option<&str>,
     first_on_account: bool,
-    (issuers_losing, issuers_keeping): (usize, usize),
+    (losing, keeping): (usize, usize),
     mcp: Option<&McpShown>,
     tunnel: Option<&TunnelShown>,
 ) -> String {
@@ -1793,88 +1837,81 @@ fn proxy_grant(
     if let Some(port) = rules.port {
         host.push_str(&format!(":{port}"));
     }
-    let header = rules.header.map(|h| clean(h, MAX_RULE_PIECE));
-    let field = rules.field.map(|f| lang.quote(&clean(f, MAX_RULE_PIECE)));
-    let mut how = String::new();
-    match lang {
-        Lang::En => {
-            if let Some(h) = &header {
-                how.push_str(&format!(", in header {h}"));
+    // An MCP profile whose HTTP rules reach only its endpoint, asking by
+    // no method: its methods say nothing the tool rules don't.
+    let mcp_endpoint_only = mcp
+        .filter(|m| rules.asked.is_empty() && matches!(rules.paths, [p] if p.trim() == m.endpoint));
+    let mut scope = Vec::new();
+    let to = match mcp_endpoint_only {
+        Some(m) => format!(
+            "MCP {}",
+            destination(lang, &host, std::slice::from_ref(&m.endpoint))
+        ),
+        None => {
+            if !rules.allowed.is_empty() {
+                scope.push(join(rules.allowed));
             }
-            if let Some(f) = &field {
-                how.push_str(&format!(", from field {f}"));
+            if !rules.asked.is_empty() {
+                scope.push(match lang {
+                    Lang::En => format!("ask {}", join(rules.asked)),
+                    Lang::Es => format!("pregunta antes: {}", join(rules.asked)),
+                });
             }
+            destination(lang, &host, rules.paths)
         }
-        Lang::Es => {
-            if let Some(h) = &header {
-                how.push_str(&format!(", en la cabecera {h}"));
-            }
-            if let Some(f) = &field {
-                how.push_str(&format!(", del campo {f}"));
-            }
+    };
+    if let Some(m) = mcp {
+        if mcp_endpoint_only.is_none() {
+            scope.push(format!("MCP {}", clean(&m.endpoint, MAX_RULE_PIECE)));
         }
+        scope.extend(mcp_scope(lang, m));
     }
-    let mut methods = Vec::new();
-    if !rules.allowed.is_empty() {
-        methods.push(join(rules.allowed));
-    }
-    if !rules.asked.is_empty() {
-        methods.push(match lang {
-            Lang::En => format!("asking you first for {}", join(rules.asked)),
-            Lang::Es => format!("preguntándote antes para {}", join(rules.asked)),
+    if let Some(h) = rules.header {
+        let h = clean(h, MAX_RULE_PIECE);
+        scope.push(match lang {
+            Lang::En => format!("header {h}"),
+            Lang::Es => format!("cabecera {h}"),
         });
     }
-    let methods = methods.join("; ");
-    let paths = join(rules.paths);
-    let words = words.map(|w| clean(w, MAX_RULE_PIECE));
-    match lang {
-        Lang::En => {
-            let who = match &words {
-                Some(w) => format!(
-                    "approve the pending agent {agent} (words: {w}) as your credential proxy and let it"
-                ),
-                None => format!("let your credential proxy {agent}"),
-            };
-            let mut text = format!("{who} use {item} with {host}{how}: {methods}, on {paths}");
-            if let Some(mcp) = mcp {
-                text.push_str(&mcp_part(lang, mcp));
-            }
-            if let Some(tunnel) = tunnel {
-                text.push_str(&tunnel_part(lang, tunnel));
-            }
-            text.push_str(". The agent never sees its value");
-            text.push_str(&issuers_lose(lang, issuers_losing));
-            text.push_str(&issuers_keep(lang, issuers_keeping));
-            if first_on_account {
-                text.push_str(". Devices without the latest Klav stop showing agents and requests");
-            }
-            text
-        }
-        Lang::Es => {
-            let who = match &words {
-                Some(w) => format!(
-                    "aprobar el agente pendiente {agent} (palabras: {w}) como tu proxy de credenciales y dejar que"
-                ),
-                None => format!("dejar que tu proxy de credenciales {agent}"),
-            };
-            let mut text = format!("{who} use {item} con {host}{how}: {methods}, en {paths}");
-            if let Some(mcp) = mcp {
-                text.push_str(&mcp_part(lang, mcp));
-            }
-            if let Some(tunnel) = tunnel {
-                text.push_str(&tunnel_part(lang, tunnel));
-            }
-            text.push_str(". El agente nunca ve su valor");
-            text.push_str(&issuers_lose(lang, issuers_losing));
-            text.push_str(&issuers_keep(lang, issuers_keeping));
-            if first_on_account {
-                text.push_str(
-                    ". Los dispositivos sin la última versión de Klav dejan de mostrar agentes y solicitudes",
-                );
-            }
-            text
-        }
+    if let Some(f) = rules.field {
+        let f = lang.quote(&clean(f, MAX_RULE_PIECE));
+        scope.push(match lang {
+            Lang::En => format!("field {f}"),
+            Lang::Es => format!("campo {f}"),
+        });
     }
+    let mut text = grant_who(lang, agent, item, words);
+    if !host.is_empty() {
+        text.push_str(match lang {
+            Lang::En => " to ",
+            Lang::Es => " con ",
+        });
+        text.push_str(&to);
+    }
+    if !scope.is_empty() {
+        text.push_str(&format!(" ({})", scope.join("; ")));
+    }
+    let mut extras = Vec::new();
+    if let Some(t) = tunnel {
+        extras.push(tunnel_part(lang, t));
+    }
+    if mcp.is_some_and(|m| m.first) {
+        extras.push(switch_on(lang, Switch::McpGateway));
+    }
+    if losing > 0 {
+        extras.push(issuers_losing(lang, losing));
+    }
+    if keeping > 0 {
+        extras.push(issuers_keeping(lang, keeping));
+    }
+    if first_on_account {
+        extras.push(older_apps(lang));
+    }
+    for extra in extras {
+        text.push_str("; ");
+        text.push_str(&extra);
+    }
+    text
 }
 
 /// What an issuer may ask the proxy for.
@@ -1896,7 +1933,7 @@ fn duration(secs: u64) -> String {
 }
 
 /// The reason for `klav proxy issuer add`: every profile and limit it
-/// signs, and the proxy's address.
+/// signs, and the proxy's address, in as few words as hold them.
 fn issuer_add(
     lang: Lang,
     issuer: &str,
@@ -1916,56 +1953,45 @@ fn issuer_add(
     let ttl = duration(limits.max_ttl_secs);
     let live = limits.max_live;
     let words = words.map(|w| clean(w, MAX_RULE_PIECE));
-    match lang {
-        Lang::En => {
-            let who = match &words {
-                Some(w) => format!("approve the pending agent {issuer} (words: {w}) and let it"),
-                None => format!("let {issuer}"),
-            };
-            let mut text = format!(
-                "{who} start sandboxes through your credential proxy {proxy} at {address}: profiles {profiles}, up to {live} at once, each for at most {ttl}"
-            );
-            if inject_ask {
-                text.push_str(". Each `inject` of it will ask you first");
-            }
-            match limits.secret_requests {
-                Some(true) => text.push_str(". Its sandboxes may ask you for secrets"),
-                Some(false) => text.push_str(". Its sandboxes can no longer ask you for secrets"),
-                None => {}
-            }
-            if first_on_account {
-                text.push_str(
-                    ". Devices and proxies without the latest Klav stop working with agents",
-                );
-            }
-            text
-        }
-        Lang::Es => {
-            let who = match &words {
-                Some(w) => {
-                    format!("aprobar el agente pendiente {issuer} (palabras: {w}) y dejar que")
-                }
-                None => format!("dejar que {issuer}"),
-            };
-            let mut text = format!(
-                "{who} cree sandboxes con tu proxy de credenciales {proxy} en {address}: perfiles {profiles}, hasta {live} a la vez, cada uno por {ttl} como mucho"
-            );
-            if inject_ask {
-                text.push_str(". Cada `inject` suyo te preguntará antes");
-            }
-            match limits.secret_requests {
-                Some(true) => text.push_str(". Sus sandboxes podrán pedirte secretos"),
-                Some(false) => text.push_str(". Sus sandboxes ya no podrán pedirte secretos"),
-                None => {}
-            }
-            if first_on_account {
-                text.push_str(
-                    ". Los dispositivos y proxies sin la última versión de Klav dejan de funcionar con agentes",
-                );
-            }
-            text
-        }
+    let mut text = match (lang, &words) {
+        (Lang::En, Some(w)) => format!(
+            "approve {issuer} (words: {w}) to start sandboxes via {proxy} at {address} (profiles {profiles}; up to {live} at once, {ttl} each)"
+        ),
+        (Lang::En, None) => format!(
+            "let {issuer} start sandboxes via {proxy} at {address} (profiles {profiles}; up to {live} at once, {ttl} each)"
+        ),
+        (Lang::Es, Some(w)) => format!(
+            "aprobar a {issuer} (palabras: {w}) para crear sandboxes mediante {proxy} en {address} (perfiles {profiles}; hasta {live} a la vez, {ttl} cada uno)"
+        ),
+        (Lang::Es, None) => format!(
+            "dejar que {issuer} cree sandboxes mediante {proxy} en {address} (perfiles {profiles}; hasta {live} a la vez, {ttl} cada uno)"
+        ),
+    };
+    let mut extras = Vec::new();
+    if inject_ask {
+        extras.push(match lang {
+            Lang::En => "each `inject` asks first",
+            Lang::Es => "cada `inject` pregunta antes",
+        });
     }
+    match (limits.secret_requests, lang) {
+        (Some(true), Lang::En) => extras.push("its sandboxes may ask you for secrets"),
+        (Some(false), Lang::En) => extras.push("its sandboxes can no longer ask for secrets"),
+        (Some(true), Lang::Es) => extras.push("sus sandboxes podrán pedirte secretos"),
+        (Some(false), Lang::Es) => extras.push("sus sandboxes ya no podrán pedirte secretos"),
+        (None, _) => {}
+    }
+    if first_on_account {
+        extras.push(match lang {
+            Lang::En => "older Klav apps and proxies stop working with agents",
+            Lang::Es => "las apps y proxies de Klav antiguos dejan de funcionar con agentes",
+        });
+    }
+    for extra in extras {
+        text.push_str("; ");
+        text.push_str(extra);
+    }
+    text
 }
 
 /// A name from outside, cleaned and between quotes.
@@ -2595,7 +2621,7 @@ mod tests {
         let narrow = grant(nf, &get, &[], &v1, None, false);
         assert_eq!(
             narrow.reason(Lang::Es, Some(Source::Terminal)),
-            "dejar que tu proxy de credenciales «klav-proxy» use «Northflank» (en «Personal/Infra») con api.northflank.com: GET, en /v1/projects. El agente nunca ve su valor (desde la terminal)"
+            "compartir «Northflank» mediante «klav-proxy» con api.northflank.com/v1/projects (GET) (desde la terminal)"
         );
         let methods = ["GET".to_owned(), "POST".to_owned()];
         let asked = ["DELETE".to_owned(), "PATCH".to_owned()];
@@ -2603,7 +2629,7 @@ mod tests {
         let wide = grant(nf, &methods, &asked, &paths, None, false);
         assert_eq!(
             wide.reason(Lang::En, None),
-            "let your credential proxy “klav-proxy” use “Northflank” (in “Personal/Infra”) with api.northflank.com: GET, POST; asking you first for DELETE, PATCH, on /v1, /v2/graphql, /. The agent never sees its value"
+            "share “Northflank” via “klav-proxy” to api.northflank.com (GET, POST; ask DELETE, PATCH)"
         );
         assert_ne!(narrow.reason(Lang::En, None), wide.reason(Lang::En, None));
         // A login shows its site; a port, header and field that are not
@@ -2633,11 +2659,11 @@ mod tests {
         };
         assert_eq!(
             unusual.reason(Lang::En, None),
-            "let your credential proxy “klav-proxy” use “GitHub” (github.com, in “Personal/Dev”) with api.github.com:8443, in header x-api-key, from field “token”: GET, on /v1/projects. The agent never sees its value"
+            "share “GitHub” (github.com) via “klav-proxy” to api.github.com:8443/v1/projects (GET; header x-api-key; field “token”)"
         );
         assert_eq!(
             unusual.reason(Lang::Es, None),
-            "dejar que tu proxy de credenciales «klav-proxy» use «GitHub» (github.com, en «Personal/Dev») con api.github.com:8443, en la cabecera x-api-key, del campo «token»: GET, en /v1/projects. El agente nunca ve su valor"
+            "compartir «GitHub» (github.com) mediante «klav-proxy» con api.github.com:8443/v1/projects (GET; cabecera x-api-key; campo «token»)"
         );
         // A long site keeps its end, which names it.
         let long = ItemShown {
@@ -2662,11 +2688,11 @@ mod tests {
         );
         assert_eq!(
             first.reason(Lang::En, None),
-            "approve the pending agent “klav-proxy” (words: acid bird cove dune echo fern) as your credential proxy and let it use “Northflank” (in “Personal/Infra”) with api.northflank.com: GET, on /v1/projects. The agent never sees its value. Devices without the latest Klav stop showing agents and requests"
+            "approve proxy “klav-proxy” (words: acid bird cove dune echo fern) and share “Northflank” to api.northflank.com/v1/projects (GET); older Klav apps stop showing agents and requests"
         );
         assert_eq!(
             first.reason(Lang::Es, None),
-            "aprobar el agente pendiente «klav-proxy» (palabras: acid bird cove dune echo fern) como tu proxy de credenciales y dejar que use «Northflank» (en «Personal/Infra») con api.northflank.com: GET, en /v1/projects. El agente nunca ve su valor. Los dispositivos sin la última versión de Klav dejan de mostrar agentes y solicitudes"
+            "aprobar el proxy «klav-proxy» (palabras: acid bird cove dune echo fern) y compartir «Northflank» con api.northflank.com/v1/projects (GET); las apps de Klav antiguas dejan de mostrar agentes y solicitudes"
         );
         // An issuer: every profile and limit, the address, and the words
         // of a pending one.
@@ -2685,7 +2711,7 @@ mod tests {
         };
         assert_eq!(
             issuer.reason(Lang::En, None),
-            "approve the pending agent “t3-code” (words: acid bird cove dune echo fern) and let it start sandboxes through your credential proxy “klav-proxy” at tls://proxy.example.com:8443: profiles northflank, maple, up to 3 at once, each for at most 8 h. Each `inject` of it will ask you first"
+            "approve “t3-code” (words: acid bird cove dune echo fern) to start sandboxes via “klav-proxy” at tls://proxy.example.com:8443 (profiles northflank, maple; up to 3 at once, 8 h each); each `inject` asks first"
         );
         let narrow = ["maple".to_owned()];
         let active = Prompt::ProxyIssuerAdd {
@@ -2702,7 +2728,7 @@ mod tests {
         };
         assert_eq!(
             active.reason(Lang::Es, None),
-            "dejar que «t3-code» cree sandboxes con tu proxy de credenciales «klav-proxy» en tls://proxy.example.com:8443: perfiles maple, hasta 1 a la vez, cada uno por 90 min como mucho. Sus sandboxes podrán pedirte secretos. Los dispositivos y proxies sin la última versión de Klav dejan de funcionar con agentes"
+            "dejar que «t3-code» cree sandboxes mediante «klav-proxy» en tls://proxy.example.com:8443 (perfiles maple; hasta 1 a la vez, 90 min cada uno); sus sandboxes podrán pedirte secretos; las apps y proxies de Klav antiguos dejan de funcionar con agentes"
         );
         assert_eq!(
             Prompt::ProxyIssuerRemove {
@@ -2808,7 +2834,7 @@ mod tests {
         };
         assert_eq!(
             prompt(&pg).reason(Lang::En, None),
-            "let your credential proxy “klav-proxy” use “App DB” (in “Personal/Infra”) as a Postgres login to db.example.com:5432, database app: reads allowed; writes, schema changes, admin and unknown statements asking you first for each. The agent never sees the password, and reads see every row the role can read. This turns your account's Postgres guard on: devices and klav-proxy without the latest Klav fail their approvals and log checks"
+            "share “App DB” via “klav-proxy” as Postgres db.example.com:5432/app (reads; ask the rest); enables the Postgres guard"
         );
         let ro = PgShown {
             read_only: true,
@@ -2818,8 +2844,243 @@ mod tests {
         };
         assert_eq!(
             prompt(&ro).reason(Lang::Es, None),
-            "dejar que tu proxy de credenciales «klav-proxy» use «App DB» (en «Personal/Infra») para entrar a Postgres en db.example.com:5432, base de datos app: las lecturas pasan; las escrituras, los cambios de esquema, lo administrativo y lo que no reconozca se rechazan. Las escrituras aprobadas corren con el rol de un segundo elemento. El agente nunca ve la contraseña, y las lecturas ven cada fila que el rol puede leer"
+            "compartir «App DB» mediante «klav-proxy» como Postgres db.example.com:5432/app (solo lectura); las escrituras aprobadas usan el rol de un segundo elemento"
         );
+    }
+
+    /// A grant with every field set to `None` but the ones named, for
+    /// the concise-dialog tests.
+    fn plain_grant<'a>(
+        item: ItemShown<'a>,
+        host: &'a str,
+        allowed: &'a [String],
+        asked: &'a [String],
+        paths: &'a [String],
+    ) -> Prompt<'a> {
+        Prompt::ProxyGrant {
+            agent: "klav-cloud-proxy",
+            item,
+            host,
+            port: None,
+            header: None,
+            field: None,
+            allowed,
+            asked,
+            paths,
+            words: None,
+            first_on_account: false,
+            issuers_losing: 0,
+            issuers_keeping: 0,
+            mcp: None,
+            tunnel: None,
+            pg: None,
+        }
+    }
+
+    /// `base` with these MCP, tunnel and Postgres parts.
+    fn with_parts<'a>(
+        base: Prompt<'a>,
+        m: Option<&'a McpShown>,
+        t: Option<&'a TunnelShown>,
+        p: Option<&'a PgShown>,
+    ) -> Prompt<'a> {
+        let mut base = base;
+        if let Prompt::ProxyGrant {
+            mcp, tunnel, pg, ..
+        } = &mut base
+        {
+            (*mcp, *tunnel, *pg) = (m, t, p);
+        }
+        base
+    }
+
+    /// The MCP grant Omar saw as a 17-line wall in the Touch ID sheet: it
+    /// names the endpoint once, `all tools` once, the patterns that ask,
+    /// and none of the HTTP methods an MCP profile always carries.
+    #[test]
+    fn an_mcp_grant_is_short_and_says_its_tools_once() {
+        let item = ItemShown {
+            title: "Zenith Horizon MCP Key",
+            place: "Personal/General",
+            site: None,
+        };
+        let methods = ["DELETE".to_owned(), "GET".to_owned(), "POST".to_owned()];
+        let endpoint = ["/mcp".to_owned()];
+        let mcp = McpShown {
+            endpoint: "/mcp".into(),
+            allow: vec!["*".into()],
+            ask: vec!["create_*".into(), "update_*".into(), "delete_*".into()],
+            deny: Vec::new(),
+            first: false,
+        };
+        let base = plain_grant(item, "zenith.decodelabs.ai", &methods, &[], &endpoint);
+        let prompt = |m| with_parts(base, Some(m), None, None);
+        assert_eq!(
+            prompt(&mcp).reason(Lang::En, Some(Source::Terminal)),
+            "share “Zenith Horizon MCP Key” via “klav-cloud-proxy” to MCP zenith.decodelabs.ai/mcp (all tools; ask create_*, update_*, delete_*) (from the terminal)"
+        );
+        assert_eq!(
+            prompt(&mcp).reason(Lang::Es, Some(Source::Terminal)),
+            "compartir «Zenith Horizon MCP Key» mediante «klav-cloud-proxy» con MCP zenith.decodelabs.ai/mcp (todas las herramientas; pregunta antes: create_*, update_*, delete_*) (desde la terminal)"
+        );
+        // Without `*`: the allowed patterns, then asked and denied, and the
+        // switch as a short tag.
+        let narrow = McpShown {
+            allow: vec!["get_*".into(), "list_*".into()],
+            ask: vec!["delete_*".into()],
+            deny: vec!["create_api_key".into()],
+            first: true,
+            ..mcp.clone()
+        };
+        assert_eq!(
+            prompt(&narrow).reason(Lang::En, None),
+            "share “Zenith Horizon MCP Key” via “klav-cloud-proxy” to MCP zenith.decodelabs.ai/mcp (allow get_*, list_*; ask delete_*; deny create_api_key); enables the MCP gateway"
+        );
+        assert_eq!(
+            prompt(&narrow).reason(Lang::Es, None),
+            "compartir «Zenith Horizon MCP Key» mediante «klav-cloud-proxy» con MCP zenith.decodelabs.ai/mcp (permite: get_*, list_*; pregunta antes: delete_*; niega: create_api_key); activa el gateway MCP"
+        );
+        // Nothing of the old wall is left.
+        for lang in [Lang::En, Lang::Es] {
+            let text = prompt(&mcp).reason(lang, Some(Source::Terminal));
+            for gone in [
+                "DELETE",
+                "POST",
+                "Personal/General",
+                "hidden",
+                "oculta",
+                "never",
+                "nunca",
+            ] {
+                assert!(!text.contains(gone), "{gone}: {text}");
+            }
+            assert_eq!(text.matches("/mcp").count(), 1, "{text}");
+            assert_eq!(text.matches('*').count(), 3, "{text}");
+        }
+        // An MCP profile whose HTTP rules reach past its endpoint (which
+        // `klav-client` refuses) still shows its methods and paths.
+        let wide = ["/".to_owned()];
+        let odd = with_parts(
+            plain_grant(item, "zenith.decodelabs.ai", &methods, &[], &wide),
+            Some(&mcp),
+            None,
+            None,
+        );
+        assert_eq!(
+            odd.reason(Lang::En, None),
+            "share “Zenith Horizon MCP Key” via “klav-cloud-proxy” to zenith.decodelabs.ai (DELETE, GET, POST; MCP /mcp; all tools; ask create_*, update_*, delete_*)"
+        );
+    }
+
+    /// The everyday grants fit the system's narrow sheet: each of the
+    /// HTTP, MCP, tunnel and Postgres forms, with its account switch and
+    /// the longest source, stays within 230 characters in both languages
+    /// (the old ones ran past 400). The longest is an HTTP grant with
+    /// tunnels in Spanish.
+    #[test]
+    fn everyday_grants_stay_short() {
+        let item = ItemShown {
+            title: "Northflank",
+            place: "Personal/General",
+            site: None,
+        };
+        let methods = ["GET".to_owned(), "POST".to_owned()];
+        let asked = ["DELETE".to_owned()];
+        let root = ["/".to_owned()];
+        let mcp_methods = ["DELETE".to_owned(), "GET".to_owned(), "POST".to_owned()];
+        let endpoint = ["/mcp".to_owned()];
+        let mcp = McpShown {
+            endpoint: "/mcp".into(),
+            allow: vec!["*".into()],
+            ask: vec!["create_*".into(), "update_*".into(), "delete_*".into()],
+            deny: Vec::new(),
+            first: true,
+        };
+        let tunnel = TunnelShown {
+            hosts: vec!["*.tunnel.northflank.com".into()],
+            path: "/".into(),
+            ask: true,
+            first: true,
+        };
+        let pg = PgShown {
+            transport: "Northflank horizon-stack/postgres".into(),
+            databases: vec!["_db".into()],
+            read_only: false,
+            write_item: false,
+            first: true,
+        };
+        let http = plain_grant(item, "api.northflank.com", &methods, &asked, &root);
+        let mcp_grant = with_parts(
+            plain_grant(item, "zenith.decodelabs.ai", &mcp_methods, &[], &endpoint),
+            Some(&mcp),
+            None,
+            None,
+        );
+        let tunnels = with_parts(http, None, Some(&tunnel), None);
+        let postgres = with_parts(plain_grant(item, "", &[], &[], &[]), None, None, Some(&pg));
+        for (what, prompt) in [
+            ("http", http),
+            ("mcp", mcp_grant),
+            ("tunnel", tunnels),
+            ("postgres", postgres),
+        ] {
+            let en = prompt.reason(Lang::En, Some(Source::Terminal));
+            let es = prompt.reason(Lang::Es, Some(Source::App));
+            for text in [&en, &es] {
+                let n = text.chars().count();
+                assert!(n <= 230, "{what}: {n} {text}");
+            }
+        }
+        assert_eq!(
+            http.reason(Lang::En, Some(Source::Terminal)),
+            "share “Northflank” via “klav-cloud-proxy” to api.northflank.com (GET, POST; ask DELETE) (from the terminal)"
+        );
+        assert_eq!(
+            tunnels.reason(Lang::En, None),
+            "share “Northflank” via “klav-cloud-proxy” to api.northflank.com (GET, POST; ask DELETE); WebSocket tunnels to *.tunnel.northflank.com (WILDCARD), ask each; enables tunnels"
+        );
+        assert_eq!(
+            postgres.reason(Lang::Es, None),
+            "compartir «Northflank» mediante «klav-cloud-proxy» como Postgres Northflank horizon-stack/postgres/_db (lecturas; pregunta antes: lo demás); activa la protección de Postgres"
+        );
+    }
+
+    /// Hosts, paths, a tunnel host and a Postgres transport from outside
+    /// are cleaned: no bidi override, zero-width or line break reaches the
+    /// dialog.
+    #[test]
+    fn grant_pieces_are_cleaned() {
+        let item = ItemShown {
+            title: "X\u{200B}",
+            place: "",
+            site: Some("ex\u{202E}ample.com"),
+        };
+        let get = ["GET".to_owned()];
+        let paths = ["/v1\n/admin".to_owned()];
+        let tunnel = TunnelShown {
+            hosts: vec!["*.t\u{202E}un.net".into()],
+            path: "/t\u{2066}".into(),
+            ask: false,
+            first: false,
+        };
+        let pg = PgShown {
+            transport: "db\u{202E}.example.com:5432".into(),
+            databases: vec!["a\nb".into()],
+            ..PgShown::default()
+        };
+        let base = plain_grant(item, "api.\u{202E}evil.com", &get, &[], &paths);
+        for prompt in [
+            base,
+            with_parts(base, None, Some(&tunnel), None),
+            with_parts(base, None, None, Some(&pg)),
+        ] {
+            for lang in [Lang::En, Lang::Es] {
+                let text = prompt.reason(lang, None);
+                for bad in ['\u{202E}', '\u{200B}', '\u{2066}', '\n'] {
+                    assert!(!text.contains(bad), "{text:?}");
+                }
+            }
+        }
     }
 
     /// The longest issuer dialog: a pending issuer, the account's first,
@@ -2860,7 +3121,7 @@ mod tests {
         }
         assert_eq!(
             (en.chars().count(), es.chars().count()),
-            (923, 957),
+            (830, 868),
             "the longest dialog"
         );
     }
@@ -2933,8 +3194,8 @@ mod tests {
                 prompt.reason(Lang::Es, Some(Source::App)).chars().count(),
             )
         };
-        assert_eq!(form(Some(&words), true, 0), (793, 832), "a pending proxy");
-        assert_eq!(form(None, false, usize::MAX), (749, 784), "with issuers");
+        assert_eq!(form(Some(&words), true, 0), (632, 673), "a pending proxy");
+        assert_eq!(form(None, false, usize::MAX), (615, 661), "with issuers");
     }
 
     /// A grant with tunnels names every tunnel host, the prefix and allow
@@ -2975,12 +3236,12 @@ mod tests {
         };
         let en = prompt.reason(Lang::En, None);
         assert!(
-            en.contains(". WebSocket tunnels to t1.example.net, *.example.org (WILDCARD) under /tunnel, asking you first for each. Any name one label under a wildcard gets the token. The agent never sees its value"),
+            en == "share “Northflank” via “klav-proxy” to api.northflank.com (GET); WebSocket tunnels to t1.example.net, *.example.org (WILDCARD) under /tunnel, ask each",
             "{en}"
         );
         let es = prompt.reason(Lang::Es, None);
         assert!(
-            es.contains(". Túneles WebSocket a t1.example.net, *.example.org (COMODÍN) bajo /tunnel, preguntándote antes por cada uno. Cualquier nombre un nivel debajo de un comodín recibe el token. El agente nunca ve su valor"),
+            es == "compartir «Northflank» mediante «klav-proxy» con api.northflank.com (GET); túneles WebSocket a t1.example.net, *.example.org (COMODÍN) bajo /tunnel, pregunta antes",
             "{es}"
         );
         let exact = TunnelShown {
@@ -3028,14 +3289,14 @@ mod tests {
         };
         let en = prompt.reason(Lang::En, None);
         assert!(
-            en.contains("under /tunnel, each one allowed. This turns your account's tunnels on"),
+            en.ends_with("under /tunnel, all allowed; enables tunnels"),
             "{en}"
         );
         assert!(!en.contains("WILDCARD") && !en.contains("wildcard"), "{en}");
         assert!(
             prompt
                 .reason(Lang::Es, None)
-                .contains("todos permitidos. Esto enciende los túneles")
+                .ends_with("todos permitidos; activa los túneles")
         );
         let once = Prompt::Tunnel {
             host: "t1.example.net",
@@ -3061,11 +3322,11 @@ mod tests {
         );
         assert_eq!(
             Prompt::ProxyTunnelsOn.reason(Lang::Es, None),
-            "activar los túneles WebSocket en tu cuenta, que las apps de Klav anteriores a ellos no saben leer"
+            "activar los túneles WebSocket en tu cuenta (las apps de Klav antiguas no los leen)"
         );
         assert_eq!(
             Prompt::PgGuardOn.reason(Lang::En, None),
-            "turn on the Postgres guard for your account, which Klav apps older than it can’t read"
+            "turn on the Postgres guard for your account (older Klav apps can’t read it)"
         );
     }
 
@@ -3149,7 +3410,7 @@ mod tests {
                 tunnel_part(Lang::En, &t).chars().count(),
                 tunnel_part(Lang::Es, &t).chars().count()
             ),
-            (577, 629)
+            (401, 404)
         );
     }
 
@@ -3181,33 +3442,34 @@ mod tests {
             tunnel: None,
             pg: None,
         };
-        let base_en = "let your credential proxy “klav-proxy” use “Northflank” (in “Personal/Infra”) with api.northflank.com: GET, on /v1. The agent never sees its value";
-        let base_es = "dejar que tu proxy de credenciales «klav-proxy» use «Northflank» (en «Personal/Infra») con api.northflank.com: GET, en /v1. El agente nunca ve su valor";
+        let base_en = "share “Northflank” via “klav-proxy” to api.northflank.com/v1 (GET)";
+        let base_es =
+            "compartir «Northflank» mediante «klav-proxy» con api.northflank.com/v1 (GET)";
         for (losing, keeping, en, es) in [
             (0, 0, "", ""),
             (
                 1,
                 0,
-                ". 1 sandbox issuer loses a profile",
-                ". 1 emisor de sandboxes pierde un perfil",
+                "; 1 sandbox issuer loses a profile",
+                "; 1 emisor de sandboxes pierde un perfil",
             ),
             (
                 3,
                 0,
-                ". 3 sandbox issuers lose a profile",
-                ". 3 emisores de sandboxes pierden un perfil",
+                "; 3 sandbox issuers lose a profile",
+                "; 3 emisores de sandboxes pierden un perfil",
             ),
             (
                 0,
                 1,
-                ". 1 sandbox issuer keeps this profile, with these rules",
-                ". 1 emisor de sandboxes conserva este perfil, con estas reglas",
+                "; 1 sandbox issuer keeps it with these rules",
+                "; 1 emisor de sandboxes lo conserva con estas reglas",
             ),
             (
                 1,
                 2,
-                ". 1 sandbox issuer loses a profile. 2 sandbox issuers keep this profile, with these rules",
-                ". 1 emisor de sandboxes pierde un perfil. 2 emisores de sandboxes conservan este perfil, con estas reglas",
+                "; 1 sandbox issuer loses a profile; 2 sandbox issuers keep it with these rules",
+                "; 1 emisor de sandboxes pierde un perfil; 2 emisores de sandboxes lo conservan con estas reglas",
             ),
         ] {
             let prompt = grant(losing, keeping);
@@ -3419,11 +3681,11 @@ mod tests {
         };
         assert_eq!(
             prompt.reason(Lang::En, Some(Source::Terminal)),
-            "save “Stripe” and let your credential proxy send it to api.stripe.com (asked by “claude-code”) (from the terminal)"
+            "save “Stripe” and share it via your proxy with api.stripe.com (asked by “claude-code”) (from the terminal)"
         );
         assert_eq!(
             prompt.reason(Lang::Es, Some(Source::App)),
-            "guardar «Stripe» y dejar que tu proxy de credenciales lo envíe a api.stripe.com (pedido por «claude-code») (desde la app de Klav)"
+            "guardar «Stripe» y compartirlo mediante tu proxy con api.stripe.com (pedido por «claude-code») (desde la app de Klav)"
         );
         // ADR 0053 §5: attaching names the sandbox (its label from the
         // verified log), cleaned like every outside text.
@@ -3435,15 +3697,15 @@ mod tests {
         };
         assert_eq!(
             attach.reason(Lang::En, None),
-            "save “Maple” and let your credential proxy send it to api.maple.dev, for the sandbox “ci-runner” too, from now until it ends (asked by “klav-proxy”)"
+            "save “Maple” and share it via your proxy with api.maple.dev, also for sandbox “ci-runner” until it ends (asked by “klav-proxy”)"
         );
         assert_eq!(
             attach.reason(Lang::Es, None),
-            "guardar «Maple» y dejar que tu proxy de credenciales lo envíe a api.maple.dev, también para el sandbox «ci-runner», desde ahora y hasta que termine (pedido por «klav-proxy»)"
+            "guardar «Maple» y compartirlo mediante tu proxy con api.maple.dev, también para el sandbox «ci-runner» hasta que termine (pedido por «klav-proxy»)"
         );
         assert_eq!(
             Prompt::SandboxSecretRequestsOn.reason(Lang::En, None),
-            "turn on secret requests from sandboxes for your account, which Klav apps older than them can’t read"
+            "turn on secret requests from sandboxes for your account (older Klav apps can’t read them)"
         );
         assert_eq!(
             Prompt::IssuerSecretRequestsOff {
