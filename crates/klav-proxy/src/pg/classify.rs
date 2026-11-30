@@ -308,6 +308,59 @@ pub fn classify(sql: &str) -> Classification {
     out
 }
 
+/// What a text holding transaction control does to a transaction block,
+/// for the per-transaction mode of Layer A (ADR 0052 §9.3): only a text
+/// that is exactly one such statement gets a kind other than
+/// [`TxnControl::Other`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TxnControl {
+    /// `BEGIN` or `START TRANSACTION`, alone.
+    Begin,
+    /// `COMMIT`, `END` or `ROLLBACK` (without `AND CHAIN`), alone.
+    End,
+    /// `SAVEPOINT`, `RELEASE` or `ROLLBACK TO`, alone.
+    Savepoint,
+    /// Anything else: several statements, `AND CHAIN` (whose new
+    /// transaction keeps read-only but drops `SET LOCAL`), two-phase
+    /// commit, `ABORT`, or a text that does not lex.
+    Other,
+}
+
+/// The kind of a statement text's transaction control (see
+/// [`TxnControl`]). Callers ask only for texts whose classification says
+/// `transaction_control`.
+pub(crate) fn txn_control(sql: &[u8]) -> TxnControl {
+    let Ok(sql) = std::str::from_utf8(sql) else {
+        return TxnControl::Other;
+    };
+    let Ok(toks) = lex(sql) else {
+        return TxnControl::Other;
+    };
+    let mut parts = toks.split(|t| *t == Tok::Semi).filter(|s| !s.is_empty());
+    let (Some(t), None) = (parts.next(), parts.next()) else {
+        return TxnControl::Other;
+    };
+    // `AND NO CHAIN` is the default; `AND CHAIN` is not.
+    let chains =
+        (0..t.len()).any(|i| is_word(t.get(i), "chain") && !(i > 0 && is_word(t.get(i - 1), "no")));
+    match word(t.first()) {
+        Some("begin") => TxnControl::Begin,
+        Some("start") if is_word(t.get(1), "transaction") => TxnControl::Begin,
+        Some("savepoint" | "release") => TxnControl::Savepoint,
+        Some("rollback") if is_word(t.get(1), "to") => TxnControl::Savepoint,
+        Some("rollback")
+            if matches!(word(t.get(1)), Some("work" | "transaction"))
+                && is_word(t.get(2), "to") =>
+        {
+            TxnControl::Savepoint
+        }
+        Some("commit" | "end" | "rollback") if !chains && !is_word(t.get(1), "prepared") => {
+            TxnControl::End
+        }
+        _ => TxnControl::Other,
+    }
+}
+
 /// For each `(`, the index of its `)` (and the reverse); `None` when they
 /// don't balance within each statement. `usize::MAX` for other tokens.
 fn match_parens(toks: &[Tok]) -> Option<Vec<usize>> {
