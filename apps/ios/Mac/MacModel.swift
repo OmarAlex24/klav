@@ -110,6 +110,8 @@ enum PromptHost: Equatable {
     case mcpGatewaySheet
     /// «Share a credential…» (ADR 0036 §2, §7).
     case shareCredentialSheet
+    /// «Manage sandbox profiles…» (ADR 0036 §4).
+    case issuerSheet
 }
 
 /// Resumes a value's caller once, whether the password window answers or
@@ -203,6 +205,8 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Cloud's row: «Share a credential…» in Development › Sandboxes.
     @Published var credentialProxy: CredentialProxyInfo?
     @Published var sharingCredential = false
+    /// «Manage sandbox profiles…» open on this issuer (ADR 0036 §4).
+    @Published var managingIssuer: IssuerProfilesRequest?
     /// When `sandboxList` was read, by this Mac's clock (Unix ms): the
     /// heartbeat's age grows from it, and the footer says it.
     @Published var sandboxListReadMs: Int64 = 0
@@ -500,6 +504,7 @@ final class MacModel: ObservableObject, RequestsModel {
         if changingGrant != nil { changingGrant = nil }
         if revokingAllSandboxes { revokingAllSandboxes = false }
         if sharingCredential { sharingCredential = false }
+        if managingIssuer != nil { managingIssuer = nil }
         if turningOnMcpGateway { turningOnMcpGateway = false }
         revokeAllFor = nil
         if let request = revoking {

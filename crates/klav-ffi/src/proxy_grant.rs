@@ -25,6 +25,7 @@ use klav_core::policy::Effect;
 use klav_proto::agent::AgentStatus;
 
 use crate::hosted::HostedProxyInfo;
+use crate::proxy_issuer::ProxyIssuerRowInfo;
 
 /// How a credential goes through the proxy, as the sheet fills it in: a
 /// preset's, or the person's own. Becomes a [`ProxyCredentialSpec`] with
@@ -373,6 +374,10 @@ pub struct CredentialProxyInfo {
     /// while `hosted` is verified).
     pub can_share: bool,
     pub credentials: Vec<ProxyCredentialRowInfo>,
+    /// The sandbox issuers of the proxy's verified grant (ADR 0036 §4):
+    /// empty when it names none or is not known.
+    #[uniffi(default = [])]
+    pub issuers: Vec<ProxyIssuerRowInfo>,
     /// Klav Cloud's row, as `hosted_proxy` gives it.
     pub hosted: HostedProxyInfo,
 }
@@ -413,6 +418,13 @@ pub(crate) fn credential_proxy_info(
                 upstream: c.profile.as_ref().map(|p| p.upstream.clone()),
                 tunnel_hosts: tunnel_host_infos(c.profile.as_ref()),
             })
+            .collect(),
+        issuers: status
+            .issuers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(crate::proxy_issuer::row_info)
             .collect(),
         hosted,
     }

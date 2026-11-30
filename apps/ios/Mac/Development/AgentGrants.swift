@@ -488,8 +488,7 @@ enum GrantWords {
         case .proxy:
             return (String(localized: "This is the credential proxy’s grant. Share credentials with it from Development › Sandboxes; the terminal changes the rest."), "klav proxy")
         case .issuer:
-            return (String(localized: "This agent starts sandboxes, and its grant carries the proxy’s address. The terminal changes it."),
-                    "klav proxy issuer add \(agent)")
+            return (String(localized: "This agent starts sandboxes, and its grant carries the proxy’s address. Manage its sandbox profiles above."), nil)
         case .unreadable:
             return (String(localized: "This Mac can’t read this grant whole, so it doesn’t change it. Update Klav."), nil)
         case .olderKlavd:

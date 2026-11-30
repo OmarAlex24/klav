@@ -59,7 +59,7 @@ struct AgentPage: View {
                             } else if let grantProblem {
                                 Notice(text: grantProblem).padding(.top, 28)
                             }
-                            actions(agent.agent, grant: grant)
+                            actions(agent.agent, issuer: agent.role == .sandboxIssuer, grant: grant)
                                 .padding(.top, 20)
                         }
                     } else if let problem {
@@ -74,6 +74,12 @@ struct AgentPage: View {
         }
         .task(id: model.generation) { await load() }
         .onChange(of: model.info?.revocations) { _, _ in confirmIfFinished() }
+        .sheet(item: $model.managingIssuer) { request in
+            IssuerProfilesSheet(agentId: request.agentId,
+                                row: model.credentialProxy?.issuers.first { $0.agentId == request.agentId })
+                .environmentObject(model)
+                .frame(width: 560, height: 640)
+        }
     }
 
     // MARK: Parts
@@ -223,8 +229,13 @@ struct AgentPage: View {
     }
 
     @ViewBuilder
-    private func actions(_ agent: AgentItem, grant: GrantEditorInfo?) -> some View {
+    private func actions(_ agent: AgentItem, issuer: Bool, grant: GrantEditorInfo?) -> some View {
         HStack(spacing: 10) {
+            if issuer {
+                Button("Manage sandbox profiles…") { model.managingIssuer = IssuerProfilesRequest(agentId: agent.id) }
+                    .buttonStyle(SecondaryButtonStyle(compact: true))
+                    .fixedSize()
+            }
             if grant?.editable == true {
                 Button("Change permissions…") { model.changingGrant = GrantChangeRequest(agentId: agent.id) }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
@@ -260,6 +271,9 @@ struct AgentPage: View {
         } catch {
             problem = describe(error)
             return
+        }
+        if agent?.role == .sandboxIssuer {
+            await model.loadCloudProxy()
         }
         if agent?.agent.status == "active" {
             do {

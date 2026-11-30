@@ -66,6 +66,15 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var shareLeavesUnfinished = false
     /// The items shared, in order.
     private(set) var proxyGrantCalls: [String] = []
+    /// The sandbox issuers of the account's proxy: t3code with room for
+    /// another profile. Tests change them.
+    var sampleIssuers: [ProxyIssuerRowInfo] = [
+        ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
+                           url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3)
+    ]
+    /// Every issuer add/remove asked, in order.
+    private(set) var issuerAddCalls: [String] = []
+    private(set) var issuerRemoveCalls: [String] = []
     /// The proxy on this Mac (ADR 0036 E3.5): `-KlavSampleLocalProxy on`
     /// runs one with the sample's live sandboxes; the tests set it.
     var localProxyState: LocalProxyState = UserDefaults.standard.string(forKey: "KlavSampleLocalProxy") == "on"
@@ -2404,11 +2413,11 @@ extension SampleEngine {
         if hosted.state == .notUsed {
             return CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "proxy-fly",
                                        pending: sampleProxy.ownPending, canShare: true, credentials: sampleProxy.own,
-                                       hosted: hosted)
+                                       issuers: sampleIssuers, hosted: hosted)
         }
         return CredentialProxyInfo(mode: .klav, agentId: hosted.agentId, agentName: "klav-cloud-proxy",
                                    pending: sampleProxy.cloud.isEmpty, canShare: hosted.state == .verified,
-                                   credentials: sampleProxy.cloud, hosted: hosted)
+                                   credentials: sampleProxy.cloud, issuers: sampleIssuers, hosted: hosted)
     }
 
     func proxyGrantPreview(itemId: String, spec: ProxyGrantSpecInput) throws -> ProxyGrantPreviewInfo {
@@ -2494,6 +2503,92 @@ extension SampleEngine {
                                         notRegranted: shareLeavesUnfinished ? ["deploy-bot: the server did not answer"] : [])
         }
     }
+
+    // MARK: Sandbox issuers in the sample (ADR 0036 §4)
+
+    private func issuerAgent(_ id: String, name: String) -> AgentItem {
+        agentList.first { $0.id == id }
+            ?? AgentItem(id: id, name: name, note: nil, status: "active", pairingWords: "",
+                         createdAt: Self.now - 86_400_000, expiresAt: 0, projects: [])
+    }
+
+    private func issuerSpecNow(_ row: ProxyIssuerRowInfo) -> ProxyIssuerSpecInput {
+        ProxyIssuerSpecInput(profiles: row.profiles, url: row.url, maxTtlSecs: row.maxTtlSecs,
+                             maxLive: row.maxLive, injectAsk: false)
+    }
+
+    func proxyIssuerPreview(agent: String, spec: ProxyIssuerSpecInput) throws -> ProxyIssuerPreviewInfo {
+        try locked {
+            guard let row = sampleIssuers.first(where: { $0.agentId == agent || $0.name == agent }) else {
+                throw KlavError.NotFound(message: "agent \(agent) among the issuers of the proxy")
+            }
+            guard !spec.profiles.isEmpty else { throw KlavError.Invalid(message: "give at least one profile") }
+            guard spec.profiles.count <= 6 else { throw KlavError.Invalid(message: "an issuer carries at most 6 profiles") }
+            guard (300...86_400).contains(spec.maxTtlSecs ?? 28_800) else {
+                throw KlavError.Invalid(message: "--max-ttl must be between 5 minutes and 24 hours")
+            }
+            guard (1...50).contains(spec.maxLive ?? 3) else {
+                throw KlavError.Invalid(message: "--max-live must be between 1 and 50")
+            }
+            guard spec.url.hasPrefix("tls://"), spec.url.count > 6 else {
+                throw KlavError.Invalid(message: "--url: give where a sandbox reaches the proxy: tls://host:port")
+            }
+            let unknown = spec.profiles.filter { profile in
+                !(proxyNow().credentials.contains { $0.profile == profile })
+            }
+            guard unknown.isEmpty else { throw KlavError.Invalid(message: "the proxy has no profile \(unknown[0])") }
+            return ProxyIssuerPreviewInfo(
+                issuerId: row.agentId, issuer: row.name, pending: false,
+                pairingWords: "orbit lantern maple quartz ember tide",
+                proxyId: proxyNow().agentId ?? SandboxSamples.proxy, proxy: proxyNow().agentName ?? "proxy-fly",
+                remove: false, url: spec.url, profiles: spec.profiles,
+                maxTtlSecs: spec.maxTtlSecs ?? 28_800, maxLive: spec.maxLive ?? 3,
+                injectAllowed: false, injectAsk: spec.injectAsk, firstOnAccount: false,
+                proxyBaseVersion: proxyNow().mode == .own ? sampleProxy.ownVersion : sampleProxy.cloudVersion,
+                issuerBaseVersion: 1, issuerChanges: true, proxyChanges: true,
+                warnings: spec.injectAsk ? [] : ["agent \"(row.name)\" may `inject` without asking once it is approved for a project"])
+        }
+    }
+
+    func proxyIssuerAddWithPassword(agent: String, spec: ProxyIssuerSpecInput, proxyBaseVersion: UInt64,
+                                    issuerBaseVersion: UInt64, shownIssuer: String, shownProxy: String,
+                                    everyDeviceUpdated: Bool, shownWords: String?, password: String?) throws -> ProxyIssuerReportInfo {
+        let preview = try proxyIssuerPreview(agent: agent, spec: spec)
+        guard preview.proxyBaseVersion == proxyBaseVersion, preview.issuerBaseVersion == issuerBaseVersion,
+              preview.issuerId == shownIssuer, preview.proxyId == shownProxy else {
+            throw KlavError.Invalid(message: "the grant changed since it was shown; run it again")
+        }
+        if preview.pending, shownWords != preview.pairingWords {
+            throw KlavError.Security(message: "the key is not the one whose words were shown; nothing signed")
+        }
+        try presence(true, password)
+        return try locked {
+            guard let index = sampleIssuers.firstIndex(where: { $0.agentId == preview.issuerId }) else {
+                throw KlavError.NotFound(message: preview.issuerId)
+            }
+            sampleIssuers[index] = ProxyIssuerRowInfo(agentId: preview.issuerId, name: preview.issuer,
+                                                      profiles: spec.profiles, url: spec.url,
+                                                      maxTtlSecs: spec.maxTtlSecs ?? 28_800,
+                                                      maxLive: spec.maxLive ?? 3)
+            issuerAddCalls.append("\(preview.issuerId) \(spec.profiles.joined(separator: ","))")
+            return ProxyIssuerReportInfo(issuer: issuerAgent(preview.issuerId, name: preview.issuer),
+                                         issuerDone: true, proxyDone: true, complete: true, failed: nil)
+        }
+    }
+
+    func proxyIssuerRemoveWithPassword(agent: String, password: String?) throws -> ProxyIssuerReportInfo {
+        try presence(true, password)
+        return try locked {
+            guard let index = sampleIssuers.firstIndex(where: { $0.agentId == agent || $0.name == agent }) else {
+                throw KlavError.NotFound(message: "agent \(agent) among the issuers of the proxy")
+            }
+            let row = sampleIssuers.remove(at: index)
+            issuerRemoveCalls.append(row.agentId)
+            return ProxyIssuerReportInfo(issuer: issuerAgent(row.agentId, name: row.name),
+                                         issuerDone: true, proxyDone: true, complete: true, failed: nil)
+        }
+    }
+
 }
 
 /// Klav Cloud's proxy in the sample and the tests.
