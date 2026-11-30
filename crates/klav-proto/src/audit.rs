@@ -77,7 +77,7 @@ pub struct AuditEvent {
     /// `agent.trash`, `agent.ask`, `approval.decided`, `task.requested`, `task.decided`,
     /// `task.ended`, `item.created`, `item.updated`, `item.trashed`,
     /// `item.restored`, `item.purged`, `project.rotated`, `passkey.used`,
-    /// `agents.paused`, `agents.resumed`, `sandbox.issued`,
+    /// `agents.paused`, `agents.resumed`, `agent.egress_pinned`, `sandbox.issued`,
     /// `sandbox.claimed`, `sandbox.revoked`, `sandbox.revoke_requested`.
     pub action: String,
     /// Vault.
@@ -131,6 +131,10 @@ pub struct AuditEvent {
     /// signed; absent when it lasts until the person resumes (spec §13.9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// For `agent.egress_pinned`, the signed canonical networks in text
+    /// form; an empty list removes the pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub networks: Option<Vec<String>>,
     /// Alerts raised: `first_use` (first time this agent uses this item's
     /// secrets), `burst` (more than 20 uses in a minute), `denied`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -149,7 +153,7 @@ pub struct AuditEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_request: Option<Blob>,
     /// The account's signature over it (spec §13.4–13.6, §13.8, §13.9,
-    /// §13.11).
+    /// §13.11, §13.13).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_signature: Option<Blob>,
     /// In `sandbox.revoke_requested`: the sandbox the person revoked;
@@ -200,6 +204,7 @@ impl AuditEvent {
             lease_until: None,
             decided_at: None,
             until: None,
+            networks: None,
             alerts: Vec::new(),
             agent_proof: None,
             signed: None,

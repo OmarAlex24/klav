@@ -1,0 +1,194 @@
+{
+  "cases": [
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "d21990213d9d901fcabbe33b48415382",
+      "at_ms": 1800000000000,
+      "message": "000000186b6c61762f76312f7369672f6167656e742d65677265737300000010a7745fc9c1fb8daabf635acb32603f6c00000010d21990213d9d901fcabbe33b4841538200000008000001a3185c50000000000604cb00710720",
+      "name": "ipv4-host",
+      "networks": [
+        "203.0.113.7/32"
+      ],
+      "networks_bytes": "04cb00710720",
+      "signature": "b14cab07a5858b3d3c8ffa09c9a8a71468155ed855b70fbe5c89589080b58f2665cce1784299e64a94eeff4eda64d874dce5fdefe264123eb8d57de720db0c02",
+      "tampered_signature": "b14cab07a5858b3d3c8ffb09c9a8a71468155ed855b70fbe5c89589080b58f2665cce1784299e64a94eeff4eda64d874dce5fdefe264123eb8d57de720db0c02"
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "d21990213d9d901fcabbe33b48415382",
+      "at_ms": 1800000000000,
+      "message": "000000186b6c61762f76312f7369672f6167656e742d65677265737300000010a7745fc9c1fb8daabf635acb32603f6c00000010d21990213d9d901fcabbe33b4841538200000008000001a3185c5000000000120620010db800000000000000000000000040",
+      "name": "ipv6-network",
+      "networks": [
+        "2001:db8::/64"
+      ],
+      "networks_bytes": "0620010db800000000000000000000000040",
+      "signature": "9854fe85ef458eebad492e8d5cc68b8773aa0028353eadb8d55aeb1c758d68e84bbd571e893cbbaaa8956b95fc43cde3ae222968e276433398adea44f6695b0c",
+      "tampered_signature": "9854fe85ef458eebad492f8d5cc68b8773aa0028353eadb8d55aeb1c758d68e84bbd571e893cbbaaa8956b95fc43cde3ae222968e276433398adea44f6695b0c"
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "d21990213d9d901fcabbe33b48415382",
+      "at_ms": 1800000000000,
+      "message": "000000186b6c61762f76312f7369672f6167656e742d65677265737300000010a7745fc9c1fb8daabf635acb32603f6c00000010d21990213d9d901fcabbe33b4841538200000008000001a3185c50000000003004cb0071001804cb007107200620010db8000000000000000000000000400620010db800000000000000000000000180",
+      "name": "mixed",
+      "networks": [
+        "203.0.113.0/24",
+        "203.0.113.7/32",
+        "2001:db8::/64",
+        "2001:db8::1/128"
+      ],
+      "networks_bytes": "04cb0071001804cb007107200620010db8000000000000000000000000400620010db800000000000000000000000180",
+      "signature": "4e21675bb5db21fa4c16564ee629637ad95803dcd6fd86753859e2162d9834860c89edbdb24c78cc4652512d80f94c83625f4a076ea59709afff6cd123f3010c",
+      "tampered_signature": "4e21675bb5db21fa4c16574ee629637ad95803dcd6fd86753859e2162d9834860c89edbdb24c78cc4652512d80f94c83625f4a076ea59709afff6cd123f3010c"
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "d21990213d9d901fcabbe33b48415382",
+      "at_ms": 1800000000000,
+      "message": "000000186b6c61762f76312f7369672f6167656e742d65677265737300000010a7745fc9c1fb8daabf635acb32603f6c00000010d21990213d9d901fcabbe33b4841538200000008000001a3185c500000000000",
+      "name": "empty",
+      "networks": [],
+      "networks_bytes": "",
+      "signature": "fc6ce54780beae623c2dfd462c56c097cee3d6e062afc90b6cd29f73ba2c4c9dd52c8d3ca3b38413a7de9d39686e2596b054839ba52a8b08939575b5f97e9e0e",
+      "tampered_signature": "fc6ce54780beae623c2dfc462c56c097cee3d6e062afc90b6cd29f73ba2c4c9dd52c8d3ca3b38413a7de9d39686e2596b054839ba52a8b08939575b5f97e9e0e"
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "d21990213d9d901fcabbe33b48415382",
+      "at_ms": 1800000000000,
+      "message": "000000186b6c61762f76312f7369672f6167656e742d65677265737300000010a7745fc9c1fb8daabf635acb32603f6c00000010d21990213d9d901fcabbe33b4841538200000008000001a3185c500000000060040a00000018040a00010018040a00020018040a00030018040a00040018040a00050018040a00060018040a00070018040a00080018040a00090018040a000a0018040a000b0018040a000c0018040a000d0018040a000e0018040a000f0018",
+      "name": "sixteen",
+      "networks": [
+        "10.0.0.0/24",
+        "10.0.1.0/24",
+        "10.0.2.0/24",
+        "10.0.3.0/24",
+        "10.0.4.0/24",
+        "10.0.5.0/24",
+        "10.0.6.0/24",
+        "10.0.7.0/24",
+        "10.0.8.0/24",
+        "10.0.9.0/24",
+        "10.0.10.0/24",
+        "10.0.11.0/24",
+        "10.0.12.0/24",
+        "10.0.13.0/24",
+        "10.0.14.0/24",
+        "10.0.15.0/24"
+      ],
+      "networks_bytes": "040a00000018040a00010018040a00020018040a00030018040a00040018040a00050018040a00060018040a00070018040a00080018040a00090018040a000a0018040a000b0018040a000c0018040a000d0018040a000e0018040a000f0018",
+      "signature": "f500e8b4402812c886eadb9056f9f938541564089f47af07c49c1ea5705d1d3cb3cbca5daf7d2f89a90ee2949bbab135335c8c7002509494b324bb11c8ffd307",
+      "tampered_signature": "f500e8b4402812c886eada9056f9f938541564089f47af07c49c1ea5705d1d3cb3cbca5daf7d2f89a90ee2949bbab135335c8c7002509494b324bb11c8ffd307"
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_id": "d21990213d9d901fcabbe33b48415382",
+      "at_ms": 1800000000000,
+      "message": "000000186b6c61762f76312f7369672f6167656e742d65677265737300000010a7745fc9c1fb8daabf635acb32603f6c00000010d21990213d9d901fcabbe33b4841538200000008000001a3185c50000000000604cb00710720",
+      "name": "negative",
+      "networks": [
+        "203.0.113.7/32"
+      ],
+      "networks_bytes": "04cb00710720",
+      "reject": [
+        {
+          "name": "host-bits-v4",
+          "networks": [
+            "203.0.113.7/24"
+          ]
+        },
+        {
+          "name": "host-bits-v6",
+          "networks": [
+            "2001:db8::1/64"
+          ]
+        },
+        {
+          "name": "prefix-v4-low",
+          "networks": [
+            "203.0.113.0/15"
+          ]
+        },
+        {
+          "name": "prefix-v4-high",
+          "networks": [
+            "203.0.113.0/33"
+          ]
+        },
+        {
+          "name": "prefix-v6-low",
+          "networks": [
+            "2001:db8::/31"
+          ]
+        },
+        {
+          "name": "prefix-v6-high",
+          "networks": [
+            "2001:db8::/129"
+          ]
+        },
+        {
+          "name": "unsorted",
+          "networks": [
+            "203.0.114.0/24",
+            "203.0.113.0/24"
+          ]
+        },
+        {
+          "name": "duplicate",
+          "networks": [
+            "203.0.113.0/24",
+            "203.0.113.0/24"
+          ]
+        },
+        {
+          "name": "seventeen",
+          "networks": [
+            "10.0.0.0/24",
+            "10.0.1.0/24",
+            "10.0.2.0/24",
+            "10.0.3.0/24",
+            "10.0.4.0/24",
+            "10.0.5.0/24",
+            "10.0.6.0/24",
+            "10.0.7.0/24",
+            "10.0.8.0/24",
+            "10.0.9.0/24",
+            "10.0.10.0/24",
+            "10.0.11.0/24",
+            "10.0.12.0/24",
+            "10.0.13.0/24",
+            "10.0.14.0/24",
+            "10.0.15.0/24",
+            "10.0.16.0/24"
+          ]
+        }
+      ],
+      "signature": "b14cab07a5858b3d3c8ffa09c9a8a71468155ed855b70fbe5c89589080b58f2665cce1784299e64a94eeff4eda64d874dce5fdefe264123eb8d57de720db0c02",
+      "tampered_signature": "b14cab07a5858b3d3c8ffb09c9a8a71468155ed855b70fbe5c89589080b58f2665cce1784299e64a94eeff4eda64d874dce5fdefe264123eb8d57de720db0c02"
+    }
+  ],
+  "description": "The account-signed egress pin of an agent (ADR 0044): canonical IPv4 and IPv6 networks, mixed ordering, the empty pin removal, the 16-entry maximum, tampering and rejected non-canonical forms",
+  "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
+  "format_version": 1,
+  "spec": "docs/especificacion-cripto.md §13.13"
+}

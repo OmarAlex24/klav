@@ -1299,6 +1299,231 @@ fn sandbox_revoke_check(case: &Value) {
     assert!(sandbox::verify_revoke(account.public(), &later, &signature).is_err());
 }
 
+// ------------------------------------------------------------ egress pin --
+
+/// The signed egress pin of an agent (spec §13.13, ADR 0044 §2.1):
+/// IPv4, IPv6, a mixed list, the empty list (pin removal), the maximum of
+/// 16 entries, and one case carrying the rejected non-canonical forms.
+fn egress_inputs() -> Vec<Value> {
+    let base = json!({
+        "account_x25519_seed": hx(&det::<32>("identity x25519")),
+        "account_ed25519_seed": hx(&det::<32>("identity ed25519")),
+        "account_id": hx(&det::<16>("account")),
+        "agent_id": hx(&det::<16>("agent id")),
+        "at_ms": 1_800_000_000_000u64,
+    });
+    let case = |name: &str, networks: Vec<String>| {
+        let mut case = base.clone();
+        case["name"] = json!(name);
+        case["networks"] = json!(networks);
+        case
+    };
+    let sixteen: Vec<String> = (0..16).map(|i| format!("10.0.{i}.0/24")).collect();
+    let mut negative = case("negative", vec!["203.0.113.7/32".into()]);
+    negative["reject"] = json!([
+        {"name": "host-bits-v4", "networks": ["203.0.113.7/24"]},
+        {"name": "host-bits-v6", "networks": ["2001:db8::1/64"]},
+        {"name": "prefix-v4-low", "networks": ["203.0.113.0/15"]},
+        {"name": "prefix-v4-high", "networks": ["203.0.113.0/33"]},
+        {"name": "prefix-v6-low", "networks": ["2001:db8::/31"]},
+        {"name": "prefix-v6-high", "networks": ["2001:db8::/129"]},
+        {"name": "unsorted", "networks": ["203.0.114.0/24", "203.0.113.0/24"]},
+        {"name": "duplicate", "networks": ["203.0.113.0/24", "203.0.113.0/24"]},
+        {"name": "seventeen", "networks": (0..=16).map(|i| format!("10.0.{i}.0/24")).collect::<Vec<_>>()},
+    ]);
+    vec![
+        case("ipv4-host", vec!["203.0.113.7/32".into()]),
+        case("ipv6-network", vec!["2001:db8::/64".into()]),
+        case(
+            "mixed",
+            vec![
+                "203.0.113.0/24".into(),
+                "203.0.113.7/32".into(),
+                "2001:db8::/64".into(),
+                "2001:db8::1/128".into(),
+            ],
+        ),
+        case("empty", Vec::new()),
+        case("sixteen", sixteen),
+        negative,
+    ]
+}
+
+fn egress_networks(case: &Value) -> Vec<agent::EgressNetwork> {
+    case["networks"]
+        .as_array()
+        .expect("networks")
+        .iter()
+        .map(|network| {
+            network
+                .as_str()
+                .expect("network string")
+                .parse()
+                .expect("vector network is canonical")
+        })
+        .collect()
+}
+
+fn egress_parts(
+    case: &Value,
+) -> (
+    IdentityKeyPair,
+    AccountId,
+    AgentId,
+    u64,
+    Vec<agent::EgressNetwork>,
+) {
+    let account = IdentityKeyPair::from_secret_bytes(
+        &array(case, "account_x25519_seed"),
+        &array(case, "account_ed25519_seed"),
+    );
+    (
+        account,
+        AccountId::from_bytes(array(case, "account_id")),
+        AgentId::from_bytes(array(case, "agent_id")),
+        number(case, "at_ms"),
+        egress_networks(case),
+    )
+}
+
+fn egress_message(
+    account_id: AccountId,
+    agent_id: AgentId,
+    at_ms: u64,
+    networks: &[agent::EgressNetwork],
+) -> Vec<u8> {
+    let networks = agent::encode_egress_networks(networks).expect("canonical networks");
+    let at = at_ms.to_be_bytes();
+    sign::signed_message(
+        agent::LABEL_AGENT_EGRESS,
+        &[account_id.as_bytes(), agent_id.as_bytes(), &at, &networks],
+    )
+    .expect("valid label")
+}
+
+fn egress_compute(case: &Value) -> Value {
+    let (account, account_id, agent_id, at_ms, networks) = egress_parts(case);
+    let signature = agent::sign_egress(&account, account_id, agent_id, at_ms, &networks)
+        .expect("canonical vector signs");
+    let mut tampered = signature.to_bytes();
+    tampered[10] ^= 1;
+    json!({
+        "account_public_identity": hx(&account.public().encode()),
+        "networks_bytes": hx(&agent::encode_egress_networks(&networks).expect("canonical")),
+        "message": hx(&egress_message(account_id, agent_id, at_ms, &networks)),
+        "signature": hx(&signature.to_bytes()),
+        "tampered_signature": hx(&tampered),
+    })
+}
+
+fn egress_check(case: &Value) {
+    let (account, account_id, agent_id, at_ms, networks) = egress_parts(case);
+    assert_eq!(
+        agent::decode_egress_networks(&bytes(case, "networks_bytes")).expect("canonical bytes"),
+        networks
+    );
+    assert_eq!(
+        bytes(case, "message"),
+        egress_message(account_id, agent_id, at_ms, &networks)
+    );
+    let signature = sign::Signature::from_bytes(array(case, "signature"));
+    agent::verify_egress(
+        account.public(),
+        account_id,
+        agent_id,
+        at_ms,
+        &networks,
+        &signature,
+    )
+    .expect("verifies");
+    let tampered = sign::Signature::from_bytes(array(case, "tampered_signature"));
+    assert!(
+        agent::verify_egress(
+            account.public(),
+            account_id,
+            agent_id,
+            at_ms,
+            &networks,
+            &tampered,
+        )
+        .is_err()
+    );
+    assert!(
+        agent::verify_egress(
+            account.public(),
+            AccountId::from_bytes(det("other account")),
+            agent_id,
+            at_ms,
+            &networks,
+            &signature,
+        )
+        .is_err()
+    );
+    assert!(
+        agent::verify_egress(
+            account.public(),
+            account_id,
+            AgentId::from_bytes(det("other agent")),
+            at_ms,
+            &networks,
+            &signature,
+        )
+        .is_err()
+    );
+    assert!(
+        agent::verify_egress(
+            account.public(),
+            account_id,
+            agent_id,
+            at_ms + 1,
+            &networks,
+            &signature,
+        )
+        .is_err()
+    );
+    let changed_networks = if networks.is_empty() {
+        vec!["203.0.113.7/32".parse().expect("canonical")]
+    } else {
+        Vec::new()
+    };
+    assert!(
+        agent::verify_egress(
+            account.public(),
+            account_id,
+            agent_id,
+            at_ms,
+            &changed_networks,
+            &signature,
+        )
+        .is_err()
+    );
+    if let Some(reject) = case.get("reject").and_then(Value::as_array) {
+        for bad in reject {
+            let parsed: Vec<_> = bad["networks"]
+                .as_array()
+                .expect("networks")
+                .iter()
+                .map(|network| {
+                    network
+                        .as_str()
+                        .expect("network string")
+                        .parse::<agent::EgressNetwork>()
+                })
+                .collect();
+            let mut valid = Vec::new();
+            let mut parse_error = false;
+            for network in parsed {
+                match network {
+                    Ok(network) => valid.push(network),
+                    Err(_) => parse_error = true,
+                }
+            }
+            let rejected = parse_error || agent::validate_egress_networks(&valid).is_err();
+            assert!(rejected, "{}", text(bad, "name"));
+        }
+    }
+}
+
 // --------------------------------------------------------- secret requests --
 
 fn secret_request_inputs() -> Vec<Value> {
@@ -2710,6 +2935,14 @@ fn files() -> Vec<VectorFile> {
             inputs: sandbox_revoke_inputs,
             compute: sandbox_revoke_compute,
             check: sandbox_revoke_check,
+        },
+        VectorFile {
+            name: "agent-egress",
+            description: "The account-signed egress pin of an agent (ADR 0044): canonical IPv4 and IPv6 networks, mixed ordering, the empty pin removal, the 16-entry maximum, tampering and rejected non-canonical forms",
+            spec: "§13.13",
+            inputs: egress_inputs,
+            compute: egress_compute,
+            check: egress_check,
         },
         VectorFile {
             name: "secret-request",
