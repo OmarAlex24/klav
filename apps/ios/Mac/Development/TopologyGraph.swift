@@ -2,9 +2,10 @@ import CoreGraphics
 import Foundation
 
 // The map of where the vault's credentials go (docs/macos.md §13): this
-// Mac's vault, the proxies that hold credentials (Klav Cloud's attested
-// enclave, the account's own klav-proxy, the one on this Mac), and what
-// uses them (sandboxes, remote MCP servers, local clients and agents).
+// Mac's vault and its encrypted sync server, the proxies that hold
+// credentials (Klav Cloud's attested enclave, the account's own klav-proxy,
+// the one on this Mac), and what uses them (sandboxes, remote MCP servers,
+// local clients and agents).
 // One graph for three views: Development › Map, and the Map mode of
 // › Sandboxes and › MCP servers. It is built only from what the panes
 // already read, and holds names, hosts and states: never a value, a token,
@@ -43,10 +44,50 @@ enum TopologyStatus: Equatable, CaseIterable {
 
 /// What a node stands for (it picks the icon).
 enum TopologyKind: Equatable {
-    case vault, cloudProxy, ownProxy, localProxy, direct, gateway
+    case vault, syncServer, cloudProxy, ownProxy, localProxy, direct, gateway
     case issuer, sandbox, sandboxes, upstream, mcpServer, client, agents, more
 
     var isProxy: Bool { [.cloudProxy, .ownProxy, .localProxy].contains(self) }
+}
+
+extension TopologyKind {
+    /// The boundary the map's inspector explains, in plain language. It is
+    /// fixed text: no name, host, value, token, pairing words, PCRs or
+    /// channel address ever becomes part of it.
+    var trustSummary: String? {
+        switch self {
+        case .vault:
+            return String(localized: "While Klav is unlocked, this Mac holds the vault keys and decides what each agent may do. Agents and sandboxes get actions or one-time credentials, not vault values by default.")
+        case .syncServer:
+            return String(localized: "Stores your vaults end-to-end encrypted, plus the account metadata needed to sync them. It never sees your master password, vault keys, or secret values.")
+        case .cloudProxy:
+            return String(localized: "When verified, runs in the attested AWS Nitro Enclave and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.")
+        case .ownProxy:
+            return String(localized: "Runs where you put it and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.")
+        case .localProxy:
+            return String(localized: "Runs on this Mac and holds only the credentials delegated to the account it belongs to. If it is not your account’s proxy, it holds none of your vault items.")
+        case .direct:
+            return String(localized: "The local MCP endpoint answers through klavd with actions, not values, unless you explicitly approve a reveal.")
+        case .gateway:
+            return String(localized: "Takes local MCP clients to the remote servers you configured and adds only each server’s credential. Clients never read that credential or your vault.")
+        case .issuer:
+            return String(localized: "Can start sandboxes with only the profiles you allowed. It never sees the credential values behind those profiles or anything in your vault.")
+        case .sandbox:
+            return String(localized: "Runs with one-time credentials limited to the profiles its issuer may use. It never sees your vault or the real credential behind a profile.")
+        case .sandboxes:
+            return String(localized: "Run with one-time credentials limited to the profiles their issuers may use. They never see your vault or the real credential behind a profile.")
+        case .upstream:
+            return String(localized: "Receives only the requests sent to it, authenticated with its profile’s credential. It has no access to your vault or the proxy’s other profiles.")
+        case .mcpServer:
+            return String(localized: "Receives MCP calls through the proxy with only its own credential added. It never sees your vault or other MCP credentials.")
+        case .client:
+            return String(localized: "Can ask Klav for the actions its permissions allow. It receives no secret value unless you explicitly approve a reveal.")
+        case .agents:
+            return String(localized: "Agents can use only the permissions you granted. They receive no vault values by default.")
+        case .more:
+            return nil
+        }
+    }
 }
 
 struct TopologyNode: Identifiable, Equatable {
@@ -64,6 +105,9 @@ struct TopologyNode: Identifiable, Equatable {
     /// It is the account's credential proxy and can take a credential:
     /// its «+» opens «Share a credential…».
     var shares = false
+    /// What the inspector says this layer holds and never sees. Kept out
+    /// of `shownText`, so the search never matches this boilerplate.
+    var trustSummary: String? = nil
 
     /// The text on the node, the only text search looks at.
     var shownText: String { [title, detail, note].compactMap { $0 }.joined(separator: " ") }
@@ -96,6 +140,8 @@ struct TopologyInput {
     var proxy: CredentialProxyInfo?
     /// Klav Cloud's row (ADR 0051).
     var hosted: HostedProxyInfo?
+    /// The account's sync server URL, canonicalized when it was saved.
+    var serverUrl: String? = nil
     /// The sandboxes' list, as Development › Sandboxes reads it.
     var board: SandboxBoard?
     /// The proxy on this Mac.
@@ -119,6 +165,20 @@ struct TopologyGraph: Equatable {
     var guide: TopologyGuide?
     /// «2 proxies, 3 live sandboxes, 2 MCP servers».
     var summary: String
+
+    init(scope: TopologyScope, columns: [String], nodes: [TopologyNode], edges: [TopologyEdge],
+         guide: TopologyGuide?, summary: String) {
+        self.scope = scope
+        self.columns = columns
+        self.nodes = nodes.map { node in
+            var node = node
+            if node.trustSummary == nil { node.trustSummary = node.kind.trustSummary }
+            return node
+        }
+        self.edges = edges
+        self.guide = guide
+        self.summary = summary
+    }
 
     func node(_ id: String) -> TopologyNode? { nodes.first { $0.id == id } }
     func column(_ index: Int) -> [TopologyNode] { nodes.filter { $0.column == index } }
@@ -173,6 +233,26 @@ enum TopologyBuilder {
                             note: paused ? String(localized: "Unlocked · agents paused")
                                          : String(localized: "topology.vault.unlocked"),
                             status: paused ? .standby : .active, opens: .vault(.all))
+    }
+
+    /// The account's sync server, in the vault's column: it belongs to the
+    /// first trust boundary («vault & sync»), not to the credential proxies.
+    /// Nil when the URL is not known; the map never invents one.
+    static func syncServer(_ input: TopologyInput) -> (node: TopologyNode, edge: TopologyEdge)? {
+        guard let raw = input.serverUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let hostName = URLComponents(string: raw)?.host ?? raw
+        let cloud = hostName.lowercased() == "api.klav.dev"
+        let node = TopologyNode(id: "sync.server", column: 0, kind: .syncServer,
+                                title: cloud ? String(localized: "Klav Cloud Sync") : String(localized: "Sync server"),
+                                detail: cloud ? "api.klav.dev" : host(hostName),
+                                note: String(localized: "E2E encrypted · zero-knowledge"),
+                                status: .active, opens: nil)
+        return (node, TopologyEdge(from: "vault", to: node.id, label: String(localized: "E2E encrypted"),
+                                   status: node.status))
+    }
+
+    static func vaultColumnTitle(_ input: TopologyInput) -> String {
+        syncServer(input) == nil ? String(localized: "Your vault") : String(localized: "Vault & sync")
     }
 
     /// The proxies, in one column, linked from the vault.
@@ -314,8 +394,8 @@ enum TopologyBuilder {
                 node.status = .standby
                 node.detail = String(localized: "Waiting for its first credential")
             } else {
-                node.detail = String(localized: "Attested · PCR0–2")
-                node.note = String(localized: "Enclave · \(credentials(Int(hosted.credentials)))")
+                node.detail = String(localized: "AWS Nitro Enclave · Attested")
+                node.note = credentials(Int(hosted.credentials))
             }
         case .notUsed:
             guard hosted.entitled == true else { return nil }
@@ -458,6 +538,10 @@ enum TopologyBuilder {
     static func overview(_ input: TopologyInput) -> TopologyGraph {
         var nodes = [vault(input)]
         var edges: [TopologyEdge] = []
+        if let sync = syncServer(input) {
+            nodes.append(sync.node)
+            edges.append(sync.edge)
+        }
         let p = proxies(input, column: 1, profiles: false)
         nodes += p.nodes
         edges += p.edges
@@ -475,10 +559,12 @@ enum TopologyBuilder {
                 byProxy[id, default: []].append(s)
             }
             if order.isEmpty, let account = p.account ?? p.own {
-                let node = TopologyNode(id: "sandboxes.\(account)", column: 2, kind: .sandboxes,
+                var node = TopologyNode(id: "sandboxes.\(account)", column: 2, kind: .sandboxes,
                                         title: String(localized: "No live sandboxes"),
                                         detail: String(localized: "Start one with klav sandbox start"),
                                         status: .standby, opens: .sandboxes)
+                let issuerCount = input.proxy?.issuers.count ?? 0
+                if issuerCount > 0 { node.note = String(localized: "\(Int64(issuerCount)) issuers") }
                 nodes.append(node)
                 edges.append(TopologyEdge(from: account, to: node.id, label: String(localized: "TLS 1.3"), status: .standby))
             }
@@ -554,16 +640,19 @@ enum TopologyBuilder {
 
         var parts: [String] = []
         if p.count > 0 { parts.append(String(localized: "\(Int64(p.count)) proxies")) }
+        let issuerCount = input.proxy?.issuers.count ?? 0
+        if issuerCount > 0 { parts.append(String(localized: "\(Int64(issuerCount)) issuers")) }
         if sandboxCount > 0 { parts.append(String(localized: "\(Int64(sandboxCount)) live sandboxes")) }
         if !servers.isEmpty { parts.append(String(localized: "\(Int64(servers.count)) MCP servers")) }
         if !input.clients.isEmpty { parts.append(String(localized: "\(Int64(input.clients.count)) clients")) }
-        let nothing = nodes.count == 1 + (p.cloudOffer ? 1 : 0)
+        let structural = 1 + (syncServer(input) == nil ? 0 : 1) + (p.cloudOffer ? 1 : 0)
+        let nothing = nodes.count == structural
         let guide = nothing && input.settled
             ? TopologyGuide(title: String(localized: "Nothing uses your vault yet"),
                             text: String(localized: "Connect an agent client in Clients, or set up a credential proxy so sandboxes can use your API keys without holding them."))
             : nil
         return TopologyGraph(scope: .overview,
-                             columns: [String(localized: "Your vault"), String(localized: "Where credentials are held"),
+                             columns: [vaultColumnTitle(input), String(localized: "Where credentials are held"),
                                        String(localized: "What uses them")],
                              nodes: nodes, edges: edges, guide: guide,
                              summary: !parts.isEmpty ? join(parts)
@@ -593,6 +682,10 @@ enum TopologyBuilder {
     static func sandboxes(_ input: TopologyInput) -> TopologyGraph {
         var nodes = [vault(input)]
         var edges: [TopologyEdge] = []
+        if let sync = syncServer(input) {
+            nodes.append(sync.node)
+            edges.append(sync.edge)
+        }
         let p = proxies(input, column: 1, profiles: true)
         nodes += p.nodes
         edges += p.edges
@@ -604,12 +697,59 @@ enum TopologyBuilder {
         }
 
         var issuerIds: [String] = []
+        var issuerProfiles: [String: [String]] = [:]
+        var upstreamIds: [String] = []
+        let accountProxy = p.account ?? p.own
+
+        func upsertUpstream(_ profile: String, status: TopologyStatus) -> String {
+            let upstream = upstreams[profile]
+            let id = "upstream.\(upstream.map(host) ?? profile)"
+            if !upstreamIds.contains(id) {
+                upstreamIds.append(id)
+                nodes.append(TopologyNode(id: id, column: 4, kind: .upstream,
+                                          title: upstream.map(host) ?? AgentText.line(profile, max: 32),
+                                          detail: upstream == nil ? String(localized: "Profile \(AgentText.line(profile, max: 24))")
+                                                                  : String(localized: "API · \(AgentText.line(profile, max: 24))"),
+                                          status: status, opens: .sandboxes))
+            } else if let index = nodes.firstIndex(where: { $0.id == id }) {
+                nodes[index].status = strongest([nodes[index].status, status])
+            }
+            return id
+        }
+
+        func link(_ from: String, _ to: String, label: String? = nil, status: TopologyStatus) {
+            if let index = edges.firstIndex(where: { $0.from == from && $0.to == to }) {
+                edges[index].status = strongest([edges[index].status, status])
+                if edges[index].label == nil { edges[index].label = label }
+            } else {
+                edges.append(TopologyEdge(from: from, to: to, label: label, status: status))
+            }
+        }
+
+        // Configured issuers are architecture too: they show before the
+        // first sandbox, and a live sandbox later merges into the same node.
+        if let accountProxy {
+            for row in input.proxy?.issuers ?? [] {
+                let issuerId = "issuer.\(accountProxy).\(row.agentId)"
+                guard !issuerIds.contains(issuerId) else { continue }
+                let name = AgentText.line(row.name, max: 32)
+                let note = row.profiles.isEmpty ? nil
+                    : AgentText.line(row.profiles.map { AgentText.line($0, max: 24) }.joined(separator: ", "), max: 48)
+                nodes.append(TopologyNode(id: issuerId, column: 2, kind: .issuer,
+                                          title: name.isEmpty ? String(localized: "Issuer \(AgentText.idPrefix(row.agentId))") : name,
+                                          detail: String(localized: "Configured issuer"), note: note,
+                                          status: .standby, opens: .sandboxes))
+                link(accountProxy, issuerId, label: String(localized: "TLS 1.3"), status: .standby)
+                issuerIds.append(issuerId)
+                issuerProfiles[issuerId] = row.profiles
+            }
+        }
+
         var sandboxCount = 0
         if let board = input.board {
             let shown = shownSandboxes(board)
             sandboxCount = board.live.count
             let drawn = shown.prefix(cap)
-            var upstreamIds: [String] = []
             for s in drawn {
                 let proxyId = servingNode(s, p, input, column: 1, nodes: &nodes, edges: &edges)
                 let status = status(s, board: board)
@@ -623,40 +763,56 @@ enum TopologyBuilder {
                     nodes.append(TopologyNode(id: issuerId, column: 2, kind: .issuer,
                                               title: name ?? String(localized: "Issuer \(AgentText.idPrefix(s.issuerId))"),
                                               detail: String(localized: "Sandbox issuer"), status: calm(status), opens: .sandboxes))
-                    edges.append(TopologyEdge(from: proxyId, to: issuerId, label: String(localized: "TLS 1.3"), status: calm(status)))
                     issuerIds.append(issuerId)
                 }
+                link(proxyId, issuerId, label: String(localized: "TLS 1.3"), status: calm(status))
+                // A live use proves the issuer may use those profiles too,
+                // even when the configured issuer list is older or partial.
+                for profile in s.profiles where !(issuerProfiles[issuerId] ?? []).contains(profile) {
+                    issuerProfiles[issuerId, default: []].append(profile)
+                }
+
                 let node = TopologyNode(id: "sandbox.\(s.sandboxId)", column: 3, kind: .sandbox,
                                         title: AgentText.line(s.label, max: 32), detail: sandboxDetail(s, board: board),
                                         note: profiles(s), status: status, opens: .sandboxes)
                 nodes.append(node)
                 edges.append(TopologyEdge(from: issuerId, to: node.id, label: nil, status: status))
                 for profile in s.profiles {
-                    let upstream = upstreams[profile]
-                    let id = "upstream.\(upstream.map(host) ?? profile)"
-                    if !upstreamIds.contains(id) {
-                        upstreamIds.append(id)
-                        nodes.append(TopologyNode(id: id, column: 4, kind: .upstream,
-                                                  title: upstream.map(host) ?? AgentText.line(profile, max: 32),
-                                                  detail: upstream == nil ? String(localized: "Profile \(AgentText.line(profile, max: 24))")
-                                                                          : String(localized: "API · \(AgentText.line(profile, max: 24))"),
-                                                  status: calm(status), opens: .sandboxes))
-                    } else if let index = nodes.firstIndex(where: { $0.id == id }) {
-                        nodes[index].status = strongest([nodes[index].status, calm(status)])
-                    }
+                    let id = upsertUpstream(profile, status: calm(status))
                     edges.append(TopologyEdge(from: node.id, to: id, label: nil, status: calm(status)))
                 }
             }
             if shown.count > drawn.count {
                 nodes.append(more(id: "more.sandboxes", column: 3, count: shown.count - drawn.count, opens: .sandboxes))
             }
-            if shown.isEmpty, let account = p.account ?? p.own {
+            if shown.isEmpty, let account = accountProxy {
                 let node = TopologyNode(id: "sandboxes.none", column: 3, kind: .sandboxes,
                                         title: String(localized: "No live sandboxes"),
                                         detail: String(localized: "Start one with klav sandbox start"),
                                         status: .standby, opens: .sandboxes)
                 nodes.append(node)
-                edges.append(TopologyEdge(from: account, to: node.id, label: String(localized: "TLS 1.3"), status: .standby))
+                if issuerIds.isEmpty {
+                    link(account, node.id, label: String(localized: "TLS 1.3"), status: .standby)
+                } else {
+                    for issuerId in issuerIds { link(issuerId, node.id, status: .standby) }
+                }
+            }
+        }
+
+        // The proxy's configured upstreams are part of the architecture even
+        // before a sandbox uses them. A live use merges into the same node.
+        if let accountProxy {
+            var configured: [String] = []
+            for row in (input.proxy?.credentials ?? []).prefix(cap) {
+                guard let profile = row.profile, !profile.isEmpty, !configured.contains(profile) else { continue }
+                configured.append(profile)
+                let upstreamId = upsertUpstream(profile, status: .standby)
+                let allowed = issuerProfiles.filter { $0.value.contains(profile) }.map(\.key).sorted()
+                if allowed.isEmpty {
+                    link(accountProxy, upstreamId, status: .standby)
+                } else {
+                    for issuerId in allowed { link(issuerId, upstreamId, status: .standby) }
+                }
             }
         }
 
@@ -673,7 +829,7 @@ enum TopologyBuilder {
                             command: LocalProxyWords.setUp)
             : nil
         return TopologyGraph(scope: .sandboxes,
-                             columns: [String(localized: "Your vault"), String(localized: "Proxies"),
+                             columns: [vaultColumnTitle(input), String(localized: "Proxies"),
                                        String(localized: "Issuers"), String(localized: "Sandboxes"),
                                        String(localized: "Upstream APIs")],
                              nodes: nodes, edges: edges, guide: guide, summary: join(parts))
@@ -810,18 +966,25 @@ struct TopologyLayout: Equatable {
         for g in gaps { columns.append(columns[columns.count - 1] + nodeWidth + g) }
         self.nodeWidth = nodeWidth
         self.columns = columns
+        // The vault → sync wire is vertical inside the first column; give
+        // it room for its label without spreading out every map that has none.
+        let vertical = graph.edges.contains { edge in
+            guard let a = graph.node(edge.from), let b = graph.node(edge.to) else { return false }
+            return a.column == b.column
+        }
+        let rowGap: CGFloat = vertical ? 34 : Self.rowGap
         let counts = (0..<n).map { graph.column($0).count }
         let tallest = CGFloat(counts.max() ?? 1)
-        let body = max(tallest * (Self.nodeHeight + Self.rowGap) - Self.rowGap, Self.nodeHeight)
+        let body = max(tallest * (Self.nodeHeight + rowGap) - rowGap, Self.nodeHeight)
         let band = min(body, max(height - Self.header - Self.margin, Self.nodeHeight))
         var frames: [String: CGRect] = [:]
         for c in 0..<n {
             let list = graph.column(c)
-            let tall = CGFloat(list.count) * (Self.nodeHeight + Self.rowGap) - Self.rowGap
+            let tall = CGFloat(list.count) * (Self.nodeHeight + rowGap) - rowGap
             var y = Self.header + max(0, (band - tall) / 2)
             for node in list {
                 frames[node.id] = CGRect(x: columns[c], y: y, width: nodeWidth, height: Self.nodeHeight)
-                y += Self.nodeHeight + Self.rowGap
+                y += Self.nodeHeight + rowGap
             }
         }
         self.frames = frames
@@ -833,6 +996,16 @@ struct TopologyLayout: Equatable {
     /// other, as a cubic Bézier curve; and its middle, for the label.
     func wire(_ edge: TopologyEdge) -> (start: CGPoint, c1: CGPoint, c2: CGPoint, end: CGPoint)? {
         guard let a = frames[edge.from], let b = frames[edge.to] else { return nil }
+        if a.minX == b.minX {
+            // Inside one column (the vault and its sync server): bottom to
+            // top, never a backwards horizontal wire.
+            let down = b.minY > a.minY
+            let start = CGPoint(x: a.midX, y: down ? a.maxY : a.minY)
+            let end = CGPoint(x: b.midX, y: down ? b.minY : b.maxY)
+            let direction: CGFloat = down ? 1 : -1
+            let dy = max(abs(end.y - start.y) / 2, 16) * direction
+            return (start, CGPoint(x: start.x, y: start.y + dy), CGPoint(x: end.x, y: end.y - dy), end)
+        }
         let start = CGPoint(x: a.maxX, y: a.midY), end = CGPoint(x: b.minX, y: b.midY)
         let dx = max((end.x - start.x) / 2, 24)
         return (start, CGPoint(x: start.x + dx, y: start.y), CGPoint(x: end.x - dx, y: end.y), end)

@@ -115,7 +115,7 @@ The Mac app is where you decide what your agents may do:
 - **Development › Agents** (⌘3) pauses, changes or revokes an agent. See [Pause, change or revoke an agent](/agents/pause-and-revoke/).
 - **Development › Activity** (⌘5) is the activity log. See [The activity log](/agents/activity-log/).
 - **Development › Clients** (⌘6) connects Klav to Claude Code, Codex, Cursor and other agent clients. See [Connect an agent](/agents/connect-an-agent/).
-- **Development › Map** (⌘9) draws your vault, where its credentials are held, and what uses them, such as your connected agent clients and your agents with access. Click a node to open its section, or type in "Find a node…" to pick one out.
+- **Development › Map** (⌘9) draws the whole trust boundary: your vault and encrypted sync server (Klav Cloud Sync at `api.klav.dev`, or your self-hosted server), where credential proxies run — Klav Cloud's attested AWS Nitro Enclave, your own `klav-proxy`, or this Mac's local proxy — configured sandbox issuers and upstream APIs even before a sandbox starts, and what uses them. Click a node to select it: the bar at the bottom explains what that layer holds and what it can never see. Choose "Open" there, or double-click the node, to open its section; type in "Find a node…" to pick one out.
 
 ## Settings
 
