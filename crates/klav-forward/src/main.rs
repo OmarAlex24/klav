@@ -164,13 +164,18 @@ enum Command {
     },
     /// Klav's MCP server for this sandbox (stdio), registered as `klav-sandbox`
     /// by the setup lines of `klav sandbox start`. Its `sandbox_info` tool
-    /// lists what this sandbox may use. It holds no key and asks the running
-    /// forwarder; stdout carries only MCP messages.
+    /// lists what this sandbox may use, and `request_secret` and
+    /// `get_secret_request` ask the person for a missing secret, which never
+    /// reaches the sandbox. It holds no key and asks the running forwarder;
+    /// stdout carries only MCP messages.
     Mcp {
         /// The state directory of `up`.
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
+    /// This sandbox's secret requests (from `request_secret` of `klav-forward mcp`).
+    #[command(subcommand)]
+    SecretRequest(SecretRequestCommand),
     /// The forwarder itself, started by `up` (the package comes on stdin).
     #[command(hide = true)]
     Serve {
@@ -187,6 +192,51 @@ enum Command {
         #[arg(long, default_value_t = pg::DEFAULT_PORT)]
         pg_port: u16,
     },
+}
+
+#[derive(Subcommand)]
+enum SecretRequestCommand {
+    /// Wait for the person to fulfill or deny one of this sandbox's secret
+    /// requests. Exit codes: 0 fulfilled, 4 still pending, 5 denied, 6
+    /// expired, 7 agents paused, 1 anything else. Never prints a value.
+    Wait {
+        /// The request_id `request_secret` gave.
+        id: String,
+        /// How long to wait (`90`, `30s`, `10m`, `1h`).
+        #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_duration)]
+        timeout: Duration,
+        /// The state directory of `up`.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Print the outcome as one line of JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `90`, `30s`, `10m`, `1h`, as `klav`'s; at most a day.
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let n: u64 = number
+        .parse()
+        .map_err(|_| format!("invalid duration {text:?} (try 30s, 10m, 1h)"))?;
+    let secs = match unit {
+        "" | "s" => n,
+        "m" => n.saturating_mul(60),
+        "h" => n.saturating_mul(3600),
+        _ => return Err(format!("invalid duration unit {unit:?} (s, m or h)")),
+    };
+    if secs == 0 {
+        return Err("the duration must be positive".into());
+    }
+    if secs > 86_400 {
+        return Err("the longest wait is a day (24h)".into());
+    }
+    Ok(Duration::from_secs(secs))
 }
 
 /// What the child tells `up` once, on its stdout.
@@ -288,6 +338,17 @@ fn main() -> ExitCode {
                 Err(_) => 1,
             }
         }),
+        Command::SecretRequest(SecretRequestCommand::Wait {
+            id,
+            timeout,
+            state_dir,
+            json,
+        }) => runtime().block_on(secret_request_wait(
+            &state_dir.unwrap_or_else(setup::default_state_dir),
+            &id,
+            timeout,
+            json,
+        )),
         Command::Serve {
             port,
             state_dir,
@@ -1461,6 +1522,75 @@ async fn ask_status(port: u16) -> Result<Bound, Asked> {
         });
     }
     serde_json::from_slice::<Bound>(&answer.body).map_err(|_| Asked::Other(Refusal::unreachable()))
+}
+
+/// `klav-forward secret-request wait` (ADR 0053 §4): the same reads and
+/// outcome as `get_secret_request`, for a background shell.
+async fn secret_request_wait(state_dir: &Path, id: &str, timeout: Duration, json: bool) -> u8 {
+    use klav_forward::mcp::requests;
+    let Some(id) = requests::parse_id(id) else {
+        return usage(
+            "That is not a secret request ID.",
+            "Use the request_id that request_secret gave.",
+            json,
+        );
+    };
+    match requests::wait_outcome(state_dir, id, timeout).await {
+        Ok(out) => {
+            if json {
+                println!("{out}");
+            } else {
+                print_outcome(&out);
+            }
+            requests::exit_code_of(&out)
+        }
+        Err(f) => {
+            if json {
+                println!("{}", f.json());
+            } else {
+                eprintln!("klav-forward: {}", f.message);
+                eprintln!("{}", f.next);
+            }
+            exit_code(&f.error)
+        }
+    }
+}
+
+/// A secret request's outcome, for a person: what it is on stdout, what to
+/// do on stderr.
+fn print_outcome(out: &serde_json::Value) {
+    let text = |k: &str| out.get(k).and_then(serde_json::Value::as_str);
+    println!(
+        "{}  {}",
+        text("request_id").unwrap_or_default(),
+        text("status").unwrap_or_default()
+    );
+    if let Some(field) = text("field") {
+        println!("  field:     {field}");
+    }
+    if let Some(p) = text("proxy_profile") {
+        let attached = out.get("attached").and_then(serde_json::Value::as_bool) == Some(true);
+        println!(
+            "  profile:   {p}{}",
+            if attached {
+                " (added to this sandbox)"
+            } else {
+                " (not in this sandbox)"
+            }
+        );
+    }
+    if let Some(p) = text("profile") {
+        println!("  updated:   {p}");
+    }
+    if let Some(url) = text("local_url") {
+        println!("  local URL: {url}");
+    }
+    if let Some(var) = text("env") {
+        println!("  variable:  {var}");
+    }
+    if let Some(next) = text("next") {
+        eprintln!("{next}");
+    }
 }
 
 async fn status(state_dir: &Path, json: bool) -> u8 {

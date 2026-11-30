@@ -64,6 +64,8 @@ struct World {
     t3: Agent,
     state: Arc<ProxyState>,
     port: u16,
+    /// The channel's address.
+    addr: SocketAddr,
     upstream: Upstream,
     a: Sandbox,
     b: Sandbox,
@@ -197,6 +199,7 @@ async fn world() -> World {
         t3,
         state,
         port,
+        addr,
         upstream,
         a,
         b,
@@ -643,4 +646,226 @@ async fn waits_take_no_call_slot_and_pages_are_refused() {
     );
     assert_eq!(w.state.sandbox_waits().waiting(), 0);
     drop((w.ana, w.t3));
+}
+
+/// One tool call through `klav-forward mcp`'s server, framed as stdio
+/// carries it (one JSON-RPC line in, one out): the parsed text and
+/// whether it is an error.
+async fn tool(
+    server: &klav_forward::mcp::Server,
+    name: &str,
+    args: Value,
+) -> (Value, bool, String) {
+    let line = format!(
+        "{}\n",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args } })
+    );
+    let mut out = Vec::new();
+    klav_forward::mcp::serve(server, line.as_bytes(), &mut out)
+        .await
+        .expect("serve");
+    let out = String::from_utf8(out).expect("utf-8");
+    let answer: Value = serde_json::from_str(out.trim()).expect("one JSON-RPC line");
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text")
+        .to_owned();
+    (
+        serde_json::from_str(&text).expect("json text"),
+        answer["result"]["isError"].as_bool().expect("isError"),
+        text,
+    )
+}
+
+/// ADR 0053 layer 8, end to end: an agent in a sandbox asks through
+/// `klav-forward mcp` (`request_secret`, with a base-URL `proxy_proposal`),
+/// the person fulfills it with "also let this sandbox use it now" on their
+/// device, `get_secret_request` reports it attached with its local URL,
+/// `sandbox_info` lists the profile, and a call to that URL goes through
+/// the sandbox's real forwarder and comes back with the value redacted.
+/// Nothing the tools answer names the item, its vault or project, or the
+/// value.
+#[tokio::test(flavor = "multi_thread")]
+async fn klav_forward_mcp_asks_and_the_attached_profile_works() {
+    use klav_forward::{forward, mcp, setup};
+
+    let mut w = world().await;
+    let base = format!("https://upstream.test:{}", w.upstream.port);
+
+    // A third sandbox of the issuer, with what `up` leaves: a real
+    // forwarder on a loopback port and its `state.json`.
+    let started = issuer_api::start(&mut w.t3, w.port, &request("chat-mcp", &["northflank"]))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    let addr = w.addr;
+    let proxy = forward::Proxy::new(
+        &format!("tls://{addr}"),
+        package.proxy_pin,
+        TlsSigner::channel_key(),
+    )
+    .expect("forwarder");
+    let bound = proxy.claim(&package).await.expect("claim");
+    drop(package);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(forward::serve_with(
+        listener,
+        Arc::new(proxy),
+        forward::RelayLimits::default(),
+    ));
+    let dir = tempfile::tempdir().expect("tempdir");
+    setup::save_state(
+        dir.path(),
+        &setup::State {
+            v: 1,
+            pid: std::process::id(),
+            port,
+            sandbox: bound.without_hosts(),
+        },
+    )
+    .expect("state");
+    let server = mcp::Server::new(dir.path().to_owned());
+
+    // The agent asks: pending, with the command to wait in the background.
+    let (asked, is_error, _) = tool(
+        &server,
+        mcp::REQUEST_SECRET,
+        json!({
+            "reason": "Deploy the preview to Vercel",
+            "type": "api_key",
+            "title": "Vercel deploy token",
+            "placeholder": "vck_…",
+            "setup_url": "https://vercel.com/account/tokens",
+            "proxy_proposal": {
+                "profile": "vercel", "upstream": base, "header": "authorization",
+                "prefix": "Bearer ", "methods": ["GET"], "path_prefixes": ["/v1"]
+            },
+            "wait_seconds": 1
+        }),
+    )
+    .await;
+    assert!(!is_error, "{asked}");
+    assert_eq!(asked["status"], "pending");
+    let id_text = asked["request_id"].as_str().expect("id").to_owned();
+    let id: SecretRequestId = id_text.parse().expect("id");
+    assert!(
+        asked["wait_command"]
+            .as_str()
+            .expect("wait_command")
+            .starts_with(&format!(
+                "klav-forward secret-request wait {id_text} --timeout 10m --json"
+            ))
+    );
+    // Not attached yet: no such profile for this sandbox.
+    let echo = format!("http://127.0.0.1:{port}/vercel/v1/echo");
+    let res = client().get(&echo).send().await.expect("send");
+    assert_eq!(res.status(), 403);
+
+    // The person: the card names this sandbox, and they attach.
+    let card = w.ana.secret_request(&id_text).await.expect("card");
+    assert_eq!(
+        card.sandbox.as_ref().map(|s| s.label.as_str()),
+        Some("chat-mcp")
+    );
+    let done = fulfill(&mut w.ana, id, NEW_KEY, true, true).await;
+    assert_eq!(done.attached_sandbox, Some(started.sandbox_id));
+    let never = [
+        done.item.id.to_string(),
+        done.item.vault_id.to_string(),
+        done.item.project_id.to_string(),
+        NEW_KEY.to_owned(),
+        "Personal".to_owned(),
+        "General".to_owned(),
+    ];
+
+    // The agent reads it: attached, with its local URL and variable. The
+    // proxy refreshes its grant for an attach at most every 5 s, so a read
+    // that comes too soon says "read again in a few seconds", as the agent
+    // would.
+    let mut tries = 0;
+    let (outcome, is_error, text) = loop {
+        let read = tool(
+            &server,
+            mcp::GET_SECRET_REQUEST,
+            json!({ "request_id": id_text, "wait_seconds": 10 }),
+        )
+        .await;
+        tries += 1;
+        if read.0["attached"] == true || tries == 3 {
+            break read;
+        }
+        tokio::time::sleep(Duration::from_secs(6)).await;
+    };
+    assert!(!is_error, "{outcome}");
+    assert_eq!(outcome["status"], "fulfilled");
+    assert_eq!(outcome["attached"], true, "{outcome}");
+    assert_eq!(outcome["proxy_profile"], "vercel");
+    assert_eq!(
+        outcome["local_url"],
+        format!("http://127.0.0.1:{port}/vercel")
+    );
+    assert_eq!(outcome["env"], "KLAV_FORWARD_VERCEL_URL");
+    for word in &never {
+        assert!(!text.contains(word.as_str()), "{word:?} in {text}");
+    }
+
+    // `sandbox_info` lists it, added for this sandbox, and the request.
+    let (info, is_error, info_text) = tool(&server, mcp::SANDBOX_INFO, json!({})).await;
+    assert!(!is_error, "{info}");
+    let vercel = info["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .find(|p| p["name"] == "vercel")
+        .expect("vercel")
+        .clone();
+    assert_eq!(vercel["attached"], true);
+    assert_eq!(vercel["request_id"], id_text);
+    assert_eq!(
+        vercel["local_url"],
+        format!("http://127.0.0.1:{port}/vercel")
+    );
+    assert_eq!(info["pending_requests"][0]["request_id"], id_text);
+    assert_eq!(info["pending_requests"][0]["status"], "fulfilled");
+    for word in &never {
+        assert!(
+            !info_text.contains(word.as_str()),
+            "{word:?} in {info_text}"
+        );
+    }
+
+    // And the call: through the forwarder, the new credential reaches the
+    // provider, and its echo comes back redacted.
+    let before = w.upstream.requests().len();
+    let local_url = outcome["local_url"].as_str().expect("url");
+    let res = client()
+        .get(format!("{local_url}/v1/echo"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(res.status(), 200);
+    let body = res.text().await.expect("body");
+    assert!(!body.contains(NEW_KEY), "the value is redacted: {body}");
+    let seen = w.upstream.requests();
+    assert_eq!(seen.len(), before + 1);
+    assert_eq!(
+        seen[before].header("authorization"),
+        Some(format!("Bearer {NEW_KEY}").as_str())
+    );
+    drop((dir, w.dir));
+}
+
+/// `klav-forward mcp` tells an older proxy's answer to these routes from a
+/// new proxy's refusal by this text: it must stay the call fallback's.
+#[test]
+fn the_older_proxy_text_klav_forward_reads_is_the_fallbacks() {
+    use crate::errors::{NotAllowed, ProxyError};
+    assert_eq!(
+        ProxyError::NotAllowed(NotAllowed::UnknownProfile).message(),
+        klav_forward::mcp::requests::UNKNOWN_PROFILE
+    );
 }

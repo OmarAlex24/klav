@@ -133,6 +133,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         "0.3.7",
         "02293270cfb5d33cc9bfaee69c9248d584b6d41eaa540b2f5e6d79c66620617f",
     ),
+    (
+        "0.3.8",
+        "8aee4acc6bf62ea33cf3370603dc0ab662eb85fe6f329a87654b3ff14a845e05",
+    ),
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
@@ -485,6 +489,12 @@ mod tests {
             // The tool of `klav-forward mcp` (ADR 0053 §4), not of `klav
             // mcp`: that crate checks it against its own list.
             "sandbox_info",
+            // A mode and the fields of `klav-sandbox`'s answers (ADR 0053
+            // §4, layer 8).
+            "update",
+            "pending",
+            "attached",
+            "local_url",
             // Field names of `request_secret` and pending responses (ADR 0046).
             "proxy_proposal",
             "wait_command",

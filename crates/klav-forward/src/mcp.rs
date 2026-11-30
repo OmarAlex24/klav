@@ -10,17 +10,21 @@
 //!   asks the running forwarder, in plain HTTP on its loopback port, for
 //!   `GET /_klav/sandbox`, which the forwarder relays to the proxy over the
 //!   pinned channel like any call. It never opens a channel of its own.
-//! - **One tool, read-only:** `sandbox_info`, the proxy's view of this
+//! - **Three tools.** `sandbox_info`, read-only: the proxy's view of this
 //!   sandbox's grant (ADR 0053 §2) with what only the forwarder knows: its
 //!   port, so each profile's local URL; the Postgres URLs; mode (b)'s
-//!   `HTTPS_PROXY`; and each remote MCP profile's client lines (Q8, Q9).
-//!   `request_secret` and `get_secret_request` come with layer 8.
+//!   `HTTPS_PROXY`; and each remote MCP profile's client lines (Q8, Q9),
+//!   with the profiles the person attached and this sandbox's secret
+//!   requests. `request_secret` and `get_secret_request` (layer 8,
+//!   [`requests`]) ask the person for a missing secret through the proxy
+//!   and read the verified outcome; never a value.
 //! - **State on every call.** Nothing is read at start: `initialize` and
 //!   `tools/list` answer with no forwarder running, and a forwarder started
 //!   later is found by the next call.
 //! - **Text from the port** reaches the LLM only from one of Klav's
 //!   refusals (a known `Klav-Error` that matches its body, as `klav-forward
-//!   status` reads them); anything else gets this module's own words.
+//!   status` reads them) and, since layer 8, the `next` of a decided secret
+//!   request ([`requests`]); anything else gets this module's own words.
 //!
 //! It is a module of the library, not of the binary like `control` and
 //! `skill`, so `klav-proxy`'s end-to-end tests can drive it against a real
@@ -36,6 +40,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use crate::forward::Refusal;
 use crate::{http, mode_b, pg, setup};
 
+pub mod requests;
+
 /// The protocol versions it speaks: the gateway's (ADR 0049 §13, choice 2;
 /// ADR 0053 §4). Codex 0.166.0 asks for `2025-06-18`, Claude Code 2.1.332
 /// for `2025-11-25`.
@@ -46,8 +52,9 @@ const LATEST: &str = "2025-11-25";
 pub const MAX_LINE: usize = 4 << 20;
 /// The proxy's route for the view (ADR 0053 §2).
 pub const VIEW_ROUTE: &str = "/_klav/sandbox";
-/// The tool.
+/// The read-only tool.
 pub const SANDBOX_INFO: &str = "sandbox_info";
+pub use requests::{GET_SECRET_REQUEST, REQUEST_SECRET};
 /// What the tool's description and answer say of the vault (ADR 0053 §2).
 pub const NOT_THE_VAULT: &str = "This sandbox can use only the profiles below. It cannot search, list or read the person's vault.";
 /// The longest wait for the forwarder's answer: it asks the proxy, which
@@ -89,7 +96,11 @@ pub struct Failure {
     /// What the agent should do.
     pub next: String,
     /// The local URLs, when the proxy is older than the view.
-    pub local: Option<Value>,
+    pub local: Option<Box<Value>>,
+    /// The secret request it concerns, when one was raised.
+    pub request_id: Option<String>,
+    /// Seconds to wait first, on a `429`.
+    pub retry_after: Option<u64>,
 }
 
 impl Failure {
@@ -99,13 +110,22 @@ impl Failure {
             message,
             next: next.into(),
             local: None,
+            request_id: None,
+            retry_after: None,
         }
     }
 
-    fn json(&self) -> Value {
+    /// What the LLM (or `--json`) gets.
+    pub fn json(&self) -> Value {
         let mut v = json!({ "error": self.error, "message": self.message, "next": self.next });
         if let Some(local) = &self.local {
-            v["local"] = local.clone();
+            v["local"] = (**local).clone();
+        }
+        if let Some(id) = &self.request_id {
+            v["request_id"] = id.clone().into();
+        }
+        if let Some(secs) = self.retry_after {
+            v["retry_after"] = secs.into();
         }
         v
     }
@@ -118,6 +138,8 @@ impl From<Refusal> for Failure {
             message: r.message,
             next: r.next.unwrap_or_else(|| STOP.into()),
             local: None,
+            request_id: None,
+            retry_after: None,
         }
     }
 }
@@ -194,10 +216,16 @@ impl Server {
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if name != SANDBOX_INFO {
-                    return Some(error(&id, -32602, &format!("unknown tool: {name:?}")));
-                }
-                let (value, is_error) = match sandbox_info(&self.state_dir).await {
+                let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let done = match name {
+                    SANDBOX_INFO => sandbox_info(&self.state_dir).await,
+                    REQUEST_SECRET => requests::request_secret(&self.state_dir, &args).await,
+                    GET_SECRET_REQUEST => {
+                        requests::get_secret_request(&self.state_dir, &args).await
+                    }
+                    _ => return Some(error(&id, -32602, &format!("unknown tool: {name:?}"))),
+                };
+                let (value, is_error) = match done {
                     Ok(v) => (v, false),
                     Err(f) => (f.json(), true),
                 };
@@ -213,19 +241,79 @@ impl Server {
 }
 
 /// What `initialize` tells the client about this server.
-const INSTRUCTIONS: &str = "Klav's tools for this sandbox. Call sandbox_info to see what this sandbox may use: each profile's local URL (Klav's proxy adds the credential to every call; send no token, or `klav-placeholder` where a tool insists on one), the Postgres URLs, and the client lines of each remote MCP server. It holds no key: it cannot search, list or read the person's vault. Never run `klav` in a sandbox and never ask the person to paste a key. On an error, tell the person its `message` as it is and follow its `next`; do not retry in a loop.";
+const INSTRUCTIONS: &str = "Klav's tools for this sandbox. Call sandbox_info to see what this sandbox may use: each profile's local URL (Klav's proxy adds the credential to every call; send no token, or `klav-placeholder` where a tool insists on one), the Postgres URLs, and the client lines of each remote MCP server. It holds no key: it cannot search, list or read the person's vault. When a credential is missing or expired, call request_secret (with a proxy_proposal for a new API key, or mode update and the profile's name): the person types the value on their own device, it never reaches this sandbox, and they may add the new profile to this sandbox at once. While it answers status pending, follow its `next`: tell the person, run its wait_command in the background, and call get_secret_request when it exits 0. Never run `klav` in a sandbox and never ask the person to paste a key. On an error, tell the person its `message` as it is and follow its `next`; do not retry in a loop.";
 
 /// The tools, as `tools/list` gives them.
 pub fn tools() -> Value {
-    json!([{
-        "name": SANDBOX_INFO,
-        "title": "What this sandbox may use",
-        "description": format!(
-            "{NOT_THE_VAULT} Lists this sandbox's profiles as Klav's credential proxy signed them: each one's kind (http, tunnel, mcp, pg), local URL, upstream host and rules (which methods, paths, MCP tools and SQL classes go through, ask the person first, or are refused), the Postgres URLs (no password), mode (b)'s HTTPS_PROXY when it serves, and the `claude mcp add` and `codex mcp add` lines of each remote MCP server. A profile it does not list, or a new MCP, Postgres or tunnel profile, needs a new sandbox."
-        ),
-        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-        "annotations": { "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false },
-    }])
+    let strings = json!({ "type": "array", "items": { "type": "string" } });
+    json!([
+        {
+            "name": SANDBOX_INFO,
+            "title": "What this sandbox may use",
+            "description": format!(
+                "{NOT_THE_VAULT} Lists this sandbox's profiles as Klav's credential proxy signed them: each one's kind (http, tunnel, mcp, pg), local URL, upstream host and rules (which methods, paths, MCP tools and SQL classes go through, ask the person first, or are refused), the Postgres URLs (no password), mode (b)'s HTTPS_PROXY when it serves, the `claude mcp add` and `codex mcp add` lines of each remote MCP server, the profiles the person added to this sandbox from a secret request (attached), and this sandbox's secret requests. A new MCP, Postgres or tunnel profile needs a new sandbox; a missing API key can be asked for with request_secret."
+            ),
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false },
+        },
+        {
+            "name": REQUEST_SECRET,
+            "title": "Ask the person for a missing secret",
+            "description": "Ask the person to save a missing secret (or to update the credential of one of this sandbox's profiles) on a card on their Mac or iPhone, where they type it into a hidden field: the value never reaches this sandbox, you or the Klav server. You send only metadata. For a new API key, add a proxy_proposal (a base-URL profile: upstream, header, prefix, path_prefixes) so the person can grant it to Klav's proxy and add it to this sandbox at once; then you call it at its local_url. Never send a value, a vault, project or item: this sandbox cannot name any. Waits up to wait_seconds; while pending, follow `next`. Off unless the person let this sandbox's issuer ask.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string", "description": "why you need this secret (required, at most 500 characters; the person reads it and it is logged)" },
+                    "mode": { "type": "string", "enum": ["create", "update"], "description": "create a new item (default), or update the credential of one of this sandbox's profiles" },
+                    "type": { "type": "string", "enum": ["api_key", "login", "note", "ssh_key", "totp"], "description": "the item's kind in create mode (default api_key)" },
+                    "title": { "type": "string", "description": "suggested item title (create mode)" },
+                    "profile": { "type": "string", "description": "update mode only: the name of this sandbox's profile whose credential changes (sandbox_info lists them); never an item ID" },
+                    "field": { "type": "string", "description": "the secret field (default by type, such as api_key or password; required in update mode)" },
+                    "placeholder": { "type": "string", "description": "short hint for the hidden input (such as sk_live_…)" },
+                    "setup_url": { "type": "string", "description": "https:// page where the person creates or copies the key (never opened for them; shown with its full domain)" },
+                    "base_url": { "type": "string", "description": "the API's base URL, not secret (api_key items)" },
+                    "urls": { "type": "array", "items": { "type": "string" }, "description": "suggested login URLs" },
+                    "notes": { "type": "string", "description": "notes that are not secret (create mode)" },
+                    "proxy_proposal": {
+                        "type": "object",
+                        "description": "create mode: a new base-URL profile for Klav's proxy (unchecked on the card; the person confirms with presence). A new MCP, Postgres or tunnel profile cannot be proposed here: it needs a new sandbox.",
+                        "properties": {
+                            "preset": { "type": "string" },
+                            "profile": { "type": "string", "description": "a new profile name: lowercase letters, digits and hyphens (these tools give a name with _ no local URL); a name that exists already gets -2 on the card" },
+                            "upstream": { "type": "string", "description": "https:// base URL of the API" },
+                            "header": { "type": "string", "description": "header the proxy puts the key in (such as authorization)" },
+                            "prefix": { "type": "string", "description": "text before the key (such as \"Bearer \")" },
+                            "methods": strings,
+                            "ask_methods": strings,
+                            "path_prefixes": { "type": "array", "items": { "type": "string" }, "description": "allowed path prefixes, each starting with /" },
+                            "rate_per_minute": { "type": "integer" }
+                        },
+                        "required": ["profile", "upstream", "header", "path_prefixes"],
+                        "additionalProperties": false
+                    },
+                    "wait_seconds": { "type": "integer", "description": "how long to wait for the person (default 60, max 600)" }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        },
+        {
+            "name": GET_SECRET_REQUEST,
+            "title": "The outcome of a secret request",
+            "description": "The verified outcome of one of this sandbox's secret requests (pending, fulfilled, denied or expired), optionally waiting up to wait_seconds while it is pending. When the person added the new profile to this sandbox (attached), it gives its local_url and env variable to call now. Never returns the secret value or any item, vault or project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "request_id": { "type": "string", "description": "the request_id request_secret gave" },
+                    "wait_seconds": { "type": "integer", "description": "wait this long while it is pending (default 0, max 600)" }
+                },
+                "required": ["request_id"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false },
+        }
+    ])
 }
 
 fn reply(id: &Value, result: Value) -> Value {
@@ -298,6 +386,16 @@ struct View {
     #[serde(default)]
     paused: bool,
     profiles: Vec<ViewProfile>,
+    /// This sandbox's secret requests (layer 7), newest first.
+    #[serde(default)]
+    pending_requests: Vec<ViewRequest>,
+}
+
+#[derive(Deserialize)]
+struct ViewRequest {
+    request_id: String,
+    status: String,
+    expires_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -316,6 +414,11 @@ struct ViewProfile {
     pg: Option<ViewPg>,
     #[serde(default)]
     rules: Vec<Value>,
+    /// Added by the person from one of this sandbox's secret requests.
+    #[serde(default)]
+    attached: bool,
+    #[serde(default)]
+    request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -348,7 +451,7 @@ pub async fn sandbox_info(state_dir: &Path) -> Result<Value, Failure> {
     let answer = match ask(port, &view_request(port)).await {
         Ok(a) => a,
         Err(Asked::Nothing) => return Err(ended_or_not_running(state_dir, &state)),
-        Err(Asked::NoAnswer) => return Err(no_answer(port)),
+        Err(Asked::NoAnswer) => return Err(no_answer(port, ANSWER_WAIT)),
     };
     if answer.status == 200 {
         let Ok(view) = serde_json::from_slice::<View>(&answer.body) else {
@@ -428,6 +531,11 @@ enum Asked {
 
 /// `request` on `127.0.0.1:port`, read to the end.
 async fn ask(port: u16, request: &str) -> Result<http::Answer, Asked> {
+    ask_within(port, request, ANSWER_WAIT).await
+}
+
+/// [`ask`], with `within` for the answer: a wait is longer.
+async fn ask_within(port: u16, request: &str, within: Duration) -> Result<http::Answer, Asked> {
     let mut tcp = match tokio::time::timeout(
         CONNECT_WAIT,
         tokio::net::TcpStream::connect(("127.0.0.1", port)),
@@ -446,15 +554,20 @@ async fn ask(port: u16, request: &str) -> Result<http::Answer, Asked> {
             .await
             .map_err(|_| Asked::NoAnswer)
     };
-    tokio::time::timeout(ANSWER_WAIT, asked)
+    tokio::time::timeout(within, asked)
         .await
         .map_err(|_| Asked::NoAnswer)?
 }
 
 /// One of Klav's refusals: a known `Klav-Error` equal to the body's code.
 fn klav_refusal(answer: &http::Answer) -> Option<Refusal> {
+    klav_refusal_among(answer, &[])
+}
+
+/// [`klav_refusal`], trusting `more` codes too.
+fn klav_refusal_among(answer: &http::Answer, more: &[&str]) -> Option<Refusal> {
     let code = answer.header("klav-error")?;
-    if !KLAV_CODES.contains(&code) {
+    if !KLAV_CODES.contains(&code) && !more.contains(&code) {
         return None;
     }
     let refusal: Refusal = serde_json::from_slice(&answer.body).ok()?;
@@ -484,12 +597,12 @@ fn not_running(why: &str) -> Failure {
     )
 }
 
-fn no_answer(port: u16) -> Failure {
+fn no_answer(port: u16, within: Duration) -> Failure {
     Failure::new(
         "klav_forward_no_answer",
         format!(
             "klav-forward on 127.0.0.1:{port} gave no whole answer within {} s.",
-            ANSWER_WAIT.as_secs()
+            within.as_secs()
         ),
         "Run `klav-forward status` and tell the person what it says. Do not retry in a loop and do not look for a token elsewhere.",
     )
@@ -525,10 +638,12 @@ fn proxy_too_old(state_dir: &Path, state: &setup::State) -> Failure {
         local["env"][var] = url.into();
     }
     Failure {
+        request_id: None,
+        retry_after: None,
         error: "klav_forward_proxy_too_old".into(),
         message: "Klav's credential proxy is older than this klav-forward: it does not serve a sandbox's view of its grant, so sandbox_info can only list the local URLs this forwarder knows.".into(),
         next: "Tell the person to update klav-proxy (Klav updates Klav Cloud's proxy itself). Calls still work meanwhile: use the local URLs below, the same `klav-forward env` gives.".into(),
-        local: Some(local),
+        local: Some(Box::new(local)),
     }
 }
 
@@ -573,6 +688,24 @@ fn shown(state_dir: &Path, port: u16, view: &View) -> Value {
         "env_command": "eval \"$(klav-forward env)\"",
         "profiles": profiles,
     });
+    // Only what parses as a request ID and a known state: these go into
+    // the `get_secret_request` calls an agent makes.
+    let requests: Vec<Value> = view
+        .pending_requests
+        .iter()
+        .filter(|r| {
+            requests::parse_id(&r.request_id).is_some()
+                && matches!(
+                    r.status.as_str(),
+                    "pending" | "fulfilled" | "denied" | "expired"
+                )
+        })
+        .map(|r| json!({ "request_id": r.request_id, "status": r.status, "expires_at": r.expires_at }))
+        .collect();
+    if !requests.is_empty() {
+        out["pending_requests"] = requests.into();
+        out["pending_requests_note"] = "This sandbox's secret requests, newest first, with the last state its proxy read: get_secret_request gives each one's outcome.".into();
+    }
     if let Ok(Some(m)) = mode_b::load_state(state_dir)
         && m.sandbox_id == view.sandbox_id
     {
@@ -591,7 +724,7 @@ fn shown(state_dir: &Path, port: u16, view: &View) -> Value {
     out["next"] = if view.paused {
         "The person paused Klav for agents: every call through the proxy is refused until they resume. Tell the person you need Klav; do not retry in a loop.".into()
     } else {
-        "Call each profile at its local_url (Klav's proxy adds the credential; send no token, or `klav-placeholder` where a tool insists on one), or use its env variable after `eval \"$(klav-forward env)\"`. Follow each profile's rules: a call they mark `ask` waits for the person, and one they deny is refused. A profile this list lacks, or a new MCP, Postgres or tunnel profile, needs a new sandbox: ask whoever starts your sandboxes. Never run `klav` here and never ask the person to paste a key.".into()
+        "Call each profile at its local_url (Klav's proxy adds the credential; send no token, or `klav-placeholder` where a tool insists on one), or use its env variable after `eval \"$(klav-forward env)\"` (a profile added later is not in shells started before: use its local_url). Follow each profile's rules: a call they mark `ask` waits for the person, and one they deny is refused. A missing or expired API key: ask the person with request_secret, never in chat. A new MCP, Postgres or tunnel profile needs a new sandbox: ask whoever starts your sandboxes. Never run `klav` here and never ask the person to paste a key.".into()
     };
     out
 }
@@ -659,6 +792,18 @@ fn shown_profile(base: &str, p: &ViewProfile, listeners: &[pg::Listener]) -> Val
         out["pg"] = m;
     }
     out["rules"] = json!(p.rules);
+    if p.attached {
+        out["attached"] = true.into();
+        out["added_by"] =
+            "the person, from this sandbox's secret request, until this sandbox ends".into();
+        if let Some(id) = p
+            .request_id
+            .as_deref()
+            .filter(|id| requests::parse_id(id).is_some())
+        {
+            out["request_id"] = id.into();
+        }
+    }
     out
 }
 

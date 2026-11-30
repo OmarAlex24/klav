@@ -2,7 +2,7 @@
 name: klav
 description: Use the person's Klav vault to log in to sites, run commands with API keys and write config files without ever seeing the secrets. Use whenever a task needs a password, API key, token, TOTP code, card or a `.env`/key file, needs credentials in a sandbox, VM, container or CI runner, or mentions Klav, `klav://` references, `klav.toml`, `klav sandbox` or `klav-forward`.
 metadata:
-  klav-skill-version: "0.3.7"
+  klav-skill-version: "0.3.8"
 ---
 
 # Klav: secrets you use without seeing
@@ -98,10 +98,11 @@ paste one. Klav's credential proxy adds the token to each call instead.
   machine that is not the person's, start a sandbox with Klav.
 - **Same vault item, granted to the proxy.** Sandbox credentials are
   regular items in the person's vault, not a separate store. If a sandbox
-  needs a missing credential, call `request_secret` with a `proxy_proposal`
-  so the person can save the item and optionally grant it to `klav-proxy` on
-  one card (and remind them of `klav proxy issuer add …` if your issuer
-  does not hold that profile yet). If the item already exists without a
+  needs a missing credential and you run outside it, call `request_secret`
+  with a `proxy_proposal` so the person can save the item and optionally
+  grant it to `klav-proxy` on one card (and remind them of `klav proxy
+  issuer add …` if your issuer does not hold that profile yet). An agent
+  inside the sandbox asks itself, with the `klav-sandbox` tools below. If the item already exists without a
   proxy profile, tell the person to run `klav proxy grant …` and
   `klav proxy issuer add …`. Write tools meant for a sandbox so their API
   base URL can point at `klav-forward`, rather than reading a key file or
@@ -136,12 +137,24 @@ paste one. Klav's credential proxy adds the token to each call instead.
   (what goes through, what asks the person first, what is refused), the
   Postgres URLs and the client lines of each remote MCP server. Without
   those tools, `klav-forward env` gives the local URLs. A sandbox sees only
-  its own profiles and cannot search or read the vault: a profile it
-  lacks, or a new MCP, Postgres or tunnel profile, needs a new sandbox from
-  whoever started this one. Errors arrive with a `Klav-Error` header
-  (`error`, `message`, `next`): tell the person the `message` as it is and
-  follow `next`, without retrying in a loop or looking for the token
-  elsewhere.
+  its own profiles and cannot search or read the vault.
+- **A missing or expired key, from inside a sandbox:** call
+  `request_secret` on `klav-sandbox`, never ask in chat. For a new API key,
+  add a `proxy_proposal` (a base-URL profile); to replace an expired one,
+  use mode `update` with the name of this sandbox's profile. It never
+  takes a value, a vault, a project or an item. The person types the value
+  on their own device, and may add the new profile to this sandbox at once.
+  While it answers `pending`, tell the person, run its `wait_command`
+  (`klav-forward secret-request wait …`) in the background, and call
+  `get_secret_request` when it exits 0. Once it says `attached`, call the
+  profile at its `local_url` right away: the env variable is not in shells
+  started before. If it is fulfilled but not attached, or you need a new
+  MCP, Postgres or tunnel profile, ask whoever starts your sandboxes for a
+  new one. If it says secret requests are off, tell the person the exact
+  message and stop.
+- **Errors in a sandbox** arrive with a `Klav-Error` header (`error`,
+  `message`, `next`): tell the person the `message` as it is and follow
+  `next`, without retrying in a loop or looking for the token elsewhere.
   `klav_forward_already_claimed` means the package was already used:
   tell the person, and ask whoever started the sandbox for a new one.
 

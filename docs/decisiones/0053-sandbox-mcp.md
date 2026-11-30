@@ -1,6 +1,6 @@
 # 0053 · Sandbox MCP: `klav-forward mcp`, a sandbox's read-only view of its own grant, and secret requests from inside a sandbox, through the pinned channel and without vault keys
 
-- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`), 4 (`klav-client`, `klavd`, `klav-ffi`, `klav-cli`), 5 (the proxy's view), 6 (`klav-forward mcp` with `sandbox_info`, the `klav-sandbox` setup lines and the skill), 7 (the proxy's secret request routes, attachments and the enclave's quotas) and 9 (the card on the Mac, the iPhone and the extension) are done.
+- Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. Layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`), 4 (`klav-client`, `klavd`, `klav-ffi`, `klav-cli`), 5 (the proxy's view), 6 (`klav-forward mcp` with `sandbox_info`, the `klav-sandbox` setup lines and the skill), 7 (the proxy's secret request routes, attachments and the enclave's quotas), 8 (`request_secret`, `get_secret_request` and `klav-forward secret-request wait`) and 9 (the card on the Mac, the iPhone and the extension) are done. Layer 10, the hand test from a Boat sandbox, is left.
 - Date: 2026-11-29
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
 - Amends:

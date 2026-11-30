@@ -76,6 +76,10 @@ pub(crate) const PUBLISHED: &[(&str, &str)] = &[
         "0.3.7",
         "02293270cfb5d33cc9bfaee69c9248d584b6d41eaa540b2f5e6d79c66620617f",
     ),
+    (
+        "0.3.8",
+        "8aee4acc6bf62ea33cf3370603dc0ab662eb85fe6f329a87654b3ff14a845e05",
+    ),
 ];
 
 /// The skill folders of the sandbox's user, relative to its home.
@@ -219,19 +223,24 @@ mod tests {
     }
 
     /// ADR 0053 §4: the skill sends a sandboxed agent to the `klav-sandbox`
-    /// server and its `sandbox_info`, which `klav-forward mcp` lists.
+    /// server and its tools, which `klav-forward mcp` lists, and to the
+    /// wait command it names.
     #[test]
-    fn the_sandbox_tool_the_skill_names_is_klav_forward_mcps() {
+    fn the_sandbox_tools_the_skill_names_are_klav_forward_mcps() {
         assert!(SKILL.contains("`klav-sandbox`"));
-        assert!(SKILL.contains("`sandbox_info`"));
+        assert!(SKILL.contains("`klav-forward secret-request wait …`"));
         let tools = klav_forward::mcp::tools();
-        assert!(
-            tools
-                .as_array()
-                .expect("tools")
-                .iter()
-                .any(|t| t["name"] == "sandbox_info")
-        );
+        for name in ["sandbox_info", "request_secret", "get_secret_request"] {
+            assert!(SKILL.contains(&format!("`{name}`")), "{name}");
+            assert!(
+                tools
+                    .as_array()
+                    .expect("tools")
+                    .iter()
+                    .any(|t| t["name"] == name),
+                "{name}"
+            );
+        }
     }
 
     /// The same list as `klav-cli`'s, in the same order: read from its

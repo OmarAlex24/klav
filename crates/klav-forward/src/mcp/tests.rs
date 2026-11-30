@@ -243,8 +243,11 @@ async fn initialize_ping_and_the_tool_list() {
     assert_eq!(out[4]["result"], json!({}));
     let tools = out[5]["result"]["tools"].as_array().expect("tools");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    // Layer 8 adds the requests; not before.
-    assert_eq!(names, ["sandbox_info"]);
+    // Layer 8 adds the requests (ADR 0053 §4).
+    assert_eq!(
+        names,
+        ["sandbox_info", "request_secret", "get_secret_request"]
+    );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert!(
         tools[0]["description"]
