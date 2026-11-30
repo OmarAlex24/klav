@@ -35,7 +35,9 @@
 //!
 //! Neither the token nor the password is logged or put in an error: the
 //! token stays in the access's `Redactor` (and a frame from the tunnel that
-//! carries it cuts the tunnel, as §4's relay does), the password in SCRAM.
+//! carries it cuts the tunnel, as §4's relay does; under `verify-full` the
+//! frames are TLS records, so a reflected token fails TLS instead), the
+//! password in SCRAM.
 
 use std::pin::Pin;
 use std::sync::Arc;
