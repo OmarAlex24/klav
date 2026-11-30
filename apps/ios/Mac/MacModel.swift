@@ -955,7 +955,12 @@ final class MacModel: ObservableObject, RequestsModel {
         guard SandboxRequestWords.canStop(card), let sandboxId = card.sandboxId else {
             throw KlavError.Invalid(message: "this request names no live sandbox")
         }
-        let said = try await revokeSandbox(proxyId: card.agentId, sandboxId: sandboxId, label: card.sandboxLabel ?? "")
+        let proxyId = card.agentId
+        let outcome = try await run { try $0.revokeSandbox(proxyId: proxyId, sandboxId: sandboxId) }
+        // The server expires the sandbox's pending requests with it, so the
+        // card may leave the list: the outcome goes in a toast.
+        let said = SandboxRequestWords.stopped(outcome)
+        show(Toast(text: said))
         changed()
         return said
     }

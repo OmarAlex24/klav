@@ -216,7 +216,8 @@ final class SandboxSecretRequestTests: XCTestCase {
     // MARK: The quick actions (T297)
 
     /// «Stop this sandbox» revokes it with the proxy as the card's agent;
-    /// the card then says it ended and offers no attach.
+    /// its pending requests expire with it, so the card leaves the list and
+    /// the outcome is a toast.
     func testStopThisSandboxRevokesItAndTheCardLosesAttach() async throws {
         let engine = SampleEngine(locked: false, touchID: true)
         engine.showSandboxRequests()
@@ -225,12 +226,10 @@ final class SandboxSecretRequestTests: XCTestCase {
         let c = try live
         XCTAssertTrue(SandboxRequestWords.canStop(c))
         XCTAssertEqual(SandboxRequestWords.stopTitle, "Stop this sandbox")
-        _ = try await model.stopSandbox(c)
+        let said = try await model.stopSandbox(c)
         XCTAssertEqual(engine.sandboxRevokeCalls, ["\(SandboxSamples.proxy) \(SandboxRequestSamples.live)"])
-        let after = try XCTUnwrap(try engine.secretRequests().first { $0.id == c.id })
-        XCTAssertFalse(after.sandboxLive)
-        XCTAssertFalse(SandboxRequestWords.showsAttach(after, grantProxy: true))
-        XCTAssertFalse(SandboxRequestWords.canStop(after))
+        XCTAssertNil(try engine.secretRequests().first { $0.id == c.id }, "expired with its sandbox")
+        XCTAssertEqual(model.toast?.text, said)
         XCTAssertEqual(SandboxRequestWords.stopped(.revoked(scope: "s", atMs: 0, sandboxIds: ["s"])),
                        "Stopped on the server: the sandbox gets no access from now on, and its requests expire.")
         // An ended sandbox's card never asks to stop it.
@@ -245,6 +244,9 @@ final class SandboxSecretRequestTests: XCTestCase {
     func testTheIssuerActionAsksForPresenceAndNamesTheIssuer() async throws {
         let c = try taken
         XCTAssertEqual(SandboxRequestWords.stopIssuerTitle(c), "Don’t let boat-runner’s sandboxes ask again")
+        var long = c
+        long.sandboxIssuer = "a-rather-long-issuer-name-for-a-boat-runner"
+        XCTAssertEqual(SandboxRequestWords.stopIssuerTitle(long), "Don’t let a-rather-long-issuer-name-for-a…’s sandboxes ask again")
         XCTAssertEqual(SandboxRequestWords.stopIssuerReason, "Turn off secret requests from these sandboxes")
         XCTAssertFalse(SandboxRequestWords.stopIssuerReason.contains("boat-runner"), "never a name the agent chose")
         XCTAssertEqual(SandboxRequestWords.stoppedIssuer(c, complete: true),

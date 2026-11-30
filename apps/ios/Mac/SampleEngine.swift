@@ -1802,14 +1802,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             if revokeNotApplied { return .notApplied(scope: sandboxId, laterMs: at + 4 * 60_000) }
             let ids = markRevoking(at: at) { $0.proxyId == proxyId && $0.sandboxId == sandboxId }
             guard !ids.isEmpty else { throw KlavError.NotFound(message: "sandbox") }
-            // Its cards: the sandbox no longer lives, so nothing attaches.
-            secretRequestList = secretRequestList.map { card in
-                guard card.sandboxId == sandboxId else { return card }
-                var card = card
-                card.sandboxLive = false
-                card.attachAvailable = false
-                return card
-            }
+            // The server expires its pending requests in the same
+            // transaction (ADR 0053 §3.2): their cards leave the list.
+            secretRequestList.removeAll { $0.sandboxId == sandboxId }
             return .revoked(scope: sandboxId, atMs: at, sandboxIds: ids)
         }
     }
@@ -1925,7 +1920,7 @@ enum SandboxSamples {
             row("8b9c0d1e-2f3a-4b4c-5d6e-7f8a9b0c1d2e", "fix-flaky-tests", issuer: runner.issuer,
                 issuerName: runner.name, profiles: ["railway"], issued: now - 2 * h, expires: now + 4 * h,
                 claimed: now - 2 * h + m, status: .active, connected: false, seen: now - 20 * m,
-                attached: ["sentry"]),
+                attached: UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest") ? ["sentry"] : []),
             row("9c0d1e2f-3a4b-4c5d-6e7f-8a9b0c1d2e3f", "chat-117", profiles: ["maple"], issued: now - 90 * m,
                 expires: now + 4 * h, claimed: now - 89 * m, status: .revoking, revoked: now - 4 * m),
             row("ad1e2f3a-4b5c-4d6e-7f8a-9b0c1d2e3f4a", "chat-123", profiles: ["northflank", "maple"],

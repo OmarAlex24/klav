@@ -1100,8 +1100,12 @@ final class AppModel: ObservableObject {
         let outcome = try await service.run { core, _ in
             try core.revokeSandbox(proxyId: proxyId, sandboxId: sandboxId)
         }
+        // The server expires the sandbox's pending requests with it, so the
+        // card may leave the list: the outcome goes in a toast.
+        let said = SandboxRequestWords.stopped(outcome)
+        show(Toast(text: said))
         await loadRequests()
-        return SandboxRequestWords.stopped(outcome)
+        return said
     }
 
     /// The card's «Don't let <issuer>'s sandboxes ask again» (T297): after

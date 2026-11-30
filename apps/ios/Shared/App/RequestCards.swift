@@ -1099,7 +1099,6 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     @State private var proxyName = ""
     @State private var confirmStop = false
     @State private var confirmIssuer = false
-    @State private var note: String?
     @State private var busy = false
     @State private var problem: String?
     @State private var initialized = false
@@ -1296,13 +1295,6 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             }
 
             if let problem { Notice(text: problem).padding(.top, 4) }
-            if let note {
-                Text(verbatim: note)
-                    .font(.ui(12, relativeTo: .caption))
-                    .foregroundStyle(Palette.gris)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-            }
 
             Flow(spacing: 8) {
                 Button(busy && grantProxy ? model.waitingForPresence : String(localized: "Save to Klav")) {
@@ -1425,7 +1417,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
         problem = nil
         Task {
             do {
-                note = try await model.stopSandbox(card)
+                _ = try await model.stopSandbox(card)
                 attachSandbox = false
             } catch {
                 problem = describeRequest(error)

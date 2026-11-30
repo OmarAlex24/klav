@@ -148,8 +148,9 @@ enum SandboxRequestWords {
         issuer(card) ?? String(localized: "this issuer")
     }
 
+    /// A button: the issuer's name cut shorter, so it wraps to two lines at most.
     static func stopIssuerTitle(_ card: SecretRequestItem) -> String {
-        let who = issuerOrThis(card)
+        let who = AgentText.line(issuerOrThis(card), max: 32)
         return String(localized: "Don’t let \(who)’s sandboxes ask again")
     }
 
