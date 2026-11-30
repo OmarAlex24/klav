@@ -1,0 +1,646 @@
+//! Secret requests from a sandbox, end to end (ADR 0053 §3–§5, §7, §10
+//! T299–T308, T311; layer 7): a real `klav-server`, a real `klav-proxy`
+//! (this crate's state and channel), real `klav-forward` relays in front of
+//! two sandboxes of one issuer, and the person (`klav-client`) answering
+//! the cards.
+//!
+//! - sandbox A asks for a new API key with a base-URL `proxy_proposal`; the
+//!   person fulfills it with "also let this sandbox use it now"; the proxy
+//!   verifies the signed decision, refreshes its grant, attaches the profile
+//!   to A in its store, and A's very next call through its forwarder reaches
+//!   the provider with the new credential and gets the value redacted;
+//! - A asks to update its own profile by name; a foreign and an unknown
+//!   name get the same refusal, and nothing A reads names an item, a vault
+//!   or a project;
+//! - sandbox B cannot read A's request, nor call A's attached profile;
+//! - a wait takes none of the 4 call slots, and a second wait is refused;
+//! - a page's request is refused before the sandbox is looked up;
+//! - once A is stopped its attachment is gone and it raises nothing more.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
+use std::time::Duration;
+
+use klav_client::Unlocked;
+use klav_client::issuers::IssuerSpec;
+use klav_client::proxy_admin::PairingCheck;
+use klav_client::secret_requests::FulfillSecretRequest;
+use klav_core::crypto::channel::TlsSigner;
+use klav_core::crypto::sandbox::decode_package;
+use klav_core::ids::{SandboxId, SecretRequestId};
+use klav_core::model::item::{Item, ItemKind};
+use klav_sdk::Agent;
+use klav_sdk::sandbox as issuer_api;
+use serde_json::{Value, json};
+
+use crate::channel::ChannelLimits;
+use crate::channel_e2e_tests::{serve_configured, upstream_client};
+use crate::e2e_tests::Upstream;
+use crate::e2e_tests::common::ServerProcess;
+use crate::proxy::ProxyState;
+use crate::sandbox_e2e_tests::{
+    Manual, URL, account, credential_at, real_now, register, register_with_code, request,
+};
+
+/// What the person types into the hidden field for the new key.
+const NEW_KEY: &str = "tok_vercel_attached_0123456789abcdef";
+/// What the person types to update `northflank`.
+const ROTATED: &str = "tok_northflank_rotated_0123456789abcdef";
+const LABEL_A: &str = "chat-asks";
+const LABEL_B: &str = "chat-neighbour";
+
+/// A claimed sandbox behind its own real forwarder.
+struct Sandbox {
+    id: SandboxId,
+    /// The forwarder's loopback port.
+    port: u16,
+}
+
+struct World {
+    _server: ServerProcess,
+    dir: tempfile::TempDir,
+    ana: Unlocked,
+    t3: Agent,
+    state: Arc<ProxyState>,
+    port: u16,
+    upstream: Upstream,
+    a: Sandbox,
+    b: Sandbox,
+    store: std::path::PathBuf,
+}
+
+async fn add_login(ana: &mut Unlocked, title: &str, secret: &str) {
+    let vault = ana.find_vault("Personal").expect("vault");
+    let project = ana.find_project(vault, "General").expect("project");
+    let mut item = Item::from_template(ItemKind::Login, title).expect("item");
+    item.field_mut("password")
+        .expect("password")
+        .set_value(secret)
+        .expect("set");
+    ana.add_item(vault, project, &item).await.expect("add item");
+}
+
+/// A real forwarder claimed for `package`, relaying a loopback port.
+async fn forwarder(addr: SocketAddr, started: &issuer_api::Started) -> Sandbox {
+    let package = decode_package(&started.package).expect("package");
+    let proxy = klav_forward::forward::Proxy::new(
+        &format!("tls://{addr}"),
+        package.proxy_pin,
+        TlsSigner::channel_key(),
+    )
+    .expect("forwarder");
+    proxy.claim(&package).await.expect("claim");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(klav_forward::forward::serve_with(
+        listener,
+        Arc::new(proxy),
+        klav_forward::forward::RelayLimits::default(),
+    ));
+    Sandbox {
+        id: started.sandbox_id,
+        port,
+    }
+}
+
+async fn world() -> World {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let upstream = Upstream::start().await;
+    let base = format!("https://upstream.test:{}", upstream.port);
+    let mut ana = account(&server, &dir).await;
+    add_login(&mut ana, "Railway", "tok_railway_0123456789abcdef").await;
+    let (proxy, _) = register_with_code(&server, &dir, "klav-proxy").await;
+    let prepared = ana
+        .prepare_proxy_use(Some("klav-proxy"))
+        .await
+        .expect("use");
+    ana.commit_proxy_use(prepared).await.expect("use");
+    // The switch first: the server takes no `v: 6` grant without it.
+    assert!(
+        ana.turn_sandbox_secret_requests_on()
+            .await
+            .expect("switch")
+            .sandbox_secret_requests
+    );
+    for (title, profile) in [("Northflank", "northflank"), ("Railway", "railway")] {
+        let prepared = ana
+            .prepare_proxy_grant(
+                title,
+                &credential_at(profile, &base),
+                PairingCheck::InPrompt,
+            )
+            .await
+            .expect("grant");
+        prepared.require_updated_devices(true).expect("ack");
+        assert!(
+            ana.commit_proxy_change(prepared)
+                .await
+                .expect("grant")
+                .complete()
+        );
+    }
+    let mut t3 = register(&server, &dir, "t3-code").await;
+    let prepared = ana
+        .prepare_issuer_add(
+            "t3-code",
+            &IssuerSpec {
+                profiles: vec!["northflank".into(), "railway".into()],
+                url: URL.into(),
+                max_live: Some(3),
+                secret_requests: Some(true),
+                ..IssuerSpec::default()
+            },
+            PairingCheck::InPrompt,
+        )
+        .await
+        .expect("issuer add");
+    prepared.require_updated_devices(true).expect("ack");
+    assert!(
+        ana.commit_issuer_change(prepared)
+            .await
+            .expect("add")
+            .complete()
+    );
+    let clock = Arc::new(Manual(AtomicI64::new(real_now())));
+    let store = dir.path().join("proxy.sandbox-store");
+    let (state, port, addr, _) = serve_configured(
+        proxy,
+        clock,
+        store.clone(),
+        upstream_client(),
+        ChannelLimits::default(),
+        None,
+        |s| s,
+    )
+    .await;
+    state.refresh().await.expect("refresh");
+    assert!(
+        state.sandbox_secret_requests(),
+        "the switch reached the proxy"
+    );
+    let started_a = issuer_api::start(&mut t3, port, &request(LABEL_A, &["northflank"]))
+        .await
+        .expect("start A");
+    let a = forwarder(addr, &started_a).await;
+    let started_b = issuer_api::start(&mut t3, port, &request(LABEL_B, &["railway"]))
+        .await
+        .expect("start B");
+    let b = forwarder(addr, &started_b).await;
+    World {
+        _server: server,
+        dir,
+        ana,
+        t3,
+        state,
+        port,
+        upstream,
+        a,
+        b,
+        store,
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client")
+}
+
+/// `method path` on a sandbox's forwarder, as `klav-forward mcp` sends it:
+/// the status, the JSON and the raw body.
+async fn on(
+    sandbox: &Sandbox,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+    headers: &[(&str, &str)],
+) -> (u16, Value, String) {
+    let mut req = client().request(method, format!("http://127.0.0.1:{}{path}", sandbox.port));
+    for (n, v) in headers {
+        req = req.header(*n, *v);
+    }
+    if let Some(body) = body {
+        req = req.json(body);
+    }
+    let res = req.send().await.expect("send");
+    let status = res.status().as_u16();
+    let text = res.text().await.expect("body");
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::Null),
+        text,
+    )
+}
+
+async fn raise(sandbox: &Sandbox, body: &Value) -> (u16, Value, String) {
+    on(
+        sandbox,
+        reqwest::Method::POST,
+        crate::sandbox_requests::ROUTE,
+        Some(body),
+        &[],
+    )
+    .await
+}
+
+async fn read(sandbox: &Sandbox, id: &str, wait: u64) -> (u16, Value, String) {
+    on(
+        sandbox,
+        reqwest::Method::GET,
+        &format!("{}/{id}?wait={wait}", crate::sandbox_requests::ROUTE),
+        None,
+        &[],
+    )
+    .await
+}
+
+fn new_key_request(base: &str) -> Value {
+    json!({
+        "reason": "Deploy the preview to Vercel",
+        "proposal": {
+            "mode": "create",
+            "kind": "api_key",
+            "title": "Vercel deploy token",
+            "field": "api_key",
+            "placeholder": "vck_…",
+            "setup_url": "https://vercel.com/account/tokens",
+            "proxy_proposal": {
+                "profile": "vercel",
+                "upstream": base,
+                "header": "authorization",
+                "prefix": "Bearer ",
+                "methods": ["GET"],
+                "path_prefixes": ["/v1"]
+            }
+        }
+    })
+}
+
+/// The person answers `id` on their device: the value typed in the hidden
+/// field, the proxy toggle and, with `attach`, "also let this sandbox use it
+/// now".
+async fn fulfill(
+    ana: &mut Unlocked,
+    id: SecretRequestId,
+    value: &str,
+    grant_proxy: bool,
+    attach: bool,
+) -> klav_client::secret_requests::FulfillSecretResult {
+    let card = ana.secret_request(&id.to_string()).await.expect("card");
+    assert!(card.from_sandbox(), "badged as a sandbox's");
+    assert!(card.proposal_error.is_none(), "{:?}", card.proposal_error);
+    let input: FulfillSecretRequest = serde_json::from_value(json!({
+        "digest": card.proposal_digest,
+        "secret": value,
+        "grant_proxy": grant_proxy,
+        "attach_sandbox": attach,
+        "every_device_updated": true,
+    }))
+    .expect("input");
+    ana.fulfill_secret_request(id, &input)
+        .await
+        .expect("fulfill")
+}
+
+/// Every key of a read's answer is one the outcome defines: no ID of the
+/// vault can hide in a field added later.
+fn closed_outcome(v: &Value) {
+    for k in v.as_object().expect("object").keys() {
+        assert!(
+            [
+                "v",
+                "request_id",
+                "status",
+                "expires_at",
+                "field",
+                "proxy_profile",
+                "attached",
+                "profile",
+                "next"
+            ]
+            .contains(&k.as_str()),
+            "unexpected key {k:?} in {v}"
+        );
+    }
+}
+
+/// The happy path of ADR 0053 §5 (Q6 (a)), with T301, T302, T306, T308 and
+/// T311 along it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_asks_the_person_attaches_and_it_calls_the_new_profile_at_once() {
+    let mut w = world().await;
+    let base = format!("https://upstream.test:{}", w.upstream.port);
+
+    let (status, raised, text) = raise(&w.a, &new_key_request(&base)).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(raised["status"], "pending");
+    assert!(raised.get("already_open").is_none());
+    let id_text = raised["request_id"].as_str().expect("id").to_owned();
+    let id: SecretRequestId = id_text.parse().expect("id");
+    // The same proposal again is that card (Q4, T297).
+    let (status, again, _) = raise(&w.a, &new_key_request(&base)).await;
+    assert_eq!(status, 200);
+    assert_eq!(again["request_id"], id_text);
+    assert_eq!(again["already_open"], true);
+
+    // Not decided yet: pending, and the profile does not exist for A.
+    let (status, pending, _) = read(&w.a, &id_text, 1).await;
+    assert_eq!(status, 200);
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["attached"], false);
+    let (status, _, _) = on(&w.a, reqwest::Method::GET, "/vercel/v1/echo", None, &[]).await;
+    assert_eq!(status, 403, "no such profile yet");
+
+    // B never sees A's request: the same answer as an unknown ID (T302).
+    let (s_b, _, foreign) = read(&w.b, &id_text, 0).await;
+    let (s_u, _, unknown) = read(&w.b, &SecretRequestId::generate().to_string(), 0).await;
+    let (s_m, _, malformed) = read(&w.b, "not-an-id", 0).await;
+    assert_eq!((s_b, s_u, s_m), (404, 404, 404));
+    assert_eq!(foreign, unknown);
+    assert_eq!(foreign, malformed);
+
+    // The person: a card that names A's label from the verified log, the
+    // proxy toggle and the attach.
+    let card = w.ana.secret_request(&id_text).await.expect("card");
+    assert_eq!(
+        card.sandbox.as_ref().map(|s| s.label.as_str()),
+        Some(LABEL_A)
+    );
+    assert!(card.attach_available, "the card offers the attach");
+    let done = fulfill(&mut w.ana, id, NEW_KEY, true, true).await;
+    assert_eq!(done.attached_sandbox, Some(w.a.id));
+    assert_eq!(done.proxy_profile.as_deref(), Some("vercel"));
+    let never = [
+        done.item.id.to_string(),
+        done.item.vault_id.to_string(),
+        done.item.project_id.to_string(),
+        NEW_KEY.to_owned(),
+        "Personal".to_owned(),
+        "General".to_owned(),
+    ];
+
+    // A reads it: verified, attached, and nothing of the vault.
+    let (status, outcome, text) = read(&w.a, &id_text, 5).await;
+    assert_eq!(status, 200, "{text}");
+    closed_outcome(&outcome);
+    assert_eq!(outcome["status"], "fulfilled");
+    assert_eq!(outcome["field"], "api_key");
+    assert_eq!(outcome["proxy_profile"], "vercel");
+    assert_eq!(outcome["attached"], true, "{outcome}");
+    for word in &never {
+        assert!(!text.contains(word.as_str()), "{word:?} in {text}");
+    }
+
+    // And calls it at once, through its forwarder: the new credential goes
+    // to the provider and its echo comes back redacted.
+    let before = w.upstream.requests().len();
+    let (status, _, body) = on(&w.a, reqwest::Method::GET, "/vercel/v1/echo", None, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains(NEW_KEY), "the value is redacted: {body}");
+    let seen = w.upstream.requests();
+    assert_eq!(seen.len(), before + 1);
+    assert_eq!(
+        seen[before].header("authorization"),
+        Some(format!("Bearer {NEW_KEY}").as_str())
+    );
+
+    // Its view and the issuer's list show it as added for A.
+    let (status, view, view_text) =
+        on(&w.a, reqwest::Method::GET, crate::view::ROUTE, None, &[]).await;
+    assert_eq!(status, 200);
+    let vercel = view["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .find(|p| p["name"] == "vercel")
+        .expect("vercel in the view")
+        .clone();
+    assert_eq!(vercel["attached"], true);
+    assert_eq!(vercel["request_id"], id_text);
+    assert_eq!(vercel["kind"], "http");
+    assert_eq!(view["pending_requests"][0]["request_id"], id_text);
+    assert_eq!(view["pending_requests"][0]["status"], "fulfilled");
+    for word in &never {
+        assert!(
+            !view_text.contains(word.as_str()),
+            "{word:?} in {view_text}"
+        );
+    }
+    let listed = issuer_api::list(&w.t3, w.port).await.expect("list");
+    let mine = listed.iter().find(|s| s.sandbox_id == w.a.id).expect("A");
+    assert_eq!(mine.attached, ["vercel"]);
+    let theirs = listed.iter().find(|s| s.sandbox_id == w.b.id).expect("B");
+    assert!(theirs.attached.is_empty());
+
+    // B was given nothing (T301).
+    let (status, _, _) = on(&w.b, reqwest::Method::GET, "/vercel/v1/echo", None, &[]).await;
+    assert_eq!(status, 403);
+
+    // A restarted proxy reads the attachment back from its file (T311).
+    let reopened =
+        crate::sandboxes::Sandboxes::open(w.store.clone(), Arc::new(crate::sandboxes::SystemClock))
+            .expect("store");
+    assert_eq!(
+        reopened.store.lock().await.requests.attached_to(w.a.id),
+        ["vercel"]
+    );
+    drop(reopened);
+
+    // A ends: its attachment goes with it, and it asks nothing more (T308).
+    assert!(issuer_api::stop(&w.t3, w.port, w.a.id).await.expect("stop"));
+    crate::sandboxes::sweep(&w.state).await;
+    assert!(
+        w.state
+            .sandboxes()
+            .store
+            .lock()
+            .await
+            .requests
+            .attached_to(w.a.id)
+            .is_empty()
+    );
+    let (status, refused, _) = raise(&w.a, &new_key_request(&base)).await;
+    assert_eq!(status, 401);
+    assert_eq!(refused["error"], "klav_sandbox_revoked");
+    let (status, _, _) = on(&w.a, reqwest::Method::GET, "/vercel/v1/echo", None, &[]).await;
+    assert_eq!(status, 401);
+    drop(w.dir);
+}
+
+/// Q5 (a) and T302: an update names the sandbox's own profile; another
+/// sandbox's profile, the proxy's others and an unknown name are refused
+/// alike, and the body can name no sandbox, vault, project or item (T299).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_names_its_own_profile_and_learns_no_item() {
+    let mut w = world().await;
+    let update = |profile: &str| {
+        json!({
+            "reason": "The Northflank token expired",
+            "proposal": {"mode": "update", "profile": profile, "field": "password"}
+        })
+    };
+    let (s_f, foreign, _) = raise(&w.a, &update("railway")).await;
+    let (s_u, unknown, _) = raise(&w.a, &update("nope")).await;
+    assert_eq!((s_f, s_u), (404, 404));
+    assert_eq!(
+        foreign, unknown,
+        "a foreign profile reads as an unknown one"
+    );
+    assert_eq!(foreign["error"], "klav_not_found");
+    for named in [
+        json!({"reason": "x", "proposal": {"mode": "update", "target_item_id": SandboxId::generate().to_string(), "field": "password"}}),
+        json!({"reason": "x", "sandbox_id": w.b.id.to_string(), "proposal": {"mode": "create", "kind": "api_key", "title": "T", "field": "api_key"}}),
+        json!({"reason": "x", "proposal": {"mode": "create", "kind": "api_key", "title": "T", "field": "api_key", "sandbox_id": w.b.id.to_string()}}),
+        json!({"reason": "x", "proposal": {"mode": "create", "kind": "api_key", "title": "T", "field": "api_key", "vault_id": SandboxId::generate().to_string()}}),
+    ] {
+        let (status, refused, _) = raise(&w.a, &named).await;
+        assert_eq!(status, 400, "{named}");
+        assert_eq!(refused["error"], "klav_bad_request");
+    }
+
+    let (status, raised, text) = raise(&w.a, &update("northflank")).await;
+    assert_eq!(status, 200, "{text}");
+    let id_text = raised["request_id"].as_str().expect("id").to_owned();
+    let id: SecretRequestId = id_text.parse().expect("id");
+    // The person's card reads the real item from their vault.
+    let card = w.ana.secret_request(&id_text).await.expect("card");
+    assert_eq!(card.target_title.as_deref(), Some("Northflank"));
+    let target = card.target_item_id.expect("target").to_string();
+    let done = fulfill(&mut w.ana, id, ROTATED, false, false).await;
+    assert_eq!(done.item.id.to_string(), target);
+
+    let (status, outcome, text) = read(&w.a, &id_text, 5).await;
+    assert_eq!(status, 200, "{text}");
+    closed_outcome(&outcome);
+    assert_eq!(outcome["status"], "fulfilled");
+    assert_eq!(outcome["profile"], "northflank");
+    assert_eq!(outcome["attached"], false);
+    assert!(!text.contains(&target), "no item ID: {text}");
+    assert!(!text.contains(ROTATED));
+    // The next call through the profile carries the new value.
+    let (status, _, body) = on(&w.a, reqwest::Method::GET, "/northflank/v1/echo", None, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    let last = w.upstream.requests().pop().expect("a call");
+    assert_eq!(
+        last.header("authorization"),
+        Some(format!("Bearer {ROTATED}").as_str())
+    );
+
+    // A pause (§7): nothing is raised, and reads wait for the resume, since
+    // the server answers a paused proxy nothing but `me`.
+    w.ana.pause_agents(None, 0).await.expect("pause");
+    assert!(w.state.refresh().await.is_err(), "the server refuses it");
+    let (status, refused, _) = raise(&w.a, &update("northflank")).await;
+    assert_eq!(status, 423);
+    assert_eq!(refused["error"], "klav_agents_paused");
+    let (status, refused, _) = read(&w.a, &id_text, 0).await;
+    assert_eq!(status, 423);
+    assert_eq!(refused["error"], "klav_agents_paused");
+    w.ana.resume_agents(None).await.expect("resume");
+    w.state.refresh().await.expect("refresh");
+    let (status, outcome, _) = read(&w.a, &id_text, 0).await;
+    assert_eq!(status, 200);
+    assert_eq!(outcome["status"], "fulfilled");
+    drop(w.t3);
+}
+
+/// T303 and T304 (Q10): a page's request is refused before the sandbox is
+/// looked up; a wait takes none of the sandbox's 4 call slots, and a second
+/// wait of the same sandbox is refused while the first runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn waits_take_no_call_slot_and_pages_are_refused() {
+    let w = world().await;
+    let base = format!("https://upstream.test:{}", w.upstream.port);
+    for header in [
+        ("origin", "http://evil.example"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        let (status, refused, _) = on(
+            &w.a,
+            reqwest::Method::POST,
+            crate::sandbox_requests::ROUTE,
+            Some(&new_key_request(&base)),
+            &[header],
+        )
+        .await;
+        assert_eq!(status, 403, "{header:?}");
+        assert_eq!(refused["error"], "klav_not_allowed");
+        let (status, _, _) = on(
+            &w.a,
+            reqwest::Method::GET,
+            &format!(
+                "{}/{}",
+                crate::sandbox_requests::ROUTE,
+                SecretRequestId::generate()
+            ),
+            None,
+            &[header],
+        )
+        .await;
+        assert_eq!(status, 403, "{header:?}");
+    }
+    assert!(
+        w.state
+            .sandboxes()
+            .store
+            .lock()
+            .await
+            .requests
+            .raised
+            .is_empty(),
+        "a page raised nothing"
+    );
+
+    let (status, raised, text) = raise(&w.a, &new_key_request(&base)).await;
+    assert_eq!(status, 200, "{text}");
+    let id_text = raised["request_id"].as_str().expect("id").to_owned();
+    // Every call slot of A taken.
+    let mut held = Vec::new();
+    while let Ok(slots) = w.state.take_slots(Some(w.a.id)).await {
+        held.push(slots);
+    }
+    assert_eq!(held.len(), crate::proxy::SANDBOX_IN_FLIGHT);
+    let a = Sandbox {
+        id: w.a.id,
+        port: w.a.port,
+    };
+    let waiting = {
+        let id = id_text.clone();
+        // The longest wait the route takes (ADR 0053 §13): through the real
+        // forwarder and channel, past the channel's 20 s idle and header
+        // limits, still pending.
+        tokio::spawn(async move { read(&a, &id, crate::sandbox_requests::MAX_WAIT_SECS).await })
+    };
+    let started = std::time::Instant::now();
+    while w.state.sandbox_waits().waiting() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(5), "never waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // A second wait of A is refused at once; a read without a wait is not.
+    let (status, refused, _) = read(&w.a, &id_text, 4).await;
+    assert_eq!(status, 429);
+    assert_eq!(refused["error"], "klav_rate_limited");
+    let (status, now, _) = read(&w.a, &id_text, 0).await;
+    assert_eq!(status, 200);
+    assert_eq!(now["status"], "pending");
+    // The slots go back while the wait still runs: a call goes through.
+    drop(held);
+    let (status, _, body) = on(&w.a, reqwest::Method::GET, "/northflank/v1/echo", None, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.state.sandbox_waits().waiting(), 1, "still waiting");
+    let (status, outcome, _) = waiting.await.expect("wait");
+    assert_eq!(status, 200);
+    assert_eq!(outcome["status"], "pending");
+    assert!(
+        started.elapsed() >= Duration::from_secs(crate::sandbox_requests::MAX_WAIT_SECS - 1),
+        "it waited the whole {} s",
+        crate::sandbox_requests::MAX_WAIT_SECS
+    );
+    assert_eq!(w.state.sandbox_waits().waiting(), 0);
+    drop((w.ana, w.t3));
+}

@@ -35,6 +35,7 @@ pub mod pg;
 pub mod profiles;
 pub mod proxy;
 pub mod rate;
+pub mod sandbox_requests;
 pub mod sandboxes;
 #[cfg(any(feature = "enclave", feature = "nitro-parent"))]
 pub mod transport;
@@ -63,6 +64,8 @@ mod pg_forward_e2e_tests;
 mod pg_guard_e2e_tests;
 #[cfg(test)]
 mod sandbox_e2e_tests;
+#[cfg(test)]
+mod sandbox_requests_e2e_tests;
 #[cfg(test)]
 mod tunnel_e2e_tests;
 #[cfg(test)]

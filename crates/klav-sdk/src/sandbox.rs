@@ -185,6 +185,11 @@ pub struct LiveSandbox {
     pub expires_at: i64,
     /// Whether its forwarder claimed it.
     pub claimed: bool,
+    /// Profiles the person added for this sandbox from one of its secret
+    /// requests (ADR 0053 §5), apart from those it started with. An older
+    /// proxy omits it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<String>,
 }
 
 /// Why a sandbox call failed, with the code `klav sandbox` turns into its

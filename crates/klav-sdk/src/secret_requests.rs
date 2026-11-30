@@ -14,7 +14,7 @@ use klav_core::crypto::agent::{
 };
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
-use klav_core::ids::{AgentId, ItemId, ProjectId, SecretRequestId, VaultId};
+use klav_core::ids::{AgentId, ItemId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use klav_core::model::item::ItemKind;
 use klav_core::secret_request::{
     ProxyProposal, SECRET_REQUEST_FORMAT_VERSION, SecretRequestDecision, SecretRequestMode,
@@ -208,6 +208,61 @@ impl Agent {
     ) -> ClientResult<Option<SecretRequestDecision>> {
         verify_secret_request_info(&self.account_identity()?, self.id(), info, expected_digest)
     }
+
+    /// A credential proxy's secret request on behalf of its live sandbox
+    /// `sandbox` (ADR 0053 §3.1): checks `proposal` with
+    /// [`SecretRequestProposal::validate_for_sandbox`] (it names `sandbox`
+    /// and no vault or project), seals it with HPKE to the account identity
+    /// this agent pinned (`0x25`, `agent_id` in the `info` tuple is this
+    /// agent's), and returns the body to post, naming the sandbox, with the
+    /// proposal's digest. Nothing is sent.
+    pub fn seal_sandbox_secret_request(
+        &self,
+        sandbox: SandboxId,
+        reason: &str,
+        proposal: &SecretRequestProposal,
+    ) -> ClientResult<(CreateSecretRequest, [u8; 32])> {
+        validate_reason(reason).map_err(|e| ClientError::Invalid(e.to_string()))?;
+        proposal
+            .validate_for_sandbox(sandbox)
+            .map_err(|e| ClientError::Invalid(e.to_string()))?;
+        let account = self.account_identity()?;
+        let account_id = self.account_id()?;
+        let id = SecretRequestId::generate();
+        let canonical = serde_json::to_vec(proposal)
+            .map_err(|e| ClientError::Invalid(format!("proposal: {e}")))?;
+        let digest = agent_crypto::body_digest(&canonical);
+        let blob = seal_secret_request(&account, account_id, self.id(), id, &canonical)?;
+        Ok((
+            CreateSecretRequest {
+                id,
+                mode: proposal.mode,
+                target_item_id: proposal.target_item_id,
+                reason: reason.trim().to_owned(),
+                proposal_digest: Blob::new(digest.to_vec()),
+                proposal_blob: Blob::new(blob),
+                sandbox: Some(sandbox),
+            },
+            digest,
+        ))
+    }
+
+    /// [`Self::verify_secret_request`] for a request this credential proxy
+    /// raised on behalf of `sandbox` ([`verify_sandbox_secret_request_info`]).
+    pub fn verify_sandbox_secret_request(
+        &self,
+        sandbox: SandboxId,
+        info: &SecretRequestInfo,
+        expected_digest: Option<&[u8; 32]>,
+    ) -> ClientResult<Option<SecretRequestDecision>> {
+        verify_sandbox_secret_request_info(
+            &self.account_identity()?,
+            self.id(),
+            sandbox,
+            info,
+            expected_digest,
+        )
+    }
 }
 
 /// Pure verifier for [`Agent::verify_secret_request`] against a pinned
@@ -215,6 +270,39 @@ impl Agent {
 pub fn verify_secret_request_info(
     account: &PublicIdentity,
     agent: AgentId,
+    info: &SecretRequestInfo,
+    expected_digest: Option<&[u8; 32]>,
+) -> ClientResult<Option<SecretRequestDecision>> {
+    verify_info(account, agent, None, info, expected_digest)
+}
+
+/// [`verify_secret_request_info`] for a request the credential proxy
+/// `agent` raised on behalf of its sandbox `sandbox` (ADR 0053 §3.4,
+/// T306): the request names that sandbox, and the decision passes
+/// [`SecretRequestDecision::validate_for`] with it, so `in_grant` is
+/// `false`, no item ID is in it, and an `attach_sandbox` names `sandbox`.
+/// `sandbox` is the one the caller knows asked, never the server's
+/// `info.sandbox_id`.
+pub fn verify_sandbox_secret_request_info(
+    account: &PublicIdentity,
+    agent: AgentId,
+    sandbox: SandboxId,
+    info: &SecretRequestInfo,
+    expected_digest: Option<&[u8; 32]>,
+) -> ClientResult<Option<SecretRequestDecision>> {
+    if info.sandbox_id != Some(sandbox) {
+        return Err(ClientError::Security(format!(
+            "secret request {} does not name the sandbox that asked",
+            info.id
+        )));
+    }
+    verify_info(account, agent, Some(sandbox), info, expected_digest)
+}
+
+fn verify_info(
+    account: &PublicIdentity,
+    agent: AgentId,
+    sandbox: Option<SandboxId>,
     info: &SecretRequestInfo,
     expected_digest: Option<&[u8; 32]>,
 ) -> ClientResult<Option<SecretRequestDecision>> {
@@ -275,7 +363,7 @@ pub fn verify_secret_request_info(
     })?;
     let decision: SecretRequestDecision = serde_json::from_slice(bytes.as_bytes())
         .map_err(|e| ClientError::Corrupt(format!("secret request {}: decision: {e}", info.id)))?;
-    decision.validate().map_err(|e| {
+    decision.validate_for(sandbox).map_err(|e| {
         ClientError::Security(format!(
             "the decision of secret request {} is invalid: {e}",
             info.id

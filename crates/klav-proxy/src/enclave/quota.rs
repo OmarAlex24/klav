@@ -13,8 +13,13 @@
 //! | Concurrent upstream calls (32) | [`crate::proxy::ProxyState::with_account_budget`] | waits its turn up to `queue_wait` (5 s), then `503 klav_proxy_backlog` |
 //! | Request bodies held in memory (64 MiB) | [`crate::proxy::ProxyState::with_account_budget`] | `503 klav_proxy_backlog` |
 //!
-//! Only calls to a profile count toward the rate, the body and the egress;
-//! the channel's own routes (`/_klav/…`) do not. The last two are taken
+//! Calls to a profile count toward the rate, the body and the egress. Of
+//! the channel's own routes (`/_klav/…`), only the sandbox's view and its
+//! secret requests (ADR 0053 §8) count toward the rate, and none toward the
+//! body or the egress; the claim, status, release and issuer routes count
+//! toward nothing. The pending secret requests (10, the server's cap per
+//! proxy) and one wait per sandbox (ADR 0053 §8) are the proxy's own
+//! ([`crate::sandbox_requests`]). The last two rows are taken
 //! only once the call is known to come from a sandbox bound to its channel
 //! key, so a connection that only knows the account's channel name and pin
 //! (which are no secret) can't hold them; they are given back when the
@@ -227,10 +232,32 @@ fn is_call(path: &str) -> bool {
     !path.starts_with("/_klav/")
 }
 
+/// Whether a path is one of the channel's routes a sandbox's agent drives
+/// (ADR 0053 §8): its view, exactly (`/_klav/sandboxes` is the issuer
+/// API's), and its secret requests.
+fn is_agent_control(path: &str) -> bool {
+    path == crate::view::ROUTE
+        || path == crate::sandbox_requests::ROUTE
+        || path
+            .strip_prefix(crate::sandbox_requests::ROUTE)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The middleware on an account's channel routes.
 pub async fn enforce(State(quotas): State<Arc<Quotas>>, req: Request, next: Next) -> Response {
     let now = Instant::now();
     let call = is_call(req.uri().path());
+    if is_agent_control(req.uri().path())
+        && let Err(retry_after) = quotas.admit_call(now)
+    {
+        return refuse(
+            StatusCode::TOO_MANY_REQUESTS,
+            "klav_rate_limited",
+            "Too many requests this minute for this account through Klav Cloud's proxy.",
+            "Wait retry_after seconds, then retry.",
+            Some(retry_after),
+        );
+    }
     if call {
         if let Some(len) = req
             .headers()
@@ -317,6 +344,32 @@ mod tests {
             sse_streams: 2,
             sse_max: Duration::from_secs(5),
             ..QuotaLimits::default()
+        }
+    }
+
+    /// ADR 0053 §8: the view and the secret requests count toward the
+    /// account's rate; the issuer API, the claim and the status do not.
+    #[test]
+    fn only_the_agents_control_routes_count_toward_the_rate() {
+        for counted in [
+            "/_klav/sandbox",
+            "/_klav/secret-requests",
+            "/_klav/secret-requests/abc",
+        ] {
+            assert!(is_agent_control(counted), "{counted}");
+            assert!(!is_call(counted), "{counted} is no profile call");
+        }
+        for not in [
+            "/_klav/sandboxes",
+            "/_klav/sandboxes/x/stop",
+            "/_klav/status",
+            "/_klav/claim",
+            "/_klav/release",
+            "/_klav/secret-requestsx",
+            "/_klav/sandbox/x",
+            "/northflank/v1",
+        ] {
+            assert!(!is_agent_control(not), "{not}");
         }
     }
 

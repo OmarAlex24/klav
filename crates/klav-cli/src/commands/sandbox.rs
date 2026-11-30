@@ -799,7 +799,7 @@ async fn ls_cmd(ctx: &Ctx, args: SandboxLsArgs) -> CliResult<()> {
         .into_iter()
         .map(|mut s| {
             s.label = shown(&s.label);
-            for p in &mut s.profiles {
+            for p in s.profiles.iter_mut().chain(s.attached.iter_mut()) {
                 *p = shown(p);
             }
             s
@@ -818,7 +818,14 @@ async fn ls_cmd(ctx: &Ctx, args: SandboxLsArgs) -> CliResult<()> {
             vec![
                 s.sandbox_id.to_string(),
                 s.label.clone(),
-                s.profiles.join(","),
+                // A profile the person added for this sandbox from a
+                // secret request's card (ADR 0053 §5), marked.
+                s.profiles
+                    .iter()
+                    .cloned()
+                    .chain(s.attached.iter().map(|p| format!("{p} (added)")))
+                    .collect::<Vec<_>>()
+                    .join(","),
                 expires_in(s.expires_at),
                 if s.claimed {
                     "claimed".into()

@@ -121,6 +121,52 @@ pub struct AgentState {
     pub account_delete_at: Option<i64>,
 }
 
+/// A request [`Agent::detach_get`] signed, sent apart from the agent. It
+/// holds the signature of that one request, no key.
+pub struct Detached {
+    http: reqwest::Client,
+    server: ServerUrl,
+    agent: AgentId,
+    proof: AgentRequestProof,
+}
+
+impl Detached {
+    /// Sends it; it must succeed with a JSON answer.
+    pub async fn call<R: DeserializeOwned>(self) -> ClientResult<R> {
+        let res = send_proof_with(&self.http, &self.server, self.agent, &self.proof).await?;
+        if let Some(e) = Agent::refused(&res) {
+            return Err(e);
+        }
+        api::json(res).await
+    }
+}
+
+/// Sends a request exactly as [`Agent::sign`] signed it, for `agent`.
+async fn send_proof_with(
+    http: &reqwest::Client,
+    server: &ServerUrl,
+    agent: AgentId,
+    proof: &AgentRequestProof,
+) -> ClientResult<Response> {
+    let method = Method::from_bytes(proof.method.as_bytes())
+        .map_err(|_| ClientError::Invalid("request method".into()))?;
+    let body = proof.body.as_bytes();
+    let mut req = http
+        .request(method, server.join(&proof.path))
+        .header(HEADER_AGENT, agent.to_string())
+        .header(HEADER_TIMESTAMP, proof.timestamp_ms.to_string())
+        .header(HEADER_NONCE, proof.nonce.to_text())
+        .header(HEADER_SIGNATURE, proof.signature.to_text());
+    if !body.is_empty() {
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_vec());
+    }
+    req.send()
+        .await
+        .map_err(|e| ClientError::Network(api::without_url(&e)))
+}
+
 /// An agent identity, loaded with its private key.
 pub struct Agent {
     /// Where its config lives; `None` for an agent that lives only in
@@ -401,24 +447,21 @@ impl Agent {
         server: &ServerUrl,
         proof: &AgentRequestProof,
     ) -> ClientResult<Response> {
-        let method = Method::from_bytes(proof.method.as_bytes())
-            .map_err(|_| ClientError::Invalid("request method".into()))?;
-        let body = proof.body.as_bytes();
-        let mut req = self
-            .http
-            .request(method, server.join(&proof.path))
-            .header(HEADER_AGENT, self.config.agent_id.to_string())
-            .header(HEADER_TIMESTAMP, proof.timestamp_ms.to_string())
-            .header(HEADER_NONCE, proof.nonce.to_text())
-            .header(HEADER_SIGNATURE, proof.signature.to_text());
-        if !body.is_empty() {
-            req = req
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.to_vec());
+        send_proof_with(&self.http, server, self.config.agent_id, proof).await
+    }
+
+    /// Signs `GET path` now, to be sent later without this agent
+    /// ([`Detached::call`]): a long-poll then holds no borrow of the agent,
+    /// so whoever keeps it behind a lock can let go of it while the server
+    /// waits (`klav-proxy`'s waits on a sandbox's secret request, ADR 0053
+    /// §4). The signature's timestamp is now, so send it at once.
+    pub fn detach_get(&self, path: &str) -> Detached {
+        Detached {
+            http: self.http.clone(),
+            server: self.server.clone(),
+            agent: self.config.agent_id,
+            proof: self.sign(&Method::GET, path, b""),
         }
-        req.send()
-            .await
-            .map_err(|e| ClientError::Network(api::without_url(&e)))
     }
 
     fn refused(res: &Response) -> Option<ClientError> {

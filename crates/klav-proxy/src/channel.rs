@@ -30,6 +30,9 @@
 //!   - `POST /_klav/release` ends it with `released`;
 //!   - `GET /_klav/sandbox` is the sandbox's read-only view of its own
 //!     profiles and rules ([`crate::view`], ADR 0053 §2);
+//!   - `POST /_klav/secret-requests` and `GET /_klav/secret-requests/{id}`
+//!     raise and read the sandbox's own secret requests
+//!     ([`crate::sandbox_requests`], ADR 0053 §3);
 //!   - any other path is a call to one of the sandbox's profiles, as mode
 //!     (a) on the loopback listener: `/<profile>/<path>`.
 //!
@@ -317,6 +320,14 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .route(STATUS, get(status))
         .route(RELEASE, post(release))
         .route(crate::view::ROUTE, get(crate::view::serve))
+        .route(
+            crate::sandbox_requests::ROUTE,
+            post(crate::sandbox_requests::create),
+        )
+        .route(
+            &format!("{}/{{id}}", crate::sandbox_requests::ROUTE),
+            get(crate::sandbox_requests::read),
+        )
         .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
         .fallback(call)
         .with_state(state)
@@ -840,7 +851,7 @@ pub(crate) fn from_a_page(headers: &HeaderMap) -> Option<Response> {
         fixed(
             StatusCode::FORBIDDEN,
             "klav_not_allowed",
-            "Klav's credential proxy takes a sandbox's status, view and release only from its forwarder or a program addressed to 127.0.0.1 or localhost, and refuses requests that carry a browser's Origin or Sec-Fetch-Site header.",
+            "Klav's credential proxy takes a sandbox's status, view, secret requests and release only from its forwarder or a program addressed to 127.0.0.1 or localhost, and refuses requests that carry a browser's Origin or Sec-Fetch-Site header.",
             STOP,
         )
     })
@@ -1017,7 +1028,7 @@ pub(crate) fn refusal(e: ChannelError) -> Response {
     res
 }
 
-fn fixed(status: StatusCode, code: &'static str, message: &str, next: &str) -> Response {
+pub(crate) fn fixed(status: StatusCode, code: &'static str, message: &str, next: &str) -> Response {
     let mut res = (
         status,
         Json(json!({ "error": code, "message": message, "next": next })),
