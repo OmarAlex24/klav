@@ -1383,8 +1383,13 @@ fn pg_lines(title: &str, p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
     lines.push(format!(
         "      tls       {}{}",
         match pg.tls {
-            PgTls::VerifyFull => "verify-full (host name checked)",
-            PgTls::Off => "none (the tunnel's TLS protects the hop)",
+            PgTls::VerifyFull => match pg.transport {
+                PgTransport::Direct { .. } => "verify-full (host name checked)",
+                PgTransport::NorthflankAddon { .. } => {
+                    "verify-full (inside the tunnel, checked for the addon instance's internal host name)"
+                }
+            },
+            PgTls::Off => "none (only the tunnel's TLS protects the hop)",
         },
         if pg.allow_cleartext_over_tls {
             "; a cleartext password request is answered inside it"

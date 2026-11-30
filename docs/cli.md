@@ -2846,9 +2846,12 @@ klav proxy local init --email CORREO [--server URL] [--json]
     una IP; siempre `verify-full`) o `--pg-northflank-addon
     PROYECTO/ADDON` (con el token del perfil `northflank`, o el de
     `--pg-via`, que ya debe tener sus *hosts* de túnel firmados; ahí el TLS
-    es `none` por defecto, porque el túnel ya es TLS, y `--pg-tls
-    verify-full` se rechaza: el perfil no firma un nombre de la base que
-    comprobar dentro del túnel).
+    también es `verify-full` por defecto: el proxy manda `SSLRequest`
+    dentro del túnel y comprueba el certificado del *addon* para el
+    `internalHostname` de la instancia que da la llamada de información,
+    porque los *addons* de Postgres de Northflank exigen TLS; `--pg-tls
+    none` queda para un *addon* con el TLS apagado, donde solo protege el
+    TLS del túnel).
     `--pg-database` (hasta 4) dice las bases que el sandbox puede abrir.
     `--pg-write-item` nombra otro elemento, con un rol que puede escribir,
     para las sentencias aprobadas; `--pg-cleartext` permite la contraseña

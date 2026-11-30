@@ -205,7 +205,7 @@ psql ──▶ klav-forward 127.0.0.1:15432 ══ pinned TLS 1.3 channel ══
   - `northflank_addon {profile, project, addon, team?, port}`, which names the Northflank profile whose token opens the tunnel (§8, Q12).
 - **`databases`:** 1–4 names. A `StartupMessage` asking for another database is refused.
 - **`user_field`:** the item field that holds the role name. The item's main secret is the password.
-- **`tls`:** `verify-full` (webpki roots, hostname checked) or `none`. `none` is allowed only on `northflank_addon`, where the WebSocket's TLS already protects the hop. For `direct`, a private CA isn't supported in v1 (RDS ships its own CA): Q11's notes.
+- **`tls`:** `verify-full` (webpki roots, hostname checked) or `none`. On `northflank_addon`, `verify-full` checks the addon's certificate inside the tunnel for the chosen instance's `internalHostname` from the info call (§8, step 5), and is the CLI's default there. `none` is allowed only on `northflank_addon`, for an addon with TLS turned off, where the WebSocket's TLS already protects the hop. For `direct`, a private CA isn't supported in v1 (RDS ships its own CA): Q11's notes.
 - **`write_item_id` (optional):** a second item, a role allowed to write, used only for approved writes (§9.3). The `pg` item then holds a read-only role.
 - **Rules.** `Scope` gains `sql_classes: Vec<SqlClass>`, where `SqlClass` is a closed set: `read`, `write`, `ddl`, `admin`, `unknown`. `policy::Request` gains `sql_class`. A request with `sql_class` is matched by a rule without `sql_classes` only if that rule denies, the same mechanism as §3. Both presets have one session rule (allow, `sql_classes: [read]`) plus:
 
@@ -219,10 +219,10 @@ psql ──▶ klav-forward 127.0.0.1:15432 ══ pinned TLS 1.3 channel ══
 - **`direct`.** TCP to `host:port` after the proxy's own DNS check. Then `SSLRequest`: an `S` answer starts TLS 1.3 or 1.2 with `rustls` and webpki roots, hostname-checked; an `N` answer to a `verify-full` profile closes. Direct TLS negotiation (`sslnegotiation=direct`, PostgreSQL 17 *(from memory)*) isn't used in v1.
 - **`northflank_addon`** (Q12 (a)):
   1. With the named Northflank profile's token, the proxy calls `GET /v1/port-forwarding/info/[teams/{team}/]projects/{p}/addons/{a}` on that profile's `upstream`. This is a signed access like any call (`GET`, that path), so the person's rules on that profile apply.
-  2. It reads only `targetDomain` and the instances' `podName` from the answer.
+  2. It reads only `targetDomain` and the instances' `podName`, `internalHostname` and `ports` from the answer.
   3. It checks `targetDomain` against the Northflank profile's `tunnel.hosts` (§2). The same fail-closed rule holds: the API can't send the token to a host the person didn't sign.
   4. It opens `wss://{targetDomain}/tunnel/…/instance/{pod}/port/{port}` as in §4, with one access (`upgrade: websocket`), and speaks Postgres inside binary frames.
-  5. Inside, it sends `SSLRequest` when the addon wants TLS (§15; with `tls: none`, it doesn't).
+  5. Inside, with `tls: verify-full`, it sends `SSLRequest` and runs TLS with webpki roots, checking the certificate for the chosen instance's `internalHostname` (a bare host name, or the session fails closed before any access; never plaintext). With `tls: none`, it sends no `SSLRequest`. Layer 17 found that Northflank's Postgres addons require TLS (§15).
   - **This is the only vendor code in `klav-proxy`,** about 150 lines, behind a `Transport` trait. ADR 0049 §1 ("no vendor logic") is amended for transports only; policy stays generic.
 - **Klav Cloud.** `northflank_addon` uses port 443 and works through the parent unchanged. `direct` to 5432 needs the operator to list 5432 on the parent (Klav-wide, ADR 0051 §1.2), which is Q13.
 
@@ -486,8 +486,8 @@ New rows for a §5.29 of the threat model, marked **proposed (ADR 0052)**. They 
 | Claim | Checked at | If false |
 |---|---|---|
 | Name constraints enforced on an added root by the exact client versions | Layer 6 | Nothing opens up: the leaf's SAN list is the limit and no key remains (§1.1) |
-| `targetDomain`'s shape, whether it's stable per region, and whether customers can get names under its parent | Layer 8 (hand test; one info call through the proxy's log) | Exact hosts only; the wildcard never ships (§2) |
-| Northflank's Postgres addons inside the tunnel: whether they require TLS (`SSLRequest`), with which certificate, and their auth method (SCRAM expected) | Layer 17 | `tls` per addon (`none` is allowed on the tunnel); if MD5, the addon's role must move to SCRAM, or the profile can't be used |
+| `targetDomain`'s shape, whether it's stable per region, and whether customers can get names under its parent | Layer 8 (hand test; one info call through the proxy's log). **Seen 2026-11-30** (layer 17's hand test, `horizon-stack/postgres`): `targetDomain` was `proxy-forwarder--<id>.code.run`, under `.code.run`, Northflank's shared customer domain, so customers can get names under its parent | Exact hosts only; the wildcard never ships (§2). Confirmed: exact hosts only (T287) |
+| Northflank's Postgres addons inside the tunnel: whether they require TLS (`SSLRequest`), with which certificate, and their auth method (SCRAM expected) | Layer 17. **Seen 2026-11-30** on `horizon-stack/postgres`: a plain `StartupMessage` gets `FATAL 08P01: SSL required`; `SSLRequest` gets `S`, then TLS 1.3 (`TLS_AES_256_GCM_SHA384`) with a Let's Encrypt certificate for `*.postgres--<id>.addon.code.run`, which matches the instance's `internalHostname` (`primary.postgres--<id>.addon.code.run`, in the info answer) under system roots; then `AuthenticationSASL` with `SCRAM-SHA-256`. The proxy now runs `verify-full` inside the tunnel against that name. Layer 17's end-to-end run is still due once this ships to `proxy.klav.dev` | `tls` per addon (`none` is allowed on the tunnel); if MD5, the addon's role must move to SCRAM, or the profile can't be used |
 | undici's `EnvHttpProxyAgent` tunnels the WebSocket with `CONNECT` and accepts an Ed25519 chain from `NODE_EXTRA_CA_CERTS` on the Node in the template | Layer 6 (client matrix) and layer 8 | P-256 keys from `klav-core` (§11) |
 | `hyper` 1.12 upgrades with the approved features | Layer 5 | One more feature of an approved crate, named in that PR |
 | `x509-cert`'s builder signs with an `ed25519-dalek` key through the `signature` traits without extra features | Layer 2 | `rcgen` with no features (Q2 (b)) |

@@ -168,8 +168,8 @@ pub struct PgSpec {
     pub databases: Vec<String>,
     /// The item field that holds the role name (`--pg-user`).
     pub user_field: String,
-    /// TLS toward the database: `verify-full` unless `--pg-tls none` (on a
-    /// Northflank addon only).
+    /// TLS toward the database: `verify-full` (on a Northflank addon, inside
+    /// the tunnel) unless `--pg-tls none` (on a Northflank addon only).
     pub tls: PgTls,
     /// A second item, a role allowed to write, used only for approved
     /// writes (`--pg-write-item`): its title, ID or reference.
@@ -1467,15 +1467,6 @@ impl Unlocked {
                     }
                 };
                 self.check_pg_item(loc, &pg.user_field, "the item")?;
-                // The proxy refuses verify-full inside a tunnel: the profile
-                // signs no database host name to check (ADR 0052 §15).
-                if matches!(pg.transport, PgTransport::NorthflankAddon { .. })
-                    && pg.tls == PgTls::VerifyFull
-                {
-                    return Err(ClientError::Invalid(
-                        "a Northflank addon profile takes --pg-tls none: verify-full inside the tunnel has no signed host name to check, and the tunnel's own TLS protects the hop".into(),
-                    ));
-                }
                 let via_hosts = match &pg.transport {
                     PgTransport::NorthflankAddon { profile: via, .. } => request
                         .profiles

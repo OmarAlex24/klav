@@ -144,8 +144,13 @@ enum Route {
     /// `direct`: this host and port.
     Direct(String, u16),
     /// `northflank-addon`: a fresh tunnel to the pod the session's info
-    /// call found (each one its own access).
-    Tunnel(Arc<dyn Tunnels>, Found),
+    /// call found (each one its own access), and, under `verify-full`, the
+    /// pod's internal host name its certificate is checked for inside it.
+    Tunnel {
+        tunnels: Arc<dyn Tunnels>,
+        found: Found,
+        tls_host: Option<String>,
+    },
 }
 
 impl Route {
@@ -153,7 +158,14 @@ impl Route {
     async fn via(&self) -> Result<Via<'_>, UpstreamError> {
         match self {
             Self::Direct(host, port) => Ok(Via::Direct { host, port: *port }),
-            Self::Tunnel(t, found) => Ok(Via::Tunnel(t.open(found).await?)),
+            Self::Tunnel {
+                tunnels,
+                found,
+                tls_host,
+            } => Ok(Via::Tunnel {
+                io: tunnels.open(found).await?,
+                tls_host: tls_host.clone(),
+            }),
         }
     }
 }
@@ -354,11 +366,6 @@ where
     let route = match (&ctx.tunnels, ctx.profile.direct()) {
         (None, Some((host, port))) => Route::Direct(host.to_owned(), port),
         (Some(tunnels), None) => {
-            if ctx.profile.pg.tls != klav_proto::agent::PgTls::Off {
-                let (code, message) = UpstreamError::TunnelTls.answer();
-                fatal(client, code, &message).await;
-                return Startup::Done("transport");
-            }
             let found = tokio::select! {
                 biased;
                 reason = cut.cut() => {
@@ -367,8 +374,27 @@ where
                 }
                 found = tunnels.discover() => found,
             };
+            // `verify-full`: the pod's internal host name, from the same
+            // host-checked info call, is the name the addon's certificate is
+            // checked for inside the tunnel. Without one the session fails
+            // closed here, before any access or tunnel: never in plaintext.
+            let found = found.and_then(|f| {
+                let tls_host = match ctx.profile.pg.tls {
+                    klav_proto::agent::PgTls::VerifyFull => Some(
+                        f.internal_hostname
+                            .clone()
+                            .ok_or(UpstreamError::TunnelTls)?,
+                    ),
+                    klav_proto::agent::PgTls::Off => None,
+                };
+                Ok((f, tls_host))
+            });
             match found {
-                Ok(f) => Route::Tunnel(Arc::clone(tunnels), f),
+                Ok((found, tls_host)) => Route::Tunnel {
+                    tunnels: Arc::clone(tunnels),
+                    found,
+                    tls_host,
+                },
                 Err(e) => {
                     let (code, message) = e.answer();
                     tracing::info!(profile = ctx.profile.name, sandbox = %ctx.sandbox, error = ?e, "postgres session refused on the tunnel's side");
@@ -389,7 +415,7 @@ where
     };
     let claim_host = match &route {
         Route::Direct(host, _) => host.clone(),
-        Route::Tunnel(_, found) => found.host.clone(),
+        Route::Tunnel { found, .. } => found.host.clone(),
     };
     let ask = SessionAsk {
         profile: &ctx.profile,
@@ -621,9 +647,22 @@ async fn cancel(body: &[u8], ctx: &Ctx) {
         Route::Direct(host, port) => {
             upstream::cancel(&ctx.upstream, host, *port, target.pid, target.key).await;
         }
-        // A fresh tunnel to the same pod, as `northflank forward` would.
-        Route::Tunnel(tunnels, found) => {
-            let opened = tokio::time::timeout(upstream::OPEN_TIMEOUT, tunnels.open(found)).await;
+        // A fresh tunnel to the same pod, as `northflank forward` would,
+        // with TLS inside it under `verify-full` (the addon refuses a
+        // plaintext startup).
+        Route::Tunnel {
+            tunnels,
+            found,
+            tls_host,
+        } => {
+            let opened = tokio::time::timeout(upstream::OPEN_TIMEOUT, async {
+                let io = tunnels.open(found).await?;
+                match tls_host {
+                    Some(host) => Ok(upstream::upgrade_tls(&ctx.upstream, io, host).await?.0),
+                    None => Ok::<_, UpstreamError>(io),
+                }
+            })
+            .await;
             if let Ok(Ok(io)) = opened {
                 upstream::cancel_on(io, target.pid, target.key).await;
             }

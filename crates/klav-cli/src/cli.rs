@@ -1677,8 +1677,9 @@ pub(crate) struct ProxyGrantArgs {
     #[arg(long, value_name = "FIELD")]
     pub(crate) pg_user: Option<String>,
     /// With `--preset postgres`: TLS toward the database, `verify-full`
-    /// (default) or `none` (only on a Northflank addon, whose tunnel is
-    /// TLS already).
+    /// (default; on a Northflank addon, checked inside the tunnel for the
+    /// addon instance's internal host name) or `none` (only on a Northflank
+    /// addon with TLS turned off, whose tunnel is TLS already).
     #[arg(long, value_name = "verify-full|none")]
     pub(crate) pg_tls: Option<String>,
     /// With `--preset postgres`: a second item whose role may write, used
