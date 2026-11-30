@@ -21,16 +21,19 @@ private let INVALIDATED: Int32 = 4
 private let OTHER: Int32 = 5
 private let NOT_FOUND: Int32 = 6
 
-/// Shows the Touch ID prompt with `text` and waits for the answer.
-private func authenticate(_ context: LAContext, _ text: String) -> Int32 {
+/// Shows the LocalAuthentication prompt for `policy` with `text` and waits
+/// for the answer. `.deviceOwnerAuthenticationWithBiometrics` takes only
+/// Touch ID; `.deviceOwnerAuthentication` also takes an Apple Watch or the
+/// Mac's login password.
+private func authenticate(_ context: LAContext, _ policy: LAPolicy, _ text: String) -> Int32 {
     var policyError: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &policyError) else {
+    guard context.canEvaluatePolicy(policy, error: &policyError) else {
         return UNAVAILABLE
     }
     let done = DispatchSemaphore(value: 0)
     var success = false
     var failure: Error?
-    context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: text) { ok, error in
+    context.evaluatePolicy(policy, localizedReason: text) { ok, error in
         success = ok
         failure = error
         done.signal()
@@ -41,7 +44,7 @@ private func authenticate(_ context: LAContext, _ text: String) -> Int32 {
         switch la.code {
         case .userCancel, .systemCancel, .appCancel, .userFallback:
             return CANCELLED
-        case .biometryNotAvailable, .biometryNotEnrolled, .notInteractive:
+        case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet, .notInteractive:
             return UNAVAILABLE
         default:
             return AUTH_FAILED
@@ -126,7 +129,9 @@ public func klav_se_unwrap(
     let context = LAContext()
     // Authenticate first so that a cancelled prompt can be told apart
     // from a key that no longer works.
-    let auth = authenticate(context, String(cString: reason))
+    // Biometrics only: the Mac's password must never open the vault
+    // (ADR 0013) or confirm an account deletion (ADR 0037 §1).
+    let auth = authenticate(context, .deviceOwnerAuthenticationWithBiometrics, String(cString: reason))
     guard auth == OK else { return auth }
     do {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
@@ -195,11 +200,36 @@ public func klav_pid_path(
     return OK
 }
 
-/// Asks for Touch ID with `reason` (a person approving an agent or an
-/// action, ADR 0014). No key is involved: the answer is the presence check.
+/// Whether this process can show a dialog the person sees now: a GUI login
+/// session exists and its screen is not locked. Over SSH or from a
+/// background launchd session there is none, and the caller falls back to
+/// the Klav master password on the terminal.
+private func hasUnlockedGuiSession() -> Bool {
+    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return !(info["CGSSessionScreenIsLocked"] as? Bool ?? false)
+}
+
+/// 1 when a presence prompt can be shown now (ADR 0041 §2.3): an unlocked
+/// GUI session and a device owner check (Touch ID, an Apple Watch or the
+/// Mac's login password) the Mac can evaluate. Unlike `klav_se_available`
+/// it needs no Secure Enclave key nor enrolled fingers.
+@_cdecl("klav_la_available")
+public func klav_la_available() -> Int32 {
+    guard hasUnlockedGuiSession() else { return 0 }
+    var error: NSError?
+    return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) ? 1 : 0
+}
+
+/// Asks the person to approve with `reason` (an agent or an action, ADR
+/// 0014; a value, ADR 0041). No key is involved: the answer is the presence
+/// check. `.deviceOwnerAuthentication`, as on iOS (ADR 0018 §4): Touch ID or
+/// an Apple Watch when there is one, with the system's "Use Password…", and
+/// the Mac's login password when Touch ID can't be used (a closed lid, a
+/// keyboard without Touch ID, a lockout). Never used to open the vault.
 @_cdecl("klav_la_authenticate")
 public func klav_la_authenticate(_ reason: UnsafePointer<CChar>) -> Int32 {
-    return authenticate(LAContext(), String(cString: reason))
+    guard hasUnlockedGuiSession() else { return UNAVAILABLE }
+    return authenticate(LAContext(), .deviceOwnerAuthentication, String(cString: reason))
 }
 
 private func keychainQuery(_ service: UnsafePointer<CChar>, _ account: UnsafePointer<CChar>) -> [String: Any] {

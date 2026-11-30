@@ -47,7 +47,13 @@ struct Hold {
 
 /// A Touch ID that says yes, counts its prompts, and can hold one open.
 struct Fake {
+    /// The Secure Enclave key and enrolled fingers: unlock and
+    /// `confirm_presence` work, and so does the presence prompt.
     available: AtomicBool,
+    /// Only the device owner check works (a Mac without Touch ID, or with
+    /// its lid closed): the presence prompt shows, with the Mac's login
+    /// password, but unlock and `confirm_presence` refuse.
+    owner_only: AtomicBool,
     /// The person cancels every gate prompt (`authenticate`).
     cancels: AtomicBool,
     prompts: Mutex<Vec<String>>,
@@ -58,6 +64,7 @@ impl Fake {
     fn new(available: bool) -> Arc<Fake> {
         Arc::new(Fake {
             available: AtomicBool::new(available),
+            owner_only: AtomicBool::new(false),
             cancels: AtomicBool::new(false),
             prompts: Mutex::new(Vec::new()),
             hold: Mutex::new(None),
@@ -89,10 +96,20 @@ impl Fake {
         (opened, release)
     }
 
-    /// A prompt: refused when Touch ID isn't available, else recorded and,
-    /// if held, kept open.
+    /// A Secure Enclave prompt: refused when Touch ID isn't available.
     fn prompt(&self, reason: &str) -> bool {
-        if !self.available.load(Ordering::SeqCst) {
+        self.show(self.available.load(Ordering::SeqCst), reason)
+    }
+
+    /// Whether the presence prompt can show.
+    fn presence(&self) -> bool {
+        self.available.load(Ordering::SeqCst) || self.owner_only.load(Ordering::SeqCst)
+    }
+
+    /// A prompt: refused unless `can`, else recorded and, if held, kept
+    /// open.
+    fn show(&self, can: bool, reason: &str) -> bool {
+        if !can {
             return false;
         }
         self.prompts.lock().unwrap().push(reason.to_owned());
@@ -157,16 +174,16 @@ impl Biometric for Shared {
         }
     }
 
-    fn available(&self) -> bool {
-        self.0.available.load(Ordering::SeqCst)
+    fn presence_available(&self) -> bool {
+        self.0.presence()
     }
 
     fn authenticate(&self, reason: &str) -> Result<(), klav_touchid::Error> {
-        if self.0.available.load(Ordering::SeqCst) && self.0.cancels.load(Ordering::SeqCst) {
+        if self.0.presence() && self.0.cancels.load(Ordering::SeqCst) {
             self.0.prompts.lock().unwrap().push(reason.to_owned());
             return Err(klav_touchid::Error::Cancelled);
         }
-        if self.0.prompt(reason) {
+        if self.0.show(self.0.presence(), reason) {
             Ok(())
         } else {
             Err(klav_touchid::Error::Unavailable)
@@ -914,6 +931,72 @@ async fn every_prompt_waits_for_none_while_another_is_open() {
         .await
         .expect("cancel");
     assert_eq!(fake.asked(), 2);
+}
+
+/// A Mac without Touch ID, or with its lid closed: no Secure Enclave key to
+/// use, yet the device owner check (the Mac's login password) can show.
+/// The presence prompt shows through it, and keeps the one-prompt rule,
+/// instead of answering `presence_required`; unlock without the master
+/// password and `confirm_presence` still refuse, since the Mac's password
+/// must never open the vault (ADR 0013) or confirm a deletion (ADR 0037
+/// §1).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mac_password_answers_presence_but_never_unlock_or_deletion() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(false);
+    fake.owner_only.store(true, Ordering::SeqCst);
+    let _klavd = daemon(&home, &fake, &[session(40), session(41)], false).await;
+    let a = conn(&home).await;
+    let b = conn(&home).await;
+    call::<DaemonStatus>(&a, unlock(Some(PERSON)))
+        .await
+        .expect("unlock");
+    call::<Value>(&a, presence_window(Some(Window::Always), None))
+        .await
+        .expect("tighten");
+    let before = fake.asked();
+
+    // A value asks through the device owner check.
+    call::<Value>(&a, view(None)).await.expect("value");
+    assert_eq!(fake.asked(), before + 1, "the value showed the prompt");
+
+    // While it is open, another gets `presence_busy`.
+    let (open, release) = fake.hold_next();
+    let value = {
+        let a = Arc::clone(&a);
+        tokio::spawn(async move { call::<Value>(&a, view(None)).await })
+    };
+    opened(open).await;
+    assert_eq!(at_once(code(&b, view(None))).await, ErrorCode::PresenceBusy);
+    release.send(()).unwrap();
+    value.await.unwrap().expect("value");
+    assert_eq!(fake.asked(), before + 2, "no second dialog");
+
+    // The Secure Enclave steps refuse, with no prompt.
+    assert_eq!(
+        code(
+            &b,
+            Request::ConfirmPresence {
+                purpose: crate::protocol::PresencePurpose::DeleteAccount,
+            }
+        )
+        .await,
+        ErrorCode::BiometryUnavailable
+    );
+    call::<DaemonStatus>(&a, Request::Lock).await.expect("lock");
+    assert_eq!(code(&a, unlock(None)).await, ErrorCode::BiometryUnavailable);
+    assert_eq!(fake.asked(), before + 2, "neither showed a prompt");
+
+    // Without the device owner check either, the value asks the client.
+    call::<DaemonStatus>(&a, unlock(Some(PERSON)))
+        .await
+        .expect("unlock");
+    fake.owner_only.store(false, Ordering::SeqCst);
+    assert_eq!(code(&a, view(None)).await, ErrorCode::PresenceRequired);
+    assert_eq!(fake.asked(), before + 2);
 }
 
 // ------------------------------------------------------------ settings

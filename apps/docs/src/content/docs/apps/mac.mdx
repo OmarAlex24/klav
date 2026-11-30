@@ -89,6 +89,7 @@ When an agent adds a website to a login, the item shows it apart, under "Sites a
 ## Lock and unlock
 
 - **Touch ID** unlocks Klav. It asks for the master password after the Mac restarts and every 14 days. On a Mac without Touch ID, you always use the master password.
+- **Approving** something an agent asks for takes Touch ID, or your Mac's login password ("Use Password…" in the dialog). When Touch ID can't be used (the lid is closed, the keyboard has none, or it is locked out after too many tries), macOS asks for the login password straight away. That never unlocks Klav or confirms deleting your account: those take Touch ID or the master password.
 - **Klav locks itself** after 15 minutes without use (the default), and when the Mac sleeps. ⌘L locks it now. A list on screen isn't use, except for its one-time codes: Klav fetches each new code a row or an open item shows, and that counts as use. Opening an item, copying or changing something is use too.
 - **One lock for this Mac.** Unlocking in the app unlocks the browser extension and the CLI too, and locking anywhere locks all three.
 - **After an update,** the app restarts `klavd` the first time it opens, so the new `klavd` runs. Unlock again with Touch ID or the master password.
