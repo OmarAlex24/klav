@@ -247,9 +247,14 @@ pub(crate) trait Biometric: Send + Sync {
         ctx: LocalContext,
         reason: &str,
     ) -> Result<(), ErrorBody>;
-    /// Whether Touch ID can be shown now.
-    fn available(&self) -> bool;
-    /// Touch ID with `reason` (blocks on the prompt).
+    /// Whether a presence prompt ([`Self::authenticate`]) can be shown now:
+    /// an unlocked GUI session and Touch ID, an Apple Watch or the Mac's
+    /// login password. Not whether Touch ID can open the vault: that is
+    /// [`Self::status`], and [`Self::unlock`] and [`Self::confirm_with_key`]
+    /// refuse on their own without the Secure Enclave key.
+    fn presence_available(&self) -> bool;
+    /// The presence prompt with `reason` (blocks on it): Touch ID, an Apple
+    /// Watch, or the Mac's login password when Touch ID can't be used.
     fn authenticate(&self, reason: &str) -> Result<(), klav_touchid::Error>;
 }
 
@@ -279,8 +284,8 @@ impl Biometric for Shim {
         open_enrolled(home, &enrolment, ctx, reason).map(drop)
     }
 
-    fn available(&self) -> bool {
-        klav_touchid::available()
+    fn presence_available(&self) -> bool {
+        klav_touchid::presence_available()
     }
 
     fn authenticate(&self, reason: &str) -> Result<(), klav_touchid::Error> {

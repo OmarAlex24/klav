@@ -528,8 +528,9 @@ pub(crate) enum Untitled {
 /// Why a Touch ID check didn't pass.
 #[derive(Debug)]
 pub(crate) enum Refused {
-    /// Touch ID can't be used now (none, locked out): the client asks for
-    /// the master password.
+    /// No presence prompt can be shown now (no GUI session, a locked
+    /// screen, no device owner check): the client asks for the master
+    /// password.
     Unavailable,
     /// The person canceled or failed it.
     Failed(ErrorBody),
@@ -538,9 +539,11 @@ pub(crate) enum Refused {
 /// A real verification (§2.3). `klavd`'s is [`Device`]; the tests use a
 /// fake.
 pub(crate) trait Verify {
-    /// Whether `klavd` can show Touch ID now.
+    /// Whether `klavd` can show its presence prompt now. On macOS that is
+    /// Touch ID, an Apple Watch, or the Mac's login password when Touch ID
+    /// can't be used (`.deviceOwnerAuthentication`, as on iOS).
     fn touch_id_available(&self) -> bool;
-    /// Touch ID with `reason` (blocks on the prompt).
+    /// The presence prompt with `reason` (blocks on it).
     fn touch_id(&self, reason: &str) -> Result<(), Refused>;
     /// Checks the master password (Argon2id: about a second).
     fn password(&self, password: SecretText) -> Result<(), ErrorBody>;
@@ -558,7 +561,7 @@ pub(crate) struct Device<'a> {
 
 impl Verify for Device<'_> {
     fn touch_id_available(&self) -> bool {
-        self.touch_id && self.touch.available()
+        self.touch_id && self.touch.presence_available()
     }
 
     fn touch_id(&self, reason: &str) -> Result<(), Refused> {

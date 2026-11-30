@@ -985,8 +985,10 @@ nothing. The unlock is a verification for the key that unlocked: its window
 opens. A key with no window (Linux before 6.5, no `SO_PEERPIDFD`) asks on
 every value.
 
-**Asking.** With Touch ID, `klavd` shows the dialog itself ("let the
-terminal ttys003 use your vault for 5 minutes", §6.1). Without it, or with
+**Asking.** On a Mac with an unlocked GUI session, `klavd` shows the
+dialog itself ("let the terminal ttys003 use your vault for 5 minutes",
+§6.1): Touch ID, an Apple Watch, or the Mac's login password where Touch ID
+can't be used (§6). Without one (Linux, SSH, a locked screen), or with
 Touch ID off, it answers `presence_required` with a `presence` object, and
 the client asks the person for the master password and sends the same
 request again with `password`:
@@ -1353,6 +1355,7 @@ Details in [ADR 0013](decisiones/0013-touch-id-secure-enclave.md) and spec §12.
   - when the enrolled fingerprints change, because the Secure Enclave invalidates the key. In that case the setup is deleted and the password creates it again.
 
   The first two values are cryptographically bound to the blob: editing the file doesn't extend the deadline. A password time in the future (the clock went back or someone changed it) also asks for the password.
+- **Presence prompts:** the dialogs of approvals and of the presence gate (not unlocking) take Touch ID, an Apple Watch, or the Mac's login password (`.deviceOwnerAuthentication`): the dialog offers "Use Password…", and asks for the password straight away when Touch ID can't be used (the lid is closed, the keyboard has no Touch ID, or Touch ID is locked out, as on the iPhone; ADR 0041 §2.3's amendment of 2026-11-30). They need an unlocked GUI session: over SSH or with the screen locked, `klav` asks for the master password on the terminal. Unlocking and `confirm_presence` take only Touch ID: the Mac's password never opens the vault or confirms a deletion.
 - **Screen lock:** when the screen locks, `klavd` locks.
 - **Turning it off:** `klavd --no-touch-id` or `KLAV_NO_TOUCH_ID=1`. To remove the setup, delete `touchid.json`.
 - **Build:** without Xcode's Command Line Tools, or with `KLAV_NO_SWIFT=1`, `klavd` is built without Touch ID.

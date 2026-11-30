@@ -96,6 +96,7 @@ mod shim {
             reason: *const std::ffi::c_char,
             secret_out: *mut u8,
         ) -> i32;
+        pub(super) fn klav_la_available() -> i32;
         pub(super) fn klav_la_authenticate(reason: *const std::ffi::c_char) -> i32;
         pub(super) fn klav_kc_store(
             service: *const std::ffi::c_char,
@@ -152,7 +153,9 @@ fn status(code: i32) -> Result<(), Error> {
     }
 }
 
-/// Whether Touch ID can be used now (Secure Enclave and enrolled fingers).
+/// Whether Touch ID can be used now (Secure Enclave and enrolled fingers):
+/// what vault unlock, its enrolment and the key-bound presence check need.
+/// For a presence prompt see [`presence_available`].
 pub fn available() -> bool {
     #[cfg(klav_se_shim)]
     {
@@ -257,8 +260,27 @@ pub fn unwrap(
     }
 }
 
-/// Asks for Touch ID showing `reason` and blocks until the person answers.
-/// A presence check for approvals (ADR 0014); no key is involved.
+/// Whether [`authenticate`] can show its prompt now: an unlocked GUI
+/// session and a device owner check the Mac can evaluate (Touch ID, an
+/// Apple Watch or the Mac's login password). True on a Mac without Touch
+/// ID too, where [`available`] is false.
+pub fn presence_available() -> bool {
+    #[cfg(klav_se_shim)]
+    {
+        // SAFETY: no arguments; the shim only reads the CoreGraphics session
+        // dictionary and queries LocalAuthentication.
+        unsafe { shim::klav_la_available() == 1 }
+    }
+    #[cfg(not(klav_se_shim))]
+    false
+}
+
+/// Asks the person to approve, showing `reason`, and blocks until they
+/// answer. A presence check for approvals (ADR 0014, ADR 0041); no key is
+/// involved. It takes Touch ID, an Apple Watch or the Mac's login password
+/// (`.deviceOwnerAuthentication`), so it must never gate the vault key:
+/// that is [`unwrap`], biometrics only. [`Error::Unavailable`] without an
+/// unlocked GUI session (SSH, a locked screen).
 pub fn authenticate(reason: &str) -> Result<(), Error> {
     #[cfg(klav_se_shim)]
     {
