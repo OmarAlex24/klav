@@ -2630,17 +2630,26 @@ klav proxy local init --email CORREO [--server URL] [--json]
     agente; el elemento con su bóveda y proyecto y, si tiene, el host de
     su primer sitio; el host del upstream, con el puerto si no es el 443;
     la cabecera si no es `authorization` y el campo si no es el secreto
-    principal; cada método (los que pasan y los que preguntan antes), cada
-    prefijo de ruta, y que el agente nunca ve el valor. No muestra el
-    nombre del perfil, el texto antes del valor (`--prefix`) ni el ritmo
-    (`--rate`), aunque también se firman. Las reglas no se recortan: una
+    principal; cada método (los que pasan y los que preguntan antes) y cada
+    prefijo de ruta. Un perfil MCP nombra su endpoint y sus herramientas en
+    lugar de los métodos, que no dicen nada más. No muestra el nombre del
+    perfil, el texto antes del valor (`--prefix`) ni el ritmo (`--rate`),
+    aunque también se firman. El diálogo de macOS es estrecho y pone el
+    texto en negrita, así que dice cada cosa una vez y en pocas palabras
+    (`share “GitHub” from “Personal/Dev” via “klav-proxy” to
+    api.github.com/v1 (GET; ask DELETE)`): lo que la hoja ya explicó por
+    extenso (que el agente nunca ve el valor, que las demás herramientas
+    quedan negadas, qué cubre un comodín, qué pierden los dispositivos sin
+    actualizar) queda en la hoja, y un interruptor de la cuenta sale como
+    una etiqueta corta (`enables the MCP gateway`). Las reglas no se recortan: una
     credencial lleva como mucho 4 métodos, 3 prefijos de 32 caracteres, un
     host de 64 y una cabecera y un campo de 32; más se rechaza antes de
     Touch ID, con un mensaje que pide partirla. Los nombres (agente,
     título, bóveda/proyecto) se recortan a 40 caracteres con «…», como en
     todos los diálogos, y el sitio por el principio, para que quede el
     final que lo nombra. En el peor caso (un método admite hasta 16
-    letras) el texto llega a 793 caracteres en inglés y 832 en español.
+    letras) el texto llega a 680 caracteres en inglés y 719 en español; uno
+    de todos los días, con su interruptor, se queda en 240 como mucho.
   - El título lo puede cambiar sin presencia cualquier proceso que hable
     con `klavd`: por eso el diálogo añade la bóveda y el proyecto, que
     `klavd` no deja mover ni renombrar. Además, `klavd` vuelve a buscar el

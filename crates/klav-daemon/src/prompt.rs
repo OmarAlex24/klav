@@ -350,11 +350,11 @@ pub(crate) enum Prompt<'a> {
     /// `authorization` and taken from `field` when not the main secret,
     /// for the methods in `allowed` (and those in `asked`, asking first),
     /// on the path prefixes in `paths`: never cut (`klav-client` caps a
-    /// grant to what fits). The item's title can be cut, so its site comes
-    /// with it; its `Vault/Project` is on the sheet the person read right
-    /// before, as are the profile's name, the text before the value, the
-    /// rate and every warning at length: the system dialog is narrow, so
-    /// it says each fact once and briefly. `words` when this approves the
+    /// grant to what fits). The item's title can be cut, so its
+    /// `Vault/Project` and site come with it. Not shown: the profile's
+    /// name, the text before the value, the rate and every warning at
+    /// length, which the sheet the person read right before says: the
+    /// system dialog is narrow, so it says each fact once and briefly. `words` when this approves the
     /// pending agent: the 6 words of the key klavd fetched.
     /// `first_on_account` adds what older devices lose.
     ProxyGrant {
@@ -1450,7 +1450,7 @@ fn pg_grant(
         (true, Lang::En) => "read-only",
         (false, Lang::En) => "reads; ask the rest",
         (true, Lang::Es) => "solo lectura",
-        (false, Lang::Es) => "lecturas; pregunta antes: lo demás",
+        (false, Lang::Es) => "lecturas; el resto pregunta antes",
     };
     let mut text = match lang {
         Lang::En => format!(
@@ -1684,15 +1684,23 @@ impl ItemShown<'_> {
         }
     }
 
-    /// `“GitHub” (github.com)`: a grant's dialog, which must fit the
-    /// system's narrow sheet. The `klav proxy grant` sheet and the apps'
-    /// sheet name the item's vault and project right before it.
+    /// `“GitHub” (github.com) from “Personal/Dev”`: a grant's dialog,
+    /// which must fit the system's narrow sheet. The `Vault/Project` stays:
+    /// any caller of klavd can rename the title without presence, and the
+    /// dialog is the one text klavd builds itself.
     fn short(&self, lang: Lang) -> String {
-        let title = name(self.title, lang);
-        match self.site() {
-            Some(site) => format!("{title} ({site})"),
-            None => title,
+        let mut text = name(self.title, lang);
+        if let Some(site) = self.site() {
+            text.push_str(&format!(" ({site})"));
         }
+        if !self.place.trim().is_empty() {
+            let place = name(self.place, lang);
+            text.push_str(&match lang {
+                Lang::En => format!(" from {place}"),
+                Lang::Es => format!(" de {place}"),
+            });
+        }
+        text
     }
 
     fn site(&self) -> Option<String> {
@@ -1789,7 +1797,7 @@ fn grant_who(lang: Lang, agent: &str, item: &str, words: Option<&str>) -> String
             format!("aprobar el proxy {agent} (palabras: {w}) y compartir {item}")
         }
         (None, Lang::En) => format!("share {item} via {agent}"),
-        (None, Lang::Es) => format!("compartir {item} mediante {agent}"),
+        (None, Lang::Es) => format!("compartir {item} por {agent}"),
     }
 }
 
@@ -1810,8 +1818,8 @@ fn destination(lang: Lang, host: &str, paths: &[String]) -> String {
     }
 }
 
-/// The reason for a proxy grant, short enough for the system dialog (2–4
-/// lines): the item, the proxy, where the value goes, and what it may do
+/// The reason for a proxy grant, short enough for the system dialog: the
+/// item, the proxy, where the value goes, and what it may do
 /// there, with nothing the sheet before it already said at length. An MCP
 /// profile's only path is its endpoint and nothing asks by method there
 /// (`klav-client` refuses it), so it names its tools instead.
@@ -1843,10 +1851,13 @@ fn proxy_grant(
         .filter(|m| rules.asked.is_empty() && matches!(rules.paths, [p] if p.trim() == m.endpoint));
     let mut scope = Vec::new();
     let to = match mcp_endpoint_only {
-        Some(m) => format!(
-            "MCP {}",
-            destination(lang, &host, std::slice::from_ref(&m.endpoint))
-        ),
+        Some(m) => {
+            let at = destination(lang, &host, std::slice::from_ref(&m.endpoint));
+            match lang {
+                Lang::En => format!("MCP {at}"),
+                Lang::Es => format!("el MCP {at}"),
+            }
+        }
         None => {
             if !rules.allowed.is_empty() {
                 scope.push(join(rules.allowed));
@@ -2621,7 +2632,7 @@ mod tests {
         let narrow = grant(nf, &get, &[], &v1, None, false);
         assert_eq!(
             narrow.reason(Lang::Es, Some(Source::Terminal)),
-            "compartir «Northflank» mediante «klav-proxy» con api.northflank.com/v1/projects (GET) (desde la terminal)"
+            "compartir «Northflank» de «Personal/Infra» por «klav-proxy» con api.northflank.com/v1/projects (GET) (desde la terminal)"
         );
         let methods = ["GET".to_owned(), "POST".to_owned()];
         let asked = ["DELETE".to_owned(), "PATCH".to_owned()];
@@ -2629,7 +2640,7 @@ mod tests {
         let wide = grant(nf, &methods, &asked, &paths, None, false);
         assert_eq!(
             wide.reason(Lang::En, None),
-            "share “Northflank” via “klav-proxy” to api.northflank.com (GET, POST; ask DELETE, PATCH)"
+            "share “Northflank” from “Personal/Infra” via “klav-proxy” to api.northflank.com (GET, POST; ask DELETE, PATCH)"
         );
         assert_ne!(narrow.reason(Lang::En, None), wide.reason(Lang::En, None));
         // A login shows its site; a port, header and field that are not
@@ -2659,11 +2670,11 @@ mod tests {
         };
         assert_eq!(
             unusual.reason(Lang::En, None),
-            "share “GitHub” (github.com) via “klav-proxy” to api.github.com:8443/v1/projects (GET; header x-api-key; field “token”)"
+            "share “GitHub” (github.com) from “Personal/Dev” via “klav-proxy” to api.github.com:8443/v1/projects (GET; header x-api-key; field “token”)"
         );
         assert_eq!(
             unusual.reason(Lang::Es, None),
-            "compartir «GitHub» (github.com) mediante «klav-proxy» con api.github.com:8443/v1/projects (GET; cabecera x-api-key; campo «token»)"
+            "compartir «GitHub» (github.com) de «Personal/Dev» por «klav-proxy» con api.github.com:8443/v1/projects (GET; cabecera x-api-key; campo «token»)"
         );
         // A long site keeps its end, which names it.
         let long = ItemShown {
@@ -2688,11 +2699,11 @@ mod tests {
         );
         assert_eq!(
             first.reason(Lang::En, None),
-            "approve proxy “klav-proxy” (words: acid bird cove dune echo fern) and share “Northflank” to api.northflank.com/v1/projects (GET); older Klav apps stop showing agents and requests"
+            "approve proxy “klav-proxy” (words: acid bird cove dune echo fern) and share “Northflank” from “Personal/Infra” to api.northflank.com/v1/projects (GET); older Klav apps stop showing agents and requests"
         );
         assert_eq!(
             first.reason(Lang::Es, None),
-            "aprobar el proxy «klav-proxy» (palabras: acid bird cove dune echo fern) y compartir «Northflank» con api.northflank.com/v1/projects (GET); las apps de Klav antiguas dejan de mostrar agentes y solicitudes"
+            "aprobar el proxy «klav-proxy» (palabras: acid bird cove dune echo fern) y compartir «Northflank» de «Personal/Infra» con api.northflank.com/v1/projects (GET); las apps de Klav antiguas dejan de mostrar agentes y solicitudes"
         );
         // An issuer: every profile and limit, the address, and the words
         // of a pending one.
@@ -2834,7 +2845,7 @@ mod tests {
         };
         assert_eq!(
             prompt(&pg).reason(Lang::En, None),
-            "share “App DB” via “klav-proxy” as Postgres db.example.com:5432/app (reads; ask the rest); enables the Postgres guard"
+            "share “App DB” from “Personal/Infra” via “klav-proxy” as Postgres db.example.com:5432/app (reads; ask the rest); enables the Postgres guard"
         );
         let ro = PgShown {
             read_only: true,
@@ -2844,7 +2855,7 @@ mod tests {
         };
         assert_eq!(
             prompt(&ro).reason(Lang::Es, None),
-            "compartir «App DB» mediante «klav-proxy» como Postgres db.example.com:5432/app (solo lectura); las escrituras aprobadas usan el rol de un segundo elemento"
+            "compartir «App DB» de «Personal/Infra» por «klav-proxy» como Postgres db.example.com:5432/app (solo lectura); las escrituras aprobadas usan el rol de un segundo elemento"
         );
     }
 
@@ -2917,11 +2928,11 @@ mod tests {
         let prompt = |m| with_parts(base, Some(m), None, None);
         assert_eq!(
             prompt(&mcp).reason(Lang::En, Some(Source::Terminal)),
-            "share “Zenith Horizon MCP Key” via “klav-cloud-proxy” to MCP zenith.decodelabs.ai/mcp (all tools; ask create_*, update_*, delete_*) (from the terminal)"
+            "share “Zenith Horizon MCP Key” from “Personal/General” via “klav-cloud-proxy” to MCP zenith.decodelabs.ai/mcp (all tools; ask create_*, update_*, delete_*) (from the terminal)"
         );
         assert_eq!(
             prompt(&mcp).reason(Lang::Es, Some(Source::Terminal)),
-            "compartir «Zenith Horizon MCP Key» mediante «klav-cloud-proxy» con MCP zenith.decodelabs.ai/mcp (todas las herramientas; pregunta antes: create_*, update_*, delete_*) (desde la terminal)"
+            "compartir «Zenith Horizon MCP Key» de «Personal/General» por «klav-cloud-proxy» con el MCP zenith.decodelabs.ai/mcp (todas las herramientas; pregunta antes: create_*, update_*, delete_*) (desde la terminal)"
         );
         // Without `*`: the allowed patterns, then asked and denied, and the
         // switch as a short tag.
@@ -2934,24 +2945,16 @@ mod tests {
         };
         assert_eq!(
             prompt(&narrow).reason(Lang::En, None),
-            "share “Zenith Horizon MCP Key” via “klav-cloud-proxy” to MCP zenith.decodelabs.ai/mcp (allow get_*, list_*; ask delete_*; deny create_api_key); enables the MCP gateway"
+            "share “Zenith Horizon MCP Key” from “Personal/General” via “klav-cloud-proxy” to MCP zenith.decodelabs.ai/mcp (allow get_*, list_*; ask delete_*; deny create_api_key); enables the MCP gateway"
         );
         assert_eq!(
             prompt(&narrow).reason(Lang::Es, None),
-            "compartir «Zenith Horizon MCP Key» mediante «klav-cloud-proxy» con MCP zenith.decodelabs.ai/mcp (permite: get_*, list_*; pregunta antes: delete_*; niega: create_api_key); activa el gateway MCP"
+            "compartir «Zenith Horizon MCP Key» de «Personal/General» por «klav-cloud-proxy» con el MCP zenith.decodelabs.ai/mcp (permite: get_*, list_*; pregunta antes: delete_*; niega: create_api_key); activa el gateway MCP"
         );
         // Nothing of the old wall is left.
         for lang in [Lang::En, Lang::Es] {
             let text = prompt(&mcp).reason(lang, Some(Source::Terminal));
-            for gone in [
-                "DELETE",
-                "POST",
-                "Personal/General",
-                "hidden",
-                "oculta",
-                "never",
-                "nunca",
-            ] {
+            for gone in ["DELETE", "POST", "hidden", "oculta", "never", "nunca"] {
                 assert!(!text.contains(gone), "{gone}: {text}");
             }
             assert_eq!(text.matches("/mcp").count(), 1, "{text}");
@@ -2968,13 +2971,13 @@ mod tests {
         );
         assert_eq!(
             odd.reason(Lang::En, None),
-            "share “Zenith Horizon MCP Key” via “klav-cloud-proxy” to zenith.decodelabs.ai (DELETE, GET, POST; MCP /mcp; all tools; ask create_*, update_*, delete_*)"
+            "share “Zenith Horizon MCP Key” from “Personal/General” via “klav-cloud-proxy” to zenith.decodelabs.ai (DELETE, GET, POST; MCP /mcp; all tools; ask create_*, update_*, delete_*)"
         );
     }
 
     /// The everyday grants fit the system's narrow sheet: each of the
     /// HTTP, MCP, tunnel and Postgres forms, with its account switch and
-    /// the longest source, stays within 230 characters in both languages
+    /// the longest source, stays within 240 characters in both languages
     /// (the old ones ran past 400). The longest is an HTTP grant with
     /// tunnels in Spanish.
     #[test]
@@ -3028,20 +3031,20 @@ mod tests {
             let es = prompt.reason(Lang::Es, Some(Source::App));
             for text in [&en, &es] {
                 let n = text.chars().count();
-                assert!(n <= 230, "{what}: {n} {text}");
+                assert!(n <= 240, "{what}: {n} {text}");
             }
         }
         assert_eq!(
             http.reason(Lang::En, Some(Source::Terminal)),
-            "share “Northflank” via “klav-cloud-proxy” to api.northflank.com (GET, POST; ask DELETE) (from the terminal)"
+            "share “Northflank” from “Personal/General” via “klav-cloud-proxy” to api.northflank.com (GET, POST; ask DELETE) (from the terminal)"
         );
         assert_eq!(
             tunnels.reason(Lang::En, None),
-            "share “Northflank” via “klav-cloud-proxy” to api.northflank.com (GET, POST; ask DELETE); WebSocket tunnels to *.tunnel.northflank.com (WILDCARD), ask each; enables tunnels"
+            "share “Northflank” from “Personal/General” via “klav-cloud-proxy” to api.northflank.com (GET, POST; ask DELETE); WebSocket tunnels to *.tunnel.northflank.com (WILDCARD), ask each; enables tunnels"
         );
         assert_eq!(
             postgres.reason(Lang::Es, None),
-            "compartir «Northflank» mediante «klav-cloud-proxy» como Postgres Northflank horizon-stack/postgres/_db (lecturas; pregunta antes: lo demás); activa la protección de Postgres"
+            "compartir «Northflank» de «Personal/General» por «klav-cloud-proxy» como Postgres Northflank horizon-stack/postgres/_db (lecturas; el resto pregunta antes); activa la protección de Postgres"
         );
     }
 
@@ -3068,11 +3071,25 @@ mod tests {
             databases: vec!["a\nb".into()],
             ..PgShown::default()
         };
+        let mcp = McpShown {
+            endpoint: "/m\u{202E}cp\n".into(),
+            allow: vec!["get_\u{200B}*".into()],
+            ask: vec!["del\nete_*".into()],
+            deny: vec!["x\u{2066}".into()],
+            first: false,
+        };
+        let mcp_paths = ["/m\u{202E}cp\n".to_owned()];
         let base = plain_grant(item, "api.\u{202E}evil.com", &get, &[], &paths);
         for prompt in [
             base,
             with_parts(base, None, Some(&tunnel), None),
             with_parts(base, None, None, Some(&pg)),
+            with_parts(
+                plain_grant(item, "api.\u{202E}evil.com", &get, &[], &mcp_paths),
+                Some(&mcp),
+                None,
+                None,
+            ),
         ] {
             for lang in [Lang::En, Lang::Es] {
                 let text = prompt.reason(lang, None);
@@ -3194,8 +3211,8 @@ mod tests {
                 prompt.reason(Lang::Es, Some(Source::App)).chars().count(),
             )
         };
-        assert_eq!(form(Some(&words), true, 0), (632, 673), "a pending proxy");
-        assert_eq!(form(None, false, usize::MAX), (615, 661), "with issuers");
+        assert_eq!(form(Some(&words), true, 0), (680, 719), "a pending proxy");
+        assert_eq!(form(None, false, usize::MAX), (663, 702), "with issuers");
     }
 
     /// A grant with tunnels names every tunnel host, the prefix and allow
@@ -3236,12 +3253,12 @@ mod tests {
         };
         let en = prompt.reason(Lang::En, None);
         assert!(
-            en == "share “Northflank” via “klav-proxy” to api.northflank.com (GET); WebSocket tunnels to t1.example.net, *.example.org (WILDCARD) under /tunnel, ask each",
+            en == "share “Northflank” from “Personal/Infra” via “klav-proxy” to api.northflank.com (GET); WebSocket tunnels to t1.example.net, *.example.org (WILDCARD) under /tunnel, ask each",
             "{en}"
         );
         let es = prompt.reason(Lang::Es, None);
         assert!(
-            es == "compartir «Northflank» mediante «klav-proxy» con api.northflank.com (GET); túneles WebSocket a t1.example.net, *.example.org (COMODÍN) bajo /tunnel, pregunta antes",
+            es == "compartir «Northflank» de «Personal/Infra» por «klav-proxy» con api.northflank.com (GET); túneles WebSocket a t1.example.net, *.example.org (COMODÍN) bajo /tunnel, pregunta antes",
             "{es}"
         );
         let exact = TunnelShown {
@@ -3442,9 +3459,8 @@ mod tests {
             tunnel: None,
             pg: None,
         };
-        let base_en = "share “Northflank” via “klav-proxy” to api.northflank.com/v1 (GET)";
-        let base_es =
-            "compartir «Northflank» mediante «klav-proxy» con api.northflank.com/v1 (GET)";
+        let base_en = "share “Northflank” from “Personal/Infra” via “klav-proxy” to api.northflank.com/v1 (GET)";
+        let base_es = "compartir «Northflank» de «Personal/Infra» por «klav-proxy» con api.northflank.com/v1 (GET)";
         for (losing, keeping, en, es) in [
             (0, 0, "", ""),
             (
