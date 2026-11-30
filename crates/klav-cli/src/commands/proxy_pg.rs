@@ -85,15 +85,12 @@ pub(crate) fn spec(args: &ProxyGrantArgs) -> CliResult<ProxyCredentialSpec> {
     }
     let tunnel = matches!(transport, PgTransport::NorthflankAddon { .. });
     let tls = match args.pg_tls.as_deref().map(str::trim) {
-        // Inside a Northflank tunnel the tunnel's TLS protects the hop, and
-        // the proxy refuses verify-full there (ADR 0052 §15).
-        None | Some("none") if tunnel => PgTls::Off,
-        Some("verify-full") if tunnel => {
-            return Err(usage(
-                "--pg-tls verify-full does not go with --pg-northflank-addon: the profile signs no database host name to check inside the tunnel, whose own TLS protects the hop (leave --pg-tls out, or write none)",
-            ));
-        }
+        // Inside a Northflank tunnel too: the addon's certificate is checked
+        // for its instance's internal host name (Northflank addons have TLS
+        // on by default). `none` is for an addon with TLS turned off, whose
+        // hop the tunnel's own TLS protects (ADR 0052 §7, §15).
         None | Some("verify-full") => PgTls::VerifyFull,
+        Some("none") if tunnel => PgTls::Off,
         Some("none") => {
             return Err(usage(
                 "--pg-tls none goes only with --pg-northflank-addon, whose tunnel is TLS already: a direct database is always verify-full",
@@ -231,7 +228,16 @@ mod tests {
             "proxy grant AppDB --preset postgres --pg-northflank-addon p/a --pg-database app",
         ))
         .expect("spec");
-        assert_eq!(plain.pg.expect("pg").tls, PgTls::Off, "a tunnel's default");
+        assert_eq!(
+            plain.pg.expect("pg").tls,
+            PgTls::VerifyFull,
+            "a tunnel's default"
+        );
+        let full = super::spec(&args(
+            "proxy grant AppDB --preset postgres --pg-northflank-addon p/a --pg-database app --pg-tls verify-full",
+        ))
+        .expect("spec");
+        assert_eq!(full.pg.expect("pg").tls, PgTls::VerifyFull);
     }
 
     #[test]
@@ -243,7 +249,7 @@ mod tests {
             "proxy grant AppDB --preset postgres --pg-direct db.example.com:5432 --pg-database app --pg-tls none",
             "proxy grant AppDB --preset postgres --pg-direct db.example.com:5432 --pg-database app --method GET",
             "proxy grant AppDB --preset postgres --pg-northflank-addon justone --pg-database app",
-            "proxy grant AppDB --preset postgres --pg-northflank-addon p/a --pg-database app --pg-tls verify-full",
+            "proxy grant AppDB --preset postgres --pg-northflank-addon p/a --pg-database app --pg-tls plain",
         ] {
             assert!(spec(&args(line)).is_err(), "{line}");
         }

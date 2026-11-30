@@ -93,8 +93,10 @@ pub(crate) enum UpstreamError {
     TunnelHost,
     /// `northflank-addon`: no running instance exposes the signed port.
     NoInstance,
-    /// `northflank-addon` with `verify-full`: no signed name to check
-    /// inside the tunnel (ADR 0052 §15).
+    /// `northflank-addon` with `verify-full`: the info call gave no valid
+    /// internal host name for the pod, so there is no name to check the
+    /// addon's certificate for inside the tunnel. Fails closed, never in
+    /// plaintext.
     TunnelTls,
     /// `northflank-addon`: the tunnel did not open (the refusal's code).
     Tunnel(&'static str),
@@ -159,7 +161,7 @@ impl UpstreamError {
             ),
             Self::TunnelTls => (
                 "08001",
-                "Klav: verify-full inside a Northflank tunnel has no signed host name to check; use tls none (the tunnel's own TLS protects the hop)".into(),
+                "Klav: Northflank's info call gave no valid internal host name for the addon's instance, so its TLS certificate cannot be checked (verify-full); the session was not opened".into(),
             ),
             Self::Tunnel(code) => (
                 "08001",
@@ -197,9 +199,15 @@ pub(crate) enum Via<'a> {
     /// `direct`: TCP (or the parent's egress), `SSLRequest` and TLS with
     /// the host name checked.
     Direct { host: &'a str, port: u16 },
-    /// `northflank-addon` with `tls: none`: a tunnel already open, whose
-    /// WebSocket TLS was verified for the signed tunnel host.
-    Tunnel(Box<dyn ChannelIo>),
+    /// `northflank-addon`: a tunnel already open, whose WebSocket TLS was
+    /// verified for the signed tunnel host. With `tls_host` (`verify-full`),
+    /// `SSLRequest` and TLS run inside it, the certificate checked for that
+    /// name (the pod's internal host name); with `None` (`tls: none`), the
+    /// startup goes in the tunnel as is.
+    Tunnel {
+        io: Box<dyn ChannelIo>,
+        tls_host: Option<String>,
+    },
 }
 
 /// What a connection needs.
@@ -224,8 +232,12 @@ pub(crate) async fn open(up: &Upstream, ask: OpenAsk<'_>) -> Result<Opened, Upst
 async fn open_inner(up: &Upstream, ask: OpenAsk<'_>) -> Result<Opened, UpstreamError> {
     let (mut io, end_point) = match ask.via {
         Via::Direct { host, port } => connect_tls(up, host, port).await?,
+        Via::Tunnel {
+            io,
+            tls_host: Some(host),
+        } => upgrade_tls(up, io, &host).await?,
         // No channel binding: SCRAM-SHA-256 without `-PLUS`.
-        Via::Tunnel(io) => (io, None),
+        Via::Tunnel { io, tls_host: None } => (io, None),
     };
     let opts = options(ask.read_only);
     let mut params: Vec<(&str, &str)> = vec![
@@ -310,12 +322,25 @@ async fn connect_tls(
     host: &str,
     port: u16,
 ) -> Result<(Box<dyn ChannelIo>, Option<Vec<u8>>), UpstreamError> {
-    let mut tcp = dial(&up.dialer, host, port).await?;
-    tcp.write_all(&wire::startup_packet(wire::SSL_REQUEST, &[]))
+    let tcp = dial(&up.dialer, host, port).await?;
+    upgrade_tls(up, Box::new(tcp), host).await
+}
+
+/// `SSLRequest` on `io`, a fresh connection (TCP, or a Northflank tunnel),
+/// then TLS with the certificate checked for `host` against `up.tls`'s
+/// roots. The `tls-server-end-point` data of the certificate, when its
+/// signature algorithm defines one. `N` is [`UpstreamError::NoTls`]: never
+/// a fallback to plaintext.
+pub(crate) async fn upgrade_tls(
+    up: &Upstream,
+    mut io: Box<dyn ChannelIo>,
+    host: &str,
+) -> Result<(Box<dyn ChannelIo>, Option<Vec<u8>>), UpstreamError> {
+    io.write_all(&wire::startup_packet(wire::SSL_REQUEST, &[]))
         .await
         .map_err(|_| UpstreamError::Unreachable)?;
     let mut answer = [0u8; 1];
-    tcp.read_exact(&mut answer)
+    io.read_exact(&mut answer)
         .await
         .map_err(|_| UpstreamError::Unreachable)?;
     match answer[0] {
@@ -326,7 +351,7 @@ async fn connect_tls(
     let name =
         rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| UpstreamError::Tls)?;
     let tls = tokio_rustls::TlsConnector::from(Arc::clone(&up.tls))
-        .connect(name, tcp)
+        .connect(name, io)
         .await
         .map_err(|_| UpstreamError::Tls)?;
     let end_point = tls

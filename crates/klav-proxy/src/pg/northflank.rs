@@ -10,8 +10,8 @@
 //!    Northflank profile's `upstream`, a signed access like any call
 //!    ([`crate::proxy::send_upstream`]), so the person's rules on that profile
 //!    apply. Its answer is read with a cap, and only `targetDomain` and the
-//!    instances' `podName` and `ports[].internalPort` are taken
-//!    ([`parse_info`], the shape `@northflank/js-client` reads).
+//!    instances' `podName`, `internalHostname` and `ports[].internalPort`
+//!    are taken ([`parse_info`], the shape `@northflank/js-client` reads).
 //! 2. **The tunnel host, fail-closed (T286)**: `targetDomain` must be a bare,
 //!    normalized host name that the Northflank profile's signed
 //!    `tunnel.hosts` match. Anything else is refused before a socket opens:
@@ -23,15 +23,21 @@
 //!    instance/{pod}/port/{port}`, one access with `claims.upgrade`
 //!    ([`crate::tunnel::open_upstream`]), and the proxy speaks Postgres
 //!    inside binary frames ([`TunnelIo`]).
-//! 5. **TLS inside the tunnel**: `tls: none` sends no `SSLRequest` (the
-//!    WebSocket's TLS, verified for `targetDomain`, protects the hop).
-//!    `verify-full` is refused for now: the profile signs no database host
-//!    name to check inside the tunnel, and which certificate the addons
-//!    present is §15's open item, checked at layer 17's hand test.
+//! 5. **TLS inside the tunnel**: `verify-full` sends `SSLRequest` through
+//!    the tunnel and verifies the addon's certificate, with the system's
+//!    roots, for the chosen pod's `internalHostname` (Northflank's Postgres
+//!    addons require TLS and present a Let's Encrypt certificate for
+//!    `*.<addon>.addon.code.run`, ADR 0052 §15, layer 17). That name comes
+//!    from the same signed, host-checked info call as the tunnel host; an
+//!    answer without a valid one fails closed, never in plaintext. `tls:
+//!    none` sends no `SSLRequest` (the WebSocket's TLS, verified for
+//!    `targetDomain`, protects the hop), for an addon with TLS turned off.
 //!
 //! Neither the token nor the password is logged or put in an error: the
 //! token stays in the access's `Redactor` (and a frame from the tunnel that
-//! carries it cuts the tunnel, as §4's relay does), the password in SCRAM.
+//! carries it cuts the tunnel, as §4's relay does; under `verify-full` the
+//! frames are TLS records, so a reflected token fails TLS instead), the
+//! password in SCRAM.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -70,11 +76,16 @@ const CHUNK: usize = 16 * 1024;
 const SEND_WAIT: Duration = Duration::from_secs(60);
 
 /// Where the info call found the addon: the tunnel host (checked against
-/// the signed `tunnel.hosts`) and the pod.
+/// the signed `tunnel.hosts`), the pod, and the pod's internal host name,
+/// the name its certificate is checked for under `verify-full`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     pub(crate) host: String,
     pub(crate) pod: String,
+    /// The chosen instance's `internalHostname` (or, when absent,
+    /// `internalHostnameFull`), if it is a bare host name; else `None`, and
+    /// a `verify-full` session fails closed.
+    pub(crate) internal_hostname: Option<String>,
 }
 
 /// How a session reaches a Northflank addon. Behind a trait so the wire
@@ -166,9 +177,30 @@ fn pod_ok(pod: &str) -> bool {
         })
 }
 
+/// Whether `name` is a bare host name as the proxy would write it: no
+/// port, path, user, trailing dot or IP literal, only `a-z 0-9 - .`.
+fn bare_host(name: &str) -> bool {
+    klav_core::policy::normalize_host(name).as_deref() == Some(name)
+        && !klav_core::policy::is_ip_literal(name)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// An instance's internal host name: `internalHostname`, or
+/// `internalHostnameFull` only when the first is absent. `None` when the
+/// one taken is not a bare host name with at least two labels.
+fn internal_hostname(instance: &serde_json::Value) -> Option<String> {
+    let name = instance
+        .get("internalHostname")
+        .or_else(|| instance.get("internalHostnameFull"))?
+        .as_str()?;
+    (bare_host(name) && name.contains('.')).then(|| name.to_owned())
+}
+
 /// Reads an info answer: `targetDomain`, checked by `signed` (the
 /// Northflank profile's `tunnel.hosts`), and the first pod, by name, whose
-/// `ports` expose `port`.
+/// `ports` expose `port`, with that same instance's internal host name.
 pub(crate) fn parse_info(
     body: &[u8],
     port: u16,
@@ -183,14 +215,7 @@ pub(crate) fn parse_info(
         .get("targetDomain")
         .and_then(serde_json::Value::as_str)
         .ok_or(UpstreamError::Discovery)?;
-    // A bare host name, as the proxy would write it: no port, path, user,
-    // trailing dot or IP literal.
-    if klav_core::policy::normalize_host(domain).as_deref() != Some(domain)
-        || klav_core::policy::is_ip_literal(domain)
-        || !domain
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-    {
+    if !bare_host(domain) {
         return Err(UpstreamError::TunnelHost);
     }
     if !signed(domain) {
@@ -200,7 +225,7 @@ pub(crate) fn parse_info(
         .get("instances")
         .and_then(serde_json::Value::as_array)
         .ok_or(UpstreamError::Discovery)?;
-    let mut pods: Vec<&str> = Vec::new();
+    let mut pods: Vec<(&str, Option<String>)> = Vec::new();
     for i in instances {
         let Some(pod) = i.get("podName").and_then(serde_json::Value::as_str) else {
             continue;
@@ -215,13 +240,18 @@ pub(crate) fn parse_info(
                 })
             });
         if exposes && pod_ok(pod) {
-            pods.push(pod);
+            pods.push((pod, internal_hostname(i)));
         }
     }
-    let pod = pods.into_iter().min().ok_or(UpstreamError::NoInstance)?;
+    // The first pod by name; its own internal host name, never another's.
+    let (pod, internal_hostname) = pods
+        .into_iter()
+        .min_by(|a, b| a.0.cmp(b.0))
+        .ok_or(UpstreamError::NoInstance)?;
     Ok(Found {
         host: domain.to_owned(),
         pod: pod.to_owned(),
+        internal_hostname,
     })
 }
 
@@ -604,15 +634,16 @@ mod tests {
     #[test]
     fn the_info_answer_is_read_strictly() {
         let body = br#"{"targetDomain":"tunnel.example.test","namespace":"x","instances":[
-            {"podName":"postgres-1","internalHostname":"h1","ports":[{"internalPort":5432,"name":"pg"}]},
-            {"podName":"postgres-0","internalHostname":"h0","ports":[{"internalPort":5432}]},
-            {"podName":"metrics-0","ports":[{"internalPort":9187}]}
+            {"podName":"postgres-1","internalHostname":"postgres-1.pg--abc.addon.code.run","ports":[{"internalPort":5432,"name":"pg"}]},
+            {"podName":"postgres-0","internalHostname":"postgres-0.pg--abc.addon.code.run","ports":[{"internalPort":5432}]},
+            {"podName":"metrics-0","internalHostname":"metrics-0.pg--abc.addon.code.run","ports":[{"internalPort":9187}]}
         ]}"#;
         assert_eq!(
             parse_info(body, 5432, signed),
             Ok(Found {
                 host: "tunnel.example.test".into(),
                 pod: "postgres-0".into(),
+                internal_hostname: Some("postgres-0.pg--abc.addon.code.run".into()),
             })
         );
         // No instance exposes the signed port.
@@ -620,6 +651,83 @@ mod tests {
             parse_info(body, 6543, signed),
             Err(UpstreamError::NoInstance)
         );
+    }
+
+    /// The shape of the live answer (ADR 0052 §15, layer 17): the pod
+    /// chosen by name carries its own internal host name.
+    #[test]
+    fn the_internal_hostname_is_the_chosen_pods_own() {
+        let body = br#"{"targetDomain":"tunnel.example.test","instances":[
+            {"podName":"read","internalHostname":"read.postgres--vpwd8sqpxyx6.addon.code.run","ports":[{"internalPort":5432}]},
+            {"podName":"primary","internalHostname":"primary.postgres--vpwd8sqpxyx6.addon.code.run","ports":[{"internalPort":5432}]}
+        ]}"#;
+        let found = parse_info(body, 5432, signed).expect("found");
+        assert_eq!(found.pod, "primary");
+        assert_eq!(
+            found.internal_hostname.as_deref(),
+            Some("primary.postgres--vpwd8sqpxyx6.addon.code.run")
+        );
+        // `internalHostnameFull` only when `internalHostname` is absent.
+        let full = serde_json::json!({
+            "targetDomain": "tunnel.example.test",
+            "instances": [{"podName": "primary",
+                "internalHostnameFull": "primary.pg.addon.code.run",
+                "ports": [{"internalPort": 5432}]}],
+        })
+        .to_string();
+        assert_eq!(
+            parse_info(full.as_bytes(), 5432, signed)
+                .expect("found")
+                .internal_hostname
+                .as_deref(),
+            Some("primary.pg.addon.code.run")
+        );
+        // The chosen pod has none: another pod's is never borrowed.
+        let borrowed = serde_json::json!({
+            "targetDomain": "tunnel.example.test",
+            "instances": [
+                {"podName": "a", "ports": [{"internalPort": 5432}]},
+                {"podName": "b", "internalHostname": "b.pg.addon.code.run",
+                    "ports": [{"internalPort": 5432}]},
+            ],
+        })
+        .to_string();
+        let found = parse_info(borrowed.as_bytes(), 5432, signed).expect("found");
+        assert_eq!((found.pod.as_str(), found.internal_hostname), ("a", None));
+    }
+
+    /// A malformed internal host name is no name: the pod is still found
+    /// (a `tls: none` profile does not use it), and `verify-full` fails
+    /// closed on the `None`.
+    #[test]
+    fn a_malformed_internal_hostname_is_none() {
+        for name in [
+            serde_json::json!("primary.pg.addon.code.run:5432"),
+            serde_json::json!("primary.pg.addon.code.run."),
+            serde_json::json!("Primary.pg.addon.code.run"),
+            serde_json::json!("primary.pg.addon.code.run/x"),
+            serde_json::json!("user@primary.pg.addon.code.run"),
+            serde_json::json!("10.0.0.7"),
+            serde_json::json!("[::1]"),
+            serde_json::json!("*.pg.addon.code.run"),
+            serde_json::json!("primary_pg.addon.code.run"),
+            serde_json::json!("primary"),
+            serde_json::json!(""),
+            serde_json::json!(5),
+            serde_json::json!(null),
+        ] {
+            // Present but invalid: `internalHostnameFull` is not a fallback.
+            let body = serde_json::json!({
+                "targetDomain": "tunnel.example.test",
+                "instances": [{"podName": "primary", "internalHostname": name,
+                    "internalHostnameFull": "primary.pg.addon.code.run",
+                    "ports": [{"internalPort": 5432}]}],
+            })
+            .to_string();
+            let found = parse_info(body.as_bytes(), 5432, signed).expect("found");
+            assert_eq!(found.pod, "primary");
+            assert_eq!(found.internal_hostname, None, "{name}");
+        }
     }
 
     #[test]

@@ -1612,6 +1612,8 @@ pub(crate) async fn bridge<S>(
 struct Bridge {
     to: SocketAddr,
     refuse: Option<upstream::UpstreamError>,
+    /// The internal host name the info call names for the pod.
+    internal: Option<String>,
     discovered: AtomicUsize,
     opened: AtomicUsize,
     closed: Arc<AtomicUsize>,
@@ -1622,6 +1624,7 @@ impl Bridge {
         Arc::new(Self {
             to,
             refuse: None,
+            internal: Some(HOST.into()),
             discovered: AtomicUsize::new(0),
             opened: AtomicUsize::new(0),
             closed: Arc::default(),
@@ -1631,6 +1634,13 @@ impl Bridge {
     fn refusing(to: SocketAddr, e: upstream::UpstreamError) -> Arc<Self> {
         let mut me = Arc::try_unwrap(Self::new(to)).unwrap_or_else(|_| panic!("unshared"));
         me.refuse = Some(e);
+        Arc::new(me)
+    }
+
+    /// The info call names `internal` as the pod's internal host name.
+    fn naming(to: SocketAddr, internal: Option<&str>) -> Arc<Self> {
+        let mut me = Arc::try_unwrap(Self::new(to)).unwrap_or_else(|_| panic!("unshared"));
+        me.internal = internal.map(str::to_owned);
         Arc::new(me)
     }
 }
@@ -1644,6 +1654,7 @@ impl Tunnels for Bridge {
                 None => Ok(Found {
                     host: TUNNEL_DOMAIN.into(),
                     pod: "postgres-0".into(),
+                    internal_hostname: self.internal.clone(),
                 }),
             }
         })
@@ -1783,23 +1794,23 @@ async fn a_northflank_tunnel_carries_a_session_and_closes_on_its_cut() {
 }
 
 /// Refused before the session's access and before any tunnel: `verify-full`
-/// inside a tunnel (no signed name to check, ADR 0052 §15), and an info call
+/// when the info call names no valid internal host name to check the
+/// addon's certificate for (fail closed, never plaintext), and an info call
 /// that names an unsigned tunnel host (T286).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tunnel_is_refused_before_any_access_when_it_cannot_be_checked() {
     let nowhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
-    let tunnels = Bridge::new(nowhere);
+    let tunnels = Bridge::naming(nowhere, None);
     let proxy = Proxy::through(tunnels.clone(), PgTls::VerifyFull);
     let fake = Fake::new(Effect::Allow, ("role", "pw"));
     let (mut c, _stop) = proxy.open(SandboxId::generate(), "app", fake.clone(), false);
     let got = c.startup(&[("database", "app")]).await;
     let (code, message) = error_of(&got).expect("refused");
     assert_eq!(code, "08001");
-    assert!(
-        message.contains("verify-full inside a Northflank tunnel"),
-        "{message}"
-    );
-    assert_eq!(tunnels.discovered.load(Ordering::SeqCst), 0);
+    assert!(message.contains("no valid internal host name"), "{message}");
+    assert_eq!(tunnels.discovered.load(Ordering::SeqCst), 1);
+    assert_eq!(tunnels.opened.load(Ordering::SeqCst), 0, "no tunnel");
+    assert_eq!(fake.sessions.load(Ordering::SeqCst), 0, "no access asked");
 
     let tunnels = Bridge::refusing(nowhere, upstream::UpstreamError::TunnelHost);
     let proxy = Proxy::through(tunnels.clone(), PgTls::Off);
@@ -1810,4 +1821,197 @@ async fn a_tunnel_is_refused_before_any_access_when_it_cannot_be_checked() {
     assert!(message.contains("signed tunnel hosts"), "{message}");
     assert_eq!(tunnels.opened.load(Ordering::SeqCst), 0);
     assert_eq!(fake.sessions.load(Ordering::SeqCst), 0, "no access asked");
+}
+
+/// A Northflank Postgres addon as layer 17's hand test saw it (ADR 0052
+/// §15): each connection's first eight bytes are recorded; `SSLRequest` is
+/// answered with `answer` (`S`: TLS as `upstream.test`, then the scripted
+/// database; anything else: the bytes that follow are counted, so a
+/// plaintext startup after `N` would show). Any other start is recorded and
+/// closed, as `FATAL 08P01: SSL required` does.
+async fn addon_requiring_tls(answer: u8) -> (u16, Arc<Mutex<Vec<Vec<u8>>>>, Arc<AtomicUsize>) {
+    let acceptor = fixture_acceptor();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let starts: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let after: Arc<AtomicUsize> = Arc::default();
+    let (s, a) = (Arc::clone(&starts), Arc::clone(&after));
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let (acceptor, starts, after) = (acceptor.clone(), Arc::clone(&s), Arc::clone(&a));
+            tokio::spawn(async move {
+                let mut first = [0u8; 8];
+                tcp.read_exact(&mut first).await.ok()?;
+                starts.lock().expect("lock").push(first.to_vec());
+                if first.as_slice() != wire::startup_packet(wire::SSL_REQUEST, &[]) {
+                    return None;
+                }
+                tcp.write_all(&[answer]).await.ok()?;
+                if answer == b'S' {
+                    let tls = acceptor.accept(tcp).await.ok()?;
+                    return serve_scripted(tls, PG16, "on").await;
+                }
+                let mut rest = Vec::new();
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut rest)).await;
+                after.fetch_add(rest.len(), Ordering::SeqCst);
+                Some(())
+            });
+        }
+    });
+    (port, starts, after)
+}
+
+/// Layer 17's finding: a Northflank Postgres addon requires TLS. With
+/// `verify-full`, the proxy sends `SSLRequest` through the tunnel, checks the
+/// certificate for the pod's internal host name (not the tunnel host, which
+/// the accesses still name), and a cancel takes TLS in its fresh tunnel too.
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_full_inside_a_northflank_tunnel_checks_the_internal_hostname() {
+    let (port, starts, _) = addon_requiring_tls(b'S').await;
+    let tunnels = Bridge::new(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    let proxy = Proxy::through(tunnels.clone(), PgTls::VerifyFull);
+    let fake = Fake::new(Effect::Ask, ("role", "pw-0123456789"));
+    let sandbox = SandboxId::generate();
+    let (mut c, _stop) = proxy.open(sandbox, "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    assert_eq!(error_of(&got), None, "TLS inside the tunnel");
+    assert_eq!(ready_status(&c.query("SELECT 1").await), Some(b'I'));
+    assert_eq!(
+        starts.lock().expect("lock").as_slice(),
+        [wire::startup_packet(wire::SSL_REQUEST, &[])],
+        "SSLRequest first, nothing in plaintext"
+    );
+    assert!(
+        fake.hosts
+            .lock()
+            .expect("lock")
+            .iter()
+            .all(|h| h == TUNNEL_DOMAIN),
+        "claims.domain is still the tunnel host"
+    );
+    // A cancel: a fresh tunnel, TLS again.
+    let (pid, key) = c.key.expect("a key");
+    let (mut other, _s) = proxy.open(sandbox, "app", fake.clone(), false);
+    let mut body = pid.to_be_bytes().to_vec();
+    body.extend_from_slice(&key.to_be_bytes());
+    other
+        .io
+        .write_all(&wire::startup_packet(wire::CANCEL_REQUEST, &body))
+        .await
+        .expect("cancel");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while starts.lock().expect("lock").len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the cancel's tunnel");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        starts.lock().expect("lock")[1],
+        wire::startup_packet(wire::SSL_REQUEST, &[]),
+        "the cancel asks for TLS too"
+    );
+    assert_eq!(tunnels.opened.load(Ordering::SeqCst), 2);
+    assert_eq!(tunnels.discovered.load(Ordering::SeqCst), 1);
+}
+
+/// Fail closed inside the tunnel: a certificate that does not verify for
+/// the internal host name, and an addon that answers `N`, end the session,
+/// and nothing goes in plaintext after the `N`.
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_full_inside_a_northflank_tunnel_fails_closed() {
+    let (port, _, _) = addon_requiring_tls(b'S').await;
+    let tunnels = Bridge::naming(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        Some("other.test"),
+    );
+    let proxy = Proxy::through(tunnels.clone(), PgTls::VerifyFull);
+    let fake = Fake::new(Effect::Allow, ("role", "pw-0123456789"));
+    let (mut c, _stop) = proxy.open(SandboxId::generate(), "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    let (code, message) = error_of(&got).expect("refused");
+    assert_eq!(code, "08001");
+    assert!(message.contains("did not verify"), "{message}");
+
+    let (port, starts, after) = addon_requiring_tls(b'N').await;
+    let tunnels = Bridge::new(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    let proxy = Proxy::through(tunnels.clone(), PgTls::VerifyFull);
+    let (mut c, _stop) = proxy.open(SandboxId::generate(), "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    let (code, message) = error_of(&got).expect("refused");
+    assert_eq!(code, "08001");
+    assert!(message.contains("refused TLS"), "{message}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while tunnels.closed.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < deadline, "the tunnel closes");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts.lock().expect("lock").len(), 1);
+    assert_eq!(after.load(Ordering::SeqCst), 0, "no plaintext startup");
+}
+
+/// `tls: none` (an addon with TLS turned off) still sends the startup
+/// first, with no `SSLRequest`.
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_none_inside_a_northflank_tunnel_sends_no_ssl_request() {
+    let (port, starts, _) = addon_requiring_tls(b'S').await;
+    let tunnels = Bridge::new(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    let proxy = Proxy::through(tunnels.clone(), PgTls::Off);
+    let fake = Fake::new(Effect::Allow, ("role", "pw-0123456789"));
+    let (mut c, _stop) = proxy.open(SandboxId::generate(), "app", fake.clone(), false);
+    let got = c.startup(&[("database", "app")]).await;
+    assert!(error_of(&got).is_some(), "this addon requires TLS");
+    let starts = starts.lock().expect("lock").clone();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(
+        &starts[0][4..8],
+        &wire::PROTOCOL_3_0.to_be_bytes(),
+        "a StartupMessage, not an SSLRequest"
+    );
+}
+
+/// ADR 0052 §8 against real PostgreSQL with `verify-full` inside the tunnel
+/// (layer 17's addons require TLS): the shim ends TLS as `upstream.test`,
+/// the pod's internal host name, and SCRAM runs inside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_reaches_real_postgres_through_a_northflank_tunnel_with_tls() {
+    let Some(mut db) = Db::new().await else {
+        return;
+    };
+    let shim = tls_shim(db.admin.addr).await;
+    let tunnels = Bridge::new(SocketAddr::from((Ipv4Addr::LOCALHOST, shim)));
+    let proxy = Proxy::through(tunnels.clone(), PgTls::VerifyFull);
+    let fake = Fake::new(Effect::Ask, (&db.owner, &db.owner_pw));
+    let sandbox = SandboxId::generate();
+    let (mut c, _stop) = proxy.open(sandbox, &db.name, fake.clone(), false);
+    let got = c
+        .startup(&[("user", "whoever"), ("database", &db.name)])
+        .await;
+    assert_eq!(error_of(&got), None, "TLS and SCRAM inside the tunnel");
+    assert_eq!(
+        rows(&c.query("SELECT count(*) FROM t").await),
+        vec![vec![Some("3".to_owned())]]
+    );
+    let (pid, key) = c.key.expect("a key");
+    c.send(wire::query(
+        "SELECT count(*) FROM generate_series(1, 100000) a, generate_series(1, 100000) b",
+    ))
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (mut other, _s) = proxy.open(sandbox, &db.name, fake.clone(), false);
+    let mut body = pid.to_be_bytes().to_vec();
+    body.extend_from_slice(&key.to_be_bytes());
+    other
+        .io
+        .write_all(&wire::startup_packet(wire::CANCEL_REQUEST, &body))
+        .await
+        .expect("cancel");
+    let mut sink = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), other.io.read_to_end(&mut sink)).await;
+    let got = c.until_ready().await;
+    assert_eq!(error_of(&got).expect("canceled").0, "57014");
+    c.send(Msg::new(b'X', Vec::new())).await;
+    db.drop_all().await;
 }

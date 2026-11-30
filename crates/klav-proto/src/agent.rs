@@ -605,11 +605,13 @@ pub enum PgTransport {
 /// TLS toward the database (ADR 0052 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PgTls {
-    /// Web PKI roots, host name checked.
+    /// Web PKI roots, host name checked: the signed host on `direct`; on
+    /// `northflank_addon`, `SSLRequest` inside the tunnel and the addon
+    /// instance's internal host name from the info call.
     #[serde(rename = "verify-full")]
     VerifyFull,
-    /// No TLS of its own: only on `northflank_addon`, whose WebSocket's TLS
-    /// protects the hop.
+    /// No TLS of its own: only on `northflank_addon` (an addon with TLS
+    /// turned off), whose WebSocket's TLS protects the hop.
     #[serde(rename = "none")]
     Off,
 }
