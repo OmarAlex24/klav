@@ -797,17 +797,6 @@ impl Unit {
     }
 }
 
-/// What a per-transaction read unit did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ran {
-    /// Refused: nothing went upstream.
-    No,
-    /// Sent as it is (inside the sandbox's block, or transaction control).
-    Forwarded,
-    /// Run inside the proxy's own read-only transaction.
-    Wrapped,
-}
-
 /// The answer to one of the proxy's own queries.
 struct OwnAnswer {
     failed: bool,
@@ -1271,6 +1260,7 @@ impl Session {
         if !ctx.rates.statements(ctx.sandbox, 1) {
             return self.rate_refusal(io, true).await;
         }
+        self.forget_outside_transaction(io).await?;
         let class = classify_bytes(&sql);
         if class.pinned {
             return self.pinned_refusal(io, true).await;
@@ -1329,6 +1319,7 @@ impl Session {
     async fn group<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, ctx: &Ctx) -> Step {
         let group = std::mem::take(&mut self.group);
         self.group_bytes = 0;
+        self.forget_outside_transaction(io).await?;
         let synced = group.last().is_some_and(|m| m.tag == b'S');
         // What the group would change, over what the session knows.
         let mut statements: HashMap<Vec<u8>, Option<Prepared>> = HashMap::new();
@@ -1470,15 +1461,9 @@ impl Session {
             let ran = self
                 .read_per_transaction(io, Unit::Group(group), control, synced)
                 .await?;
-            if ran != Ran::No {
+            if ran {
                 self.tally.read += reads;
                 self.commit(statements, portals);
-            }
-            if ran == Ran::Wrapped {
-                // The proxy's `COMMIT` (a simple query) ended the unnamed
-                // statement, and the transaction its portals.
-                self.statements.remove(&Vec::new());
-                self.portals.clear();
             }
             return Ok(());
         }
@@ -1661,14 +1646,15 @@ impl Session {
     ///   outside a block that does not end in `Sync` is refused: none may
     ///   leave or replace the proxy's transaction.
     ///
-    /// `control`: the unit's transaction control, if any.
+    /// `control`: the unit's transaction control, if any. Whether the unit
+    /// went upstream.
     async fn read_per_transaction<C: AsyncWrite + Unpin>(
         &mut self,
         io: &mut Io<C>,
         unit: Unit,
         control: Option<TxnControl>,
         synced: bool,
-    ) -> Result<Ran, End> {
+    ) -> Result<bool, End> {
         // No pipelining: the status the unit starts from must be known.
         self.drain(io).await?;
         if control == Some(TxnControl::Other) {
@@ -1680,7 +1666,7 @@ impl Session {
                 Some("Send BEGIN, COMMIT or ROLLBACK as a query of its own."),
             )
             .await?;
-            return Ok(Ran::No);
+            return Ok(false);
         }
         if self.status != b'I' {
             // Inside the block the proxy opened read-only.
@@ -1690,7 +1676,7 @@ impl Session {
             for m in unit.messages() {
                 self.send_up(io, m).await?;
             }
-            return Ok(Ran::Forwarded);
+            return Ok(true);
         }
         if !synced {
             self.refuse_group(
@@ -1701,16 +1687,16 @@ impl Session {
                 Some("Send Sync instead of Flush, or open a transaction with BEGIN first."),
             )
             .await?;
-            return Ok(Ran::No);
+            return Ok(false);
         }
         match (control, unit) {
             (None, unit) => {
                 self.wrapped(io, unit).await?;
-                Ok(Ran::Wrapped)
+                Ok(true)
             }
             (Some(TxnControl::Begin), Unit::Simple(m)) => {
                 self.begin_for_client(io, &m).await?;
-                Ok(Ran::Forwarded)
+                Ok(true)
             }
             (Some(TxnControl::Begin), Unit::Group(_)) => {
                 self.refuse(
@@ -1720,7 +1706,7 @@ impl Session {
                     Some("Send BEGIN as a simple query, then the statements."),
                 )
                 .await?;
-                Ok(Ran::No)
+                Ok(false)
             }
             // `COMMIT`, `ROLLBACK` or a savepoint with no block open: as
             // PostgreSQL answers it, which never opens one.
@@ -1728,9 +1714,27 @@ impl Session {
                 self.relay_held(io, &unit).await?;
                 self.idle_after(io).await?;
                 self.send_client(io, wire::ready(b'I')).await?;
-                Ok(Ran::Forwarded)
+                Ok(true)
             }
         }
+    }
+
+    /// Per transaction, a prepared statement's name lives only in the
+    /// transaction that prepared it: behind a pooler, the next one may run
+    /// on another server connection, where the same name can be another
+    /// statement the guard never classified. Outside a block, the guard
+    /// forgets every name and portal, so a `Bind` to one is refused
+    /// (`26000`) before it goes up.
+    async fn forget_outside_transaction<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>) -> Step {
+        if !self.per_transaction {
+            return Ok(());
+        }
+        self.drain(io).await?;
+        if self.status == b'I' {
+            self.statements.clear();
+            self.portals.clear();
+        }
+        Ok(())
     }
 
     /// Sends a unit whose `ReadyForQuery` the sandbox does not see, and
@@ -1742,7 +1746,8 @@ impl Session {
         for m in unit.messages() {
             self.send_up(io, m).await?;
         }
-        self.relay_unit(io).await
+        // A read never starts a copy from the sandbox.
+        self.relay_unit(io, false).await
     }
 
     /// The connection must be idle now: anything else is a transaction the
@@ -1796,7 +1801,11 @@ impl Session {
     /// READ ONLY` and `SET LOCAL`s before any statement of the sandbox's.
     async fn begin_for_client<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, m: &Msg) -> Step {
         self.send_up(io, m).await?;
-        let begun = self.own_answer(io, false).await?;
+        // Its own errors and notices are the sandbox's.
+        let begun = self.own_answer(io, true).await?;
+        if begun.failed && self.status == b'I' {
+            return self.send_client(io, wire::ready(b'I')).await;
+        }
         if begun.failed || self.status != b'T' {
             return self.unopened(io).await;
         }
@@ -1902,7 +1911,7 @@ impl Session {
         for m in unit.messages() {
             self.send_up(io, m).await?;
         }
-        self.relay_unit(io).await?;
+        self.relay_unit(io, true).await?;
         let finish = if self.status == b'T' && !self.unit_failed {
             "COMMIT"
         } else {
@@ -1918,7 +1927,7 @@ impl Session {
     /// Relays an approved unit's answers up to its `ReadyForQuery`, which
     /// the sandbox does not see; a `COPY … FROM STDIN` takes the sandbox's
     /// copy messages meanwhile.
-    async fn relay_unit<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>) -> Step {
+    async fn relay_unit<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, copy_in: bool) -> Step {
         let mut copying = false;
         while self.hold_ready {
             tokio::select! {
@@ -1932,7 +1941,7 @@ impl Session {
                         self.fatal(io, "08006", "Klav: the database closed the connection").await;
                         return Err("database_closed");
                     };
-                    if m.tag == b'G' && !copying {
+                    if m.tag == b'G' && !copying && copy_in {
                         copying = true;
                         self.send_client(io, m).await?;
                     } else {

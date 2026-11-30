@@ -593,6 +593,14 @@ impl Client {
         self.until_ready().await
     }
 
+    /// Bind (no parameters) to the statement `name`, Execute and Sync.
+    async fn bind_execute(&mut self, name: &str) -> Vec<Msg> {
+        self.send(bind_msg("", name, &[])).await;
+        self.send(Msg::new(b'E', b"\0\0\0\0\0".to_vec())).await;
+        self.send(Msg::new(b'S', Vec::new())).await;
+        self.until_ready().await
+    }
+
     /// Parse, Bind (text parameters), Describe, Execute and Sync.
     async fn extended(&mut self, name: &str, sql: &str, params: &[Option<&str>]) -> Vec<Msg> {
         self.send(parse_msg(name, sql)).await;
@@ -2208,6 +2216,39 @@ async fn a_transaction_pooler_gets_layer_a_per_transaction() {
         on(&["on", "repeatable read"])
     );
     assert_eq!(ready_status(&c.query("COMMIT").await), Some(b'I'));
+    // A `BEGIN` PostgreSQL refuses: its error, and the session goes on.
+    let got = c.query("BEGIN READ").await;
+    assert_eq!(error_of(&got).expect("syntax").0, "42601");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    // A name lives only in the transaction that prepared it: outside a
+    // block, the guard forgets it (a pooler may hold another statement
+    // under it on the next server connection).
+    c.send(parse_msg("s", "SELECT count(*) FROM t")).await;
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(error_of(&c.until_ready().await), None);
+    let got = c.bind_execute("s").await;
+    assert_eq!(
+        error_of(&got).expect("forgotten"),
+        (
+            "26000".into(),
+            "Klav: Bind names a prepared statement Klav did not see prepared".into()
+        )
+    );
+    assert_eq!(ready_status(&got), Some(b'I'));
+    assert_eq!(ready_status(&c.query("BEGIN").await), Some(b'T'));
+    c.send(parse_msg("s2", "SELECT count(*) FROM t")).await;
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(error_of(&c.until_ready().await), None);
+    assert_eq!(row(&c.bind_execute("s2").await), on(&["3"]), "in its block");
+    assert_eq!(ready_status(&c.query("COMMIT").await), Some(b'I'));
+    let got = c.bind_execute("s2").await;
+    assert_eq!(
+        error_of(&got).expect("forgotten"),
+        (
+            "26000".into(),
+            "Klav: Bind names a prepared statement Klav did not see prepared".into()
+        )
+    );
     // Lone transaction control with no block open: as PostgreSQL answers.
     let got = c.query("ROLLBACK").await;
     assert_eq!(error_of(&got), None);
@@ -2297,6 +2338,22 @@ async fn an_approved_write_behind_a_transaction_pooler() {
         row(&c.query("SELECT v FROM t WHERE id = 2").await),
         on(&["4min \"$user\", public"])
     );
+    // A write prepared in an earlier transaction is not run: its name is
+    // forgotten before anything is asked.
+    c.send(parse_msg("w", "DELETE FROM t")).await;
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(error_of(&c.until_ready().await), None);
+    let asked = fake.asked.lock().expect("lock").len();
+    let got = c.bind_execute("w").await;
+    assert_eq!(
+        error_of(&got).expect("forgotten"),
+        (
+            "26000".into(),
+            "Klav: Bind names a prepared statement Klav did not see prepared".into()
+        )
+    );
+    assert_eq!(fake.asked.lock().expect("lock").len(), asked);
+    assert_eq!(w.db.count().await, 2);
     // An approved write that fails rolls back, and the session goes on.
     let insert = "INSERT INTO t VALUES (2, 'dup')";
     c.query(insert).await;
@@ -2319,9 +2376,12 @@ async fn an_approved_write_behind_a_transaction_pooler() {
 }
 
 /// A scripted pooler (always runs): it drops `options` (reports
-/// `default_transaction_read_only = off`), answers `BEGIN` (or refuses
-/// it), and answers the proxy's settings query with `row`.
-async fn scripted_pooler(begin_ok: bool, row: &'static [&'static str]) -> u16 {
+/// `default_transaction_read_only = off`), lets the first `begins` of
+/// each connection's `BEGIN`s through (and refuses the rest), and answers
+/// the proxy's settings query with `row`. Some reads misbehave on
+/// purpose: `'escape'` ends the transaction from inside, `'dtro'` and
+/// `'scs'` report a setting flipping, and `'copy'` starts a copy in.
+async fn scripted_pooler(begins: usize, row: &'static [&'static str]) -> u16 {
     let acceptor = fixture_acceptor();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -2347,15 +2407,32 @@ async fn scripted_pooler(begin_ok: bool, row: &'static [&'static str]) -> u16 {
                 out.extend(wire::ready(b'I').encode());
                 io.write_all(&out).await.ok()?;
                 let mut status = b'I';
+                let mut begins = begins;
                 while let Ok(m) = wire::read_msg(&mut io, wire::MAX_MESSAGE).await {
                     let sql = wire::parse_query(&m.body)?.to_vec();
+                    let has = |w: &[u8]| sql.windows(w.len()).any(|x| x == w);
                     let mut out = Vec::new();
-                    if sql.starts_with(b"BEGIN") && !begin_ok {
+                    if sql.starts_with(b"BEGIN") && begins == 0 {
                         out.extend(wire::error_response("ERROR", "0A000", "no", None).encode());
                     } else if sql.starts_with(b"BEGIN") {
+                        begins -= 1;
                         status = b'T';
-                    } else if sql.starts_with(b"ROLLBACK") {
+                    } else if sql.starts_with(b"ROLLBACK")
+                        || sql.starts_with(b"COMMIT")
+                        || has(b"'escape'")
+                    {
                         status = b'I';
+                    } else if has(b"'dtro'") {
+                        out.extend(
+                            wire::parameter_status(b"default_transaction_read_only", b"on")
+                                .encode(),
+                        );
+                    } else if has(b"'scs'") {
+                        out.extend(
+                            wire::parameter_status(b"standard_conforming_strings", b"off").encode(),
+                        );
+                    } else if has(b"'copy'") {
+                        out.extend(Msg::new(b'G', vec![0, 0, 0]).encode());
                     } else if sql.starts_with(b"SELECT pg_catalog.current_setting") {
                         let mut d = (row.len() as i16).to_be_bytes().to_vec();
                         for v in row {
@@ -2387,7 +2464,7 @@ async fn the_per_transaction_probe_fails_closed() {
     };
     let up = direct_upstream();
     const GOOD: &[&str] = &["on", "on", "4min", "\"$user\", public"];
-    let opened = upstream::open(&up, scripted_ask(scripted_pooler(true, GOOD).await, &cred))
+    let opened = upstream::open(&up, scripted_ask(scripted_pooler(9, GOOD).await, &cred))
         .await
         .unwrap_or_else(|e| panic!("opens: {e:?}"));
     assert_eq!(opened.mode, upstream::ReadOnlyMode::PerTransaction);
@@ -2399,22 +2476,18 @@ async fn the_per_transaction_probe_fails_closed() {
         &["on", "on", "4min"],
     ] {
         let leaked: &'static [&'static str] = Vec::leak(bad.to_vec());
-        let refused = upstream::open(
-            &up,
-            scripted_ask(scripted_pooler(true, leaked).await, &cred),
-        )
-        .await;
+        let refused =
+            upstream::open(&up, scripted_ask(scripted_pooler(9, leaked).await, &cred)).await;
         assert_eq!(
             refused.err(),
             Some(upstream::UpstreamError::Settings),
             "{bad:?}"
         );
     }
-    let refused =
-        upstream::open(&up, scripted_ask(scripted_pooler(false, GOOD).await, &cred)).await;
+    let refused = upstream::open(&up, scripted_ask(scripted_pooler(0, GOOD).await, &cred)).await;
     assert_eq!(refused.err(), Some(upstream::UpstreamError::Settings));
     // The approved-write role's connection has no per-transaction mode.
-    let mut ask = scripted_ask(scripted_pooler(true, GOOD).await, &cred);
+    let mut ask = scripted_ask(scripted_pooler(9, GOOD).await, &cred);
     ask.read_only = false;
     let opened = upstream::open(&up, ask).await.expect("read-write opens");
     assert_eq!(opened.mode, upstream::ReadOnlyMode::Session);
@@ -2422,4 +2495,50 @@ async fn the_per_transaction_probe_fails_closed() {
         .await
         .expect("opens");
     assert_eq!(opened.mode, upstream::ReadOnlyMode::Session);
+}
+
+/// Per transaction against a scripted pooler (always runs): a pooler's
+/// `default_transaction_read_only` report leaves the session open, a
+/// flipped `standard_conforming_strings` closes it, and so do a read that
+/// ends the proxy's transaction from inside, a read that starts a copy
+/// in, and a proxy `BEGIN` the database refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn per_transaction_backstops_close_the_session() {
+    const GOOD: &[&str] = &["on", "on", "4min", "\"$user\", public"];
+    let fake = Fake::new(Effect::Deny, ("r", "p"));
+    let session = |begins: usize| {
+        let fake = fake.clone();
+        async move {
+            let proxy = Proxy::new(direct_upstream(), scripted_pooler(begins, GOOD).await);
+            let (mut c, stop) = proxy.open(SandboxId::generate(), "app", fake, false);
+            let got = c.startup(&[("user", "u"), ("database", "app")]).await;
+            assert_eq!(error_of(&got), None, "opens per transaction");
+            (c, stop, proxy)
+        }
+    };
+    let fatal = |got: &[Msg]| {
+        let e = got.iter().find(|m| m.tag == b'E').expect("an error");
+        (severity(e), field(e, b'C'))
+    };
+
+    let (mut c, _s, _p) = session(usize::MAX).await;
+    let got = c.query("SELECT 'dtro'").await;
+    assert_eq!(error_of(&got), None, "the pooler's default is not watched");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    assert_eq!(ready_status(&c.query("SELECT 1").await), Some(b'I'));
+    let got = c.query("SELECT 'scs'").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "55000".into()));
+
+    let (mut c, _s, _p) = session(usize::MAX).await;
+    let got = c.query("SELECT 'escape'").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "55000".into()));
+
+    let (mut c, _s, _p) = session(usize::MAX).await;
+    let got = c.query("SELECT 'copy'").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "08P01".into()));
+
+    // One `BEGIN` for the startup probe, none for the first read.
+    let (mut c, _s, _p) = session(1).await;
+    let got = c.query("SELECT 1").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "55000".into()));
 }
