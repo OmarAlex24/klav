@@ -536,6 +536,8 @@ fn closed(view: &Value) {
             "expires_at",
             "paused",
             "profiles",
+            // ADR 0053 §2, layer 7: the sandbox's own requests.
+            "pending_requests",
         ],
     );
     for p in view["profiles"].as_array().expect("profiles") {
@@ -550,6 +552,9 @@ fn closed(view: &Value) {
                 "tunnel",
                 "pg",
                 "rules",
+                // ADR 0053 §5, layer 7: added by the person for it.
+                "attached",
+                "request_id",
             ],
         );
         if !p["mcp"].is_null() {

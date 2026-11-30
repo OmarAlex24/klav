@@ -228,6 +228,13 @@ pub struct ProxyState {
     /// account's `mcp_gateway` switch (ADR 0049 §9). Off until it does:
     /// then MCP profiles serve in "no tool claims" mode.
     mcp_gateway: std::sync::atomic::AtomicBool,
+    /// Whether the server's last `GET /v1/agent/me` advertised the
+    /// account's `sandbox_secret_requests` switch (ADR 0053 §9). Off until
+    /// it does: then a sandbox's secret request is refused here.
+    sandbox_secret_requests: std::sync::atomic::AtomicBool,
+    /// The sandboxes' waits on their secret requests, one each (ADR 0053
+    /// Q10), apart from the call slots.
+    sandbox_waits: crate::sandbox_requests::Waits,
     /// Klav Cloud's hosted proxy: the account's live sandboxes, whatever
     /// their issuer (ADR 0051 §3.3). `None` for every other proxy.
     account_live_cap: Option<usize>,
@@ -339,6 +346,8 @@ impl ProxyState {
             always_conflict: Mutex::new(None),
             mcp: Arc::new(crate::mcp::McpState::default()),
             mcp_gateway: std::sync::atomic::AtomicBool::new(false),
+            sandbox_secret_requests: std::sync::atomic::AtomicBool::new(false),
+            sandbox_waits: crate::sandbox_requests::Waits::default(),
             account_live_cap: None,
             account_budget: None,
             #[cfg(feature = "enclave")]
@@ -448,6 +457,29 @@ impl ProxyState {
     /// refresh (ADR 0049 §9).
     pub(crate) fn mcp_gateway(&self) -> bool {
         self.mcp_gateway.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the account's `sandbox_secret_requests` switch was on at
+    /// the last refresh (ADR 0053 §9).
+    pub(crate) fn sandbox_secret_requests(&self) -> bool {
+        self.sandbox_secret_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The sandboxes' waits on their secret requests.
+    pub(crate) fn sandbox_waits(&self) -> &crate::sandbox_requests::Waits {
+        &self.sandbox_waits
+    }
+
+    /// Counts a request of a sandbox to the channel's secret request
+    /// routes against its own rate, apart from its calls' (ADR 0053 §4):
+    /// the seconds to wait when it is over.
+    pub(crate) fn check_control_rate(&self, sandbox: klav_core::ids::SandboxId) -> Result<(), u64> {
+        self.limits.check(
+            &format!("control:{sandbox}"),
+            crate::sandbox_requests::CONTROL_RATE_PER_MINUTE,
+            Instant::now(),
+        )
     }
 
     /// The session, read.
@@ -1177,8 +1209,9 @@ impl ProxyState {
             .profiles
             .iter()
             .any(|p| p.pg.is_some());
-        let (gone, gateway, tunnels_on, pg_on) = if !issuers && !mcp && !tunnels && !pg {
-            (Vec::new(), false, false, false)
+        let (gone, gateway, tunnels_on, pg_on, requests_on) = if !issuers && !mcp && !tunnels && !pg
+        {
+            (Vec::new(), false, false, false, false)
         } else {
             let res = session
                 .agent()
@@ -1195,6 +1228,8 @@ impl ProxyState {
                 me.mcp_gateway == Some(true),
                 me.proxy_tunnels == Some(true),
                 me.pg_guard == Some(true),
+                // Only sandboxes ask, and only a proxy with issuers has any.
+                issuers && me.sandbox_secret_requests == Some(true),
             )
         };
         drop(session);
@@ -1204,6 +1239,8 @@ impl ProxyState {
         self.proxy_tunnels
             .store(tunnels_on, std::sync::atomic::Ordering::SeqCst);
         self.pg().set_guard(pg_on);
+        self.sandbox_secret_requests
+            .store(requests_on, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }
@@ -1594,12 +1631,19 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
         .get(name)
         .cloned()
         .ok_or(ProxyError::NotAllowed(NotAllowed::UnknownProfile))?;
-    // A sandbox only uses the profiles it was started with: any other
-    // one is, for it, a profile the proxy does not have.
-    if let Caller::Sandbox { bound, .. } = &caller
-        && !bound.profiles.iter().any(|p| p == name)
-    {
-        return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+    // A sandbox only uses the profiles it was started with, and the
+    // base-URL ones the person attached to it from one of its secret
+    // requests (ADR 0053 §5; checked again here, since a later grant may
+    // have made that name an MCP or tunnel profile): any other one is, for
+    // it, a profile the proxy does not have.
+    if let Caller::Sandbox { bound, .. } = &caller {
+        let issued = bound.profiles.iter().any(|p| p == name);
+        let attached = bound.attached.iter().any(|p| p == name)
+            && profile.mcp.is_none()
+            && profile.tunnel.is_none();
+        if !issued && !attached {
+            return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+        }
     }
     if profile.mcp.is_some() {
         return crate::mcp::forward(state, parts, body, caller, profile).await;

@@ -55,8 +55,13 @@ pub(crate) struct View {
     /// Whether the proxy's last grant refresh found the agents paused:
     /// no call goes through until the person resumes them.
     pub paused: bool,
-    /// Its profiles, in the order it was started with.
+    /// Its profiles, in the order it was started with, then those the
+    /// person attached to it (ADR 0053 §5).
     pub profiles: Vec<ViewProfile>,
+    /// Its own secret requests, newest first, as the proxy last read them
+    /// (ADR 0053 §2, §3). Absent when it raised none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_requests: Vec<crate::sandbox_requests::ViewRequest>,
 }
 
 /// What a profile is (ADR 0053 §2).
@@ -98,6 +103,13 @@ pub(crate) struct ViewProfile {
     pub pg: Option<ViewPg>,
     /// Its signed rules still in force.
     pub rules: Vec<ShownRule>,
+    /// The person attached it to this sandbox from a secret request (ADR
+    /// 0053 §5): it lasts until the sandbox ends.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
+    /// The request whose signed decision attached it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<klav_core::ids::SecretRequestId>,
 }
 
 /// An MCP profile's part of the view.
@@ -133,10 +145,25 @@ pub(crate) struct ViewPg {
 /// The view of `bound` at `now_secs`, from the profiles in force. A
 /// profile of the sandbox the grant no longer has is left out: its calls
 /// fail as an unknown profile, and the sweeper ends the sandbox.
-pub(crate) fn build(state: &ProxyState, bound: &Bound, now_secs: u64) -> View {
+pub(crate) fn build(
+    state: &ProxyState,
+    bound: &Bound,
+    ledger: &crate::sandbox_requests::Ledger,
+    now_secs: u64,
+) -> View {
     let profiles = state.profiles();
     let mut out = Vec::new();
-    for name in &bound.profiles {
+    // The attached ones only while they are still base-URL profiles, as
+    // the calls are held to.
+    let attached: Vec<&String> = bound
+        .attached
+        .iter()
+        .filter(|n| !bound.profiles.contains(n))
+        .filter(|n| crate::sandbox_requests::attachable(&profiles, n))
+        .collect();
+    for name in bound.profiles.iter().chain(attached.iter().copied()) {
+        let request_id = ledger.attached_by(bound.sandbox_id, name);
+        let is_attached = !bound.profiles.contains(name);
         let rules = profiles
             .shown_rules(name)
             .iter()
@@ -166,6 +193,8 @@ pub(crate) fn build(state: &ProxyState, bound: &Bound, now_secs: u64) -> View {
                 }),
                 pg: None,
                 rules,
+                attached: is_attached,
+                request_id: request_id.filter(|_| is_attached),
             });
         } else if let Some(pg) = state
             .pg()
@@ -185,6 +214,8 @@ pub(crate) fn build(state: &ProxyState, bound: &Bound, now_secs: u64) -> View {
                     transport: pg.transport,
                 }),
                 rules,
+                attached: false,
+                request_id: None,
             });
         }
     }
@@ -195,6 +226,11 @@ pub(crate) fn build(state: &ProxyState, bound: &Bound, now_secs: u64) -> View {
         expires_at: bound.expires_at,
         paused: state.paused(),
         profiles: out,
+        pending_requests: crate::sandbox_requests::view_requests(
+            ledger,
+            bound.sandbox_id,
+            i64::try_from(now_secs.saturating_mul(1000)).unwrap_or(i64::MAX),
+        ),
     }
 }
 
@@ -212,7 +248,8 @@ pub(crate) async fn serve(
     match crate::claims::bound(&state, &peer.key).await {
         Ok(bound) => {
             let now_secs = u64::try_from(state.sandboxes().now() / 1000).unwrap_or(0);
-            let mut res = Json(build(&state, &bound, now_secs)).into_response();
+            let ledger = state.sandboxes().store.lock().await.requests.clone();
+            let mut res = Json(build(&state, &bound, &ledger, now_secs)).into_response();
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res

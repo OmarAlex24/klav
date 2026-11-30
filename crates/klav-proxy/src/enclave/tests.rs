@@ -3769,3 +3769,370 @@ async fn the_enclave_serves_each_sandbox_its_own_view() {
     );
     drop((a.person, a.issuer, b.person, b.issuer));
 }
+
+/// ADR 0053 Q3 (a) on Klav Cloud's proxy: the account's switch on, and
+/// `t3-code`'s sandboxes allowed to ask (grant `v: 6`).
+async fn let_sandboxes_ask(person: &mut Unlocked, channel: &str) {
+    assert!(
+        person
+            .turn_sandbox_secret_requests_on()
+            .await
+            .expect("switch")
+            .sandbox_secret_requests
+    );
+    let prepared = person
+        .prepare_issuer_add(
+            "t3-code",
+            &IssuerSpec {
+                profiles: vec!["northflank".into()],
+                url: format!("tls://{channel}:443"),
+                max_live: Some(5),
+                secret_requests: Some(true),
+                ..IssuerSpec::default()
+            },
+            PairingCheck::InPrompt,
+        )
+        .await
+        .expect("issuer change");
+    prepared.require_updated_devices(true).expect("ack");
+    assert!(
+        person
+            .commit_issuer_change(prepared)
+            .await
+            .expect("issuer change")
+            .complete()
+    );
+}
+
+/// What a sandbox's agent sends through its forwarder: the status and the
+/// JSON.
+async fn on_forwarder(
+    port: u16,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let mut req = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client")
+        .request(method, format!("http://127.0.0.1:{port}{path}"));
+    if let Some(body) = body {
+        req = req.json(body);
+    }
+    let res = req.send().await.expect("send");
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// The markers of a sandbox's request: none may cross the parent.
+const ASK_TITLE: &str = "Marker Title Qx7 Hosted";
+const ASK_REASON: &str = "Marker reason Zy9 for the hosted proxy";
+const ASK_SETUP: &str = "https://marker-setup-k3.example.com/keys";
+const ASK_PLACEHOLDER: &str = "mkph_k3";
+const ASK_FIELD: &str = "marker_field_k3";
+const ASK_PROFILE: &str = "markerprofk3";
+const ASK_VALUE: &str = "tok_hosted_attached_0123456789abcdef";
+
+fn ask_body(upstream: &Upstream) -> serde_json::Value {
+    serde_json::json!({
+        "reason": ASK_REASON,
+        "proposal": {
+            "mode": "create",
+            "kind": "api_key",
+            "title": ASK_TITLE,
+            "field": ASK_FIELD,
+            "placeholder": ASK_PLACEHOLDER,
+            "setup_url": ASK_SETUP,
+            "proxy_proposal": {
+                "profile": ASK_PROFILE,
+                "upstream": format!("https://upstream.test:{}", upstream.port),
+                "header": "authorization",
+                "prefix": "Bearer ",
+                "methods": ["GET"],
+                "path_prefixes": ["/v1"]
+            }
+        }
+    })
+}
+
+/// Raises the request through the forwarder on `port`, has the person
+/// fulfill it with the proxy grant and the attach, and reads the outcome:
+/// it is attached. With `wait_first`, the sandbox first waits that long on
+/// the still pending request, and gets `pending` after the whole wait.
+async fn ask_and_attach(
+    port: u16,
+    person: &mut Unlocked,
+    upstream: &Upstream,
+    wait_first: Option<u64>,
+) -> String {
+    let route = crate::sandbox_requests::ROUTE;
+    let (status, raised) = on_forwarder(
+        port,
+        reqwest::Method::POST,
+        route,
+        Some(&ask_body(upstream)),
+    )
+    .await;
+    assert_eq!(status, 200, "{raised}");
+    let id = raised["request_id"].as_str().expect("id").to_owned();
+    if let Some(wait) = wait_first {
+        let asked = std::time::Instant::now();
+        let (status, pending) = on_forwarder(
+            port,
+            reqwest::Method::GET,
+            &format!("{route}/{id}?wait={wait}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{pending}");
+        assert_eq!(pending["status"], "pending", "{pending}");
+        assert!(
+            asked.elapsed() >= Duration::from_secs(wait.saturating_sub(1)),
+            "it waited the whole {wait} s"
+        );
+    }
+    let card = person.secret_request(&id).await.expect("card");
+    assert!(card.from_sandbox());
+    assert!(card.attach_available, "{:?}", card.proposal_error);
+    let input: klav_client::secret_requests::FulfillSecretRequest =
+        serde_json::from_value(serde_json::json!({
+            "digest": card.proposal_digest,
+            "secret": ASK_VALUE,
+            "grant_proxy": true,
+            "attach_sandbox": true,
+            "every_device_updated": true,
+        }))
+        .expect("input");
+    let done = person
+        .fulfill_secret_request(id.parse().expect("id"), &input)
+        .await
+        .expect("fulfill");
+    assert!(done.attached_sandbox.is_some());
+    let (status, outcome) = on_forwarder(
+        port,
+        reqwest::Method::GET,
+        &format!("{route}/{id}?wait=5"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{outcome}");
+    assert_eq!(outcome["status"], "fulfilled");
+    assert_eq!(outcome["attached"], true, "{outcome}");
+    id
+}
+
+/// ADR 0053 §8 and its layer 7 stop rule, through the real
+/// `klav-nitro-parent` inbound relay with a tap: a sandbox of Klav Cloud's
+/// proxy asks for a key, the person fulfills it with the attach, and the
+/// sandbox calls the new profile at once. The parent saw the account's
+/// channel name and bytes, and none of the proposal's title, reason, URLs,
+/// placeholder or field, the profile's name, the request's routes or the
+/// value.
+#[cfg(feature = "nitro-parent")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_asks_through_the_parent_and_the_parent_sees_none_of_it() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let enclave = world.enclave_with(&img, &server.url, QuotaLimits::default());
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let channel_addr = channel(&enclave).await;
+    let tap = Tap::default();
+    let parent = parent_in_front(channel_addr, tap.clone()).await;
+    let upstream = Upstream::start().await;
+    let mut a = enroll_issuer(
+        &server,
+        &dir,
+        &api_base,
+        "ana@example.com",
+        "tok_live_asks_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let_sandboxes_ask(&mut a.person, &a.channel).await;
+    let port = enclave.issuer_port(a.account_id).await.expect("serving");
+    let started = issuer_api::start(&mut a.issuer, port, &start("chat-1"))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    let state = enclave.state_of(a.account_id).await.expect("state");
+    state.refresh().await.expect("refresh");
+    assert!(state.sandbox_secret_requests());
+
+    let (fwd, fwd_port) = forwarder(&package, parent, sni(&a.channel)).await;
+    fwd.claim(&package).await.expect("claim");
+    // The longest wait the route takes (ADR 0053 §13), through the parent's
+    // relay, before the person answers.
+    ask_and_attach(
+        fwd_port,
+        &mut a.person,
+        &upstream,
+        Some(crate::sandbox_requests::MAX_WAIT_SECS),
+    )
+    .await;
+    let (status, body) = call(fwd_port, &format!("/{ASK_PROFILE}/v1/projects")).await;
+    assert_eq!(status, 200, "{body}");
+    let last = upstream.requests().pop().expect("the call");
+    assert_eq!(
+        last.header("authorization"),
+        Some(format!("Bearer {ASK_VALUE}").as_str())
+    );
+
+    let wire = tap.bytes();
+    assert!(wire.len() > 1024, "the tap saw the traffic");
+    assert!(contains(&wire, a.channel.as_bytes()), "the SNI is in clear");
+    for (marker, what) in [
+        (ASK_TITLE, "the title"),
+        (ASK_REASON, "the reason"),
+        (ASK_SETUP, "the setup URL"),
+        ("marker-setup-k3", "the setup host"),
+        (ASK_PLACEHOLDER, "the placeholder"),
+        (ASK_FIELD, "the field"),
+        (ASK_PROFILE, "the profile name"),
+        (ASK_VALUE, "the value"),
+        ("/_klav/secret-requests", "the route"),
+        ("upstream.test", "the upstream"),
+    ] {
+        never_on_wire(&wire, marker.as_bytes(), what);
+    }
+    drop((a.person, a.issuer, fwd));
+}
+
+/// ADR 0053 §13, "the enclave's per-account state keeps the attached
+/// profiles across a hand-off": a sandbox of account A gets a profile
+/// attached on enclave 1; enclave 2 joins and takes the hand-off; enclave 1
+/// stops; the same forwarder, with no new claim, calls the attached profile
+/// through enclave 2, and reads its request there as attached.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_profile_goes_on_through_the_new_enclave_after_a_hand_off() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m1 = manifest(1, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(1, &m1);
+    let first = world.enclave_with(&old, &server.url, QuotaLimits::default());
+    first.start_fresh().expect("seed");
+    key_server_for(&mut server, &first);
+    first.load_manifest(m1).expect("manifest");
+    let first_api = api(&first).await;
+    let first_addr = channel(&first).await;
+    let upstream = Upstream::start().await;
+    let mut a = enroll_and_start(
+        &server,
+        &dir,
+        &first,
+        &first_api,
+        "ana@example.com",
+        "tok_live_handoff_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let_sandboxes_ask(&mut a.person, &a.channel).await;
+    first
+        .state_of(a.account_id)
+        .await
+        .expect("A on 1")
+        .refresh()
+        .await
+        .expect("refresh");
+    let hop = Hop::to(first_addr).await;
+    let (fwd, port) = forwarder(&a.package, hop.addr, sni(&a.channel)).await;
+    fwd.claim(&a.package).await.expect("claim");
+    let id = ask_and_attach(port, &mut a.person, &upstream, None).await;
+    let path = format!("/{ASK_PROFILE}/v1/projects");
+    assert_eq!(call(port, &path).await.0, 200);
+
+    let second = world.enclave_with(&new, &server.url, QuotaLimits::default());
+    second
+        .join(&first_api, &reqwest::Client::new())
+        .await
+        .expect("hand-off");
+    let second_addr = channel(&second).await;
+    first.stop_for_test().await;
+    hop.switch(second_addr);
+
+    let before = upstream.requests().len();
+    let (status, body) = call(port, &path).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(upstream.requests().len(), before + 1);
+    assert!(second.egress_today(a.account_id) > 0, "through enclave 2");
+    let state = second.state_of(a.account_id).await.expect("A on 2");
+    assert_eq!(
+        state
+            .sandboxes()
+            .store
+            .lock()
+            .await
+            .requests
+            .attached_to(a.package.sandbox_id),
+        [ASK_PROFILE]
+    );
+    let (status, outcome) = on_forwarder(
+        port,
+        reqwest::Method::GET,
+        &format!("{}/{id}", crate::sandbox_requests::ROUTE),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{outcome}");
+    assert_eq!(outcome["attached"], true);
+    drop((a.person, a.issuer, fwd));
+}
+
+/// ADR 0053 §8: the sandbox's view and its secret requests count toward
+/// the account's requests per minute; the claim does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_and_secret_requests_count_toward_the_accounts_rate() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let limits = QuotaLimits {
+        requests_per_minute: 3,
+        ..QuotaLimits::default()
+    };
+    let enclave = world.enclave_with(&img, &server.url, limits);
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let addr = channel(&enclave).await;
+    let upstream = Upstream::start().await;
+    let a = enroll_and_start(
+        &server,
+        &dir,
+        &enclave,
+        &api_base,
+        "ana@example.com",
+        "tok_live_rate_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let (fwd, port) = forwarder(&a.package, addr, sni(&a.channel)).await;
+    fwd.claim(&a.package).await.expect("claim");
+    let unknown = format!(
+        "{}/{}",
+        crate::sandbox_requests::ROUTE,
+        klav_core::ids::SecretRequestId::generate()
+    );
+    assert_eq!(call(port, crate::view::ROUTE).await.0, 200);
+    assert_eq!(call(port, crate::view::ROUTE).await.0, 200);
+    assert_eq!(call(port, &unknown).await.0, 404);
+    let (status, body) = call(port, crate::view::ROUTE).await;
+    assert_eq!(status, 429, "{body}");
+    assert!(body.contains("klav_rate_limited"), "{body}");
+    assert_eq!(call(port, &unknown).await.0, 429);
+    drop((a.person, a.issuer, fwd));
+}

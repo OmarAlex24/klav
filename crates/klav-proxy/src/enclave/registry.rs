@@ -176,4 +176,46 @@ mod tests {
             assert!(SharedState::decode(bad.as_bytes()).is_err(), "{bad}");
         }
     }
+
+    /// ADR 0053 §13: an account's store carries the profiles attached to
+    /// its sandboxes and the requests raised for them, and a store with
+    /// none is the bytes an image before layer 7 writes and reads.
+    #[test]
+    fn a_store_carries_its_attachments_and_one_without_is_unchanged() {
+        use crate::sandbox_requests::{Attached, Ledger};
+        let empty = AccountState {
+            account_id: AccountId::from_bytes([1; 16]),
+            served: true,
+            store: StoreSnapshot::default(),
+            heartbeat: None,
+            revocation_cursor: 0,
+        };
+        let text = serde_json::to_string(&empty).expect("json");
+        assert!(!text.contains("requests"), "{text}");
+        let sandbox = klav_core::ids::SandboxId::generate();
+        let mut with = empty.clone();
+        with.store.requests = Ledger {
+            attached: vec![Attached {
+                sandbox_id: sandbox,
+                profile: "vercel".into(),
+                request_id: klav_core::ids::SecretRequestId::generate(),
+                at: 1,
+            }],
+            raised: Vec::new(),
+        };
+        let state = SharedState {
+            v: STATE_VERSION,
+            enrollments: Vec::new(),
+            accounts: Vec::new(),
+        };
+        let mut bytes: serde_json::Value = serde_json::from_slice(&state.encode()).expect("json");
+        bytes["enrollments"] = serde_json::from_str(&format!("[{}]", enrollment(1))).expect("e");
+        bytes["accounts"] = serde_json::json!([with]);
+        let mut back =
+            SharedState::decode(&serde_json::to_vec(&bytes).expect("json")).expect("decode");
+        let account = back
+            .take_account(AccountId::from_bytes([1; 16]))
+            .expect("account");
+        assert_eq!(account.store.requests.attached_to(sandbox), ["vercel"]);
+    }
 }

@@ -203,6 +203,12 @@ pub(crate) struct StoreFile {
     /// general answer again.
     #[serde(skip)]
     pub(crate) ended_keys: std::collections::VecDeque<([u8; 32], SandboxEnd)>,
+    /// The profiles the person attached to live sandboxes and the secret
+    /// requests the proxy raised for them (ADR 0053 §3, §5): saved in their
+    /// own file ([`crate::sandbox_requests`]), so this one keeps the format
+    /// an older proxy reads.
+    #[serde(skip)]
+    pub(crate) requests: crate::sandbox_requests::Ledger,
 }
 
 /// How many ended sandboxes' keys the proxy remembers the reason for.
@@ -220,6 +226,16 @@ pub(crate) struct StoreSnapshot {
     pub(crate) outbox: Vec<Outgoing>,
     pub(crate) channels: Vec<crate::claims::Channel>,
     pub(crate) unconfirmed_thefts: Vec<crate::claims::UnconfirmedTheft>,
+    /// The attached profiles and raised requests (ADR 0053 §5, §13).
+    /// Absent when there are none, so a snapshot without them is the bytes
+    /// an image before layer 7 writes and reads; an older image refuses one
+    /// with them (its reader rejects unknown fields), so a hand-off back to
+    /// it never drops an attachment silently.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::sandbox_requests::Ledger::is_empty"
+    )]
+    pub(crate) requests: crate::sandbox_requests::Ledger,
 }
 
 #[cfg(feature = "enclave")]
@@ -314,6 +330,7 @@ impl Sandboxes {
         let on_disk = crate::claims::load(&crate::claims::path_of(&path))?;
         file.channels = on_disk.channels;
         file.unconfirmed_thefts = on_disk.unconfirmed_thefts;
+        file.requests = crate::sandbox_requests::load(&crate::sandbox_requests::path_of(&path))?;
         let started_at = clock.now_ms();
         Ok(Self {
             path: Some(path),
@@ -355,6 +372,7 @@ impl Sandboxes {
         file.outbox = snapshot.outbox;
         file.channels = snapshot.channels;
         file.unconfirmed_thefts = snapshot.unconfirmed_thefts;
+        file.requests = snapshot.requests;
         me
     }
 
@@ -370,6 +388,7 @@ impl Sandboxes {
             outbox: file.outbox.clone(),
             channels: file.channels.clone(),
             unconfirmed_thefts: file.unconfirmed_thefts.clone(),
+            requests: file.requests.clone(),
         }
     }
 
@@ -404,6 +423,25 @@ impl Sandboxes {
             &file.channels,
             &file.unconfirmed_thefts,
         )
+    }
+
+    /// Saves the attached profiles and raised requests, next to the store.
+    pub(crate) fn save_requests(&self, file: &StoreFile) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        crate::sandbox_requests::save(&crate::sandbox_requests::path_of(path), &file.requests)
+    }
+
+    /// The issuer of the live sandbox `sandbox`.
+    pub(crate) async fn issuer_of(&self, sandbox: SandboxId) -> Option<AgentId> {
+        self.store
+            .lock()
+            .await
+            .sandboxes
+            .iter()
+            .find(|s| s.sandbox_id == sandbox)
+            .map(|s| s.issuer_id)
     }
 
     /// The thefts the proxy could not confirm the server logged (for
@@ -912,6 +950,11 @@ struct Listed<'a> {
     issued_at: i64,
     expires_at: i64,
     claimed: bool,
+    /// Profiles the person attached to it from its secret requests (ADR
+    /// 0053 §5): `klav sandbox ls` marks them. Absent when none, so an
+    /// older `klav` reads the same bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attached: Vec<String>,
 }
 
 /// Whether the server may have done what it was asked: a network error,
@@ -1191,6 +1234,7 @@ async fn list_inner(
             issued_at: s.issued_at,
             expires_at: s.expires_at,
             claimed: s.claimed_at.is_some(),
+            attached: store.requests.attached_to(s.sandbox_id),
         })
         .collect();
     // The MCP profiles this issuer's sandboxes may use, with their
@@ -1556,7 +1600,22 @@ pub(crate) async fn end_due(state: &ProxyState, revoked: &HashMap<SandboxId, i64
     {
         tracing::error!(error = %e, "could not save the sandbox store");
     }
+    forget_ended_requests(sandboxes, &mut store);
     count
+}
+
+/// Forgets the attached profiles and raised requests of sandboxes no longer
+/// live (ADR 0053 §5, T308): they end with their sandbox. An attachment's
+/// profile that is no longer a base-URL profile of the grant is not used
+/// ([`crate::proxy`]'s check) and goes with its sandbox.
+pub(crate) fn forget_ended_requests(sandboxes: &Sandboxes, store: &mut StoreFile) {
+    let live: std::collections::HashSet<SandboxId> =
+        store.sandboxes.iter().map(|s| s.sandbox_id).collect();
+    if store.requests.keep_only(&live)
+        && let Err(e) = sandboxes.save_requests(store)
+    {
+        tracing::error!(error = %e, "could not save the sandbox requests");
+    }
 }
 
 /// When a sandbox was last used: its issue while unclaimed; once claimed,
@@ -1681,6 +1740,7 @@ pub(crate) async fn flush(state: &ProxyState) {
     {
         tracing::error!(error = %e, "could not save the sandbox channels");
     }
+    forget_ended_requests(sandboxes, &mut store);
 }
 
 #[cfg(test)]

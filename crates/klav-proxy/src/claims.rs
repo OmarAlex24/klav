@@ -207,6 +207,11 @@ pub struct Bound {
     /// when it has none: an older forwarder ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pg: Vec<crate::pg::PgListed>,
+    /// The base-URL profiles the person attached to it from its secret
+    /// requests (ADR 0053 §5), apart from `profiles`: never in the claim or
+    /// status answer, which an older forwarder reads.
+    #[serde(skip)]
+    pub attached: Vec<String>,
 }
 
 impl Bound {
@@ -218,7 +223,18 @@ impl Bound {
             expires_at: s.expires_at,
             hosts: Vec::new(),
             pg: Vec::new(),
+            attached: Vec::new(),
         }
+    }
+
+    /// Whether `name` is one of its profiles: issued, or attached by the
+    /// person (ADR 0053 §5). Whether an attached one is still a base-URL
+    /// profile is checked where it is used.
+    pub(crate) fn may_use(&self, name: &str) -> bool {
+        self.profiles
+            .iter()
+            .chain(self.attached.iter())
+            .any(|p| p == name)
     }
 
     /// With its mode (b) hosts and its Postgres profiles, for its
@@ -261,7 +277,8 @@ pub async fn bound(state: &ProxyState, key: &[u8; 32]) -> Result<Bound, ChannelE
     if s.expires_at <= now {
         return Err(ChannelError::Expired);
     }
-    let found = Bound::of(s);
+    let mut found = Bound::of(s);
+    found.attached = store.requests.attached_to(id);
     store.last_seen.insert(id, now);
     store.ever_bound.insert(*key);
     Ok(found)
