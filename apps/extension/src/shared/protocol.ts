@@ -744,6 +744,29 @@ export interface SecretRequestCard {
   proposal_error?: string | null;
   setup_url?: SecretRequestSetupUrl | null;
   agent_projects?: [string, string][];
+  /** A credential proxy raised it for this sandbox (ADR 0053 §3.3); `agent` is the proxy. */
+  sandbox_id?: string | null;
+  /** That sandbox as klavd's verified log shows it; absent when it can't (then `proposal_error`). */
+  sandbox?: SecretRequestSandbox | null;
+  /** The proposal's profile name is taken on the proxy (Q7, T300). */
+  proxy_profile_taken?: boolean;
+  proxy_profile_suggested?: string | null;
+  proxy_issuers_keeping?: string[];
+  /** The Mac and iPhone may offer "also let this sandbox use it now" (Q6); the extension never does. */
+  attach_available?: boolean;
+}
+
+/** The sandbox on a secret request's card (ADR 0053 §3.3), from the verified log. */
+export interface SecretRequestSandbox {
+  sandbox_id: string;
+  /** The issuer's text, signed by the proxy: shown "according to the proxy" (risk 123). */
+  label: string;
+  issuer_id: string;
+  /** The issuer's name as the server lists it. */
+  issuer?: string | null;
+  status: string;
+  live: boolean;
+  expires_at: number;
 }
 
 export interface FulfillSecretRequestInput {

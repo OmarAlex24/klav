@@ -15,6 +15,11 @@ protocol RequestsModel: ObservableObject {
     func endTask(_ card: TaskItem) async throws
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput
     func denySecretRequest(_ card: SecretRequestItem) async throws
+    /// «Stop this sandbox» on a sandbox's secret request (ADR 0053 §3.3):
+    /// revokes it without presence; says what the server answered.
+    func stopSandbox(_ card: SecretRequestItem) async throws -> String
+    /// «Don't let <issuer>'s sandboxes ask again» (T297), with presence.
+    func stopIssuerSecretRequests(_ card: SecretRequestItem) async throws
     func approve(_ agent: AgentItem, projects: [String], expiresInDays: UInt32?) async throws
     func deny(_ agent: AgentItem) async throws
     /// Saves or clears a person-owned label and/or machine host (ADR 0047).
@@ -1072,6 +1077,12 @@ extension SecretRequestItem {
 ///   a punycode/IDN alert when applicable.
 /// - T239: `proxyProposal` toggle is unchecked by default and requires
 ///   presence (Touch ID / Face ID / master password) when enabled.
+/// - From a sandbox (ADR 0053 §3.3): the badge and the sandbox's verified
+///   label and issuer "according to the proxy" (risk 123); a taken profile
+///   name refused and its `<name>-N` prefilled (Q7, T300); «Also let it use
+///   it now» unchecked, only under the proxy toggle and only for a live
+///   sandbox (Q6); «Stop this sandbox» and «Don't let <issuer>'s sandboxes
+///   ask again» (T297). The words are `SandboxRequestWords`.
 struct SecretRequestCard<Model: RequestsModel>: View {
     @EnvironmentObject private var model: Model
     let card: SecretRequestItem
@@ -1084,6 +1095,11 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     @State private var projects: [ProjectInfo] = []
     @State private var confirmedUrls: Set<String> = []
     @State private var grantProxy = false
+    @State private var attachSandbox = false
+    @State private var proxyName = ""
+    @State private var confirmStop = false
+    @State private var confirmIssuer = false
+    @State private var note: String?
     @State private var busy = false
     @State private var problem: String?
     @State private var initialized = false
@@ -1099,8 +1115,14 @@ struct SecretRequestCard<Model: RequestsModel>: View {
 
     var body: some View {
         AgentCard(highlighted: highlighted) {
-            AgentMark(text: "\(card.agent) asks for a secret")
-                .accessibilityAddTraits(.isHeader)
+            if card.fromSandbox {
+                Tag(text: SandboxRequestWords.badge, color: Palette.cobalto)
+                AgentMark(verbatim: SandboxRequestWords.header(card))
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                AgentMark(text: "\(card.agent) asks for a secret")
+                    .accessibilityAddTraits(.isHeader)
+            }
             AgentKey<Model>(agentId: card.agentId)
 
             if isUpdate {
@@ -1125,7 +1147,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                     .foregroundStyle(Palette.tinta)
             }
 
-            Text("“\(card.reason)”")
+            Text(verbatim: SandboxRequestWords.reason(card))
                 .font(.ui(13, relativeTo: .footnote))
                 .foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1133,6 +1155,9 @@ struct SecretRequestCard<Model: RequestsModel>: View {
 
             if let err = card.proposalError {
                 Notice(text: err)
+            }
+            if let ended = SandboxRequestWords.endedNotice(card) {
+                Notice(text: ended)
             }
 
             if !isUpdate && card.proposalError == nil {
@@ -1161,7 +1186,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                 // T234: agent-suggested `login` URLs stay unchecked by default.
                 if card.kind == "login", !card.urls.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(String(localized: "Sites suggested by \(card.agent) (unchecked by default):"))
+                        Text(String(localized: "Sites suggested by \(SandboxRequestWords.suggester(card)) (unchecked by default):"))
                             .font(.ui(12, relativeTo: .caption))
                             .foregroundStyle(Palette.gris)
                         ForEach(card.urls, id: \.self) { url in
@@ -1183,7 +1208,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             // T235: never auto-open setupUrl; show full domain + punycode warning.
             if let setup = card.setupUrl, let url = URL(string: setup.url) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(String(localized: "Link suggested by \(card.agent) — check the domain before opening: \(setup.host)"))
+                    Text(String(localized: "Link suggested by \(SandboxRequestWords.suggester(card)) — check the domain before opening: \(setup.host)"))
                         .font(.ui(12, relativeTo: .caption))
                         .foregroundStyle(Palette.gris)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1222,8 +1247,13 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             // T239: optional proxy grant, unchecked by default, requires presence.
             if let proxy = card.proxyProposal, canSave {
                 VStack(alignment: .leading, spacing: 4) {
+                    // A taken name is never granted under (Q7, T300): the
+                    // toggle names the one the grant goes under.
+                    let typed = proxyName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let profile = card.proxyProfileTaken && !typed.isEmpty
+                        ? typed : (SandboxRequestWords.profileToGrant(card) ?? proxy.profile)
                     Toggle(isOn: $grantProxy) {
-                        Text(String(localized: "Also grant to credential proxy (“\(proxy.profile)”)"))
+                        Text(String(localized: "Also grant to credential proxy (“\(profile)”)"))
                             .font(.ui(13, .medium, relativeTo: .footnote))
                             .foregroundStyle(Palette.tinta)
                     }
@@ -1231,11 +1261,48 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                         .font(.ui(12, relativeTo: .caption))
                         .foregroundStyle(Palette.gris)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let taken = SandboxRequestWords.takenNotice(card) {
+                        Notice(text: taken)
+                    }
+                    if let keeping = SandboxRequestWords.keepingNotice(card) {
+                        Text(verbatim: keeping)
+                            .font(.ui(12, relativeTo: .caption))
+                            .foregroundStyle(Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if card.proxyProfileTaken && grantProxy {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Profile name")
+                                .font(.ui(12, .medium, relativeTo: .caption))
+                                .foregroundStyle(Palette.gris)
+                            TextField(String(localized: "Profile name"), text: $proxyName)
+                                .textFieldStyle(.roundedBorder)
+                                .autocorrectionDisabled()
+                        }
+                    }
+                    // Q6 (a): unchecked, only under the proxy toggle, only
+                    // while the sandbox lives; covered by its presence.
+                    if SandboxRequestWords.showsAttach(card, grantProxy: grantProxy) {
+                        Toggle(isOn: $attachSandbox) {
+                            Text(verbatim: SandboxRequestWords.attachLabel(card))
+                                .font(.ui(13, .medium, relativeTo: .footnote))
+                                .foregroundStyle(Palette.tinta)
+                        }
+                        .padding(.leading, 12)
+                    }
                 }
                 .padding(.top, 2)
+                .onChange(of: grantProxy) { _, on in if !on { attachSandbox = false } }
             }
 
             if let problem { Notice(text: problem).padding(.top, 4) }
+            if let note {
+                Text(verbatim: note)
+                    .font(.ui(12, relativeTo: .caption))
+                    .foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+            }
 
             Flow(spacing: 8) {
                 Button(busy && grantProxy ? model.waitingForPresence : String(localized: "Save to Klav")) {
@@ -1248,12 +1315,41 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                     .buttonStyle(SecondaryButtonStyle(compact: true))
             }
             .padding(.top, 6)
+
+            // T297: the two quick actions of a sandbox's card.
+            if SandboxRequestWords.canStop(card) || SandboxRequestWords.canStopIssuer(card) {
+                Flow(spacing: 8) {
+                    if SandboxRequestWords.canStop(card) {
+                        Button(SandboxRequestWords.stopTitle) { confirmStop = true }
+                            .buttonStyle(SecondaryButtonStyle(compact: true))
+                    }
+                    if SandboxRequestWords.canStopIssuer(card) {
+                        Button(SandboxRequestWords.stopIssuerTitle(card)) { confirmIssuer = true }
+                            .buttonStyle(SecondaryButtonStyle(compact: true))
+                    }
+                }
+                .padding(.top, 2)
+            }
         }
         .disabled(busy)
+        .confirmationDialog(SandboxRequestWords.stopTitle, isPresented: $confirmStop, titleVisibility: .visible) {
+            Button(SandboxRequestWords.stopTitle, role: .destructive) { stopSandbox() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: SandboxRequestWords.stopQuestion)
+        }
+        .confirmationDialog(SandboxRequestWords.stopIssuerTitle(card), isPresented: $confirmIssuer,
+                            titleVisibility: .visible) {
+            Button(String(localized: "Turn off"), role: .destructive) { stopIssuer() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: SandboxRequestWords.stopIssuerQuestion(card))
+        }
         .task(id: card.decisionKey) {
             if !initialized {
                 initialized = true
                 title = card.title ?? ""
+                proxyName = card.proxyProfileSuggested ?? ""
                 if let list = try? await model.agentProjects() {
                     // Prefer projects shared with the agent and linked to a repository
                     // so new API keys land in the repo's project instead of Personal / General.
@@ -1282,6 +1378,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     }
 
     private func projectLabel(_ project: ProjectInfo) -> String {
+        guard SandboxRequestWords.marksSharing(card) else { return project.displayWithRepo }
         let shared = card.agentProjects.contains { $0.vaultId == project.vaultId && $0.projectId == project.id }
         let name = project.displayWithRepo
         return shared
@@ -1305,7 +1402,9 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             grantProxy: grantProxy,
             proxyBaseVersion: nil,
             everyDeviceUpdated: false,
-            shownWords: nil
+            shownWords: nil,
+            proxyProfile: grantProxy ? SandboxRequestWords.chosenProfile(card, typed: proxyName) : nil,
+            attachSandbox: SandboxRequestWords.attach(card, grantProxy: grantProxy, checked: attachSandbox)
         )
         busy = true
         problem = nil
@@ -1314,6 +1413,33 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                 _ = try await model.fulfillSecretRequest(card, input: input)
                 secret = ""
                 revealSecret = false
+            } catch {
+                problem = describeRequest(error)
+            }
+            busy = false
+        }
+    }
+
+    private func stopSandbox() {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                note = try await model.stopSandbox(card)
+                attachSandbox = false
+            } catch {
+                problem = describeRequest(error)
+            }
+            busy = false
+        }
+    }
+
+    private func stopIssuer() {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                try await model.stopIssuerSecretRequests(card)
             } catch {
                 problem = describeRequest(error)
             }

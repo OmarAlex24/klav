@@ -363,6 +363,16 @@
         }
       }
     },
+    "%@ · added by you for this sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · añadido por ti para este sandbox"
+          }
+        }
+      }
+    },
     "%@ · generated, not confirmed": {
       "localizations": {
         "es": {
@@ -538,6 +548,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@: las skills están instaladas"
+          }
+        }
+      }
+    },
+    "%@’s sandboxes can no longer ask you for secrets.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes de %@ ya no pueden pedirte secretos."
           }
         }
       }
@@ -1594,12 +1614,32 @@
         }
       }
     },
+    "A sandbox of %@ asks for a secret": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un sandbox de %@ te pide un secreto"
+          }
+        }
+      }
+    },
     "A wildcard gives the token to any name one level under it. If anyone else can get such a name, like an app on a shared domain, the token reaches them. Use exact hosts unless only the provider’s own servers live there.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Un comodín le entrega el token a cualquier nombre un nivel por debajo. Si alguien más puede conseguir uno de esos nombres, como una app en un dominio compartido, el token le llega. Usa hosts exactos salvo que ahí solo vivan los servidores del propio proveedor."
+          }
+        }
+      }
+    },
+    "Also let “%@” use it now, until that sandbox ends": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que «%@» lo use desde ya, hasta que ese sandbox termine"
           }
         }
       }
@@ -1714,6 +1754,16 @@
         }
       }
     },
+    "Don’t let %@’s sandboxes ask again": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Que los sandboxes de %@ ya no pidan nada"
+          }
+        }
+      }
+    },
     "Each one asks you first": {
       "comment": "WebSocket tunnels: each handshake asks",
       "localizations": {
@@ -1776,6 +1826,17 @@
         }
       }
     },
+    "From a sandbox": {
+      "comment": "Badge on a secret request a credential proxy raised for one of its sandboxes (ADR 0053 §3.3)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desde un sandbox"
+          }
+        }
+      }
+    },
     "Go through": {
       "localizations": {
         "es": {
@@ -1812,6 +1873,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Todavía no tiene credenciales."
+          }
+        }
+      }
+    },
+    "It loses every access at once, and its pending requests expire. This doesn’t ask for Face ID or Touch ID: it only takes access away.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pierde todo acceso en el acto y sus solicitudes pendientes vencen. No pide Face ID ni Touch ID, porque solo quita acceso."
           }
         }
       }
@@ -1948,6 +2019,26 @@
         }
       }
     },
+    "Not applied: the server already has a later stop of this sandbox.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se aplicó: el servidor ya tiene una detención posterior de este sandbox."
+          }
+        }
+      }
+    },
+    "Not every grant was signed again, so some of %@’s sandboxes may still ask. Try again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se volvieron a firmar todas las concesiones, así que algunos sandboxes de %@ aún podrían pedir. Inténtalo otra vez."
+          }
+        }
+      }
+    },
     "Not shared: %@ Nothing changed. Share it again.": {
       "localizations": {
         "es": {
@@ -1985,6 +2076,136 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir un túnel WebSocket a %@"
+          }
+        }
+      }
+    },
+    "Profile name": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre del perfil"
+          }
+        }
+      }
+    },
+    "Sandboxes of %@ use the existing “%@”; it doesn’t change.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes de %1$@ usan el «%2$@» que ya existe, y ese no cambia."
+          }
+        }
+      }
+    },
+    "Saved to Klav and granted to the proxy. The sandbox didn’t get it, because it ended meanwhile; a new sandbox can.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado en Klav y concedido al proxy. El sandbox no lo recibió porque terminó mientras tanto; uno nuevo sí podrá usarlo."
+          }
+        }
+      }
+    },
+    "Saved to Klav. “%@” can use “%@” now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado en Klav. «%1$@» ya puede usar «%2$@»."
+          }
+        }
+      }
+    },
+    "Stop this sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener este sandbox"
+          }
+        }
+      }
+    },
+    "Stopped on the server: the sandbox gets no access from now on, and its requests expire.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detenido en el servidor: el sandbox ya no tiene acceso y sus solicitudes vencen."
+          }
+        }
+      }
+    },
+    "This sandbox has ended. You can still save the item; it can’t use it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este sandbox ya terminó. Puedes guardar el elemento igual, pero él ya no podrá usarlo."
+          }
+        }
+      }
+    },
+    "Turn off": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apagar"
+          }
+        }
+      }
+    },
+    "Turn off secret requests from these sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apagar las solicitudes de secretos de estos sandboxes"
+          }
+        }
+      }
+    },
+    "Your proxy already has a profile named “%@”. A sandbox can’t propose a name that’s taken, because the grant would re-point every sandbox that uses it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy ya tiene un perfil llamado «%@». Un sandbox no puede proponer un nombre que ya existe: la concesión cambiaría el destino de todos los sandboxes que lo usan."
+          }
+        }
+      }
+    },
+    "Your proxy already has a profile named “%@”. A sandbox can’t propose a name that’s taken, because the grant would re-point every sandbox that uses it. This one goes under “%@”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy ya tiene un perfil llamado «%1$@». Un sandbox no puede proponer un nombre que ya existe: la concesión cambiaría el destino de todos los sandboxes que lo usan. Este se concede como «%2$@»."
+          }
+        }
+      }
+    },
+    "Your proxy’s grant is signed again with secret requests off for %@. Its sandboxes keep running; they just can’t ask you for secrets. You can turn it back on with klav proxy issuer add --secret-requests.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se vuelve a firmar la concesión de tu proxy con las solicitudes de secretos apagadas para %@. Sus sandboxes siguen corriendo, solo que ya no pueden pedirte secretos. Puedes volver a encenderlas con klav proxy issuer add --secret-requests."
+          }
+        }
+      }
+    },
+    "issuer %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "emisor %@"
           }
         }
       }
@@ -15368,6 +15589,16 @@
         }
       }
     },
+    "the agent in the sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "el agente del sandbox"
+          }
+        }
+      }
+    },
     "the terminal %@": {
       "localizations": {
         "es": {
@@ -19656,12 +19887,32 @@
         }
       }
     },
+    "this issuer": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "este emisor"
+          }
+        }
+      }
+    },
     "this one": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "este"
+          }
+        }
+      }
+    },
+    "this sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "este sandbox"
           }
         }
       }
@@ -19757,6 +20008,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "«%@»"
+          }
+        }
+      }
+    },
+    "“%@” (a sandbox started by %@, according to the proxy) asks for a secret": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%1$@» (un sandbox que inició %2$@, según el proxy) te pide un secreto"
+          }
+        }
+      }
+    },
+    "“%@” (a sandbox, according to the proxy) asks for a secret": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» (un sandbox, según el proxy) te pide un secreto"
           }
         }
       }

@@ -534,6 +534,10 @@ private struct SandboxRow: View {
                     SandboxLabel(sandbox: sandbox)
                     Text(verbatim: SandboxWords.profiles(sandbox))
                         .font(.ui(12.5)).foregroundStyle(Palette.tinta)
+                    if let attached = SandboxWords.attached(sandbox) {
+                        Text(verbatim: attached)
+                            .font(.ui(12.5)).foregroundStyle(Palette.cobalto)
+                    }
                     HStack(spacing: 6) {
                         IssuerLink(sandbox: sandbox)
                         if live {

@@ -1732,6 +1732,36 @@
   "sr_save": {
     "message": "Save to Klav"
   },
+  "sr_sandbox_badge": {
+    "message": "From a sandbox"
+  },
+  "sr_sandbox_asks": {
+    "message": "“$1” (a sandbox started by $2, according to the proxy) asks for a secret"
+  },
+  "sr_sandbox_asks_no_issuer": {
+    "message": "“$1” (a sandbox, according to the proxy) asks for a secret"
+  },
+  "sr_sandbox_asks_unknown": {
+    "message": "A sandbox of $1 asks for a secret"
+  },
+  "sr_sandbox_issuer_id": {
+    "message": "issuer $1"
+  },
+  "sr_sandbox_agent": {
+    "message": "the agent in the sandbox"
+  },
+  "sr_sandbox_reason": {
+    "message": "“$1” (according to the agent)"
+  },
+  "sr_sandbox_ended": {
+    "message": "This sandbox has ended. You can still save the item; it can’t use it."
+  },
+  "sr_sandbox_proxy_note": {
+    "message": "The sandbox also proposes proxy profile “$1” ($2). Saving here stores the vault item only: to grant it to the proxy, or let this sandbox use it now, open the request in Klav on your Mac or iPhone, or in the CLI."
+  },
+  "sr_sandbox_proxy_taken": {
+    "message": "Your proxy already has a profile named “$1”, so a sandbox can’t take that name: the grant would go under “$2”."
+  },
   "presence_title": {
     "message": "Confirm it’s you"
   },

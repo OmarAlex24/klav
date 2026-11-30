@@ -140,6 +140,8 @@ struct AgentMark: View {
     let text: Text
 
     init(text: LocalizedStringKey) { self.text = Text(text) }
+    /// Words already in the interface's language (a sandbox's header).
+    init(verbatim: String) { self.text = Text(verbatim: verbatim) }
 
     var body: some View {
         HStack(spacing: 7) {

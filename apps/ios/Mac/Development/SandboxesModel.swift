@@ -142,6 +142,14 @@ enum SandboxWords {
                            : s.profiles.map { AgentText.line($0, max: 64) }.joined(separator: ", ")
     }
 
+    /// Profiles the person attached from a secret request's card (ADR
+    /// 0053 §5), apart from those the issuer gave it.
+    static func attached(_ s: SandboxInfo) -> String? {
+        guard !s.attachedProfiles.isEmpty else { return nil }
+        let names = s.attachedProfiles.map { AgentText.line($0, max: 64) }.joined(separator: ", ")
+        return String(localized: "\(names) · added by you for this sandbox")
+    }
+
     /// «Issuer: t3code · 3f2a9c01», the name the server lists and the
     /// start of its ID.
     static func issuer(_ s: SandboxInfo) -> String {

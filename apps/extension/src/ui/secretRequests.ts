@@ -13,6 +13,11 @@
  * - T239: the browser extension never grants `klav-proxy` access (`grant_proxy`
  *   is always `false`; the card informs the person if a proxy proposal was
  *   attached).
+ * - From a sandbox (ADR 0053 §3.3): the "From a sandbox" badge, and the
+ *   sandbox's label and issuer from klavd's verified log, "according to the
+ *   proxy" (risk 123). The extension still never grants a proxy, never
+ *   attaches a profile to the sandbox and has no quick actions: those are on
+ *   the Mac, the iPhone and the CLI (ADR 0053 Consequences).
  */
 import { band, ditherCanvas } from "../shared/dither";
 import { t } from "../shared/i18n";
@@ -30,6 +35,51 @@ import { errorText } from "./strings";
 export interface ShownSecretRequest {
   el: HTMLElement;
   paint: () => void;
+}
+
+/** One line of the issuer's text: no control or invisible characters (bidi marks included), cut short. */
+function line(text: string, max = 64): string {
+  const flat = text.replace(/[\r\n]+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "");
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** A credential proxy raised it for one of its sandboxes (ADR 0053 §3.3). */
+export function fromSandbox(card: SecretRequestCard): boolean {
+  return Boolean(card.sandbox_id);
+}
+
+/** The card's first line: the sandbox by its verified label and issuer, or the agent. */
+export function secretRequestHeader(card: SecretRequestCard): string {
+  if (!fromSandbox(card)) return t("sr_agent_asks", card.agent);
+  const sandbox = card.sandbox;
+  const label = sandbox ? line(sandbox.label) : "";
+  if (!sandbox || !label) return t("sr_sandbox_asks_unknown", card.agent);
+  const issuer = sandbox.issuer ? line(sandbox.issuer) : "";
+  if (issuer) return t("sr_sandbox_asks", label, issuer);
+  return sandbox.issuer_id
+    ? t("sr_sandbox_asks", label, t("sr_sandbox_issuer_id", sandbox.issuer_id.slice(0, 8)))
+    : t("sr_sandbox_asks_no_issuer", label);
+}
+
+/** Who suggested a link or a site: on a sandbox card, the agent in it, never the proxy. */
+export function suggester(card: SecretRequestCard): string {
+  return fromSandbox(card) ? t("sr_sandbox_agent") : card.agent;
+}
+
+/** What the extension sends to fulfill: never a proxy grant, never an attach (T239, ADR 0053). */
+export function fulfillInput(
+  card: SecretRequestCard,
+  secret: string,
+  chosen: { title?: string; vault?: string; project?: string; urls?: string[] } = {},
+): FulfillSecretRequestInput {
+  const input: FulfillSecretRequestInput = { digest: card.proposal_digest, secret, grant_proxy: false };
+  if (card.mode === "create") {
+    if (chosen.title) input.title = chosen.title;
+    if (chosen.vault) input.vault = chosen.vault;
+    if (chosen.project) input.project = chosen.project;
+    if (chosen.urls && chosen.urls.length > 0) input.urls = chosen.urls;
+  }
+  return input;
 }
 
 export function pendingSecretRequest(card: SecretRequestCard, done: () => void): ShownSecretRequest {
@@ -68,9 +118,12 @@ export function pendingSecretRequest(card: SecretRequestCard, done: () => void):
         projectSelect.replaceChildren();
         for (const p of projects) {
           const isShared = granted.has(`${p.vault_id}/${p.id}`);
-          const label = isShared
-            ? t("sr_project_shared", `${p.vault} / ${p.name}`, card.agent)
-            : t("sr_project_not_shared", `${p.vault} / ${p.name}`, card.agent);
+          // A proxy has no projects: a sandbox card doesn't say "not shared" on every one.
+          const label = fromSandbox(card)
+            ? `${p.vault} / ${p.name}`
+            : isShared
+              ? t("sr_project_shared", `${p.vault} / ${p.name}`, card.agent)
+              : t("sr_project_not_shared", `${p.vault} / ${p.name}`, card.agent);
           const opt = h("option", { value: `${p.vault_id}::${p.id}` }, label);
           if (proposal.vault_id === p.vault_id && proposal.project_id === p.id) {
             opt.selected = true;
@@ -89,7 +142,7 @@ export function pendingSecretRequest(card: SecretRequestCard, done: () => void):
       ? h(
           "div",
           { class: "sr-urls" },
-          h("p", { class: "sub" }, t("sr_urls_heading", card.agent)),
+          h("p", { class: "sub" }, t("sr_urls_heading", suggester(card))),
           h(
             "ul",
             { class: "perms" },
@@ -126,21 +179,13 @@ export function pendingSecretRequest(card: SecretRequestCard, done: () => void):
       secretInput.focus();
       return;
     }
-    const input: FulfillSecretRequestInput = {
-      digest: card.proposal_digest,
-      secret: value,
-      grant_proxy: false,
-    };
-    if (card.mode === "create") {
-      if (titleInput?.value.trim()) input.title = titleInput.value.trim();
-      if (projectSelect?.value) {
-        const [vaultId, projectId] = projectSelect.value.split("::");
-        if (vaultId) input.vault = vaultId;
-        if (projectId) input.project = projectId;
-      }
-      const confirmedUrls = urlBoxes.filter((u) => u.box.checked).map((u) => u.url);
-      if (confirmedUrls.length > 0) input.urls = confirmedUrls;
-    }
+    const [vaultId, projectId] = projectSelect?.value ? projectSelect.value.split("::") : [];
+    const input = fulfillInput(card, value, {
+      title: titleInput?.value.trim() || undefined,
+      vault: vaultId || undefined,
+      project: projectId || undefined,
+      urls: urlBoxes.filter((u) => u.box.checked).map((u) => u.url),
+    });
     setBusy(true);
     message.replaceChildren();
     daemon<FulfillSecretResult>({
@@ -190,15 +235,27 @@ export function pendingSecretRequest(card: SecretRequestCard, done: () => void):
     ? h(
         "div",
         { class: "sr-setup" },
-        h("p", { class: "sub" }, t("sr_setup_warning", card.agent, setup.host)),
+        h("p", { class: "sub" }, t("sr_setup_warning", suggester(card), setup.host)),
         setup.has_punycode ? h("p", { class: "notice", role: "alert" }, t("sr_setup_punycode")) : null,
         h("a", { class: "link", href: setup.url, target: "_blank", rel: "noopener noreferrer" }, t("sr_setup_open", setup.host)),
       )
     : null;
 
-  const proxyNote = proposal?.proxy_proposal
-    ? h("p", { class: "sub" }, t("sr_proxy_note", proposal.proxy_proposal.profile, proposal.proxy_proposal.upstream))
+  const proxy = proposal?.proxy_proposal;
+  const sandboxed = fromSandbox(card);
+  const proxyNote = proxy
+    ? h(
+        "p",
+        { class: "sub" },
+        sandboxed ? t("sr_sandbox_proxy_note", proxy.profile, proxy.upstream) : t("sr_proxy_note", proxy.profile, proxy.upstream),
+      )
     : null;
+  const takenNote =
+    proxy && sandboxed && card.proxy_profile_taken && card.proxy_profile_suggested
+      ? h("p", { class: "sub" }, t("sr_sandbox_proxy_taken", proxy.profile, card.proxy_profile_suggested))
+      : null;
+  const endedNote =
+    sandboxed && card.sandbox && !card.sandbox.live ? h("p", { class: "notice", role: "alert" }, t("sr_sandbox_ended")) : null;
 
   const stripe = ditherCanvas(document, band(), { palette: "blue", pixel: 2 });
   const el = h(
@@ -208,18 +265,21 @@ export function pendingSecretRequest(card: SecretRequestCard, done: () => void):
     h(
       "div",
       { class: "approval-body" },
-      h("p", { class: "agent-mark" }, t("sr_agent_asks", card.agent)),
+      sandboxed ? h("p", { class: "tag" }, t("sr_sandbox_badge")) : null,
+      h("p", { class: "agent-mark" }, secretRequestHeader(card)),
       heading,
       card.mode === "update" && card.target_reference ? h("p", { class: "sub" }, card.target_reference) : null,
       card.mode === "update" && !card.target_reference ? h("p", { class: "notice", role: "alert" }, t("sr_target_missing")) : null,
       card.mode === "update" ? h("p", { class: "sub" }, t("sr_update_history")) : null,
-      h("p", { class: "approval-reason" }, t("quote", card.reason)),
+      h("p", { class: "approval-reason" }, sandboxed ? t("sr_sandbox_reason", card.reason) : t("quote", card.reason)),
       card.proposal_error ? h("p", { class: "notice", role: "alert" }, card.proposal_error) : null,
+      endedNote,
       titleInput ? h("label", { class: "field" }, h("span", { class: "label" }, t("sr_title_label")), titleInput) : null,
       projectSelect ? h("label", { class: "field" }, h("span", { class: "label" }, t("sr_project_label")), projectSelect) : null,
       urlList,
       setupBlock,
       proxyNote,
+      takenNote,
       canSave
         ? h("label", { class: "field" }, h("span", { class: "label" }, t("sr_secret_label", proposal.field)), secretInput)
         : null,
