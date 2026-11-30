@@ -270,6 +270,52 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertFalse(ShareDraft.validProfile("9lives"))
     }
 
+
+    // MARK: Sandbox issuers
+
+    private func issuerRow(profiles: [String], url: String = "tls://proxy.example:9443") -> ProxyIssuerRowInfo {
+        ProxyIssuerRowInfo(agentId: "a41c9e07-58b2-4d36-9e1f-0c7b3a5d2e84", name: "t3code",
+                           profiles: profiles, url: url, maxTtlSecs: 28_800, maxLive: 3)
+    }
+
+    func testIssuerEligibilityAndDefaultSelection() {
+        XCTAssertEqual(ShareIssuerPlan.state(issuerRow(profiles: ["northflank"]), profile: "maple"), .available)
+        XCTAssertTrue(ShareIssuerPlan.selectedByDefault(issuerRow(profiles: ["northflank"]), profile: "maple"))
+        XCTAssertEqual(ShareIssuerPlan.state(issuerRow(profiles: ["northflank"]), profile: "northflank"), .alreadyAllowed)
+        XCTAssertFalse(ShareIssuerPlan.selectedByDefault(issuerRow(profiles: ["northflank"]), profile: "northflank"))
+        XCTAssertEqual(ShareIssuerPlan.state(issuerRow(profiles: ["a", "b", "c", "d", "e", "f"]), profile: "maple"), .atLimit)
+        XCTAssertEqual(ShareIssuerPlan.state(issuerRow(profiles: ["northflank"], url: ""), profile: "maple"), .noAddress)
+    }
+
+    func testSpecAddingPreservesTheIssuerAndAddsTheProfileOnce() {
+        let spec = ShareIssuerPlan.specAdding("maple", to: issuerRow(profiles: ["northflank"]))
+        XCTAssertEqual(spec.profiles, ["northflank", "maple"])
+        XCTAssertEqual(spec.url, "tls://proxy.example:9443")
+        XCTAssertEqual(spec.maxTtlSecs, 28_800)
+        XCTAssertEqual(spec.maxLive, 3)
+        XCTAssertFalse(spec.injectAsk)
+        XCTAssertEqual(ShareIssuerPlan.specAdding("northflank", to: issuerRow(profiles: ["northflank"])).profiles,
+                       ["northflank"])
+    }
+
+    func testSampleEngineIssuerPreviewAddAndRemove() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let row = try XCTUnwrap(engine.sampleIssuers.first)
+        let spec = ShareIssuerPlan.specAdding("maple", to: row)
+        let preview = try engine.proxyIssuerPreview(agent: row.agentId, spec: spec)
+        XCTAssertEqual(preview.profiles, ["northflank", "maple"])
+        XCTAssertFalse(preview.pending)
+        let report = try engine.proxyIssuerAddWithPassword(
+            agent: row.agentId, spec: spec, proxyBaseVersion: preview.proxyBaseVersion,
+            issuerBaseVersion: preview.issuerBaseVersion, shownIssuer: preview.issuerId,
+            shownProxy: preview.proxyId, everyDeviceUpdated: false, shownWords: nil, password: nil)
+        XCTAssertTrue(report.complete)
+        XCTAssertEqual(engine.sampleIssuers.first?.profiles, ["northflank", "maple"])
+        let removed = try engine.proxyIssuerRemoveWithPassword(agent: row.agentId, password: nil)
+        XCTAssertTrue(removed.complete)
+        XCTAssertTrue(engine.sampleIssuers.isEmpty)
+    }
+
     // MARK: Spanish
 
     func testSpanishIsWrittenNatively() throws {
@@ -281,6 +327,9 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(say("They match"), "Coinciden")
         XCTAssertEqual(say("method.through"), "Pasa")
         XCTAssertEqual(say("LLM gateway (cliproxy)"), "Pasarela LLM (cliproxy)")
+        XCTAssertEqual(say("Allow in my sandboxes"), "Permitir en mis sandboxes")
+        XCTAssertEqual(say("Already allowed"), "Ya permitido")
+        XCTAssertEqual(say("At the 6-profile limit"), "En el límite de 6 perfiles")
         XCTAssertEqual(say("Fills a bearer profile for your gateway; type its host next."),
                        "Rellena un perfil con bearer para tu pasarela; después escribe su host.")
         XCTAssertEqual(say("Your GitHub token as a bearer, to every path of api.github.com. GET, POST and PATCH go through, and each DELETE asks you first. Use a fine-grained personal access token scoped to the repositories you want."),

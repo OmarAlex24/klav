@@ -877,4 +877,50 @@ final class AgentGrantsTests: XCTestCase {
             XCTFail("a change with nothing in it")
         } catch KlavError.Invalid {}
     }
+    // MARK: Sandbox issuer sheet
+
+    private func sampleIssuerDraft() -> IssuerDraft {
+        IssuerDraft(row: ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code",
+                                            profiles: ["northflank"], url: "tls://proxy.example:9443",
+                                            maxTtlSecs: 28_800, maxLive: 3))
+    }
+
+    func testIssuerDraftValidationAndProfileCap() throws {
+        var draft = sampleIssuerDraft()
+        XCTAssertNil(draft.validationProblem)
+        draft.profiles = []
+        XCTAssertNotNil(draft.validationProblem)
+        draft = sampleIssuerDraft()
+        for profile in ["a", "b", "c", "d", "e"] { draft.toggle(profile) }
+        XCTAssertEqual(draft.profiles.count, 6)
+        draft.toggle("f")
+        XCTAssertEqual(draft.profiles.count, 6, "the seventh stays out")
+        draft.maxTtlSecs = 299
+        XCTAssertNotNil(draft.validationProblem)
+        draft.maxTtlSecs = 86_400
+        draft.maxLive = 0
+        XCTAssertNotNil(draft.validationProblem)
+        draft.maxLive = 50
+        XCTAssertNil(draft.validationProblem)
+
+        let es = try XCTUnwrap(Bundle(for: MacModel.self).path(forResource: "es", ofType: "lproj").flatMap(Bundle.init(path:)))
+        XCTAssertEqual(es.localizedString(forKey: "Manage sandbox profiles…", value: "∅", table: nil),
+                       "Gestionar perfiles de sandbox…")
+        XCTAssertEqual(es.localizedString(forKey: "Remove as issuer…", value: "∅", table: nil),
+                       "Quitar como emisor…")
+    }
+
+    func testIssuerDraftDetectsNoChangeAndBuildsTheSpec() throws {
+        let row = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code",
+                                     profiles: ["northflank"], url: "tls://proxy.example:9443",
+                                     maxTtlSecs: 28_800, maxLive: 3)
+        XCTAssertEqual(IssuerDraft(row: row), IssuerDraft(row: row))
+        var draft = IssuerDraft(row: row)
+        draft.toggle("maple")
+        let spec = try XCTUnwrap(draft.spec)
+        XCTAssertEqual(spec.profiles, ["maple", "northflank"])
+        XCTAssertEqual(spec.maxTtlSecs, 28_800)
+        XCTAssertEqual(spec.maxLive, 3)
+    }
+
 }

@@ -661,19 +661,25 @@ struct CompactMark: View {
 struct SmallAction: View {
     let title: LocalizedStringKey
     var label: String?
+    var filled = false
+    var destructive = false
+    var disabled = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .font(.ui(11, .medium))
-                .foregroundStyle(Palette.tinta)
+                .foregroundStyle(destructive ? Palette.rojo : filled ? Color.white : Palette.tinta)
                 .padding(.horizontal, 7)
                 .frame(height: 22)
-                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                .background(filled ? (destructive ? Palette.rojo : Palette.cobalto) : Color.clear)
+                .overlay(Rectangle().strokeBorder(destructive ? Palette.rojo : filled ? Color.clear : Palette.linea, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
         .accessibilityLabel(label.map { Text(verbatim: $0) } ?? Text(title))
     }
 }

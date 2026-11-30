@@ -59,6 +59,7 @@ mod pause;
 #[cfg(feature = "daemon")]
 mod presence;
 mod proxy_grant;
+mod proxy_issuer;
 mod sandboxes;
 mod types;
 
@@ -90,6 +91,9 @@ pub use presence::{
 pub use proxy_grant::{
     CredentialProxyInfo, CredentialProxyMode, ProxyCredentialRowInfo, ProxyGrantPreviewInfo,
     ProxyGrantReportInfo, ProxyGrantSpecInput, ProxyPresetInfo, proxy_presets,
+};
+pub use proxy_issuer::{
+    ProxyIssuerPreviewInfo, ProxyIssuerReportInfo, ProxyIssuerRowInfo, ProxyIssuerSpecInput,
 };
 pub use sandboxes::{
     ProxyNoSigns, SandboxCheckInfo, SandboxEndInfo, SandboxInfo, SandboxListCheckedInfo,

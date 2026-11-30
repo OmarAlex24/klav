@@ -554,6 +554,12 @@ pub struct ProxyIssuerView {
     pub max_ttl_secs: u64,
     /// Most of its sandboxes alive at once.
     pub max_live: u32,
+    /// Where its own signed grant tells it a sandbox reaches this proxy
+    /// (`tls://host:port`): absent when this device cannot read that grant,
+    /// when the grant names no proxy, and from a `klavd` older than this
+    /// field. The proxy's grant does not carry it; the issuer's does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// What `klav proxy grant` or `revoke` will sign, shown before presence.
@@ -1210,7 +1216,7 @@ impl Unlocked {
                                 .collect();
                         }
                         status.issuers = match (&agent.grant, &agent.grant_error) {
-                            (Some(grant), _) => Some(issuer_views(&grant.issuers, &agents)),
+                            (Some(grant), _) => Some(issuer_views(id, &grant.issuers, &agents)),
                             // A grant this device cannot read: not known.
                             (None, Some(_)) => None,
                             (None, None) => Some(Vec::new()),
@@ -2982,6 +2988,7 @@ fn proxy_hosts(policy: &Policy, item: ItemId) -> Vec<String> {
 /// The issuers of the proxy's verified grant, with the server's name and
 /// state of each ([`ProxyIssuerView`]).
 fn issuer_views(
+    proxy_id: klav_core::ids::AgentId,
     issuers: &[klav_proto::agent::SandboxIssuer],
     agents: &[crate::agents::AgentView],
 ) -> Vec<ProxyIssuerView> {
@@ -2989,6 +2996,12 @@ fn issuer_views(
         .iter()
         .map(|i| {
             let listed = agents.iter().find(|a| a.id == i.agent_id);
+            let url = listed
+                .and_then(|a| a.grant.as_ref())
+                .and_then(|g| g.sandbox.as_ref())
+                .and_then(|s| s.proxy.as_ref())
+                .filter(|p| p.agent_id == proxy_id)
+                .map(|p| p.url.clone());
             ProxyIssuerView {
                 agent_id: i.agent_id,
                 name: listed.map(|a| a.name.clone()),
@@ -2996,6 +3009,7 @@ fn issuer_views(
                 profiles: i.profiles.clone(),
                 max_ttl_secs: i.max_ttl_secs,
                 max_live: i.max_live,
+                url,
             }
         })
         .collect()

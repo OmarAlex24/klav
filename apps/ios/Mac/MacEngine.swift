@@ -83,6 +83,14 @@ protocol MacEngine: VaultEngine {
     func proxyGrantPreview(itemId: String, spec: ProxyGrantSpecInput) throws -> ProxyGrantPreviewInfo
     func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,
                                 everyDeviceUpdated: Bool, password: String?) throws -> ProxyGrantReportInfo
+    // Sandbox issuers of the account's proxy (ADR 0036 §4, E6.2): the
+    // same preview/sign/remove operations as `klav proxy issuer add|remove`,
+    // with Touch ID in klavd or the master password.
+    func proxyIssuerPreview(agent: String, spec: ProxyIssuerSpecInput) throws -> ProxyIssuerPreviewInfo
+    func proxyIssuerAddWithPassword(agent: String, spec: ProxyIssuerSpecInput, proxyBaseVersion: UInt64,
+                                    issuerBaseVersion: UInt64, shownIssuer: String, shownProxy: String,
+                                    everyDeviceUpdated: Bool, shownWords: String?, password: String?) throws -> ProxyIssuerReportInfo
+    func proxyIssuerRemoveWithPassword(agent: String, password: String?) throws -> ProxyIssuerReportInfo
     // The credential proxy on this Mac (ADR 0036 E3.5, layer 11), through
     // its local socket: never klavd, so both work while Klav is locked.
     // Revoking asks nothing and only takes access away (E2.3).

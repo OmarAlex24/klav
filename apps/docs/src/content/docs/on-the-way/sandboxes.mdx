@@ -78,6 +78,12 @@ klav proxy grant ITEM --preset anthropic --profile cliproxy \
 
 For your own proxy's first credential, the sheet shows its 6 pairing words to compare with the ones `klav-proxy init` printed. Klav Cloud's proxy has no words: Klav checks its attestation again right before sharing. The first credential an account shares one by one asks you to confirm that Klav is updated on every device, as the terminal does.
 
+When the account already has sandbox issuers, the same sheet has **Allow in my sandboxes**. Each issuer shows its profile count (`n / 6`) and is checked by default when it has room and does not yet hold the new profile; one that already holds it says **Already allowed**, and one at the cap explains the 6-profile limit. The review names exactly which issuer grants will change and shows their warnings. On confirmation Klav shares the credential with the proxy first, then signs the selected issuer updates with the same presence confirmation, preserving each issuer's proxy address, profiles, lifetime and live-sandbox limits. If one issuer update fails, the sheet says that the credential was shared with the proxy and which issuer still needs attention.
+
+### Manage an issuer from the Mac
+
+An agent that is already a sandbox issuer has **Manage sandbox profiles…** in Development › Agents. The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.
+
 If the check ever fails, Klav shows a red row and shares no new credentials with it until you act.
 
 ### Check it yourself

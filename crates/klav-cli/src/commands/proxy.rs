@@ -1675,6 +1675,7 @@ mod tests {
             profiles: vec!["railway".into(), "northflank".into()],
             max_ttl_secs: 8 * 3600,
             max_live: 2,
+            url: None,
         };
         let id = AgentId::from_bytes([2; 16]);
         assert_eq!(

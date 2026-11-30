@@ -21935,6 +21935,326 @@
           }
         }
       }
+    },
+    "Manage sandbox profiles…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestionar perfiles de sandbox…"
+          }
+        }
+      }
+    },
+    "Manage sandbox profiles": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestionar perfiles de sandbox"
+          }
+        }
+      }
+    },
+    "This agent is not an issuer of the account’s credential proxy.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente no es un emisor del proxy de credenciales de la cuenta."
+          }
+        }
+      }
+    },
+    "Close": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar"
+          }
+        }
+      }
+    },
+    "Profiles": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perfiles"
+          }
+        }
+      }
+    },
+    "Sandbox lifetime": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vida del sandbox"
+          }
+        }
+      }
+    },
+    "Review the change…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar el cambio…"
+          }
+        }
+      }
+    },
+    "Review the change": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa el cambio"
+          }
+        }
+      }
+    },
+    "Nothing changes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nada cambia."
+          }
+        }
+      }
+    },
+    "It is pending: this approves it, with no projects. Check its words with the agent:": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Está pendiente: esto lo aprueba, sin proyectos. Comprueba sus palabras con el agente:"
+          }
+        }
+      }
+    },
+    "Every device and klav-proxy runs a Klav with sandbox issuers": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los dispositivos y klav-proxy ejecutan un Klav con emisores de sandboxes"
+          }
+        }
+      }
+    },
+    "Apply": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aplicar"
+          }
+        }
+      }
+    },
+    "Back": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver"
+          }
+        }
+      }
+    },
+    "Remove as issuer…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar como emisor…"
+          }
+        }
+      }
+    },
+    "Remove as issuer": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar como emisor"
+          }
+        }
+      }
+    },
+    "Keep it": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conservarlo"
+          }
+        }
+      }
+    },
+    "Remove it as an issuer? Its live sandboxes end and it can no longer start new ones.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Quitarlo como emisor? Sus sandboxes vivos terminan y ya no podrá iniciar otros."
+          }
+        }
+      }
+    },
+    "The change is not finished. Apply it again to finish it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El cambio no terminó. Aplícalo otra vez para terminarlo."
+          }
+        }
+      }
+    },
+    "The removal is not finished. Run it again to finish it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La eliminación no terminó. Ejecútala otra vez para terminarla."
+          }
+        }
+      }
+    },
+    "Choose at least one profile.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un perfil."
+          }
+        }
+      }
+    },
+    "An issuer carries at most 6 profiles.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un emisor lleva como mucho 6 perfiles."
+          }
+        }
+      }
+    },
+    "Sandbox lifetime must be between 5 minutes and 24 hours.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La vida del sandbox debe estar entre 5 minutos y 24 horas."
+          }
+        }
+      }
+    },
+    "Live sandboxes must be between 1 and 50.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes vivos deben estar entre 1 y 50."
+          }
+        }
+      }
+    },
+    "The account’s credential proxy holds no profiles yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proxy de credenciales de la cuenta aún no tiene perfiles."
+          }
+        }
+      }
+    },
+    "Allow in my sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir en mis sandboxes"
+          }
+        }
+      }
+    },
+    "Already allowed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya permitido"
+          }
+        }
+      }
+    },
+    "At the 6-profile limit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el límite de 6 perfiles"
+          }
+        }
+      }
+    },
+    "Its proxy address is unknown; manage it from the agent’s page first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se conoce la dirección de su proxy; gestiónalo primero desde la página del agente."
+          }
+        }
+      }
+    },
+    "This share also adds the profile to its issuer grant.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta acción también añade el perfil a su grant de emisor."
+          }
+        }
+      }
+    },
+    "Sandbox issuers": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emisores de sandboxes"
+          }
+        }
+      }
+    },
+    "No issuer will be updated.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se actualizará ningún emisor."
+          }
+        }
+      }
+    },
+    "This agent starts sandboxes, and its grant carries the proxy’s address. Manage its sandbox profiles above.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente inicia sandboxes y su grant lleva la dirección del proxy. Gestiona sus perfiles de sandbox arriba."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
