@@ -54,6 +54,12 @@ pub(crate) enum Caveat {
     /// An MCP server: every tool is the same `POST`, so the key's own
     /// permissions are the limit.
     McpToolsByKey,
+    /// An LLM API: the model calls are billable POSTs, so the key needs a
+    /// spend cap.
+    BillablePost,
+    /// GitHub: the token should be a fine-grained PAT scoped to the
+    /// repositories the agent needs.
+    FineGrainedPat,
 }
 
 /// Northflank (ADR 0036 §7, with Omar's decision of 2026-11-16): its API
@@ -96,8 +102,60 @@ pub(crate) const MAPLE: Preset = Preset {
     caveat: Caveat::McpToolsByKey,
 };
 
+/// Anthropic's API: its key in `x-api-key` to the paths under `/v1` of
+/// `api.anthropic.com`. Only `POST` goes through: the model calls are
+/// billable POSTs, so the key needs a spend cap.
+pub(crate) const ANTHROPIC: Preset = Preset {
+    name: "anthropic",
+    profile: "anthropic",
+    upstream: "https://api.anthropic.com",
+    header: "x-api-key",
+    prefix: "",
+    methods: &["POST"],
+    ask_methods: &[],
+    path_prefixes: &["/v1"],
+    note: "The anthropic preset: your Anthropic API key goes in `x-api-key` to the paths under /v1 of api.anthropic.com; every other path is refused. POST goes through and none asks you first. The model calls are billable POSTs under /v1, so set a spend cap on the API key. A flag you add replaces that part of the preset, and the profile below is what you sign.",
+    other_upstreams: &[],
+    caveat: Caveat::BillablePost,
+};
+
+/// OpenAI's API: its key in `Authorization: Bearer` to the paths under
+/// `/v1` of `api.openai.com`. `POST` and `GET` go through: the model
+/// calls are billable POSTs, so the key needs a spend cap.
+pub(crate) const OPENAI: Preset = Preset {
+    name: "openai",
+    profile: "openai",
+    upstream: "https://api.openai.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["POST", "GET"],
+    ask_methods: &[],
+    path_prefixes: &["/v1"],
+    note: "The openai preset: your OpenAI API key goes in `Authorization: Bearer` to the paths under /v1 of api.openai.com; every other path is refused. POST and GET go through and none asks you first. The model calls are billable POSTs under /v1, so set a spend cap on the API key. A flag you add replaces that part of the preset, and the profile below is what you sign.",
+    other_upstreams: &[],
+    caveat: Caveat::BillablePost,
+};
+
+/// GitHub's API: its token in `Authorization: Bearer` to every path of
+/// `api.github.com`. `GET`, `POST` and `PATCH` go through and `DELETE`
+/// asks: the four methods one credential may carry. A fine-grained PAT
+/// scoped to the repositories the agent needs is the least it can use.
+pub(crate) const GITHUB: Preset = Preset {
+    name: "github",
+    profile: "github",
+    upstream: "https://api.github.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["GET", "POST", "PATCH"],
+    ask_methods: &["DELETE"],
+    path_prefixes: &["/"],
+    note: "The github preset: your GitHub token goes in `Authorization: Bearer` to every path of api.github.com. GET, POST and PATCH go through; each DELETE asks you first; PUT and every other method are refused. Use a fine-grained personal access token scoped to the repositories you want. A flag you add replaces that part of the preset, and the profile below is what you sign.",
+    other_upstreams: &[],
+    caveat: Caveat::FineGrainedPat,
+};
+
 /// The presets `--preset` takes.
-const PRESETS: &[&Preset] = &[&NORTHFLANK, &MAPLE];
+const PRESETS: &[&Preset] = &[&NORTHFLANK, &MAPLE, &ANTHROPIC, &OPENAI, &GITHUB];
 
 /// Presets of ADR 0036 §7 whose mode the proxy does not have yet: no
 /// partial profile for them.
@@ -263,14 +321,32 @@ fn note_for(preset: &Preset, spec: &ProxyCredentialSpec) -> String {
                 && r.scope.methods.iter().any(|m| m.as_str() == method)
         })
     };
-    if preset.caveat == Caveat::McpToolsByKey {
-        if !reaches("POST") {
-            return changed_line(preset);
+    match preset.caveat {
+        Caveat::McpToolsByKey => {
+            if !reaches("POST") {
+                return changed_line(preset);
+            }
+            return format!(
+                "{} Every MCP call is the same POST: the proxy cannot tell a tool that writes from one that reads, and the key's own permissions are the limit.",
+                changed_line(preset)
+            );
         }
-        return format!(
-            "{} Every MCP call is the same POST: the proxy cannot tell a tool that writes from one that reads, and the key's own permissions are the limit.",
-            changed_line(preset)
-        );
+        Caveat::BillablePost => {
+            if !reaches("POST") {
+                return changed_line(preset);
+            }
+            return format!(
+                "{} The model calls this profile lets through are billable POSTs: set a spend cap on the API key.",
+                changed_line(preset)
+            );
+        }
+        Caveat::FineGrainedPat => {
+            return format!(
+                "{} Use a fine-grained personal access token scoped to the repositories you want.",
+                changed_line(preset)
+            );
+        }
+        Caveat::RoleAndTokenChanges => {}
     }
     let changes = match (reaches("POST"), reaches("PATCH")) {
         (true, true) => "POST or PATCH",
@@ -547,6 +623,104 @@ mod tests {
         }
     }
 
+    /// The LLM and GitHub presets are only short forms of their explicit
+    /// flags too, so nothing they sign is new to an older client or proxy.
+    #[test]
+    fn the_llm_and_github_presets_sign_the_bytes_their_explicit_flags_sign() {
+        let item = ItemId::generate();
+        for (preset, flags) in [
+            (
+                "anthropic",
+                vec![
+                    "--profile",
+                    "anthropic",
+                    "--upstream",
+                    "https://api.anthropic.com",
+                    "--header",
+                    "x-api-key",
+                    "--prefix",
+                    "",
+                    "--method",
+                    "POST",
+                    "--path-prefix",
+                    "/v1",
+                ],
+            ),
+            (
+                "openai",
+                vec![
+                    "--profile",
+                    "openai",
+                    "--upstream",
+                    "https://api.openai.com",
+                    "--header",
+                    "authorization",
+                    "--prefix",
+                    "Bearer ",
+                    "--method",
+                    "POST,GET",
+                    "--path-prefix",
+                    "/v1",
+                ],
+            ),
+            (
+                "github",
+                vec![
+                    "--profile",
+                    "github",
+                    "--upstream",
+                    "https://api.github.com",
+                    "--header",
+                    "authorization",
+                    "--prefix",
+                    "Bearer ",
+                    "--method",
+                    "GET,POST,PATCH",
+                    "--ask-method",
+                    "DELETE",
+                    "--path-prefix",
+                    "/",
+                ],
+            ),
+        ] {
+            assert_eq!(
+                signed(&spec(&["--preset", preset]), item),
+                signed(&spec(&flags), item),
+                "{preset}"
+            );
+        }
+    }
+
+    /// A preset is a starting point for a compatible gateway too: its host
+    /// and auth header can be replaced without losing the rest.
+    #[test]
+    fn an_llm_preset_takes_a_gateway_upstream_and_auth_header() {
+        let flags = [
+            "--preset",
+            "anthropic",
+            "--upstream",
+            "https://llm.example.com",
+            "--header",
+            "authorization",
+            "--prefix",
+            "Bearer ",
+        ];
+        let s = spec(&flags);
+        assert_eq!(s.profile, "anthropic");
+        assert_eq!(s.upstream, "https://llm.example.com");
+        assert_eq!(s.header, "authorization");
+        assert_eq!(s.prefix, "Bearer ");
+        assert_eq!(s.methods, ["POST"]);
+        assert_eq!(s.path_prefixes, ["/v1"]);
+        klav_client::proxy_admin::credential_profile(ItemId::generate(), &s).expect("valid");
+        let n = note(&flags);
+        assert!(
+            n.starts_with("The anthropic preset, changed by your flags")
+                && n.contains("set a spend cap on the API key"),
+            "{n}"
+        );
+    }
+
     /// The profile lets `northflank login`'s check through without an
     /// approval step, under the name the setup line uses: both read where
     /// `klav sandbox start` defines them.
@@ -653,7 +827,10 @@ mod tests {
         assert!(!m.contains("maple"), "{m}");
         let m = refused(&["--preset", "heroku"]);
         assert!(m.contains(r#"no preset "heroku""#), "{m}");
-        assert!(m.contains("the presets are northflank, maple"), "{m}");
+        assert!(
+            m.contains("the presets are northflank, maple, anthropic, openai, github"),
+            "{m}"
+        );
         // Without a preset, the three flags stay required.
         let argv = [
             "klav",
@@ -827,6 +1004,36 @@ mod tests {
         grant_spec(&args(extra)).expect("spec").1.expect("a preset")
     }
 
+    /// The unchanged LLM and GitHub presets print their full notes. Once
+    /// flags change them, the note keeps only the caveat that still holds:
+    /// the spend cap while POST can reach the API, and the scoped PAT for
+    /// GitHub.
+    #[test]
+    fn the_llm_and_github_notes_follow_the_profile_signed() {
+        assert_eq!(note(&["--preset", "anthropic"]), ANTHROPIC.note);
+        assert_eq!(note(&["--preset", "openai"]), OPENAI.note);
+        assert_eq!(note(&["--preset", "github"]), GITHUB.note);
+        for name in ["anthropic", "openai"] {
+            let n = note(&["--preset", name, "--path-prefix", "/v1/messages"]);
+            assert!(
+                n.starts_with(&format!("The {name} preset, changed by your flags"))
+                    && n.contains("set a spend cap on the API key"),
+                "{name}: {n}"
+            );
+        }
+        let n = note(&["--preset", "openai", "--method", "GET"]);
+        assert_eq!(
+            n,
+            "The openai preset, changed by your flags: the profile below is what you sign."
+        );
+        let n = note(&["--preset", "github", "--method", "GET"]);
+        assert!(
+            n.starts_with("The github preset, changed by your flags")
+                && n.contains("fine-grained personal access token"),
+            "{n}"
+        );
+    }
+
     const ROLES: &str = "that changes a role or a token";
 
     /// The unchanged preset prints its full note, also when the flags typed
@@ -903,7 +1110,7 @@ mod tests {
     /// `maple` alone stays ADR 0036's MCP gate.
     #[test]
     fn gateway_presets_are_refused_until_hand_tested() {
-        for name in ["github", "cloudflare", "linear", "stripe"] {
+        for name in ["cloudflare", "linear", "stripe"] {
             let m = refused(&["--preset", name]);
             assert!(m.contains("hand test") && m.contains("--mcp-url"), "{m}");
             assert!(m.contains("--tools-allow"), "{m}");
@@ -920,6 +1127,18 @@ mod tests {
         ]);
         assert!(m.contains("the maple preset of the MCP gateway"), "{m}");
         assert!(spec(&["--preset", "maple"]).mcp.is_none());
+        // `github` is an HTTP API preset here; its MCP gateway preset is
+        // still the untested one when `--mcp-url` says that is what was meant.
+        assert!(spec(&["--preset", "github"]).mcp.is_none());
+        let m = refused(&[
+            "--preset",
+            "github",
+            "--mcp-url",
+            "https://api.githubcopilot.com/mcp",
+            "--tools-allow",
+            "get_*",
+        ]);
+        assert!(m.contains("the github preset of the MCP gateway"), "{m}");
     }
 
     /// `--mcp-url` splits into the upstream and the endpoint, with an MCP

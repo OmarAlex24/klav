@@ -138,6 +138,17 @@ struct ShareDraft: Equatable {
         guard let first = name.unicodeScalars.first, ("a"..."z").contains(first) else { return false }
         return name.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
     }
+
+    /// The one-click starter for a self-hosted OpenAI/Anthropic gateway
+    /// (cliproxy, LiteLLM): everything but the host.
+    mutating func fillLlmGateway() {
+        profile = "cliproxy"
+        upstream = "https://"
+        header = "authorization"
+        prefix = "Bearer "
+        methods = ["POST": .through]
+        paths = "/v1"
+    }
 }
 
 /// The words of «Share a credential…» and of the block above it.
@@ -149,6 +160,12 @@ enum ShareWords {
             return String(localized: "Your API token as a bearer, to every path of api.northflank.com. GET, POST and PATCH go through, each DELETE asks you first, and nothing else is let through.")
         case "maple":
             return String(localized: "Your Maple API key as a bearer, to the paths under /mcp of api.maple.dev. Every MCP call is the same POST, so the key’s own permissions are the limit: use a restricted, read-only key.")
+        case "anthropic":
+            return String(localized: "Your Anthropic API key in the x-api-key header, to the paths under /v1 of api.anthropic.com. Only POST goes through. The model calls are billable, so set a spend cap on the key.")
+        case "openai":
+            return String(localized: "Your OpenAI API key as a bearer, to the paths under /v1 of api.openai.com. POST and GET go through. The model calls are billable POSTs, so set a spend cap on the key.")
+        case "github":
+            return String(localized: "Your GitHub token as a bearer, to every path of api.github.com. GET, POST and PATCH go through, and each DELETE asks you first. Use a fine-grained personal access token scoped to the repositories you want.")
         default:
             return nil
         }
@@ -158,6 +175,9 @@ enum ShareWords {
         switch name {
         case "northflank": return "Northflank"
         case "maple": return "Maple"
+        case "anthropic": return "Anthropic"
+        case "openai": return "OpenAI"
+        case "github": return "GitHub"
         default: return name
         }
     }
@@ -531,6 +551,18 @@ struct ShareCredentialSheet: View {
 
     @ViewBuilder
     private var custom: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            SmallAction(title: "LLM gateway (cliproxy)") {
+                draft.fillLlmGateway()
+                problem = nil
+                focus = "upstream"
+            }
+            Text("Fills a bearer profile for your gateway; type its host next.")
+                .font(.ui(11.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, 12)
         HStack(alignment: .top, spacing: 12) {
             labelled("Profile") { input($draft.profile, key: "profile", prompt: "cloudflare") }
             labelled("Where calls go") { input($draft.upstream, key: "upstream", prompt: "https://api.example.com") }

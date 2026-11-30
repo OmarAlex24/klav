@@ -327,7 +327,7 @@ On the proxy host, `klav sandbox start` with the proxy down, or on another port,
 - **Mode (c), tried for real:** the MCP gate (Maple) is built, but has not run in a real sandbox yet: [§15](#15-the-mcp-gate-maple-step-m5) is that test.
 - **Approvals inside the sandbox:** `klav-forward approval wait`, and the proxy holding a call while the person decides. A profile with `--ask` answers `klav_approval_pending` at once.
 - **The apps' panes:** the Mac app has "Active sandboxes" (Development › Sandboxes). Still missing: the iPhone app's pane, the `sandbox_theft` and `sandbox_expiring` pushes, the Mac's local notifications (E5) and its Issuers block.
-- **Presets:** `northflank` and `maple` exist (`klav proxy grant ITEM --preset northflank|maple`). `railway` needs mode (b). The `northflank` preset hasn't been tried in a Boat sandbox yet, which layer 10 asks for; `maple` is §15.
+- **Presets:** `northflank`, `maple`, `anthropic`, `openai` and `github` exist (`klav proxy grant ITEM --preset NAME`). `railway` needs mode (b). The `northflank` preset hasn't been tried in a Boat sandbox yet, which layer 10 asks for; `maple` is §15. For a self-hosted LLM gateway, start from `anthropic` and replace the host and auth header: `--preset anthropic --profile cliproxy --upstream https://llm.example.com --header authorization --prefix "Bearer "`.
 - **Packaging:** a Railway template for the proxy, and the proxy on the Mac (LaunchAgent and Tailscale).
 
 ## 13. Clean up

@@ -66,8 +66,15 @@ Until it holds its first credential, the proxy waits, and the Mac says "Attested
 In Development › Sandboxes, **Share a credential…** gives the account's proxy (Klav Cloud's, or your own) one item from your vault, with no terminal:
 
 1. Pick the item. The sheet lists titles, vaults and projects, never a value.
-2. Pick how it's used: the **Northflank** or **Maple** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
+2. Pick how it's used: the **Northflank**, **Maple**, **Anthropic**, **OpenAI** or **GitHub** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
 3. Review what Klav signs, then confirm with Touch ID (or your master password).
+
+In **Custom**, **LLM gateway (cliproxy)** fills a starter profile for a self-hosted OpenAI/Anthropic gateway such as cliproxy or LiteLLM: profile `cliproxy`, `Authorization: Bearer`, `POST` through and path `/v1`. Type your gateway's host after `https://` and review it as usual. From the terminal, the same shape is:
+
+```sh
+klav proxy grant ITEM --preset anthropic --profile cliproxy \
+  --upstream https://llm.example.com --header authorization --prefix "Bearer "
+```
 
 For your own proxy's first credential, the sheet shows its 6 pairing words to compare with the ones `klav-proxy init` printed. Klav Cloud's proxy has no words: Klav checks its attestation again right before sharing. The first credential an account shares one by one asks you to confirm that Klav is updated on every device, as the terminal does.
 

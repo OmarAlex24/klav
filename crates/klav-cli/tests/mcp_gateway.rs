@@ -142,10 +142,21 @@ fn the_mcp_gateway_from_the_persons_cli() {
 
     // 1. The gateway's presets: refused until hand-tested, saying how to
     // grant by hand. Nothing is signed.
-    for preset in ["github", "stripe"] {
-        let out = person
-            .unlocked(&["proxy", "grant", "Acme", "--preset", preset], "")
-            .err();
+    for args in [
+        vec!["proxy", "grant", "Acme", "--preset", "stripe"],
+        vec![
+            "proxy",
+            "grant",
+            "Acme",
+            "--preset",
+            "github",
+            "--mcp-url",
+            "https://api.githubcopilot.com/mcp",
+            "--tools-allow",
+            "get_*",
+        ],
+    ] {
+        let out = person.unlocked(&args, "").err();
         assert!(
             out.stderr.contains("hand test") && out.stderr.contains("--mcp-url"),
             "{}",

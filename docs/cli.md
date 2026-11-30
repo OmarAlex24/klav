@@ -2487,8 +2487,8 @@ klav proxy grant ELEMENTO --profile NOMBRE --upstream https://HOST[:PUERTO] \
     --header CABECERA [--prefix "Bearer "] [--field CAMPO] \
     --method MÉTODO… --path-prefix PREFIJO… [--ask] [--ask-method MÉTODO]… \
     [--rate POR_MINUTO] [--words "…"] [--every-device-is-updated] [--json]
-klav proxy grant ELEMENTO --preset northflank|maple [cualquier opción de arriba] \
-    [--words "…"] [--every-device-is-updated] [--json]
+klav proxy grant ELEMENTO --preset northflank|maple|anthropic|openai|github \
+    [cualquier opción de arriba] [--words "…"] [--every-device-is-updated] [--json]
 klav proxy grant ELEMENTO --profile NOMBRE --mcp-url https://HOST[:PUERTO]/RUTA \
     [--header CABECERA] [--prefix "Bearer "] [--field CAMPO] [--mcp-header NOMBRE:VALOR]… \
     [--tools-allow PATRÓN,…] [--tools-ask PATRÓN,…] [--tools-deny PATRÓN,…] \
@@ -2713,6 +2713,23 @@ klav proxy local init --email CORREO [--server URL] [--json]
     del sandbox apunta a `http://127.0.0.1:<puerto>/maple/mcp` (las líneas
     de `klav sandbox start`, abajo), y el proxy trata sus respuestas
     `text/event-stream` como *streams* ([api.md](api.md) §8.7).
+  - **`--preset anthropic`** rellena el perfil `anthropic` con la clave en
+    `x-api-key`, `https://api.anthropic.com`, las rutas bajo `/v1` y solo
+    `POST` sin preguntar. **`--preset openai`** rellena `openai` con la
+    clave en `Authorization: Bearer`, `https://api.openai.com`, las rutas
+    bajo `/v1` y `POST` y `GET` sin preguntar. En los dos, la nota recuerda
+    que las llamadas al modelo se facturan y pide ponerle un límite de
+    gasto a la clave. Para una pasarela propia compatible (cliproxy,
+    LiteLLM), las opciones reemplazan solo esa parte, por ejemplo:
+    `klav proxy grant ELEMENTO --preset anthropic --profile cliproxy
+    --upstream https://llm.example.com --header authorization --prefix
+    "Bearer "`.
+  - **`--preset github`** rellena el perfil `github` con el token en
+    `Authorization: Bearer`, `https://api.github.com`, todas las rutas
+    (`/`), `GET`, `POST` y `PATCH` sin preguntar y `DELETE` pidiendo
+    aprobación: los cuatro métodos que una credencial puede llevar. La nota
+    pide un token de acceso personal de granularidad fina limitado a los
+    repositorios que la persona quiera.
   - `--preset railway` se rechaza sin conceder nada: necesita el modo (b),
     que el proxy todavía no tiene. Un nombre desconocido se rechaza con la
     lista de los que hay.
