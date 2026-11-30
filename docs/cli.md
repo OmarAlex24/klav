@@ -3322,7 +3322,19 @@ klav sandbox stop ID | --all [--json]
       editar su configuración. Su herramienta `sandbox_info` le dice al
       agente del sandbox qué perfiles puede usar, con su URL local, sus
       reglas, las URL de Postgres y las líneas de cada servidor MCP remoto,
-      y nada más de la bóveda ([api.md](api.md) §8.11). Comprobadas, dos
+      los perfiles que la persona le añadió y sus solicitudes de secreto, y
+      nada más de la bóveda. Desde la capa 8, `request_secret` le pide a la
+      persona una llave que falta (con un `proxy_proposal` de URL base) o
+      que venció (`update` con el nombre de su perfil), sin tomar nunca un
+      valor, una bóveda o un ítem, y `get_secret_request` lee el resultado
+      verificado: si la persona añadió el perfil a ese sandbox, con su URL
+      local para llamarlo enseguida. Mientras está pendiente, el agente
+      corre en segundo plano `klav-forward secret-request wait <id>
+      --timeout 10m --json`, que sale con `0` cumplida, `4` pendiente, `5`
+      rechazada, `6` vencida y `7` en pausa ([api.md](api.md) §8.11). La
+      persona decide qué emisores pueden pedir (`klav proxy issuer add
+      --secret-requests`) y enciende el interruptor de la cuenta (`klav
+      proxy sandbox-secret-requests enable`). Comprobadas, dos
       veces seguidas y con `sh -e`, con Claude Code 2.1.332 y Codex
       0.166.0: los dos arrancan el servidor y listan su herramienta. El
       `next` de `start` lo dice.
