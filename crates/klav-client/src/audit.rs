@@ -151,6 +151,11 @@ pub struct VerifyReport {
     /// heartbeats count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub store_epochs: Vec<StoreEpoch>,
+    /// Each agent's current signed egress pin, in the order of its latest
+    /// `agent.egress_pinned` (ADR 0044 §2.1, spec §13.13). A pin removed
+    /// with an empty list is not here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress_pins: Vec<AgentEgressPin>,
     /// Every sandbox issued in the chain by a proxy whose signature was
     /// checked, and where its life stands, in the order they were issued
     /// (ADR 0036 E3.3). For the person's list
@@ -214,6 +219,19 @@ pub struct StoreEpoch {
     /// The epoch of its last `sandbox.store_reset` (16 bytes).
     pub store_epoch: Blob,
     /// The position of that reset in the chain.
+    pub seq: u64,
+}
+
+/// An agent's current egress pin, as the chain shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentEgressPin {
+    /// The agent.
+    pub agent: AgentId,
+    /// Its pinned networks in canonical text form.
+    pub networks: Vec<String>,
+    /// When the person signed this pin (Unix ms).
+    pub at: i64,
+    /// The position of that decision in the chain.
     pub seq: u64,
 }
 
@@ -337,6 +355,8 @@ fn rule(e: &AuditEvent) -> Option<(ActorKind, Backing)> {
         | "secret_request.decided" => (Person, Backing::Account),
         // Pauses of agents (ADR 0033 §7, spec §13.9).
         "agents.paused" | "agents.resumed" => (Person, Backing::Account),
+        // A signed egress pin of one agent (ADR 0044 §2.1, spec §13.13).
+        "agent.egress_pinned" => (Person, Backing::Account),
         "agent.denied" | "item.created" | "item.updated" | "item.trashed" | "item.restored"
         | "item.purged" | "project.rotated" => (Person, Backing::Server),
         // A device of the person logs a sign-in with a passkey (ADR 0020
@@ -417,6 +437,9 @@ struct Verifier<'a> {
     /// The last revocation by the person of each proxy and scope (`None`:
     /// `all`), as signed: each new one must be later (spec §13.11).
     revoke_clock: HashMap<(AgentId, Option<SandboxId>), i64>,
+    /// The last egress pin of each agent, as signed: each new one must be
+    /// later (spec §13.13).
+    egress_clock: HashMap<AgentId, i64>,
     /// Every `(proxy, store epoch)` a `sandbox.store_reset` named so far:
     /// a proxy never starts the same epoch twice.
     store_epochs: HashSet<(AgentId, Vec<u8>)>,
@@ -467,6 +490,14 @@ impl Verifier<'_> {
         if e.until.is_some() && e.action != "agents.paused" {
             return Err(tampered(format!(
                 "event {seq} ({}) claims an end nobody signed",
+                e.action
+            )));
+        }
+        // Only an egress pin carries networks; its account signature
+        // covers them.
+        if e.action != "agent.egress_pinned" && e.networks.is_some() {
+            return Err(tampered(format!(
+                "event {seq} ({}) carries networks nobody signed",
                 e.action
             )));
         }
@@ -899,6 +930,92 @@ impl Verifier<'_> {
         Ok(())
     }
 
+    /// An egress pin (spec §13.13): the account's signature over the
+    /// agent, the time and the canonical networks the event says, a time
+    /// later than the last pin of the same agent, and nothing else
+    /// claimed.
+    fn egress_signature(&mut self, entry: &Entry, signature: &Signature) -> AuditResult<()> {
+        let e = &entry.event;
+        let seq = entry.seq;
+        let differs = |what: &str| {
+            tampered(format!(
+                "event {seq} ({}): the {what} differs from what the account signed",
+                e.action
+            ))
+        };
+        if e.item_id.is_some()
+            || e.permission.is_some()
+            || e.domain.is_some()
+            || e.method.is_some()
+            || e.path.is_some()
+            || e.vault_id.is_some()
+            || e.project_id.is_some()
+            || !e.attachments.is_empty()
+        {
+            return Err(differs("target"));
+        }
+        if e.reason.is_some()
+            || e.signed.is_some()
+            || e.task_request.is_some()
+            || e.outcome.is_some()
+            || e.task_id.is_some()
+            || e.approval_id.is_some()
+            || e.lease_until.is_some()
+            || e.until.is_some()
+        {
+            return Err(differs("data"));
+        }
+        let agent_id = e.agent_id.ok_or_else(|| differs("agent"))?;
+        let at = e.decided_at.ok_or_else(|| differs("time"))?;
+        let network_texts = e.networks.as_ref().ok_or_else(|| differs("networks"))?;
+        if network_texts.len() > agent::MAX_EGRESS_NETWORKS {
+            return Err(differs("networks"));
+        }
+        let networks: Vec<agent::EgressNetwork> = network_texts
+            .iter()
+            .map(|network| network.parse())
+            .collect::<Result<_, _>>()
+            .map_err(|_| differs("networks"))?;
+        agent::validate_egress_networks(&networks).map_err(|_| differs("networks"))?;
+        let ok = agent::verify_egress(
+            self.account,
+            self.account_id,
+            agent_id,
+            u64::try_from(at).map_err(|_| differs("time"))?,
+            &networks,
+            signature,
+        )
+        .is_ok();
+        if !ok {
+            return Err(tampered(format!(
+                "event {seq} ({}): the account's signature does not verify",
+                e.action
+            )));
+        }
+        if self
+            .egress_clock
+            .get(&agent_id)
+            .is_some_and(|&last| at <= last)
+        {
+            return Err(tampered(format!(
+                "event {seq} ({}) is not later than the last egress pin of the same agent: a decision was replayed",
+                e.action
+            )));
+        }
+        self.egress_clock.insert(agent_id, at);
+        self.report.egress_pins.retain(|pin| pin.agent != agent_id);
+        if !networks.is_empty() {
+            self.report.egress_pins.push(AgentEgressPin {
+                agent: agent_id,
+                networks: networks.iter().map(ToString::to_string).collect(),
+                at,
+                seq,
+            });
+        }
+        self.report.account_signatures += 1;
+        Ok(())
+    }
+
     /// A step of a sandbox's life (ADR 0036 E3.3), its body already
     /// checked: an issue of a new sandbox; a claim or an end only of a
     /// sandbox the same proxy issued earlier in the chain, each once, and
@@ -1215,6 +1332,9 @@ impl Verifier<'_> {
             sig(signature).ok_or_else(|| tampered(format!("event {seq}: bad signature")))?;
         if matches!(e.action.as_str(), "agents.paused" | "agents.resumed") {
             return self.pause_signature(entry, &signature);
+        }
+        if e.action == "agent.egress_pinned" {
+            return self.egress_signature(entry, &signature);
         }
         if e.action == "sandbox.revoke_requested" {
             return self.revoke_signature(entry, &signature);
@@ -1981,6 +2101,7 @@ fn verify_chain(
         warned: HashSet::new(),
         rotations: HashSet::new(),
         pause_clock: HashMap::new(),
+        egress_clock: HashMap::new(),
         sandboxes: HashMap::new(),
         sandbox_requests: HashMap::new(),
         revoke_clock: HashMap::new(),
@@ -3498,6 +3619,34 @@ mod tests {
 
         fn granted(&self) -> AuditEvent {
             self.granted_for(self.agent, self.agent)
+        }
+
+        /// An egress pin the account really signed.
+        fn egress(&self, networks: &[&str], at: i64) -> AuditEvent {
+            let parsed: Vec<agent::EgressNetwork> = networks
+                .iter()
+                .map(|network| network.parse().expect("canonical test network"))
+                .collect();
+            let signature = agent::sign_egress(
+                &self.keys,
+                self.account,
+                self.agent,
+                u64::try_from(at).expect("positive time"),
+                &parsed,
+            )
+            .expect("canonical test networks");
+            let mut e = AuditEvent::new(ActorKind::Person, "agent.egress_pinned");
+            e.at = at;
+            e.agent_id = Some(self.agent);
+            e.decided_at = Some(at);
+            e.networks = Some(
+                networks
+                    .iter()
+                    .map(|network| (*network).to_owned())
+                    .collect(),
+            );
+            e.account_signature = Some(Blob::new(signature.to_bytes().to_vec()));
+            e
         }
 
         /// An agent event backed by a request the agent really signed.
@@ -6213,6 +6362,94 @@ mod tests {
             report.warnings.iter().any(|m| m.contains("after its end")),
             "{:?}",
             report.warnings
+        );
+    }
+
+    #[test]
+    fn egress_pins_verify_and_report_the_current_networks() {
+        let w = World::new();
+        let pinned = w.egress(&["203.0.113.0/24", "2001:db8::/64"], 10);
+        let report = w.check(vec![pinned], &w.listed()).unwrap();
+        assert_eq!(report.account_signatures, 1);
+        assert_eq!(report.egress_pins.len(), 1);
+        assert_eq!(report.egress_pins[0].agent, w.agent);
+        assert_eq!(
+            report.egress_pins[0].networks,
+            vec!["203.0.113.0/24".to_owned(), "2001:db8::/64".to_owned()]
+        );
+        assert_eq!(report.egress_pins[0].at, 10);
+    }
+
+    #[test]
+    fn an_empty_egress_list_clears_the_pin() {
+        let w = World::new();
+        let pinned = w.egress(&["203.0.113.7/32"], 10);
+        let cleared = w.egress(&[], 11);
+        let report = w.check(vec![pinned, cleared], &w.listed()).unwrap();
+        assert_eq!(report.account_signatures, 2);
+        assert!(report.egress_pins.is_empty());
+    }
+
+    #[test]
+    fn a_bad_egress_signature_is_rejected() {
+        let w = World::new();
+        let mut pinned = w.egress(&["203.0.113.7/32"], 10);
+        let mut signature = pinned.account_signature.take().unwrap().as_bytes().to_vec();
+        signature[3] ^= 1;
+        pinned.account_signature = Some(Blob::new(signature));
+        assert_rejected(
+            w.check(vec![pinned], &w.listed()),
+            "signature does not verify",
+        );
+    }
+
+    #[test]
+    fn non_canonical_egress_networks_are_rejected() {
+        let w = World::new();
+        for networks in [
+            vec!["203.0.113.7/24"],
+            vec!["2001:db8::1/64"],
+            vec!["203.0.114.0/24", "203.0.113.0/24"],
+            vec!["203.0.113.0/24", "203.0.113.0/24"],
+        ] {
+            let mut pinned = w.egress(&["203.0.113.7/32"], 10);
+            pinned.networks = Some(
+                networks
+                    .iter()
+                    .map(|network| (*network).to_owned())
+                    .collect(),
+            );
+            assert_rejected(w.check(vec![pinned], &w.listed()), "networks differs");
+        }
+        let mut pinned = w.egress(&["203.0.113.7/32"], 10);
+        pinned.networks = Some((0..=16).map(|i| format!("10.0.{i}.0/24")).collect());
+        assert_rejected(w.check(vec![pinned], &w.listed()), "networks differs");
+    }
+
+    #[test]
+    fn egress_times_must_grow_for_each_agent() {
+        let w = World::new();
+        let first = w.egress(&["203.0.113.7/32"], 10);
+        let same = w.egress(&["203.0.113.8/32"], 10);
+        assert_rejected(
+            w.check(vec![first.clone(), same], &w.listed()),
+            "a decision was replayed",
+        );
+        let older = w.egress(&["203.0.113.8/32"], 9);
+        assert_rejected(
+            w.check(vec![first, older], &w.listed()),
+            "a decision was replayed",
+        );
+    }
+
+    #[test]
+    fn networks_on_another_action_are_rejected() {
+        let w = World::new();
+        let mut access = w.access();
+        access.networks = Some(vec!["203.0.113.7/32".into()]);
+        assert_rejected(
+            w.check(vec![w.granted(), access], &w.listed()),
+            "carries networks nobody signed",
         );
     }
 }

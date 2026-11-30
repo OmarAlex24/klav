@@ -11,6 +11,10 @@
 //! * **Signatures** (spec §9): requests of an agent, grants and approval
 //!   decisions of a person, revocations, and pauses and resumes of agents.
 
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
+
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use hpke::rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -50,6 +54,11 @@ pub const LABEL_TASK_END: &str = "klav/v1/sig/task-end";
 /// Label of a pause or resume of agents, signed by the account (spec
 /// §13.9, ADR 0033 §7).
 pub const LABEL_AGENT_PAUSE: &str = "klav/v1/sig/agent-pause";
+/// Label of an agent's egress networks, signed by the account (spec
+/// §13.13, ADR 0044 §2.1).
+pub const LABEL_AGENT_EGRESS: &str = "klav/v1/sig/agent-egress";
+/// Maximum number of networks in one signed egress pin (ADR 0044 §2.1).
+pub const MAX_EGRESS_NETWORKS: usize = 16;
 /// AAD label of the names that travel with a grant (kind `0x14`).
 pub const LABEL_GRANT_LABELS: &str = "klav/v1/agent/labels";
 /// Label of the local digest that binds a grant change to the sheet the
@@ -540,6 +549,272 @@ pub fn verify_pause(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum EgressNetworkKind {
+    V4([u8; 4], u8),
+    V6([u8; 16], u8),
+}
+
+/// One network of an agent's signed egress pin (spec §13.13).
+///
+/// The type is canonical by construction: the prefix is in range and the
+/// host bits of the address are zero. Ordering is the ordering of the
+/// encoded entry bytes, which the canonical list uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EgressNetwork(EgressNetworkKind);
+
+impl EgressNetwork {
+    /// An IPv4 network. `prefix` must be in `16..=32` and the host bits of
+    /// `address` must already be zero.
+    pub fn new_v4(address: Ipv4Addr, prefix: u8) -> Result<Self, CryptoError> {
+        if !(16..=32).contains(&prefix) {
+            return Err(CryptoError::Malformed("IPv4 egress prefix out of range"));
+        }
+        let host = 32 - prefix;
+        if u32::from_be_bytes(address.octets()).trailing_zeros() < u32::from(host) {
+            return Err(CryptoError::Malformed(
+                "egress network host bits must be zero",
+            ));
+        }
+        Ok(Self(EgressNetworkKind::V4(address.octets(), prefix)))
+    }
+
+    /// An IPv6 network. `prefix` must be in `32..=128` and the host bits of
+    /// `address` must already be zero.
+    pub fn new_v6(address: Ipv6Addr, prefix: u8) -> Result<Self, CryptoError> {
+        if !(32..=128).contains(&prefix) {
+            return Err(CryptoError::Malformed("IPv6 egress prefix out of range"));
+        }
+        let host = 128 - prefix;
+        if u128::from_be_bytes(address.octets()).trailing_zeros() < u32::from(host) {
+            return Err(CryptoError::Malformed(
+                "egress network host bits must be zero",
+            ));
+        }
+        Ok(Self(EgressNetworkKind::V6(address.octets(), prefix)))
+    }
+
+    /// The network address.
+    pub fn address(&self) -> IpAddr {
+        match self.0 {
+            EgressNetworkKind::V4(address, _) => IpAddr::V4(Ipv4Addr::from(address)),
+            EgressNetworkKind::V6(address, _) => IpAddr::V6(Ipv6Addr::from(address)),
+        }
+    }
+
+    /// The prefix length.
+    pub fn prefix(&self) -> u8 {
+        match self.0 {
+            EgressNetworkKind::V4(_, prefix) | EgressNetworkKind::V6(_, prefix) => prefix,
+        }
+    }
+
+    /// Whether `ip` belongs to this network.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.0, ip) {
+            (EgressNetworkKind::V4(network, prefix), IpAddr::V4(ip)) => prefix_matches(
+                u32::from_be_bytes(network),
+                u32::from_be_bytes(ip.octets()),
+                prefix,
+            ),
+            (EgressNetworkKind::V6(network, prefix), IpAddr::V6(ip)) => prefix_matches(
+                u128::from_be_bytes(network),
+                u128::from_be_bytes(ip.octets()),
+                prefix,
+            ),
+            _ => false,
+        }
+    }
+
+    /// Length of the canonical binary entry.
+    pub fn encoded_len(&self) -> usize {
+        match self.0 {
+            EgressNetworkKind::V4(..) => 6,
+            EgressNetworkKind::V6(..) => 18,
+        }
+    }
+
+    /// Appends the canonical binary entry to `out`.
+    pub fn encode_to(&self, out: &mut Vec<u8>) {
+        match self.0 {
+            EgressNetworkKind::V4(address, prefix) => {
+                out.push(0x04);
+                out.extend_from_slice(&address);
+                out.push(prefix);
+            }
+            EgressNetworkKind::V6(address, prefix) => {
+                out.push(0x06);
+                out.extend_from_slice(&address);
+                out.push(prefix);
+            }
+        }
+    }
+
+    /// The canonical binary entry.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.encoded_len());
+        self.encode_to(&mut out);
+        out
+    }
+
+    /// Decodes exactly one canonical binary entry.
+    pub fn decode(encoded: &[u8]) -> Result<Self, CryptoError> {
+        let (network, len) = Self::decode_prefix(encoded)?;
+        if len != encoded.len() {
+            return Err(CryptoError::Malformed("trailing egress network bytes"));
+        }
+        Ok(network)
+    }
+
+    fn decode_prefix(encoded: &[u8]) -> Result<(Self, usize), CryptoError> {
+        let family = *encoded
+            .first()
+            .ok_or(CryptoError::Malformed("truncated egress network"))?;
+        match family {
+            0x04 => {
+                let entry = encoded
+                    .get(..6)
+                    .ok_or(CryptoError::Malformed("truncated egress network"))?;
+                let address: [u8; 4] = entry[1..5].try_into().expect("4 bytes");
+                Ok((Self::new_v4(Ipv4Addr::from(address), entry[5])?, 6))
+            }
+            0x06 => {
+                let entry = encoded
+                    .get(..18)
+                    .ok_or(CryptoError::Malformed("truncated egress network"))?;
+                let address: [u8; 16] = entry[1..17].try_into().expect("16 bytes");
+                Ok((Self::new_v6(Ipv6Addr::from(address), entry[17])?, 18))
+            }
+            _ => Err(CryptoError::Malformed("unknown egress network family")),
+        }
+    }
+}
+
+fn prefix_matches<T>(network: T, ip: T, prefix: u8) -> bool
+where
+    T: Copy + Eq + std::ops::Shr<u8, Output = T>,
+{
+    let host = std::mem::size_of::<T>() as u8 * 8 - prefix;
+    host == 0 && network == ip || host != 0 && network >> host == ip >> host
+}
+
+impl fmt::Display for EgressNetwork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.address(), self.prefix())
+    }
+}
+
+impl FromStr for EgressNetwork {
+    type Err = CryptoError;
+
+    /// Parses `address/prefix`. The network must already be canonical: a
+    /// parse never masks host bits off.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (address, prefix) = text
+            .split_once('/')
+            .ok_or(CryptoError::Malformed("egress network needs a prefix"))?;
+        if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(CryptoError::Malformed(
+                "egress network prefix is not decimal",
+            ));
+        }
+        let prefix: u8 = prefix
+            .parse()
+            .map_err(|_| CryptoError::Malformed("egress network prefix is not decimal"))?;
+        let address: IpAddr = address
+            .parse()
+            .map_err(|_| CryptoError::Malformed("egress network address is invalid"))?;
+        match address {
+            IpAddr::V4(address) => Self::new_v4(address, prefix),
+            IpAddr::V6(address) => Self::new_v6(address, prefix),
+        }
+    }
+}
+
+/// Checks the canonical form of a signed egress list: at most
+/// [`MAX_EGRESS_NETWORKS`], strictly sorted by encoded bytes and without
+/// duplicates. The empty list is valid and removes the pin.
+pub fn validate_egress_networks(networks: &[EgressNetwork]) -> Result<(), CryptoError> {
+    if networks.len() > MAX_EGRESS_NETWORKS {
+        return Err(CryptoError::Malformed("too many egress networks"));
+    }
+    for pair in networks.windows(2) {
+        if pair[0] == pair[1] {
+            return Err(CryptoError::Malformed("duplicate egress network"));
+        }
+        if pair[0] > pair[1] {
+            return Err(CryptoError::Malformed("egress networks are not sorted"));
+        }
+    }
+    Ok(())
+}
+
+/// The canonical `networks` field of an egress signature: the concatenated
+/// binary entries of a validated list.
+pub fn encode_egress_networks(networks: &[EgressNetwork]) -> Result<Vec<u8>, CryptoError> {
+    validate_egress_networks(networks)?;
+    let mut out = Vec::with_capacity(networks.iter().map(EgressNetwork::encoded_len).sum());
+    for network in networks {
+        network.encode_to(&mut out);
+    }
+    Ok(out)
+}
+
+/// Decodes the concatenated canonical binary entries of an egress list.
+/// The bytes are never reordered or masked: anything non-canonical is an
+/// error.
+pub fn decode_egress_networks(mut encoded: &[u8]) -> Result<Vec<EgressNetwork>, CryptoError> {
+    let mut networks = Vec::new();
+    while !encoded.is_empty() {
+        let (network, len) = EgressNetwork::decode_prefix(encoded)?;
+        networks.push(network);
+        encoded = &encoded[len..];
+    }
+    validate_egress_networks(&networks)?;
+    Ok(networks)
+}
+
+fn egress_fields(
+    account_id: AccountId,
+    agent_id: AgentId,
+    at_ms: u64,
+    networks: &[EgressNetwork],
+) -> Result<[Vec<u8>; 4], CryptoError> {
+    Ok([
+        account_id.as_bytes().to_vec(),
+        agent_id.as_bytes().to_vec(),
+        at_ms.to_be_bytes().to_vec(),
+        encode_egress_networks(networks)?,
+    ])
+}
+
+/// Signs an agent's egress pin with the account identity (spec §13.13).
+/// The list must be canonical before anything is signed.
+pub fn sign_egress(
+    account: &IdentityKeyPair,
+    account_id: AccountId,
+    agent_id: AgentId,
+    at_ms: u64,
+    networks: &[EgressNetwork],
+) -> Result<Signature, CryptoError> {
+    let fields = egress_fields(account_id, agent_id, at_ms, networks)?;
+    sign::sign(account, LABEL_AGENT_EGRESS, &refs(&fields))
+}
+
+/// Verifies [`sign_egress`]. The list must be canonical before the
+/// signature is checked.
+pub fn verify_egress(
+    account: &PublicIdentity,
+    account_id: AccountId,
+    agent_id: AgentId,
+    at_ms: u64,
+    networks: &[EgressNetwork],
+    signature: &Signature,
+) -> Result<(), CryptoError> {
+    let fields = egress_fields(account_id, agent_id, at_ms, networks)?;
+    sign::verify(account, LABEL_AGENT_EGRESS, &refs(&fields), signature)
+}
+
 pub(crate) fn labels_tuple(ctx: &ProjectContext, agent: AgentId) -> Tuple {
     let mut tuple = Tuple::new(LABEL_GRANT_LABELS);
     tuple
@@ -759,6 +1034,8 @@ pub fn verify_secret_request_decision(
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -1088,5 +1365,289 @@ mod tests {
         // Another identity did not sign it.
         let other = IdentityKeyPair::generate();
         assert!(verify_pause(other.public(), &pause, &sig).is_err());
+    }
+
+    fn v4(text: &str) -> EgressNetwork {
+        text.parse().expect("valid IPv4 network")
+    }
+
+    fn v6(text: &str) -> EgressNetwork {
+        text.parse().expect("valid IPv6 network")
+    }
+
+    fn sixteen_networks() -> Vec<EgressNetwork> {
+        (0..16)
+            .map(|i| EgressNetwork::new_v4(Ipv4Addr::new(10, 0, i, 0), 24).expect("canonical"))
+            .collect()
+    }
+
+    #[test]
+    fn egress_networks_parse_display_encode_and_contain() {
+        let cases = [
+            (
+                "203.0.113.7/32",
+                vec![0x04, 203, 0, 113, 7, 32],
+                "203.0.113.7",
+                "203.0.113.8",
+            ),
+            (
+                "203.0.113.0/24",
+                vec![0x04, 203, 0, 113, 0, 24],
+                "203.0.113.7",
+                "203.0.114.1",
+            ),
+            (
+                "203.0.0.0/16",
+                vec![0x04, 203, 0, 0, 0, 16],
+                "203.0.255.255",
+                "203.1.0.1",
+            ),
+        ];
+        for (text, encoded, inside, outside) in cases {
+            let network: EgressNetwork = text.parse().expect("parses");
+            assert_eq!(network.to_string(), text);
+            assert_eq!(network.encode(), encoded);
+            assert_eq!(EgressNetwork::decode(&encoded), Ok(network));
+            assert!(network.contains(inside.parse().expect("inside")));
+            assert!(!network.contains(outside.parse().expect("outside")));
+        }
+
+        let v6_cases = [
+            ("2001:db8::1/128", "2001:db8::1", "2001:db8::2"),
+            ("2001:db8::/64", "2001:db8::ffff", "2001:db8:0:1::1"),
+            ("2001::/32", "2001:0:ffff::1", "2002::1"),
+        ];
+        for (text, inside, outside) in v6_cases {
+            let network: EgressNetwork = text.parse().expect("parses");
+            assert_eq!(network.to_string(), text);
+            assert_eq!(network.encode().len(), 18);
+            assert_eq!(EgressNetwork::decode(&network.encode()), Ok(network));
+            assert!(network.contains(inside.parse().expect("inside")));
+            assert!(!network.contains(outside.parse().expect("outside")));
+        }
+        assert!(!v4("203.0.113.0/24").contains("2001:db8::1".parse().unwrap()));
+        assert!(!v6("2001:db8::/64").contains("203.0.113.7".parse().unwrap()));
+    }
+
+    #[test]
+    fn egress_lists_are_canonical() {
+        assert_eq!(validate_egress_networks(&[]), Ok(()));
+        assert_eq!(encode_egress_networks(&[]), Ok(Vec::new()));
+        assert_eq!(decode_egress_networks(&[]), Ok(Vec::new()));
+
+        let sixteen = sixteen_networks();
+        assert_eq!(validate_egress_networks(&sixteen), Ok(()));
+        let encoded = encode_egress_networks(&sixteen).expect("encodes");
+        assert_eq!(decode_egress_networks(&encoded), Ok(sixteen.clone()));
+        let mut seventeen = sixteen.clone();
+        seventeen.push(EgressNetwork::new_v4(Ipv4Addr::new(10, 0, 16, 0), 24).unwrap());
+        assert!(matches!(
+            validate_egress_networks(&seventeen),
+            Err(CryptoError::Malformed("too many egress networks"))
+        ));
+
+        let unsorted = [v4("203.0.114.0/24"), v4("203.0.113.0/24")];
+        assert!(matches!(
+            validate_egress_networks(&unsorted),
+            Err(CryptoError::Malformed("egress networks are not sorted"))
+        ));
+        assert!(encode_egress_networks(&unsorted).is_err());
+        assert!(
+            decode_egress_networks(
+                &unsorted
+                    .iter()
+                    .flat_map(EgressNetwork::encode)
+                    .collect::<Vec<_>>()
+            )
+            .is_err()
+        );
+
+        let duplicated = [v4("203.0.113.0/24"), v4("203.0.113.0/24")];
+        assert!(matches!(
+            validate_egress_networks(&duplicated),
+            Err(CryptoError::Malformed("duplicate egress network"))
+        ));
+
+        // IPv4 entries sort before IPv6 entries by their family byte.
+        let mixed = [
+            v4("203.0.113.0/24"),
+            v4("203.0.113.7/32"),
+            v6("2001:db8::/64"),
+            v6("2001:db8::1/128"),
+        ];
+        assert_eq!(validate_egress_networks(&mixed), Ok(()));
+        assert!(validate_egress_networks(&[v6("2001:db8::/64"), v4("203.0.113.0/24"),]).is_err());
+    }
+
+    #[test]
+    fn egress_networks_reject_host_bits_and_bad_prefixes() {
+        for bad in [
+            "203.0.113.7/24",
+            "203.0.113.0/15",
+            "203.0.113.0/33",
+            "2001:db8::1/64",
+            "2001:db8::/31",
+            "2001:db8::/129",
+            "203.0.113.0",
+            "203.0.113.0/",
+            "203.0.113.0/+24",
+            "not-an-ip/24",
+        ] {
+            assert!(bad.parse::<EgressNetwork>().is_err(), "{bad}");
+        }
+        assert!(EgressNetwork::new_v4(Ipv4Addr::new(203, 0, 113, 7), 24).is_err());
+        assert!(EgressNetwork::new_v6("2001:db8::1".parse().unwrap(), 64).is_err());
+
+        // Binary decoding is just as strict: no masking, no truncation, no
+        // unknown family and no trailing byte.
+        assert!(EgressNetwork::decode(&[0x04, 203, 0, 113, 7, 24]).is_err());
+        assert!(EgressNetwork::decode(&[0x04, 203, 0, 113, 0]).is_err());
+        assert!(EgressNetwork::decode(&[0x05, 0, 0, 0, 0, 16]).is_err());
+        assert!(EgressNetwork::decode(&[0x04, 203, 0, 113, 0, 24, 0]).is_err());
+    }
+
+    #[test]
+    fn egress_signatures_verify_and_bind_every_field() {
+        let account = IdentityKeyPair::generate();
+        let account_id = AccountId::generate();
+        let agent_id = AgentId::generate();
+        let networks = [v4("203.0.113.0/24"), v6("2001:db8::/64")];
+        let at_ms = 1_800_000_000_000;
+        let sig = sign_egress(&account, account_id, agent_id, at_ms, &networks).expect("signs");
+        assert_eq!(
+            verify_egress(
+                account.public(),
+                account_id,
+                agent_id,
+                at_ms,
+                &networks,
+                &sig
+            ),
+            Ok(())
+        );
+
+        assert!(
+            verify_egress(
+                account.public(),
+                AccountId::generate(),
+                agent_id,
+                at_ms,
+                &networks,
+                &sig,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_egress(
+                account.public(),
+                account_id,
+                AgentId::generate(),
+                at_ms,
+                &networks,
+                &sig,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_egress(
+                account.public(),
+                account_id,
+                agent_id,
+                at_ms + 1,
+                &networks,
+                &sig,
+            )
+            .is_err()
+        );
+        assert!(verify_egress(account.public(), account_id, agent_id, at_ms, &[], &sig).is_err());
+        let mut bytes = sig.to_bytes();
+        bytes[10] ^= 1;
+        let tampered = Signature::from_bytes(bytes);
+        assert!(
+            verify_egress(
+                account.public(),
+                account_id,
+                agent_id,
+                at_ms,
+                &networks,
+                &tampered,
+            )
+            .is_err()
+        );
+        let other = IdentityKeyPair::generate();
+        assert!(
+            verify_egress(other.public(), account_id, agent_id, at_ms, &networks, &sig).is_err()
+        );
+
+        // The empty list is a valid signed pin removal.
+        let clear = sign_egress(&account, account_id, agent_id, at_ms + 1, &[]).expect("signs");
+        assert_eq!(
+            verify_egress(
+                account.public(),
+                account_id,
+                agent_id,
+                at_ms + 1,
+                &[],
+                &clear
+            ),
+            Ok(())
+        );
+
+        // Neither signing nor verification accepts a non-canonical list.
+        let unsorted = [networks[1], networks[0]];
+        assert!(sign_egress(&account, account_id, agent_id, at_ms, &unsorted).is_err());
+        assert!(
+            verify_egress(
+                account.public(),
+                account_id,
+                agent_id,
+                at_ms,
+                &unsorted,
+                &sig,
+            )
+            .is_err()
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn egress_network_proptest_roundtrips(
+            octets in proptest::prelude::any::<[u8; 4]>(),
+            prefix in 16u8..=32,
+        ) {
+            let host = 32 - prefix;
+            let value = u32::from_be_bytes(octets);
+            let masked = if host == 0 { value } else { (value >> host) << host };
+            let network = EgressNetwork::new_v4(Ipv4Addr::from(masked), prefix).expect("canonical");
+            prop_assert_eq!(network.to_string().parse::<EgressNetwork>(), Ok(network));
+            prop_assert_eq!(EgressNetwork::decode(&network.encode()), Ok(network));
+            prop_assert!(network.contains(IpAddr::V4(Ipv4Addr::from(masked))));
+        }
+
+        #[test]
+        fn egress_list_proptest_roundtrips(
+            mut networks in proptest::collection::vec(
+                (proptest::prelude::any::<[u8; 4]>(), 16u8..=32).prop_map(|(octets, prefix)| {
+                    let host = 32 - prefix;
+                    let value = u32::from_be_bytes(octets);
+                    let masked = if host == 0 { value } else { (value >> host) << host };
+                    EgressNetwork::new_v4(Ipv4Addr::from(masked), prefix).expect("canonical")
+                }),
+                0..=16,
+            ),
+        ) {
+            networks.sort();
+            networks.dedup();
+            let encoded = encode_egress_networks(&networks).expect("canonical list");
+            prop_assert_eq!(decode_egress_networks(&encoded), Ok(networks.clone()));
+            let account = IdentityKeyPair::generate();
+            let account_id = AccountId::generate();
+            let agent_id = AgentId::generate();
+            let signature = sign_egress(&account, account_id, agent_id, 1, &networks).expect("signs");
+            prop_assert_eq!(
+                verify_egress(account.public(), account_id, agent_id, 1, &networks, &signature),
+                Ok(())
+            );
+        }
     }
 }

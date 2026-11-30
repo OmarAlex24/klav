@@ -1,6 +1,6 @@
 # 0044 · The credential proxy's key at rest: an alarm for a new address, an egress address signed by the person, and the proxy's memory kept out of swap and core dumps
 
-- Status: Accepted (2026-11-18), not built. Omar approved the direction on 2026-11-18, before launch, as an amendment to ADR 0036: the alarm, the optional signed egress address and the memory measures («si, vamos con tus recomendados»). The same day he answered Q1–Q10 (the owner's decisions, below). His answer to Q2 adds two network profiles per proxy, an alert profile (the default) and a strict one (§2.5); his answer to Q10 makes a strict network lapse after 90 days unseen, as an alert one does (§2.6). §11 lists what this ADR chose on its own so he can overturn it
+- Status: Accepted (2026-11-18), layer 4 built (2026-11-29); layers 1–3, 5 and 6 not built. Omar approved the direction on 2026-11-18, before launch, as an amendment to ADR 0036: the alarm, the optional signed egress address and the memory measures («si, vamos con tus recomendados»). The same day he answered Q1–Q10 (the owner's decisions, below). His answer to Q2 adds two network profiles per proxy, an alert profile (the default) and a strict one (§2.5); his answer to Q10 makes a strict network lapse after 90 days unseen, as an alert one does (§2.6). On 2026-11-29 he amended Q4: trusted-host egress pinning covers sandbox issuers as well as credential proxies (the Q4 note below). §11 lists what this ADR chose on its own so he can overturn it
 - Date: 2026-11-18
 - Amends: [ADR 0036](0036-sandboxes-de-agentes.md) §2 and §11 (dated notes there). Nothing in ADR 0036 is reversed: the proxy is still an agent with a key that lives where it runs
 - Leaves to the second ADR (deployed services): what [ADR 0038](0038-deployed-services.md) keeps in the proxy's memory and lets through during a pause (§12)
@@ -708,6 +708,7 @@ Each listed its options; the first one was the recommendation. Omar's answer is 
   - (b) Every agent from the start.
   - (c) Proxies, plus every agent the person marks as running on a server.
   - **Answered: (a).**
+  - **Amendment (2026-11-29):** Omar confirmed that trusted-host egress pinning also covers **sandbox issuers**, not only credential proxies. A trusted T3/Sentinel host running an issuer is pinned like a proxy, so starting a sandbox does not ask for Touch ID every time; Touch ID is asked when the host's IP or network changes. Layer 4 (`egress-format`) is built.
 - **Q5. What the phone says.**
   - (a) **Neutral, with no name in the payload.** "New network for a proxy" / "One of your proxies was used from a network it hadn't used before. Open Klav to check it." The Spanish is written natively in the iOS layer, along the lines of «Un proxy se conectó desde una red nueva». *Recommended:* it keeps the rule that pushes carry no text, and it doesn't cry theft for a router change.
   - (b) Alarming: "Your proxy's key may have been copied".
