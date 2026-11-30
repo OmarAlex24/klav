@@ -59,6 +59,10 @@ protocol MacEngine: VaultEngine {
     // revocations, signed with the account and without Touch ID (E2.3).
     func sandboxListChecked(allProxies: Bool) throws -> SandboxListCheckedInfo
     func revokeSandbox(proxyId: String, sandboxId: String) throws -> SandboxRevokeInfo
+    // A sandbox's secret request (ADR 0053 §3.3, T297): «Don't let
+    // <issuer>'s sandboxes ask again», with Touch ID in klavd or the
+    // master password. «Stop this sandbox» is `revokeSandbox`.
+    func stopIssuerSecretRequestsWithPassword(id: String, password: String?) throws -> Bool
     func revokeAllSandboxes(proxyId: String) throws -> SandboxRevokeInfo
     // The MCP gateway (ADR 0049 §3, §9): Development › MCP servers, and
     // the account's switch, turned on after «update every device first»

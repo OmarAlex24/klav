@@ -935,16 +935,50 @@ final class MacModel: ObservableObject, RequestsModel {
                 saved.value = try engine.fulfillSecretRequestWithPassword(id: id, input: input, password: password)
             } done: { [weak self] in
                 self?.secretRequests.removeAll { $0.id == id }
-                self?.show(Toast(text: String(localized: "Saved to Klav.")))
+                let text = saved.value.map { SandboxRequestWords.saved(card, output: $0, attachAsked: input.attachSandbox) }
+                self?.show(Toast(text: text ?? String(localized: "Saved to Klav.")))
             }
             guard let output = saved.value else { throw RequestError.notConfirmed }
             return output
         }
         let output = try await run { try $0.fulfillSecretRequest(id: id, input: input) }
         secretRequests.removeAll { $0.id == id }
-        show(Toast(text: String(localized: "Saved to Klav.")))
+        show(Toast(text: SandboxRequestWords.saved(card, output: output, attachAsked: input.attachSandbox)))
         changed()
         return output
+    }
+
+    /// The card's «Stop this sandbox» (ADR 0053 §3.3, T297): the person's
+    /// revocation of ADR 0036 E2.3, signed by `klavd` without Touch ID. The
+    /// proxy is the card's agent.
+    func stopSandbox(_ card: SecretRequestItem) async throws -> String {
+        guard SandboxRequestWords.canStop(card), let sandboxId = card.sandboxId else {
+            throw KlavError.Invalid(message: "this request names no live sandbox")
+        }
+        let proxyId = card.agentId
+        let outcome = try await run { try $0.revokeSandbox(proxyId: proxyId, sandboxId: sandboxId) }
+        // The server expires the sandbox's pending requests with it, so the
+        // card may leave the list: the outcome goes in a toast.
+        let said = SandboxRequestWords.stopped(outcome)
+        show(Toast(text: said))
+        changed()
+        return said
+    }
+
+    /// The card's «Don't let <issuer>'s sandboxes ask again» (T297):
+    /// `klavd` takes the issuer from the verified log, asks for Touch ID
+    /// (or the master password) and signs the proxy's grant again with the
+    /// issuer's opt-in off.
+    func stopIssuerSecretRequests(_ card: SecretRequestItem) async throws {
+        guard SandboxRequestWords.canStopIssuer(card) else {
+            throw KlavError.Invalid(message: "this request names no sandbox issuer")
+        }
+        let id = card.id
+        try await withPresenceResult(SandboxRequestWords.stopIssuerReason) { engine, password in
+            try engine.stopIssuerSecretRequestsWithPassword(id: id, password: password)
+        } done: { [weak self] complete in
+            self?.show(Toast(text: SandboxRequestWords.stoppedIssuer(card, complete: complete)))
+        }
     }
 
     /// Denies a pending secret request with a signed decision.

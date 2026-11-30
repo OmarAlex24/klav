@@ -1082,9 +1082,47 @@ final class AppModel: ObservableObject {
         }
         secretRequests.removeAll { $0.id == id }
         generation += 1
-        show(Toast(text: String(localized: "Saved to Klav.")))
+        show(Toast(text: SandboxRequestWords.saved(card, output: output, attachAsked: input.attachSandbox)))
         await loadRequests()
         return output
+    }
+
+    /// The card's «Stop this sandbox» (ADR 0053 §3.3, T297): the person's
+    /// revocation of ADR 0036 E2.3, signed with the account and without
+    /// Face ID, since it only takes access away. The proxy is the card's
+    /// agent.
+    func stopSandbox(_ card: SecretRequestItem) async throws -> String {
+        guard let service else { throw KlavError.Locked }
+        guard SandboxRequestWords.canStop(card), let sandboxId = card.sandboxId else {
+            throw KlavError.Invalid(message: "this request names no live sandbox")
+        }
+        let proxyId = card.agentId
+        let outcome = try await service.run { core, _ in
+            try core.revokeSandbox(proxyId: proxyId, sandboxId: sandboxId)
+        }
+        // The server expires the sandbox's pending requests with it, so the
+        // card may leave the list: the outcome goes in a toast.
+        let said = SandboxRequestWords.stopped(outcome)
+        show(Toast(text: said))
+        await loadRequests()
+        return said
+    }
+
+    /// The card's «Don't let <issuer>'s sandboxes ask again» (T297): after
+    /// Face ID, signs the proxy's grant again with the issuer's opt-in off.
+    /// The issuer comes from the verified log, in `klav-ffi`.
+    func stopIssuerSecretRequests(_ card: SecretRequestItem) async throws {
+        guard let service else { throw KlavError.Locked }
+        guard SandboxRequestWords.canStopIssuer(card) else {
+            throw KlavError.Invalid(message: "this request names no sandbox issuer")
+        }
+        guard await confirmPresence(SandboxRequestWords.stopIssuerReason) else {
+            throw RequestError.notConfirmed
+        }
+        let id = card.id
+        let complete = try await service.run { core, _ in try core.stopIssuerSecretRequests(id: id) }
+        show(Toast(text: SandboxRequestWords.stoppedIssuer(card, complete: complete)))
+        await loadRequests()
     }
 
     /// Denies a pending secret request with a signed decision.

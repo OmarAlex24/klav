@@ -138,15 +138,23 @@ struct Wordmark: View {
 /// A small mark in cobalt before a line about an agent ("■ New agent").
 struct AgentMark: View {
     let text: Text
+    var lines = 2
 
     init(text: LocalizedStringKey) { self.text = Text(text) }
+    /// Words already in the interface's language and already cut short (a
+    /// sandbox's header, whose label and issuer are 64 characters at most),
+    /// so «according to the proxy» is never cut off (risk 123).
+    init(verbatim: String) {
+        self.text = Text(verbatim: verbatim)
+        self.lines = 5
+    }
 
     var body: some View {
         HStack(spacing: 7) {
             Rectangle().fill(Palette.cobalto).frame(width: 7, height: 7)
             // The agent chose its name: two lines at most, whatever it is.
             text.font(.ui(13, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.cobalto)
-                .lineLimit(2)
+                .lineLimit(lines)
                 .truncationMode(.tail)
         }
         .accessibilityElement(children: .combine)

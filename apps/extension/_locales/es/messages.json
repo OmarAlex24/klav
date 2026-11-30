@@ -1638,6 +1638,36 @@
   "sr_save": {
     "message": "Guardar en Klav"
   },
+  "sr_sandbox_badge": {
+    "message": "Desde un sandbox"
+  },
+  "sr_sandbox_asks": {
+    "message": "«$1» (un sandbox que inició $2, según el proxy) te pide un secreto"
+  },
+  "sr_sandbox_asks_no_issuer": {
+    "message": "«$1» (un sandbox, según el proxy) te pide un secreto"
+  },
+  "sr_sandbox_asks_unknown": {
+    "message": "Un sandbox de $1 te pide un secreto"
+  },
+  "sr_sandbox_issuer_id": {
+    "message": "emisor $1"
+  },
+  "sr_sandbox_agent": {
+    "message": "el agente del sandbox"
+  },
+  "sr_sandbox_reason": {
+    "message": "«$1» (según el agente)"
+  },
+  "sr_sandbox_ended": {
+    "message": "Este sandbox ya terminó. Puedes guardar el elemento igual, pero él ya no podrá usarlo."
+  },
+  "sr_sandbox_proxy_note": {
+    "message": "El sandbox también propone el perfil de proxy «$1» ($2). Desde aquí solo se guarda el elemento: para concederlo al proxy, o dejar que este sandbox lo use desde ya, abre la solicitud en Klav en tu Mac o iPhone, o en la CLI."
+  },
+  "sr_sandbox_proxy_taken": {
+    "message": "Tu proxy ya tiene un perfil llamado «$1», así que un sandbox no puede usar ese nombre: se concedería como «$2»."
+  },
   "presence_title": {
     "message": "Confirma que eres tú"
   },

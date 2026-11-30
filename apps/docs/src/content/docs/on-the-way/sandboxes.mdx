@@ -133,7 +133,7 @@ An agent inside a sandbox can't see your vault, so it doesn't know which service
 - **It shows what this sandbox was given.** Its `sandbox_info` tool lists the sandbox's profiles: each one's local URL, the host it reaches, the rules you signed (which methods, paths, MCP tools and SQL statements go through, ask you first, or are refused), the Postgres URLs (with no password) and the command that adds each remote MCP server to Claude Code or Codex.
 - **Nothing else of your vault.** No item names, no other profiles of the proxy, no other sandboxes. It can't search or read your vault.
 - **It sets itself up.** When your proxy supports it, the setup lines `klav sandbox start` prints add two more, which register the tool in Claude Code and Codex with their own commands, as `klav-sandbox`. Klav never edits their settings files.
-- **Not ready yet:** the Boat sandbox image with this version, and the hand test from a Boat sandbox. Asking you for a missing API key from inside a sandbox comes next.
+- **Not ready yet:** the Boat sandbox image with this version, and the hand test from a Boat sandbox. Asking you for a missing API key from inside a sandbox comes next: the card that shows such a request, marked "From a sandbox" with the sandbox's name and who started it, is ready on the Mac, the iPhone and the extension, but sandboxes can't send one yet.
 
 ## What it won't solve
 

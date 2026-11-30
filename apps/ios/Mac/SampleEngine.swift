@@ -22,13 +22,19 @@ import Foundation
 /// has the account's MCP gateway off with an own proxy (the warning first)
 /// or with this Mac alone (no warning, ADR 0049 amendment of 2026-11-27).
 /// `-KlavSampleCloud on|unverified|lost`: Klav Cloud's proxy (ADR 0051).
+/// `-KlavSampleSandboxRequest YES` adds three secret requests from
+/// sandboxes (ADR 0053 §3.3): one that may attach, one whose profile name
+/// is taken, and one whose sandbox ended (`SandboxRequestSamples`).
 final class SampleEngine: MacEngine, @unchecked Sendable {
     private let mutex = NSLock()
     private var unlocked: Bool
     private var loggedIn: Bool
     private var approvalList: [ApprovalItem]
     private var taskList: [TaskItem]
-    private var secretRequestList: [SecretRequestItem] = []
+    private var secretRequestList: [SecretRequestItem] = UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest")
+        ? SandboxRequestSamples.cards(now: SampleEngine.now) : []
+    /// The issuers whose opt-in a card turned off (ADR 0053 T297).
+    private(set) var issuerSecretRequestsOff: [String] = []
     /// The account's MCP gateway switch (ADR 0049 §9).
     var mcpGatewayOn = !["off", "off-alone"].contains(UserDefaults.standard.string(forKey: "KlavSampleMcp"))
     /// The account has another device or its own proxy, so turning the
@@ -960,6 +966,24 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func secretRequests() throws -> [SecretRequestItem] { try locked { secretRequestList } }
 
+    /// The sandbox requests of `SandboxRequestSamples`, for the tests.
+    func showSandboxRequests() {
+        mutex.lock()
+        defer { mutex.unlock() }
+        secretRequestList = SandboxRequestSamples.cards(now: Self.now)
+    }
+
+    func stopIssuerSecretRequestsWithPassword(id: String, password: String?) throws -> Bool {
+        try presence(true, password)
+        return try locked {
+            guard let card = secretRequestList.first(where: { $0.id == id }), let issuer = card.sandboxIssuerId else {
+                throw KlavError.NotFound(message: id)
+            }
+            issuerSecretRequestsOff.append(issuer)
+            return true
+        }
+    }
+
     func fulfillSecretRequest(id: String, input: SecretRequestFulfillInput) throws -> SecretRequestFulfillOutput {
         try fulfillSecretRequestWithPassword(id: id, input: input, password: nil)
     }
@@ -970,6 +994,14 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         return try locked {
             guard let index = secretRequestList.firstIndex(where: { $0.id == id }) else {
                 throw KlavError.NotFound(message: id)
+            }
+            let asked = secretRequestList[index]
+            // What klav-client refuses before anything is saved (ADR 0053 Q6, Q7).
+            if input.attachSandbox && !(input.grantProxy && asked.attachAvailable && asked.sandboxLive) {
+                throw KlavError.Invalid(message: "this request can't attach a profile to its sandbox")
+            }
+            if asked.proxyProfileTaken, let name = input.proxyProfile, name == asked.proxyProposal?.profile {
+                throw KlavError.Invalid(message: "a sandbox can't propose a profile name the proxy already has")
             }
             var card = secretRequestList.remove(at: index)
             card.status = "fulfilled"
@@ -999,13 +1031,24 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 trashed: false,
                 confirmedUrls: input.urls ?? []
             )
+            let profile = input.grantProxy ? (input.proxyProfile ?? SandboxRequestWords.profileToGrant(card)) : nil
+            let attached = input.attachSandbox ? card.sandboxId : nil
+            if let attached, let profile {
+                var list = currentSandboxes()
+                list.sandboxes = list.sandboxes.map { s in
+                    var s = s
+                    if s.sandboxId == attached { s.attachedProfiles.append(profile) }
+                    return s
+                }
+                sandboxState = list
+            }
             return SecretRequestFulfillOutput(
                 card: card,
                 item: item,
-                inGrant: true,
-                proxyProfile: input.grantProxy ? card.proxyProposal?.profile : nil,
+                inGrant: !card.fromSandbox,
+                proxyProfile: profile,
                 proxyWarnings: [],
-                attachedSandbox: nil
+                attachedSandbox: attached
             )
         }
     }
@@ -1759,6 +1802,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             if revokeNotApplied { return .notApplied(scope: sandboxId, laterMs: at + 4 * 60_000) }
             let ids = markRevoking(at: at) { $0.proxyId == proxyId && $0.sandboxId == sandboxId }
             guard !ids.isEmpty else { throw KlavError.NotFound(message: "sandbox") }
+            // The server expires its pending requests in the same
+            // transaction (ADR 0053 §3.2): their cards leave the list.
+            secretRequestList.removeAll { $0.sandboxId == sandboxId }
             return .revoked(scope: sandboxId, atMs: at, sandboxIds: ids)
         }
     }
@@ -1831,11 +1877,12 @@ enum SandboxSamples {
                     issuerName: String? = "t3code", profiles: [String] = ["northflank"],
                     issued: Int64, expires: Int64, claimed: Int64? = nil,
                     status: SandboxStatusInfo, end: SandboxEndInfo? = nil, ended: Int64? = nil,
-                    revoked: Int64? = nil, connected: Bool? = nil, seen: Int64? = nil) -> SandboxInfo {
+                    revoked: Int64? = nil, connected: Bool? = nil, seen: Int64? = nil,
+                    attached: [String] = []) -> SandboxInfo {
         SandboxInfo(sandboxId: id, proxyId: proxy, issuerId: issuer, issuerName: issuerName, label: label,
                     profiles: profiles, issuedMs: issued, expiresMs: expires, claimedMs: claimed, status: status,
                     endReason: end, endedMs: ended, revokedByPersonMs: revoked, connected: connected,
-                    lastSeenMs: seen, attachedProfiles: [])
+                    lastSeenMs: seen, attachedProfiles: attached)
     }
 
     static func proxyInfo(now: Int64, paused: Bool = false, sentAgo: Int64? = 2 * 60_000, quiet: Bool = false,
@@ -1872,7 +1919,8 @@ enum SandboxSamples {
                 claimed: now - 2 * h - 29 * m, status: .ended, end: .stop, ended: now - 2 * h),
             row("8b9c0d1e-2f3a-4b4c-5d6e-7f8a9b0c1d2e", "fix-flaky-tests", issuer: runner.issuer,
                 issuerName: runner.name, profiles: ["railway"], issued: now - 2 * h, expires: now + 4 * h,
-                claimed: now - 2 * h + m, status: .active, connected: false, seen: now - 20 * m),
+                claimed: now - 2 * h + m, status: .active, connected: false, seen: now - 20 * m,
+                attached: UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest") ? ["sentry"] : []),
             row("9c0d1e2f-3a4b-4c5d-6e7f-8a9b0c1d2e3f", "chat-117", profiles: ["maple"], issued: now - 90 * m,
                 expires: now + 4 * h, claimed: now - 89 * m, status: .revoking, revoked: now - 4 * m),
             row("ad1e2f3a-4b5c-4d6e-7f8a-9b0c1d2e3f4a", "chat-123", profiles: ["northflank", "maple"],
@@ -2480,6 +2528,57 @@ enum SampleCloud {
                         entitled: true, replacesOwn: false, reason: reason, message: "m", agentId: "6f1c",
                         version: nil, commit: nil, arch: nil, imageStatus: nil, pcr0: nil, pcr1: nil, pcr2: nil,
                         manifestSeq: 7, channel: nil, checkedAtMs: 0, credentials: 1)
+    }
+}
+#endif
+
+#if DEBUG
+/// Secret requests a credential proxy raised for its sandboxes (ADR 0053
+/// §3.3), as `klav-ffi` hands them to the card: from the sample's own
+/// sandboxes (`SandboxSamples`), so «Stop this sandbox» finds them.
+enum SandboxRequestSamples {
+    static let live = "ad1e2f3a-4b5c-4d6e-7f8a-9b0c1d2e3f4a"      // chat-123, t3code
+    static let runnerSandbox = "8b9c0d1e-2f3a-4b4c-5d6e-7f8a9b0c1d2e"  // fix-flaky-tests, boat-runner
+    static let ended = "5e6f7a8b-9c0d-4e1f-2a3b-4c5d6e7f8a9b"     // chat-109, stopped by the person
+
+    static func proposal(_ profile: String, upstream: String) -> SecretRequestProxyProposalItem {
+        SecretRequestProxyProposalItem(preset: nil, profile: profile, upstream: upstream, header: "Authorization",
+                                       prefix: "Bearer ", methods: ["GET", "POST"], askMethods: ["DELETE"],
+                                       pathPrefixes: ["/v1/"], ratePerMinute: 60)
+    }
+
+    static func card(_ id: String, sandbox: String, label: String, issuer: String, issuerName: String,
+                     live: Bool, title: String, reason: String, proxy: SecretRequestProxyProposalItem,
+                     taken: Bool = false, suggested: String? = nil, keeping: [String] = [],
+                     attach: Bool, now: Int64) -> SecretRequestItem {
+        SecretRequestItem(
+            id: id, status: "pending", agentId: SandboxSamples.proxy, agent: "proxy-fly", mode: "create",
+            targetItemId: nil, targetReference: nil, targetTitle: nil, targetKind: nil, reason: reason,
+            createdAt: now - 2 * 60_000, expiresAt: now + 13 * 60_000, decidedAt: nil,
+            proposalDigest: "d-\(id)", proposalError: nil, kind: "api_key", title: title, vaultId: nil, projectId: nil,
+            field: "api_key", placeholder: "sk-…", setupUrl: nil, baseUrl: nil, urls: [], notes: nil,
+            proxyProposal: proxy, agentProjects: [], fromSandbox: true, sandboxId: sandbox, sandboxLabel: label,
+            sandboxIssuerId: issuer, sandboxIssuer: issuerName, sandboxLive: live,
+            sandboxExpiresAt: now + 5 * 3_600_000, proxyProfileTaken: taken, proxyProfileSuggested: suggested,
+            proxyIssuersKeeping: keeping, attachAvailable: attach)
+    }
+
+    static func cards(now: Int64) -> [SecretRequestItem] {
+        [
+            card("sr-sandbox-openai", sandbox: live, label: "chat-123", issuer: SandboxSamples.t3code,
+                 issuerName: "t3code", live: true, title: "OpenAI",
+                 reason: "The eval script needs an OpenAI key and this sandbox has none.",
+                 proxy: proposal("openai", upstream: "api.openai.com"), attach: true, now: now),
+            card("sr-sandbox-railway", sandbox: runnerSandbox, label: "fix-flaky-tests", issuer: SandboxSamples.runner,
+                 issuerName: "boat-runner", live: true, title: "Railway (staging)",
+                 reason: "Deploying the fix to staging needs a Railway token.",
+                 proxy: proposal("railway", upstream: "backboard.railway.com"), taken: true,
+                 suggested: "railway-2", keeping: ["boat-runner"], attach: true, now: now),
+            card("sr-sandbox-ended", sandbox: ended, label: "chat-109", issuer: SandboxSamples.t3code,
+                 issuerName: "t3code", live: false, title: "Northflank",
+                 reason: "The deploy step needs a Northflank token.",
+                 proxy: proposal("northflank-ci", upstream: "api.northflank.com"), attach: false, now: now),
+        ]
     }
 }
 #endif
