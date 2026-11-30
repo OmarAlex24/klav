@@ -66,6 +66,7 @@ extension TopologyKind {
     var icon: Icon {
         switch self {
         case .vault: return .safe
+        case .syncServer: return .server
         case .cloudProxy: return .lock
         case .ownProxy, .localProxy, .gateway: return .server
         case .direct, .client: return .plug
@@ -84,6 +85,8 @@ struct TopologyMapView: View {
     var share: (() -> Void)?
 
     @State private var query = ""
+    /// The node whose trust boundary the inspector shows.
+    @State private var selectedId: String?
     /// The zoom the person chose; until then, the one that fits the width.
     @State private var chosenZoom: CGFloat?
     @FocusState private var searching: Bool
@@ -93,6 +96,7 @@ struct TopologyMapView: View {
 
     var body: some View {
         let found = graph.matches(query)
+        let selected = selectedId.flatMap { graph.node($0) }
         VStack(spacing: 0) {
             searchBar(found)
             Rule()
@@ -115,8 +119,18 @@ struct TopologyMapView: View {
                 }
             }
             .frame(minHeight: 260)
+            if let selected, let summary = selected.trustSummary {
+                Rule()
+                TrustBar(node: selected, summary: summary,
+                         open: selected.opens == nil ? nil : { open(selected) },
+                         close: { selectedId = nil })
+                    .transition(.opacity)
+            }
             Rule()
             footer
+        }
+        .onChange(of: graph.nodes) { _, nodes in
+            if let selectedId, !nodes.contains(where: { $0.id == selectedId }) { self.selectedId = nil }
         }
         .background(Palette.papel)
         .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
@@ -210,7 +224,8 @@ struct TopologyMapView: View {
 
             ForEach(graph.nodes) { node in
                 if let frame = layout.frames[node.id] {
-                    NodeView(node: node, links: graph.links(of: node.id)) { open(node) }
+                    NodeView(node: node, links: graph.links(of: node.id), selected: selectedId == node.id,
+                             select: { select(node) }, open: { open(node) })
                         .frame(width: frame.width, height: frame.height)
                         .opacity(lit(node.id) ? 1 : 0.3)
                         .position(x: frame.midX, y: frame.midY)
@@ -222,6 +237,10 @@ struct TopologyMapView: View {
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func select(_ node: TopologyNode) {
+        if reduceMotion { selectedId = node.id } else { withAnimation(.easeOut(duration: 0.14)) { selectedId = node.id } }
     }
 
     /// One label per source and word: a fan of «MCP» wires says it once.
@@ -318,18 +337,27 @@ struct TopologyMapView: View {
 private struct NodeView: View {
     let node: TopologyNode
     let links: [String]
-    let action: () -> Void
+    let selected: Bool
+    let select: () -> Void
+    let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
+        Button(action: node.trustSummary == nil ? open : select) {
             HStack(spacing: 9) {
                 ZStack(alignment: .bottomTrailing) {
-                    IconView(icon: node.kind.icon, size: 14)
-                        .foregroundStyle(Palette.tinta)
-                        .frame(width: 26, height: 26)
-                        .background(Palette.niebla)
-                        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                    Group {
+                        if node.kind == .syncServer {
+                            Image(systemName: "lock.icloud")
+                                .font(.system(size: 13, weight: .regular))
+                        } else {
+                            IconView(icon: node.kind.icon, size: 14)
+                        }
+                    }
+                    .foregroundStyle(Palette.tinta)
+                    .frame(width: 26, height: 26)
+                    .background(Palette.niebla)
+                    .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
                     StatusMark(status: node.status).offset(x: 3, y: 3)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -355,6 +383,7 @@ private struct NodeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .highPriorityGesture(TapGesture(count: 2).onEnded { open() })
         .onHover { hovering = $0 }
         .help(Text(verbatim: [node.title, node.detail, node.note].compactMap { $0 }.joined(separator: " · ")))
         .accessibilityElement(children: .ignore)
@@ -362,15 +391,68 @@ private struct NodeView: View {
         .accessibilityValue(links.isEmpty ? Text(verbatim: "")
                             : Text(verbatim: String(localized: "Linked to \(ListFormatter.localizedString(byJoining: links))")))
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { action() }
+        .accessibilityAction {
+            if node.trustSummary == nil { open() } else { select() }
+        }
     }
 
     private var border: Color {
         switch node.status {
         case .attention: return Palette.rojo
-        case .active where node.kind == .vault: return Palette.tinta
-        default: return hovering ? Palette.cruz : Palette.linea
+        default:
+            if selected { return Palette.cobalto }
+            if node.status == .active, node.kind == .vault { return Palette.tinta }
+            return hovering ? Palette.cruz : Palette.linea
         }
+    }
+}
+
+/// The selected node's trust boundary: concise, fixed text, with the way
+/// to open its section kept explicit instead of hidden behind a second click.
+private struct TrustBar: View {
+    let node: TopologyNode
+    let summary: String
+    let open: (() -> Void)?
+    let close: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Group {
+                if node.kind == .syncServer {
+                    Image(systemName: "lock.icloud").font(.system(size: 13, weight: .regular))
+                } else {
+                    IconView(icon: node.kind.icon, size: 14)
+                }
+            }
+            .foregroundStyle(node.status == .attention ? Palette.rojo : Palette.cobalto)
+            .frame(width: 24, height: 24)
+            .background(Palette.papel)
+            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(verbatim: node.title).font(.ui(12.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
+                    Text(verbatim: node.status.word).font(.ui(10.5, .medium)).foregroundStyle(node.status.color).lineLimit(1)
+                }
+                Text(verbatim: summary)
+                    .font(.ui(11.5)).foregroundStyle(Palette.gris)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if let open {
+                SmallAction(title: "Open", label: String(localized: "Open \(node.title)"), action: open).fixedSize()
+            }
+            Button(action: close) {
+                IconView(icon: .close, size: 10).foregroundStyle(Palette.gris)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Close the node details"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Palette.niebla)
+        .accessibilityElement(children: .contain)
     }
 }
 

@@ -21,11 +21,12 @@ final class TopologyMapTests: XCTestCase {
         board(SandboxSamples.list(scenario, now: now))
     }
 
-    private func own(pending: Bool = false, credentials: [ProxyCredentialRowInfo]? = nil) -> CredentialProxyInfo {
+    private func own(pending: Bool = false, credentials: [ProxyCredentialRowInfo]? = nil,
+                     issuers: [ProxyIssuerRowInfo] = []) -> CredentialProxyInfo {
         CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "proxy-fly", pending: pending,
                             canShare: true,
                             credentials: credentials ?? [SampleCredentialProxy.northflank, SampleCredentialProxy.maple],
-                            hosted: SampleCloud.notUsed())
+                            issuers: issuers, hosted: SampleCloud.notUsed())
     }
 
     private func cloud(_ hosted: HostedProxyInfo, pending: Bool = false, canShare: Bool = true) -> CredentialProxyInfo {
@@ -93,8 +94,8 @@ final class TopologyMapTests: XCTestCase {
         let node = try XCTUnwrap(graph.node("proxy.cloud"))
         XCTAssertEqual(node.column, 1)
         XCTAssertEqual(node.status, .active)
-        XCTAssertEqual(node.detail, "Attested · PCR0–2")
-        XCTAssertEqual(node.note, "Enclave · 1 credential")
+        XCTAssertEqual(node.detail, "AWS Nitro Enclave · Attested")
+        XCTAssertEqual(node.note, "1 credential")
         XCTAssertTrue(node.shares, "«+» opens «Share a credential…» on the account's proxy")
         XCTAssertEqual(node.opens, .sandboxes)
         let wire = try XCTUnwrap(graph.edges.first { $0.from == "vault" && $0.to == "proxy.cloud" })
@@ -102,6 +103,33 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(wire.status, .active)
         XCTAssertEqual(graph.attention, 0)
         XCTAssertNil(graph.attentionLine)
+    }
+
+    func testKlavCloudSyncServerShowsTheZeroKnowledgeBoundary() throws {
+        let hosted = SampleCloud.verified(agent: cloudAgent, credentials: 1)
+        let input = TopologyInput(proxy: cloud(hosted), hosted: hosted, serverUrl: "https://api.klav.dev")
+        let graph = TopologyBuilder.graph(.overview, input)
+        XCTAssertEqual(graph.columns.first, "Vault & sync")
+        let sync = try XCTUnwrap(graph.node("sync.server"))
+        XCTAssertEqual(sync.column, 0)
+        XCTAssertEqual(sync.title, "Klav Cloud Sync")
+        XCTAssertEqual(sync.detail, "api.klav.dev")
+        XCTAssertEqual(sync.note, "E2E encrypted · zero-knowledge")
+        XCTAssertEqual(sync.status, .active)
+        XCTAssertNotNil(sync.trustSummary)
+        let wire = try XCTUnwrap(graph.edges.first { $0.from == "vault" && $0.to == "sync.server" })
+        XCTAssertEqual(wire.label, "E2E encrypted")
+        XCTAssertEqual(wire.status, .active)
+    }
+
+    func testSelfHostedSyncServerUsesItsHostAndStaysOptional() throws {
+        let graph = TopologyBuilder.graph(.overview, TopologyInput(serverUrl: "https://sync.example.com"))
+        let sync = try XCTUnwrap(graph.node("sync.server"))
+        XCTAssertEqual(sync.title, "Sync server")
+        XCTAssertEqual(sync.detail, "sync.example.com")
+        XCTAssertEqual(sync.note, "E2E encrypted · zero-knowledge")
+        XCTAssertNil(TopologyBuilder.graph(.overview, TopologyInput()).node("sync.server"),
+                     "the map never invents a host")
     }
 
     func testOverviewWithKlavCloudPendingItsFirstCredential() throws {
@@ -352,6 +380,87 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(Set(layout.frames.keys), Set(graph.nodes.map(\.id)))
     }
 
+    private func issuerRow(profiles: [String], name: String = "t3code", agentId: String = SandboxSamples.t3code) -> ProxyIssuerRowInfo {
+        ProxyIssuerRowInfo(agentId: agentId, name: name, profiles: profiles,
+                           url: "tls://proxy.example:9443", maxTtlSecs: 28_800, maxLive: 3)
+    }
+
+    func testConfiguredIssuersAndUpstreamsRenderWithoutLiveSandboxes() throws {
+        let input = TopologyInput(proxy: own(issuers: [issuerRow(profiles: ["northflank"])]), board: board("empty"))
+        let graph = TopologyBuilder.graph(.sandboxes, input)
+        let issuerId = "issuer.proxy.own.\(SandboxSamples.t3code)"
+        let issuer = try XCTUnwrap(graph.node(issuerId))
+        XCTAssertEqual(issuer.title, "t3code")
+        XCTAssertEqual(issuer.detail, "Configured issuer")
+        XCTAssertEqual(issuer.note, "northflank")
+        XCTAssertEqual(issuer.status, .standby)
+        XCTAssertEqual(graph.edges.first { $0.from == "proxy.own" && $0.to == issuerId }?.status, .standby)
+        XCTAssertEqual(graph.node("sandboxes.none")?.status, .standby)
+        XCTAssertTrue(graph.edges.contains { $0.from == issuerId && $0.to == "sandboxes.none" })
+
+        let upstream = try XCTUnwrap(graph.node("upstream.api.northflank.com"))
+        XCTAssertEqual(upstream.status, .standby)
+        XCTAssertEqual(graph.node("upstream.api.maple.dev")?.status, .standby)
+        XCTAssertTrue(graph.edges.contains { $0.from == issuerId && $0.to == upstream.id },
+                      "the issuer that may use the profile owns the standby path")
+        XCTAssertTrue(graph.edges.contains { $0.from == "proxy.own" && $0.to == "upstream.api.maple.dev" },
+                      "a profile no issuer may use yet still hangs from the account proxy")
+        XCTAssertEqual(graph.summary, "1 proxy, 1 issuer, 0 live sandboxes")
+    }
+
+    func testConfiguredUpstreamsFallBackToTheProxyWhenNoIssuerMayUseThem() throws {
+        let hosted = SampleCloud.verified(agent: cloudAgent, credentials: 1)
+        var proxy = cloud(hosted)
+        proxy.issuers = []
+        let graph = TopologyBuilder.sandboxes(TopologyInput(proxy: proxy, hosted: hosted, board: board(list(proxy: cloudAgent, []))))
+        let upstream = try XCTUnwrap(graph.nodes.first { $0.kind == .upstream })
+        XCTAssertEqual(upstream.status, .standby)
+        XCTAssertTrue(graph.edges.contains { $0.from == "proxy.cloud" && $0.to == upstream.id })
+    }
+
+    func testLiveSandboxesMergeIntoConfiguredIssuersAndUpstreams() throws {
+        let live = row("s1", "chat-1", proxy: SandboxSamples.proxy, profiles: ["northflank"])
+        let input = TopologyInput(proxy: own(issuers: [issuerRow(profiles: ["northflank"])]),
+                                  board: board(list(proxy: SandboxSamples.proxy, [live])))
+        let graph = TopologyBuilder.graph(.sandboxes, input)
+        let issuerId = "issuer.proxy.own.\(SandboxSamples.t3code)"
+        XCTAssertEqual(graph.nodes.filter { $0.id == issuerId }.count, 1)
+        XCTAssertEqual(graph.node(issuerId)?.status, .active)
+        XCTAssertEqual(graph.nodes.filter { $0.id == "upstream.api.northflank.com" }.count, 1)
+        XCTAssertEqual(graph.node("upstream.api.northflank.com")?.status, .active)
+        XCTAssertTrue(graph.edges.contains { $0.from == "sandbox.s1" && $0.to == "upstream.api.northflank.com" })
+        XCTAssertTrue(graph.edges.contains { $0.from == issuerId && $0.to == "upstream.api.northflank.com" })
+    }
+
+    func testTrustSummariesCoverTheMapAndStayOutOfSearch() throws {
+        let hosted = SampleCloud.verified(agent: cloudAgent, credentials: 1)
+        let live = row("s1", "chat-1", proxy: cloudAgent, profiles: ["northflank"])
+        let input = TopologyInput(proxy: cloud(hosted), hosted: hosted, serverUrl: "https://api.klav.dev",
+                                  board: board(list(proxy: cloudAgent, [live])),
+                                  local: running(localInfo(id: localId), account: cloudAgent, cloud: true),
+                                  mcp: mcp(on: true),
+                                  clients: [TopologyClient(id: "claude-code", name: "Claude Code")], agents: 2)
+        var kinds: [TopologyKind] = []
+        for scope in [TopologyScope.overview, .sandboxes, .mcpServers] {
+            let graph = TopologyBuilder.graph(scope, input)
+            for node in graph.nodes where node.kind != .more {
+                XCTAssertNotNil(node.trustSummary, "\(scope) \(node.id)")
+                if !kinds.contains(node.kind) { kinds.append(node.kind) }
+            }
+            XCTAssertEqual(graph.matches("master password"), [],
+                           "the inspector's boilerplate is not part of search")
+        }
+        for node in TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(issuers: [issuerRow(profiles: ["northflank"])]),
+                                                                     serverUrl: "https://api.klav.dev", board: board("empty"))).nodes {
+            if node.kind != .more, !kinds.contains(node.kind) { kinds.append(node.kind) }
+            XCTAssertNotNil(node.trustSummary, node.id)
+        }
+        for kind in [TopologyKind.vault, .syncServer, .cloudProxy, .ownProxy, .localProxy, .direct, .gateway, .issuer,
+                     .sandbox, .sandboxes, .upstream, .mcpServer, .client, .agents] {
+            XCTAssertTrue(kinds.contains(kind), "\(kind) was never rendered")
+        }
+    }
+
     // MARK: Development › MCP servers
 
     func testMcpGatewayOnWiresServersToTheirClients() throws {
@@ -455,7 +564,7 @@ final class TopologyMapTests: XCTestCase {
                                   mcp: mcp(on: true, servers: [server]))
         for scope in [TopologyScope.overview, .sandboxes, .mcpServers] {
             let graph = TopologyBuilder.graph(scope, input)
-            var shown = graph.nodes.flatMap { [$0.title, $0.detail, $0.note, $0.status.word].compactMap { $0 } }
+            var shown = graph.nodes.flatMap { [$0.title, $0.detail, $0.note, $0.status.word, $0.trustSummary].compactMap { $0 } }
             shown += graph.edges.compactMap(\.label)
             shown += graph.nodes.flatMap { graph.links(of: $0.id) }
             shown += [graph.summary, graph.attentionLine, graph.guide?.title, graph.guide?.text, graph.guide?.command]
@@ -507,6 +616,16 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(middle.x, (wire.start.x + wire.end.x) / 2, accuracy: 0.001)
     }
 
+    func testTheVaultToSyncWireRunsDownTheSameColumn() throws {
+        let graph = TopologyBuilder.graph(.overview, TopologyInput(serverUrl: "https://api.klav.dev"))
+        let layout = TopologyLayout(graph, width: 1000)
+        let edge = try XCTUnwrap(graph.edges.first { $0.from == "vault" && $0.to == "sync.server" })
+        let wire = try XCTUnwrap(layout.wire(edge))
+        XCTAssertEqual(wire.start.x, wire.end.x, accuracy: 0.001)
+        XCTAssertEqual(wire.start.y, layout.frames["vault"]!.maxY)
+        XCTAssertEqual(wire.end.y, layout.frames["sync.server"]!.minY)
+    }
+
     // MARK: Spanish
 
     func testSpanishCountsAndWords() throws {
@@ -521,5 +640,9 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(say("%lld credentials", 1), "1 credencial")
         XCTAssertEqual(es.localizedString(forKey: "Map", value: "∅", table: nil), "Mapa")
         XCTAssertEqual(es.localizedString(forKey: "In use", value: "∅", table: nil), "En uso")
+        XCTAssertEqual(es.localizedString(forKey: "Klav Cloud Sync", value: "∅", table: nil), "Sincronización de Klav Cloud")
+        XCTAssertEqual(es.localizedString(forKey: "Configured issuer", value: "∅", table: nil), "Emisor configurado")
+        XCTAssertNotEqual(es.localizedString(forKey: "While Klav is unlocked, this Mac holds the vault keys and decides what each agent may do. Agents and sandboxes get actions or one-time credentials, not vault values by default.", value: "∅", table: nil), "∅")
+        XCTAssertNotEqual(es.localizedString(forKey: "When verified, runs in the attested AWS Nitro Enclave and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.", value: "∅", table: nil), "∅")
     }
 }

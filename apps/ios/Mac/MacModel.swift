@@ -146,6 +146,8 @@ final class MacModel: ObservableObject, RequestsModel {
 
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var info: DaemonInfo?
+    /// The account's sync server URL, read without unlocking the vault.
+    @Published private(set) var serverUrl: String?
     /// Touch ID is up: klavd asked the system (the prompt names «klavd»,
     /// riesgo residual 43), so the app says what it is waiting for.
     @Published private(set) var unlocking = false
@@ -356,6 +358,7 @@ final class MacModel: ObservableObject, RequestsModel {
             _ = try engine.unlock(password: password, shown: nil)
             return kit
         }.value
+        serverUrl = server
         if !stepDecided { agentsStepPending = true }
         refresh()
         return kit
@@ -379,6 +382,7 @@ final class MacModel: ObservableObject, RequestsModel {
     init(engine: MacEngine, accounts: AccountMaker) {
         self.engine = engine
         self.accounts = accounts
+        serverUrl = accounts.currentServer()
     }
 
     /// Waiting for the person: registrations, secret requests, tasks to
@@ -453,7 +457,13 @@ final class MacModel: ObservableObject, RequestsModel {
                 clearRequests()
                 forgetQuickItems()
             }
-            if next == .signedOut { forgetSandboxes() }
+            if next == .signedOut {
+                serverUrl = nil
+                forgetSandboxes()
+            } else if serverUrl == nil {
+                // Covers a sign-in made by the CLI while the app was open.
+                serverUrl = accounts.currentServer()
+            }
             if next == .unlocked { resumeRevoking() }
         }
         if lastRevision != info.revision {

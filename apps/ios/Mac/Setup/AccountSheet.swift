@@ -15,6 +15,8 @@ protocol AccountMaker: Sendable {
     /// Throws `KlavError.InviteInvalid` unless `invite` can be used by
     /// `email` on `server` now. Blocks.
     func check(invite: String, email: String, server: String) throws
+    /// The account's saved sync server, readable without unlocking. Blocks.
+    func currentServer() -> String?
 }
 
 /// `KlavCore` on this Mac's `KLAV_HOME`, without a keystore: Touch ID is
@@ -42,6 +44,10 @@ struct LiveAccounts: AccountMaker {
 
     func check(invite: String, email: String, server: String) throws {
         try checkInvite(server: server, email: email, invite: invite)
+    }
+
+    func currentServer() -> String? {
+        (try? KlavCore(homeDir: homeDir))?.status().server
     }
 }
 

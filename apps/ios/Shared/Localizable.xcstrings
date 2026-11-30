@@ -22255,6 +22255,380 @@
           }
         }
       }
+    },
+    "E2E encrypted": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E2E encrypted"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cifrado de extremo a extremo"
+          }
+        }
+      }
+    },
+    "E2E encrypted · zero-knowledge": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E2E encrypted · zero-knowledge"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cifrado de extremo a extremo · conocimiento cero"
+          }
+        }
+      }
+    },
+    "Klav Cloud Sync": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav Cloud Sync"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronización de Klav Cloud"
+          }
+        }
+      }
+    },
+    "Sync server": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servidor de sincronización"
+          }
+        }
+      }
+    },
+    "Vault & sync": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault & sync"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bóveda y sincronización"
+          }
+        }
+      }
+    },
+    "AWS Nitro Enclave · Attested": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AWS Nitro Enclave · Attested"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enclave AWS Nitro · Atestado"
+          }
+        }
+      }
+    },
+    "Configured issuer": {
+      "comment": "Development › Map (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured issuer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emisor configurado"
+          }
+        }
+      }
+    },
+    "Close the node details": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close the node details"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar los detalles del nodo"
+          }
+        }
+      }
+    },
+    "While Klav is unlocked, this Mac holds the vault keys and decides what each agent may do. Agents and sandboxes get actions or one-time credentials, not vault values by default.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "While Klav is unlocked, this Mac holds the vault keys and decides what each agent may do. Agents and sandboxes get actions or one-time credentials, not vault values by default."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mientras Klav está desbloqueado, este Mac guarda las llaves de la bóveda y decide qué puede hacer cada agente. Los agentes y los sandboxes reciben acciones o credenciales de un solo uso, no valores de la bóveda por defecto."
+          }
+        }
+      }
+    },
+    "Stores your vaults end-to-end encrypted, plus the account metadata needed to sync them. It never sees your master password, vault keys, or secret values.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stores your vaults end-to-end encrypted, plus the account metadata needed to sync them. It never sees your master password, vault keys, or secret values."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guarda tus bóvedas cifradas de extremo a extremo, junto con los metadatos de cuenta necesarios para sincronizarlas. Nunca ve tu contraseña maestra, las llaves de la bóveda ni los valores secretos."
+          }
+        }
+      }
+    },
+    "When verified, runs in the attested AWS Nitro Enclave and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When verified, runs in the attested AWS Nitro Enclave and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuando está verificado, se ejecuta en el enclave AWS Nitro atestado y solo guarda los valores de las credenciales que compartes con él. Nunca ve tu contraseña maestra, las llaves de la bóveda ni los elementos que no compartiste."
+          }
+        }
+      }
+    },
+    "Runs where you put it and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs where you put it and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se ejecuta donde lo instalas y solo guarda los valores de credenciales que compartes con él. Nunca ve tu contraseña maestra, las llaves de la bóveda ni los elementos que no compartiste."
+          }
+        }
+      }
+    },
+    "Runs on this Mac and holds only the credentials delegated to the account it belongs to. If it is not your account’s proxy, it holds none of your vault items.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs on this Mac and holds only the credentials delegated to the account it belongs to. If it is not your account’s proxy, it holds none of your vault items."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se ejecuta en este Mac y solo guarda las credenciales delegadas a la cuenta a la que pertenece. Si no es el proxy de tu cuenta, no guarda ningún elemento de tu bóveda."
+          }
+        }
+      }
+    },
+    "The local MCP endpoint answers through klavd with actions, not values, unless you explicitly approve a reveal.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The local MCP endpoint answers through klavd with actions, not values, unless you explicitly approve a reveal."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El endpoint MCP local responde a través de klavd con acciones, no con valores, salvo que apruebes explícitamente revelar uno."
+          }
+        }
+      }
+    },
+    "Takes local MCP clients to the remote servers you configured and adds only each server’s credential. Clients never read that credential or your vault.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Takes local MCP clients to the remote servers you configured and adds only each server’s credential. Clients never read that credential or your vault."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lleva a los clientes MCP locales hasta los servidores remotos que configuraste y añade solo la credencial de cada servidor. Los clientes nunca leen esa credencial ni tu bóveda."
+          }
+        }
+      }
+    },
+    "Can start sandboxes with only the profiles you allowed. It never sees the credential values behind those profiles or anything in your vault.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can start sandboxes with only the profiles you allowed. It never sees the credential values behind those profiles or anything in your vault."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puede iniciar sandboxes solo con los perfiles que permitiste. Nunca ve los valores de las credenciales detrás de esos perfiles ni nada de tu bóveda."
+          }
+        }
+      }
+    },
+    "Runs with one-time credentials limited to the profiles its issuer may use. It never sees your vault or the real credential behind a profile.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs with one-time credentials limited to the profiles its issuer may use. It never sees your vault or the real credential behind a profile."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se ejecuta con credenciales de un solo uso limitadas a los perfiles que su emisor puede usar. Nunca ve tu bóveda ni la credencial real detrás de un perfil."
+          }
+        }
+      }
+    },
+    "Run with one-time credentials limited to the profiles their issuers may use. They never see your vault or the real credential behind a profile.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run with one-time credentials limited to the profiles their issuers may use. They never see your vault or the real credential behind a profile."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se ejecutan con credenciales de un solo uso limitadas a los perfiles que sus emisores pueden usar. Nunca ven tu bóveda ni la credencial real detrás de un perfil."
+          }
+        }
+      }
+    },
+    "Receives only the requests sent to it, authenticated with its profile’s credential. It has no access to your vault or the proxy’s other profiles.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receives only the requests sent to it, authenticated with its profile’s credential. It has no access to your vault or the proxy’s other profiles."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recibe solo las peticiones que se le envían, autenticadas con la credencial de su perfil. No tiene acceso a tu bóveda ni a los demás perfiles del proxy."
+          }
+        }
+      }
+    },
+    "Receives MCP calls through the proxy with only its own credential added. It never sees your vault or other MCP credentials.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receives MCP calls through the proxy with only its own credential added. It never sees your vault or other MCP credentials."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recibe llamadas MCP a través del proxy solo con su propia credencial añadida. Nunca ve tu bóveda ni otras credenciales MCP."
+          }
+        }
+      }
+    },
+    "Can ask Klav for the actions its permissions allow. It receives no secret value unless you explicitly approve a reveal.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can ask Klav for the actions its permissions allow. It receives no secret value unless you explicitly approve a reveal."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puede pedir a Klav las acciones que sus permisos permiten. No recibe ningún valor secreto salvo que apruebes explícitamente revelarlo."
+          }
+        }
+      }
+    },
+    "Agents can use only the permissions you granted. They receive no vault values by default.": {
+      "comment": "Development › Map trust inspector (docs/macos.md §13)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agents can use only the permissions you granted. They receive no vault values by default."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los agentes solo pueden usar los permisos que les concediste. No reciben valores de la bóveda por defecto."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

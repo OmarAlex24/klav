@@ -2006,6 +2006,9 @@ struct SampleAccounts: AccountMaker {
         guard invite.uppercased() == "KLAV-SAMPLE" else { throw KlavError.InviteInvalid }
     }
 
+    /// The sample renders the hosted architecture: Klav Cloud Sync.
+    func currentServer() -> String? { "https://api.klav.dev" }
+
     func signIn(server: String, email: String, password: String, secretKey: String, deviceName: String) throws {
         guard password == "sample" else { throw KlavError.WrongCredentials }
         engine.signedIn()
