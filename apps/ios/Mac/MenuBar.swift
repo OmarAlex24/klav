@@ -91,6 +91,23 @@ struct MenuBarView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
 
+    enum Field: Hashable {
+        case search
+        case password
+    }
+
+    /// Which input takes the keyboard when the panel is shown.
+    static func initialFocus(phase: MacModel.Phase, touchIDReady: Bool) -> Field? {
+        switch phase {
+        case .unlocked:
+            return .search
+        case .locked where !touchIDReady:
+            return .password
+        default:
+            return nil
+        }
+    }
+
     @State private var query = ""
     /// The result Return acts on, moved with ↑ and ↓ or the pointer.
     @State private var selection = 0
@@ -98,7 +115,8 @@ struct MenuBarView: View {
     @State private var panelLoad: Task<Void, Never>?
     @State private var password = ""
     @State private var problem: String?
-    @FocusState private var searching: Bool
+    @State private var isKey = false
+    @FocusState private var focus: Field?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -150,10 +168,16 @@ struct MenuBarView: View {
             if let toast = model.toast { ToastView(toast: toast) }
         }
         // The panel is a window macOS shows and hides, and SwiftUI may keep
-        // this view between showings: each showing focuses the search and
-        // reads what may have changed, and hiding it starts the next one
+        // this view between showings: each showing focuses the active input
+        // and reads what may have changed, and hiding it starts the next one
         // empty (KeyWindowWatcher).
         .background(KeyWindowWatcher { key in key ? shown() : hidden() })
+        .onChange(of: model.phase) { _, _ in
+            if isKey { focusCurrentField() }
+        }
+        .onChange(of: model.touchIDReady) { _, _ in
+            if isKey { focusCurrentField() }
+        }
     }
 
     // MARK: Parts
@@ -238,7 +262,7 @@ struct MenuBarView: View {
             TextField("Search your vault", text: $query)
                 .textFieldStyle(.plain)
                 .font(.ui(14))
-                .focused($searching)
+                .focused($focus, equals: .search)
                 .onSubmit { primary() }
                 .onKeyPress(.downArrow) { move(1) }
                 .onKeyPress(.upArrow) { move(-1) }
@@ -257,7 +281,7 @@ struct MenuBarView: View {
             if !query.isEmpty {
                 Button {
                     query = ""
-                    searching = true
+                    focus = .search
                 } label: {
                     IconView(icon: .close, size: 10)
                         .foregroundStyle(Palette.gris)
@@ -406,9 +430,11 @@ struct MenuBarView: View {
                 SecureField("Master password", text: $password)
                     .textFieldStyle(.plain)
                     .font(.ui(14))
+                    .tint(Palette.cobalto)
                     .padding(.horizontal, 10)
                     .frame(height: 32)
-                    .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                    .overlay(Rectangle().strokeBorder(focus == .password ? Palette.cobalto : Palette.linea, lineWidth: focus == .password ? 1.5 : 1))
+                    .focused($focus, equals: .password)
                     .onSubmit { Task { await withPassword() } }
                 Button(model.unlocking ? "Unlocking…" : "Unlock") { Task { await withPassword() } }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
@@ -493,17 +519,30 @@ struct MenuBarView: View {
         }
     }
 
-    /// The panel showed: the search takes the keyboard, and what it shows
-    /// is read again if it may have changed.
+    /// The panel showed: the active input takes the keyboard, and what it
+    /// shows is read again if it may have changed.
     private func shown() {
-        searching = true
+        isKey = true
+        if !Engines.sample { NSApp.activate() }
+        focusCurrentField()
+        DispatchQueue.main.async {
+            if isKey { focusCurrentField() }
+        }
         model.loadQuickItems()
         panelLoad?.cancel()
         panelLoad = Task { await loadPanel(after: .seconds(1)) }
     }
 
+    /// Focus the search when unlocked, or the master password field when
+    /// locked without Touch ID.
+    private func focusCurrentField() {
+        focus = Self.initialFocus(phase: model.phase, touchIDReady: model.touchIDReady)
+    }
+
     /// The panel hid: the next showing starts with an empty search.
     private func hidden() {
+        isKey = false
+        focus = nil
         query = ""
         selection = 0
         panelLoad?.cancel()
