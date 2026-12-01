@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. Transparent `HTTPS_PROXY` mode with WebSocket tunnels, Postgres with an SQL guard, the MCP gate, Klav's tools inside the sandbox and the iPhone panel are still on the way.</Aside>
+<Aside>In progress. The self-hosted base-URL proxy (`klav-proxy` and `klav-forward`), WebSocket tunnels, the Postgres SQL guard, `klav-forward mcp` (with sandbox secret requests) and the Mac app's Active Sandboxes panel are in early preview. Klav Cloud's proxy in an AWS Nitro Enclave is live for invited beta accounts since Klav 0.11.0. The MCP gate presets and the iPhone Active Sandboxes panel are still on the way.</Aside>
 
 This page is for agents that work in disposable sandboxes: what goes wrong when a sandbox holds your API tokens, and how a credential proxy keeps them out.
 
@@ -119,17 +119,17 @@ Each commit appears twice, once for each of its two images (`join`, which the en
 
 Opening it beyond invited beta accounts, the price of that tier, and running both of its zones at once. Today one zone serves and the other is on standby.
 
-## WebSocket tunnels (on the way)
+## WebSocket tunnels
 
-Some tools open a WebSocket tunnel to the provider, such as `northflank forward` to reach a database. Klav is building a way to send those through the sandbox's `HTTPS_PROXY`, so the proxy adds the token to the tunnel's handshake and the sandbox still holds none.
+Some tools open a WebSocket tunnel to the provider, such as `northflank forward` to reach a database. Klav sends those through the sandbox's `HTTPS_PROXY`, so the proxy adds the token to the tunnel's handshake and the sandbox still holds none.
 
 - **You name the tunnel hosts.** `klav proxy grant ITEM --tunnels --tunnel-host HOST` (or `--tunnels-ask`, to approve each tunnel) signs the exact hosts the token may go to. A wildcard host (`*.example.com`) gives the token to any name one level under it, so Klav marks it in red.
 - **Each tunnel is one approval and one log entry,** with its host and path, on the Mac, the iPhone and in `klav approval show`.
-- **Not ready yet:** the hand test that confirms which host Northflank sends tunnels to hasn't run, so the `northflank` preset fills in no tunnel host.
+- **Exact hosts for Northflank:** Northflank's tunnel host sits under `.code.run` (a shared customer domain), so the `northflank` preset fills no wildcard host — pass your cluster's exact `--tunnel-host` when granting.
 
-## Postgres with a SQL guard (on the way)
+## Postgres with a SQL guard
 
-An agent in a sandbox often needs a database. Klav is building a Postgres proxy so it can connect to `127.0.0.1` without the password: the proxy logs in with your vault item and checks every statement before it goes through.
+An agent in a sandbox often needs a database. Klav's Postgres proxy lets it connect to `127.0.0.1` without the password: the proxy logs in with your vault item and checks every statement before it goes through.
 
 - **Reads go through; the rest asks.** `klav proxy grant ITEM --preset postgres --pg-direct HOST:PORT --pg-database NAME` lets `SELECT` and the like through and asks you before writes, schema changes, admin statements and anything Klav can't classify. Add `--read-only` to refuse those instead.
 - **You see the exact SQL.** The approval card on your Mac, iPhone or in `klav approval show` opens the statement and its parameters from an encrypted copy only your devices can read, checks it's the one you're signing, and shows hidden characters (such as right-to-left marks) as visible codes.
@@ -138,11 +138,11 @@ An agent in a sandbox often needs a database. Klav is building a Postgres proxy 
 - **The sandbox gets a URL, not a password.** After `eval "$(klav-forward env)"`, `psql "$KLAV_FORWARD_POSTGRES_DATABASE_URL"` works as usual, and Activity names the database and the verb (`Postgres · app · DELETE`), never the SQL.
 - **A read sees what the role sees.** Give the item a role of its own that can read only what the agent needs.
 - **It works behind connection poolers too.** Some hosted databases (Northflank's Postgres addons among them) put a transaction-mode pooler in front of PostgreSQL and drop the read-only setting the proxy asks for at login. Klav notices and runs each read in its own read-only transaction instead. There, `BEGIN`, `COMMIT` and `ROLLBACK` must each be sent alone, and a prepared statement may not outlive its transaction.
-- **Not ready yet:** the hand test from a real Boat sandbox is still missing.
+- **Early preview:** verified end-to-end with `psql` against Northflank Postgres behind a transaction-mode pooler; `node-postgres` and `psycopg` are not yet tested.
 
-## Klav's tools inside the sandbox (on the way)
+## Klav's tools inside the sandbox
 
-An agent inside a sandbox can't see your vault, so it doesn't know which services it may call or at which local address. Klav is adding a small MCP server for it, `klav-forward mcp`, which holds no key and no secret.
+An agent inside a sandbox can't see your vault, so it doesn't know which services it may call or at which local address. `klav-forward mcp` is a small MCP server for it, holding no key and no secret.
 
 - **It shows what this sandbox was given.** Its `sandbox_info` tool lists the sandbox's profiles: each one's local URL, the host it reaches, the rules you signed (which methods, paths, MCP tools and SQL statements go through, ask you first, or are refused), the Postgres URLs (with no password) and the command that adds each remote MCP server to Claude Code or Codex.
 - **Nothing else of your vault.** No item names, no other profiles of the proxy, no other sandboxes. It can't search or read your vault.
@@ -150,7 +150,7 @@ An agent inside a sandbox can't see your vault, so it doesn't know which service
 - **It asks you for a missing key.** When an API key is missing or has expired, the agent calls `request_secret` instead of asking you to paste it in the chat. A card marked "From a sandbox", with the sandbox's name and who started it, opens on your Mac or iPhone, and you type the key into a hidden field there. It goes into your vault and to your proxy, never into the sandbox. The agent can't name your vaults, projects or items, and can't send a value.
 - **A new key works in that sandbox right away, if you say so.** For a new API key, the agent can propose a profile for your proxy. If you grant it and turn on "Also let this sandbox use it now", the agent's next call to its local address goes through. That's for an API base URL only: a new MCP server, database or tunnel still needs a new sandbox.
 - **You decide who may ask.** Requests from sandboxes are off until you turn them on for your account (`klav proxy sandbox-secret-requests enable`) and for each issuer (`klav proxy issuer add … --secret-requests`). Each sandbox can have at most 2 open requests, and 6 an hour, and its open requests end when the sandbox does. The card also lets you stop the sandbox, or stop that issuer's sandboxes from asking again.
-- **Not ready yet:** the Boat sandbox image with this version, and the hand test from a Boat sandbox.
+- **Early preview:** verified end-to-end from a Boat sandbox through Klav Cloud with Claude Code, Codex and the iPhone app; pre-installed Boat templates update with `v0.13.0`.
 
 ## What it won't solve
 
