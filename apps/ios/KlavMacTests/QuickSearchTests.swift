@@ -172,4 +172,16 @@ final class QuickSearchTests: XCTestCase {
         let code = try await model.quickValue(.code, of: github)
         XCTAssertFalse(code.isEmpty)
     }
+
+    /// Showing the menu bar panel focuses the search when unlocked and the
+    /// master password field when locked without Touch ID.
+    func testMenuBarInitialFocus() {
+        XCTAssertEqual(MenuBarView.initialFocus(phase: .unlocked, touchIDReady: true), .search)
+        XCTAssertEqual(MenuBarView.initialFocus(phase: .unlocked, touchIDReady: false), .search)
+        XCTAssertEqual(MenuBarView.initialFocus(phase: .locked, touchIDReady: false), .password)
+        XCTAssertNil(MenuBarView.initialFocus(phase: .locked, touchIDReady: true))
+        XCTAssertNil(MenuBarView.initialFocus(phase: .starting, touchIDReady: false))
+        XCTAssertNil(MenuBarView.initialFocus(phase: .signedOut, touchIDReady: false))
+        XCTAssertNil(MenuBarView.initialFocus(phase: .noDaemon, touchIDReady: false))
+    }
 }
