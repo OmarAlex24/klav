@@ -6708,7 +6708,7 @@ impl GrantShown {
                         }
                         klav_proto::agent::PgTransport::NorthflankAddon {
                             project, addon, ..
-                        } => format!("Northflank addon {project}/{addon}"),
+                        } => format!("Northflank {project}/{addon}"),
                     },
                     databases: pg.databases.clone(),
                     read_only: credential.rules.iter().any(|r| {
