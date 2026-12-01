@@ -85,6 +85,11 @@ const METHOD_QUERY_NAMES: [&str; 4] = [
 /// How often the proxy looks for a newer grant (new profiles, new item
 /// keys after a revocation elsewhere).
 pub const GRANT_REFRESH: Duration = Duration::from_secs(30);
+/// Longest the first read of the account's switches and gone issuers may
+/// take before serving. The Klav server's own client bound is longer; a
+/// bounded attempt never keeps a restart from serving, and the periodic
+/// refresh tries again.
+pub(crate) const STARTUP_REFRESH_LIMIT: Duration = Duration::from_secs(15);
 
 /// Headers the caller's request never passes upstream: framing and
 /// hop-by-hop, anything that carries a credential or overrides the
@@ -1181,6 +1186,21 @@ impl ProxyState {
             now,
         )
         .unwrap_or(NotAllowed::ServerDenied)
+    }
+
+    /// [`Self::refresh_gone_issuers`] before the first session, bounded so
+    /// a server that never answers cannot hold startup open. On an error
+    /// the flags stay off (fail closed) and the periodic refresh tries
+    /// again; the grant itself was already opened before this state existed.
+    pub(crate) async fn refresh_before_serving(&self) -> Result<(), ClientError> {
+        tokio::time::timeout(STARTUP_REFRESH_LIMIT, self.refresh_gone_issuers())
+            .await
+            .map_err(|_| {
+                ClientError::Network(format!(
+                    "the server did not answer within {} s",
+                    STARTUP_REFRESH_LIMIT.as_secs()
+                ))
+            })?
     }
 
     /// Which issuers the server no longer counts (ADR 0036 E3.3), and

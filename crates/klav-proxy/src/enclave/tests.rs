@@ -1081,6 +1081,59 @@ async fn accounts_are_isolated_and_an_old_forwarder_fails_closed() {
     drop((a.person, a.issuer, b.person, b.issuer));
 }
 
+/// A cold account wake reads the account's switches and `gone_issuers`
+/// before the account's proxy becomes reachable: the first session never
+/// sees the fail-closed defaults for up to one grant-refresh interval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waking_account_loads_switches_and_gone_issuers_before_serving() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let enclave = world.enclave_with(&img, &server.url, QuotaLimits::default());
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let upstream = Upstream::start().await;
+    let mut h = enroll_issuer(
+        &server,
+        &dir,
+        &api_base,
+        "ana@example.com",
+        "tok_cold_start_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    h.person.turn_mcp_gateway_on().await.expect("mcp switch");
+    h.person
+        .turn_proxy_tunnels_on()
+        .await
+        .expect("tunnels switch");
+    h.person.turn_pg_guard_on().await.expect("pg switch");
+    h.person
+        .turn_sandbox_secret_requests_on()
+        .await
+        .expect("secret requests switch");
+    let gone = h.issuer.id();
+    h.person
+        .revoke_agent(gone, false)
+        .await
+        .expect("revoke issuer");
+
+    // Nothing has asked for the account's proxy yet. When the first wake
+    // returns, the initial read has already finished: every switch the
+    // server advertises is in memory, and the removed issuer is known.
+    let state = enclave.state_of(h.account_id).await.expect("serving");
+    assert!(state.mcp_gateway());
+    assert!(state.tunnel_client().is_some());
+    assert!(state.pg().guard_on());
+    assert!(state.sandbox_secret_requests());
+    assert_eq!(state.gone_issuers(), [gone]);
+}
+
 /// ADR 0051 §8 against layer 4's server: the enclave registers each
 /// account's agent with its service key's mark in
 /// `RegisterHostedAgent.hosted`, and a real `klav-server` holding that key
