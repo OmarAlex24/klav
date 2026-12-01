@@ -938,6 +938,9 @@ enum TopologyBuilder {
 struct TopologyLayout: Equatable {
     static let nodeHeight: CGFloat = 64
     static let rowGap: CGFloat = 14
+    /// The row gap of a column with a wire inside it (the vault → sync
+    /// one), which holds that wire's label.
+    static let verticalRowGap: CGFloat = 34
     static let header: CGFloat = 46
     static let margin: CGFloat = 24
 
@@ -947,9 +950,14 @@ struct TopologyLayout: Equatable {
     let nodeWidth: CGFloat
     let size: CGSize
 
-    /// The zoom that shows the whole width, but never below 0.8: past that
-    /// the text gets too small, and the map scrolls instead.
-    func autoZoom(width: CGFloat) -> CGFloat { min(1, max(0.8, width / size.width)) }
+    /// Below this the text gets too small: the map scrolls instead.
+    static let minimumZoom: CGFloat = 0.6
+
+    /// The zoom that shows the whole map, its width and its height, in a
+    /// view of `width` × `height`: never above 1 nor below `minimumZoom`.
+    func autoZoom(width: CGFloat, height: CGFloat) -> CGFloat {
+        min(1, max(Self.minimumZoom, min(width / size.width, height / size.height)))
+    }
 
     /// `height`: how tall the visible part is. Short columns are centered
     /// in it, so a long column of sandboxes doesn't push the vault out of
@@ -967,21 +975,23 @@ struct TopologyLayout: Equatable {
         self.nodeWidth = nodeWidth
         self.columns = columns
         // The vault → sync wire is vertical inside the first column; give
-        // it room for its label without spreading out every map that has none.
-        let vertical = graph.edges.contains { edge in
-            guard let a = graph.node(edge.from), let b = graph.node(edge.to) else { return false }
-            return a.column == b.column
+        // that column room for its label, and only that one: the others
+        // keep their nodes close.
+        var vertical: Set<Int> = []
+        for edge in graph.edges {
+            if let a = graph.node(edge.from), let b = graph.node(edge.to), a.column == b.column { vertical.insert(a.column) }
         }
-        let rowGap: CGFloat = vertical ? 34 : Self.rowGap
-        let counts = (0..<n).map { graph.column($0).count }
-        let tallest = CGFloat(counts.max() ?? 1)
-        let body = max(tallest * (Self.nodeHeight + rowGap) - rowGap, Self.nodeHeight)
+        let rowGaps = (0..<n).map { vertical.contains($0) ? Self.verticalRowGap : Self.rowGap }
+        let talls = (0..<n).map { c in
+            CGFloat(graph.column(c).count) * (Self.nodeHeight + rowGaps[c]) - rowGaps[c]
+        }
+        let body = max(talls.max() ?? 0, Self.nodeHeight)
         let band = min(body, max(height - Self.header - Self.margin, Self.nodeHeight))
         var frames: [String: CGRect] = [:]
         for c in 0..<n {
             let list = graph.column(c)
-            let tall = CGFloat(list.count) * (Self.nodeHeight + rowGap) - rowGap
-            var y = Self.header + max(0, (band - tall) / 2)
+            let rowGap = rowGaps[c]
+            var y = Self.header + max(0, (band - talls[c]) / 2)
             for node in list {
                 frames[node.id] = CGRect(x: columns[c], y: y, width: nodeWidth, height: Self.nodeHeight)
                 y += Self.nodeHeight + rowGap
