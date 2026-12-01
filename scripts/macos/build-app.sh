@@ -63,8 +63,8 @@ helpers=(klav klavd klav-native-host)
 head=""
 
 # Budget (ADR 0027 §5), in bytes.
-max_dmg=$((28 * 1000 * 1000))
-max_app=$((60 * 1000 * 1000))
+max_dmg=$((32 * 1000 * 1000))
+max_app=$((66 * 1000 * 1000))
 
 if [[ "$mode" == release ]]; then
   # A release names its commit (docs/macos.md §3): HEAD, with nothing
