@@ -454,4 +454,139 @@ final class DevelopmentTests: XCTestCase {
             .write(to: agentsDir.appendingPathComponent("claude-code.json"))
         XCTAssertEqual(LocalAgents.ids(in: tmp), ["ag-local-1"])
     }
+
+    // MARK: Development › Agents in groups
+
+    private func devAgent(_ id: String, _ name: String, status: String = "active", role: AgentRole = .standard,
+                          host: String? = nil, target: String? = nil, profiles: [String] = [],
+                          issuers: UInt32 = 0, label: String? = nil, note: String? = nil,
+                          projects: [String] = []) -> DevAgentInfo {
+        DevAgentInfo(agent: AgentItem(id: id, name: name, note: note, status: status, pairingWords: "a b c d e f",
+                                      createdAt: 0, expiresAt: 0, projects: projects),
+                     role: role, proxyProfiles: profiles, proxyHost: host, targetProxyName: target,
+                     issuerCount: issuers, itemCount: 0, personLabel: label, personHost: nil,
+                     lastSeenMs: nil, approvedMs: 1, paused: nil)
+    }
+
+    /// Waiting on top; CLI agents apart from the proxies and issuers that
+    /// serve them; denied and revoked folded, except a revocation with
+    /// keys left to change.
+    func testAgentsGroupWaitingAgentsInfrastructureAndClosed() {
+        let list = [
+            devAgent("w1", "new-agent", status: "pending"),
+            devAgent("a1", "claude-code"),
+            devAgent("p1", "klav-proxy", role: .proxy, host: "pve-home"),
+            devAgent("p2", "klav-cloud-proxy", role: .proxy, host: "afbdf5b8393bf4a78ba32530207c3c022.proxy.klav.dev"),
+            devAgent("i1", "sandbox-issuer", role: .sandboxIssuer, host: "pve-home", target: "klav-proxy"),
+            devAgent("a2", "codex"),
+            devAgent("d1", "old-agent", status: "denied"),
+            devAgent("r1", "release-mac", status: "revoked"),
+            devAgent("r2", "ci-runner", status: "revoked"),
+            devAgent("x1", "odd", status: "expired"),
+        ]
+        let board = AgentsBoard(list) { $0 == "r2" }
+        XCTAssertEqual(board.waiting.map(\.agent.id), ["w1"])
+        XCTAssertEqual(board.agents.map(\.agent.id), ["a1", "a2"])
+        XCTAssertEqual(board.infrastructure.map(\.agent.id), ["p1", "p2", "i1"])
+        XCTAssertEqual(board.ended.map(\.agent.id), ["d1", "r1"], "folded")
+        XCTAssertEqual(board.unfinished.map(\.agent.id), ["r2"], "keys left: never folded")
+        XCTAssertEqual(board.activeCount, 5)
+        XCTAssertEqual(board.closedCount, 3)
+        XCTAssertFalse(board.isEmpty)
+        XCTAssertTrue(AgentsBoard([]).isEmpty)
+
+        // An active agent with keys left from narrowing stays in its group.
+        XCTAssertEqual(AgentsBoard(list) { $0 == "a1" }.agents.map(\.agent.id), ["a1", "a2"])
+
+        // The badge only where the group doesn't say it already.
+        XCTAssertTrue(AgentRowWords.showsBadge(list[0]), "waiting: every detail")
+        XCTAssertFalse(AgentRowWords.showsBadge(list[1]))
+        XCTAssertTrue(AgentRowWords.showsBadge(list[2]))
+        XCTAssertTrue(AgentRowWords.showsBadge(list[4]))
+    }
+
+    /// The start of the ID only when two agents show the same name,
+    /// whatever their state or case.
+    func testTheIdPrefixTellsApartAgentsWithTheSameName() {
+        let list = [
+            devAgent("aaaa1111-1", "claude-code"),
+            devAgent("bbbb2222-2", "Claude-Code", status: "revoked"),
+            devAgent("cccc3333-3", "codex"),
+            devAgent("dddd4444-4", "klav-proxy", role: .proxy),
+            devAgent("eeee5555-5", "klav-proxy\n", role: .proxy),
+        ]
+        let board = AgentsBoard(list)
+        XCTAssertTrue(board.sharesName(list[0]))
+        XCTAssertTrue(board.sharesName(list[1]))
+        XCTAssertFalse(board.sharesName(list[2]))
+        XCTAssertTrue(board.sharesName(list[3]), "the same once shown in one line")
+        XCTAssertTrue(board.sharesName(list[4]))
+    }
+
+    /// Klav Cloud's proxy reads «Klav Cloud · attested», never its
+    /// `a<hex>.proxy.klav.dev` host; «attested» only from a read that
+    /// verified that very agent.
+    func testKlavCloudReadsAsKlavCloudNotItsHexHost() {
+        let hex = "afbdf5b8393bf4a78ba32530207c3c022"
+        let proxy = devAgent("p2", "klav-cloud-proxy", role: .proxy, host: "\(hex).proxy.klav.dev")
+        let issuer = devAgent("i2", "sandbox-issuer", role: .sandboxIssuer, host: "\(hex).proxy.klav.dev",
+                              target: "klav-cloud-proxy")
+
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "p2")), "Klav Cloud · attested")
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: nil), "Klav Cloud", "not read yet: no «attested»")
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "other")), "Klav Cloud")
+        XCTAssertEqual(AgentRowWords.subtitle(devAgent("6f1c", "klav-cloud-proxy", role: .proxy, host: "a.proxy.klav.dev"),
+                                              cloud: SampleCloud.failing(.unverified, reason: "image_revoked")),
+                       "Klav Cloud · not verified")
+        XCTAssertEqual(AgentRowWords.subtitle(issuer, cloud: nil), "Starts sandboxes via Klav Cloud")
+        for words in [AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "p2")),
+                      AgentRowWords.subtitle(issuer, cloud: nil)] {
+            XCTAssertFalse(words?.contains(hex) ?? true)
+            XCTAssertFalse(words?.contains("proxy.klav.dev") ?? true)
+        }
+
+        // Known by its agent even with no host in the grants.
+        let bare = devAgent("p3", "klav-cloud-proxy", role: .proxy)
+        XCTAssertTrue(AgentRowWords.isKlavCloud(bare, cloud: SampleCloud.verified(agent: "p3")))
+        XCTAssertFalse(AgentRowWords.isKlavCloud(bare, cloud: nil))
+        XCTAssertFalse(AgentRowWords.isKlavCloud(bare, cloud: SampleCloud.notUsed()))
+        // A look-alike host is not Klav Cloud.
+        XCTAssertFalse(AgentRowWords.isKlavCloud(devAgent("p4", "x", role: .proxy, host: "evilproxy.klav.dev.example"),
+                                                 cloud: nil))
+    }
+
+    /// A self-hosted proxy or issuer says where it runs in a word, never an
+    /// IP address; the person's label comes first; the last line carries
+    /// the projects and when it was last used.
+    func testSelfHostedSummariesAndTheLastLine() {
+        let proxy = devAgent("p1", "klav-proxy", role: .proxy, host: "pve-home.tail1234.ts.net",
+                             profiles: ["northflank", "railway", "fly"], issuers: 2)
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: nil), "Self-hosted on pve-home · northflank, railway +1 · 2 issuers")
+        let byIp = devAgent("p5", "klav-proxy", role: .proxy, host: "100.64.0.3", issuers: 1)
+        XCTAssertEqual(AgentRowWords.subtitle(byIp, cloud: nil), "Self-hosted · 1 issuer")
+        XCTAssertNil(AgentRowWords.shortHost("fd7a:115c::3"))
+        XCTAssertNil(AgentRowWords.shortHost("[fd7a:115c::3]"))
+        XCTAssertNil(AgentRowWords.shortHost(""))
+        XCTAssertEqual(AgentRowWords.shortHost("pve-home"), "pve-home")
+
+        let issuer = devAgent("i1", "sandbox-issuer", role: .sandboxIssuer, host: "10.0.0.5", target: "klav-proxy")
+        XCTAssertEqual(AgentRowWords.subtitle(issuer, cloud: nil), "Starts sandboxes via klav-proxy")
+        let unnamed = devAgent("i3", "sandbox-issuer", role: .sandboxIssuer, host: "10.0.0.5")
+        XCTAssertEqual(AgentRowWords.subtitle(unnamed, cloud: nil), "Starts sandboxes")
+
+        let labelled = devAgent("p6", "klav-proxy", role: .proxy, host: "pve-home", label: "Proxmox proxy")
+        XCTAssertEqual(AgentRowWords.subtitle(labelled, cloud: nil), "Proxmox proxy")
+        let cli = devAgent("a1", "claude-code", note: "My laptop agent")
+        XCTAssertNil(AgentRowWords.subtitle(cli, cloud: nil), "the note stays on the page")
+
+        let now = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(AgentRowWords.meta(cli, now: now), ActivityWords.seen(cli, now: now))
+        let withProjects = devAgent("a3", "codex", projects: ["klav", "web"])
+        XCTAssertEqual(AgentRowWords.meta(withProjects, now: now), "klav, web · \(ActivityWords.seen(withProjects, now: now))")
+    }
+
+    /// Development in the order of the work; the shortcuts keep their numbers.
+    func testDevelopmentSidebarOrder() {
+        XCTAssertEqual(Section.development, [.map, .clients, .agents, .sandboxes, .mcpServers, .activity])
+    }
 }

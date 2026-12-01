@@ -31,6 +31,12 @@ enum Section: Hashable {
 extension Section {
     /// The vault, whatever its filter.
     var isVault: Bool { if case .vault = self { return true }; return false }
+
+    /// Development in the sidebar, in the order of the work: the whole
+    /// picture, connecting a client, approving its agent, the sandboxes and
+    /// MCP servers it uses, and what it did. The ⌘ shortcuts keep their
+    /// numbers.
+    static let development: [Section] = [.map, .clients, .agents, .sandboxes, .mcpServers, .activity]
 }
 
 /// What the vault list shows.

@@ -1,10 +1,11 @@
 import SwiftUI
 
 /// Development › Agents (ADR 0033 E1, §7.5): «Pause agents» above the
-/// list, then every agent of the account with its state (waiting, with
-/// access, paused), the client it is for and when it was last used. An
-/// agent opens its page, with «Permissions» and «Revoke…» (amendment of
-/// 2026-11-10, F5).
+/// list, then the account's agents in groups (`AgentsBoard`): «Waiting for
+/// you» with every identifying detail, «Agents», «Infrastructure» (the
+/// credential proxies and sandbox issuers) and «Denied or revoked», folded.
+/// An agent opens its page, with its full origin, «Permissions» and
+/// «Revoke…» (amendment of 2026-11-10, F5).
 struct AgentsPane: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
@@ -13,6 +14,7 @@ struct AgentsPane: View {
     @State private var localIds: Set<String> = []
     @State private var problem: String?
     @State private var loaded = false
+    @State private var showEnded = false
 
     var body: some View {
         Group {
@@ -35,16 +37,18 @@ struct AgentsPane: View {
     }
 
     private var list: some View {
-        VStack(spacing: 0) {
-            PaneHeader(title: "Agents", detail: loaded ? detail : nil)
+        let board = AgentsBoard(agents) { revocationText(of: $0) != nil }
+        return VStack(spacing: 0) {
+            PaneHeader(title: "Agents", detail: loaded ? detail(board) : nil)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     PauseBar()
                     if let problem { Notice(text: problem).padding(.top, 16) }
                     if loaded && agents.isEmpty { empty.padding(.top, 28) }
-                    group("Waiting for you", waiting)
-                    group("With access", active)
-                    group("Denied or revoked", others)
+                    group("Waiting for you", board.waiting, board: board)
+                    group("Agents", board.agents, board: board)
+                    group("Infrastructure", board.infrastructure, board: board)
+                    if board.closedCount > 0 { closed(board) }
                 }
                 .frame(maxWidth: 660, alignment: .leading)
                 .padding(.horizontal, 28)
@@ -55,29 +59,69 @@ struct AgentsPane: View {
         .task(id: model.generation) { await load() }
     }
 
-    private var detail: String {
-        waiting.isEmpty ? String(localized: "\(Int64(active.count)) with access")
-                        : String(localized: "\(Int64(active.count)) with access · \(Int64(waiting.count)) waiting")
+    private func detail(_ board: AgentsBoard) -> String {
+        board.waiting.isEmpty
+            ? String(localized: "\(Int64(board.activeCount)) with access")
+            : String(localized: "\(Int64(board.activeCount)) with access · \(Int64(board.waiting.count)) waiting")
     }
 
-    private var waiting: [DevAgentInfo] { agents.filter { $0.agent.status == "pending" } }
-    private var active: [DevAgentInfo] { agents.filter { $0.agent.status == "active" } }
-    private var others: [DevAgentInfo] { agents.filter { $0.agent.status == "denied" || $0.agent.status == "revoked" } }
-
     @ViewBuilder
-    private func group(_ title: LocalizedStringKey, _ list: [DevAgentInfo]) -> some View {
+    private func group(_ title: LocalizedStringKey, _ list: [DevAgentInfo], board: AgentsBoard) -> some View {
         if !list.isEmpty {
             SectionLabel(title).padding(.top, 28).padding(.bottom, 10)
-            FieldBlock {
-                ForEach(Array(list.enumerated()), id: \.element.agent.id) { index, item in
-                    if index > 0 { Rule() }
-                    DevAgentRow(item: item, pause: pause(of: item),
-                                isLocal: localIds.contains(item.agent.id),
-                                revocation: RevokeWords.state(model.revocationFlows[item.agent.id],
-                                                              left: model.keysLeft(of: item.agent.id, listed: revocations)))
-                }
+            rows(list, board: board)
+        }
+    }
+
+    private func rows(_ list: [DevAgentInfo], board: AgentsBoard) -> some View {
+        FieldBlock {
+            ForEach(Array(list.enumerated()), id: \.element.agent.id) { index, item in
+                if index > 0 { Rule() }
+                DevAgentRow(item: item, pause: pause(of: item),
+                            isLocal: localIds.contains(item.agent.id),
+                            sharesName: board.sharesName(item),
+                            cloud: model.cloudProxy,
+                            revocation: revocationText(of: item.agent.id))
             }
         }
+    }
+
+    /// «Denied or revoked (N)», folded like the ended sandboxes. A
+    /// revocation with work left (keys to change, a record that can't be
+    /// read) stays in sight, folded or not.
+    @ViewBuilder
+    private func closed(_ board: AgentsBoard) -> some View {
+        Button { showEnded.toggle() } label: {
+            HStack(spacing: 8) {
+                IconView(icon: .back, size: 12)
+                    .rotationEffect(.degrees(showEnded ? -90 : 180))
+                    .foregroundStyle(Palette.gris)
+                SectionLabel("Denied or revoked (\(Int64(board.closedCount)))")
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(showEnded ? Text("Shown") : Text("Hidden"))
+        .padding(.top, 28)
+        .padding(.bottom, 10)
+        if !board.unfinished.isEmpty {
+            rows(board.unfinished, board: board)
+        }
+        if showEnded && !board.ended.isEmpty {
+            rows(board.ended, board: board)
+                .padding(.top, board.unfinished.isEmpty ? 0 : 10)
+        }
+    }
+
+    /// What is left of an agent's revocation, as its page says it: the
+    /// record that can't be read for a revoked agent, or the key change.
+    private func revocationText(of id: String) -> String? {
+        let flow = model.revocationFlows[id]
+        if model.info?.revocationsUnreadable == true, flow == nil,
+           agents.contains(where: { $0.agent.id == id && $0.agent.status == "revoked" }) {
+            return model.info?.revocationsNewer == true ? RevokeWords.newerRecord : RevokeWords.unreadableRecord(id)
+        }
+        return RevokeWords.state(flow, left: model.keysLeft(of: id, listed: revocations))
     }
 
     /// What stops the agent now: `klavd`'s status first (a pause made a
@@ -116,15 +160,33 @@ struct AgentsPane: View {
             problem = describe(error)
         }
         loaded = true
+        // «Klav Cloud · attested» needs Klav Cloud's row: read it once if
+        // no other pane has (the enclave limits attestations, so never
+        // again while there is an answer).
+        if model.cloudProxy == nil,
+           agents.contains(where: { $0.agent.status == "active" && AgentRowWords.isKlavCloud($0, cloud: nil) }) {
+            await model.loadCloudProxy()
+        }
     }
 }
 
+/// One agent. Waiting for the person, the row keeps every identifying
+/// detail (the start of the ID, the origin with its host, the note
+/// «according to the agent») for the decision to trust it. Otherwise it
+/// reads in three lines: the name with a role badge where it helps and the
+/// start of the ID only when another agent has the same name; the person's
+/// label or where it runs («Klav Cloud · attested»); its projects and when
+/// it was last used. The page keeps the full host, the ID and the note.
 private struct DevAgentRow: View {
     @EnvironmentObject private var model: MacModel
     let item: DevAgentInfo
     let pause: AgentPauseInfo?
     /// This agent's local config (`agents/<name>.json`) lives on this Mac.
     let isLocal: Bool
+    /// Another agent of the account shows the same name.
+    let sharesName: Bool
+    /// Klav Cloud's proxy as last read, for «attested».
+    let cloud: HostedProxyInfo?
     /// «Revoked. Keys left to change (3 of 5)», while a revocation's key
     /// change is not finished.
     let revocation: String?
@@ -132,6 +194,7 @@ private struct DevAgentRow: View {
     @State private var busy = false
 
     private var agent: AgentItem { item.agent }
+    private var waiting: Bool { agent.status == "pending" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -168,46 +231,59 @@ private struct DevAgentRow: View {
     }
 
     private var summary: some View {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(verbatim: AgentText.line(agent.name, max: 64))
-                            .font(.ui(14, .medium)).foregroundStyle(Palette.tinta)
-                        Text(verbatim: ActivityWords.roleBadge(item))
-                            .font(.ui(11, .medium)).foregroundStyle(roleColor)
-                            .padding(.horizontal, 6).frame(height: 19)
-                            .overlay(Rectangle().strokeBorder(roleColor.opacity(item.role == .standard ? 0.5 : 1), lineWidth: 1))
-                        if isLocal {
-                            Text("On this Mac")
-                                .font(.ui(11, .medium)).foregroundStyle(Palette.tinta)
-                                .padding(.horizontal, 6).frame(height: 19)
-                                .background(Palette.niebla)
-                        }
-                        Text(verbatim: String(agent.id.prefix(8)))
-                            .font(.mono(11)).foregroundStyle(Palette.gris)
-                    }
-                    if let personLabel = ActivityWords.personLabelSummary(item) {
-                        Text(verbatim: personLabel)
-                            .font(.ui(12.5, .medium)).foregroundStyle(Palette.cobalto)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let origin = ActivityWords.originSummary(item) {
-                        Text(verbatim: origin)
-                            .font(.ui(12.5, .medium)).foregroundStyle(Palette.tinta)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let note = agent.note, !note.isEmpty {
-                        Text("\("“\(AgentText.line(note, max: 120))”") (according to the agent)")
-                            .font(.ui(12)).foregroundStyle(Palette.gris)
-                            .lineLimit(1)
-                    }
-                    if !agent.projects.isEmpty {
-                        Text(verbatim: agent.projects.joined(separator: ", "))
-                            .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(verbatim: ActivityWords.seen(item))
-                        .font(.ui(12)).foregroundStyle(Palette.gris)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(verbatim: AgentText.line(agent.name, max: 64))
+                    .font(.ui(14, .medium)).foregroundStyle(Palette.tinta)
+                if AgentRowWords.showsBadge(item) {
+                    Text(verbatim: ActivityWords.roleBadge(item))
+                        .font(.ui(11, .medium)).foregroundStyle(roleColor)
+                        .padding(.horizontal, 6).frame(height: 19)
+                        .overlay(Rectangle().strokeBorder(roleColor.opacity(item.role == .standard ? 0.5 : 1), lineWidth: 1))
                 }
+                if isLocal {
+                    Text("On this Mac")
+                        .font(.ui(11, .medium)).foregroundStyle(Palette.tinta)
+                        .padding(.horizontal, 6).frame(height: 19)
+                        .background(Palette.niebla)
+                }
+                if waiting || sharesName {
+                    Text(verbatim: AgentText.idPrefix(agent.id))
+                        .font(.mono(11)).foregroundStyle(Palette.gris)
+                }
+            }
+            if waiting { identity } else if let subtitle = AgentRowWords.subtitle(item, cloud: cloud) {
+                Text(verbatim: subtitle)
+                    .font(.ui(12.5, .medium))
+                    .foregroundStyle(ActivityWords.personLabelSummary(item) != nil ? Palette.cobalto : Palette.tinta)
+                    .lineLimit(1)
+            }
+            Text(verbatim: AgentRowWords.meta(item))
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Everything that tells who is asking, for the decision to trust it:
+    /// the person's label, the origin from the signed grants with its host,
+    /// and the note, in the agent's words.
+    @ViewBuilder
+    private var identity: some View {
+        if let personLabel = ActivityWords.personLabelSummary(item) {
+            Text(verbatim: personLabel)
+                .font(.ui(12.5, .medium)).foregroundStyle(Palette.cobalto)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let origin = ActivityWords.originSummary(item) {
+            Text(verbatim: origin)
+                .font(.ui(12.5, .medium)).foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let note = agent.note, !note.isEmpty {
+            Text("\("“\(AgentText.line(note, max: 120))”") (according to the agent)")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .lineLimit(1)
+        }
     }
 
     @ViewBuilder
