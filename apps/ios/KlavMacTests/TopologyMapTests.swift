@@ -594,9 +594,12 @@ final class TopologyMapTests: XCTestCase {
             let frames = graph.column(c).compactMap { layout.frames[$0.id] }.sorted { $0.minY < $1.minY }
             XCTAssertTrue(zip(frames, frames.dropFirst()).allSatisfy { $0.maxY <= $1.minY }, "column \(c) overlaps")
         }
-        // Too wide and too tall for 780 × 420: zoom out, but never below
-        // the minimum; with room to spare, never past 1.
-        XCTAssertEqual(layout.autoZoom(width: 780, height: 420), TopologyLayout.minimumZoom)
+        // Too wide and too tall for 780 × 420: zooms out to fit, never below
+        // the minimum when squeezed further, and never past 1 with room to spare.
+        let fitted = layout.autoZoom(width: 780, height: 420)
+        XCTAssertLessThan(fitted, 1)
+        XCTAssertGreaterThanOrEqual(fitted, TopologyLayout.minimumZoom)
+        XCTAssertEqual(layout.autoZoom(width: 400, height: 200), TopologyLayout.minimumZoom)
         XCTAssertEqual(layout.autoZoom(width: 4000, height: 4000), 1)
         // The vault stays in view, centered on what is visible, while the
         // long column of sandboxes starts at the top.
