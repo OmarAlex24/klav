@@ -969,6 +969,123 @@ async fn extended_queries_are_guarded() {
     w.db.drop_all().await;
 }
 
+/// Whether the advisory lock on `42` is held by anyone.
+async fn advisory_42_held(db: &Db) -> bool {
+    let mut admin = admin_conn(&db.admin, &db.name).await;
+    let got = admin_rows(
+        &mut admin,
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 42",
+    )
+    .await;
+    got[0][0].as_deref() != Some(b"0".as_slice())
+}
+
+/// A name the guard judged keeps its judgment: preparing a held statement,
+/// then a read under the same name (which PostgreSQL refuses with `42P05`,
+/// keeping the first), never lets the held one run as a read. The same
+/// for a named portal bound again (`42P03`), and a `Parse` the database
+/// refuses is never known to the guard.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_prepared_again_keeps_its_first_judgment() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    let fake = Fake::new(Effect::Ask, w.owner());
+    let (mut c, _stop, _) = w.session(fake.clone()).await;
+    let sync = || Msg::new(b'S', Vec::new());
+    let execute = |portal: &str| {
+        let mut b = portal.as_bytes().to_vec();
+        b.extend_from_slice(b"\0\0\0\0\0");
+        Msg::new(b'E', b)
+    };
+
+    // `s` holds a statement that needs approval; preparing it runs nothing.
+    c.send(parse_msg("s", "SELECT pg_advisory_lock(42)")).await;
+    c.send(sync()).await;
+    let got = c.until_ready().await;
+    assert_eq!(error_of(&got), None);
+    assert!(got.iter().any(|m| m.tag == b'1'), "ParseComplete");
+    // The same name again, now a read: refused as PostgreSQL would.
+    c.send(parse_msg("s", "SELECT 1")).await;
+    c.send(sync()).await;
+    let got = c.until_ready().await;
+    assert_eq!(error_of(&got).expect("refused").0, "42P05");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    // Run by name: still the held statement, never a read.
+    c.send(bind_msg("", "s", &[])).await;
+    c.send(execute("")).await;
+    c.send(sync()).await;
+    let got = c.until_ready().await;
+    let (code, message) = error_of(&got).expect("held");
+    assert_eq!(code, "42501");
+    assert!(message.contains("waiting"), "{message}");
+    assert!(rows(&got).is_empty());
+    assert_eq!(
+        fake.asked.lock().expect("lock").last().map(|a| a.0),
+        Some(SqlClass::Unknown)
+    );
+    assert!(!advisory_42_held(&w.db).await, "the lock was not taken");
+    // Closed, the name may hold a read.
+    c.send(Msg::new(b'C', b"Ss\0".to_vec())).await;
+    c.send(parse_msg("s", "SELECT 1")).await;
+    c.send(bind_msg("", "s", &[])).await;
+    c.send(execute("")).await;
+    c.send(sync()).await;
+    let got = c.until_ready().await;
+    assert_eq!(error_of(&got), None);
+    assert_eq!(rows(&got), vec![vec![Some("1".to_owned())]]);
+
+    // A Parse the database refuses is never known: Bind to it is the
+    // guard's refusal, not a statement run.
+    c.send(parse_msg("gone", "SELECT * FROM no_such_table"))
+        .await;
+    c.send(sync()).await;
+    assert_eq!(
+        error_of(&c.until_ready().await).expect("refused").0,
+        "42P01"
+    );
+    c.send(bind_msg("", "gone", &[])).await;
+    c.send(execute("")).await;
+    c.send(sync()).await;
+    let (code, message) = error_of(&c.until_ready().await).expect("refused");
+    assert_eq!(code, "26000");
+    assert!(message.starts_with("Klav:"), "{message}");
+
+    // Portals: in a transaction block a named portal lives on.
+    assert_eq!(ready_status(&c.query("BEGIN").await), Some(b'T'));
+    c.send(parse_msg("lock", "SELECT pg_advisory_lock(42)"))
+        .await;
+    c.send(parse_msg("one", "SELECT 1")).await;
+    c.send(bind_msg("p", "lock", &[])).await;
+    c.send(sync()).await;
+    let got = c.until_ready().await;
+    assert_eq!(error_of(&got), None);
+    assert!(got.iter().any(|m| m.tag == b'2'), "BindComplete");
+    // Bound again from the read: refused as PostgreSQL would.
+    c.send(bind_msg("p", "one", &[])).await;
+    c.send(sync()).await;
+    assert_eq!(
+        error_of(&c.until_ready().await).expect("refused").0,
+        "42P03"
+    );
+    // Executed: judged as the held statement it is.
+    c.send(execute("p")).await;
+    c.send(sync()).await;
+    let got = c.until_ready().await;
+    assert!(error_of(&got).is_some(), "not run as a read");
+    assert!(rows(&got).is_empty());
+    assert!(!advisory_42_held(&w.db).await, "the lock was not taken");
+    assert_eq!(ready_status(&c.query("ROLLBACK").await), Some(b'I'));
+    // The transaction ended, and the portal with it.
+    c.send(execute("p")).await;
+    c.send(sync()).await;
+    assert_eq!(
+        error_of(&c.until_ready().await).expect("refused").0,
+        "34000"
+    );
+    w.db.drop_all().await;
+}
+
 /// `FunctionCall` is refused, never approvable (T296).
 #[tokio::test(flavor = "multi_thread")]
 async fn function_call_is_refused() {

@@ -555,6 +555,7 @@ where
         unit_failed: false,
         statements: HashMap::new(),
         portals: HashMap::new(),
+        pending: VecDeque::new(),
         group: Vec::new(),
         group_bytes: 0,
         discard_until_sync: false,
@@ -695,6 +696,16 @@ impl Drop for CancelGuard {
     }
 }
 
+/// A statement or portal name for a message: printable ASCII, at most 64
+/// characters.
+fn shown_name(name: &[u8]) -> String {
+    String::from_utf8_lossy(name)
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(64)
+        .collect()
+}
+
 fn cut_message(reason: CutReason) -> &'static str {
     match reason {
         CutReason::SandboxEnded => "Klav: this sandbox's access ended",
@@ -766,12 +777,29 @@ struct Prepared {
     class: Classification,
 }
 
-/// A bound portal: its statement and parameters.
+/// A bound portal: its statement's name, the statement as it was when
+/// bound (closing or preparing the name again later does not change what
+/// the portal runs), and its parameters.
 #[derive(Clone)]
 struct Portal {
     statement: Vec<u8>,
+    prepared: Prepared,
     formats: Vec<i16>,
     params: Vec<Option<Vec<u8>>>,
+}
+
+/// What a message sent to the database changes, applied only when the
+/// database confirms it, in the order it answers: a `Parse` on
+/// `ParseComplete`, a `Bind` on `BindComplete`, a `Close` on
+/// `CloseComplete`. An `ErrorResponse` drops every change up to the next
+/// `ReadyForQuery` (PostgreSQL skips the rest of the group), and a
+/// `ReadyForQuery` drops whatever was never confirmed.
+enum Track {
+    Parse(Vec<u8>, Prepared),
+    Bind(Vec<u8>, Portal),
+    Close(u8, Vec<u8>),
+    /// A `Sync` or a `Query`: its `ReadyForQuery`.
+    Ready,
 }
 
 /// A statement's exact bytes and parameters, owned.
@@ -782,17 +810,31 @@ struct Owned {
 }
 
 /// What an approved write runs: a Simple Query, or one extended group up
-/// to its `Sync`.
+/// to its `Sync` with what it changes once confirmed.
 enum Unit {
     Simple(Msg),
-    Group(Vec<Msg>),
+    Group(Vec<Msg>, Vec<Track>),
 }
 
 impl Unit {
     fn messages(&self) -> &[Msg] {
         match self {
             Unit::Simple(m) => std::slice::from_ref(m),
-            Unit::Group(g) => g,
+            Unit::Group(g, _) => g,
+        }
+    }
+
+    /// A Simple Query drops the unnamed statement and portal.
+    fn is_simple(&self) -> bool {
+        matches!(self, Unit::Simple(_))
+    }
+
+    /// Its messages, and what they change on the session's connection
+    /// once the database confirms them.
+    fn into_parts(self) -> (Vec<Msg>, Vec<Track>) {
+        match self {
+            Unit::Simple(m) => (vec![m], vec![Track::Ready]),
+            Unit::Group(g, t) => (g, t),
         }
     }
 }
@@ -867,8 +909,11 @@ struct Session {
     hold_ready: bool,
     /// The approved write's unit answered an error.
     unit_failed: bool,
+    /// The statements and portals the database confirmed.
     statements: HashMap<Vec<u8>, Prepared>,
     portals: HashMap<Vec<u8>, Portal>,
+    /// What was sent and not yet confirmed, in order.
+    pending: VecDeque<Track>,
     group: Vec<Msg>,
     group_bytes: usize,
     discard_until_sync: bool,
@@ -1052,6 +1097,11 @@ impl Session {
         if m.tag == b'S' {
             self.watch(io, &m.body).await?;
         }
+        // Only the sandbox's own messages are confirmed this way: the
+        // proxy's queries are simple ones.
+        if matches!(m.tag, b'1' | b'2' | b'3') {
+            self.confirm(m.tag);
+        }
         if self.swallow > 0 {
             if m.tag == b'Z' {
                 self.swallow -= 1;
@@ -1063,6 +1113,7 @@ impl Session {
             b'Z' => {
                 self.in_flight = self.in_flight.saturating_sub(1);
                 self.status = m.body.first().copied().unwrap_or(b'E');
+                self.settle();
                 if self.hold_ready {
                     self.hold_ready = false;
                     return Ok(());
@@ -1081,8 +1132,11 @@ impl Session {
                 Err("database_protocol")
             }
             _ => {
-                if self.hold_ready && m.tag == b'E' {
-                    self.unit_failed = true;
+                if m.tag == b'E' {
+                    self.failed();
+                    if self.hold_ready {
+                        self.unit_failed = true;
+                    }
                 }
                 let m = redact(&self.redactor, m);
                 self.send_client(io, m).await
@@ -1275,6 +1329,7 @@ impl Session {
                     .map(|_| ());
             }
             self.in_flight += 1;
+            self.forward(vec![Track::Ready], true);
             return self.send_up(io, &m).await;
         }
         let statement = Owned {
@@ -1321,11 +1376,13 @@ impl Session {
         self.group_bytes = 0;
         self.forget_outside_transaction(io).await?;
         let synced = group.last().is_some_and(|m| m.tag == b'S');
-        // What the group would change, over what the session knows.
+        // What the group would change, over what the session knows, and
+        // what it changes once the database confirms it.
         let mut statements: HashMap<Vec<u8>, Option<Prepared>> = HashMap::new();
         let mut portals: HashMap<Vec<u8>, Option<Portal>> = HashMap::new();
+        let mut track: Vec<Track> = Vec::new();
         let mut parsed_here: Vec<Vec<u8>> = Vec::new();
-        let mut executes: Vec<(Portal, Prepared)> = Vec::new();
+        let mut executes: Vec<Portal> = Vec::new();
         for m in &group {
             match m.tag {
                 b'P' => {
@@ -1359,25 +1416,46 @@ impl Session {
                             )
                             .await;
                     }
+                    // As PostgreSQL, a named statement is never prepared
+                    // again over itself: what the guard judged for the
+                    // name stays the database's statement.
+                    let exists = match statements.get(p.name) {
+                        Some(s) => s.is_some(),
+                        None => self.statement(p.name).is_some(),
+                    };
+                    if !p.name.is_empty() && exists {
+                        let message = format!(
+                            "Klav: prepared statement \"{}\" already exists",
+                            shown_name(p.name)
+                        );
+                        return self
+                            .refuse_group(
+                                io,
+                                synced,
+                                "42P05",
+                                &message,
+                                Some("Close it first, or prepare it under another name."),
+                            )
+                            .await;
+                    }
+                    let prepared = Prepared {
+                        sql: p.sql.to_vec(),
+                        class,
+                    };
                     parsed_here.push(p.name.to_vec());
-                    statements.insert(
-                        p.name.to_vec(),
-                        Some(Prepared {
-                            sql: p.sql.to_vec(),
-                            class,
-                        }),
-                    );
+                    statements.insert(p.name.to_vec(), Some(prepared.clone()));
+                    track.push(Track::Parse(p.name.to_vec(), prepared));
                 }
                 b'B' => {
                     let Some(b) = wire::parse_bind(&m.body) else {
                         self.fatal(io, "08P01", "Klav: malformed Bind").await;
                         return Err("protocol");
                     };
-                    let known = match statements.get(b.statement) {
-                        Some(p) => p.is_some(),
-                        None => self.statements.contains_key(b.statement),
+                    let prepared = match statements.get(b.statement) {
+                        Some(p) => p.clone(),
+                        None => self.statement(b.statement).cloned(),
                     };
-                    if !known {
+                    let Some(prepared) = prepared else {
                         return self
                             .refuse_group(
                                 io,
@@ -1387,15 +1465,32 @@ impl Session {
                                 None,
                             )
                             .await;
+                    };
+                    let exists = match portals.get(b.portal) {
+                        Some(p) => p.is_some(),
+                        None => self.portal(b.portal).is_some(),
+                    };
+                    if !b.portal.is_empty() && exists {
+                        let message =
+                            format!("Klav: portal \"{}\" already exists", shown_name(b.portal));
+                        return self
+                            .refuse_group(
+                                io,
+                                synced,
+                                "42P03",
+                                &message,
+                                Some("Close it first, or bind it under another name."),
+                            )
+                            .await;
                     }
-                    portals.insert(
-                        b.portal.to_vec(),
-                        Some(Portal {
-                            statement: b.statement.to_vec(),
-                            formats: b.formats.clone(),
-                            params: b.params.iter().map(|p| p.map(<[u8]>::to_vec)).collect(),
-                        }),
-                    );
+                    let portal = Portal {
+                        statement: b.statement.to_vec(),
+                        prepared,
+                        formats: b.formats.clone(),
+                        params: b.params.iter().map(|p| p.map(<[u8]>::to_vec)).collect(),
+                    };
+                    portals.insert(b.portal.to_vec(), Some(portal.clone()));
+                    track.push(Track::Bind(b.portal.to_vec(), portal));
                 }
                 b'E' => {
                     let Some(portal) = wire::parse_execute(&m.body) else {
@@ -1404,13 +1499,9 @@ impl Session {
                     };
                     let p = match portals.get(portal) {
                         Some(p) => p.clone(),
-                        None => self.portals.get(portal).cloned(),
+                        None => self.portal(portal).cloned(),
                     };
-                    let stmt = p.as_ref().and_then(|p| match statements.get(&p.statement) {
-                        Some(s) => s.clone(),
-                        None => self.statements.get(&p.statement).cloned(),
-                    });
-                    let (Some(p), Some(stmt)) = (p, stmt) else {
+                    let Some(p) = p else {
                         return self
                             .refuse_group(
                                 io,
@@ -1421,7 +1512,7 @@ impl Session {
                             )
                             .await;
                     };
-                    executes.push((p, stmt));
+                    executes.push(p);
                 }
                 b'C' | b'D' => {
                     let Some((kind, name)) = wire::parse_target(&m.body) else {
@@ -1435,8 +1526,10 @@ impl Session {
                         } else {
                             portals.insert(name.to_vec(), None);
                         }
+                        track.push(Track::Close(kind, name.to_vec()));
                     }
                 }
+                b'S' => track.push(Track::Ready),
                 _ => {}
             }
         }
@@ -1445,13 +1538,13 @@ impl Session {
         }
         let writes = executes
             .iter()
-            .filter(|(_, s)| s.class.class != SqlClass::Read)
+            .filter(|p| p.prepared.class.class != SqlClass::Read)
             .count();
         if writes == 0 && self.per_transaction {
             let mut controls = executes
                 .iter()
-                .filter(|(_, s)| s.class.transaction_control)
-                .map(|(_, s)| txn_control(&s.sql));
+                .filter(|p| p.prepared.class.transaction_control)
+                .map(|p| txn_control(&p.prepared.sql));
             let control = match (controls.next(), controls.next(), executes.len()) {
                 (None, _, _) => None,
                 (Some(c), None, 1) => Some(c),
@@ -1459,17 +1552,16 @@ impl Session {
             };
             let reads = executes.len() as u64;
             let ran = self
-                .read_per_transaction(io, Unit::Group(group), control, synced)
+                .read_per_transaction(io, Unit::Group(group, track), control, synced)
                 .await?;
             if ran {
                 self.tally.read += reads;
-                self.commit(statements, portals);
             }
             return Ok(());
         }
         if writes == 0 {
             self.tally.read += executes.len() as u64;
-            self.commit(statements, portals);
+            self.forward(track, false);
             if synced {
                 self.in_flight += 1;
             }
@@ -1499,7 +1591,8 @@ impl Session {
                 )
                 .await;
         }
-        let (portal, stmt) = executes.remove(0);
+        let portal = executes.remove(0);
+        let stmt = portal.prepared.clone();
         let write_role = ctx.profile.pg.write_item_id.is_some();
         if write_role && !parsed_here.contains(&portal.statement) {
             return self
@@ -1516,33 +1609,120 @@ impl Session {
             formats: portal.formats.clone(),
             params: portal.params.clone(),
         };
-        let ran = self
-            .non_read(io, ctx, Unit::Group(group), &stmt.class, owned)
-            .await?;
-        // The group's statements now exist on the session's connection
-        // only when the write ran there.
-        if ran && !write_role {
-            self.commit(statements, portals);
-        }
-        Ok(())
+        // What the group changes is tracked only when it runs on the
+        // session's own connection (`write_here`), and applied only as the
+        // database confirms it.
+        self.non_read(io, ctx, Unit::Group(group, track), &stmt.class, owned)
+            .await
+            .map(|_| ())
     }
 
-    fn commit(
-        &mut self,
-        statements: HashMap<Vec<u8>, Option<Prepared>>,
-        portals: HashMap<Vec<u8>, Option<Portal>>,
-    ) {
-        for (k, v) in statements {
-            match v {
-                Some(p) => self.statements.insert(k, p),
-                None => self.statements.remove(&k),
-            };
+    /// A statement by name as the database will have it once what was
+    /// sent is confirmed: the last `Parse` or `Close` of it still in
+    /// flight, else the confirmed one. Anything after a message the
+    /// database refuses is skipped up to its `Sync`, so an unconfirmed
+    /// `Parse` can only be used by messages that run once it succeeded.
+    fn statement(&self, name: &[u8]) -> Option<&Prepared> {
+        for t in self.pending.iter().rev() {
+            match t {
+                Track::Parse(n, p) if n == name => return Some(p),
+                Track::Close(b'S', n) if n == name => return None,
+                _ => {}
+            }
         }
-        for (k, v) in portals {
-            match v {
-                Some(p) => self.portals.insert(k, p),
-                None => self.portals.remove(&k),
-            };
+        self.statements.get(name)
+    }
+
+    /// A portal by name, as [`Self::statement`].
+    fn portal(&self, name: &[u8]) -> Option<&Portal> {
+        for t in self.pending.iter().rev() {
+            match t {
+                Track::Bind(n, p) if n == name => return Some(p),
+                Track::Close(b'P', n) if n == name => return None,
+                _ => {}
+            }
+        }
+        self.portals.get(name)
+    }
+
+    /// What goes up to the database, to confirm later. A `Parse` or `Bind`
+    /// of the unnamed statement or portal drops the old one at once, as
+    /// PostgreSQL does even when the new one fails, and so does a Simple
+    /// Query.
+    fn forward(&mut self, track: Vec<Track>, simple: bool) {
+        if simple {
+            self.statements.remove(&b""[..]);
+            self.portals.remove(&b""[..]);
+        }
+        for t in track {
+            match &t {
+                Track::Parse(n, _) if n.is_empty() => {
+                    self.statements.remove(&b""[..]);
+                }
+                Track::Bind(n, _) if n.is_empty() => {
+                    self.portals.remove(&b""[..]);
+                }
+                _ => {}
+            }
+            self.pending.push_back(t);
+        }
+    }
+
+    /// `ParseComplete`, `BindComplete` or `CloseComplete`: the oldest
+    /// change in flight is now the database's. Out of step, nothing
+    /// unconfirmed is kept: the guard then knows less, never more.
+    fn confirm(&mut self, tag: u8) {
+        let in_step = matches!(
+            (tag, self.pending.front()),
+            (b'1', Some(Track::Parse(..)))
+                | (b'2', Some(Track::Bind(..)))
+                | (b'3', Some(Track::Close(..)))
+        );
+        if !in_step {
+            self.pending.retain(|t| matches!(t, Track::Ready));
+            return;
+        }
+        match self.pending.pop_front() {
+            Some(Track::Parse(n, p)) => {
+                self.statements.insert(n, p);
+            }
+            Some(Track::Bind(n, p)) => {
+                self.portals.insert(n, p);
+            }
+            // Closing a statement closes the portals bound from it.
+            Some(Track::Close(b'S', n)) => {
+                self.statements.remove(&n);
+                self.portals.retain(|_, p| p.statement != n);
+            }
+            Some(Track::Close(_, n)) => {
+                self.portals.remove(&n);
+            }
+            _ => {}
+        }
+    }
+
+    /// An `ErrorResponse`: the database skips the rest up to the next
+    /// `Sync`, so nothing before that `ReadyForQuery` will be confirmed.
+    fn failed(&mut self) {
+        while self
+            .pending
+            .front()
+            .is_some_and(|t| !matches!(t, Track::Ready))
+        {
+            self.pending.pop_front();
+        }
+    }
+
+    /// A `ReadyForQuery`: what was sent up to it and never confirmed is
+    /// dropped, and outside a transaction block no portal survives.
+    fn settle(&mut self) {
+        while let Some(t) = self.pending.pop_front() {
+            if matches!(t, Track::Ready) {
+                break;
+            }
+        }
+        if self.status == b'I' {
+            self.portals.clear();
         }
     }
 
@@ -1630,6 +1810,7 @@ impl Session {
         }) {
             self.statements.clear();
             self.portals.clear();
+            self.pending.clear();
         }
         Ok(true)
     }
@@ -1670,10 +1851,13 @@ impl Session {
         }
         if self.status != b'I' {
             // Inside the block the proxy opened read-only.
+            let simple = unit.is_simple();
+            let (messages, track) = unit.into_parts();
+            self.forward(track, simple);
             if synced {
                 self.in_flight += 1;
             }
-            for m in unit.messages() {
+            for m in &messages {
                 self.send_up(io, m).await?;
             }
             return Ok(true);
@@ -1695,10 +1879,11 @@ impl Session {
                 Ok(true)
             }
             (Some(TxnControl::Begin), Unit::Simple(m)) => {
+                self.forward(Vec::new(), true);
                 self.begin_for_client(io, &m).await?;
                 Ok(true)
             }
-            (Some(TxnControl::Begin), Unit::Group(_)) => {
+            (Some(TxnControl::Begin), Unit::Group(..)) => {
                 self.refuse(
                     io,
                     "0A000",
@@ -1711,8 +1896,10 @@ impl Session {
             // `COMMIT`, `ROLLBACK` or a savepoint with no block open: as
             // PostgreSQL answers it, which never opens one.
             (Some(_), unit) => {
-                self.relay_held(io, &unit).await?;
+                self.relay_held(io, unit).await?;
                 self.idle_after(io).await?;
+                self.statements.clear();
+                self.portals.clear();
                 self.send_client(io, wire::ready(b'I')).await?;
                 Ok(true)
             }
@@ -1739,11 +1926,14 @@ impl Session {
 
     /// Sends a unit whose `ReadyForQuery` the sandbox does not see, and
     /// relays its answers.
-    async fn relay_held<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, unit: &Unit) -> Step {
+    async fn relay_held<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, unit: Unit) -> Step {
         self.unit_failed = false;
         self.hold_ready = true;
         self.in_flight += 1;
-        for m in unit.messages() {
+        let simple = unit.is_simple();
+        let (messages, track) = unit.into_parts();
+        self.forward(track, simple);
+        for m in &messages {
             self.send_up(io, m).await?;
         }
         // A read never starts a copy from the sandbox.
@@ -1775,7 +1965,7 @@ impl Session {
         if opened.failed || self.status != b'T' {
             return self.unopened(io).await;
         }
-        self.relay_held(io, &unit).await?;
+        self.relay_held(io, unit).await?;
         let finish = match self.status {
             b'T' if !self.unit_failed => "COMMIT",
             b'T' | b'E' => "ROLLBACK",
@@ -1792,6 +1982,10 @@ impl Session {
         };
         self.own(io, finish, true).await?;
         self.idle_after(io).await?;
+        // Per-transaction mode: the proxy's transaction ended, so prepared
+        // names and portals do not outlive it.
+        self.statements.clear();
+        self.portals.clear();
         self.send_client(io, wire::ready(b'I')).await
     }
 
@@ -1908,7 +2102,10 @@ impl Session {
         self.unit_failed = false;
         self.hold_ready = true;
         self.in_flight += 1;
-        for m in unit.messages() {
+        let simple = unit.is_simple();
+        let (messages, track) = unit.into_parts();
+        self.forward(track, simple);
+        for m in &messages {
             self.send_up(io, m).await?;
         }
         self.relay_unit(io, true).await?;
@@ -1919,6 +2116,12 @@ impl Session {
         };
         // `COMMIT`'s own error (a deferred constraint) goes to the sandbox.
         self.own(io, finish, true).await?;
+        // The proxy's transaction ended: its portals with it (and in
+        // per-transaction mode, its prepared statement names too).
+        self.portals.clear();
+        if self.per_transaction {
+            self.statements.clear();
+        }
         self.after_write(io).await?;
         let status = self.status;
         self.send_client(io, wire::ready(status)).await
