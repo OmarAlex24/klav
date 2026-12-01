@@ -137,6 +137,7 @@ An agent in a sandbox often needs a database. Klav is building a Postgres proxy 
 - **"Approve 15 min" never covers admin or unknown statements.** Those ask every time.
 - **The sandbox gets a URL, not a password.** After `eval "$(klav-forward env)"`, `psql "$KLAV_FORWARD_POSTGRES_DATABASE_URL"` works as usual, and Activity names the database and the verb (`Postgres · app · DELETE`), never the SQL.
 - **A read sees what the role sees.** Give the item a role of its own that can read only what the agent needs.
+- **It works behind connection poolers too.** Some hosted databases (Northflank's Postgres addons among them) put a transaction-mode pooler in front of PostgreSQL and drop the read-only setting the proxy asks for at login. Klav notices and runs each read in its own read-only transaction instead. There, `BEGIN`, `COMMIT` and `ROLLBACK` must each be sent alone, and a prepared statement may not outlive its transaction.
 - **Not ready yet:** the hand test from a real Boat sandbox is still missing.
 
 ## Klav's tools inside the sandbox (on the way)

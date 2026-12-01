@@ -14,7 +14,10 @@
 //!   itself; the pinned settings are watched in `ParameterStatus` and a
 //!   flip closes the session. A server that does not report
 //!   `default_transaction_read_only` (before PostgreSQL 14) is asked with
-//!   `SHOW` after every approved write (§15).
+//!   `SHOW` after every approved write (§15). Behind a transaction-mode
+//!   pooler, which drops the startup `options`, it holds per transaction:
+//!   every read runs in the proxy's own `BEGIN TRANSACTION READ ONLY` with
+//!   `SET LOCAL`, and no transaction control may leave it.
 //! - **Layer B** (§9.4, §9.5): every Simple Query and every `Parse` is
 //!   classified; `read` goes through, a pinned setting is refused and never
 //!   approvable, `FunctionCall` is refused, and any other class is an
@@ -40,9 +43,11 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use super::access::{PgAccess, PgTarget, Refused, SessionAsk, StatementAsk};
-use super::classify::{Classification, MAX_STATEMENT_BYTES, classify_bytes};
+use super::classify::{
+    Classification, MAX_STATEMENT_BYTES, TxnControl, classify_bytes, txn_control,
+};
 use super::northflank::{Found, Tunnels};
-use super::upstream::{self, Credential, OpenAsk, Upstream, UpstreamError, Via};
+use super::upstream::{self, Credential, OpenAsk, ReadOnlyMode, Upstream, UpstreamError, Via};
 use super::wire::{self, Msg, ReadError};
 use crate::channel::ChannelIo;
 use crate::cuts::{CutHandle, CutReason};
@@ -514,15 +519,20 @@ where
     if client.write_all(&out).await.is_err() {
         return Startup::Done("closed");
     }
+    let per_transaction = opened.mode == ReadOnlyMode::PerTransaction;
     tracing::info!(
         profile = ctx.profile.name,
         sandbox = %ctx.sandbox,
+        per_transaction,
         "postgres session opened"
     );
+    // Per transaction, the pooler's idle default is `off` and stays so:
+    // read-only is the proxy's own transaction's, not the default's.
     let watched = opened
         .params
         .iter()
         .filter(|(k, _)| WATCHED.contains(&k.as_slice()))
+        .filter(|(k, _)| !per_transaction || k.as_slice() != b"default_transaction_read_only")
         .cloned()
         .collect();
     Startup::Session(Box::new(Session {
@@ -532,6 +542,7 @@ where
         passed: start.passed,
         upstream: Some(opened.io),
         reports_read_only: opened.reports_read_only,
+        per_transaction,
         watched,
         redactor,
         cut,
@@ -786,6 +797,13 @@ impl Unit {
     }
 }
 
+/// The answer to one of the proxy's own queries.
+struct OwnAnswer {
+    failed: bool,
+    /// Its `CommandComplete` (the last one).
+    tag: Option<Msg>,
+}
+
 /// How the session ends, for the log.
 type End = &'static str;
 
@@ -827,6 +845,10 @@ struct Session {
     passed: Vec<(String, String)>,
     upstream: Option<Box<dyn ChannelIo>>,
     reports_read_only: bool,
+    /// Layer A holds per transaction (ADR 0052 §9.3): every read outside
+    /// a transaction block runs in the proxy's own `BEGIN TRANSACTION READ
+    /// ONLY`, and a block the sandbox opens is the proxy's too.
+    per_transaction: bool,
     watched: Vec<(Vec<u8>, Vec<u8>)>,
     redactor: Redactor,
     cut: CutHandle,
@@ -1238,12 +1260,20 @@ impl Session {
         if !ctx.rates.statements(ctx.sandbox, 1) {
             return self.rate_refusal(io, true).await;
         }
+        self.forget_outside_transaction(io).await?;
         let class = classify_bytes(&sql);
         if class.pinned {
             return self.pinned_refusal(io, true).await;
         }
         if class.class == SqlClass::Read {
             self.tally.read += 1;
+            if self.per_transaction {
+                let control = class.transaction_control.then(|| txn_control(&sql));
+                return self
+                    .read_per_transaction(io, Unit::Simple(m), control, true)
+                    .await
+                    .map(|_| ());
+            }
             self.in_flight += 1;
             return self.send_up(io, &m).await;
         }
@@ -1289,6 +1319,7 @@ impl Session {
     async fn group<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, ctx: &Ctx) -> Step {
         let group = std::mem::take(&mut self.group);
         self.group_bytes = 0;
+        self.forget_outside_transaction(io).await?;
         let synced = group.last().is_some_and(|m| m.tag == b'S');
         // What the group would change, over what the session knows.
         let mut statements: HashMap<Vec<u8>, Option<Prepared>> = HashMap::new();
@@ -1416,6 +1447,26 @@ impl Session {
             .iter()
             .filter(|(_, s)| s.class.class != SqlClass::Read)
             .count();
+        if writes == 0 && self.per_transaction {
+            let mut controls = executes
+                .iter()
+                .filter(|(_, s)| s.class.transaction_control)
+                .map(|(_, s)| txn_control(&s.sql));
+            let control = match (controls.next(), controls.next(), executes.len()) {
+                (None, _, _) => None,
+                (Some(c), None, 1) => Some(c),
+                _ => Some(TxnControl::Other),
+            };
+            let reads = executes.len() as u64;
+            let ran = self
+                .read_per_transaction(io, Unit::Group(group), control, synced)
+                .await?;
+            if ran {
+                self.tally.read += reads;
+                self.commit(statements, portals);
+            }
+            return Ok(());
+        }
         if writes == 0 {
             self.tally.read += executes.len() as u64;
             self.commit(statements, portals);
@@ -1583,14 +1634,266 @@ impl Session {
         Ok(true)
     }
 
+    /// A `read` unit in per-transaction mode (ADR 0052 §9.3). Every
+    /// transaction on the connection is the proxy's, read-only with the
+    /// pinned `SET LOCAL`s:
+    /// - outside a block, a read runs in the proxy's own `BEGIN
+    ///   TRANSACTION READ ONLY … COMMIT` (or `ROLLBACK` after an error);
+    /// - a lone `BEGIN` opens the block the same way, and later units run
+    ///   in it as they are, up to the sandbox's lone `COMMIT` or `ROLLBACK`;
+    /// - transaction control with anything else around it, `AND CHAIN`,
+    ///   two-phase commit, an extended `BEGIN` outside a block, or a group
+    ///   outside a block that does not end in `Sync` is refused: none may
+    ///   leave or replace the proxy's transaction.
+    ///
+    /// `control`: the unit's transaction control, if any. Whether the unit
+    /// went upstream.
+    async fn read_per_transaction<C: AsyncWrite + Unpin>(
+        &mut self,
+        io: &mut Io<C>,
+        unit: Unit,
+        control: Option<TxnControl>,
+        synced: bool,
+    ) -> Result<bool, End> {
+        // No pipelining: the status the unit starts from must be known.
+        self.drain(io).await?;
+        if control == Some(TxnControl::Other) {
+            self.refuse_group(
+                io,
+                synced,
+                "0A000",
+                "Klav: on this database (behind a transaction-mode pooler), transaction control must be sent alone, without AND CHAIN or two-phase commit",
+                Some("Send BEGIN, COMMIT or ROLLBACK as a query of its own."),
+            )
+            .await?;
+            return Ok(false);
+        }
+        if self.status != b'I' {
+            // Inside the block the proxy opened read-only.
+            if synced {
+                self.in_flight += 1;
+            }
+            for m in unit.messages() {
+                self.send_up(io, m).await?;
+            }
+            return Ok(true);
+        }
+        if !synced {
+            self.refuse_group(
+                io,
+                false,
+                "0A000",
+                "Klav: on this database (behind a transaction-mode pooler), an extended-protocol group outside a transaction must end with Sync",
+                Some("Send Sync instead of Flush, or open a transaction with BEGIN first."),
+            )
+            .await?;
+            return Ok(false);
+        }
+        match (control, unit) {
+            (None, unit) => {
+                self.wrapped(io, unit).await?;
+                Ok(true)
+            }
+            (Some(TxnControl::Begin), Unit::Simple(m)) => {
+                self.begin_for_client(io, &m).await?;
+                Ok(true)
+            }
+            (Some(TxnControl::Begin), Unit::Group(_)) => {
+                self.refuse(
+                    io,
+                    "0A000",
+                    "Klav: on this database (behind a transaction-mode pooler), BEGIN must be a simple query",
+                    Some("Send BEGIN as a simple query, then the statements."),
+                )
+                .await?;
+                Ok(false)
+            }
+            // `COMMIT`, `ROLLBACK` or a savepoint with no block open: as
+            // PostgreSQL answers it, which never opens one.
+            (Some(_), unit) => {
+                self.relay_held(io, &unit).await?;
+                self.idle_after(io).await?;
+                self.send_client(io, wire::ready(b'I')).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Per transaction, a prepared statement's name lives only in the
+    /// transaction that prepared it: behind a pooler, the next one may run
+    /// on another server connection, where the same name can be another
+    /// statement the guard never classified. Outside a block, the guard
+    /// forgets every name and portal, so a `Bind` to one is refused
+    /// (`26000`) before it goes up.
+    async fn forget_outside_transaction<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>) -> Step {
+        if !self.per_transaction {
+            return Ok(());
+        }
+        self.drain(io).await?;
+        if self.status == b'I' {
+            self.statements.clear();
+            self.portals.clear();
+        }
+        Ok(())
+    }
+
+    /// Sends a unit whose `ReadyForQuery` the sandbox does not see, and
+    /// relays its answers.
+    async fn relay_held<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, unit: &Unit) -> Step {
+        self.unit_failed = false;
+        self.hold_ready = true;
+        self.in_flight += 1;
+        for m in unit.messages() {
+            self.send_up(io, m).await?;
+        }
+        // A read never starts a copy from the sandbox.
+        self.relay_unit(io, false).await
+    }
+
+    /// The connection must be idle now: anything else is a transaction the
+    /// proxy did not open, and closes the session.
+    async fn idle_after<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>) -> Step {
+        if self.status == b'I' {
+            return Ok(());
+        }
+        tracing::warn!("a Postgres transaction Klav did not open: the session is closed");
+        self.fatal(
+            io,
+            "55000",
+            "Klav: a statement left a transaction open that Klav did not open read-only, so the session was closed",
+        )
+        .await;
+        Err("transaction_escaped")
+    }
+
+    /// A read outside a transaction block, in per-transaction mode: the
+    /// proxy's `BEGIN TRANSACTION READ ONLY` and `SET LOCAL`s, the exact
+    /// unit, then `COMMIT` (or `ROLLBACK` after an error). A unit that
+    /// ends the proxy's transaction from inside closes the session.
+    async fn wrapped<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, unit: Unit) -> Step {
+        let opened = self.own(io, &upstream::begin_read_only(), false).await?;
+        if opened.failed || self.status != b'T' {
+            return self.unopened(io).await;
+        }
+        self.relay_held(io, &unit).await?;
+        let finish = match self.status {
+            b'T' if !self.unit_failed => "COMMIT",
+            b'T' | b'E' => "ROLLBACK",
+            _ => {
+                tracing::warn!("a read ended Klav's read-only transaction: the session is closed");
+                self.fatal(
+                    io,
+                    "55000",
+                    "Klav: a statement ended Klav's read-only transaction from inside, so the session was closed",
+                )
+                .await;
+                return Err("transaction_escaped");
+            }
+        };
+        self.own(io, finish, true).await?;
+        self.idle_after(io).await?;
+        self.send_client(io, wire::ready(b'I')).await
+    }
+
+    /// The sandbox's lone `BEGIN` (or `START TRANSACTION`) outside a block,
+    /// in per-transaction mode: its own text, whose modes the classifier
+    /// checked (never `READ WRITE`), then the proxy's `SET TRANSACTION
+    /// READ ONLY` and `SET LOCAL`s before any statement of the sandbox's.
+    async fn begin_for_client<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, m: &Msg) -> Step {
+        self.send_up(io, m).await?;
+        // Its own errors and notices are the sandbox's.
+        let begun = self.own_answer(io, true).await?;
+        if begun.failed && self.status == b'I' {
+            return self.send_client(io, wire::ready(b'I')).await;
+        }
+        if begun.failed || self.status != b'T' {
+            return self.unopened(io).await;
+        }
+        let pinned = self
+            .own(io, &upstream::pin_read_only_transaction(), false)
+            .await?;
+        if pinned.failed || self.status != b'T' {
+            return self.unopened(io).await;
+        }
+        let tag = begun
+            .tag
+            .unwrap_or_else(|| Msg::new(b'C', b"BEGIN\0".to_vec()));
+        self.send_client(io, tag).await?;
+        self.send_client(io, wire::ready(b'T')).await
+    }
+
+    /// The proxy's read-only transaction did not open: rolled back if
+    /// anything is open, and the session closes (fail-closed).
+    async fn unopened<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>) -> Step {
+        if self.status != b'I' {
+            self.own(io, "ROLLBACK", false).await?;
+        }
+        tracing::warn!("Klav's read-only transaction did not open: the session is closed");
+        self.fatal(
+            io,
+            "55000",
+            "Klav could not open its read-only transaction on the database, so the session was closed",
+        )
+        .await;
+        Err("read_only_unopened")
+    }
+
+    /// One simple query of the proxy's own, nothing else in flight: up to
+    /// its `ReadyForQuery`, whose status it keeps. With `relay`, its
+    /// errors and notices go to the sandbox (a `COMMIT`'s deferred
+    /// constraint); else they are dropped.
+    async fn own<C: AsyncWrite + Unpin>(
+        &mut self,
+        io: &mut Io<C>,
+        sql: &str,
+        relay: bool,
+    ) -> Result<OwnAnswer, End> {
+        self.send_up(io, &wire::query(sql)).await?;
+        self.own_answer(io, relay).await
+    }
+
+    async fn own_answer<C: AsyncWrite + Unpin>(
+        &mut self,
+        io: &mut Io<C>,
+        relay: bool,
+    ) -> Result<OwnAnswer, End> {
+        let mut answer = OwnAnswer {
+            failed: false,
+            tag: None,
+        };
+        loop {
+            let m = self.next_up(io).await?;
+            match m.tag {
+                b'S' => self.watch(io, &m.body).await?,
+                b'E' | b'N' => {
+                    answer.failed |= m.tag == b'E';
+                    if relay {
+                        let m = redact(&self.redactor, m);
+                        self.send_client(io, m).await?;
+                    }
+                }
+                b'C' => answer.tag = Some(m),
+                b'Z' => {
+                    self.status = m.body.first().copied().unwrap_or(b'E');
+                    return Ok(answer);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// An approved write on the session's own connection (ADR 0052 §9.3):
     /// the proxy's `BEGIN READ WRITE`, the exact approved messages, then
     /// `COMMIT` (or `ROLLBACK` after an error), and the session back to
     /// read-only.
     async fn write_here<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, unit: Unit) -> Step {
         self.swallow += 1;
-        self.send_up(io, &wire::query("BEGIN TRANSACTION READ WRITE"))
-            .await?;
+        let begin = if self.per_transaction {
+            upstream::begin_read_write()
+        } else {
+            "BEGIN TRANSACTION READ WRITE".to_owned()
+        };
+        self.send_up(io, &wire::query(&begin)).await?;
         self.drain(io).await?;
         if self.status != b'T' {
             return self
@@ -1608,29 +1911,14 @@ impl Session {
         for m in unit.messages() {
             self.send_up(io, m).await?;
         }
-        self.relay_unit(io).await?;
+        self.relay_unit(io, true).await?;
         let finish = if self.status == b'T' && !self.unit_failed {
             "COMMIT"
         } else {
             "ROLLBACK"
         };
-        self.send_up(io, &wire::query(finish)).await?;
         // `COMMIT`'s own error (a deferred constraint) goes to the sandbox.
-        loop {
-            let m = self.next_up(io).await?;
-            match m.tag {
-                b'S' => self.watch(io, &m.body).await?,
-                b'E' | b'N' => {
-                    let m = redact(&self.redactor, m);
-                    self.send_client(io, m).await?;
-                }
-                b'Z' => {
-                    self.status = m.body.first().copied().unwrap_or(b'E');
-                    break;
-                }
-                _ => {}
-            }
-        }
+        self.own(io, finish, true).await?;
         self.after_write(io).await?;
         let status = self.status;
         self.send_client(io, wire::ready(status)).await
@@ -1639,7 +1927,7 @@ impl Session {
     /// Relays an approved unit's answers up to its `ReadyForQuery`, which
     /// the sandbox does not see; a `COPY … FROM STDIN` takes the sandbox's
     /// copy messages meanwhile.
-    async fn relay_unit<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>) -> Step {
+    async fn relay_unit<C: AsyncWrite + Unpin>(&mut self, io: &mut Io<C>, copy_in: bool) -> Step {
         let mut copying = false;
         while self.hold_ready {
             tokio::select! {
@@ -1653,7 +1941,7 @@ impl Session {
                         self.fatal(io, "08006", "Klav: the database closed the connection").await;
                         return Err("database_closed");
                     };
-                    if m.tag == b'G' && !copying {
+                    if m.tag == b'G' && !copying && copy_in {
                         copying = true;
                         self.send_client(io, m).await?;
                     } else {
@@ -1715,7 +2003,9 @@ impl Session {
             .await;
             return Err("write_left_open");
         }
-        if self.reports_read_only {
+        // Per transaction, the next read opens its own read-only
+        // transaction: the idle default (`off` on a pooler) is not Layer A.
+        if self.reports_read_only || self.per_transaction {
             return Ok(());
         }
         self.send_up(io, &wire::query("SHOW default_transaction_read_only"))

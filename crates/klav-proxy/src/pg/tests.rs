@@ -367,3 +367,43 @@ proptest! {
         prop_assert_eq!(classify(&comment).class, SqlClass::Read, "{:?}", comment);
     }
 }
+
+/// ADR 0052 §9.3, per-transaction Layer A: only one lone statement of
+/// transaction control gets a kind the session may act on; a batch,
+/// `AND CHAIN`, two-phase commit and `ABORT` are `Other`.
+#[test]
+fn transaction_control_kinds() {
+    use super::classify::{TxnControl, txn_control};
+    for (sql, want) in [
+        ("BEGIN", TxnControl::Begin),
+        ("begin work;", TxnControl::Begin),
+        ("BEGIN READ ONLY", TxnControl::Begin),
+        (
+            "START TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            TxnControl::Begin,
+        ),
+        ("COMMIT", TxnControl::End),
+        ("END TRANSACTION", TxnControl::End),
+        ("ROLLBACK", TxnControl::End),
+        ("COMMIT AND NO CHAIN", TxnControl::End),
+        ("/* x */ commit ;", TxnControl::End),
+        ("SAVEPOINT s", TxnControl::Savepoint),
+        ("RELEASE SAVEPOINT s", TxnControl::Savepoint),
+        ("ROLLBACK TO SAVEPOINT s", TxnControl::Savepoint),
+        ("ROLLBACK WORK TO s", TxnControl::Savepoint),
+        ("COMMIT AND CHAIN", TxnControl::Other),
+        ("ROLLBACK AND CHAIN", TxnControl::Other),
+        ("END AND CHAIN", TxnControl::Other),
+        ("COMMIT PREPARED 'x'", TxnControl::Other),
+        ("PREPARE TRANSACTION 'x'", TxnControl::Other),
+        ("ABORT", TxnControl::Other),
+        ("COMMIT; SELECT 1", TxnControl::Other),
+        ("BEGIN; SELECT 1", TxnControl::Other),
+        ("SELECT 1; COMMIT", TxnControl::Other),
+        ("COMMIT; COMMIT", TxnControl::Other),
+        ("'unterminated", TxnControl::Other),
+    ] {
+        assert_eq!(txn_control(sql.as_bytes()), want, "{sql}");
+    }
+    assert_eq!(txn_control(&[0xff, 0xfe]), TxnControl::Other);
+}

@@ -593,6 +593,14 @@ impl Client {
         self.until_ready().await
     }
 
+    /// Bind (no parameters) to the statement `name`, Execute and Sync.
+    async fn bind_execute(&mut self, name: &str) -> Vec<Msg> {
+        self.send(bind_msg("", name, &[])).await;
+        self.send(Msg::new(b'E', b"\0\0\0\0\0".to_vec())).await;
+        self.send(Msg::new(b'S', Vec::new())).await;
+        self.until_ready().await
+    }
+
     /// Parse, Bind (text parameters), Describe, Execute and Sync.
     async fn extended(&mut self, name: &str, sql: &str, params: &[Option<&str>]) -> Vec<Msg> {
         self.send(parse_msg(name, sql)).await;
@@ -2014,4 +2022,523 @@ async fn a_session_reaches_real_postgres_through_a_northflank_tunnel_with_tls() 
     assert_eq!(error_of(&got).expect("canceled").0, "57014");
     c.send(Msg::new(b'X', Vec::new())).await;
     db.drop_all().await;
+}
+
+// --- A transaction-mode pooler (ADR 0052 §9.3, per transaction) -------------
+
+/// A transaction-mode pooler in front of real PostgreSQL, as Northflank's
+/// Postgres addon behaves (seen 2026-11-30, layer 17): it ends TLS as
+/// `upstream.test`, drops `options` from the `StartupMessage`, and after
+/// every `ReadyForQuery` `I` resets the server connection with
+/// `DISCARD ALL` (PgBouncer's reset query) before the client's next
+/// message reaches it, so no session `SET` and no prepared statement
+/// outlives its transaction.
+pub(crate) async fn pooler_shim(to: SocketAddr) -> u16 {
+    let acceptor = fixture_acceptor();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 8];
+                tcp.read_exact(&mut req).await.ok()?;
+                tcp.write_all(b"S").await.ok()?;
+                let mut tls = acceptor.accept(tcp).await.ok()?;
+                let (_, body) = wire::read_startup(&mut tls).await.ok()?;
+                let params = wire::startup_params(&body)?;
+                let kept: Vec<(&str, &str)> = params
+                    .iter()
+                    .filter(|(k, _)| k != "options")
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let mut pg = tokio::net::TcpStream::connect(to).await.ok()?;
+                pg.write_all(&wire::startup_message(&kept)).await.ok()?;
+                pool(tls, pg).await
+            });
+        }
+    });
+    port
+}
+
+async fn pool<S>(client: S, pg: tokio::net::TcpStream) -> Option<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    fn frames<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+        mut r: R,
+    ) -> tokio::sync::mpsc::Receiver<Msg> {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            while let Ok(m) = wire::read_msg(&mut r, wire::MAX_MESSAGE).await {
+                if tx.send(m).await.is_err() {
+                    return;
+                }
+            }
+        });
+        rx
+    }
+    let (cr, mut cw) = tokio::io::split(client);
+    let (pr, mut pw) = tokio::io::split(pg);
+    let (mut from_client, mut from_pg) = (frames(cr), frames(pr));
+    let mut resetting = false;
+    let mut held: Vec<Msg> = Vec::new();
+    loop {
+        tokio::select! {
+            m = from_client.recv() => {
+                let m = m?;
+                if resetting {
+                    held.push(m);
+                } else {
+                    pw.write_all(&m.encode()).await.ok()?;
+                }
+            }
+            m = from_pg.recv() => {
+                let m = m?;
+                if resetting {
+                    if m.tag == b'Z' {
+                        resetting = false;
+                        for h in held.drain(..) {
+                            pw.write_all(&h.encode()).await.ok()?;
+                        }
+                    }
+                    continue;
+                }
+                cw.write_all(&m.encode()).await.ok()?;
+                if m.tag == b'Z' && m.body == b"I" {
+                    pw.write_all(&wire::query("DISCARD ALL").encode()).await.ok()?;
+                    resetting = true;
+                }
+            }
+        }
+    }
+}
+
+impl World {
+    /// A database behind [`pooler_shim`].
+    async fn pooled() -> Option<Self> {
+        let db = Db::new().await?;
+        let port = pooler_shim(db.admin.addr).await;
+        Some(Self {
+            proxy: Proxy::new(direct_upstream(), port),
+            db,
+        })
+    }
+}
+
+/// The one row of a result, as text.
+fn row(msgs: &[Msg]) -> Vec<Option<String>> {
+    let mut all = rows(msgs);
+    assert_eq!(all.len(), 1, "one row: {:?}", error_of(msgs));
+    all.remove(0)
+}
+
+fn on(values: &[&str]) -> Vec<Option<String>> {
+    values.iter().map(|v| Some((*v).to_owned())).collect()
+}
+
+const SETTINGS: &str = "SELECT current_setting('transaction_read_only'), current_setting('statement_timeout'), current_setting('search_path')";
+
+/// ADR 0052 §9.3 behind a transaction-mode pooler: the startup `options`
+/// are dropped and the idle default stays `off`, yet every read (simple
+/// and extended, alone or in the sandbox's `BEGIN … COMMIT`) runs in a
+/// read-only transaction with the pinned settings, PostgreSQL refuses a
+/// write a read smuggles in (`25006`), and no transaction control can
+/// leave or replace the proxy's transaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_pooler_gets_layer_a_per_transaction() {
+    let Some(mut w) = World::pooled().await else {
+        return;
+    };
+    // A view whose function writes: Layer B passes `SELECT * FROM v`.
+    let mut d = admin_conn(&w.db.admin, &w.db.name).await;
+    admin_exec(&mut d, &format!("SET ROLE {}", w.db.owner)).await;
+    admin_exec(
+        &mut d,
+        "CREATE FUNCTION w() RETURNS int LANGUAGE sql AS $$ INSERT INTO t VALUES (99, 'x') RETURNING 1 $$",
+    )
+    .await;
+    admin_exec(&mut d, "CREATE VIEW v AS SELECT w() AS x").await;
+    let fake = Fake::new(Effect::Deny, w.owner());
+    let (mut c, _stop, _) = w.session(fake.clone()).await;
+
+    // The pooler's idle default, which Layer A no longer relies on.
+    assert_eq!(
+        row(&c.query("SHOW default_transaction_read_only").await),
+        on(&["off"])
+    );
+    let want = on(&["on", "4min", "\"$user\", public"]);
+    assert_eq!(row(&c.query(SETTINGS).await), want, "simple query");
+    let got = c.query("SELECT count(*) FROM t").await;
+    assert_eq!(row(&got), on(&["3"]));
+    assert_eq!(ready_status(&got), Some(b'I'));
+    let got = c.extended("", SETTINGS, &[]).await;
+    assert_eq!(row(&got), want, "extended query");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    let got = c
+        .extended("", "SELECT v FROM t WHERE id = $1", &[Some("2")])
+        .await;
+    assert_eq!(row(&got), on(&["b"]));
+
+    // Layer A at PostgreSQL: the write inside the view is refused.
+    let got = c.query("SELECT * FROM v").await;
+    assert_eq!(error_of(&got).expect("read-only").0, "25006");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    let got = c.extended("", "SELECT x FROM v", &[]).await;
+    assert_eq!(error_of(&got).expect("read-only").0, "25006");
+    assert_eq!(ready_status(&got), Some(b'I'));
+
+    // The sandbox's own block: the proxy's, read-only, pinned.
+    let got = c.query("BEGIN").await;
+    assert_eq!(tag_of(&got).as_deref(), Some("BEGIN"));
+    assert_eq!(ready_status(&got), Some(b'T'));
+    assert_eq!(row(&c.query(SETTINGS).await), want, "inside BEGIN");
+    assert_eq!(row(&c.extended("", SETTINGS, &[]).await), want);
+    assert_eq!(row(&c.query("SELECT count(*) FROM t").await), on(&["3"]));
+    // `AND CHAIN` would open a block without the `SET LOCAL`s.
+    let got = c.query("COMMIT AND CHAIN").await;
+    assert_eq!(error_of(&got).expect("refused").0, "0A000");
+    assert_eq!(ready_status(&got), Some(b'T'), "still in the block");
+    let got = c.query("SELECT * FROM v").await;
+    assert_eq!(error_of(&got).expect("read-only").0, "25006");
+    assert_eq!(ready_status(&got), Some(b'E'));
+    assert_eq!(ready_status(&c.query("ROLLBACK").await), Some(b'I'));
+    let got = c
+        .query("START TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .await;
+    assert_eq!(ready_status(&got), Some(b'T'));
+    assert_eq!(
+        row(&c
+            .query("SELECT current_setting('transaction_read_only'), current_setting('transaction_isolation')")
+            .await),
+        on(&["on", "repeatable read"])
+    );
+    assert_eq!(ready_status(&c.query("COMMIT").await), Some(b'I'));
+    // A `BEGIN` PostgreSQL refuses: its error, and the session goes on.
+    let got = c.query("BEGIN READ").await;
+    assert_eq!(error_of(&got).expect("syntax").0, "42601");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    // A name lives only in the transaction that prepared it: outside a
+    // block, the guard forgets it (a pooler may hold another statement
+    // under it on the next server connection).
+    c.send(parse_msg("s", "SELECT count(*) FROM t")).await;
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(error_of(&c.until_ready().await), None);
+    let got = c.bind_execute("s").await;
+    assert_eq!(
+        error_of(&got).expect("forgotten"),
+        (
+            "26000".into(),
+            "Klav: Bind names a prepared statement Klav did not see prepared".into()
+        )
+    );
+    assert_eq!(ready_status(&got), Some(b'I'));
+    assert_eq!(ready_status(&c.query("BEGIN").await), Some(b'T'));
+    c.send(parse_msg("s2", "SELECT count(*) FROM t")).await;
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(error_of(&c.until_ready().await), None);
+    assert_eq!(row(&c.bind_execute("s2").await), on(&["3"]), "in its block");
+    assert_eq!(ready_status(&c.query("COMMIT").await), Some(b'I'));
+    let got = c.bind_execute("s2").await;
+    assert_eq!(
+        error_of(&got).expect("forgotten"),
+        (
+            "26000".into(),
+            "Klav: Bind names a prepared statement Klav did not see prepared".into()
+        )
+    );
+    // Lone transaction control with no block open: as PostgreSQL answers.
+    let got = c.query("ROLLBACK").await;
+    assert_eq!(error_of(&got), None);
+    assert_eq!(ready_status(&got), Some(b'I'));
+    let got = c.query("SAVEPOINT s").await;
+    assert_eq!(error_of(&got).expect("no block").0, "25P01");
+    assert_eq!(ready_status(&got), Some(b'I'));
+
+    // Escapes: transaction control with anything around it is refused.
+    for sql in [
+        "COMMIT; SELECT 1",
+        "SELECT 1; COMMIT",
+        "BEGIN; SELECT 1",
+        "ROLLBACK; SELECT * FROM t",
+        "COMMIT AND CHAIN",
+    ] {
+        let got = c.query(sql).await;
+        assert_eq!(error_of(&got).expect("refused").0, "0A000", "{sql}");
+        assert_eq!(ready_status(&got), Some(b'I'), "{sql}");
+    }
+    let got = c.query("COMMIT; CREATE TABLE escaped (a int)").await;
+    assert_eq!(error_of(&got).expect("refused").0, "42501");
+    let got = c.extended("", "BEGIN", &[]).await;
+    assert_eq!(error_of(&got).expect("refused").0, "0A000");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    // A group outside a block that ends in `Flush`: refused at once, its
+    // `ReadyForQuery` at the `Sync`.
+    c.send(parse_msg("", "SELECT 1")).await;
+    c.send(bind_msg("", "", &[])).await;
+    c.send(Msg::new(b'E', b"\0\0\0\0\0".to_vec())).await;
+    c.send(Msg::new(b'H', Vec::new())).await;
+    let refused = c.next().await.expect("an answer");
+    assert_eq!(refused.tag, b'E');
+    assert_eq!(field(&refused, b'C'), "0A000");
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(ready_status(&c.until_ready().await), Some(b'I'));
+
+    // Still a working session, and nothing was written.
+    assert_eq!(row(&c.query(SETTINGS).await), want);
+    assert_eq!(w.db.count().await, 3);
+    let tables = admin_rows(
+        &mut d,
+        "SELECT count(*) FROM pg_catalog.pg_class WHERE relname = 'escaped'",
+    )
+    .await;
+    assert_eq!(tables[0][0].as_deref(), Some(&b"0"[..]));
+    assert!(
+        fake.asked
+            .lock()
+            .expect("lock")
+            .iter()
+            .all(|(class, _)| *class == SqlClass::Ddl),
+        "only the CREATE TABLE asked"
+    );
+    c.send(Msg::new(b'X', Vec::new())).await;
+    drop(d);
+    w.db.drop_all().await;
+}
+
+/// ADR 0052 §9.3 behind a transaction-mode pooler: an approved write runs
+/// once in the proxy's `BEGIN TRANSACTION READ WRITE` with the same
+/// `SET LOCAL`s, commits, and the next read is read-only again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_write_behind_a_transaction_pooler() {
+    let Some(mut w) = World::pooled().await else {
+        return;
+    };
+    let fake = Fake::new(Effect::Ask, w.owner());
+    let (mut c, _stop, _) = w.session(fake.clone()).await;
+    let delete = "DELETE FROM t WHERE id = 1";
+    let got = c.query(delete).await;
+    assert!(error_of(&got).expect("held").1.contains("waiting"));
+    assert_eq!(w.db.count().await, 3);
+    fake.approve_last();
+    let got = c.query(delete).await;
+    assert_eq!(error_of(&got), None);
+    assert_eq!(tag_of(&got).as_deref(), Some("DELETE 1"));
+    assert_eq!(ready_status(&got), Some(b'I'));
+    assert_eq!(w.db.count().await, 2);
+    // The write's transaction had the pinned settings.
+    let update = "UPDATE t SET v = current_setting('statement_timeout') || ' ' || current_setting('search_path') WHERE id = 2";
+    c.query(update).await;
+    fake.approve_last();
+    let got = c.query(update).await;
+    assert_eq!(tag_of(&got).as_deref(), Some("UPDATE 1"));
+    assert_eq!(
+        row(&c.query("SELECT v FROM t WHERE id = 2").await),
+        on(&["4min \"$user\", public"])
+    );
+    // A write prepared in an earlier transaction is not run: its name is
+    // forgotten before anything is asked.
+    c.send(parse_msg("w", "DELETE FROM t")).await;
+    c.send(Msg::new(b'S', Vec::new())).await;
+    assert_eq!(error_of(&c.until_ready().await), None);
+    let asked = fake.asked.lock().expect("lock").len();
+    let got = c.bind_execute("w").await;
+    assert_eq!(
+        error_of(&got).expect("forgotten"),
+        (
+            "26000".into(),
+            "Klav: Bind names a prepared statement Klav did not see prepared".into()
+        )
+    );
+    assert_eq!(fake.asked.lock().expect("lock").len(), asked);
+    assert_eq!(w.db.count().await, 2);
+    // An approved write that fails rolls back, and the session goes on.
+    let insert = "INSERT INTO t VALUES (2, 'dup')";
+    c.query(insert).await;
+    fake.approve_last();
+    let got = c.query(insert).await;
+    assert_eq!(error_of(&got).expect("duplicate").0, "23505");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    // Read-only again, per transaction.
+    assert_eq!(
+        row(&c.query(SETTINGS).await),
+        on(&["on", "4min", "\"$user\", public"])
+    );
+    assert_eq!(
+        row(&c.extended("", SETTINGS, &[]).await),
+        on(&["on", "4min", "\"$user\", public"])
+    );
+    assert_eq!(w.db.count().await, 2);
+    c.send(Msg::new(b'X', Vec::new())).await;
+    w.db.drop_all().await;
+}
+
+/// A scripted pooler (always runs): it drops `options` (reports
+/// `default_transaction_read_only = off`), lets the first `begins` of
+/// each connection's `BEGIN`s through (and refuses the rest), and answers
+/// the proxy's settings query with `row`. Some reads misbehave on
+/// purpose: `'escape'` ends the transaction from inside, `'dtro'` and
+/// `'scs'` report a setting flipping, and `'copy'` starts a copy in.
+async fn scripted_pooler(begins: usize, row: &'static [&'static str]) -> u16 {
+    let acceptor = fixture_acceptor();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 8];
+                tcp.read_exact(&mut req).await.ok()?;
+                tcp.write_all(b"S").await.ok()?;
+                let mut io = acceptor.accept(tcp).await.ok()?;
+                wire::read_startup(&mut io).await.ok()?;
+                let mut out = wire::auth_ok().encode();
+                for (k, v) in [
+                    ("client_encoding", "UTF8"),
+                    ("standard_conforming_strings", "on"),
+                    ("default_transaction_read_only", "off"),
+                ] {
+                    out.extend(wire::parameter_status(k.as_bytes(), v.as_bytes()).encode());
+                }
+                out.extend(wire::ready(b'I').encode());
+                io.write_all(&out).await.ok()?;
+                let mut status = b'I';
+                let mut begins = begins;
+                while let Ok(m) = wire::read_msg(&mut io, wire::MAX_MESSAGE).await {
+                    let sql = wire::parse_query(&m.body)?.to_vec();
+                    let has = |w: &[u8]| sql.windows(w.len()).any(|x| x == w);
+                    let mut out = Vec::new();
+                    if sql.starts_with(b"BEGIN") && begins == 0 {
+                        out.extend(wire::error_response("ERROR", "0A000", "no", None).encode());
+                    } else if sql.starts_with(b"BEGIN") {
+                        begins -= 1;
+                        status = b'T';
+                    } else if sql.starts_with(b"ROLLBACK")
+                        || sql.starts_with(b"COMMIT")
+                        || has(b"'escape'")
+                    {
+                        status = b'I';
+                    } else if has(b"'dtro'") {
+                        out.extend(
+                            wire::parameter_status(b"default_transaction_read_only", b"on")
+                                .encode(),
+                        );
+                    } else if has(b"'scs'") {
+                        out.extend(
+                            wire::parameter_status(b"standard_conforming_strings", b"off").encode(),
+                        );
+                    } else if has(b"'copy'") {
+                        out.extend(Msg::new(b'G', vec![0, 0, 0]).encode());
+                    } else if sql.starts_with(b"SELECT pg_catalog.current_setting") {
+                        let mut d = (row.len() as i16).to_be_bytes().to_vec();
+                        for v in row {
+                            d.extend_from_slice(&(v.len() as i32).to_be_bytes());
+                            d.extend_from_slice(v.as_bytes());
+                        }
+                        out.extend(Msg::new(b'D', d).encode());
+                    }
+                    out.extend(Msg::new(b'C', b"OK\0".to_vec()).encode());
+                    out.extend(wire::ready(status).encode());
+                    io.write_all(&out).await.ok()?;
+                }
+                Some(())
+            });
+        }
+    });
+    port
+}
+
+/// The startup probe is fail-closed: a pooler (startup `options` dropped)
+/// whose transaction is not read-only with the pinned settings, or that
+/// refuses the proxy's `BEGIN`, fails `open()` with `Settings`; a
+/// database that keeps `options` stays in the session mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_per_transaction_probe_fails_closed() {
+    let cred = Credential {
+        role: "r".into(),
+        password: SecretString::from("p".to_owned()),
+    };
+    let up = direct_upstream();
+    const GOOD: &[&str] = &["on", "on", "4min", "\"$user\", public"];
+    let opened = upstream::open(&up, scripted_ask(scripted_pooler(9, GOOD).await, &cred))
+        .await
+        .unwrap_or_else(|e| panic!("opens: {e:?}"));
+    assert_eq!(opened.mode, upstream::ReadOnlyMode::PerTransaction);
+    for bad in [
+        &["off", "on", "4min", "\"$user\", public"][..],
+        &["on", "off", "4min", "\"$user\", public"],
+        &["on", "on", "0", "\"$user\", public"],
+        &["on", "on", "4min", "pg_catalog"],
+        &["on", "on", "4min"],
+    ] {
+        let leaked: &'static [&'static str] = Vec::leak(bad.to_vec());
+        let refused =
+            upstream::open(&up, scripted_ask(scripted_pooler(9, leaked).await, &cred)).await;
+        assert_eq!(
+            refused.err(),
+            Some(upstream::UpstreamError::Settings),
+            "{bad:?}"
+        );
+    }
+    let refused = upstream::open(&up, scripted_ask(scripted_pooler(0, GOOD).await, &cred)).await;
+    assert_eq!(refused.err(), Some(upstream::UpstreamError::Settings));
+    // The approved-write role's connection has no per-transaction mode.
+    let mut ask = scripted_ask(scripted_pooler(9, GOOD).await, &cred);
+    ask.read_only = false;
+    let opened = upstream::open(&up, ask).await.expect("read-write opens");
+    assert_eq!(opened.mode, upstream::ReadOnlyMode::Session);
+    let opened = upstream::open(&up, scripted_ask(scripted(PG16, "on").await, &cred))
+        .await
+        .expect("opens");
+    assert_eq!(opened.mode, upstream::ReadOnlyMode::Session);
+}
+
+/// Per transaction against a scripted pooler (always runs): a pooler's
+/// `default_transaction_read_only` report leaves the session open, a
+/// flipped `standard_conforming_strings` closes it, and so do a read that
+/// ends the proxy's transaction from inside, a read that starts a copy
+/// in, and a proxy `BEGIN` the database refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn per_transaction_backstops_close_the_session() {
+    const GOOD: &[&str] = &["on", "on", "4min", "\"$user\", public"];
+    let fake = Fake::new(Effect::Deny, ("r", "p"));
+    let session = |begins: usize| {
+        let fake = fake.clone();
+        async move {
+            let proxy = Proxy::new(direct_upstream(), scripted_pooler(begins, GOOD).await);
+            let (mut c, stop) = proxy.open(SandboxId::generate(), "app", fake, false);
+            let got = c.startup(&[("user", "u"), ("database", "app")]).await;
+            assert_eq!(error_of(&got), None, "opens per transaction");
+            (c, stop, proxy)
+        }
+    };
+    let fatal = |got: &[Msg]| {
+        let e = got.iter().find(|m| m.tag == b'E').expect("an error");
+        (severity(e), field(e, b'C'))
+    };
+
+    let (mut c, _s, _p) = session(usize::MAX).await;
+    let got = c.query("SELECT 'dtro'").await;
+    assert_eq!(error_of(&got), None, "the pooler's default is not watched");
+    assert_eq!(ready_status(&got), Some(b'I'));
+    assert_eq!(ready_status(&c.query("SELECT 1").await), Some(b'I'));
+    let got = c.query("SELECT 'scs'").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "55000".into()));
+
+    let (mut c, _s, _p) = session(usize::MAX).await;
+    let got = c.query("SELECT 'escape'").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "55000".into()));
+
+    let (mut c, _s, _p) = session(usize::MAX).await;
+    let got = c.query("SELECT 'copy'").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "08P01".into()));
+
+    // One `BEGIN` for the startup probe, none for the first read.
+    let (mut c, _s, _p) = session(1).await;
+    let got = c.query("SELECT 1").await;
+    assert_eq!(fatal(&got), ("FATAL".into(), "55000".into()));
 }

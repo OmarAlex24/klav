@@ -180,6 +180,46 @@ fn options(read_only: bool) -> String {
     )
 }
 
+/// The `SET LOCAL`s that pin a transaction's settings when the session's
+/// own cannot be (a transaction-mode pooler): the values `options` asks
+/// for, so a session reads the same either way.
+fn set_local() -> String {
+    format!(
+        "SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}; SET LOCAL search_path = {SEARCH_PATH}"
+    )
+}
+
+/// The proxy's own start of a read-only transaction, in per-transaction
+/// mode (ADR 0052 §9.3): `READ ONLY` and the pinned settings.
+pub(crate) fn begin_read_only() -> String {
+    format!("BEGIN TRANSACTION READ ONLY; {}", set_local())
+}
+
+/// Makes the transaction the sandbox's own `BEGIN` opened the proxy's, in
+/// per-transaction mode: `READ ONLY` and the pinned settings, before any
+/// statement of the sandbox's runs in it.
+pub(crate) fn pin_read_only_transaction() -> String {
+    format!("SET TRANSACTION READ ONLY; {}", set_local())
+}
+
+/// The proxy's own start of an approved write's transaction, in
+/// per-transaction mode: the same settings as a read.
+pub(crate) fn begin_read_write() -> String {
+    format!("BEGIN TRANSACTION READ WRITE; {}", set_local())
+}
+
+/// How Layer A holds on a read-only connection (ADR 0052 §9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadOnlyMode {
+    /// The session's default is `READ ONLY` (startup `options` took): every
+    /// transaction is read-only at PostgreSQL itself.
+    Session,
+    /// The startup `options` did not take (a transaction-mode pooler, such
+    /// as Northflank's Postgres addon or PgBouncer): the proxy runs every
+    /// read in its own `BEGIN TRANSACTION READ ONLY` with `SET LOCAL`.
+    PerTransaction,
+}
+
 /// An authenticated database connection, settings checked.
 pub(crate) struct Opened {
     pub(crate) io: Box<dyn ChannelIo>,
@@ -190,6 +230,9 @@ pub(crate) struct Opened {
     /// Whether it reports `default_transaction_read_only` (PostgreSQL 14
     /// and later): else the proxy asks with `SHOW` (ADR 0052 §15).
     pub(crate) reports_read_only: bool,
+    /// How read-only holds on it. Always [`ReadOnlyMode::Session`] for the
+    /// approved-write role's connection.
+    pub(crate) mode: ReadOnlyMode,
     /// `dblink` and `postgres_fdw`, if installed (risk 117).
     pub(crate) remote_extensions: Vec<String>,
 }
@@ -273,22 +316,25 @@ async fn open_inner(up: &Upstream, ask: OpenAsk<'_>) -> Result<Opened, UpstreamE
         return Err(UpstreamError::Settings);
     }
     let want: &[u8] = if ask.read_only { b"on" } else { b"off" };
-    let reports_read_only = match get(b"default_transaction_read_only") {
-        Some(v) if v == want => true,
-        Some(_) => return Err(UpstreamError::Settings),
-        None => {
-            // Before PostgreSQL 14 it is not reported (ADR 0052 §15).
-            if show_read_only(&mut io).await?.as_deref() != Some(want) {
-                return Err(UpstreamError::Settings);
-            }
-            false
-        }
+    let reported = get(b"default_transaction_read_only").map(<[u8]>::to_vec);
+    let reports_read_only = reported.is_some();
+    let session_holds = match reported {
+        Some(v) => v == want,
+        // Before PostgreSQL 14 it is not reported (ADR 0052 §15).
+        None => show_read_only(&mut io).await?.as_deref() == Some(want),
     };
-    let rows = simple(
-        &mut io,
-        "SELECT extname FROM pg_catalog.pg_extension WHERE extname IN ('dblink', 'postgres_fdw') ORDER BY 1",
-    )
-    .await?;
+    let mode = match (session_holds, ask.read_only) {
+        (true, _) => ReadOnlyMode::Session,
+        // The approved-write role's connection has no other way.
+        (false, false) => return Err(UpstreamError::Settings),
+        // The startup `options` were dropped on the way (a transaction-mode
+        // pooler): read-only holds per transaction, once proved here.
+        (false, true) => ReadOnlyMode::PerTransaction,
+    };
+    let rows = match mode {
+        ReadOnlyMode::Session => simple(&mut io, REMOTE_EXTENSIONS).await?,
+        ReadOnlyMode::PerTransaction => probe_per_transaction(&mut io).await?,
+    };
     let remote_extensions = rows
         .into_iter()
         .filter_map(|r| r.into_iter().next().flatten())
@@ -299,8 +345,83 @@ async fn open_inner(up: &Upstream, ask: OpenAsk<'_>) -> Result<Opened, UpstreamE
         params,
         key,
         reports_read_only,
+        mode,
         remote_extensions,
     })
+}
+
+const REMOTE_EXTENSIONS: &str = "SELECT extname FROM pg_catalog.pg_extension WHERE extname IN ('dblink', 'postgres_fdw') ORDER BY 1";
+
+/// Proves, fail-closed, that the proxy's own transaction holds Layer A on
+/// a connection whose startup `options` did not take (ADR 0052 §9.3): in
+/// one `BEGIN TRANSACTION READ ONLY` with the `SET LOCAL`s, PostgreSQL
+/// must say the transaction is read-only with the pinned values, and the
+/// remote-extension query runs there too; then `ROLLBACK`, idle again.
+/// The extension query's rows.
+async fn probe_per_transaction(
+    io: &mut Box<dyn ChannelIo>,
+) -> Result<Vec<Vec<Option<Vec<u8>>>>, UpstreamError> {
+    let settings = |_| UpstreamError::Settings;
+    let (_, status) = own(io, &begin_read_only()).await.map_err(settings)?;
+    if status != b'T' {
+        return Err(UpstreamError::Settings);
+    }
+    let (rows, _) = own(
+        io,
+        "SELECT pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('standard_conforming_strings'), pg_catalog.current_setting('statement_timeout'), pg_catalog.current_setting('search_path')",
+    )
+    .await
+    .map_err(settings)?;
+    // PostgreSQL shows 240000 ms as `4min` and the path with a space.
+    let want: [&[u8]; 4] = [b"on", b"on", b"4min", b"\"$user\", public"];
+    let row = rows.first().ok_or(UpstreamError::Settings)?;
+    if rows.len() != 1
+        || row.len() != want.len()
+        || row
+            .iter()
+            .zip(want)
+            .any(|(got, w)| got.as_deref() != Some(w))
+    {
+        return Err(UpstreamError::Settings);
+    }
+    let (extensions, status) = own(io, REMOTE_EXTENSIONS).await.map_err(settings)?;
+    if status != b'T' {
+        return Err(UpstreamError::Settings);
+    }
+    let (_, status) = own(io, "ROLLBACK").await.map_err(settings)?;
+    if status != b'I' {
+        return Err(UpstreamError::Settings);
+    }
+    Ok(extensions)
+}
+
+/// One simple query of the proxy's own: its rows and the `ReadyForQuery`
+/// status. An `ErrorResponse` is `Err(None)`; a broken connection or
+/// protocol `Err(Some(_))`.
+async fn own(
+    io: &mut Box<dyn ChannelIo>,
+    sql: &str,
+) -> Result<(Vec<Vec<Option<Vec<u8>>>>, u8), Option<UpstreamError>> {
+    io.write_all(&wire::query(sql).encode())
+        .await
+        .map_err(|_| Some(UpstreamError::Unreachable))?;
+    let mut rows = Vec::new();
+    let mut failed = false;
+    loop {
+        let m = read(io).await.map_err(Some)?;
+        match m.tag {
+            b'T' | b'C' | b'N' | b'I' | b'S' => {}
+            b'D' => rows.push(data_row(&m.body).ok_or(Some(UpstreamError::Protocol))?),
+            b'E' => failed = true,
+            b'Z' => {
+                return match (failed, m.body.first()) {
+                    (false, Some(&s)) => Ok((rows, s)),
+                    _ => Err(None),
+                };
+            }
+            _ => return Err(Some(UpstreamError::Protocol)),
+        }
+    }
 }
 
 /// `SHOW default_transaction_read_only` on an idle connection.
