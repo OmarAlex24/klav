@@ -483,6 +483,15 @@ impl Enclave {
                     limits.queue_wait,
                 ),
         );
+        // Before this account's proxy becomes reachable: its switches and
+        // gone issuers, not 30 s later. The account lock is still held, so
+        // no connection can reach the state while this read is under way.
+        if let Err(e) = state.refresh_before_serving().await {
+            tracing::warn!(
+                kind = crate::proxy::redacted_kind(&e),
+                "could not load an account's proxy switches and gone issuers before serving"
+            );
+        }
         let (tx, rx) = mpsc::channel(16);
         let listener = ChannelListener::from_receiver(
             rx,

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::e2e_tests::common::ServerProcess;
 use klav_client::issuers::IssuerSpec;
-use klav_client::proxy_admin::{PairingCheck, ProxyCredentialSpec};
+use klav_client::proxy_admin::{PairingCheck, ProxyCredentialSpec, TunnelSpec};
 use klav_client::{Home, SignupRequest, Unlocked, signup};
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::kdf::MasterPassword;
@@ -1347,6 +1347,74 @@ async fn the_proxy_ends_revoked_sandboxes_before_it_serves() {
         ends.iter().all(|e| e.as_deref() == Some("person")),
         "{ends:?}"
     );
+}
+
+/// `Bound::run` reads the account's switches and `gone_issuers` before it
+/// serves, also when the grant has no MCP or Postgres profile: tunnel
+/// profiles and plain issuer grants initialize exactly the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_standalone_proxy_loads_switches_and_gone_issuers_before_it_serves() {
+    use crate::app::{ServeOptions, StartEnv, bind};
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut spec = credential("northflank");
+    spec.tunnel = Some(TunnelSpec {
+        hosts: vec!["tunnel.example.com".into()],
+        ..TunnelSpec::default()
+    });
+    let (mut ana, _proxy, t3) = setup_with(&server, &dir, spec).await;
+    ana.turn_mcp_gateway_on().await.expect("mcp switch");
+    ana.turn_proxy_tunnels_on().await.expect("tunnels switch");
+    ana.turn_pg_guard_on().await.expect("pg switch");
+    ana.turn_sandbox_secret_requests_on()
+        .await
+        .expect("secret requests switch");
+    let gone = t3.id();
+    ana.revoke_agent(gone, false).await.expect("revoke issuer");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+    }
+    let home = Home::at(dir.path().join("agent-klav-proxy"));
+    let bound = bind(ServeOptions {
+        home,
+        name: "klav-proxy".into(),
+        port: 0,
+        channel: None,
+        max_body: crate::proxy::DEFAULT_MAX_BODY,
+        request_timeout: crate::proxy::DEFAULT_REQUEST_TIMEOUT,
+        no_local_calls: false,
+        control_socket: crate::app::ControlSocket::Off,
+        env: StartEnv::from_lookup(|_| None),
+    })
+    .await
+    .expect("bind");
+    let (state, port) = (bound.state(), bound.port());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(bound.run(async {
+        let _ = stopped.await;
+    }));
+
+    // The listener answers only after the startup read has finished, so a
+    // response—even the refusal of an unsigned request—is the point where
+    // the flags must already be in memory.
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        reqwest::get(format!("http://127.0.0.1:{port}{}", crate::sandboxes::API)),
+    )
+    .await
+    .expect("the proxy served")
+    .expect("answer");
+    assert!(!answer.status().is_success());
+    assert!(state.mcp_gateway());
+    assert!(state.tunnel_client().is_some());
+    assert!(state.pg().guard_on());
+    assert!(state.sandbox_secret_requests());
+    assert_eq!(state.gone_issuers(), [gone]);
+    stop.send(()).expect("stop");
+    task.await.expect("join").expect("run");
 }
 
 /// The proxy logs its store's epoch before its first heartbeat, sends

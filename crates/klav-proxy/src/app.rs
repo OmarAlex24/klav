@@ -735,17 +735,14 @@ impl Bound {
             ..
         } = self;
         let stop = stop.boxed().shared();
-        // Whether the account's MCP gateway is on (ADR 0049 §9), before the
-        // first call to an MCP profile rather than 30 s later. Off until
-        // the server says it is on.
-        // The same for `pg_guard` (ADR 0052 §10), before the first session.
-        if (state.profiles().all().iter().any(|p| p.mcp.is_some())
-            || !state.profiles().pg_names().is_empty())
-            && let Err(e) = state.refresh_gone_issuers().await
-        {
+        // The account's switches and gone issuers, before the first call or
+        // session rather than 30 s later. Off or empty until the server says
+        // otherwise; a failed read keeps those fail-closed defaults and the
+        // periodic refresh tries again.
+        if let Err(e) = state.refresh_before_serving().await {
             tracing::warn!(
                 kind = crate::proxy::redacted_kind(&e),
-                "could not ask the server whether the MCP gateway is on; tool calls wait for the next refresh"
+                "could not load the account's proxy switches and gone issuers before serving"
             );
         }
         let refresher = {
