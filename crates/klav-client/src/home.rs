@@ -1,8 +1,10 @@
 //! The local state directory and safe file writes.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use crate::error::ClientResult;
 
@@ -136,6 +138,22 @@ impl Drop for TmpGuard<'_> {
     }
 }
 
+/// One writer per target file inside this process. The temporary name is
+/// also the one a crash-injection test blocks, so uniqueness comes from
+/// serialization rather than from changing that name.
+fn path_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = locks.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(lock) = map.get(path).and_then(Weak::upgrade) {
+        return lock;
+    }
+    map.retain(|_, v| v.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    map.insert(path.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
+
 fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut File) -> std::io::Result<()>,
@@ -149,6 +167,8 @@ fn write_atomic(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let writing = path_lock(path);
+    let _writing = writing.lock().unwrap_or_else(PoisonError::into_inner);
     let mut guard = TmpGuard(Some(&tmp));
     {
         let mut file = create_private(&tmp)?;

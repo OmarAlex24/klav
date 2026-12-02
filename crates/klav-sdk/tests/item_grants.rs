@@ -290,7 +290,7 @@ async fn revoking_a_proxy_changes_its_item_keys_and_regrants_the_other_holders()
     assert_eq!(item.title(), "Railway");
 
     // Another device still opens the item and its attachment.
-    let mut phone = login(
+    let phone = login(
         &Home::at(dir.path().join("phone")),
         LoginRequest {
             server: server.url.clone(),

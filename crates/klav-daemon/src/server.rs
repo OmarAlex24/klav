@@ -27,6 +27,7 @@ use crate::protocol::{
     MAX_LINE, PROTOCOL_VERSION, PasskeyArmed, PauseInEffect, PresenceAsk, PresenceKey,
     PresencePurpose, Request, RequestEnvelope, ResponseEnvelope, RevocationProgress,
 };
+use crate::shared::RwMutex;
 use crate::touchid::{self, Biometric};
 use crate::uv;
 
@@ -99,7 +100,7 @@ struct Session {
     deleted: Option<String>,
     /// `unlocked.generation()` (the cache's) when `State::revision` last
     /// moved.
-    seen_cache_generation: u64,
+    seen_cache_generation: std::sync::atomic::AtomicU64,
     /// When to try the generator outbox again after a failed upload.
     flush_retry: Option<Instant>,
     /// Imports in progress (ADR 0024).
@@ -112,7 +113,7 @@ struct Session {
 /// cancels the requests in flight, which drop their hold on the session,
 /// so its keys are wiped right away.
 struct Slot {
-    session: Mutex<Session>,
+    session: RwMutex<Session>,
     method: &'static str,
     /// The lock generation this session was opened in.
     generation: u64,
@@ -226,7 +227,7 @@ struct State {
     /// unlock that started before it is not published.
     generation: watch::Sender<u64>,
     /// One unlock at a time.
-    unlocking: Mutex<()>,
+    unlocking: RwMutex<()>,
     shutdown: Notify,
     browsers: Hub,
     /// Moves whenever what the reads answer may have changed: a sync that
@@ -1245,7 +1246,7 @@ pub(crate) async fn serve_with(
         config,
         slot: std::sync::Mutex::new(None),
         generation: watch::Sender::new(0),
-        unlocking: Mutex::new(()),
+        unlocking: RwMutex::new(()),
         shutdown: Notify::new(),
         browsers: {
             let hub = Hub::default();
@@ -2370,6 +2371,7 @@ fn reads_without_syncing(request: &Request) -> bool {
     matches!(
         request,
         Request::Approvals { .. }
+            | Request::Agents
             | Request::Tasks { .. }
             | Request::SecretRequests { .. }
             | Request::Vaults
@@ -2613,7 +2615,7 @@ async fn vault_health(state: &State) -> Reply {
         .unless_locked(slot.generation, async {
             let mut session = slot.session.lock().await;
             let refreshed = refresh(state, &mut session, false).await;
-            track(state, &mut session);
+            track(state, &session);
             let warnings = refreshed?;
             let unlocked = &session.unlocked;
             let now = SystemTime::now()
@@ -2776,7 +2778,7 @@ async fn rotate_steps(
     let (plan, mut warnings) = {
         let mut session = slot.session.lock().await;
         let refreshed = refresh(state, &mut session, false).await;
-        track(state, &mut session);
+        track(state, &session);
         let warnings = refreshed?;
         state.refuse_deleting()?;
         state.refuse_paused(Some(step.agent_id))?;
@@ -2889,7 +2891,7 @@ async fn arm_steps(
     let (plan, warnings) = {
         let mut session = slot.session.lock().await;
         let refreshed = refresh(state, &mut session, false).await;
-        track(state, &mut session);
+        track(state, &session);
         let warnings = refreshed?;
         state.refuse_deleting()?;
         state.refuse_paused(Some(step.agent_id))?;
@@ -3079,7 +3081,7 @@ async fn revoke_agent(state: &Arc<State>, agent: AgentId, rotate: bool, backgrou
         .unless_locked(slot.generation, async {
             let mut session = slot.session.lock().await;
             let refreshed = refresh(state, &mut session, false).await;
-            track(state, &mut session);
+            track(state, &session);
             let warnings = refreshed?;
             if let Some(at) = session.deleted_at() {
                 return Err(e(ClientError::AccountDeleted(at)));
@@ -3089,7 +3091,7 @@ async fn revoke_agent(state: &Arc<State>, agent: AgentId, rotate: bool, backgrou
                 state.note_revoked(agent);
             }
             state.note_revocations(&session.unlocked.pending_revocations());
-            track(state, &mut session);
+            track(state, &session);
             let mut report = report.map_err(e)?;
             if rotate && background && report.failed.is_none() {
                 report.pending = session.unlocked.rotation_left(agent);
@@ -3189,7 +3191,7 @@ async fn rotate_in_steps(
                             state.note_finished(agent, before, skipped.len(), rotated_now);
                         }
                     }
-                    track(state, &mut session);
+                    track(state, &session);
                     let step = step.map_err(|e| error_body(&e))?;
                     (step, session.unlocked.rotation_left(agent), end)
                 };
@@ -3547,7 +3549,7 @@ async fn protected_reason(
     ) {
         return Ok(None);
     }
-    let (session, prompted) = state.presence.lock(&slot.session, asks, None).await?;
+    let (session, prompted) = state.presence.read_lock(&slot.session, asks, None).await?;
     let u = &session.unlocked;
     let items = match request {
         Request::View { query, .. }
@@ -3684,6 +3686,43 @@ async fn handle(
     let Some(slot) = checked.map(|c| c.slot).or_else(|| state.current()) else {
         return Err(locked());
     };
+    if concurrent_read(&request) {
+        return state
+            .unless_locked(slot.generation, async {
+                let split_warnings = if needs_split_sync(&request) {
+                    Some(refresh_split(state, &slot).await?)
+                } else {
+                    None
+                };
+                let session = slot.session.read().await;
+                let warnings = if let Some(warnings) = split_warnings {
+                    if let Some(error) = &session.sync_error {
+                        return Err(error.clone());
+                    }
+                    warnings
+                } else {
+                    revalidate(state, &slot, &session)?
+                };
+                if let Some(named) = named
+                    && asked_now(&session.unlocked, &request).ok().flatten() != Some(named)
+                {
+                    return Err(changed());
+                }
+                if window_only && protected_now(&session.unlocked, &request) {
+                    return Err(changed());
+                }
+                if let (Some(opening), Some(caller)) = (opens, caller) {
+                    state.presence.open_window(caller, opening);
+                }
+                let reply = dispatch_read(&session, request, warnings).await;
+                // Read-only work can still learn that the account was
+                // deleted. Fold a generation change into the daemon's
+                // revision without ever taking the exclusive hold here.
+                track(state, &session);
+                reply
+            })
+            .await;
+    }
     // No prompt waits behind an open dialog (ADR 0041 §2.4; the third
     // layer-2 review, finding A): `dispatch` shows its prompts with the
     // session's lock held, so a request that will show one is answered
@@ -3699,7 +3738,7 @@ async fn handle(
                 revalidate(state, &slot, &session)
             } else {
                 let refreshed = refresh(state, &mut session, false).await;
-                track(state, &mut session);
+                track(state, &session);
                 refreshed
             }?;
             if person_write(&request)
@@ -3741,7 +3780,7 @@ async fn handle(
                 behind,
             ))
             .await;
-            track(state, &mut session);
+            track(state, &session);
             reply
         })
         .await
@@ -3858,7 +3897,7 @@ async fn unlock(
             .unless_locked(slot.generation, async {
                 let mut session = slot.session.lock().await;
                 let refreshed = refresh(state, &mut session, true).await;
-                track(state, &mut session);
+                track(state, &session);
                 refreshed
             })
             .await?;
@@ -3962,7 +4001,7 @@ async fn unlock(
         .filter(|_| unlocked.account_deleted())
         .map(|d| deleted_warning(d.delete_at));
     let mut session = Session {
-        seen_cache_generation: unlocked.generation(),
+        seen_cache_generation: std::sync::atomic::AtomicU64::new(unlocked.generation()),
         unlocked: Box::new(unlocked),
         last_sync: None,
         sync_error: None,
@@ -3977,14 +4016,16 @@ async fn unlock(
         .await?;
     warnings.extend(synced);
     // The new session moves `revision` once, below.
-    session.seen_cache_generation = session.unlocked.generation();
+    session
+        .seen_cache_generation
+        .store(session.unlocked.generation(), Ordering::Relaxed);
     let revocations = session.unlocked.pending_revocations();
     // Before the session shows as unlocked: a `status` read in between
     // would list nothing, and an app could take that for every key
     // changed (after a restart, nothing was listed while locked).
     state.note_revocations(&revocations);
     let slot = Arc::new(Slot {
-        session: Mutex::new(session),
+        session: RwMutex::new(session),
         method,
         generation: since,
         last_use: std::sync::Mutex::new(Instant::now()),
@@ -4205,9 +4246,9 @@ async fn value_text(
         }
     };
     let session = if touch {
-        state.presence.lock(&slot.session, true, None).await?.0
+        state.presence.read_lock(&slot.session, true, None).await?.0
     } else {
-        slot.session.lock().await
+        slot.session.read().await
     };
     let u = &session.unlocked;
     // What the request names, resolved before anything is asked: a query,
@@ -4359,6 +4400,181 @@ async fn pg_profile(u: &mut Unlocked, view: &klav_client::agents::ApprovalView) 
         .and_then(|c| c.profile.as_ref())
         .filter(|p| p.pg.is_some())
         .map(|p| p.name.clone())
+}
+
+/// Reads that never mutate the vault or ask for presence. These run under
+/// the session's shared hold, so a slow network answer of one of them never
+/// queues the vault's local reads behind it. Anything that can prompt or
+/// write keeps the exclusive hold below.
+fn needs_split_sync(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ProxyStatus
+            | Request::SandboxList
+            | Request::SandboxListFlagged
+            | Request::SandboxListChecked
+            | Request::McpGatewayOlder
+            | Request::ProxyTunnelsOlder
+            | Request::PgGuardOlder
+            | Request::SandboxSecretRequestsOlder
+    )
+}
+
+fn concurrent_read(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Vaults
+            | Request::Projects { .. }
+            | Request::List { .. }
+            | Request::View { .. }
+            | Request::Suggest { .. }
+            | Request::Autofill { .. }
+            | Request::Totp { .. }
+            | Request::PasskeyCandidates { .. }
+            | Request::Resolve { .. }
+            | Request::GeneratedValue { .. }
+            | Request::PreviousPassword { .. }
+            | Request::Environments { .. }
+            | Request::Environment { .. }
+            | Request::EnvironmentImportReview { .. }
+            | Request::AuditStatus
+            | Request::GeneratorHistory
+            | Request::PasswordHistory { .. }
+            | Request::Agents
+            | Request::AgentLabels
+            | Request::Approvals { .. }
+            | Request::Tasks { .. }
+            | Request::SecretRequests { .. }
+            | Request::ProxyStatus
+            | Request::ProxyCloudEntitled
+            | Request::McpGateway
+            | Request::McpGatewayOlder
+            | Request::ProxyTunnels
+            | Request::ProxyTunnelsOlder
+            | Request::PgGuard
+            | Request::PgGuardOlder
+            | Request::SandboxSecretRequests
+            | Request::SandboxSecretRequestsOlder
+            | Request::SandboxList
+            | Request::SandboxListFlagged
+            | Request::SandboxListChecked
+    )
+}
+
+/// The shared-hold half of [`dispatch`] for [`concurrent_read`]. Every
+/// method here takes `&Unlocked`; a network round trip may wait, but the
+/// exclusive session hold does not wait with it.
+async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String>) -> Reply {
+    let u = &session.unlocked;
+    let e = |e: ClientError| error_body(&e);
+    match request {
+        Request::Vaults => ok(u.vaults(), warnings),
+        Request::Projects { vault } => {
+            let vault = vault.map(|v| u.find_vault(&v)).transpose().map_err(e)?;
+            ok(u.projects(vault), warnings)
+        }
+        Request::List { filter } => ok(u.list_items(&filter).map_err(e)?, warnings),
+        Request::Environments { project } => {
+            ok(u.environments(project.as_deref()).map_err(e)?, warnings)
+        }
+        Request::EnvironmentImportReview {
+            project,
+            name,
+            variables,
+            ..
+        } => ok(
+            u.import_review(project.as_deref(), &name, &variables)
+                .map_err(e)?,
+            warnings,
+        ),
+        Request::View { query, reveal, .. } => {
+            ok(u.view_item(&query, reveal).map_err(e)?, warnings)
+        }
+        Request::Suggest { url } => ok(u.suggest(&url).map_err(e)?, warnings),
+        Request::Autofill {
+            item,
+            url,
+            part,
+            chosen,
+            ..
+        } => ok(u.autofill(&item, &url, part, chosen).map_err(e)?, warnings),
+        Request::Totp { query, field, .. } => {
+            ok(u.totp_code(&query, field.as_deref()).map_err(e)?, warnings)
+        }
+        Request::PasskeyCandidates {
+            origin,
+            rp_id,
+            allow_credentials,
+        } => ok(
+            u.passkey_candidates(&origin, rp_id.as_deref(), &allow_credentials)
+                .map_err(e)?,
+            warnings,
+        ),
+        Request::Resolve {
+            references,
+            variables_only,
+            ..
+        } => {
+            if variables_only {
+                u.variable_environments(&references).map_err(e)?;
+            }
+            ok(u.resolve_all(&references).await.map_err(e)?, warnings)
+        }
+        Request::GeneratedValue { created_at, .. } => {
+            ok(u.generated_value(created_at).map_err(e)?, warnings)
+        }
+        Request::PreviousPassword { query, index, .. } => {
+            let loc = u.find_item(&query).map_err(e)?;
+            ok(u.previous_password(loc, index).map_err(e)?, warnings)
+        }
+        Request::Environment { project, name } => ok(
+            u.environment_detail(project.as_deref(), &name)
+                .await
+                .map_err(e)?,
+            warnings,
+        ),
+        Request::AuditStatus => ok(u.audit_status(), warnings),
+        Request::GeneratorHistory => ok(u.generator_history().map_err(e)?, warnings),
+        Request::PasswordHistory { query } => {
+            let loc = u.find_item(&query).map_err(e)?;
+            ok(u.password_history(loc).map_err(e)?, warnings)
+        }
+        Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
+        Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
+        Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
+        Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
+        Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
+        Request::ProxyStatus => ok(u.proxy_status_after_sync().await.map_err(e)?, warnings),
+        Request::ProxyCloudEntitled => ok(u.hosted_proxy_entitlement().await.map_err(e)?, warnings),
+        Request::McpGateway => ok(u.mcp_gateway_state().await.map_err(e)?, warnings),
+        Request::McpGatewayOlder => ok(
+            u.may_hold_older_than_mcp_gateway_after_sync().await,
+            warnings,
+        ),
+        Request::ProxyTunnels => ok(u.proxy_tunnels_state().await.map_err(e)?, warnings),
+        Request::ProxyTunnelsOlder => ok(
+            u.may_hold_older_than_proxy_tunnels_after_sync().await,
+            warnings,
+        ),
+        Request::PgGuard => ok(u.pg_guard_state().await.map_err(e)?, warnings),
+        Request::PgGuardOlder => ok(u.may_hold_older_than_pg_guard_after_sync().await, warnings),
+        Request::SandboxSecretRequests => ok(
+            u.sandbox_secret_requests_state().await.map_err(e)?,
+            warnings,
+        ),
+        Request::SandboxSecretRequestsOlder => ok(
+            u.may_hold_older_than_sandbox_secret_requests_after_sync()
+                .await,
+            warnings,
+        ),
+        Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
+        Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
+        Request::SandboxListChecked => ok(
+            klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
+            warnings,
+        ),
+        _ => unreachable!("concurrent_read and dispatch_read disagree"),
+    }
 }
 
 /// Every request that needs the account unlocked. `behind`: with the gate
@@ -5548,14 +5764,19 @@ impl Session {
 
 /// Moves `State::revision` if a sync changed the cache, or the pauses of
 /// agents, since last time.
-fn track(state: &State, session: &mut Session) {
+fn track(state: &State, session: &Session) {
     state.learn_pauses(&session.unlocked);
-    if session.deleted.is_some() {
+    if session.deleted.is_some() || session.unlocked.account_deleted() {
         state.mark_deleted();
     }
     let generation = session.unlocked.generation();
-    if generation != session.seen_cache_generation {
-        session.seen_cache_generation = generation;
+    let seen = session.seen_cache_generation.load(Ordering::Relaxed);
+    if generation != seen
+        && session
+            .seen_cache_generation
+            .compare_exchange(seen, generation, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
         state.revision.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -5597,6 +5818,86 @@ async fn refresh(
     }
     state.learn_pauses(&session.unlocked);
     Ok(warnings)
+}
+
+/// [`refresh`] without holding the session's exclusive hold over the sync's
+/// network round trips: plan with it, fetch without it, and apply with the
+/// same generation check as [`background_sync`]. Used by network reads whose
+/// answer depends on a fresh local copy; while they fetch, local vault reads
+/// still take the shared hold.
+async fn refresh_split(state: &Arc<State>, slot: &Arc<Slot>) -> Result<Vec<String>, ErrorBody> {
+    let mut retried = false;
+    let mut plan = {
+        let session = slot.session.read().await;
+        if !is_stale(state, &session) {
+            state.learn_pauses(&session.unlocked);
+            return Ok(session.warnings());
+        }
+        if session.unlocked.sync_plan().is_none()
+            && let Err(e) = session.unlocked.refresh_session().await
+        {
+            drop(session);
+            let mut session = slot.session.lock().await;
+            if let Some(error) = session.sync_failed(&e) {
+                return Err(error);
+            }
+            track(state, &session);
+            return Ok(session.warnings());
+        }
+        session
+            .unlocked
+            .sync_plan()
+            .ok_or_else(|| error_body(&ClientError::SessionExpired))?
+    };
+    let fetched = loop {
+        match plan.fetch().await {
+            // The token was refused or rotated meanwhile: refresh it without
+            // the exclusive hold (the refresh owns no vault state), plan once
+            // more, and fetch again without it.
+            Ok(None) if !retried => {
+                retried = true;
+                let session = slot.session.read().await;
+                if let Err(e) = session.unlocked.refresh_session_now().await {
+                    drop(session);
+                    let mut session = slot.session.lock().await;
+                    if let Some(error) = session.sync_failed(&e) {
+                        return Err(error);
+                    }
+                    track(state, &session);
+                    return Ok(session.warnings());
+                }
+                drop(session);
+                let session = slot.session.read().await;
+                plan = session
+                    .unlocked
+                    .sync_plan()
+                    .ok_or_else(|| error_body(&ClientError::SessionExpired))?;
+            }
+            other => break other,
+        }
+    };
+    let mut session = slot.session.lock().await;
+    let result = match fetched {
+        Ok(Some(fetched)) => match session.unlocked.finish_sync(fetched).await {
+            Ok(Some(_)) => Ok(()),
+            // Another sync changed the cache meanwhile: it is at least as new.
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        },
+        Ok(None) => Err(ClientError::SessionExpired),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(()) => session.synced(),
+        Err(e) => {
+            if let Some(error) = session.sync_failed(&e) {
+                return Err(error);
+            }
+        }
+    }
+    track(state, &session);
+    state.learn_pauses(&session.unlocked);
+    Ok(session.warnings())
 }
 
 /// Stale-while-revalidate for the reads of [`reads_without_syncing`]
@@ -5699,16 +6000,20 @@ async fn background_steps(state: &State, slot: &Weak<Slot>) -> Result<(), ErrorB
         let Some(slot) = slot.upgrade() else {
             return Ok(());
         };
-        let mut session = slot.session.lock().await;
+        let session = slot.session.read().await;
         if session.unlocked.sync_plan().is_none()
             && let Err(e) = session.unlocked.refresh_session().await
         {
+            drop(session);
+            let mut session = slot.session.lock().await;
             finish(state, &mut session, Err(e));
             return Ok(());
         }
         match session.unlocked.sync_plan() {
             Some(plan) => plan,
             None => {
+                drop(session);
+                let mut session = slot.session.lock().await;
                 // Still no usable token: sync holding the account.
                 let result = session.unlocked.sync().await.map(|_| ());
                 finish(state, &mut session, result);

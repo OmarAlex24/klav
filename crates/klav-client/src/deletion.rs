@@ -192,6 +192,9 @@ impl Unlocked {
     /// copy stays, read-only, until the person deletes it (T165).
     pub fn account_deleted(&self) -> bool {
         self.deletion.deleted
+            || self
+                .deletion_observed
+                .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Asks to delete the account (ADR 0037 §1): checks the master password

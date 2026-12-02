@@ -592,7 +592,7 @@ impl Unlocked {
     /// The audit chain is verified only when one of them names a sandbox,
     /// once for all of them; a chain that does not verify fails only the
     /// sandbox cards.
-    async fn card_context(&mut self, infos: &[&SecretRequestInfo]) -> CardContext {
+    async fn card_context(&self, infos: &[&SecretRequestInfo]) -> CardContext {
         let mut ctx = CardContext {
             now: now_ms(),
             ..CardContext::default()
@@ -735,7 +735,7 @@ impl Unlocked {
 
     /// Lists secret requests for this account (newest first). When `all` is
     /// `false`, returns only pending requests.
-    pub async fn secret_requests(&mut self, all: bool) -> ClientResult<Vec<SecretRequestCard>> {
+    pub async fn secret_requests(&self, all: bool) -> ClientResult<Vec<SecretRequestCard>> {
         let res = self
             .authed(Method::GET, "/v1/secret-requests", &Body::Empty)
             .await?;

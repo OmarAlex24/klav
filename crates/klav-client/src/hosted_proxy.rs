@@ -697,7 +697,7 @@ mod verify {
 
         /// `GET /v1/account/hosted-proxy`: whether the account is entitled
         /// (ADR 0051 §15). `None` from a server older than it (`404`).
-        pub async fn hosted_proxy_entitlement(&mut self) -> ClientResult<Option<bool>> {
+        pub async fn hosted_proxy_entitlement(&self) -> ClientResult<Option<bool>> {
             let res = self
                 .authed(
                     reqwest::Method::GET,
@@ -793,7 +793,7 @@ mod verify {
         /// shows as `public`: the manifest, then an attestation with a
         /// fresh nonce whose `user_data` binds exactly those keys.
         pub async fn verify_hosted_agent(
-            &mut self,
+            &self,
             agent: AgentId,
             public: &PublicIdentity,
         ) -> Result<HostedCheck, HostedFailure> {
@@ -907,7 +907,7 @@ mod verify {
         /// The agent the server shows for `id`, and its keys: pending or
         /// active, never one this device revoked.
         async fn hosted_agent_keys(
-            &mut self,
+            &self,
             id: AgentId,
         ) -> Result<(klav_proto::agent::AgentInfo, PublicIdentity), HostedFailure> {
             if self.cache.revocations.contains_key(&id) {
@@ -937,7 +937,7 @@ mod verify {
         /// preferences' agent, the server's entitlement, the manifest and
         /// a fresh attestation. Never fails for what it finds; only for
         /// what keeps it from looking (no session, unreadable preferences).
-        pub async fn hosted_proxy_status(&mut self) -> ClientResult<Option<HostedProxyView>> {
+        pub async fn hosted_proxy_status(&self) -> ClientResult<Option<HostedProxyView>> {
             let setting = self.preferences()?.proxy();
             if setting.mode != ProxyMode::Klav {
                 return Ok(None);
@@ -945,7 +945,7 @@ mod verify {
             Ok(Some(self.hosted_view(setting.agent_id).await))
         }
 
-        pub(crate) async fn hosted_view(&mut self, agent: Option<AgentId>) -> HostedProxyView {
+        pub(crate) async fn hosted_view(&self, agent: Option<AgentId>) -> HostedProxyView {
             let endpoint = self.hosted_proxy_endpoint();
             let checked_at_ms = u64::try_from(now_ms()).unwrap_or_default();
             let entitled = self.hosted_proxy_entitlement().await.ok().flatten();

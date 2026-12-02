@@ -200,7 +200,7 @@ impl Unlocked {
 
     /// Downloads and decrypts the attachment `id` of the item at `loc`.
     pub async fn download_attachment(
-        &mut self,
+        &self,
         loc: ItemLocation,
         id: AttachmentId,
     ) -> ClientResult<Zeroizing<Vec<u8>>> {

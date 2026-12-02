@@ -2,7 +2,8 @@
 //! and the synced cache.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use klav_core::crypto::context::{ItemContext, ProjectContext, VaultContext};
@@ -56,7 +57,10 @@ async fn exchange_tokens(
     presented: zeroize::Zeroizing<String>,
     expires_at: i64,
 ) -> ClientResult<Tokens> {
-    let _lock = home.lock()?;
+    let lock_home = home.clone();
+    let _lock = tokio::task::spawn_blocking(move || lock_home.lock())
+        .await
+        .map_err(|e| ClientError::Network(format!("session lock: {e}")))??;
     if let Ok(on_disk) = Tokens::load(&home, &key, &ctx)
         && *on_disk.refresh != *presented
     {
@@ -564,14 +568,21 @@ pub struct Unlocked {
     pub(crate) local_key: std::sync::Arc<LocalKey>,
     pub(crate) identity: IdentityKeyPair,
     pub(crate) api: Api,
-    pub(crate) tokens: Tokens,
+    pub(crate) tokens: std::sync::Arc<std::sync::Mutex<Tokens>>,
+    /// Serializes refreshes inside this process before the inter-process
+    /// file lock, so concurrent shared reads do not pile up in `flock`.
+    pub(crate) refresh_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) cache: Cache,
     pub(crate) vaults: HashMap<VaultId, VaultEntry>,
     pub(crate) projects: HashMap<ProjectId, ProjectEntry>,
     items: HashMap<ItemId, ItemEntry>,
     pub(crate) warnings: Vec<String>,
     /// Moves every time a sync changes the cache (see [`Unlocked::generation`]).
-    generation: u64,
+    generation: AtomicU64,
+    /// The server already deleted the account, learned from a refused
+    /// session (the marker itself changes only with a sync or the person's
+    /// own request; this bit lets a read-only network call remember it).
+    pub(crate) deletion_observed: std::sync::atomic::AtomicBool,
     /// Signed agent requests already used for an assisted change or a
     /// passkey (agent and nonce, with when; ADR 0022 §5): each one proves
     /// one step, once.
@@ -590,13 +601,24 @@ pub struct Unlocked {
     /// This device's copy of the audit chain (ADR 0033 §8.4), once read
     /// from `audit-chain.bin` or downloaded: the views ask the server only
     /// for what is new.
-    pub(crate) audit_chain: Option<Vec<crate::audit::Entry>>,
+    pub(crate) audit_chain: std::sync::Mutex<Option<Vec<crate::audit::Entry>>>,
     /// What this device knows of the account's deletion (ADR 0037 §3), as
     /// [`crate::deletion::DELETION_FILE`] keeps it.
     pub(crate) deletion: crate::deletion::DeletionMarker,
     /// What protected environments protect (ADR 0032 §3.1), as
     /// [`crate::environments::PROTECTION_FILE`] keeps it.
     pub(crate) protection: crate::environments::Protection,
+    /// Protected items learned from verified grants since `protection` was
+    /// read or refreshed. Apart so a read-only agents listing can remember
+    /// them without mutable access to the vault.
+    pub(crate) grant_protected: std::sync::Mutex<std::collections::BTreeSet<ItemId>>,
+    /// Serializes audit-chain verifications: they download the chain and
+    /// post its head, so two read-only sandbox views must not interleave.
+    pub(crate) audit_verify: tokio::sync::Mutex<()>,
+    /// Warnings found by read-only audit work. A later mutable sync folds
+    /// them into `warnings`; keeping them apart is what lets that work run
+    /// under klavd's shared read hold.
+    pub(crate) delayed_warnings: std::sync::Mutex<Vec<String>>,
     /// An environment being created protected: not in this device's view
     /// yet, but its grants must already name it (ADR 0032 §4.3).
     pub(crate) pending_protection: Option<ItemLocation>,
@@ -675,21 +697,26 @@ impl Unlocked {
             local_key: std::sync::Arc::new(local_key),
             identity,
             api,
-            tokens,
+            tokens: std::sync::Arc::new(std::sync::Mutex::new(tokens)),
+            refresh_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             cache,
             vaults: HashMap::new(),
             projects: HashMap::new(),
             items: HashMap::new(),
             warnings: Vec::new(),
-            generation: 0,
+            generation: AtomicU64::new(0),
+            deletion_observed: std::sync::atomic::AtomicBool::new(false),
             seen_proofs: Vec::new(),
             queued: HashMap::new(),
             outbox_paused: false,
             hosted: crate::hosted_proxy::HostedConfig::from_env(),
             agent_pauses: Vec::new(),
-            audit_chain: None,
+            audit_chain: std::sync::Mutex::new(None),
             deletion: crate::deletion::DeletionMarker::default(),
             protection: crate::environments::Protection::default(),
+            grant_protected: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            audit_verify: tokio::sync::Mutex::new(()),
+            delayed_warnings: std::sync::Mutex::new(Vec::new()),
             pending_protection: None,
         };
         unlocked.protection = crate::environments::Protection::load(
@@ -746,6 +773,18 @@ impl Unlocked {
 
     // ------------------------------------------------------------ session --
 
+    fn tokens(&self) -> std::sync::MutexGuard<'_, Tokens> {
+        self.tokens.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tokens_mut(&self) -> std::sync::MutexGuard<'_, Tokens> {
+        self.tokens()
+    }
+
+    pub(crate) fn access_token(&self) -> zeroize::Zeroizing<String> {
+        self.tokens().access.clone()
+    }
+
     /// Rotates the session. Serialised with other processes (CLI, daemon)
     /// through a file lock: refresh tokens are single-use and presenting a
     /// rotated one revokes the whole session.
@@ -755,19 +794,47 @@ impl Unlocked {
     /// request waits on the network) must not lose the rotated token, or
     /// the next refresh would present the spent one and the server would
     /// revoke the session.
-    async fn refresh(&mut self) -> ClientResult<()> {
-        let task = tokio::spawn(exchange_tokens(
-            self.api.clone(),
-            self.home.clone(),
-            std::sync::Arc::clone(&self.local_key),
-            self.ctx,
-            zeroize::Zeroizing::new(self.tokens.refresh.to_string()),
-            self.tokens.refresh_expires_at,
-        ));
+    async fn refresh(&self) -> ClientResult<()> {
+        let presented = zeroize::Zeroizing::new(self.tokens().refresh.to_string());
+        let expires = self.tokens().refresh_expires_at;
+        let shared = std::sync::Arc::clone(&self.tokens);
+        let refresh_lock = std::sync::Arc::clone(&self.refresh_lock);
+        let api = self.api.clone();
+        let home = self.home.clone();
+        let key = std::sync::Arc::clone(&self.local_key);
+        let ctx = self.ctx;
+        let task = tokio::spawn({
+            let presented = presented.clone();
+            async move {
+                let _one = refresh_lock.lock_owned().await;
+                {
+                    let current = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Another read sharing this session refreshed while this
+                    // one waited: reuse that rotation instead of presenting
+                    // the spent token again.
+                    if *current.refresh != *presented {
+                        return Ok(None);
+                    }
+                }
+                exchange_tokens(api, home, key, ctx, presented, expires)
+                    .await
+                    .map(Some)
+            }
+        });
         let tokens = task
             .await
             .map_err(|e| ClientError::Network(format!("session refresh: {e}")))??;
-        self.tokens = tokens;
+        if let Some(tokens) = tokens {
+            let mut current = self.tokens_mut();
+            // An external process may have refreshed while the exchange was
+            // in flight; `exchange_tokens` returns the newest tokens it knows.
+            // In-process refreshes were serialized above, so a mismatch here
+            // means this answer is older than the memory state and must not
+            // replace it.
+            if *current.refresh == *presented {
+                *current = tokens;
+            }
+        }
         Ok(())
     }
 
@@ -776,7 +843,7 @@ impl Unlocked {
     /// or [`ClientError::AccountDeleted`] when this device knew the date of
     /// the account's deletion and it passed (ADR 0037 §3).
     pub(crate) async fn authed(
-        &mut self,
+        &self,
         method: Method,
         path: &str,
         body: &Body<'_>,
@@ -793,21 +860,24 @@ impl Unlocked {
     /// the whole waiting period never learned the date, and sees the
     /// latter (ADR 0037 §3). The deletion is written down, so the device
     /// still knows after a restart without network.
-    pub(crate) fn session_ended(&mut self) -> ClientError {
+    pub(crate) fn session_ended(&self) -> ClientError {
         let Some(at) = self.deletion_due() else {
             return ClientError::SessionExpired;
         };
-        if !self.deletion.deleted {
-            self.deletion.deleted = true;
+        if !self.account_deleted() {
+            self.deletion_observed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             // Best effort: the next refused request writes it again.
-            let _ = self.deletion.save(&self.home, &self.local_key, &self.ctx);
-            self.generation += 1;
+            let mut marker = self.deletion.clone();
+            marker.deleted = true;
+            let _ = marker.save(&self.home, &self.local_key, &self.ctx);
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
         ClientError::AccountDeleted(at)
     }
 
     async fn authed_once(
-        &mut self,
+        &self,
         method: Method,
         path: &str,
         body: &Body<'_>,
@@ -815,17 +885,19 @@ impl Unlocked {
         if self.access_expiring() {
             self.refresh().await?;
         }
+        let access = self.access_token();
         let res = self
             .api
-            .send_body(method.clone(), path, Some(&self.tokens.access), body)
+            .send_body(method.clone(), path, Some(&access), body)
             .await?;
         if res.status() != StatusCode::UNAUTHORIZED {
             return Ok(res);
         }
         self.refresh().await?;
+        let access = self.access_token();
         let res = self
             .api
-            .send_body(method, path, Some(&self.tokens.access), body)
+            .send_body(method, path, Some(&access), body)
             .await?;
         if res.status() == StatusCode::UNAUTHORIZED {
             return Err(ClientError::SessionExpired);
@@ -833,13 +905,13 @@ impl Unlocked {
         Ok(res)
     }
 
-    pub(crate) async fn get<R: DeserializeOwned>(&mut self, path: &str) -> ClientResult<R> {
+    pub(crate) async fn get<R: DeserializeOwned>(&self, path: &str) -> ClientResult<R> {
         let res = self.authed(Method::GET, path, &Body::Empty).await?;
         api::json(res).await
     }
 
     pub(crate) async fn send_json<B: Serialize, R: DeserializeOwned>(
-        &mut self,
+        &self,
         method: Method,
         path: &str,
         body: &B,
@@ -849,7 +921,7 @@ impl Unlocked {
     }
 
     /// Ends the session on the server (logout) and forgets the tokens.
-    pub async fn logout(mut self) -> ClientResult<()> {
+    pub async fn logout(self) -> ClientResult<()> {
         let res = self
             .authed(Method::POST, "/v1/auth/logout", &Body::Empty)
             .await?;
@@ -885,7 +957,7 @@ impl Unlocked {
     /// Counts the syncs that changed the cache. A [`SyncPlan`] made at one
     /// generation is applied only at that same generation.
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.generation.load(Ordering::Relaxed)
     }
 
     /// Plans a sync to fetch without holding the account (klavd's
@@ -896,7 +968,7 @@ impl Unlocked {
         Some(SyncPlan {
             api,
             access,
-            generation: self.generation,
+            generation: self.generation(),
             revisions: sync::revisions(&self.cache),
         })
     }
@@ -907,14 +979,14 @@ impl Unlocked {
         if self.access_expiring() {
             return None;
         }
-        Some((self.api.clone(), self.tokens.access.clone()))
+        Some((self.api.clone(), self.tokens().access.clone()))
     }
 
     /// Applies a fetched sync with the same checks as [`Unlocked::sync`]
     /// (T7). `Ok(None)` when another sync changed the cache since the plan:
     /// the fetch is dropped and nothing changes.
     pub async fn finish_sync(&mut self, fetched: SyncFetch) -> ClientResult<Option<SyncReport>> {
-        if fetched.generation != self.generation {
+        if fetched.generation != self.generation() {
             return Ok(None);
         }
         self.commit_sync(&fetched.state, fetched.changes)
@@ -924,21 +996,28 @@ impl Unlocked {
 
     /// The access token has less than `REFRESH_MARGIN_MS` left.
     fn access_expiring(&self) -> bool {
-        self.tokens
+        self.tokens()
             .access_expires_at
             .saturating_sub(REFRESH_MARGIN_MS)
             <= now_ms()
     }
 
     /// Refreshes the session if the access token is about to expire.
-    pub async fn refresh_session(&mut self) -> ClientResult<()> {
+    pub async fn refresh_session(&self) -> ClientResult<()> {
         if self.access_expiring() {
-            match self.refresh().await {
-                Err(ClientError::SessionExpired) => return Err(self.session_ended()),
-                other => other?,
-            }
+            self.refresh_session_now().await?;
         }
         Ok(())
+    }
+
+    /// Refreshes the session even when the access token's expiry time says
+    /// it is still usable: the server may have revoked it early, or this
+    /// device's clock may have skewed.
+    pub async fn refresh_session_now(&self) -> ClientResult<()> {
+        match self.refresh().await {
+            Err(ClientError::SessionExpired) => Err(self.session_ended()),
+            other => other,
+        }
     }
 
     /// Checks a sync against the high-water marks, applies it to a copy of
@@ -980,6 +1059,8 @@ impl Unlocked {
             asked: state.deletion.clone(),
             deleted: false,
         };
+        self.deletion_observed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let deletion_changed = self.deletion != deletion;
         self.fetch_person_versions(&mut cache, &mut notices).await;
         let signed = self.sign_vault_keys(&mut cache, &mut notices).await?;
@@ -998,9 +1079,15 @@ impl Unlocked {
         // (ADR 0032 §3.1). Never fails the sync: what it cannot learn
         // leaves the vault asking for presence every time.
         self.refresh_protection(&mut notices).await;
+        self.warnings.extend(
+            self.delayed_warnings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drain(..),
+        );
         self.warnings.extend(notices);
         if report != SyncReport::default() || deletion_changed {
-            self.generation += 1;
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
         Ok(report)
     }
@@ -1021,8 +1108,10 @@ impl Unlocked {
         }
         // Shown at once whether or not it is written down: the server
         // already did it.
+        self.deletion_observed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.deletion = marker;
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.deletion.save(&self.home, &self.local_key, &self.ctx)
     }
 
@@ -1628,7 +1717,7 @@ impl Unlocked {
             confirmed_urls: e.confirmed_urls.clone(),
             pending_urls: e.pending_urls.clone(),
             author_agent_id: e.author,
-            protected_by: self.protection.protected_by(id),
+            protected_by: self.protection_protected_by(id),
         })
     }
 

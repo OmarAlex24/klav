@@ -250,7 +250,7 @@ impl Unlocked {
             self.refresh_session().await.ok()?;
             let api = Api::new(target).ok()?;
             let res = api
-                .send::<()>(Method::GET, "/v1/account", Some(&self.tokens.access), None)
+                .send::<()>(Method::GET, "/v1/account", Some(&self.access_token()), None)
                 .await
                 .ok()?;
             if res.status() != StatusCode::OK {

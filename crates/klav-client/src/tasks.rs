@@ -644,19 +644,19 @@ impl Unlocked {
         rows
     }
 
-    pub(crate) async fn grant_of(&mut self, agent: AgentId) -> ClientResult<Option<GrantView>> {
+    pub(crate) async fn grant_of(&self, agent: AgentId) -> ClientResult<Option<GrantView>> {
         let info = self.agent_info(agent).await?;
         Ok(self.view(info)?.grant)
     }
 
-    pub(crate) async fn card(&mut self, info: &TaskInfo) -> ClientResult<TaskCard> {
+    pub(crate) async fn card(&self, info: &TaskInfo) -> ClientResult<TaskCard> {
         self.card_with(info, &mut HashMap::new()).await
     }
 
     /// [`Self::card`], asking the server for each agent's grant once per
     /// listing (`grants`), not once per task.
     async fn card_with(
-        &mut self,
+        &self,
         info: &TaskInfo,
         grants: &mut HashMap<AgentId, Option<GrantView>>,
     ) -> ClientResult<TaskCard> {
@@ -714,7 +714,7 @@ impl Unlocked {
         })
     }
 
-    pub(crate) async fn task_info(&mut self, id: TaskId) -> ClientResult<TaskInfo> {
+    pub(crate) async fn task_info(&self, id: TaskId) -> ClientResult<TaskInfo> {
         let res = self
             .authed(Method::GET, &format!("/v1/tasks/{id}"), &Body::Empty)
             .await?;
@@ -723,7 +723,7 @@ impl Unlocked {
 
     /// The account's tasks, newest first: pending and running ones, or all
     /// recent ones.
-    pub async fn tasks(&mut self, all: bool) -> ClientResult<Vec<TaskCard>> {
+    pub async fn tasks(&self, all: bool) -> ClientResult<Vec<TaskCard>> {
         let res = self.authed(Method::GET, "/v1/tasks", &Body::Empty).await?;
         let list: TaskList = crate::api::json(res).await?;
         let shown: Vec<&TaskInfo> = list
@@ -740,7 +740,7 @@ impl Unlocked {
     }
 
     /// One task, by ID or a unique ID prefix (6+ characters).
-    pub async fn task(&mut self, wanted: &str) -> ClientResult<TaskCard> {
+    pub async fn task(&self, wanted: &str) -> ClientResult<TaskCard> {
         let cards = self.tasks(true).await?;
         find_task(&cards, wanted).cloned()
     }
@@ -1010,7 +1010,7 @@ impl Unlocked {
 
     /// The account's running tasks, newest first, with their decisions
     /// verified.
-    pub(crate) async fn live_tasks(&mut self) -> ClientResult<Vec<LiveTask>> {
+    pub(crate) async fn live_tasks(&self) -> ClientResult<Vec<LiveTask>> {
         let res = self.authed(Method::GET, "/v1/tasks", &Body::Empty).await?;
         let list: TaskList = crate::api::json(res).await?;
         let now = now_ms();

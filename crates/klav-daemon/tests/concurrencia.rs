@@ -5,9 +5,10 @@
 mod common;
 
 use std::net::TcpListener;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::ServerProcess;
+use klav_client::agents::AgentView;
 use klav_client::ops::SecretText;
 use klav_client::{Home, SignupRequest, SyncReport, VaultSummary, signup};
 use klav_core::crypto::kdf::MasterPassword;
@@ -224,6 +225,123 @@ async fn a_rollback_is_a_warning_and_reset_cache_starts_over() {
         .call::<SyncReport>(Request::Sync)
         .await
         .expect("in sync again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_read_stuck_on_the_network_holds_up_no_local_reads() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = Home::at(dir.path().join("home"));
+    drop(account(&server, &home).await);
+    let _stop = daemon(&home).await;
+    let (status, _) = unlock(&home).await;
+    assert!(status.unlocked);
+
+    hang(&mut server);
+    let stuck_home = home.clone();
+    let stuck = tokio::spawn(async move {
+        client(&stuck_home)
+            .await
+            .call::<Vec<AgentView>>(Request::Agents)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!stuck.is_finished(), "the agents read waits on the server");
+
+    for _ in 0..3 {
+        let started = Instant::now();
+        let (vaults, _) = tokio::time::timeout(
+            Duration::from_millis(100),
+            client(&home)
+                .await
+                .call::<Vec<VaultSummary>>(Request::Vaults),
+        )
+        .await
+        .expect("vaults answered while the network read was in flight")
+        .expect("vaults");
+        assert_eq!(vaults.len(), 1);
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "vaults took {:?}",
+            started.elapsed()
+        );
+        assert!(!stuck.is_finished(), "the network read is still in flight");
+    }
+
+    // Locking still cancels the request in flight.
+    let (status, _) = quick(client(&home).await.call::<DaemonStatus>(Request::Lock))
+        .await
+        .expect("lock");
+    assert!(!status.unlocked);
+    let err = quick(stuck).await.expect("join").expect_err("cancelled");
+    assert_eq!(err.code, ErrorCode::Locked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_waiting_behind_a_network_read_holds_up_no_local_reads() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = Home::at(dir.path().join("home"));
+    drop(account(&server, &home).await);
+    let _stop = daemon(&home).await;
+    let (status, _) = unlock(&home).await;
+    assert!(status.unlocked);
+
+    hang(&mut server);
+    let stuck_home = home.clone();
+    let stuck = tokio::spawn(async move {
+        client(&stuck_home)
+            .await
+            .call::<Vec<AgentView>>(Request::Agents)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!stuck.is_finished(), "the agents read waits on the server");
+
+    // A writer queues behind the shared network read. It must not become a
+    // barrier for later shared reads, even though it arrived first.
+    let writer_home = home.clone();
+    let writer = tokio::spawn(async move {
+        client(&writer_home)
+            .await
+            .call::<SyncReport>(Request::Sync)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !writer.is_finished(),
+        "the writer waits for the network read"
+    );
+
+    for _ in 0..3 {
+        let started = Instant::now();
+        let (vaults, _) = tokio::time::timeout(
+            Duration::from_millis(100),
+            client(&home)
+                .await
+                .call::<Vec<VaultSummary>>(Request::Vaults),
+        )
+        .await
+        .expect("vaults answered while a writer waited")
+        .expect("vaults");
+        assert_eq!(vaults.len(), 1);
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "vaults took {:?}",
+            started.elapsed()
+        );
+        assert!(!stuck.is_finished(), "the network read is still in flight");
+        assert!(!writer.is_finished(), "the writer is still waiting");
+    }
+
+    let (status, _) = quick(client(&home).await.call::<DaemonStatus>(Request::Lock))
+        .await
+        .expect("lock");
+    assert!(!status.unlocked);
+    let err = quick(stuck).await.expect("join").expect_err("cancelled");
+    assert_eq!(err.code, ErrorCode::Locked);
+    let err = quick(writer).await.expect("join").expect_err("cancelled");
+    assert_eq!(err.code, ErrorCode::Locked);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1050,7 +1050,7 @@ async fn a_copy_of_the_chain_that_does_not_open_is_downloaded_again_and_replaced
         // Replaced by the chain downloaded again: the next unlock opens
         // it without a word.
         assert_ne!(std::fs::read(&path).expect("read"), bytes, "{case}");
-        let mut next = unlock_again(&home);
+        let next = unlock_again(&home);
         assert_eq!(next.audit_status().events, events, "{case}");
         assert!(
             next.warnings()
