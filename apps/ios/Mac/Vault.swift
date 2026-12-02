@@ -6,17 +6,31 @@ struct VaultPane: View {
     let filter: VaultFilter
 
     @State private var query = ""
-    @State private var items: [ItemInfo] = []
-    @State private var projects: [ProjectInfo] = []
     @State private var repoProjectFilter: String?
     @State private var linkingRepo = false
-    @State private var problem: String?
     /// How many variables each environment in the list has (ADR 0032 §6).
     @State private var environmentCounts: [String: Int] = [:]
     /// An item opened from the menu bar, to scroll to once it is listed.
     @State private var scrollPending: String?
     @FocusState private var searching: Bool
     @FocusState private var listFocused: Bool
+
+    /// The model's snapshot (`loadVaultSnapshot`) through this list's
+    /// filter and search, in klavd's order: filtering it here gives what
+    /// asking klavd with the same query gives, without asking again.
+    private var items: [ItemInfo] {
+        let text = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return (model.vaultItems ?? []).filter {
+            filter.includes($0) && (text.isEmpty || QuickSearch.matches($0, lowercased: text))
+        }
+    }
+
+    private var projects: [ProjectInfo] { model.projects }
+
+    /// Why the vault could not be read, while there is no list to show.
+    private var problem: String? { model.vaultLoaded ? nil : model.vaultProblem }
+
+    private var listsEnvironments: Bool { items.contains { $0.kind == .environment } }
 
     private var projectsById: [String: ProjectInfo] {
         Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
@@ -62,8 +76,18 @@ struct VaultPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .task(id: "\(filter)|\(query)|\(model.generation)") { await load() }
-        .onChange(of: filter) { _, _ in repoProjectFilter = nil }
+        .task(id: "\(model.generation)|\(listsEnvironments)") { await loadEnvironmentCounts() }
+        .onAppear {
+            model.loadVaultSnapshot()
+            settleSelection()
+        }
+        .onChange(of: filter) { _, _ in
+            repoProjectFilter = nil
+            settleSelection()
+        }
+        .onChange(of: query) { _, _ in settleSelection() }
+        // Every landing, also one with the same list: it makes it current.
+        .onChange(of: model.vaultLoadedGeneration) { _, _ in settleSelection() }
         // A new pane (the window just opened, or another section) shows the
         // open item, however far down the list it is.
         .onAppear { scrollPending = model.selectedItem }
@@ -160,7 +184,7 @@ struct VaultPane: View {
                 LazyVStack(spacing: 0) {
                     if let problem {
                         Notice(text: problem).padding(14)
-                    } else if visibleItems.isEmpty {
+                    } else if visibleItems.isEmpty, model.vaultLoaded {
                         Text(query.isEmpty ? "Nothing here yet." : "Nothing matches “\(query)”.")
                             .font(.ui(13)).foregroundStyle(Palette.gris)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,7 +206,7 @@ struct VaultPane: View {
             .focusEffectDisabled()
             .onKeyPress(.downArrow) { move(1, proxy); return .handled }
             .onKeyPress(.upArrow) { move(-1, proxy); return .handled }
-            .onChange(of: items) { _, _ in scrollToPending(proxy) }
+            .onChange(of: model.vaultItems) { _, _ in scrollToPending(proxy) }
             .onChange(of: scrollPending) { _, _ in scrollToPending(proxy) }
         }
     }
@@ -203,7 +227,14 @@ struct VaultPane: View {
         return nil
     }
 
+    @ViewBuilder
     private var empty: some View {
+        if model.vaultLoaded {
+            emptyNotice
+        }
+    }
+
+    private var emptyNotice: some View {
         VStack(spacing: 14) {
             KeyGlyphShape(square: true)
                 .fill(Palette.linea)
@@ -224,44 +255,25 @@ struct VaultPane: View {
         proxy.scrollTo(shown[next].id)
     }
 
-    private func load() async {
-        let text = query.trimmingCharacters(in: .whitespaces)
-        if !text.isEmpty { try? await Task.sleep(for: .milliseconds(120)) }
+    /// Opens the first item when none is, or when the open one left the
+    /// list. Only against a current snapshot: right after a save or a move
+    /// to the trash the list is the old one until the next read lands, and
+    /// that landing settles it again.
+    private func settleSelection() {
+        guard model.vaultCurrent else { return }
+        if let selected = model.selectedItem, !visibleItems.contains(where: { $0.id == selected }) {
+            model.selectedItem = visibleItems.first?.id
+        } else if model.selectedItem == nil {
+            model.selectedItem = visibleItems.first?.id
+        }
+    }
+
+    /// How many variables each listed environment has (ADR 0032 §6).
+    private func loadEnvironmentCounts() async {
+        guard listsEnvironments else { return }
+        let listed = (try? await model.run { try $0.environments(projectId: nil) }) ?? []
         guard !Task.isCancelled else { return }
-        var q = ItemQuery(vaultId: nil, projectId: nil, text: text.isEmpty ? nil : text, kind: nil, trash: false)
-        switch filter {
-        case .all: break
-        case .kind(let kind): q.kind = kind
-        case .vault(let id): q.vaultId = id
-        case .project(let id): q.projectId = id
-        }
-        let query = q
-        do {
-            async let loadedItems = model.run { try $0.items(query: query) }
-            async let loadedProjects = model.run { try $0.projects(vaultId: nil) }
-            let loaded = try await loadedItems
-            let loadedProjectList = (try? await loadedProjects) ?? []
-            // Overtaken (another filter or search, an item opened from the
-            // menu bar): the newer load decides what is listed and selected.
-            guard !Task.isCancelled else { return }
-            items = loaded
-            projects = loadedProjectList
-            if items.contains(where: { $0.kind == .environment }) {
-                let listed = (try? await model.run { try $0.environments(projectId: nil) }) ?? []
-                environmentCounts = Dictionary(listed.map { ($0.id, Int($0.variables)) }, uniquingKeysWith: { a, _ in a })
-                guard !Task.isCancelled else { return }
-            }
-            problem = nil
-            if let selected = model.selectedItem, !visibleItems.contains(where: { $0.id == selected }) {
-                model.selectedItem = visibleItems.first?.id
-            } else if model.selectedItem == nil {
-                model.selectedItem = visibleItems.first?.id
-            }
-        } catch KlavError.Locked {
-            model.refresh()
-        } catch {
-            problem = describe(error)
-        }
+        environmentCounts = Dictionary(listed.map { ($0.id, Int($0.variables)) }, uniquingKeysWith: { a, _ in a })
     }
 }
 
