@@ -36,6 +36,7 @@ use crate::protocol::{
     AskLasts, AskValue, AskValueKind, ErrorBody, ErrorCode, Notice, PROTOCOL_VERSION, PresenceAsk,
     PresenceKey, Request, ResponseEnvelope, StatusPresence,
 };
+use crate::shared::RwMutex;
 use crate::touchid::Biometric;
 use crate::uv::{self, FIVE_MINUTES, Window};
 
@@ -937,10 +938,10 @@ impl Presence {
     /// A lock that is free at once is taken without either.
     pub(crate) async fn lock<'a, T>(
         &self,
-        lock: &'a tokio::sync::Mutex<T>,
+        lock: &'a RwMutex<T>,
         asks: bool,
         only: Option<PromptKind>,
-    ) -> Result<(tokio::sync::MutexGuard<'a, T>, bool), ErrorBody> {
+    ) -> Result<(tokio::sync::RwLockWriteGuard<'a, T>, bool), ErrorBody> {
         let blocks = |shown: &Shown| shown.open.is_some_and(|k| only.is_none_or(|o| o == k));
         // Subscribed before the lock is tried: no prompt that opens from
         // here on is missed.
@@ -960,6 +961,36 @@ impl Presence {
             };
         }
         let guard = lock.lock().await;
+        let end = *shown.borrow();
+        Ok((guard, blocks(&start) || end.opened != start.opened))
+    }
+
+    /// [`Self::lock`] for a read-only use of the protected state. The
+    /// prompt coordination is the same; only the hold is shared, so a slow
+    /// read does not stop other reads that never mutate the vault.
+    pub(crate) async fn read_lock<'a, T>(
+        &self,
+        lock: &'a RwMutex<T>,
+        asks: bool,
+        only: Option<PromptKind>,
+    ) -> Result<(tokio::sync::RwLockReadGuard<'a, T>, bool), ErrorBody> {
+        let blocks = |shown: &Shown| shown.open.is_some_and(|k| only.is_none_or(|o| o == k));
+        let mut shown = self.shown.subscribe();
+        let start = *shown.borrow_and_update();
+        if asks && blocks(&start) {
+            return Err(busy());
+        }
+        if let Ok(guard) = lock.try_read() {
+            return Ok((guard, false));
+        }
+        if asks {
+            return tokio::select! {
+                biased;
+                _ = shown.wait_for(blocks) => Err(busy()),
+                guard = lock.read() => Ok((guard, false)),
+            };
+        }
+        let guard = lock.read().await;
         let end = *shown.borrow();
         Ok((guard, blocks(&start) || end.opened != start.opened))
     }

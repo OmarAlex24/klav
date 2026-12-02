@@ -822,6 +822,11 @@ impl Unlocked {
         if self.sync().await.is_err() {
             return true;
         }
+        self.may_hold_older_than_mcp_gateway_after_sync().await
+    }
+
+    /// [`Self::may_hold_older_than_mcp_gateway`] when the caller just synced.
+    pub async fn may_hold_older_than_mcp_gateway_after_sync(&self) -> bool {
         let own_proxy = match self.read_preferences() {
             Ok(PreferencesRead::Read(p)) => match p.proxy() {
                 ProxySetting {
@@ -873,7 +878,7 @@ impl Unlocked {
     /// The account's MCP gateway switch (ADR 0049 §9): `None` from a
     /// server older than the gateway (it answers `404`), which the apps say
     /// in their own words.
-    pub async fn mcp_gateway_state(&mut self) -> ClientResult<Option<bool>> {
+    pub async fn mcp_gateway_state(&self) -> ClientResult<Option<bool>> {
         let res = self
             .authed(
                 reqwest::Method::GET,
@@ -893,7 +898,7 @@ impl Unlocked {
 
     /// The account's `proxy_tunnels` switch (ADR 0052 §10): `None` from a
     /// server older than tunnels (it answers `404`).
-    pub async fn proxy_tunnels_state(&mut self) -> ClientResult<Option<bool>> {
+    pub async fn proxy_tunnels_state(&self) -> ClientResult<Option<bool>> {
         let res = self
             .authed(
                 reqwest::Method::GET,
@@ -927,7 +932,15 @@ impl Unlocked {
     /// Cloud's proxy, whose deployed image may predate tunnels (nothing
     /// here can tell). Fails closed.
     pub async fn may_hold_older_than_proxy_tunnels(&mut self) -> bool {
-        if self.may_hold_older_than_mcp_gateway().await {
+        if self.sync().await.is_err() {
+            return true;
+        }
+        self.may_hold_older_than_proxy_tunnels_after_sync().await
+    }
+
+    /// [`Self::may_hold_older_than_proxy_tunnels`] when the caller just synced.
+    pub async fn may_hold_older_than_proxy_tunnels_after_sync(&self) -> bool {
+        if self.may_hold_older_than_mcp_gateway_after_sync().await {
             return true;
         }
         !matches!(
@@ -963,7 +976,7 @@ impl Unlocked {
 
     /// The account's `pg_guard` switch (ADR 0052 §10): `None` from a server
     /// older than the Postgres proxy (it answers `404`).
-    pub async fn pg_guard_state(&mut self) -> ClientResult<Option<bool>> {
+    pub async fn pg_guard_state(&self) -> ClientResult<Option<bool>> {
         let res = self
             .authed(
                 reqwest::Method::GET,
@@ -1002,7 +1015,7 @@ impl Unlocked {
 
     /// The account's `sandbox_secret_requests` switch (ADR 0053 §9): `None`
     /// from a server older than it (it answers `404`).
-    pub async fn sandbox_secret_requests_state(&mut self) -> ClientResult<Option<bool>> {
+    pub async fn sandbox_secret_requests_state(&self) -> ClientResult<Option<bool>> {
         let res = self
             .authed(
                 reqwest::Method::GET,
@@ -1026,7 +1039,16 @@ impl Unlocked {
     /// §9): what [`Self::may_hold_older_than_pg_guard`] counts, Klav Cloud's
     /// proxy included. Fails closed.
     pub async fn may_hold_older_than_sandbox_secret_requests(&mut self) -> bool {
-        self.may_hold_older_than_pg_guard().await
+        if self.sync().await.is_err() {
+            return true;
+        }
+        self.may_hold_older_than_sandbox_secret_requests_after_sync()
+            .await
+    }
+
+    /// [`Self::may_hold_older_than_sandbox_secret_requests`] when the caller just synced.
+    pub async fn may_hold_older_than_sandbox_secret_requests_after_sync(&self) -> bool {
+        self.may_hold_older_than_pg_guard_after_sync().await
     }
 
     /// Whether the account's `pg_guard` switch is on. An older server is
@@ -1044,7 +1066,15 @@ impl Unlocked {
     /// §10): what [`Self::may_hold_older_than_proxy_tunnels`] counts, Klav
     /// Cloud's proxy included. Fails closed.
     pub async fn may_hold_older_than_pg_guard(&mut self) -> bool {
-        self.may_hold_older_than_proxy_tunnels().await
+        if self.sync().await.is_err() {
+            return true;
+        }
+        self.may_hold_older_than_pg_guard_after_sync().await
+    }
+
+    /// [`Self::may_hold_older_than_pg_guard`] when the caller just synced.
+    pub async fn may_hold_older_than_pg_guard_after_sync(&self) -> bool {
+        self.may_hold_older_than_proxy_tunnels_after_sync().await
     }
 
     /// The sealed blob of pending approval `id` (ADR 0052 §9.6: kind `0x29`,
@@ -1162,6 +1192,13 @@ impl Unlocked {
     /// The account's proxy setting, its agent and what it holds.
     pub async fn proxy_status(&mut self) -> ClientResult<ProxyStatus> {
         self.sync().await?;
+        self.proxy_status_after_sync().await
+    }
+
+    /// [`Self::proxy_status`] when the caller just synced. klavd uses this
+    /// under a shared read hold after its refresh step, so the status's
+    /// network round trips do not make local vault reads wait.
+    pub async fn proxy_status_after_sync(&self) -> ClientResult<ProxyStatus> {
         let setting = self.preferences()?.proxy();
         let mut status = ProxyStatus {
             mode: setting.mode,
@@ -1257,7 +1294,7 @@ impl Unlocked {
             && let Ok(ProxyGrant {
                 payload: Some(payload),
                 ..
-            }) = self.current_proxy().await
+            }) = self.current_proxy_after_sync().await
         {
             status.local_clients = local_client_views(&payload.local_clients);
         }
@@ -1870,6 +1907,11 @@ impl Unlocked {
     /// account's).
     pub(crate) async fn current_proxy(&mut self) -> ClientResult<ProxyGrant> {
         self.sync().await?;
+        self.current_proxy_after_sync().await
+    }
+
+    /// [`Self::current_proxy`] when the caller just synced.
+    pub(crate) async fn current_proxy_after_sync(&self) -> ClientResult<ProxyGrant> {
         let setting = self.preferences()?.proxy();
         let id = match (setting.mode, setting.agent_id) {
             (ProxyMode::Own, Some(id)) => id,

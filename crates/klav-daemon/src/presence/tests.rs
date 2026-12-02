@@ -820,7 +820,7 @@ async fn a_waiter_that_asks_is_busy_as_soon_as_a_prompt_opens() {
     let bound = Duration::from_secs(10);
     let settle = Duration::from_millis(100);
     let p = Arc::new(Presence::default());
-    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let lock = Arc::new(crate::shared::RwMutex::new(()));
     let waiter = |only: Option<PromptKind>| {
         let (p, lock) = (Arc::clone(&p), Arc::clone(&lock));
         tokio::spawn(async move {
@@ -870,7 +870,7 @@ async fn a_waiter_that_asks_is_busy_as_soon_as_a_prompt_opens() {
 async fn a_waiter_that_does_not_ask_says_a_prompt_opened_while_it_waited() {
     use std::sync::Arc;
     let p = Arc::new(Presence::default());
-    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let lock = Arc::new(crate::shared::RwMutex::new(()));
     let waiter = || {
         let (p, lock) = (Arc::clone(&p), Arc::clone(&lock));
         tokio::spawn(async move { p.lock(&lock, false, None).await.map(|(_, behind)| behind) })

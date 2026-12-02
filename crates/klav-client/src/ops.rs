@@ -556,11 +556,11 @@ impl Unlocked {
 
     /// Resolves `klav://vault/project/item/field` references to their
     /// values (`run`, `inject`); `file` fields are downloaded.
-    pub async fn resolve_all(&mut self, references: &[String]) -> ClientResult<Vec<ResolvedValue>> {
+    pub async fn resolve_all(&self, references: &[String]) -> ClientResult<Vec<ResolvedValue>> {
         let mut out = Vec::with_capacity(references.len());
         for reference in references {
             let parsed = Reference::parse(reference.trim())?;
-            let resolved = parsed.resolve(&*self)?;
+            let resolved = parsed.resolve(self)?;
             let loc = ItemLocation {
                 vault: resolved.vault,
                 project: resolved.project,

@@ -29,6 +29,8 @@ pub mod protocol;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
+mod shared;
+#[cfg(feature = "server")]
 mod touchid;
 pub mod uv;
 

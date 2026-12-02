@@ -590,7 +590,7 @@ impl Unlocked {
             unreadable: false,
             contributions: next,
             seen,
-            from_grants: self.protection.from_grants.clone(),
+            from_grants: self.grant_protected_items(),
             uncertain,
             person_versions: keep_versions,
         };
@@ -606,7 +606,7 @@ impl Unlocked {
     /// inside: no version of the person.
     #[allow(clippy::type_complexity)]
     async fn person_environment(
-        &mut self,
+        &self,
         entry: &EnvEntry,
     ) -> Result<(Option<(Item, i64)>, Option<CachedEnvVersion>), String> {
         if entry.author.is_none() {
@@ -643,7 +643,7 @@ impl Unlocked {
 
     /// The last stored version of an item the person wrote, whole.
     async fn fetch_person_version(
-        &mut self,
+        &self,
         loc: ItemLocation,
     ) -> ClientResult<Option<EnvVersionBlobs>> {
         let history: ItemHistory = self
@@ -716,7 +716,7 @@ impl Unlocked {
     /// Why reading these items needs presence every time (ADR 0032 §3 and
     /// §3.1), in words for the prompt; `None` when it does not.
     pub fn protection_reason(&self, items: &[ItemLocation]) -> Option<String> {
-        let set = self.protection.items();
+        let set = self.protection_items();
         for loc in items {
             if self.protection.uncertain(loc.vault) {
                 return Some(
@@ -731,7 +731,7 @@ impl Unlocked {
             let title = self
                 .item_summary(*loc)
                 .map_or_else(|_| loc.item.to_string(), |s| s.title);
-            let by = self.protection.protected_by(loc.item);
+            let by = self.protection_protected_by(loc.item);
             return Some(if by.len() == 1 && by[0] == title {
                 format!("“{title}” is a protected environment")
             } else {
@@ -832,7 +832,7 @@ impl Unlocked {
     /// `inject`): its own, or the field its reference points to; an
     /// attachment only as UTF-8 text of up to 64 KiB (ADR 0032 §1).
     pub(crate) async fn variable_value(
-        &mut self,
+        &self,
         item: &Item,
         field: &Selector<FieldId>,
     ) -> ClientResult<SecretBytes> {
@@ -846,7 +846,7 @@ impl Unlocked {
             }
             VariableSource::Ref(target) => target.clone(),
         };
-        let resolved = target.resolve(&*self)?;
+        let resolved = target.resolve(self)?;
         let (loc, target_item) = self.target_of(&target)?;
         let field = resolve_field(&target_item, &resolved.field)?;
         let bytes = match field.value() {
@@ -871,7 +871,7 @@ impl Unlocked {
     /// Whether an approval or a task for `item` must ask every time: no
     /// lease, no task (ADR 0032 §3.1, the cards of `klavd`).
     pub fn always_asks(&self, item: ItemId) -> bool {
-        self.protection.protects(item)
+        self.protection_protects(item)
             || self
                 .locate(item)
                 .is_some_and(|(loc, _)| self.protection.uncertain(loc.vault))
@@ -959,20 +959,75 @@ impl Unlocked {
         Ok(())
     }
 
+    /// Every item a verified grant has marked as protected, whether it was
+    /// already in `protection` or a read-only listing learned it just now.
+    pub(crate) fn grant_protected_items(&self) -> BTreeSet<ItemId> {
+        let mut out = self.protection.from_grants.clone();
+        out.extend(
+            self.grant_protected
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .copied(),
+        );
+        out
+    }
+
+    /// The protected set, including what read-only grant listings learned.
+    pub(crate) fn protection_items(&self) -> BTreeSet<ItemId> {
+        let mut out = self.protection.named();
+        out.extend(
+            self.grant_protected_items()
+                .into_iter()
+                .filter(|i| !self.protection.releasable(*i)),
+        );
+        out
+    }
+
+    pub(crate) fn protection_protects(&self, item: ItemId) -> bool {
+        self.protection_items().contains(&item)
+    }
+
+    pub(crate) fn protection_protected_by(&self, item: ItemId) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .protection
+            .contributions
+            .iter()
+            .filter(|(id, c)| (c.protected && **id == item) || c.items.contains(&item))
+            .map(|(_, c)| c.title.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty()
+            && self.grant_protected_items().contains(&item)
+            && !self.protection.releasable(item)
+        {
+            names.push("a protected environment".into());
+        }
+        names
+    }
+
     /// Adds what the `origin: "protected"` rules of a verified grant name
     /// to what feeds the set (§3.1), and saves it if it changed.
-    pub(crate) fn note_grant_protection(&mut self, payload: &GrantPayload) {
-        let before = self.protection.from_grants.len();
-        self.protection.from_grants.extend(
-            payload
-                .policy
-                .rules
-                .iter()
-                .filter(|r| r.is_protected())
-                .flat_map(|r| r.scope.items.iter().copied()),
-        );
-        if self.protection.from_grants.len() != before {
-            let _ = self.protection.save(&self.home, &self.local_key, &self.ctx);
+    pub(crate) fn note_grant_protection(&self, payload: &GrantPayload) {
+        let learned: BTreeSet<ItemId> = payload
+            .policy
+            .rules
+            .iter()
+            .filter(|r| r.is_protected())
+            .flat_map(|r| r.scope.items.iter().copied())
+            .collect();
+        let mut extra = self
+            .grant_protected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = extra.len();
+        extra.extend(learned);
+        if extra.len() != before {
+            drop(extra);
+            let mut protection = self.protection.clone();
+            protection.from_grants = self.grant_protected_items();
+            let _ = protection.save(&self.home, &self.local_key, &self.ctx);
         }
     }
 
@@ -1001,7 +1056,7 @@ impl Unlocked {
                     .collect()
             })
             .unwrap_or_default();
-        let set = self.protection.items();
+        let set = self.protection_items();
         let projects: BTreeSet<ProjectId> = payload.projects.iter().map(|p| p.project_id).collect();
         let granted_items: BTreeSet<ItemId> = payload.items.iter().map(|i| i.item_id).collect();
         let reachable: BTreeSet<ItemId> = set
@@ -1132,7 +1187,7 @@ impl Unlocked {
     /// One environment: names, origins and what an agent changed; never a
     /// value. `None`: there is none of that name.
     pub async fn environment_detail(
-        &mut self,
+        &self,
         project: Option<&str>,
         name: &str,
     ) -> ClientResult<Option<EnvironmentDetail>> {
@@ -1142,7 +1197,7 @@ impl Unlocked {
         };
         let listing = self.listing(&entry)?;
         let item = self.open_item(entry.loc)?;
-        let set = self.protection.items();
+        let set = self.protection_items();
         let mut variables = Vec::new();
         for v in item
             .environment()
@@ -1153,7 +1208,7 @@ impl Unlocked {
                 VariableSource::Value(_) => VariableOrigin::Value,
                 VariableSource::Ref(target) => {
                     let named = self.target_of(target).ok().and_then(|(loc, it)| {
-                        let resolved = target.resolve(&*self).ok()?;
+                        let resolved = target.resolve(self).ok()?;
                         let field = resolve_field(&it, &resolved.field).ok()?;
                         Some((loc, format!("{} › {}", it.title(), field.name())))
                     });
@@ -1353,7 +1408,7 @@ impl Unlocked {
         if after.protected {
             after_all.insert(own);
         }
-        let set = self.protection.items();
+        let set = self.protection_items();
         let grow: BTreeSet<ItemId> = after_all
             .iter()
             .copied()
@@ -1582,7 +1637,7 @@ impl Unlocked {
             Some(entry) => Some(self.open_item(entry.loc)?),
             None => None,
         };
-        let set = self.protection.items();
+        let set = self.protection_items();
         // Every text field of the live items this device opens, but
         // environments: what a value may match.
         let mut fields: Vec<(ItemLocation, Item)> = Vec::new();

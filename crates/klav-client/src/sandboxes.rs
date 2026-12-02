@@ -721,7 +721,7 @@ impl Unlocked {
     ///
     /// What an older caller gets: [`Self::sandbox_list_flagged`] gives the
     /// rows with the flag instead, for a caller that shows it.
-    pub async fn sandbox_list(&mut self) -> ClientResult<SandboxList> {
+    pub async fn sandbox_list(&self) -> ClientResult<SandboxList> {
         let list = self.sandbox_list_flagged().await?;
         match &list.security {
             Some(flag) => Err(ClientError::Security(flag.message())),
@@ -733,7 +733,7 @@ impl Unlocked {
     /// the chain's rows of every proxy, no proxy, and
     /// [`SecurityFlag::PreferencesByAgent`] in `security`, which the caller
     /// must show as a security problem. Every other failure is the same.
-    pub async fn sandbox_list_flagged(&mut self) -> ClientResult<SandboxList> {
+    pub async fn sandbox_list_flagged(&self) -> ClientResult<SandboxList> {
         self.sandbox_list_checked()
             .await?
             .map_err(ListRefusal::into_error)
@@ -743,7 +743,7 @@ impl Unlocked {
     /// apart ([`ListCheck`]): the log, the proxy's heartbeat, or a proxy
     /// the server does not list. Any other failure, a `Security` one
     /// included, is the outer error, as before.
-    pub async fn sandbox_list_checked(&mut self) -> ClientResult<Result<SandboxList, ListRefusal>> {
+    pub async fn sandbox_list_checked(&self) -> ClientResult<Result<SandboxList, ListRefusal>> {
         // The watermark as it stood before the request: a later one that
         // another process of this device stored meanwhile is no rollback.
         let before = {

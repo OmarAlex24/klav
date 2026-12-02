@@ -213,7 +213,7 @@ impl Unlocked {
     /// The agents of the account (pending, active, denied and revoked).
     /// An agent whose grant this device cannot read is listed with
     /// [`AgentView::grant_error`], not dropped, and does not fail the list.
-    pub async fn agents(&mut self) -> ClientResult<Vec<AgentView>> {
+    pub async fn agents(&self) -> ClientResult<Vec<AgentView>> {
         let res = self.authed(Method::GET, "/v1/agents", &Body::Empty).await?;
         let list: AgentList = crate::api::json(res).await?;
         // The inherited rules of every verified grant feed the protected
@@ -244,12 +244,12 @@ impl Unlocked {
     }
 
     /// One agent, by ID, name or a unique prefix of its ID.
-    pub async fn agent(&mut self, wanted: &str) -> ClientResult<AgentView> {
+    pub async fn agent(&self, wanted: &str) -> ClientResult<AgentView> {
         let agents = self.agents().await?;
         find_agent(agents, wanted)
     }
 
-    pub(crate) async fn agent_info(&mut self, id: AgentId) -> ClientResult<AgentInfo> {
+    pub(crate) async fn agent_info(&self, id: AgentId) -> ClientResult<AgentInfo> {
         let res = self
             .authed(Method::GET, &format!("/v1/agents/{id}"), &Body::Empty)
             .await?;
@@ -1116,7 +1116,7 @@ impl Unlocked {
     }
 
     /// Approval requests: pending ones (or all recent ones), newest first.
-    pub async fn approvals(&mut self, all: bool) -> ClientResult<Vec<ApprovalView>> {
+    pub async fn approvals(&self, all: bool) -> ClientResult<Vec<ApprovalView>> {
         let res = self
             .authed(Method::GET, "/v1/approvals", &Body::Empty)
             .await?;
@@ -1148,7 +1148,7 @@ impl Unlocked {
 
     /// Finds a pending approval by ID or a unique ID prefix (6+ characters),
     /// as the person sees it (with the digest to decide on it).
-    pub async fn find_approval(&mut self, wanted: &str) -> ClientResult<ApprovalView> {
+    pub async fn find_approval(&self, wanted: &str) -> ClientResult<ApprovalView> {
         let pending = self.approvals(false).await?;
         pick_approval(pending, wanted)
     }

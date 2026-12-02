@@ -2747,10 +2747,11 @@ impl Unlocked {
         if chain.len() != known {
             self.keep_chain(&chain);
         }
+        self.drain_delayed_warnings();
         Ok(chain)
     }
 
-    async fn chain_page(&mut self, after: u64) -> ClientResult<AuditPage> {
+    async fn chain_page(&self, after: u64) -> ClientResult<AuditPage> {
         let res = self
             .authed(
                 Method::GET,
@@ -2763,7 +2764,7 @@ impl Unlocked {
 
     /// The whole chain as the server serves it now, from the first event:
     /// what [`Self::verify_audit`] checks.
-    async fn download_chain(&mut self) -> AuditResult<Vec<Entry>> {
+    async fn download_chain(&self) -> AuditResult<Vec<Entry>> {
         let mut entries: Vec<Entry> = Vec::new();
         loop {
             let after = entries.last().map_or(0, |e| e.seq);
@@ -2777,6 +2778,25 @@ impl Unlocked {
         Ok(entries)
     }
 
+    fn warn_later(&self, warning: String) {
+        self.delayed_warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(warning);
+    }
+
+    /// Folds warnings read-only audit work remembered into the session's
+    /// ordinary list. Mutable entry points do it before returning; klavd's
+    /// shared reads leave the rest for the next sync.
+    fn drain_delayed_warnings(&mut self) {
+        self.warnings.extend(
+            self.delayed_warnings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain(..),
+        );
+    }
+
     fn chain_path(&self) -> std::path::PathBuf {
         self.home.file(CHAIN_FILE)
     }
@@ -2785,23 +2805,32 @@ impl Unlocked {
     /// [`CHAIN_FILE`]. A copy of another account is none; one that does
     /// not open is none too, with a warning, and the chain is downloaded
     /// again (the pinned head still holds it to what was verified).
-    fn cached_chain(&mut self) -> Vec<Entry> {
+    fn cached_chain(&self) -> Vec<Entry> {
         self.load_chain();
-        self.audit_chain.clone().unwrap_or_default()
+        self.audit_chain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default()
     }
 
     /// Reads [`CHAIN_FILE`] into memory, unless the copy is there already.
     /// A file that is missing or does not open leaves none in memory (see
     /// [`Self::cached_chain`]), so the next view reads it again.
-    fn load_chain(&mut self) {
-        if self.audit_chain.is_some() {
+    fn load_chain(&self) {
+        if self
+            .audit_chain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+        {
             return;
         }
         let blob = match std::fs::read(self.chain_path()) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => {
-                self.warnings.push(format!(
+                self.warn_later(format!(
                     "{CHAIN_FILE} cannot be read ({e}); downloading the audit log again"
                 ));
                 return;
@@ -2823,8 +2852,13 @@ impl Unlocked {
                     .collect()
             });
         match read {
-            Ok(chain) => self.audit_chain = Some(chain),
-            Err(why) => self.warnings.push(format!(
+            Ok(chain) => {
+                *self
+                    .audit_chain
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chain);
+            }
+            Err(why) => self.warn_later(format!(
                 "{CHAIN_FILE}: {why}; downloading the audit log again"
             )),
         }
@@ -2832,8 +2866,11 @@ impl Unlocked {
 
     /// Keeps `chain` as this device's copy, in memory and sealed on disk.
     /// A failed write is a warning: the views still work, downloading more.
-    fn keep_chain(&mut self, chain: &[Entry]) {
-        self.audit_chain = Some(chain.to_vec());
+    fn keep_chain(&self, chain: &[Entry]) {
+        *self
+            .audit_chain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chain.to_vec());
         let file = ChainFile {
             v: CHAIN_VERSION,
             account_id: self.account.account_id,
@@ -2858,7 +2895,7 @@ impl Unlocked {
             })
             .and_then(|blob| crate::home::write_private(&self.chain_path(), &blob));
         if let Err(e) = saved {
-            self.warnings.push(format!("cannot save {CHAIN_FILE}: {e}"));
+            self.warn_later(format!("cannot save {CHAIN_FILE}: {e}"));
         }
     }
 
@@ -2874,16 +2911,21 @@ impl Unlocked {
     /// the next view downloads the chain again instead of holding the
     /// server to it.
     pub fn forget_audit_copy(&mut self) -> ClientResult<Vec<&'static str>> {
-        self.audit_chain = None;
+        *self
+            .audit_chain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         forget_audit_copy(&self.home)
     }
 
     /// How far this device downloaded and verified the log, without asking
     /// the server (ADR 0033 §8.1).
-    pub fn audit_status(&mut self) -> ChainStatus {
+    pub fn audit_status(&self) -> ChainStatus {
         self.load_chain();
         let events = self
             .audit_chain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .and_then(|c| c.last())
             .map_or(0, |e| e.seq);
@@ -2893,9 +2935,7 @@ impl Unlocked {
         }
     }
 
-    async fn agent_identities(
-        &mut self,
-    ) -> ClientResult<HashMap<AgentId, (String, PublicIdentity)>> {
+    async fn agent_identities(&self) -> ClientResult<HashMap<AgentId, (String, PublicIdentity)>> {
         let res = self.authed(Method::GET, "/v1/agents", &Body::Empty).await?;
         let list: klav_proto::agent::AgentList = crate::api::json(res).await?;
         list.agents
@@ -2950,15 +2990,21 @@ impl Unlocked {
     /// Then it holds it to this device's copy too ([`CHAIN_FILE`], which
     /// may go past the last verified head) and keeps it as the new copy.
     pub async fn verify_audit(&mut self) -> ClientResult<VerifyReport> {
-        Ok(self.verify_audit_with_agents().await?.0)
+        let verified = self.verify_audit_with_agents().await;
+        self.drain_delayed_warnings();
+        Ok(verified?.0)
     }
 
     /// [`Self::verify_audit`], with the agents (name and identity) it
     /// checked the chain against: a later check of an agent's signature
     /// must use these, never a second answer of the server.
     pub(crate) async fn verify_audit_with_agents(
-        &mut self,
+        &self,
     ) -> AuditResult<(VerifyReport, HashMap<AgentId, (String, PublicIdentity)>)> {
+        // Downloading, checking, caching and posting the head is one
+        // operation even though the account itself is shared read-only:
+        // two of them must not interleave or post duplicate heads.
+        let _one = self.audit_verify.lock().await;
         let entries = self.download_chain().await?;
         let listed = self.agent_identities().await?;
         let agents: HashMap<AgentId, PublicIdentity> =

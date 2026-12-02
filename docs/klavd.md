@@ -807,7 +807,8 @@ which changes 0012 §6). The local copy is synced when it is more than 30 s old:
 
 - **Reads** (`vaults`, `projects`, `list`, `view`, `suggest`, `autofill`,
   `totp`, `passkey_candidates`, `passkey_get`, `generator_history`, `generated_value`, `password_history`,
-  `previous_password`, and also `approvals` and `tasks`, which read from the server
+  `previous_password`, and also `agents`, `approvals`, `tasks`,
+  `secret_requests`, the proxy and MCP switch reads, which read from the server
   and take only titles and sites from the copy): they answer without syncing first
   and, if the copy is stale, start a sync in the background, one at a
   time. The account is held only to plan it and to apply it; the round
