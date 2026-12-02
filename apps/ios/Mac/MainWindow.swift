@@ -209,13 +209,7 @@ private struct Sidebar: View {
                         Row(icon: .inbox, title: "Requests", shortcut: "⌘2", count: model.pendingCount, blue: true,
                             section: .requests)
                         Group(title: "Development")
-                        Row(icon: .map, title: "Map", shortcut: "⌘9", section: .map)
-                        Row(icon: .robot, title: "Agents", shortcut: "⌘3", paused: model.everyonePaused != nil,
-                            section: .agents)
-                        Row(icon: .cube, title: "Sandboxes", shortcut: "⌘7", section: .sandboxes)
-                        Row(icon: .braces, title: "MCP servers", shortcut: "⌘8", section: .mcpServers)
-                        Row(icon: .list, title: "Activity", shortcut: "⌘5", section: .activity)
-                        Row(icon: .plug, title: "Clients", shortcut: "⌘6", section: .clients)
+                        ForEach(Section.development, id: \.self) { section in developmentRow(section) }
                         Group(title: "Passwords")
                         Row(icon: .pulse, title: "Vault health", shortcut: "⌘4", section: .health)
                     }
@@ -273,6 +267,22 @@ private struct Sidebar: View {
                 .padding(.horizontal, 8)
                 .padding(.top, 16)
                 .padding(.bottom, 4)
+        }
+    }
+
+    /// A row of Development (`Section.development`).
+    @ViewBuilder
+    private func developmentRow(_ section: Section) -> some View {
+        switch section {
+        case .map: Row(icon: .map, title: "Map", shortcut: "⌘9", section: .map)
+        case .clients: Row(icon: .plug, title: "Clients", shortcut: "⌘6", section: .clients)
+        case .agents:
+            Row(icon: .robot, title: "Agents", shortcut: "⌘3", paused: model.everyonePaused != nil,
+                section: .agents)
+        case .sandboxes: Row(icon: .cube, title: "Sandboxes", shortcut: "⌘7", section: .sandboxes)
+        case .mcpServers: Row(icon: .braces, title: "MCP servers", shortcut: "⌘8", section: .mcpServers)
+        case .activity: Row(icon: .list, title: "Activity", shortcut: "⌘5", section: .activity)
+        default: EmptyView()
         }
     }
 

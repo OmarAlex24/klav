@@ -5676,6 +5676,16 @@
         }
       }
     },
+    "Denied or revoked (%lld)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denegados o revocados (%lld)"
+          }
+        }
+      }
+    },
     "Denied.": {
       "localizations": {
         "es": {
@@ -7317,6 +7327,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "En tu navegador, abre chrome://extensions, activa el modo desarrollador, elige «Cargar sin empaquetar» y selecciona esa carpeta."
+          }
+        }
+      }
+    },
+    "Infrastructure": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Infraestructura"
           }
         }
       }
@@ -14023,6 +14043,26 @@
         }
       }
     },
+    "Self-hosted": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autoalojado"
+          }
+        }
+      }
+    },
+    "Self-hosted on %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autoalojado en %@"
+          }
+        }
+      }
+    },
     "Server": {
       "localizations": {
         "es": {
@@ -14772,6 +14812,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Inicia sandboxes vía %@ (%@)"
+          }
+        }
+      }
+    },
+    "Starts sandboxes via Klav Cloud": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia sandboxes en Klav Cloud"
           }
         }
       }
@@ -22303,6 +22353,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sincronización de Klav Cloud"
+          }
+        }
+      }
+    },
+    "Klav Cloud · attested": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav Cloud · atestado"
+          }
+        }
+      }
+    },
+    "Klav Cloud · not verified": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav Cloud · sin verificar"
           }
         }
       }

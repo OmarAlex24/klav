@@ -209,6 +209,7 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | imagen `genesis` / imagen `join` | genesis image / join image | ADR 0051 §18: the two enclave images built from each commit. `genesis` makes a new seed and is started by hand; `join` takes the seed from the enclave in service and is the one `klav-enclave.service` starts |
 | reenviador | forwarder | `klav-forward`, inside the sandbox: claims it over the pinned channel and relays `127.0.0.1` to the proxy (ADR 0036 §5, api.md §8.11) |
 | emisor | issuer | ADR 0036 §4. The program or agent that starts sandboxes; `klav proxy issuer add`. Listed in the proxy's grant (`issuers`); its own grant names the proxy (`sandbox`) |
+| Infraestructura (grupo) | Infrastructure (group) | Mac app UI, Development › Agents: the group of active credential proxies and sandbox issuers, apart from the CLI agents and MCP clients («Agentes»). They are still agents of the account (ADR 0002, 0033, 0036). A UI label, not a product term |
 | grant de emisores / `v: 3` | issuer grant / version 3 grant | Spec §13.4; `GrantPayload` `v: 3`, only with `issuers` or `sandbox` |
 | paquete del sandbox | sandbox package | `ksb1_…`, ADR 0036 §4. Not the ADR 0029 «paquete» |
 | huella fijada del proxy | proxy pin | Spec §13.10. SHA-256 of the SPKI of the proxy identity's Ed25519 key; what the forwarder pins |
