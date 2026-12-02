@@ -273,22 +273,40 @@ final class MacModel: ObservableObject, RequestsModel {
     /// printed. Only in memory, so a restart forgets them and the person
     /// compares by eye.
     @Published var launchedRegistrations: [String: LaunchedRegistration] = [:]
-    /// The menu bar's quick search (QuickSearch.swift): the vault's list
-    /// with no values (titles, user names, sites, tags), searched in memory
-    /// as the person types. `nil` until the first read after unlocking
-    /// lands; locking, signing out and another account forget it.
-    @Published var quickItems: [ItemInfo]?
+    /// The vault's live items with no values (titles, user names, sites,
+    /// tags), read once per `generation` while unlocked together with the
+    /// vaults and projects (`loadVaultSnapshot`). The sidebar, the vault
+    /// list and the menu bar's quick search (QuickSearch.swift) all paint
+    /// from this one copy, so reopening the window shows them at once.
+    /// `nil` until the first read after unlocking lands; locking, signing
+    /// out and another account forget it.
+    @Published private(set) var vaultItems: [ItemInfo]?
+    @Published private(set) var vaults: [VaultInfo] = []
+    @Published private(set) var projects: [ProjectInfo] = []
+    /// How many of `vaultItems` are of each kind and in each project.
+    @Published private(set) var kindCounts: [Kind: Int] = [:]
+    @Published private(set) var projectCounts: [String: Int] = [:]
     /// Which of them have a one-time code, read after the list.
-    @Published var quickCodes: Set<String> = []
+    @Published private(set) var quickCodes: Set<String> = []
     /// Why the first read failed, while there is no list to show.
-    @Published var quickProblem: String?
+    @Published private(set) var vaultProblem: String?
     /// Moves each time something outside the window (the menu bar) opens
     /// an item in it: the vault list drops its own search so it shows.
     @Published var itemOpenRequests = 0
-    var quickReadGeneration: Int?
-    var quickReadsStarted = 0
-    var quickReadsLanded = 0
-    var quickEpoch = 0
+    /// The generation the last read started for: a second call for it is
+    /// a no-op.
+    var vaultReadGeneration: Int?
+    var vaultReadsStarted = 0
+    var vaultReadsLanded = 0
+    var vaultEpoch = 0
+    /// The generation the snapshot on screen was read for.
+    @Published private(set) var vaultLoadedGeneration: Int?
+    var vaultLoaded: Bool { vaultItems != nil }
+    /// The snapshot is this generation's: nothing changed since it was read.
+    var vaultCurrent: Bool { vaultLoaded && vaultLoadedGeneration == generation }
+    /// The list read in flight: the requests, which go to the server,
+    /// start after it so the sidebar and the vault list paint first.
+    private var vaultListRead: Task<Bool, Never>?
 
     let engine: MacEngine
     /// Signs in or creates the account in this process (ADR 0027 §3).
@@ -476,7 +494,7 @@ final class MacModel: ObservableObject, RequestsModel {
             sandboxNotice = nil
             if next != .unlocked {
                 clearRequests()
-                forgetQuickItems()
+                forgetVaultSnapshot()
             }
             if next == .signedOut {
                 serverUrl = nil
@@ -493,7 +511,9 @@ final class MacModel: ObservableObject, RequestsModel {
             generation += 1
         }
         // Once per generation: a no-op while it is read or already read.
-        loadQuickItems()
+        // Before the requests, which go to the server: the sidebar and the
+        // vault list wait on this one.
+        loadVaultSnapshot()
         if phase == .unlocked, !info.accountDeleted, Date().timeIntervalSince(lastRequests) >= 10 {
             loadRequests()
         }
@@ -558,8 +578,81 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Something changed here (an edit, a decision): read again now.
     func changed() {
         generation += 1
+        loadVaultSnapshot()
         loadRequests()
-        loadQuickItems()
+    }
+
+    // MARK: Vault snapshot
+
+    /// Reads the vault's items, vaults and projects once per `generation`
+    /// while unlocked, in one background task. A read keeps the last
+    /// snapshot until it lands, and a failed one keeps it too (the next
+    /// refresh tries again). Then which items have a one-time code, at low
+    /// priority: `klavd` opens each item's details the first time it is
+    /// asked, so that goes after the list, never before it.
+    func loadVaultSnapshot() {
+        guard phase == .unlocked, vaultReadGeneration != generation else { return }
+        let generation = self.generation
+        vaultReadGeneration = generation
+        vaultReadsStarted += 1
+        let number = vaultReadsStarted, epoch = vaultEpoch
+        let read = Task { () -> Bool in
+            let snapshot: ([ItemInfo], [VaultInfo]?, [ProjectInfo]?)
+            do {
+                snapshot = try await run { engine in
+                    (try engine.items(query: QuickSearch.everything), try? engine.vaults(),
+                     try? engine.projects(vaultId: nil))
+                }
+            } catch {
+                guard epoch == vaultEpoch else { return false }
+                if vaultReadGeneration == generation { vaultReadGeneration = nil }
+                if let error = error as? KlavError, case .Locked = error {
+                    refresh()
+                } else if vaultItems == nil {
+                    vaultProblem = describe(error)
+                }
+                return false
+            }
+            let (items, vaults, projects) = snapshot
+            // Locked, signed out or overtaken meanwhile: nothing lands.
+            guard epoch == vaultEpoch, phase == .unlocked, number > vaultReadsLanded else { return false }
+            vaultReadsLanded = number
+            vaultLoadedGeneration = generation
+            vaultItems = items
+            kindCounts = Dictionary(grouping: items, by: \.kind).mapValues(\.count)
+            projectCounts = Dictionary(grouping: items, by: \.projectId).mapValues(\.count)
+            if let vaults { self.vaults = vaults }
+            if let projects { self.projects = projects }
+            // The items landed without the vaults or projects: those keep
+            // what they had, and the next refresh asks again.
+            if vaults == nil || projects == nil, vaultReadGeneration == generation { vaultReadGeneration = nil }
+            vaultProblem = nil
+            return true
+        }
+        vaultListRead = read
+        Task {
+            let landed = await read.value
+            if vaultReadsStarted == number { vaultListRead = nil }
+            guard landed else { return }
+            let codes = try? await run(priority: .utility) { try $0.items(query: QuickSearch.withCodes) }
+            guard let codes, epoch == vaultEpoch, number == vaultReadsLanded else { return }
+            quickCodes = Set(codes.map(\.id))
+        }
+    }
+
+    /// Locked, signed out or another account: the snapshot goes, so no
+    /// title stays in memory, and a read that started before never lands.
+    func forgetVaultSnapshot() {
+        vaultEpoch += 1
+        vaultReadGeneration = nil
+        vaultLoadedGeneration = nil
+        vaultItems = nil
+        vaults = []
+        projects = []
+        kindCounts = [:]
+        projectCounts = [:]
+        quickCodes = []
+        vaultProblem = nil
     }
 
     /// The pending agents «Requests» shows, counts and notifies.
@@ -569,7 +662,10 @@ final class MacModel: ObservableObject, RequestsModel {
 
     func loadRequests() {
         lastRequests = Date()
+        let listRead = vaultListRead
         Task {
+            // The vault's own list first: it is local, these are not.
+            _ = await listRead?.value
             do {
                 let (approvals, agents, tasks, secretReqs) = try await run { engine in
                     let sr = (try? engine.secretRequests()) ?? []
@@ -644,8 +740,10 @@ final class MacModel: ObservableObject, RequestsModel {
     }
 
     private func opened() {
+        // The status read that follows starts the vault's snapshot, then
+        // the requests (`apply`): never the other way around.
+        lastRequests = .distantPast
         refresh()
-        loadRequests()
         askForNotifications()
     }
 
@@ -653,7 +751,7 @@ final class MacModel: ObservableObject, RequestsModel {
         Task {
             _ = try? await run { try $0.lock() }
             clearRequests()
-            forgetQuickItems()
+            forgetVaultSnapshot()
             refresh()
         }
     }

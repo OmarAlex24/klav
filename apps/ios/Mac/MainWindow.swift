@@ -146,27 +146,20 @@ private struct Sidebar: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
     @Environment(\.openSettings) private var openSettings
-    @State private var vaults: [VaultInfo] = []
-    @State private var projects: [ProjectInfo] = []
-    /// How many items of each kind; nil until klavd answered, or if it
-    /// could not (then every kind shows, without a count).
-    @State private var counts: [Kind: Int]?
-    @State private var projectCounts: [String: Int] = [:]
-    @State private var total = 0
-    @State private var counted = false
 
     private var repoProjects: [ProjectInfo] {
-        projects.filter { !$0.repos.isEmpty }
+        model.projects.filter { !$0.repos.isEmpty }
     }
 
     private static let kinds: [Kind] = [.login, .totp, .card, .note, .apiKey, .environment, .sshKey, .identity, .file]
 
     /// The kinds with something in them, as the iPhone's and the
     /// extension's type tabs, plus the chosen one even if it emptied.
+    /// Until the model's snapshot lands (or if it could not be read),
+    /// every kind shows, without a count: the rows never wait on klavd.
     private var shownKinds: [Kind] {
-        guard counted else { return [] }
-        guard let counts else { return Self.kinds }
-        return Self.kinds.filter { (counts[$0] ?? 0) > 0 || model.section == .vault(.kind($0)) }
+        guard model.vaultLoaded else { return Self.kinds }
+        return Self.kinds.filter { (model.kindCounts[$0] ?? 0) > 0 || model.section == .vault(.kind($0)) }
     }
 
     var body: some View {
@@ -179,14 +172,14 @@ private struct Sidebar: View {
             .frame(height: 52)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    Row(icon: .grid, title: "All items", shortcut: "⌘1", count: total, section: .vault(.all))
+                    Row(icon: .grid, title: "All items", shortcut: "⌘1", count: model.vaultItems?.count ?? 0, section: .vault(.all))
                     ForEach(shownKinds, id: \.self) { kind in
-                        Row(icon: kind.icon, title: LocalizedStringKey(kind.plural), count: counts?[kind] ?? 0,
+                        Row(icon: kind.icon, title: LocalizedStringKey(kind.plural), count: model.kindCounts[kind] ?? 0,
                             section: .vault(.kind(kind)))
                     }
-                    if vaults.count > 1 {
+                    if model.vaults.count > 1 {
                         Group(title: "Vaults")
-                        ForEach(vaults, id: \.id) { vault in
+                        ForEach(model.vaults, id: \.id) { vault in
                             Row(icon: .safe, title: LocalizedStringKey(vault.name), count: Int(vault.items),
                                 section: .vault(.vault(vault.id)))
                         }
@@ -196,7 +189,7 @@ private struct Sidebar: View {
                         ForEach(repoProjects, id: \.id) { project in
                             Row(icon: .cube,
                                 title: LocalizedStringKey(project.primaryRepoShort ?? project.name),
-                                count: projectCounts[project.id] ?? 0,
+                                count: model.projectCounts[project.id] ?? 0,
                                 section: .vault(.project(project.id)))
                         }
                     }
@@ -229,15 +222,9 @@ private struct Sidebar: View {
             account
         }
         .background(Palette.papel)
-        .task(id: model.generation) {
-            vaults = (try? await model.run { try $0.vaults() }) ?? []
-            projects = (try? await model.run { try $0.projects(vaultId: nil) }) ?? []
-            let items = try? await model.run { try $0.items(query: ItemQuery()) }
-            counts = items.map { Dictionary(grouping: $0, by: \.kind).mapValues(\.count) }
-            projectCounts = items.map { Dictionary(grouping: $0, by: \.projectId).mapValues(\.count) } ?? [:]
-            total = items?.count ?? 0
-            counted = true
-        }
+        // The model keeps the vault's snapshot (`loadVaultSnapshot`): a
+        // no-op when this generation's is already read or in flight.
+        .onAppear { model.loadVaultSnapshot() }
     }
 
     private var account: some View {

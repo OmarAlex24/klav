@@ -87,6 +87,81 @@ final class MacModelTests: XCTestCase {
         try await settle(model) { model.pendingCount == 4 }
     }
 
+    // MARK: The vault's snapshot
+
+    private func loadedModel() async throws -> (MacModel, SampleEngine) {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let model = MacModel.sample(engine)
+        model.refresh()
+        try await settle(model) { model.phase == .unlocked && model.vaultCurrent }
+        return (model, engine)
+    }
+
+    /// Unlocked, the model reads the vault's items, vaults and projects
+    /// once per generation, and counts them for the sidebar.
+    func testTheSnapshotIsReadOncePerGenerationAndCounted() async throws {
+        let (model, engine) = try await loadedModel()
+        // The 2 s refresh, the sidebar, the vault list and the menu bar all
+        // ask again for this generation: nobody reads it again.
+        model.loadVaultSnapshot()
+        model.refresh()
+        model.loadVaultSnapshot()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(engine.itemListReads, 1)
+        XCTAssertEqual(model.vaultReadsStarted, 1)
+
+        let items = try XCTUnwrap(model.vaultItems)
+        let engineItems = try await model.run { try $0.items(query: QuickSearch.everything) }
+        XCTAssertEqual(items, engineItems)
+        XCTAssertEqual(model.kindCounts, Dictionary(grouping: items, by: \.kind).mapValues(\.count))
+        XCTAssertEqual(model.kindCounts[.login], items.filter { $0.kind == .login }.count)
+        XCTAssertEqual(model.projectCounts, Dictionary(grouping: items, by: \.projectId).mapValues(\.count))
+        XCTAssertEqual(model.projectCounts.values.reduce(0, +), items.count)
+        XCTAssertEqual(model.vaults.map(\.name), ["Personal", "Trabajo"])
+        XCTAssertEqual(Set(model.projects.map(\.id)), ["p1", "p2", "p3"])
+    }
+
+    /// Locking forgets every title and count: nothing of the vault stays
+    /// in memory, and a read started before never lands after.
+    func testLockingForgetsTheSnapshot() async throws {
+        let (model, _) = try await loadedModel()
+        model.changed()
+        model.lock()
+        try await settle(model) { model.phase == .locked }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(model.vaultItems)
+        XCTAssertFalse(model.vaultLoaded)
+        XCTAssertNil(model.vaultLoadedGeneration)
+        XCTAssertTrue(model.vaults.isEmpty)
+        XCTAssertTrue(model.projects.isEmpty)
+        XCTAssertTrue(model.kindCounts.isEmpty)
+        XCTAssertTrue(model.projectCounts.isEmpty)
+        XCTAssertTrue(model.quickCodes.isEmpty)
+        model.loadVaultSnapshot()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(model.vaultItems, "nothing is read while locked")
+    }
+
+    /// A change made here reads the snapshot again: the trashed item and
+    /// its count go, and the old list stays until the new one lands.
+    func testChangedReadsTheSnapshotAgain() async throws {
+        let (model, engine) = try await loadedModel()
+        let before = try XCTUnwrap(model.vaultItems)
+        let gone = try XCTUnwrap(before.first { $0.id == "i-gh" })
+        let kindBefore = try XCTUnwrap(model.kindCounts[gone.kind])
+        let projectBefore = try XCTUnwrap(model.projectCounts[gone.projectId])
+        _ = try await model.run { try $0.trashItem(id: "i-gh") }
+        model.changed()
+        XCTAssertEqual(model.vaultItems, before, "the old list stays while the new one is read")
+        XCTAssertFalse(model.vaultCurrent)
+        try await settle(model) { model.vaultCurrent }
+        XCTAssertEqual(engine.itemListReads, 2)
+        XCTAssertFalse(model.vaultItems?.contains { $0.id == "i-gh" } ?? true)
+        XCTAssertEqual(model.vaultItems?.count, before.count - 1)
+        XCTAssertEqual(model.kindCounts[gone.kind] ?? 0, kindBefore - 1)
+        XCTAssertEqual(model.projectCounts[gone.projectId] ?? 0, projectBefore - 1)
+    }
+
     func testDaemonErrorsSayWhatToDo() {
         XCTAssertEqual(KlavError.DaemonUnavailable(message: "klavd connect").macMessage,
                        "Klav’s background service isn’t running.")

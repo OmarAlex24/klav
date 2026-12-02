@@ -303,8 +303,8 @@ struct MenuBarView: View {
         let shown = results
         if shown.isEmpty {
             Group {
-                if model.quickItems == nil {
-                    if let problem = model.quickProblem {
+                if model.vaultItems == nil {
+                    if let problem = model.vaultProblem {
                         Text(verbatim: problem)
                     } else {
                         Text("Loading your vault…")
@@ -331,7 +331,7 @@ struct MenuBarView: View {
     }
 
     private var results: [ItemInfo] {
-        Array(QuickSearch.filter(model.quickItems ?? [], query: query).prefix(QuickSearch.limit))
+        Array(QuickSearch.filter(model.vaultItems ?? [], query: query).prefix(QuickSearch.limit))
     }
 
     private var selected: ItemInfo? {
@@ -528,7 +528,7 @@ struct MenuBarView: View {
         DispatchQueue.main.async {
             if isKey { focusCurrentField() }
         }
-        model.loadQuickItems()
+        model.loadVaultSnapshot()
         panelLoad?.cancel()
         panelLoad = Task { await loadPanel(after: .seconds(1)) }
     }

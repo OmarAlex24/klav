@@ -27,13 +27,20 @@ enum QuickSearch {
                 starts.append(item)
             } else if title.contains(q) {
                 inTitle.append(item)
-            } else if item.username?.lowercased().contains(q) == true
-                        || item.urls.contains(where: { $0.lowercased().contains(q) })
-                        || item.tags.contains(where: { $0.lowercased().contains(q) }) {
+            } else if matches(item, lowercased: q) {
                 elsewhere.append(item)
             }
         }
         return starts + inTitle + elsewhere
+    }
+
+    /// Whether `item` holds `q` (already lowercased) in its title, user
+    /// name, sites or tags: klavd's own text match (`matches_query`).
+    static func matches(_ item: ItemInfo, lowercased q: String) -> Bool {
+        item.title.lowercased().contains(q)
+            || item.username?.lowercased().contains(q) == true
+            || item.urls.contains(where: { $0.lowercased().contains(q) })
+            || item.tags.contains(where: { $0.lowercased().contains(q) })
     }
 
     /// What a result's button copies.
@@ -78,52 +85,6 @@ enum QuickSearch {
 }
 
 extension MacModel {
-    /// Reads the quick search's list once per `generation` while unlocked,
-    /// at low priority: the panel searches it in memory. A read keeps the
-    /// last list until it lands, and a failed one keeps it too (the next
-    /// refresh tries again). Then which items have a one-time code: `klavd`
-    /// opens each item's details the first time it is asked, so that goes
-    /// after the list, never before it.
-    func loadQuickItems() {
-        guard phase == .unlocked, quickReadGeneration != generation else { return }
-        let generation = self.generation
-        quickReadGeneration = generation
-        quickReadsStarted += 1
-        let number = quickReadsStarted, epoch = quickEpoch
-        Task {
-            do {
-                let all = try await run(priority: .utility) { try $0.items(query: QuickSearch.everything) }
-                // Locked, signed out or overtaken meanwhile: nothing lands.
-                guard epoch == quickEpoch, phase == .unlocked, number > quickReadsLanded else { return }
-                quickReadsLanded = number
-                quickItems = all
-                quickProblem = nil
-            } catch {
-                guard epoch == quickEpoch else { return }
-                if quickReadGeneration == generation { quickReadGeneration = nil }
-                if let error = error as? KlavError, case .Locked = error {
-                    refresh()
-                } else if quickItems == nil {
-                    quickProblem = describe(error)
-                }
-                return
-            }
-            let codes = try? await run(priority: .utility) { try $0.items(query: QuickSearch.withCodes) }
-            guard let codes, epoch == quickEpoch, number == quickReadsLanded else { return }
-            quickCodes = Set(codes.map(\.id))
-        }
-    }
-
-    /// Locked, signed out or another account: the list goes, and a read
-    /// that started before never lands.
-    func forgetQuickItems() {
-        quickEpoch += 1
-        quickReadGeneration = nil
-        quickItems = nil
-        quickCodes = []
-        quickProblem = nil
-    }
-
     /// The window opens on `id`, in All items, whatever it showed before
     /// (the menu bar's results). The vault list drops its own search and
     /// repository filter so the item is in it.

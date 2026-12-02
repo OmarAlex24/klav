@@ -66,6 +66,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var shareLeavesUnfinished = false
     /// The items shared, in order.
     private(set) var proxyGrantCalls: [String] = []
+    /// How many times the whole list (`codes` off) was read: the tests
+    /// check the app reads it once per generation.
+    private(set) var itemListReads = 0
     /// MCP servers «Add MCP server…» added, after the sample's own two.
     private(set) var addedMcpServers: [McpServerInfo] = []
     /// The sandbox issuers of the account's proxy: t3code with room for
@@ -573,8 +576,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func items(query: ItemQuery) throws -> [ItemInfo] {
         try locked {
+            if !query.codes { itemListReads += 1 }
             // Like klavd: `codes` keeps the items with a one-time code.
-            samples.filter { !query.codes || $0.totp }.map(\.info).filter { info in
+            return samples.filter { !query.codes || $0.totp }.map(\.info).filter { info in
                 (query.kind == nil || info.kind == query.kind)
                     && (query.vaultId == nil || info.vaultId == query.vaultId)
                     && (query.text.map { t in

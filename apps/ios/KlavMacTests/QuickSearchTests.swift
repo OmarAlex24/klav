@@ -15,7 +15,7 @@ final class QuickSearchTests: XCTestCase {
     private func unlockedModel(touchID: Bool = true) async throws -> MacModel {
         let model = MacModel.sample(SampleEngine(locked: false, touchID: touchID))
         model.refresh()
-        try await settle { model.phase == .unlocked && model.quickItems != nil }
+        try await settle { model.phase == .unlocked && model.vaultItems != nil }
         return model
     }
 
@@ -48,7 +48,7 @@ final class QuickSearchTests: XCTestCase {
     /// what the engine's own search finds.
     func testTheLocalSearchFindsWhatTheEngineFinds() async throws {
         let model = try await unlockedModel()
-        let all = try XCTUnwrap(model.quickItems)
+        let all = try XCTUnwrap(model.vaultItems)
         XCTAssertFalse(all.isEmpty)
         for text in ["git", "ana", "AWS", "stripe.com", "x"] {
             let engine = try await model.run {
@@ -69,36 +69,36 @@ final class QuickSearchTests: XCTestCase {
         XCTAssertFalse(model.quickCodes.contains("i-cfe"), "CFE has none")
         model.lock()
         try await settle { model.phase == .locked }
-        XCTAssertNil(model.quickItems)
+        XCTAssertNil(model.vaultItems)
         XCTAssertTrue(model.quickCodes.isEmpty)
-        model.loadQuickItems()
+        model.loadVaultSnapshot()
         try await Task.sleep(for: .milliseconds(150))
-        XCTAssertNil(model.quickItems, "nothing is read while locked")
+        XCTAssertNil(model.vaultItems, "nothing is read while locked")
     }
 
     /// Reading again (something changed) keeps the last list on screen
     /// until the new one lands: the results never go empty in between.
     func testReadingAgainKeepsTheLastListUntilTheNewOneLands() async throws {
         let model = try await unlockedModel()
-        let before = try XCTUnwrap(model.quickItems)
+        let before = try XCTUnwrap(model.vaultItems)
         let found = QuickSearch.filter(before, query: "git")
         XCTAssertFalse(found.isEmpty)
-        let landed = model.quickReadsLanded
+        let landed = model.vaultReadsLanded
         model.changed()
-        XCTAssertEqual(model.quickItems, before, "the old list stays while the new one is read")
-        XCTAssertEqual(QuickSearch.filter(model.quickItems ?? [], query: "git"), found)
-        try await settle { model.quickReadsLanded > landed }
-        XCTAssertEqual(QuickSearch.filter(model.quickItems ?? [], query: "git").map(\.id), found.map(\.id))
+        XCTAssertEqual(model.vaultItems, before, "the old list stays while the new one is read")
+        XCTAssertEqual(QuickSearch.filter(model.vaultItems ?? [], query: "git"), found)
+        try await settle { model.vaultReadsLanded > landed }
+        XCTAssertEqual(QuickSearch.filter(model.vaultItems ?? [], query: "git").map(\.id), found.map(\.id))
     }
 
     /// One read per generation: the 2 s refresh asks again for nothing.
     func testTheListIsReadOncePerGeneration() async throws {
         let model = try await unlockedModel()
-        let started = model.quickReadsStarted
-        model.loadQuickItems()
+        let started = model.vaultReadsStarted
+        model.loadVaultSnapshot()
         model.refresh()
         try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(model.quickReadsStarted, started)
+        XCTAssertEqual(model.vaultReadsStarted, started)
     }
 
     // MARK: Opening an item
@@ -154,7 +154,7 @@ final class QuickSearchTests: XCTestCase {
     func testTheApiKeyButtonCopiesItsKey() async throws {
         let model = try await unlockedModel()
         // Its key is in `secret`, not `api_key`, like an imported one.
-        let stripe = try XCTUnwrap(model.quickItems?.first { $0.id == "i-stripe" })
+        let stripe = try XCTUnwrap(model.vaultItems?.first { $0.id == "i-stripe" })
         let value = try await model.quickValue(.key, of: stripe)
         let expected = try await model.run { try $0.fieldValue(id: stripe.id, field: "secret") }
         XCTAssertEqual(value, expected)
@@ -163,7 +163,7 @@ final class QuickSearchTests: XCTestCase {
     /// The other buttons copy what they say.
     func testTheLoginButtonsCopyWhatTheySay() async throws {
         let model = try await unlockedModel()
-        let github = try XCTUnwrap(model.quickItems?.first { $0.id == "i-gh" })
+        let github = try XCTUnwrap(model.vaultItems?.first { $0.id == "i-gh" })
         let user = try await model.quickValue(.username, of: github)
         XCTAssertEqual(user, "ana-dev")
         let password = try await model.quickValue(.password, of: github)
