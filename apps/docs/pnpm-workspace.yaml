@@ -29,6 +29,11 @@ ignoredBuiltDependencies: # pnpm 10
 
 # Advisories the audit ignores (ADR 0039 §2): by GHSA ID only, each with its
 # reason. Check each again on every upgrade and delete it once a fix exists.
+overrides:
+  # miniflare pins ws 8.21.0, which is vulnerable to GHSA-37g9-w4hg-h9qr
+  # (patched in >=8.23.0; 8.23.0 was published 2026-11-12, past minimumReleaseAge).
+  ws: 8.23.0
+
 auditConfig:
   ignoreGhsas:
     # picomatch <= 4.0.7, ReDoS through repeated extglobs; no patched version
