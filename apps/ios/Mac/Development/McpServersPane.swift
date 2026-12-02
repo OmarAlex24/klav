@@ -7,8 +7,9 @@ import SwiftUI
 /// account's gateway switch, which a one-time sheet turns on after «update
 /// every device first» when the account has another device or its own
 /// proxy, and Touch ID alone turns on when this Mac is all there is (ADR
-/// 0049, amendment of 2026-11-27). Names, hosts and patterns only: never a
-/// key or a client's token.
+/// 0049, amendment of 2026-11-27). «Add MCP server…», in the header and
+/// when there is none, adds one from a vault item (ADR 0049 §2.2). Names,
+/// hosts and patterns only: never a key or a client's token.
 struct McpServersPane: View {
     @EnvironmentObject private var model: MacModel
     @State private var info: McpServersInfo?
@@ -19,7 +20,13 @@ struct McpServersPane: View {
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(title: "MCP servers", detail: info.flatMap { McpServersWords.headerDetail($0) },
-                       accessory: AnyView(PaneModeToggle(mode: $mode)))
+                       accessory: AnyView(HStack(spacing: 12) {
+                           if canAdd {
+                               SmallAction(title: "Add MCP server…") { model.addingMcpServer = true }
+                                   .fixedSize()
+                           }
+                           PaneModeToggle(mode: $mode)
+                       }))
             if mode == .map {
                 map
             } else {
@@ -47,6 +54,18 @@ struct McpServersPane: View {
                 .environmentObject(model)
                 .frame(width: 500, height: 370)
         }
+        .sheet(isPresented: $model.addingMcpServer) {
+            AddMcpServerSheet { await load() }
+                .environmentObject(model)
+                .frame(width: 580, height: 700)
+        }
+    }
+
+    /// «Add MCP server…» shows once the server knows the gateway and the
+    /// account has a proxy that can take a credential (read with Klav
+    /// Cloud's row; until then, the list's word that there is a proxy).
+    private var canAdd: Bool {
+        info.map { McpServersWords.canAdd($0, proxy: model.credentialProxy) } ?? false
     }
 
     /// The map: the vault, the gateway on this Mac, the remote servers with
@@ -159,6 +178,14 @@ struct McpServersPane: View {
                  : String(localized: "Add a remote MCP server that takes an API key, with the tools it may call:"))
                 .font(.ui(13)).foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
+            if canAdd {
+                Button("Add MCP server…") { model.addingMcpServer = true }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                    .fixedSize()
+                    .padding(.vertical, 6)
+                Text("Or from the terminal:")
+                    .font(.ui(12)).foregroundStyle(Palette.gris)
+            }
             CommandLine(text: "klav proxy grant ITEM --profile NAME --mcp-url https://HOST/mcp --tools-allow 'get_*' --tools-ask 'delete_*'")
         }
     }
@@ -184,6 +211,14 @@ enum McpServersWords {
     static func clients(_ server: McpServerInfo) -> String? {
         guard !server.clients.isEmpty else { return nil }
         return ListFormatter.localizedString(byJoining: server.clients.map(client))
+    }
+
+    /// Whether «Add MCP server…» shows: the account's proxy, once read, can
+    /// take a credential; before that, the list names a proxy.
+    static func canAdd(_ info: McpServersInfo, proxy: CredentialProxyInfo?) -> Bool {
+        guard info.gatewayOn != nil else { return false }
+        if let proxy { return proxy.canShare }
+        return info.proxy != nil
     }
 }
 

@@ -66,6 +66,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var shareLeavesUnfinished = false
     /// The items shared, in order.
     private(set) var proxyGrantCalls: [String] = []
+    /// MCP servers «Add MCP server…» added, after the sample's own two.
+    private(set) var addedMcpServers: [McpServerInfo] = []
     /// The sandbox issuers of the account's proxy: t3code with room for
     /// another profile. Tests change them.
     var sampleIssuers: [ProxyIssuerRowInfo] = [
@@ -2303,7 +2305,7 @@ extension SampleEngine {
                 gatewayOn: mcpGatewayOn,
                 needsUpdateWarning: !mcpGatewayOn && mcpNeedsUpdateWarning,
                 proxy: mcpNeedsUpdateWarning ? "klav-proxy" : nil,
-                servers: mcpGatewayOn ? [maple, cloudflare] : [],
+                servers: mcpGatewayOn ? [maple, cloudflare] + addedMcpServers : [],
                 localClients: mcpGatewayOn
                     ? [McpLocalClientInfo(name: "claude-code", profiles: ["maple"]),
                        McpLocalClientInfo(name: "codex", profiles: ["maple"])]
@@ -2443,6 +2445,11 @@ extension SampleEngine {
         }
         let host = URL(string: spec.upstream)?.host ?? spec.upstream
         let held = proxy.mode == .own ? sampleProxy.own : sampleProxy.cloud
+        // An MCP profile (ADR 0049 §9): it turns the gateway on, and needs
+        // the person's word when something older may be on the account.
+        let mcp = spec.mcp
+        let turnsMcpGatewayOn = mcp != nil && !mcpGatewayOn
+        let mcpFirst = turnsMcpGatewayOn && mcpNeedsUpdateWarning
         var warnings: [String] = []
         if host.hasSuffix("northflank.com") {
             warnings.append("\(host) belongs to Northflank, which also hosts apps: if klav-proxy runs on Northflank, this token could reach the proxy's own service and its key (ADR 0036 §11). Run the proxy elsewhere, or use a token that cannot reach the proxy's project")
@@ -2457,10 +2464,13 @@ extension SampleEngine {
             hosts: [host], allowedMethods: spec.methods.filter { !spec.askMethods.contains($0) },
             askMethods: spec.askMethods, pathPrefixes: spec.pathPrefixes,
             replaces: held.contains { $0.itemId == item.id },
-            needsEveryDeviceUpdated: sampleProxy.firstOnAccount || !spec.tunnelHosts.isEmpty,
+            needsEveryDeviceUpdated: sampleProxy.firstOnAccount || !spec.tunnelHosts.isEmpty || mcpFirst,
             tunnelHosts: spec.tunnelHosts.map { TunnelHostInfo(host: $0, wildcard: $0.hasPrefix("*.")) },
             tunnelPath: spec.tunnelHosts.isEmpty ? nil : "/tunnel", tunnelsAsk: spec.tunnelsAsk,
-            turnsProxyTunnelsOn: !spec.tunnelHosts.isEmpty, warnings: warnings)
+            turnsProxyTunnelsOn: !spec.tunnelHosts.isEmpty,
+            mcpEndpoint: mcp?.endpoint, mcpHeaders: mcp?.headers ?? [],
+            toolsAllow: mcp?.toolsAllow ?? [], toolsAsk: mcp?.toolsAsk ?? [], toolsDeny: mcp?.toolsDeny ?? [],
+            turnsMcpGatewayOn: turnsMcpGatewayOn, warnings: warnings)
     }
 
     func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,
@@ -2496,6 +2506,15 @@ extension SampleEngine {
                 version = sampleProxy.cloudVersion
             }
             sampleProxy.firstOnAccount = false
+            // An MCP profile: the gateway is on, and the server is listed.
+            if let mcp = spec.mcp {
+                mcpGatewayOn = true
+                addedMcpServers.removeAll { $0.itemId == shown.itemId || $0.profile == spec.profile }
+                addedMcpServers.append(McpServerInfo(
+                    profile: spec.profile, itemId: shown.itemId, title: shown.title, upstream: spec.upstream,
+                    endpoint: mcp.endpoint, localUrl: "http://127.0.0.1:8790/\(spec.profile)\(mcp.endpoint)",
+                    toolsAllow: mcp.toolsAllow, toolsAsk: mcp.toolsAsk, toolsDeny: mcp.toolsDeny, clients: []))
+            }
             // Its first credential approves the pending agent.
             if let i = agentList.firstIndex(where: { $0.credentialProxy && $0.status == "pending" }) {
                 agentList[i].status = "active"
