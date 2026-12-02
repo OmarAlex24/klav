@@ -696,6 +696,7 @@ pub(crate) fn proposal_for(
         urls: asked.urls,
         notes: asked.notes,
         proxy_proposal: asked.proxy_proposal,
+        env_link: None,
         sandbox_id: Some(bound.sandbox_id),
     };
     proposal
@@ -1253,6 +1254,7 @@ mod tests {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: profile.map(str::to_owned),
+            env_linked: None,
             attach_sandbox: attach,
         }
     }

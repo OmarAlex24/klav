@@ -1323,6 +1323,7 @@ mod tests {
                 urls: vec![],
                 notes: None,
                 proxy_proposal: None,
+                env_link: None,
                 sandbox_id: None,
             };
             proposal.validate().unwrap();
@@ -1459,6 +1460,7 @@ mod tests {
             item_id: Some(created_item),
             field: Some("api_key".into()),
             proxy_profile: None,
+            env_linked: None,
             attach_sandbox: None,
         };
         let mut bad_decide = f.sign_decision(id, &digest, &decision, decided_at);
@@ -1594,6 +1596,7 @@ mod tests {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: Some("stripe".into()),
+            env_linked: None,
             attach_sandbox: Some(klav_core::ids::SandboxId::generate()),
         };
         let decide = f.sign_decision(id, &digest, &decision, now_ms());
@@ -1884,6 +1887,7 @@ mod tests {
                 path_prefixes: vec!["/v1".into()],
                 rate_per_minute: Some(60),
             }),
+            env_link: None,
             sandbox_id: None,
         };
         proposal.validate().unwrap();
@@ -1961,6 +1965,7 @@ mod tests {
             item_id: Some(f.granted_item_id),
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            env_linked: None,
             attach_sandbox: None,
         };
         let decision_bytes = serde_json::to_vec(&decision).unwrap();

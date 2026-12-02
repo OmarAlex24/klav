@@ -27,6 +27,34 @@
       "section": "details",
       "vault_id": "be95de59b617035725a062fdf46a63f1",
       "version": 7
+    },
+    {
+      "aad": "0110000000156b6c61762f76312f6974656d2f6f7665727669657700000010a7745fc9c1fb8daabf635acb32603f6c00000010be95de59b617035725a062fdf46a63f100000010d2abd46d0943b279f5de4688a9006f6400000010c0ef1745472f70d1965d6c2983fb4c1b000000080000000000000001",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "ciphertext": "01105630186fff58e5c8cbd694b4eba1f3a639fbffa101973cffcd3db4eebf1faab07bb627b1361f0f68ecc899e0e6643e4b3cb77f5ea3a6a1e6722729bed89624ff1a32a9599a74d1d38501838fe8f64baf83c471da1378143c67364dafee7b0b650deeab1dcf86b486a8cc6389940d839ce3a99733e4f617a3d93908401e659208dc125aa01186d1b63c0d32df0efe2c4a76b0d066",
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "item_key": "b28a04d96fa4cc3475c471aebc79c0d9ea15e0d5ac02a0f4062aecc60a1e0512",
+      "name": "database-overview-v1",
+      "nonce": "5630186fff58e5c8cbd694b4eba1f3a639fbffa101973cff",
+      "plaintext": "{\"v\":1,\"kind\":\"database\",\"title\":\"Production Postgres\",\"username\":\"app_readwrite\",\"urls\":[],\"tags\":[\"prod\"]}",
+      "project_id": "d2abd46d0943b279f5de4688a9006f64",
+      "section": "overview",
+      "vault_id": "be95de59b617035725a062fdf46a63f1",
+      "version": 1
+    },
+    {
+      "aad": "0111000000146b6c61762f76312f6974656d2f64657461696c7300000010a7745fc9c1fb8daabf635acb32603f6c00000010be95de59b617035725a062fdf46a63f100000010d2abd46d0943b279f5de4688a9006f6400000010c0ef1745472f70d1965d6c2983fb4c1b000000080000000000000001",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "ciphertext": "01116324bf4c21cfe4d2387a7c94d7e509492ec3943484c03eeab590883c587d61eef9b3482bc0d9937fd291732d4aa37e7c077f75d86bd32f8b16667b908be8fe63e31c3f95415e2096d167189cf3e32fe647e1f8afdcd13fdffc36b1e90d719113c0e1508d6571c7c7cd01248fefc22b433063e0c65aafaf09436b1c04a245f5acc08da4b2a381ea1d1736dd785ca2fd4b861e8e5096e409be8da2aa4e8c5643b16934922b55ff543cc6471370bc40f615facb890d08487ef16ef1cbf8202bf6f1d1af1ce6cf1f180349dac97b7dea81669d98c0b4fbc3623e66aa44da674c5dbb6e32d578d322dfce31ce2835d7881ee57498744fc92a7043c4e003784b3d7b2b078ef13acde593a89c1111c631b37c792f1582c137ce1646c702b17c9fcc572aa3b7d96523177a7d52de8994af78f193372a397e6336baea4ab59bad035c12b58ea6bec09ca6961d8d286b0601c0805accfa0d473ca9c822c400630632d7e95b8392f59356768eb40779bba9be4067f73e2c1b77d7a1cef120c899477ba2cd991d6268b321201d1064e4d43d791e1599caa69dbf0ba10db9de7c5d1e0ebc414bb6b9fa6f2f864914777789548f7704fc199dc2dd5ea275cd34cb94562982bb66353c899050068ce2f8d51201aa74414a0cc48eba8615df8424dbb9637e4b7702725a4df2a279c14ce42d58ec10b29dfbf3f810203aaf5dd99c7693c909098ba17076da62c10bf292fd9f08aa716158cb9c1ed97caf0563b9decea34d57f2fe487f7bda023abeadd8dae7c4682b54aa0b80ac790b2920456d7a281a37dbe4a2441916c7edf626b6cccdb72cbcbdde747a12a85db42617257856bbd124444c2831d39b43cfe4a951e5f06f8f8b6122cbca246d04ca58de2985fa0bc2236c0aaf82a27603b33ce7d527afc9f5beb420322f36b5e384be090baf68c667273c5c29da3a19df0d0a0d978a9e14959f7b1c0c3633b2a48692d87b5e3c10e9e64758e5437797f18531fe1bece770e36ce6343e088b4132c0a1f7b4e6f78079587614b546b4dc3828f2795e3d106db9196499047d08b71d2d3dfe333c9a4ed13c461a2b98f9dbfa67e1207f7d42509338fd2ba930341bb3316ed1d9756d70aa9a6a66653bb7ab046143dd285a0dcc905f14e0005f81df2be1304c5185f3526347fd2687216c6e1f51bea710ecb88494cb2e57175089c719280a2742e6ec075b14dac254167c400d6b72c76ab0a612896f164c2bf87de2747fde6ebbd29a0c967781f93eff443f80a0cc7a3ee3b8627214fe0d764c0608807ea32493f1d57f53e57ba33c02f0831db69f49c04b8559605b3586b90522d81423a5e03eefc097d5426a0d0de53ec05e090b55aedb1656673d676f75376e61c51458c9b176c589b6d3d93a6bc4561bdbce3da70ef4438b0bbb6d44a92aca9863d1238ec8d6a44d59dfaf508129dd36b3a903ef9a1df4a6e5f55f4478d50df785648ba1fe2d6341de46b62cce1ebee852fd52b1131d892b1f8f",
+      "item_id": "c0ef1745472f70d1965d6c2983fb4c1b",
+      "item_key": "b28a04d96fa4cc3475c471aebc79c0d9ea15e0d5ac02a0f4062aecc60a1e0512",
+      "name": "database-details-v1",
+      "nonce": "6324bf4c21cfe4d2387a7c94d7e509492ec3943484c03eea",
+      "plaintext": "{\"v\":1,\"kind\":\"database\",\"fields\":[{\"id\":\"754a5982-2f70-6bf3-b342-2d89bd11b13e\",\"name\":\"url\",\"label\":\"Connection URL\",\"type\":\"concealed\",\"value\":\"postgresql://app_readwrite:db-secret@db.example.com:5432/app?sslmode=require\"},{\"id\":\"bd1b365d-7ca3-147a-683f-ffffca399815\",\"name\":\"engine\",\"label\":\"Engine\",\"type\":\"text\",\"value\":\"postgres\"},{\"id\":\"46d388ff-9e88-0f78-38de-fa591c0afaef\",\"name\":\"host\",\"label\":\"Host\",\"type\":\"text\",\"value\":\"db.example.com\"},{\"id\":\"53a71b32-a79a-8689-87e2-fbb630ee6a01\",\"name\":\"port\",\"label\":\"Port\",\"type\":\"text\",\"value\":\"5432\"},{\"id\":\"9e462cd1-1799-f6b4-37dc-9bce8605dde5\",\"name\":\"database\",\"label\":\"Database\",\"type\":\"text\",\"value\":\"app\"},{\"id\":\"56c5dc41-4ce1-dfbf-070a-8e6dcc066a5c\",\"name\":\"username\",\"label\":\"Username\",\"type\":\"username\",\"value\":\"app_readwrite\"},{\"id\":\"a464f149-ff9a-e334-3b29-96eef8e856b1\",\"name\":\"password\",\"label\":\"Password\",\"type\":\"password\",\"value\":\"db-secret\"},{\"id\":\"7e7b6695-28f5-2783-ed71-72c5fd1c420e\",\"name\":\"ssl_mode\",\"label\":\"SSL mode\",\"type\":\"text\",\"value\":\"require\"}]}",
+      "project_id": "d2abd46d0943b279f5de4688a9006f64",
+      "section": "details",
+      "vault_id": "be95de59b617035725a062fdf46a63f1",
+      "version": 1
     }
   ],
   "description": "Cifrado de las secciones de un elemento",

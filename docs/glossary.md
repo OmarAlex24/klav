@@ -85,6 +85,8 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | código suelto | code on its own: an item of kind `totp`, not a login's code | code `ItemKind::Totp`; `Suggestions.codes` lists those that name the page |
 | nota | note | UI; "secure note" for the kind |
 | API key | API key | |
+| base de datos (tipo de elemento) | database | ADR 0054; `ItemKind::Database` (`kind = database`) in `klav-core`; a database or cache connection item, never browser autofill |
+| enlace a un entorno | environment link | ADR 0054; `env_link` in a secret request and `env_linked` in its decision |
 | campo | field | |
 | sección | section | code `Section` |
 | papelera | trash | UI "Move to the trash" |

@@ -23,6 +23,8 @@ pub enum Kind {
     Note,
     /// API key / token.
     ApiKey,
+    /// Database or cache connection.
+    Database,
     /// A project's environment (ADR 0032 §1): its own screens, never the
     /// item editor.
     Environment,
@@ -46,6 +48,7 @@ impl From<ItemKind> for Kind {
             | ItemKind::AgentLabels => Self::Note,
             ItemKind::Environment => Self::Environment,
             ItemKind::ApiKey => Self::ApiKey,
+            ItemKind::Database => Self::Database,
         }
     }
 }
@@ -61,6 +64,7 @@ impl From<Kind> for ItemKind {
             Kind::Totp => Self::Totp,
             Kind::Note => Self::Note,
             Kind::ApiKey => Self::ApiKey,
+            Kind::Database => Self::Database,
             Kind::Environment => Self::Environment,
         }
     }

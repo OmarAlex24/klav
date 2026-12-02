@@ -105,6 +105,8 @@ pub enum ItemKind {
     Note,
     /// API key / token.
     ApiKey,
+    /// Database or cache connection (ADR 0054 §1).
+    Database,
     /// The account's generator history (ADR 0022 §2). Lives only in the
     /// system project; never listed, never in a grant.
     GeneratorHistory,
@@ -539,6 +541,16 @@ pub fn template(kind: ItemKind) -> &'static [(&'static str, &'static str, FieldK
             ("base_url", "Base URL", F::Url),
             ("expires", "Expires", F::Date),
         ],
+        ItemKind::Database => &[
+            ("url", "Connection URL", F::Concealed),
+            ("engine", "Engine", F::Text),
+            ("host", "Host", F::Text),
+            ("port", "Port", F::Text),
+            ("database", "Database", F::Text),
+            ("username", "Username", F::Username),
+            ("password", "Password", F::Password),
+            ("ssl_mode", "SSL mode", F::Text),
+        ],
     }
 }
 
@@ -742,6 +754,9 @@ impl Item {
     /// host), without user info.
     pub fn add_url(&mut self, url: &str) -> Result<(), ModelError> {
         self.refuse_on_environment("URL")?;
+        if self.kind == ItemKind::Database {
+            return Err(ModelError::InvalidText("URL in a database"));
+        }
         validate_item_url(url)?;
         self.urls.push(url.to_string());
         Ok(())
@@ -1082,6 +1097,9 @@ impl Item {
         if overview.kind == ItemKind::Environment && !overview.urls.is_empty() {
             return Err(ModelError::InvalidText("URL in an environment"));
         }
+        if overview.kind == ItemKind::Database && !overview.urls.is_empty() {
+            return Err(ModelError::InvalidText("URL in a database"));
+        }
         for url in &overview.urls {
             validate_url(url)?;
             item.urls.push(url.clone());
@@ -1231,6 +1249,7 @@ mod tests {
             ItemKind::Totp,
             ItemKind::Note,
             ItemKind::ApiKey,
+            ItemKind::Database,
         ] {
             let item = Item::from_template(kind, "x").unwrap();
             assert_eq!(item.fields().len(), template(kind).len());
@@ -1238,6 +1257,59 @@ mod tests {
             let (o, d) = item.encode_sections();
             assert!(Item::decode_sections(item.id(), &o, &d).unwrap() == item);
         }
+    }
+
+    #[test]
+    fn database_template_and_url_rules() {
+        assert_eq!(
+            template(ItemKind::Database),
+            [
+                ("url", "Connection URL", FieldKind::Concealed),
+                ("engine", "Engine", FieldKind::Text),
+                ("host", "Host", FieldKind::Text),
+                ("port", "Port", FieldKind::Text),
+                ("database", "Database", FieldKind::Text),
+                ("username", "Username", FieldKind::Username),
+                ("password", "Password", FieldKind::Password),
+                ("ssl_mode", "SSL mode", FieldKind::Text),
+            ]
+        );
+
+        let mut item = Item::from_template(ItemKind::Database, "Production Postgres").unwrap();
+        item.field_mut("url")
+            .unwrap()
+            .set_value("postgresql://bea:db-secret@db.example.com:5432/app")
+            .unwrap();
+        item.field_mut("password")
+            .unwrap()
+            .set_value("db-secret")
+            .unwrap();
+        assert_eq!(
+            item.add_url("https://db.example.com").err(),
+            Some(ModelError::InvalidText("URL in a database"))
+        );
+
+        let (overview_bytes, details) = item.encode_sections();
+        let overview: serde_json::Value = serde_json::from_slice(&overview_bytes).unwrap();
+        assert_eq!(overview["v"], 1);
+        assert_eq!(overview["kind"], "database");
+        assert!(overview["urls"].is_null() || overview["urls"] == serde_json::json!([]));
+        let overview_text = String::from_utf8(overview_bytes.clone()).unwrap();
+        assert!(!overview_text.contains("db-secret"));
+        assert!(!overview_text.contains("postgresql://bea"));
+        assert!(
+            String::from_utf8(details.to_vec())
+                .unwrap()
+                .contains("db-secret")
+        );
+        assert!(Item::decode_sections(item.id(), &overview_bytes, &details).unwrap() == item);
+
+        let mut forged = overview.clone();
+        forged["urls"] = serde_json::json!(["https://db.example.com"]);
+        assert_eq!(
+            Item::decode_sections(item.id(), &serde_json::to_vec(&forged).unwrap(), &details).err(),
+            Some(ModelError::InvalidText("URL in a database"))
+        );
     }
 
     #[test]
