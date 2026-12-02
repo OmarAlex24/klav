@@ -232,6 +232,17 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Moves when the sandboxes are forgotten (signing out, the account
     /// deleted): a read that started before never lands after.
     var sandboxEpoch = 0
+    /// Development › Map (docs/macos.md §13): the reads it makes that no
+    /// other pane keeps, so coming back to the map paints the last
+    /// topology at once while the reads refresh it underneath. Signing
+    /// out forgets them.
+    @Published var topologyMcp: McpServersInfo?
+    @Published var topologyClients: [TopologyClient] = []
+    /// The MCP servers' read answered or failed at least once.
+    @Published var topologyMcpRead = false
+    /// The map's first reads settled, or the map stopped waiting for them:
+    /// from then on it draws what it has instead of «Reading…».
+    @Published var topologyReady = false
     #if DEBUG
     /// Tests: awaited once by the next read after `klavd` answered and
     /// before the list lands (an async suspension, no blocked thread).
@@ -460,6 +471,7 @@ final class MacModel: ObservableObject, RequestsModel {
             if next == .signedOut {
                 serverUrl = nil
                 forgetSandboxes()
+                forgetTopology()
             } else if serverUrl == nil {
                 // Covers a sign-in made by the CLI while the app was open.
                 serverUrl = accounts.currentServer()
@@ -487,6 +499,13 @@ final class MacModel: ObservableObject, RequestsModel {
         sandboxNotice = nil
         sandboxEpoch += 1
         sandboxesReadAt = .distantPast
+    }
+
+    private func forgetTopology() {
+        topologyMcp = nil
+        topologyClients = []
+        topologyMcpRead = false
+        topologyReady = false
     }
 
     private func clearRequests() {

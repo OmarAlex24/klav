@@ -30,7 +30,9 @@ struct KlavMacApp: App {
                 .environmentObject(installer)
                 .onAppear { delegate.model = model }
         }
-        .defaultSize(width: 1040, height: 680)
+        // Room for the sidebar and a three-to-five-column map without
+        // scrolling (docs/macos.md §13); the minimum stays MainWindow's.
+        .defaultSize(width: 1200, height: 780)
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         // Opened at login, no window opens: not at launch, and macOS

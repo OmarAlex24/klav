@@ -594,15 +594,57 @@ final class TopologyMapTests: XCTestCase {
             let frames = graph.column(c).compactMap { layout.frames[$0.id] }.sorted { $0.minY < $1.minY }
             XCTAssertTrue(zip(frames, frames.dropFirst()).allSatisfy { $0.maxY <= $1.minY }, "column \(c) overlaps")
         }
-        // Too wide for 780: zoom out, but never below 0.8.
-        XCTAssertEqual(layout.autoZoom(width: 780), 0.8)
-        XCTAssertEqual(layout.autoZoom(width: 4000), 1)
+        // Too wide and too tall for 780 × 420: zooms out to fit, never below
+        // the minimum when squeezed further, and never past 1 with room to spare.
+        let fitted = layout.autoZoom(width: 780, height: 420)
+        XCTAssertLessThan(fitted, 1)
+        XCTAssertGreaterThanOrEqual(fitted, TopologyLayout.minimumZoom)
+        XCTAssertEqual(layout.autoZoom(width: 400, height: 200), TopologyLayout.minimumZoom)
+        XCTAssertEqual(layout.autoZoom(width: 4000, height: 4000), 1)
         // The vault stays in view, centered on what is visible, while the
         // long column of sandboxes starts at the top.
         let vault = layout.frames["vault"]!
         XCTAssertLessThan(vault.maxY, 420)
         let top = graph.column(3).compactMap { layout.frames[$0.id]?.minY }.min()
         XCTAssertEqual(top, TopologyLayout.header)
+    }
+
+    func testTheAutomaticZoomFitsBothWidthAndHeight() {
+        let graph = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: board("all")))
+        let layout = TopologyLayout(graph, width: 1000)
+        // Wide enough, not tall enough: the height decides.
+        XCTAssertEqual(layout.autoZoom(width: 4000, height: layout.size.height * 0.75), 0.75, accuracy: 0.0001)
+        // Tall enough, not wide enough: the width decides.
+        XCTAssertEqual(layout.autoZoom(width: layout.size.width * 0.7, height: 4000), 0.7, accuracy: 0.0001)
+        // Both short: the tighter one, so the whole map shows.
+        XCTAssertEqual(layout.autoZoom(width: layout.size.width * 0.9, height: layout.size.height * 0.8), 0.8, accuracy: 0.0001)
+    }
+
+    func testAMapThatFitsDoesNotScroll() {
+        let viewport = CGSize(width: 900, height: 500)
+        let map = CGSize(width: 1200, height: 700)
+        let zoom = min(viewport.width / map.width, viewport.height / map.height)
+        // Fitted exactly, rounding included: the content is the viewport.
+        XCTAssertEqual(TopologyMapView.scrollContent(map, zoom: zoom, in: viewport), viewport)
+        XCTAssertEqual(TopologyMapView.scrollContent(CGSize(width: 300, height: 200), zoom: 1, in: viewport), viewport)
+        // Past it, it scrolls along that side only.
+        XCTAssertEqual(TopologyMapView.scrollContent(map, zoom: 1, in: CGSize(width: 1300, height: 500)),
+                       CGSize(width: 1300, height: 700))
+    }
+
+    func testOnlyTheColumnWithAVerticalWireSpreadsOut() throws {
+        let input = TopologyInput(serverUrl: "https://api.klav.dev",
+                                  clients: [TopologyClient(id: "claude-code", name: "Claude Code"),
+                                            TopologyClient(id: "codex", name: "Codex")], agents: 2)
+        let graph = TopologyBuilder.graph(.overview, input)
+        let layout = TopologyLayout(graph, width: 1000)
+        let vault = try XCTUnwrap(layout.frames["vault"]), sync = try XCTUnwrap(layout.frames["sync.server"])
+        XCTAssertEqual(sync.minY - vault.maxY, TopologyLayout.verticalRowGap, accuracy: 0.001)
+        let users = graph.column(2).compactMap { layout.frames[$0.id] }.sorted { $0.minY < $1.minY }
+        XCTAssertGreaterThanOrEqual(users.count, 3)
+        for (a, b) in zip(users, users.dropFirst()) {
+            XCTAssertEqual(b.minY - a.maxY, TopologyLayout.rowGap, accuracy: 0.001)
+        }
     }
 
     func testWiresGoFromRightEdgeToLeftEdge() throws {

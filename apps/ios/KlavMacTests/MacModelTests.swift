@@ -23,6 +23,20 @@ final class MacModelTests: XCTestCase {
         XCTAssertTrue(model.approvals.isEmpty, "locking forgets the requests")
     }
 
+    func testTheMapKeepsWhatItReadAcrossAFailedRead() async throws {
+        // Development › Map paints from the model's copy when it comes
+        // back, so a read that fails must not empty it.
+        let model = MacModel.sample(SampleEngine(locked: false))
+        XCTAssertFalse(model.topologyMcpRead)
+        await model.loadTopologyMcp()
+        XCTAssertTrue(model.topologyMcpRead)
+        let servers = try XCTUnwrap(model.topologyMcp).servers.map(\.profile)
+        XCTAssertTrue(servers.contains("maple"))
+        _ = try await model.run { try $0.lock() }
+        await model.loadTopologyMcp()
+        XCTAssertEqual(model.topologyMcp?.servers.map(\.profile), servers)
+    }
+
     func testAWrongPasswordLeavesItLocked() async throws {
         let model = MacModel.sample(SampleEngine(locked: true, touchID: false))
         model.refresh()

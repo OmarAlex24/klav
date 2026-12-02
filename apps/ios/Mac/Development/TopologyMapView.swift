@@ -2,7 +2,8 @@ import SwiftUI
 
 // The map itself (docs/macos.md §13): a dot grid, the nodes in columns,
 // the wires between them as Bézier curves with their label, a search
-// field, the legend, zoom and «Fit». It draws a `TopologyGraph`; what a
+// field, and the legend with zoom and «Fit» at its right, outside the
+// canvas so they never cover a node. It draws a `TopologyGraph`; what a
 // click does is the pane's.
 
 /// «List» or «Map», in the header of Sandboxes and MCP servers.
@@ -83,16 +84,25 @@ struct TopologyMapView: View {
     let graph: TopologyGraph
     let open: (TopologyNode) -> Void
     var share: (() -> Void)?
+    /// The first reads haven't settled: «Reading…» on an empty canvas, so
+    /// the map draws once instead of filling in node by node.
+    var loading = false
 
     @State private var query = ""
     /// The node whose trust boundary the inspector shows.
     @State private var selectedId: String?
-    /// The zoom the person chose; until then, the one that fits the width.
+    /// The zoom the person chose; until then (and after «Fit»), the one
+    /// that fits the whole map.
     @State private var chosenZoom: CGFloat?
+    /// The canvas's size, for the zoom controls below it.
+    @State private var viewport: CGSize = .zero
+    /// The canvas's height with no trust bar open: the automatic zoom fits
+    /// it, so selecting a node doesn't rescale the map under the pointer.
+    @State private var restingHeight: CGFloat?
     @FocusState private var searching: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let zoomRange: ClosedRange<CGFloat> = 0.6...1.6
+    static let zoomRange: ClosedRange<CGFloat> = TopologyLayout.minimumZoom...1.6
 
     var body: some View {
         let found = graph.matches(query)
@@ -101,24 +111,29 @@ struct TopologyMapView: View {
             searchBar(found)
             Rule()
             GeometryReader { geo in
-                let zoom = chosenZoom ?? TopologyLayout(graph, width: geo.size.width).autoZoom(width: geo.size.width)
-                let layout = TopologyLayout(graph, width: geo.size.width, height: geo.size.height / zoom)
+                let zoom = zoomLevel(in: geo.size)
+                // Laid out at the size it has once scaled, so a map zoomed
+                // out to fit its height also spreads across the width.
+                let layout = TopologyLayout(graph, width: geo.size.width / zoom, height: geo.size.height / zoom)
+                let content = Self.scrollContent(layout.size, zoom: zoom, in: geo.size)
                 ScrollView([.horizontal, .vertical]) {
                     canvas(layout, found: found, minimum: CGSize(width: geo.size.width / zoom, height: geo.size.height / zoom))
                         .scaleEffect(zoom, anchor: .topLeading)
-                        .frame(width: max(layout.size.width, geo.size.width / zoom) * zoom,
-                               height: max(layout.size.height, geo.size.height / zoom) * zoom,
-                               alignment: .topLeading)
+                        .frame(width: content.width, height: content.height, alignment: .topLeading)
                 }
                 // Below the nodes, which sit at the top when there are few.
                 .overlay(alignment: .bottom) {
-                    if let guide = graph.guide { GuideCard(guide: guide).padding(.horizontal, 24).padding(.bottom, 52) }
+                    if !loading, let guide = graph.guide { GuideCard(guide: guide).padding(.horizontal, 24).padding(.bottom, 24) }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    zoomControls(zoom, fit: { fit(layout, in: geo.size) }).padding(12)
+                .overlay {
+                    if loading { ReadingMark() }
                 }
             }
             .frame(minHeight: 260)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                viewport = size
+                if !trustBarOpen { restingHeight = size.height }
+            }
             if let selected, let summary = selected.trustSummary {
                 Rule()
                 TrustBar(node: selected, summary: summary,
@@ -127,7 +142,7 @@ struct TopologyMapView: View {
                     .transition(.opacity)
             }
             Rule()
-            footer
+            footer(zoom: zoomLevel(in: viewport))
         }
         .onChange(of: graph.nodes) { _, nodes in
             if let selectedId, !nodes.contains(where: { $0.id == selectedId }) { self.selectedId = nil }
@@ -174,6 +189,10 @@ struct TopologyMapView: View {
     private func canvas(_ layout: TopologyLayout, found: Set<String>?, minimum: CGSize) -> some View {
         let size = CGSize(width: max(layout.size.width, minimum.width), height: max(layout.size.height, minimum.height))
         let lit: (String) -> Bool = { found?.contains($0) ?? true }
+        // While loading, only the dot grid: nothing is drawn until it can
+        // be drawn whole.
+        let graph = loading ? TopologyGraph(scope: self.graph.scope, columns: [], nodes: [], edges: [], guide: nil, summary: "")
+                            : self.graph
         return ZStack(alignment: .topLeading) {
             Canvas { context, _ in
                 // The dot grid.
@@ -214,7 +233,7 @@ struct TopologyMapView: View {
                 }
             }
 
-            ForEach(labelled(layout)) { edge in
+            ForEach(labelled(layout, graph)) { edge in
                 if let label = edge.label, let middle = layout.middle(edge) {
                     WireLabel(text: label, status: edge.status)
                         .opacity(lit(edge.from) || lit(edge.to) ? 1 : 0.25)
@@ -244,7 +263,7 @@ struct TopologyMapView: View {
     }
 
     /// One label per source and word: a fan of «MCP» wires says it once.
-    private func labelled(_ layout: TopologyLayout) -> [TopologyEdge] {
+    private func labelled(_ layout: TopologyLayout, _ graph: TopologyGraph) -> [TopologyEdge] {
         var seen: Set<String> = []
         return graph.edges.filter { edge in
             guard let label = edge.label else { return false }
@@ -254,16 +273,37 @@ struct TopologyMapView: View {
 
     // MARK: Zoom
 
-    private func setZoom(_ value: CGFloat) {
-        let clamped = min(max(value, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+    /// The trust bar takes height from the canvas while a node is selected.
+    private var trustBarOpen: Bool {
+        selectedId.flatMap { graph.node($0) }?.trustSummary != nil
+    }
+
+    /// The zoom for a canvas of `size`: the person's, or the one that fits
+    /// the whole map in it (`TopologyLayout.autoZoom`).
+    private func zoomLevel(in size: CGSize) -> CGFloat {
+        if let chosenZoom { return chosenZoom }
+        guard size.width > 0, size.height > 0 else { return 1 }
+        let height = trustBarOpen ? restingHeight ?? size.height : size.height
+        return TopologyLayout(graph, width: size.width).autoZoom(width: size.width, height: height)
+    }
+
+    private func setZoom(_ value: CGFloat?) {
+        let clamped = value.map { min(max($0, Self.zoomRange.lowerBound), Self.zoomRange.upperBound) }
         if reduceMotion { chosenZoom = clamped } else { withAnimation(.easeOut(duration: 0.18)) { chosenZoom = clamped } }
     }
 
-    private func fit(_ layout: TopologyLayout, in size: CGSize) {
-        setZoom(min(size.width / layout.size.width, size.height / layout.size.height, 1))
+    /// What the scroll view scrolls: the scaled map, or the canvas itself
+    /// where the map fits in it. Half a point of slack, so the rounding of
+    /// a zoom that fits exactly never shows a scroll bar.
+    nonisolated static func scrollContent(_ map: CGSize, zoom: CGFloat, in viewport: CGSize) -> CGSize {
+        func side(_ map: CGFloat, _ view: CGFloat) -> CGFloat { map * zoom <= view + 0.5 ? view : map * zoom }
+        return CGSize(width: side(map.width, viewport.width), height: side(map.height, viewport.height))
     }
 
-    private func zoomControls(_ zoom: CGFloat, fit: @escaping () -> Void) -> some View {
+    /// «Fit»: back to the zoom that shows the whole map.
+    private func fit() { setZoom(nil) }
+
+    private func zoomControls(_ zoom: CGFloat) -> some View {
         HStack(spacing: 0) {
             zoomButton(label: "Zoom out", disabled: zoom <= Self.zoomRange.lowerBound) {
                 Rectangle().frame(width: 10, height: 1.5)
@@ -282,6 +322,7 @@ struct TopologyMapView: View {
         }
         .background(Palette.papel)
         .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .fixedSize()
     }
 
     private func zoomButton<Label: View>(label: LocalizedStringKey, disabled: Bool, @ViewBuilder _ content: () -> Label,
@@ -300,26 +341,29 @@ struct TopologyMapView: View {
 
     // MARK: Legend and summary
 
-    /// The legend, then what the map holds and what needs attention.
-    private var footer: some View {
+    /// The legend with the zoom controls at its right, then what the map
+    /// holds and what needs attention.
+    private func footer(zoom: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 16) {
                 ForEach(TopologyStatus.allCases, id: \.self) { status in
                     HStack(spacing: 6) {
                         LegendLine(status: status).frame(width: 18, height: 6)
                         Text(verbatim: status.word).font(.ui(11.5)).foregroundStyle(Palette.gris)
+                            .lineLimit(1)
                     }
                     .accessibilityElement(children: .combine)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 12)
+                zoomControls(zoom).layoutPriority(1)
             }
-            .frame(height: 34)
+            .frame(height: 38)
             Rule()
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(verbatim: graph.summary)
+                Text(verbatim: loading ? String(localized: "Reading…") : graph.summary)
                     .font(.ui(14, .medium)).foregroundStyle(Palette.tinta)
                     .lineLimit(1).truncationMode(.tail)
-                if let line = graph.attentionLine {
+                if !loading, let line = graph.attentionLine {
                     Text(verbatim: line).font(.ui(12.5)).foregroundStyle(Palette.rojo).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -524,6 +568,17 @@ private struct LegendLine: View {
             context.stroke(path, with: .color(status.color), style: status.stroke)
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// «Reading…», centered on the empty canvas while the first reads settle.
+private struct ReadingMark: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Reading…").font(.ui(12.5)).foregroundStyle(Palette.gris)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
