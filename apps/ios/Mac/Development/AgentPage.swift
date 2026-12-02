@@ -59,7 +59,7 @@ struct AgentPage: View {
                             } else if let grantProblem {
                                 Notice(text: grantProblem).padding(.top, 28)
                             }
-                            actions(agent.agent, issuer: agent.role == .sandboxIssuer, grant: grant)
+                            actions(agent, grant: grant)
                                 .padding(.top, 20)
                         }
                     } else if let problem {
@@ -75,10 +75,14 @@ struct AgentPage: View {
         .task(id: model.generation) { await load() }
         .onChange(of: model.info?.revocations) { _, _ in confirmIfFinished() }
         .sheet(item: $model.managingIssuer) { request in
-            IssuerProfilesSheet(agentId: request.agentId,
-                                row: model.credentialProxy?.issuers.first { $0.agentId == request.agentId })
-                .environmentObject(model)
-                .frame(width: 560, height: 640)
+            // Sizes itself (the editor, or a compact notice). A change
+            // there changes the agent's role and grant: read both again.
+            IssuerProfilesSheet(agentId: request.agentId, plan: issuerPlan(request.agentId)) {
+                Task {
+                    if await readAgent() { await readGrant() }
+                }
+            }
+            .environmentObject(model)
         }
     }
 
@@ -228,11 +232,24 @@ struct AgentPage: View {
         savingLabel = false
     }
 
+    /// The issuer sheet for this agent and the account's proxy as last read.
+    private func issuerPlan(_ id: String) -> IssuerSheetPlan {
+        let issuer = agent?.role == .sandboxIssuer
+        return IssuerSheetPlan(proxy: model.credentialProxy, agentId: id, wasIssuer: issuer,
+                               formerProxy: issuer ? agent?.targetProxyName : nil)
+    }
+
     @ViewBuilder
-    private func actions(_ agent: AgentItem, issuer: Bool, grant: GrantEditorInfo?) -> some View {
+    private func actions(_ item: DevAgentInfo, grant: GrantEditorInfo?) -> some View {
+        let agent = item.agent
         HStack(spacing: 10) {
-            if issuer {
-                Button("Manage sandbox profiles…") { model.managingIssuer = IssuerProfilesRequest(agentId: agent.id) }
+            // An issuer manages its profiles, or moves to the account's
+            // proxy; any other agent but a proxy may be allowed to start
+            // sandboxes once the proxy has profiles (ADR 0036 §4).
+            if item.role != .proxy, !agent.credentialProxy,
+               let title = IssuerSheetPlan.buttonTitle(proxy: model.credentialProxy, agentId: agent.id,
+                                                       wasIssuer: item.role == .sandboxIssuer) {
+                Button(title) { model.managingIssuer = IssuerProfilesRequest(agentId: agent.id) }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
                     .fixedSize()
             }
@@ -256,25 +273,21 @@ struct AgentPage: View {
         if installer.system.refusal(for: installer.paths) == nil {
             isLocal = LocalAgents.ids(in: installer.paths.klavHome).contains(id)
         }
-        do {
-            let (agents, listed) = try await model.agentsAndRevocations()
-            agent = agents.first { $0.agent.id == id }
-            if let agent {
-                editLabel = agent.personLabel ?? ""
-                editHost = agent.personHost ?? ""
-            }
-            self.listed = listed
-            problem = agent == nil ? String(localized: "This agent isn’t in your account any more.") : nil
-        } catch KlavError.Locked {
-            model.refresh()
-            return
-        } catch {
-            problem = describe(error)
-            return
-        }
+        guard await readAgent(labels: true) else { return }
         if agent?.role == .sandboxIssuer {
             await model.loadCloudProxy()
+        } else if agent?.role == .standard, agent?.agent.status == "active", model.credentialProxy == nil {
+            // «Allow starting sandboxes…» needs the account's proxy: read
+            // it once if no other pane has (the enclave limits attestations).
+            await model.loadCloudProxy()
         }
+        await readGrant()
+        confirmIfFinished()
+    }
+
+    /// An active agent's grant; «Permissions» says when it can't be read.
+    private func readGrant() async {
+        let id = agentId
         if agent?.agent.status == "active" {
             do {
                 grant = try await model.run { try $0.grantEditor(id: id) }
@@ -287,7 +300,30 @@ struct AgentPage: View {
             grant = nil
             grantProblem = nil
         }
-        confirmIfFinished()
+    }
+
+    /// The agent and what is left of its revocations. `labels` fills the
+    /// label editor too (not after an issuer change, which keeps any edit).
+    @discardableResult
+    private func readAgent(labels: Bool = false) async -> Bool {
+        let id = agentId
+        do {
+            let (agents, listed) = try await model.agentsAndRevocations()
+            agent = agents.first { $0.agent.id == id }
+            if labels, let agent {
+                editLabel = agent.personLabel ?? ""
+                editHost = agent.personHost ?? ""
+            }
+            self.listed = listed
+            problem = agent == nil ? String(localized: "This agent isn’t in your account any more.") : nil
+            return true
+        } catch KlavError.Locked {
+            model.refresh()
+            return false
+        } catch {
+            problem = describe(error)
+            return false
+        }
     }
 
     /// A key change the person asked for, which `klavd` finished by itself

@@ -2541,8 +2541,16 @@ extension SampleEngine {
 
     func proxyIssuerPreview(agent: String, spec: ProxyIssuerSpecInput) throws -> ProxyIssuerPreviewInfo {
         try locked {
-            guard let row = sampleIssuers.first(where: { $0.agentId == agent || $0.name == agent }) else {
-                throw KlavError.NotFound(message: "agent \(agent) among the issuers of the proxy")
+            // An agent that is not an issuer yet becomes one, as
+            // `klav proxy issuer add` does: active, and never the proxy.
+            let listed = sampleIssuers.first(where: { $0.agentId == agent || $0.name == agent })
+            let candidate = agentList.first { ($0.id == agent || $0.name == agent) && $0.status == "active" }
+            guard let row = listed ?? candidate.flatMap({ item -> ProxyIssuerRowInfo? in
+                guard !item.credentialProxy, grants[item.id]?.readOnly != .proxy else { return nil }
+                return ProxyIssuerRowInfo(agentId: item.id, name: item.name, profiles: [], url: "",
+                                          maxTtlSecs: 8 * 3_600, maxLive: 3)
+            }) else {
+                throw KlavError.Invalid(message: "agent \(agent) cannot be an issuer")
             }
             guard !spec.profiles.isEmpty else { throw KlavError.Invalid(message: "give at least one profile") }
             guard spec.profiles.count <= 6 else { throw KlavError.Invalid(message: "an issuer carries at most 6 profiles") }
@@ -2568,7 +2576,7 @@ extension SampleEngine {
                 injectAllowed: false, injectAsk: spec.injectAsk, firstOnAccount: false,
                 proxyBaseVersion: proxyNow().mode == .own ? sampleProxy.ownVersion : sampleProxy.cloudVersion,
                 issuerBaseVersion: 1, issuerChanges: true, proxyChanges: true,
-                warnings: spec.injectAsk ? [] : ["agent \"(row.name)\" may `inject` without asking once it is approved for a project"])
+                warnings: spec.injectAsk ? [] : ["agent \"\(row.name)\" may `inject` without asking once it is approved for a project"])
         }
     }
 
@@ -2585,13 +2593,15 @@ extension SampleEngine {
         }
         try presence(true, password)
         return try locked {
-            guard let index = sampleIssuers.firstIndex(where: { $0.agentId == preview.issuerId }) else {
-                throw KlavError.NotFound(message: preview.issuerId)
+            let row = ProxyIssuerRowInfo(agentId: preview.issuerId, name: preview.issuer,
+                                         profiles: spec.profiles, url: spec.url,
+                                         maxTtlSecs: spec.maxTtlSecs ?? 28_800,
+                                         maxLive: spec.maxLive ?? 3)
+            if let index = sampleIssuers.firstIndex(where: { $0.agentId == preview.issuerId }) {
+                sampleIssuers[index] = row
+            } else {
+                sampleIssuers.append(row)
             }
-            sampleIssuers[index] = ProxyIssuerRowInfo(agentId: preview.issuerId, name: preview.issuer,
-                                                      profiles: spec.profiles, url: spec.url,
-                                                      maxTtlSecs: spec.maxTtlSecs ?? 28_800,
-                                                      maxLive: spec.maxLive ?? 3)
             issuerAddCalls.append("\(preview.issuerId) \(spec.profiles.joined(separator: ","))")
             return ProxyIssuerReportInfo(issuer: issuerAgent(preview.issuerId, name: preview.issuer),
                                          issuerDone: true, proxyDone: true, complete: true, failed: nil)

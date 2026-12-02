@@ -22006,16 +22006,6 @@
         }
       }
     },
-    "This agent is not an issuer of the account’s credential proxy.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este agente no es un emisor del proxy de credenciales de la cuenta."
-          }
-        }
-      }
-    },
     "Close": {
       "localizations": {
         "es": {
@@ -23186,6 +23176,186 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu bóveda todavía no tiene un elemento que usar. Guarda la llave de API del servidor como elemento y vuelve."
+          }
+        }
+      }
+    },
+    "Allow starting sandboxes…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir que inicie sandboxes…"
+          }
+        }
+      }
+    },
+    "Allow starting sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir que inicie sandboxes"
+          }
+        }
+      }
+    },
+    "Move to %@…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasar a %@…"
+          }
+        }
+      }
+    },
+    "Move to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasar a %@"
+          }
+        }
+      }
+    },
+    "your credential proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tu proxy de credenciales"
+          }
+        }
+      }
+    },
+    "Give the address where a sandbox reaches the proxy: tls://host:port.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indica la dirección por la que un sandbox llega al proxy: tls://host:puerto."
+          }
+        }
+      }
+    },
+    "The address must read tls://host:port, such as tls://100.104.57.126:9443.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La dirección tiene que ser tls://host:puerto, por ejemplo tls://100.104.57.126:9443."
+          }
+        }
+      }
+    },
+    "This agent starts sandboxes through %@, which the account no longer uses. Choose the profiles it may use with %@ to move it there.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente inicia sandboxes a través de %@, que la cuenta ya no usa. Elige qué perfiles puede usar con %@ para pasarlo allí."
+          }
+        }
+      }
+    },
+    "This agent starts sandboxes through an older proxy. Choose the profiles it may use with %@ to move it there.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente inicia sandboxes a través de un proxy anterior. Elige qué perfiles puede usar con %@ para pasarlo allí."
+          }
+        }
+      }
+    },
+    "Allow this agent to start sandboxes through %@. Choose the profiles its sandboxes may use.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deja que este agente inicie sandboxes a través de %@. Elige qué perfiles pueden usar sus sandboxes."
+          }
+        }
+      }
+    },
+    "Sandbox profiles": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perfiles de sandbox"
+          }
+        }
+      }
+    },
+    "Open Sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir Sandboxes"
+          }
+        }
+      }
+    },
+    "%@ holds no profiles yet. Share a credential with it in Development › Sandboxes, then choose which ones this agent’s sandboxes may use.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ todavía no tiene perfiles. Compártele una credencial en Desarrollo › Sandboxes y después elige cuáles pueden usar los sandboxes de este agente."
+          }
+        }
+      }
+    },
+    "Klav Cloud’s proxy isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Development › Sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora mismo el proxy de Klav Cloud no está verificado, así que Klav no puede firmar su dirección para este agente. Revísalo en Desarrollo › Sandboxes."
+          }
+        }
+      }
+    },
+    "Klav couldn’t read the account’s credential proxy: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo leer el proxy de credenciales de la cuenta: %@"
+          }
+        }
+      }
+    },
+    "This account has no credential proxy yet. Set up Klav Cloud or your own klav-proxy in Development › Sandboxes, then choose which profiles this agent’s sandboxes may use.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta cuenta todavía no tiene proxy de credenciales. Configura Klav Cloud o tu propio klav-proxy en Desarrollo › Sandboxes y después elige qué perfiles pueden usar los sandboxes de este agente."
+          }
+        }
+      }
+    },
+    "Proxy address": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dirección del proxy"
+          }
+        }
+      }
+    },
+    "Where this agent’s sandboxes reach %@, the same address as klav proxy issuer add --url.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Por dónde llegan a %@ los sandboxes de este agente; es la misma dirección que klav proxy issuer add --url."
           }
         }
       }

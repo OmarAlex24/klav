@@ -192,35 +192,67 @@ private struct DevAgentRow: View {
     let revocation: String?
     @State private var problem: String?
     @State private var busy = false
+    @State private var hovered = false
 
     private var agent: AgentItem { item.agent }
     private var waiting: Bool { agent.status == "pending" }
 
+    /// The row reads as a link to the agent's page: the summary (to the
+    /// buttons) and the chevron (to the edge) open it, and the whole row
+    /// tints on hover, like Vault health's rows. «Pause», «Resume» and
+    /// «Activity» keep their own hit areas between the two.
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 12) {
-                Button { model.openAgent = agent.id } label: { summary.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(Text("Opens the agent’s page"))
-                Spacer(minLength: 12)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                Button(action: open) {
+                    summary
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.leading, 14)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("Opens the agent’s page"))
                 VStack(alignment: .trailing, spacing: 8) {
                     state
                     HStack(spacing: 6) { actions }
                 }
                 .fixedSize()
-            }
-            if let revocation {
-                HStack(spacing: 8) {
-                    Rectangle().fill(Palette.rojo).frame(width: 7, height: 7)
-                    Text(verbatim: revocation).font(.ui(12, .medium)).foregroundStyle(Palette.tinta)
+                .padding(.vertical, 12)
+                Button(action: open) {
+                    IconView(icon: .back, size: 12)
+                        .rotationEffect(.degrees(180))
+                        .foregroundStyle(hovered ? Palette.tinta : Palette.gris)
+                        .frame(maxHeight: .infinity)
+                        .padding(.leading, 12)
+                        .padding(.trailing, 14)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
             }
-            if let problem { Notice(text: problem) }
+            .fixedSize(horizontal: false, vertical: true)
+            if revocation != nil || problem != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let revocation {
+                        HStack(spacing: 8) {
+                            Rectangle().fill(Palette.rojo).frame(width: 7, height: 7)
+                            Text(verbatim: revocation).font(.ui(12, .medium)).foregroundStyle(Palette.tinta)
+                        }
+                    }
+                    if let problem { Notice(text: problem) }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .background(hovered ? Palette.niebla.opacity(0.6) : Color.clear)
+        .onHover { hovered = $0 }
         .disabled(busy)
     }
+
+    private func open() { model.openAgent = agent.id }
 
     private var roleColor: Color {
         switch item.role {
