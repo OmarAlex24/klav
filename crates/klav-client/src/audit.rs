@@ -6128,6 +6128,7 @@ mod tests {
             item_id: Some(w.item),
             field: Some("api_key".into()),
             proxy_profile: Some("stripe".into()),
+            env_linked: None,
             attach_sandbox: None,
         };
         let decision_bytes = serde_json::to_vec(&decision).unwrap();
@@ -6289,6 +6290,7 @@ mod tests {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: Some("maple-2".into()),
+            env_linked: None,
             attach_sandbox: Some(sandbox),
         };
         let chain = |created: AuditEvent, decision: &SecretRequestDecision| {

@@ -404,6 +404,7 @@ impl World {
             proxy_proposal: None,
             // The proxy names the sandbox inside the sealed proposal too
             // (ADR 0053 layer 4).
+            env_link: None,
             sandbox_id: sandbox,
         };
         let canonical = serde_json::to_vec(&proposal).expect("test");
@@ -608,6 +609,7 @@ fn decision(
         item_id: None,
         field: profile.map(|_| "api_key".into()),
         proxy_profile: profile.map(str::to_owned),
+        env_linked: None,
         attach_sandbox: attach,
     }
 }

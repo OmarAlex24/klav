@@ -565,6 +565,7 @@ pub(crate) fn build_fulfillment_decision(
         item_id: in_grant.then_some(item.id),
         field: Some(field),
         proxy_profile,
+        env_linked: None,
         attach_sandbox,
     };
     decision
@@ -1024,6 +1025,7 @@ impl Unlocked {
             item_id: None,
             field: None,
             proxy_profile: None,
+            env_linked: None,
             attach_sandbox: None,
         };
         decision
@@ -1216,6 +1218,7 @@ mod tests {
                 path_prefixes: vec!["/v1".into()],
                 rate_per_minute: Some(60),
             }),
+            env_link: None,
             sandbox_id: None,
         }
     }

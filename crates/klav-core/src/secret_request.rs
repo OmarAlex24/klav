@@ -30,6 +30,7 @@ use thiserror::Error;
 use url::{Host, Url};
 
 use crate::ids::{AgentId, ItemId, ProjectId, SandboxId, SecretRequestId, VaultId};
+use crate::model::environment::{validate_environment_name, validate_variable_name};
 use crate::model::item::{ItemKind, validate_field_name};
 use crate::policy::{HttpMethod, PathPrefix};
 
@@ -200,12 +201,18 @@ pub fn validate_profile_name(name: &str) -> Result<(), SecretRequestError> {
     }
 }
 
-/// Whether `kind` may be created through a secret request (ADR 0046 Q4):
-/// `api_key`, `login`, `note`, `ssh_key`, `totp`.
+/// Whether `kind` may be created through a secret request (ADR 0046 Q4,
+/// amended by ADR 0054 §3): `api_key`, `database`, `login`, `note`,
+/// `ssh_key`, `totp`.
 pub const fn is_allowed_kind(kind: ItemKind) -> bool {
     matches!(
         kind,
-        ItemKind::ApiKey | ItemKind::Login | ItemKind::Note | ItemKind::SshKey | ItemKind::Totp
+        ItemKind::ApiKey
+            | ItemKind::Database
+            | ItemKind::Login
+            | ItemKind::Note
+            | ItemKind::SshKey
+            | ItemKind::Totp
     )
 }
 
@@ -489,6 +496,62 @@ impl ProxyProposal {
     }
 }
 
+/// A link an agent proposes from the secret being saved into one variable of
+/// one environment item (ADR 0054 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvLinkProposal {
+    /// Environment item name (`[a-z0-9][a-z0-9_-]{0,63}`, e.g. `"development"`).
+    pub environment: String,
+    /// Environment variable name (`[A-Za-z_][A-Za-z0-9_]{0,127}`, e.g. `"DATABASE_URL"`).
+    pub variable: String,
+}
+
+impl EnvLinkProposal {
+    /// Checks the environment and variable names.
+    pub fn validate(&self) -> Result<(), SecretRequestError> {
+        validate_environment_name(&self.environment).map_err(|_| {
+            SecretRequestError::Proposal(
+                "`env_link.environment` must match [a-z0-9][a-z0-9_-]{0,63}",
+            )
+        })?;
+        validate_variable_name(&self.variable).map_err(|_| {
+            SecretRequestError::Proposal(
+                "`env_link.variable` must match [A-Za-z_][A-Za-z0-9_]{0,127}",
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// The environment variable the person actually linked inside the asking
+/// agent's granted project (ADR 0054 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvLinkDecision {
+    /// Environment item name.
+    pub environment: String,
+    /// Environment variable name.
+    pub variable: String,
+}
+
+impl EnvLinkDecision {
+    /// Checks the environment and variable names.
+    pub fn validate(&self) -> Result<(), SecretRequestError> {
+        validate_environment_name(&self.environment).map_err(|_| {
+            SecretRequestError::Decision(
+                "`env_linked.environment` must match [a-z0-9][a-z0-9_-]{0,63}",
+            )
+        })?;
+        validate_variable_name(&self.variable).map_err(|_| {
+            SecretRequestError::Decision(
+                "`env_linked.variable` must match [A-Za-z_][A-Za-z0-9_]{0,127}",
+            )
+        })?;
+        Ok(())
+    }
+}
+
 /// Proposal JSON sealed inside kind `0x25` (`proposal_blob`, ADR 0046 §1).
 ///
 /// Rejects unknown fields (`deny_unknown_fields`): there is no `value` field,
@@ -500,7 +563,7 @@ pub struct SecretRequestProposal {
     pub v: u32,
     /// `create` or `update`.
     pub mode: SecretRequestMode,
-    /// Item kind (`api_key`, `login`, `note`, `ssh_key`, `totp`). Required in
+    /// Item kind (`api_key`, `database`, `login`, `note`, `ssh_key`, `totp`). Required in
     /// `create` mode; must be omitted in `update` mode (the card uses the
     /// existing item's real kind from the person's vault).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -539,6 +602,11 @@ pub struct SecretRequestProposal {
     /// Optional `klav-proxy` profile proposal for a sandbox credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_proposal: Option<ProxyProposal>,
+    /// Optional proposed link into one variable of one environment item
+    /// (ADR 0054 §3). Local agents only: forbidden when `sandbox_id` is
+    /// present. Omitted when absent, so ADR 0046/0053 bytes don't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_link: Option<EnvLinkProposal>,
     /// The sandbox this proposal was raised for, written by the credential
     /// proxy that seals it on that sandbox's behalf (ADR 0053 §3.1, §9 note
     /// of layer 4). Sealed with the rest, so the server can't move a
@@ -668,6 +736,9 @@ impl SecretRequestProposal {
         if let Some(proxy) = &self.proxy_proposal {
             proxy.validate()?;
         }
+        if let Some(env_link) = &self.env_link {
+            env_link.validate()?;
+        }
         Ok(())
     }
 
@@ -695,6 +766,11 @@ impl SecretRequestProposal {
                     "a sandbox's proposal names its sandbox (`sandbox_id`)",
                 ));
             }
+        }
+        if self.env_link.is_some() {
+            return Err(SecretRequestError::Proposal(
+                "`env_link` is not allowed on a sandbox's proposal",
+            ));
         }
         self.validate_base()?;
         if self.vault_id.is_some() || self.project_id.is_some() {
@@ -740,6 +816,12 @@ pub struct SecretRequestDecision {
     /// the person enabled and confirmed the proxy grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_profile: Option<String>,
+    /// Environment variable the person actually linked inside the asking
+    /// agent's granted project (ADR 0054 §3) — present **only** when
+    /// `fulfilled` and `in_grant`. Omitted otherwise, so every other decision
+    /// keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_linked: Option<EnvLinkDecision>,
     /// The sandbox that may use `proxy_profile` at once, until it ends (ADR
     /// 0053 §5, Q6 (a)) — present **only** when `fulfilled`, with
     /// `proxy_profile`, on a sandbox's request, and equal to that request's
@@ -806,6 +888,7 @@ impl SecretRequestDecision {
                     || self.item_id.is_some()
                     || self.field.is_some()
                     || self.proxy_profile.is_some()
+                    || self.env_linked.is_some()
                     || self.attach_sandbox.is_some()
                 {
                     return Err(SecretRequestError::Decision(
@@ -840,6 +923,14 @@ impl SecretRequestDecision {
                     validate_profile_name(profile).map_err(|_| {
                         SecretRequestError::Decision("invalid `proxy_profile` name")
                     })?;
+                }
+                if let Some(env_linked) = &self.env_linked {
+                    if !self.in_grant {
+                        return Err(SecretRequestError::Decision(
+                            "`env_linked` requires `in_grant: true` (T316)",
+                        ));
+                    }
+                    env_linked.validate()?;
                 }
             }
         }
@@ -887,6 +978,7 @@ mod tests {
             urls: Vec::new(),
             notes: Some("Used by voz.mjs\nto generate narration".into()),
             proxy_proposal: Some(sample_proxy()),
+            env_link: None,
             sandbox_id: None,
         }
     }
@@ -911,6 +1003,7 @@ mod tests {
             urls: Vec::new(),
             notes: None,
             proxy_proposal: None,
+            env_link: None,
             sandbox_id: None,
         };
         update.validate().expect("valid update");
@@ -997,6 +1090,7 @@ mod tests {
             urls: Vec::new(),
             notes: None,
             proxy_proposal: None,
+            env_link: None,
             sandbox_id: None,
         };
         assert!(update_with_title.validate().is_err());
@@ -1012,6 +1106,116 @@ mod tests {
         login.base_url = None;
         login.urls = vec!["https://github.com/login".into()];
         login.validate().expect("valid login proposal");
+    }
+
+    #[test]
+    fn database_kind_and_env_link_validation() {
+        assert!(is_allowed_kind(ItemKind::Database));
+
+        let mut database = sample_create();
+        database.kind = Some(ItemKind::Database);
+        database.field = "url".into();
+        database.base_url = None;
+        database.proxy_proposal = None;
+        database.validate().expect("valid database proposal");
+
+        let mut with_url = database.clone();
+        with_url.urls = vec!["https://db.example.com".into()];
+        assert!(with_url.validate().is_err());
+        let mut with_base_url = database.clone();
+        with_base_url.base_url = Some("https://db.example.com".into());
+        assert!(with_base_url.validate().is_err());
+
+        database.env_link = Some(EnvLinkProposal {
+            environment: "development".into(),
+            variable: "DATABASE_URL".into(),
+        });
+        database.validate().expect("valid env link");
+
+        let mut bad_environment = database.clone();
+        bad_environment.env_link = Some(EnvLinkProposal {
+            environment: "Development".into(),
+            variable: "DATABASE_URL".into(),
+        });
+        assert!(bad_environment.validate().is_err());
+        let mut bad_variable = database.clone();
+        bad_variable.env_link = Some(EnvLinkProposal {
+            environment: "development".into(),
+            variable: "1DATABASE_URL".into(),
+        });
+        assert!(bad_variable.validate().is_err());
+
+        // T315: a sandbox never names an environment link.
+        let sandbox = SandboxId::generate();
+        let mut sandboxed = database.clone();
+        sandboxed.vault_id = None;
+        sandboxed.project_id = None;
+        sandboxed.sandbox_id = Some(sandbox);
+        assert!(sandboxed.validate_for_sandbox(sandbox).is_err());
+        sandboxed.env_link = None;
+        sandboxed
+            .validate_for_sandbox(sandbox)
+            .expect("valid sandbox database");
+
+        // Optional fields stay out of the JSON, so ADR 0046/0053 bytes are unchanged.
+        let mut plain = sample_create();
+        plain.env_link = None;
+        let bytes = serde_json::to_vec(&plain).unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("env_link"));
+    }
+
+    #[test]
+    fn env_link_decision_requires_fulfilled_in_grant() {
+        let env_linked = Some(EnvLinkDecision {
+            environment: "development".into(),
+            variable: "DATABASE_URL".into(),
+        });
+        let base = SecretRequestDecision {
+            v: 1,
+            request_id: SecretRequestId::generate(),
+            agent_id: AgentId::generate(),
+            status: SecretRequestStatus::Fulfilled,
+            in_grant: true,
+            vault_id: Some(VaultId::generate()),
+            project_id: Some(ProjectId::generate()),
+            item_id: Some(ItemId::generate()),
+            field: Some("url".into()),
+            proxy_profile: None,
+            env_linked: env_linked.clone(),
+            attach_sandbox: None,
+        };
+        base.validate().expect("valid env-linked decision");
+
+        let mut outside = base.clone();
+        outside.in_grant = false;
+        outside.vault_id = None;
+        outside.project_id = None;
+        outside.item_id = None;
+        assert!(
+            outside.validate().is_err(),
+            "T316 rejects env_linked outside the grant"
+        );
+
+        let mut denied = base.clone();
+        denied.status = SecretRequestStatus::Denied;
+        assert!(
+            denied.validate().is_err(),
+            "T316 rejects env_linked on a denial"
+        );
+
+        let mut bad_name = base.clone();
+        bad_name.env_linked = Some(EnvLinkDecision {
+            environment: "development".into(),
+            variable: "1DATABASE_URL".into(),
+        });
+        assert!(bad_name.validate().is_err());
+
+        let bytes = serde_json::to_vec(&SecretRequestDecision {
+            env_linked: None,
+            ..base
+        })
+        .unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("env_linked"));
     }
 
     #[test]
@@ -1062,6 +1266,7 @@ mod tests {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            env_linked: None,
             attach_sandbox: None,
         };
         outside_grant_ok.validate().expect("valid outside grant");
@@ -1081,6 +1286,7 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: None,
+            env_linked: None,
             attach_sandbox: None,
         };
         assert!(in_grant_missing.validate().is_err());
@@ -1096,6 +1302,7 @@ mod tests {
             item_id: None,
             field: None,
             proxy_profile: None,
+            env_linked: None,
             attach_sandbox: None,
         };
         denied_ok.validate().expect("valid denied");
@@ -1121,6 +1328,7 @@ mod tests {
             // The card may rename a taken profile name (Q7), so the rule
             // never ties it to the proposal's.
             proxy_profile: Some("vercel-ai-2".into()),
+            env_linked: None,
             attach_sandbox: Some(sandbox),
         };
         attach.validate_for(Some(sandbox)).expect("valid attach");
@@ -1199,6 +1407,7 @@ mod tests {
             urls: Vec::new(),
             notes: None,
             proxy_proposal: None,
+            env_link: None,
             sandbox_id: Some(sandbox),
         };
         update
@@ -1304,6 +1513,7 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            env_linked: None,
             attach_sandbox: None,
         };
         decision.validate().expect("valid decision");

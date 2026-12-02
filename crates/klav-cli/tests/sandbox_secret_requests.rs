@@ -133,6 +133,7 @@ fn raise_for_sandbox(
             path_prefixes: vec!["/v1".into()],
             rate_per_minute: Some(60),
         }),
+        env_link: None,
         sandbox_id: Some(sandbox),
     };
     proposal.validate_for_sandbox(sandbox).expect("valid");

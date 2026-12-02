@@ -61,6 +61,7 @@ fn kind_name(kind: ItemKind) -> &'static str {
         ItemKind::Totp => "totp",
         ItemKind::Note => "note",
         ItemKind::ApiKey => "api-key",
+        ItemKind::Database => "database",
         ItemKind::GeneratorHistory => "generator-history",
         ItemKind::Preferences => "preferences",
         ItemKind::AgentLabels => "agent-labels",

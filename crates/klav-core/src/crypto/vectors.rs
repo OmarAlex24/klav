@@ -386,6 +386,36 @@ fn item_inputs() -> Vec<Value> {
                 ),
             }),
         ),
+        with_outputs(
+            &base,
+            json!({
+                "name": "database-overview-v1",
+                "section": "overview",
+                "version": 1,
+                "nonce": hx(&det::<24>("database overview nonce")),
+                "plaintext": r#"{"v":1,"kind":"database","title":"Production Postgres","username":"app_readwrite","urls":[],"tags":["prod"]}"#,
+            }),
+        ),
+        with_outputs(
+            &base,
+            json!({
+                "name": "database-details-v1",
+                "section": "details",
+                "version": 1,
+                "nonce": hx(&det::<24>("database details nonce")),
+                "plaintext": format!(
+                    r#"{{"v":1,"kind":"database","fields":[{{"id":"{}","name":"url","label":"Connection URL","type":"concealed","value":"postgresql://app_readwrite:db-secret@db.example.com:5432/app?sslmode=require"}},{{"id":"{}","name":"engine","label":"Engine","type":"text","value":"postgres"}},{{"id":"{}","name":"host","label":"Host","type":"text","value":"db.example.com"}},{{"id":"{}","name":"port","label":"Port","type":"text","value":"5432"}},{{"id":"{}","name":"database","label":"Database","type":"text","value":"app"}},{{"id":"{}","name":"username","label":"Username","type":"username","value":"app_readwrite"}},{{"id":"{}","name":"password","label":"Password","type":"password","value":"db-secret"}},{{"id":"{}","name":"ssl_mode","label":"SSL mode","type":"text","value":"require"}}]}}"#,
+                    crate::ids::FieldId::from_bytes(det("database url field")),
+                    crate::ids::FieldId::from_bytes(det("database engine field")),
+                    crate::ids::FieldId::from_bytes(det("database host field")),
+                    crate::ids::FieldId::from_bytes(det("database port field")),
+                    crate::ids::FieldId::from_bytes(det("database name field")),
+                    crate::ids::FieldId::from_bytes(det("database username field")),
+                    crate::ids::FieldId::from_bytes(det("database password field")),
+                    crate::ids::FieldId::from_bytes(det("database ssl mode field")),
+                ),
+            }),
+        ),
     ]
 }
 
@@ -1560,6 +1590,7 @@ fn secret_request_inputs() -> Vec<Value> {
             path_prefixes: vec!["/v1".into()],
             rate_per_minute: Some(60),
         }),
+        env_link: None,
         sandbox_id: None,
     })
     .expect("proposal json");
@@ -1576,6 +1607,7 @@ fn secret_request_inputs() -> Vec<Value> {
             item_id: Some(item_id),
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            env_linked: None,
             attach_sandbox: None,
         })
         .expect("decision json");
@@ -1592,6 +1624,7 @@ fn secret_request_inputs() -> Vec<Value> {
             item_id: None,
             field: Some("api_key".into()),
             proxy_profile: Some("vercel-ai".into()),
+            env_linked: None,
             attach_sandbox: None,
         })
         .expect("decision json");
@@ -1611,6 +1644,7 @@ fn secret_request_inputs() -> Vec<Value> {
         urls: Vec::new(),
         notes: None,
         proxy_proposal: None,
+        env_link: None,
         sandbox_id: None,
     })
     .expect("proposal json");
@@ -1627,9 +1661,52 @@ fn secret_request_inputs() -> Vec<Value> {
             item_id: None,
             field: None,
             proxy_profile: None,
+            env_linked: None,
             attach_sandbox: None,
         })
         .expect("decision json");
+
+    let request_database = crate::ids::SecretRequestId::from_bytes(det("secret request database"));
+    let database_proposal = serde_json::to_string(&crate::secret_request::SecretRequestProposal {
+        v: 1,
+        mode: crate::secret_request::SecretRequestMode::Create,
+        kind: Some(crate::model::item::ItemKind::Database),
+        title: Some("Production Postgres".into()),
+        vault_id: Some(vault_id),
+        project_id: Some(project_id),
+        target_item_id: None,
+        field: "url".into(),
+        placeholder: Some("postgresql://…".into()),
+        setup_url: None,
+        base_url: None,
+        urls: Vec::new(),
+        notes: Some("Primary database connection".into()),
+        proxy_proposal: None,
+        env_link: Some(crate::secret_request::EnvLinkProposal {
+            environment: "development".into(),
+            variable: "DATABASE_URL".into(),
+        }),
+        sandbox_id: None,
+    })
+    .expect("proposal json");
+    let database_decision = serde_json::to_string(&crate::secret_request::SecretRequestDecision {
+        v: 1,
+        request_id: request_database,
+        agent_id,
+        status: crate::secret_request::SecretRequestStatus::Fulfilled,
+        in_grant: true,
+        vault_id: Some(vault_id),
+        project_id: Some(project_id),
+        item_id: Some(item_id),
+        field: Some("url".into()),
+        proxy_profile: None,
+        env_linked: Some(crate::secret_request::EnvLinkDecision {
+            environment: "development".into(),
+            variable: "DATABASE_URL".into(),
+        }),
+        attach_sandbox: None,
+    })
+    .expect("decision json");
 
     let base = json!({
         "account_x25519_seed": hx(&det::<32>("identity x25519")),
@@ -1672,6 +1749,13 @@ fn secret_request_inputs() -> Vec<Value> {
             "secret request ikm_e update",
             &update_proposal,
             &update_decision_denied,
+        ),
+        make(
+            "create-database-fulfilled-env-linked",
+            request_database,
+            "secret request ikm_e database",
+            &database_proposal,
+            &database_decision,
         ),
         sandbox_secret_request_case(&base, false),
         sandbox_secret_request_case(&base, true),
@@ -1730,6 +1814,7 @@ fn sandbox_secret_request_case(base: &Value, bound: bool) -> Value {
             path_prefixes: vec!["/v1".into()],
             rate_per_minute: Some(60),
         }),
+        env_link: None,
         sandbox_id: bound.then_some(sandbox),
     })
     .expect("proposal json");
@@ -1744,6 +1829,7 @@ fn sandbox_secret_request_case(base: &Value, bound: bool) -> Value {
         item_id: None,
         field: Some("api_key".into()),
         proxy_profile: Some("maple-api".into()),
+        env_linked: None,
         attach_sandbox: Some(sandbox),
     })
     .expect("decision json");

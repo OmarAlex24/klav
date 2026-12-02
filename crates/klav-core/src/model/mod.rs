@@ -1,6 +1,7 @@
 //! Item model and `klav://` references (design §3).
 
 pub mod agent_labels;
+pub mod database;
 pub mod environment;
 pub mod history;
 pub mod item;

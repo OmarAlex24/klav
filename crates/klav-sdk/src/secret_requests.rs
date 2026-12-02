@@ -437,6 +437,7 @@ impl Session {
             notes: spec.notes.clone(),
             proxy_proposal: spec.proxy_proposal.clone(),
             // Only a credential proxy names a sandbox (ADR 0053 §3.1).
+            env_link: None,
             sandbox_id: None,
         };
         let (pending, digest) = self
@@ -614,6 +615,7 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: Some("stripe".into()),
+            env_linked: None,
             attach_sandbox: None,
         };
         let info = signed_info(
@@ -668,6 +670,7 @@ mod tests {
             item_id: None,
             field: None,
             proxy_profile: None,
+            env_linked: None,
             attach_sandbox: None,
         };
         let denied_info = signed_info(&account, agent, digest, &denied, SecretRequestState::Denied);

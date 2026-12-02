@@ -109,6 +109,7 @@ impl World {
             urls: vec![],
             notes: None,
             proxy_proposal: None,
+            env_link: None,
             sandbox_id: None,
         };
         proposal.validate().expect("test");
@@ -234,6 +235,7 @@ async fn create_decide_fulfill_clears_blob_and_audits() {
         item_id: Some(created_item),
         field: Some("api_key".into()),
         proxy_profile: None,
+        env_linked: None,
         attach_sandbox: None,
     };
     let decide_req = w.sign_decision(id, &digest, &decision, decided_at);
@@ -473,6 +475,7 @@ async fn proxy_agent_is_refused() {
         urls: vec![],
         notes: None,
         proxy_proposal: None,
+        env_link: None,
         sandbox_id: None,
     };
     let canonical = serde_json::to_vec(&proposal).unwrap();

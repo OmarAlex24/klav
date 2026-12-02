@@ -134,8 +134,8 @@ Extend `SecretRequestProposal` (`crates/klav-core/src/secret_request.rs:498-551`
 
 ## Plan in layers
 
-1. **Layer 0 (this PR):** ADR 0054 (`docs/decisiones/0054-database-items.md`) and `docs/decisiones/README.md`.
-2. **Layer 1 (`klav-core` + vectors + spec):** `ItemKind::Database`, `template(ItemKind::Database)`, `model::database` URL parser/composer, `EnvLinkProposal` / `EnvLinkDecision` on `SecretRequestProposal` / `SecretRequestDecision`, validation rules (T312–T317), crypto/serialization vectors, and updates to `docs/especificacion-cripto.md`, `docs/modelo-de-amenazas.md`, and `docs/glossary.md`.
+1. **Layer 0 (merged):** ADR 0054 (`docs/decisiones/0054-database-items.md`) and `docs/decisiones/README.md`.
+2. **Layer 1 (`klav-core` + vectors + spec) — implemented in this PR:** `ItemKind::Database`, `template(ItemKind::Database)`, `model::database` URL parser/composer, `EnvLinkProposal` / `EnvLinkDecision` on `SecretRequestProposal` / `SecretRequestDecision`, validation rules (T312–T317), crypto/serialization vectors, and updates to `docs/especificacion-cripto.md`, `docs/modelo-de-amenazas.md`, and `docs/glossary.md`.
 3. **Layer 2 (`klav-client` + `klav-daemon` + `klav-sdk` + `klav-import`):** fulfillment support for `Database` auto-parse and atomic `env_link` wiring (with protected-environment checks), `klav proxy pg` reading structured fields from `ItemKind::Database`, and 1Password `"102"` Database importer mapping.
 4. **Layer 3 (`klav-cli` + `klav-mcp` + `klav-forward` + `skill/SKILL.md`):** `klav item add database [--from-url]`, `klav mcp` `create_item` / `request_secret` (`kind: "database"` + `env_link`), updated agent instructions/skill, and `klav proxy pg add --item`.
 5. **Layer 4 (`klav-ffi` + Mac & iOS apps):** `ItemKind::Database` in FFI, sidebar/filter (`Database` / `Base de datos`), item editor with paste-URL auto-parse, `RequestCards` fulfillment UI for `database` + `env_link` (with protected-environment warning and unchecked default), and `Localizable.xcstrings` (en/es).
