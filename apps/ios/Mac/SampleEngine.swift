@@ -578,7 +578,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         try locked {
             if !query.codes { itemListReads += 1 }
             // Like klavd: `codes` keeps the items with a one-time code.
-            samples.filter { !query.codes || $0.totp }.map(\.info).filter { info in
+            return samples.filter { !query.codes || $0.totp }.map(\.info).filter { info in
                 (query.kind == nil || info.kind == query.kind)
                     && (query.vaultId == nil || info.vaultId == query.vaultId)
                     && (query.text.map { t in
