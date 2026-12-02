@@ -100,6 +100,8 @@ klav proxy grant ITEM --profile zenith --mcp-url https://zenith.decodelabs.ai/mc
 
 An agent that is already a sandbox issuer has **Manage sandbox profiles…** in Development › Agents. The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.
 
+An agent that isn't an issuer of the account's current proxy gets the same sheet to become one. A standard agent shows **Allow starting sandboxes…** once the proxy holds a profile, and an issuer of a proxy the account no longer uses, such as an older self-hosted `klav-proxy` after a switch to Klav Cloud, shows **Move to Klav Cloud…** (or the proxy's name). Pick its profiles and limits, review, and sign with Touch ID. With Klav Cloud the address is its verified channel, so there is nothing to type; with your own proxy, give the address sandboxes reach it at, `tls://host:port`, the same as `klav proxy issuer add --url`. With no credential proxy, or one that holds no profiles yet, the sheet says what is missing and opens Development › Sandboxes.
+
 If the check ever fails, Klav shows a red row and shares no new credentials with it until you act.
 
 ### Check it yourself

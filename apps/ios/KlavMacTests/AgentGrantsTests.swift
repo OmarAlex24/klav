@@ -921,6 +921,146 @@ final class AgentGrantsTests: XCTestCase {
         XCTAssertEqual(spec.profiles, ["maple", "northflank"])
         XCTAssertEqual(spec.maxTtlSecs, 28_800)
         XCTAssertEqual(spec.maxLive, 3)
+        XCTAssertEqual(spec.url, "tls://proxy.example:9443")
     }
 
+    // MARK: Becoming an issuer of the account's proxy
+
+    private func ownProxy(issuers: [ProxyIssuerRowInfo] = [],
+                          credentials: [ProxyCredentialRowInfo] = [SampleCredentialProxy.northflank, SampleCredentialProxy.maple]) -> CredentialProxyInfo {
+        CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "proxy-fly", pending: false,
+                            canShare: true, credentials: credentials, issuers: issuers, hosted: SampleCloud.notUsed())
+    }
+
+    private func cloudProxy(_ hosted: HostedProxyInfo = SampleCloud.verified(agent: "6f1c"),
+                            issuers: [ProxyIssuerRowInfo] = []) -> CredentialProxyInfo {
+        CredentialProxyInfo(mode: .klav, agentId: "6f1c", agentName: "klav-cloud-proxy", pending: false,
+                            canShare: true, credentials: [SampleCredentialProxy.northflank],
+                            issuers: issuers, hosted: hosted)
+    }
+
+    private let t3Row = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
+                                           url: "tls://100.104.57.126:9443", maxTtlSecs: 28_800, maxLive: 3)
+
+    func testAnAgentThatIsNotAnIssuerYetGetsTheAddFlow() {
+        // A standard agent, with an own proxy whose other issuer signs an address.
+        let plan = IssuerSheetPlan(proxy: ownProxy(issuers: [t3Row]), agentId: "ag1", wasIssuer: false, formerProxy: nil)
+        guard case .add(let target, let moving, let from) = plan else { return XCTFail("\(plan)") }
+        XCTAssertFalse(moving)
+        XCTAssertNil(from)
+        XCTAssertEqual(target.proxy, "proxy-fly")
+        XCTAssertTrue(target.asksForURL, "an own proxy needs its address")
+        XCTAssertEqual(target.startURL(nil), "tls://100.104.57.126:9443", "another issuer's address starts the field")
+        XCTAssertFalse(plan.isCompact)
+        XCTAssertEqual(IssuerSheetPlan.buttonTitle(proxy: ownProxy(), agentId: "ag1", wasIssuer: false),
+                       String(localized: "Allow starting sandboxes…"))
+        // An issuer of the proxy manages it, as before.
+        let manage = IssuerSheetPlan(proxy: ownProxy(issuers: [t3Row]), agentId: SandboxSamples.t3code,
+                                     wasIssuer: true, formerProxy: "proxy-fly")
+        guard case .manage(let row, _) = manage else { return XCTFail("\(manage)") }
+        XCTAssertEqual(row, t3Row)
+        XCTAssertEqual(IssuerSheetPlan.buttonTitle(proxy: ownProxy(issuers: [t3Row]), agentId: SandboxSamples.t3code,
+                                                   wasIssuer: true),
+                       String(localized: "Manage sandbox profiles…"))
+    }
+
+    func testAnIssuerOfAnOlderProxyMovesToKlavCloud() {
+        // sandbox-issuer still names the old klav-proxy; the account now uses Klav Cloud.
+        let proxy = cloudProxy()
+        let plan = IssuerSheetPlan(proxy: proxy, agentId: SandboxSamples.t3code, wasIssuer: true, formerProxy: "klav-proxy")
+        guard case .add(let target, let moving, let from) = plan else { return XCTFail("\(plan)") }
+        XCTAssertTrue(moving)
+        XCTAssertEqual(from, "klav-proxy")
+        XCTAssertEqual(target.proxy, String(localized: "Klav Cloud"))
+        XCTAssertFalse(target.asksForURL, "Klav Cloud's address is its verified channel")
+        XCTAssertEqual(target.startURL(nil), "tls://a6f1c.proxy.klav.dev:443")
+        XCTAssertEqual(IssuerSheetPlan.buttonTitle(proxy: proxy, agentId: SandboxSamples.t3code, wasIssuer: true),
+                       String(localized: "Move to \(String(localized: "Klav Cloud"))…"))
+        var draft = IssuerDraft.new(url: target.startURL(nil))
+        draft.toggle("northflank")
+        let spec = draft.spec
+        XCTAssertEqual(spec?.url, "tls://a6f1c.proxy.klav.dev:443")
+        XCTAssertEqual(spec?.profiles, ["northflank"])
+        XCTAssertEqual(spec?.maxTtlSecs, 28_800)
+        XCTAssertEqual(spec?.maxLive, 3)
+        // Its grant naming the proxy the account uses is not a move from elsewhere.
+        let same = IssuerSheetPlan(proxy: proxy, agentId: SandboxSamples.t3code, wasIssuer: true,
+                                   formerProxy: "klav-cloud-proxy")
+        XCTAssertEqual(same, .add(target, moving: true, from: nil))
+    }
+
+    func testAnOwnProxyNeedsAnAddressAndKlavCloudDoesNot() {
+        var draft = IssuerDraft.new(url: "")
+        draft.toggle("northflank")
+        XCTAssertNotNil(draft.validationProblem, "no address for an own proxy")
+        XCTAssertNil(draft.spec)
+        draft.url = "https://100.104.57.126:9443"
+        XCTAssertNotNil(draft.validationProblem, "a sandbox reaches the proxy over tls://")
+        draft.url = "tls://100.104.57.126"
+        XCTAssertNotNil(draft.validationProblem, "a port is needed")
+        draft.url = "tls://100.104.57.126:70000"
+        XCTAssertNotNil(draft.validationProblem)
+        draft.url = " 100.104.57.126:9443 "
+        XCTAssertNil(draft.validationProblem)
+        XCTAssertEqual(draft.spec?.url, "tls://100.104.57.126:9443", "a bare host:port gets tls://")
+
+        // Klav Cloud: the channel, nothing typed.
+        guard case .add(let target, _, _) = IssuerSheetPlan(proxy: cloudProxy(), agentId: "ag1", wasIssuer: false,
+                                                             formerProxy: nil) else { return XCTFail() }
+        var cloud = IssuerDraft.new(url: target.startURL(nil))
+        cloud.toggle("northflank")
+        XCTAssertNil(cloud.validationProblem)
+
+        // A row whose grant names no address starts from the channel too.
+        let unsigned = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
+                                          url: "", maxTtlSecs: 28_800, maxLive: 3)
+        XCTAssertEqual(target.startURL(unsigned), "tls://a6f1c.proxy.klav.dev:443")
+        XCTAssertEqual(target.startURL(t3Row), "tls://100.104.57.126:9443")
+    }
+
+    func testNoProxyNoProfilesAndAnUnverifiedCloudAreCompactNotices() {
+        XCTAssertEqual(IssuerSheetPlan(proxy: nil, agentId: "ag1", wasIssuer: true, formerProxy: "klav-proxy"), .noProxy)
+        XCTAssertTrue(IssuerSheetPlan.noProxy.isCompact)
+        XCTAssertEqual(IssuerSheetPlan(proxy: ownProxy(credentials: []), agentId: "ag1", wasIssuer: false, formerProxy: nil),
+                       .noProfiles(proxy: "proxy-fly"))
+        XCTAssertEqual(IssuerSheetPlan(proxy: cloudProxy(SampleCloud.failing(.unverified, reason: "image_revoked")),
+                                       agentId: "ag1", wasIssuer: false, formerProxy: nil),
+                       .cloudUnverified)
+        // An issuer always finds out why; a standard agent gets no button.
+        XCTAssertEqual(IssuerSheetPlan.buttonTitle(proxy: nil, agentId: "ag1", wasIssuer: true),
+                       String(localized: "Manage sandbox profiles…"))
+        XCTAssertNil(IssuerSheetPlan.buttonTitle(proxy: nil, agentId: "ag1", wasIssuer: false))
+        XCTAssertNil(IssuerSheetPlan.buttonTitle(proxy: ownProxy(credentials: []), agentId: "ag1", wasIssuer: false))
+    }
+
+    func testSampleEngineAddsAStandardAgentAsAnIssuer() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let proxy = try engine.credentialProxy()
+        guard case .add(let target, _, _) = IssuerSheetPlan(proxy: proxy, agentId: "ag1", wasIssuer: false,
+                                                             formerProxy: nil) else { return XCTFail() }
+        var draft = IssuerDraft.new(url: target.startURL(nil))
+        draft.toggle("northflank")
+        let spec = try XCTUnwrap(draft.spec)
+        let preview = try engine.proxyIssuerPreview(agent: "ag1", spec: spec)
+        XCTAssertEqual(preview.issuerId, "ag1")
+        XCTAssertEqual(preview.profiles, ["northflank"])
+        let report = try engine.proxyIssuerAddWithPassword(
+            agent: "ag1", spec: spec, proxyBaseVersion: preview.proxyBaseVersion,
+            issuerBaseVersion: preview.issuerBaseVersion, shownIssuer: preview.issuerId,
+            shownProxy: preview.proxyId, everyDeviceUpdated: false, shownWords: nil, password: nil)
+        XCTAssertTrue(report.complete)
+        XCTAssertEqual(engine.sampleIssuers.map(\.agentId), [SandboxSamples.t3code, "ag1"])
+        let after = IssuerSheetPlan(proxy: try engine.credentialProxy(), agentId: "ag1", wasIssuer: true, formerProxy: nil)
+        guard case .manage(let row, _) = after else { return XCTFail("\(after)") }
+        XCTAssertEqual(row.url, spec.url)
+    }
+
+    func testTheIssuerAddWordsAreInSpanish() throws {
+        let es = try XCTUnwrap(Bundle(for: MacModel.self).path(forResource: "es", ofType: "lproj").flatMap(Bundle.init(path:)))
+        func say(_ key: String) -> String { es.localizedString(forKey: key, value: "∅", table: nil) }
+        XCTAssertEqual(say("Allow starting sandboxes…"), "Permitir que inicie sandboxes…")
+        XCTAssertEqual(say("Move to %@…"), "Pasar a %@…")
+        XCTAssertEqual(say("Proxy address"), "Dirección del proxy")
+        XCTAssertEqual(say("Open Sandboxes"), "Abrir Sandboxes")
+    }
 }
