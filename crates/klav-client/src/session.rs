@@ -57,7 +57,10 @@ async fn exchange_tokens(
     presented: zeroize::Zeroizing<String>,
     expires_at: i64,
 ) -> ClientResult<Tokens> {
-    let _lock = home.lock()?;
+    let lock_home = home.clone();
+    let _lock = tokio::task::spawn_blocking(move || lock_home.lock())
+        .await
+        .map_err(|e| ClientError::Network(format!("session lock: {e}")))??;
     if let Ok(on_disk) = Tokens::load(&home, &key, &ctx)
         && *on_disk.refresh != *presented
     {
@@ -565,7 +568,10 @@ pub struct Unlocked {
     pub(crate) local_key: std::sync::Arc<LocalKey>,
     pub(crate) identity: IdentityKeyPair,
     pub(crate) api: Api,
-    pub(crate) tokens: std::sync::Mutex<Tokens>,
+    pub(crate) tokens: std::sync::Arc<std::sync::Mutex<Tokens>>,
+    /// Serializes refreshes inside this process before the inter-process
+    /// file lock, so concurrent shared reads do not pile up in `flock`.
+    pub(crate) refresh_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) cache: Cache,
     pub(crate) vaults: HashMap<VaultId, VaultEntry>,
     pub(crate) projects: HashMap<ProjectId, ProjectEntry>,
@@ -691,7 +697,8 @@ impl Unlocked {
             local_key: std::sync::Arc::new(local_key),
             identity,
             api,
-            tokens: std::sync::Mutex::new(tokens),
+            tokens: std::sync::Arc::new(std::sync::Mutex::new(tokens)),
+            refresh_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             cache,
             vaults: HashMap::new(),
             projects: HashMap::new(),
@@ -790,23 +797,43 @@ impl Unlocked {
     async fn refresh(&self) -> ClientResult<()> {
         let presented = zeroize::Zeroizing::new(self.tokens().refresh.to_string());
         let expires = self.tokens().refresh_expires_at;
-        let task = tokio::spawn(exchange_tokens(
-            self.api.clone(),
-            self.home.clone(),
-            std::sync::Arc::clone(&self.local_key),
-            self.ctx,
-            presented.clone(),
-            expires,
-        ));
+        let shared = std::sync::Arc::clone(&self.tokens);
+        let refresh_lock = std::sync::Arc::clone(&self.refresh_lock);
+        let api = self.api.clone();
+        let home = self.home.clone();
+        let key = std::sync::Arc::clone(&self.local_key);
+        let ctx = self.ctx;
+        let task = tokio::spawn({
+            let presented = presented.clone();
+            async move {
+                let _one = refresh_lock.lock_owned().await;
+                {
+                    let current = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Another read sharing this session refreshed while this
+                    // one waited: reuse that rotation instead of presenting
+                    // the spent token again.
+                    if *current.refresh != *presented {
+                        return Ok(None);
+                    }
+                }
+                exchange_tokens(api, home, key, ctx, presented, expires)
+                    .await
+                    .map(Some)
+            }
+        });
         let tokens = task
             .await
             .map_err(|e| ClientError::Network(format!("session refresh: {e}")))??;
-        let mut current = self.tokens_mut();
-        // Another read sharing this session may have refreshed meanwhile.
-        // Refresh tokens are single-use: never replace that newer one with
-        // the answer of this older round trip.
-        if *current.refresh == *presented {
-            *current = tokens;
+        if let Some(tokens) = tokens {
+            let mut current = self.tokens_mut();
+            // An external process may have refreshed while the exchange was
+            // in flight; `exchange_tokens` returns the newest tokens it knows.
+            // In-process refreshes were serialized above, so a mismatch here
+            // means this answer is older than the memory state and must not
+            // replace it.
+            if *current.refresh == *presented {
+                *current = tokens;
+            }
         }
         Ok(())
     }
@@ -978,12 +1005,19 @@ impl Unlocked {
     /// Refreshes the session if the access token is about to expire.
     pub async fn refresh_session(&self) -> ClientResult<()> {
         if self.access_expiring() {
-            match self.refresh().await {
-                Err(ClientError::SessionExpired) => return Err(self.session_ended()),
-                other => other?,
-            }
+            self.refresh_session_now().await?;
         }
         Ok(())
+    }
+
+    /// Refreshes the session even when the access token's expiry time says
+    /// it is still usable: the server may have revoked it early, or this
+    /// device's clock may have skewed.
+    pub async fn refresh_session_now(&self) -> ClientResult<()> {
+        match self.refresh().await {
+            Err(ClientError::SessionExpired) => Err(self.session_ended()),
+            other => other,
+        }
     }
 
     /// Checks a sync against the high-water marks, applies it to a copy of

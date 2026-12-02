@@ -3689,11 +3689,20 @@ async fn handle(
     if concurrent_read(&request) {
         return state
             .unless_locked(slot.generation, async {
-                if needs_split_sync(&request) {
-                    refresh_split(state, &slot).await?;
-                }
+                let split_warnings = if needs_split_sync(&request) {
+                    Some(refresh_split(state, &slot).await?)
+                } else {
+                    None
+                };
                 let session = slot.session.read().await;
-                let warnings = revalidate(state, &slot, &session)?;
+                let warnings = if let Some(warnings) = split_warnings {
+                    if let Some(error) = &session.sync_error {
+                        return Err(error.clone());
+                    }
+                    warnings
+                } else {
+                    revalidate(state, &slot, &session)?
+                };
                 if let Some(named) = named
                     && asked_now(&session.unlocked, &request).ok().flatten() != Some(named)
                 {
@@ -4446,6 +4455,8 @@ fn concurrent_read(request: &Request) -> bool {
             | Request::PgGuardOlder
             | Request::SandboxSecretRequests
             | Request::SandboxSecretRequestsOlder
+            | Request::SandboxList
+            | Request::SandboxListFlagged
             | Request::SandboxListChecked
     )
 }
@@ -5755,7 +5766,7 @@ impl Session {
 /// agents, since last time.
 fn track(state: &State, session: &Session) {
     state.learn_pauses(&session.unlocked);
-    if session.deleted.is_some() {
+    if session.deleted.is_some() || session.unlocked.account_deleted() {
         state.mark_deleted();
     }
     let generation = session.unlocked.generation();
@@ -5846,7 +5857,7 @@ async fn refresh_split(state: &Arc<State>, slot: &Arc<Slot>) -> Result<Vec<Strin
             Ok(None) if !retried => {
                 retried = true;
                 let session = slot.session.read().await;
-                if let Err(e) = session.unlocked.refresh_session().await {
+                if let Err(e) = session.unlocked.refresh_session_now().await {
                     drop(session);
                     let mut session = slot.session.lock().await;
                     if let Some(error) = session.sync_failed(&e) {
@@ -5989,16 +6000,20 @@ async fn background_steps(state: &State, slot: &Weak<Slot>) -> Result<(), ErrorB
         let Some(slot) = slot.upgrade() else {
             return Ok(());
         };
-        let mut session = slot.session.lock().await;
+        let session = slot.session.read().await;
         if session.unlocked.sync_plan().is_none()
             && let Err(e) = session.unlocked.refresh_session().await
         {
+            drop(session);
+            let mut session = slot.session.lock().await;
             finish(state, &mut session, Err(e));
             return Ok(());
         }
         match session.unlocked.sync_plan() {
             Some(plan) => plan,
             None => {
+                drop(session);
+                let mut session = slot.session.lock().await;
                 // Still no usable token: sync holding the account.
                 let result = session.unlocked.sync().await.map(|_| ());
                 finish(state, &mut session, result);

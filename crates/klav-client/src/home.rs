@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::ClientResult;
 
@@ -128,6 +129,8 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> ClientResult<()> {
 /// Removes the temporary file unless it was renamed into place.
 struct TmpGuard<'a>(Option<&'a Path>);
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 impl Drop for TmpGuard<'_> {
     fn drop(&mut self) {
         if let Some(path) = self.0 {
@@ -148,7 +151,8 @@ fn write_atomic(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let mut guard = TmpGuard(Some(&tmp));
     {
         let mut file = create_private(&tmp)?;

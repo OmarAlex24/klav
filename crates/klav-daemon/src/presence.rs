@@ -36,7 +36,7 @@ use crate::protocol::{
     AskLasts, AskValue, AskValueKind, ErrorBody, ErrorCode, Notice, PROTOCOL_VERSION, PresenceAsk,
     PresenceKey, Request, ResponseEnvelope, StatusPresence,
 };
-use crate::shared::RwMutex;
+use crate::shared::{ReadGuard, RwMutex, WriteGuard};
 use crate::touchid::Biometric;
 use crate::uv::{self, FIVE_MINUTES, Window};
 
@@ -941,7 +941,7 @@ impl Presence {
         lock: &'a RwMutex<T>,
         asks: bool,
         only: Option<PromptKind>,
-    ) -> Result<(tokio::sync::RwLockWriteGuard<'a, T>, bool), ErrorBody> {
+    ) -> Result<(WriteGuard<'a, T>, bool), ErrorBody> {
         let blocks = |shown: &Shown| shown.open.is_some_and(|k| only.is_none_or(|o| o == k));
         // Subscribed before the lock is tried: no prompt that opens from
         // here on is missed.
@@ -973,7 +973,7 @@ impl Presence {
         lock: &'a RwMutex<T>,
         asks: bool,
         only: Option<PromptKind>,
-    ) -> Result<(tokio::sync::RwLockReadGuard<'a, T>, bool), ErrorBody> {
+    ) -> Result<(ReadGuard<'a, T>, bool), ErrorBody> {
         let blocks = |shown: &Shown| shown.open.is_some_and(|k| only.is_none_or(|o| o == k));
         let mut shown = self.shown.subscribe();
         let start = *shown.borrow_and_update();

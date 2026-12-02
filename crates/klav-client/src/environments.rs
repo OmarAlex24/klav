@@ -1024,9 +1024,11 @@ impl Unlocked {
         let before = extra.len();
         extra.extend(learned);
         if extra.len() != before {
-            drop(extra);
+            // Keep the set locked through the write: the file snapshot then
+            // contains every item learned before the save, and a save that
+            // started earlier cannot overwrite one with a newer set.
             let mut protection = self.protection.clone();
-            protection.from_grants = self.grant_protected_items();
+            protection.from_grants.extend(extra.iter().copied());
             let _ = protection.save(&self.home, &self.local_key, &self.ctx);
         }
     }
