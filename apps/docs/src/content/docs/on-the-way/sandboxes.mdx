@@ -80,6 +80,22 @@ For your own proxy's first credential, the sheet shows its 6 pairing words to co
 
 When the account already has sandbox issuers, the same sheet has **Allow in my sandboxes**. Each issuer shows its profile count (`n / 6`) and is checked by default when it has room and does not yet hold the new profile; one that already holds it says **Already allowed**, and one at the cap explains the 6-profile limit. The review names exactly which issuer grants will change and shows their warnings. On confirmation Klav shares the credential with the proxy first, then signs the selected issuer updates with the same presence confirmation, preserving each issuer's proxy address, profiles, lifetime and live-sandbox limits. If one issuer update fails, the sheet says that the credential was shared with the proxy and which issuer still needs attention.
 
+### Add an MCP server from the Mac
+
+The MCP gateway takes your agents, on your Mac and in sandboxes, to a remote MCP server through the same proxy, with the server's key added by the proxy and each tool allowed, asked about or denied. It is still in its hand tests. In Development › MCP servers, **Add MCP server…** registers one from your vault, with no terminal:
+
+1. Type the server's URL, such as `https://zenith.decodelabs.ai/mcp`. It must be `https://` with the endpoint's path, and an internationalized host is written in its `xn--…` form, shown in red so you can check every character. The profile name comes from the host (`zenith`), and the sheet shows the address your agents on this Mac connect to, such as `http://127.0.0.1:8790/zenith/mcp`.
+2. Pick the item that holds the server's API key or personal access token. Servers that only sign in with OAuth don't work yet.
+3. Pick how the key is sent: **Bearer token** (`Authorization: Bearer …`, the default) or **Another header**, such as `x-api-key`.
+4. Set the tool rules in three lanes, **Allowed**, **Asks you** and **Denied**, with exact tool names, names ending in `*` (`get_*`) or `*` alone. By default every tool asks you first; **Reads go through, writes ask** is a starting point to edit. Any tool no rule names is denied and hidden from the agent's tool list, and when a tool matches more than one lane, the strictest wins.
+5. Review what Klav signs: the host in full, the endpoint, the header, the tool lanes and the local address. Then confirm with Touch ID (or your master password).
+
+The same checks as **Share a credential…** apply: your own proxy's 6 pairing words before its first credential, Klav Cloud's attestation checked again, and, if the account may still have a device or `klav-proxy` older than the gateway, a confirmation that Klav is updated everywhere. No server presets ship yet: each one comes once its hand test confirms the vendor's endpoint, auth and tool names. From the terminal, the same server is:
+
+```sh
+klav proxy grant ITEM --profile zenith --mcp-url https://zenith.decodelabs.ai/mcp --tools-ask '*'
+```
+
 ### Manage an issuer from the Mac
 
 An agent that is already a sandbox issuer has **Manage sandbox profiles…** in Development › Agents. The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.

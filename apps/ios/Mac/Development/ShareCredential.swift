@@ -1066,8 +1066,9 @@ struct ShareCredentialSheet: View {
 
 }
 
-/// The selected row's mark: a square in ink with a check.
-private struct Mark: View {
+/// The selected row's mark: a square in ink with a check. «Add MCP
+/// server…» uses it too.
+struct Mark: View {
     let on: Bool
 
     var body: some View {

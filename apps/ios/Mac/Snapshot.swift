@@ -53,6 +53,10 @@ import AppKit
 ///   -KlavShareCustom YES          with either, «Custom» filled in instead
 ///   -KlavShareTunnels YES         with either, WebSocket tunnels on with an
 ///                                 exact host and a wildcard (ADR 0052)
+///   -KlavSheet addMcpServer       «Add MCP server…» in Development › MCP servers,
+///                                 with an API key and Zenith's URL filled in
+///   -KlavSheet reviewMcpServer    its review, every tool asking
+///   -KlavMcpReadsThrough YES      with either, «Reads go through, writes ask»
 ///   -KlavSampleFirstShare YES     the next share is the account's first one by
 ///                                 one: the review asks that every device is updated
 ///   -KlavSampleCloud pending      Klav Cloud's proxy just used, waiting for
@@ -98,6 +102,15 @@ enum Snapshot {
     /// and a wildcard (ADR 0052 §2, T287).
     static var shareTunnels: Bool { UserDefaults.standard.bool(forKey: "KlavShareTunnels") }
 
+    /// `-KlavSheet addMcpServer` or `reviewMcpServer`: «Add MCP server…»
+    /// with an API key and Zenith's URL, and with `reviewMcpServer` its
+    /// review (ADR 0049 §2.2).
+    static var addMcpServer: Bool { ["addMcpServer", "reviewMcpServer"].contains(UserDefaults.standard.string(forKey: "KlavSheet")) }
+    static var reviewMcpServer: Bool { UserDefaults.standard.string(forKey: "KlavSheet") == "reviewMcpServer" }
+    /// `-KlavMcpReadsThrough YES`: the tool rules on «Reads go through,
+    /// writes ask».
+    static var mcpReadsThrough: Bool { UserDefaults.standard.bool(forKey: "KlavMcpReadsThrough") }
+
     /// The Settings tab `-KlavSettingsTab` names (`mac` or `account`).
     static var settingsTab: String? { UserDefaults.standard.string(forKey: "KlavSettingsTab") }
 
@@ -132,6 +145,12 @@ enum Snapshot {
                 model.sharingCredential = true
             }
         case "mcpGatewayOn": model.turningOnMcpGateway = true
+        case "addMcpServer", "reviewMcpServer":
+            model.section = .mcpServers
+            Task {
+                await model.loadCloudProxy()
+                model.addingMcpServer = true
+            }
         case "newItem": model.editor = .create(.login)
         case "editItem": if let item = defaults.string(forKey: "KlavItem") { model.editor = .edit(item) }
         case "presenceValue":

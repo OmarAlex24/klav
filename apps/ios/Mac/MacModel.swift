@@ -110,6 +110,8 @@ enum PromptHost: Equatable {
     case mcpGatewaySheet
     /// «Share a credential…» (ADR 0036 §2, §7).
     case shareCredentialSheet
+    /// «Add MCP server…» (ADR 0049 §2.2).
+    case addMcpServerSheet
     /// «Manage sandbox profiles…» (ADR 0036 §4).
     case issuerSheet
 }
@@ -241,6 +243,8 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var revokingAllSandboxes = false
     /// «Turn on the MCP gateway?» is open (ADR 0049 §9).
     @Published var turningOnMcpGateway = false
+    /// «Add MCP server…» is open in Development › MCP servers (ADR 0049 §2.2).
+    @Published var addingMcpServer = false
     /// The proxy a «Revoke again» on a «Revoke all» names; nil: the list's.
     @Published var revokeAllFor: String?
     /// «Got it» on a theft signal, by sandbox ID, in memory only (Omar,
@@ -516,6 +520,7 @@ final class MacModel: ObservableObject, RequestsModel {
         if sharingCredential { sharingCredential = false }
         if managingIssuer != nil { managingIssuer = nil }
         if turningOnMcpGateway { turningOnMcpGateway = false }
+        if addingMcpServer { addingMcpServer = false }
         revokeAllFor = nil
         if let request = revoking {
             // Not revoked yet: «Revoke…» opens again after unlocking (P12).

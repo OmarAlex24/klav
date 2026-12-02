@@ -11,25 +11,27 @@
 //! is updated, asks for Touch ID (or takes the master password), and, for
 //! Klav Cloud's proxy, verifies a fresh attestation before it wraps
 //! anything. Nothing here checks anything itself, and nothing crossing is
-//! a secret: names, hosts, methods, paths and the proxy's six words.
+//! a secret: names, hosts, methods, paths, tool patterns and the proxy's
+//! six words.
 
 // Without `daemon` (the iOS slices), only the tests call the helpers.
 #![cfg_attr(not(feature = "daemon"), allow(dead_code))]
 
 use klav_client::item_grants::ItemGrantReport;
 use klav_client::proxy_admin::{
-    PROXY_PRESETS, ProxyChangeView, ProxyCredentialSpec, ProxyPreset, ProxyStatus,
+    McpSpec, PROXY_PRESETS, ProxyChangeView, ProxyCredentialSpec, ProxyPreset, ProxyStatus,
 };
 use klav_core::model::preferences::ProxyMode;
 use klav_core::policy::Effect;
 use klav_proto::agent::AgentStatus;
+use klav_proto::agent::McpHeader;
 
 use crate::hosted::HostedProxyInfo;
 use crate::proxy_issuer::ProxyIssuerRowInfo;
 
 /// How a credential goes through the proxy, as the sheet fills it in: a
 /// preset's, or the person's own. Becomes a [`ProxyCredentialSpec`] with
-/// no per-call ask, the default rate and no MCP rules.
+/// no per-call ask and the default rate; with `mcp`, an MCP profile.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProxyGrantSpecInput {
     /// Profile name: the first segment of the proxy's local URL.
@@ -55,6 +57,43 @@ pub struct ProxyGrantSpecInput {
     /// Each tunnel handshake asks first (`--tunnels-ask`).
     #[uniffi(default = false)]
     pub tunnels_ask: bool,
+    /// An MCP profile (ADR 0049 §2.1, §5.3), what `--mcp-url` and the
+    /// `--tools-…` options give the CLI: absent for every other profile,
+    /// so a spec without it is the bytes it was before.
+    #[uniffi(default = None)]
+    pub mcp: Option<McpSpecInput>,
+}
+
+/// What makes a credential an MCP profile, as the Mac's «Add MCP server…»
+/// fills it in (ADR 0049 §2.1, §5.3): the endpoint's path on the
+/// upstream, fixed non-secret headers, and the tool patterns of each lane.
+/// A tool no pattern names is denied and hidden. `klavd` checks all of it,
+/// as for `klav proxy grant --mcp-url`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct McpSpecInput {
+    /// The endpoint's path (`/mcp`): the profile's only path prefix too.
+    pub endpoint: String,
+    /// At most 4 fixed, non-secret headers (`--mcp-header`).
+    #[uniffi(default = [])]
+    pub headers: Vec<McpHeaderInfo>,
+    /// Tool patterns that go through (`get_*`, `query_logs`, `*`).
+    #[uniffi(default = [])]
+    pub tools_allow: Vec<String>,
+    /// Tool patterns each call of which asks the person first.
+    #[uniffi(default = [])]
+    pub tools_ask: Vec<String>,
+    /// Tool patterns refused and hidden from the list.
+    #[uniffi(default = [])]
+    pub tools_deny: Vec<String>,
+}
+
+/// A fixed, non-secret header of an MCP profile (ADR 0049 §2.1).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct McpHeaderInfo {
+    /// Lower-case name.
+    pub name: String,
+    /// Printable ASCII, at most 128 bytes.
+    pub value: String,
 }
 
 /// The account's WebSocket tunnels switch, for the Mac's sheet (ADR 0052
@@ -137,6 +176,20 @@ fn spec_input(s: &ProxyCredentialSpec) -> ProxyGrantSpecInput {
             .map(|t| t.hosts.clone())
             .unwrap_or_default(),
         tunnels_ask: s.tunnel.as_ref().is_some_and(|t| t.ask),
+        mcp: s.mcp.as_ref().map(|m| McpSpecInput {
+            endpoint: m.endpoint.clone(),
+            headers: m.headers.iter().map(header_info).collect(),
+            tools_allow: m.tools_allow.clone(),
+            tools_ask: m.tools_ask.clone(),
+            tools_deny: m.tools_deny.clone(),
+        }),
+    }
+}
+
+fn header_info(h: &McpHeader) -> McpHeaderInfo {
+    McpHeaderInfo {
+        name: h.name.clone(),
+        value: h.value.clone(),
     }
 }
 
@@ -163,7 +216,22 @@ pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> ProxyCredentialSpe
         ask: false,
         ask_methods: list(&input.ask_methods),
         rate_per_minute: None,
-        mcp: None,
+        // Trimmed like the CLI's flags; the header names lower-cased as
+        // `--mcp-header` does. klavd checks the rest.
+        mcp: input.mcp.as_ref().map(|m| McpSpec {
+            endpoint: m.endpoint.trim().to_owned(),
+            headers: m
+                .headers
+                .iter()
+                .map(|h| McpHeader {
+                    name: h.name.trim().to_ascii_lowercase(),
+                    value: h.value.trim().to_owned(),
+                })
+                .collect(),
+            tools_allow: list(&m.tools_allow),
+            tools_ask: list(&m.tools_ask),
+            tools_deny: list(&m.tools_deny),
+        }),
         tunnel: Some(list(&input.tunnel_hosts))
             .filter(|hosts| !hosts.is_empty())
             .map(|hosts| klav_client::proxy_admin::TunnelSpec {
@@ -232,6 +300,25 @@ pub struct ProxyGrantPreviewInfo {
     /// turned off.
     #[uniffi(default = false)]
     pub turns_proxy_tunnels_on: bool,
+    /// An MCP profile (ADR 0049 §2.1): the endpoint it forwards, alone;
+    /// `None` for every other profile.
+    #[uniffi(default = None)]
+    pub mcp_endpoint: Option<String>,
+    /// Its fixed, non-secret headers.
+    #[uniffi(default = [])]
+    pub mcp_headers: Vec<McpHeaderInfo>,
+    /// Its tool rules (ADR 0049 §5.3), lane by lane, from the rules it
+    /// signs: every pattern, in the grant's order. Any tool none names
+    /// is denied and hidden.
+    #[uniffi(default = [])]
+    pub tools_allow: Vec<String>,
+    #[uniffi(default = [])]
+    pub tools_ask: Vec<String>,
+    #[uniffi(default = [])]
+    pub tools_deny: Vec<String>,
+    /// This turns the account's MCP gateway on, which can't be turned off.
+    #[uniffi(default = false)]
+    pub turns_mcp_gateway_on: bool,
     /// What the person should know before confirming, in English from
     /// `klav-client` (the hosting-provider and older-devices warnings).
     pub warnings: Vec<String>,
@@ -243,11 +330,23 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
     let mut asked = Vec::new();
     let mut paths = Vec::new();
     let mut tunnels_ask = false;
+    let mut tools: [Vec<String>; 3] = Default::default();
     let credential = view.credential.as_ref();
     for rule in credential.map(|c| c.rules.as_slice()).unwrap_or_default() {
-        // Tool rules name tools, not methods (ADR 0049 §5.3); a tunnel
-        // rule lets handshakes through, not calls (ADR 0052 §3).
+        // Tool rules name tools, not methods (ADR 0049 §5.3): each goes to
+        // its lane. A tunnel rule lets handshakes through, not calls (ADR
+        // 0052 §3).
         if !rule.mcp_tools.is_empty() {
+            let lane = &mut tools[match rule.effect {
+                Effect::Allow => 0,
+                Effect::Ask => 1,
+                Effect::Deny => 2,
+            }];
+            for pattern in &rule.mcp_tools {
+                if !lane.contains(pattern) {
+                    lane.push(pattern.clone());
+                }
+            }
             continue;
         }
         if !rule.upgrades.is_empty() {
@@ -269,6 +368,8 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
     }
     allowed.retain(|m| !asked.contains(m));
     let profile = credential.and_then(|c| c.profile.as_ref());
+    let mcp = profile.and_then(|p| p.mcp.as_ref());
+    let [tools_allow, tools_ask, tools_deny] = tools;
     let text = |s: &str| klav_core::text::shown(s, 120);
     ProxyGrantPreviewInfo {
         agent_id: view.agent_id.to_string(),
@@ -297,6 +398,14 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
             .map(|t| t.path_prefix.as_str().to_owned()),
         tunnels_ask,
         turns_proxy_tunnels_on: view.turns_proxy_tunnels_on,
+        mcp_endpoint: mcp.map(|m| m.endpoint.clone()),
+        mcp_headers: mcp
+            .map(|m| m.headers.iter().map(header_info).collect())
+            .unwrap_or_default(),
+        tools_allow,
+        tools_ask,
+        tools_deny,
+        turns_mcp_gateway_on: view.turns_mcp_gateway_on,
         warnings: view
             .warnings
             .iter()
@@ -556,6 +665,44 @@ mod tests {
         assert_eq!(spec.methods, ["GET", "POST", "PATCH"]);
     }
 
+    /// What `klav-client` signs for `spec`, as the preview reads it.
+    fn signed(spec: &ProxyCredentialSpec, title: &str) -> ProxyCredentialView {
+        let item = ItemId::generate();
+        let (profile, rules) = klav_client::proxy_admin::credential_profile(item, spec).unwrap();
+        ProxyCredentialView {
+            item_id: item,
+            title: title.into(),
+            profile: Some(profile),
+            rules: rules
+                .iter()
+                .map(|r| ProxyRuleView {
+                    effect: r.effect,
+                    methods: r
+                        .scope
+                        .methods
+                        .iter()
+                        .map(|m| m.as_str().to_owned())
+                        .collect(),
+                    hosts: r.scope.domains.iter().map(ToString::to_string).collect(),
+                    path_prefixes: r
+                        .scope
+                        .path_prefixes
+                        .iter()
+                        .map(|p| p.as_str().to_owned())
+                        .collect(),
+                    mcp_tools: r
+                        .scope
+                        .mcp_tools
+                        .iter()
+                        .map(|t| t.as_str().to_owned())
+                        .collect(),
+                    upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
+                    sql_classes: r.scope.sql_classes.clone(),
+                })
+                .collect(),
+        }
+    }
+
     fn view(first: bool, first_on_account: bool) -> ProxyChangeView {
         let item = ItemId::generate();
         ProxyChangeView {
@@ -703,38 +850,10 @@ mod tests {
         assert_eq!(t.hosts, ["t1.example.net", "*.example.org"]);
         assert!(t.ask);
         assert_eq!(spec_input(&spec).tunnel_hosts, t.hosts);
-        let item = ItemId::generate();
-        let (profile, rules) = klav_client::proxy_admin::credential_profile(item, &spec).unwrap();
         let mut v = view(false, false);
         v.tunnels_first = true;
         v.turns_proxy_tunnels_on = true;
-        v.credential = Some(ProxyCredentialView {
-            item_id: item,
-            title: "Northflank".into(),
-            profile: Some(profile),
-            rules: rules
-                .iter()
-                .map(|r| ProxyRuleView {
-                    effect: r.effect,
-                    methods: r
-                        .scope
-                        .methods
-                        .iter()
-                        .map(|m| m.as_str().to_owned())
-                        .collect(),
-                    hosts: r.scope.domains.iter().map(ToString::to_string).collect(),
-                    path_prefixes: r
-                        .scope
-                        .path_prefixes
-                        .iter()
-                        .map(|p| p.as_str().to_owned())
-                        .collect(),
-                    mcp_tools: Vec::new(),
-                    upgrades: r.scope.upgrades.iter().map(ToString::to_string).collect(),
-                    sql_classes: r.scope.sql_classes.clone(),
-                })
-                .collect(),
-        });
+        v.credential = Some(signed(&spec, "Northflank"));
         let info = preview_info(&v);
         assert_eq!(info.hosts, ["api.northflank.com"]);
         assert_eq!(info.path_prefixes, ["/"]);
@@ -753,5 +872,91 @@ mod tests {
         );
         assert_eq!(info.tunnel_path.as_deref(), Some("/tunnel"));
         assert!(info.tunnels_ask && info.turns_proxy_tunnels_on && info.needs_every_device_updated);
+    }
+    /// The Mac's «Add MCP server…» (ADR 0049 §2.2): what it sends is the
+    /// spec `--mcp-url` and the `--tools-…` options make, trimmed the same
+    /// way, and back again.
+    fn zenith() -> ProxyGrantSpecInput {
+        ProxyGrantSpecInput {
+            profile: " zenith ".into(),
+            upstream: "https://zenith.decodelabs.ai".into(),
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            field: None,
+            methods: vec!["POST".into(), "GET".into(), "DELETE".into()],
+            ask_methods: vec![],
+            path_prefixes: vec!["/mcp".into()],
+            tunnel_hosts: vec![],
+            tunnels_ask: false,
+            mcp: Some(McpSpecInput {
+                endpoint: " /mcp ".into(),
+                headers: vec![McpHeaderInfo {
+                    name: " X-Read-Only ".into(),
+                    value: " true ".into(),
+                }],
+                tools_allow: vec![" get_* ".into(), " ".into()],
+                tools_ask: vec!["*".into()],
+                tools_deny: vec!["delete_project".into()],
+            }),
+        }
+    }
+
+    #[test]
+    fn an_mcp_server_from_the_mac_is_the_clis_spec() {
+        let spec = credential_spec(&zenith());
+        assert_eq!(spec.profile, "zenith");
+        let mcp = spec.mcp.clone().expect("an MCP profile");
+        assert_eq!(mcp.endpoint, "/mcp");
+        assert_eq!(
+            mcp.headers,
+            [McpHeader {
+                name: "x-read-only".into(),
+                value: "true".into()
+            }]
+        );
+        assert_eq!(mcp.tools_allow, ["get_*"]);
+        assert_eq!(mcp.tools_ask, ["*"]);
+        assert_eq!(mcp.tools_deny, ["delete_project"]);
+        // Back through the sheet, the same spec.
+        assert_eq!(
+            serde_json::to_value(credential_spec(&spec_input(&spec))).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+        // A spec without it keeps the bytes it had (an older klavd).
+        let mut plain = zenith();
+        plain.mcp = None;
+        assert!(
+            serde_json::to_value(credential_spec(&plain))
+                .unwrap()
+                .get("mcp")
+                .is_none()
+        );
+    }
+
+    /// ADR 0049 §5.3: the review shows each lane from the rules signed,
+    /// apart from the session's methods, and that it turns the gateway on.
+    #[test]
+    fn the_preview_says_the_tool_lanes_apart() {
+        let spec = credential_spec(&zenith());
+        let mut v = view(false, false);
+        v.mcp_first = true;
+        v.turns_mcp_gateway_on = true;
+        v.credential = Some(signed(&spec, "Zenith"));
+        let info = preview_info(&v);
+        assert_eq!(info.mcp_endpoint.as_deref(), Some("/mcp"));
+        assert_eq!(info.mcp_headers.len(), 1);
+        assert_eq!(info.tools_allow, ["get_*"]);
+        assert_eq!(info.tools_ask, ["*"]);
+        assert_eq!(info.tools_deny, ["delete_project"]);
+        // The session rule: its methods, its host and the endpoint only.
+        assert_eq!(info.allowed_methods, ["DELETE", "GET", "POST"]);
+        assert!(info.ask_methods.is_empty());
+        assert_eq!(info.hosts, ["zenith.decodelabs.ai"]);
+        assert_eq!(info.path_prefixes, ["/mcp"]);
+        assert!(info.turns_mcp_gateway_on && info.needs_every_device_updated);
+        // Any other profile shows no lanes.
+        let other = preview_info(&view(false, false));
+        assert!(other.mcp_endpoint.is_none() && other.tools_allow.is_empty());
+        assert!(!other.turns_mcp_gateway_on);
     }
 }

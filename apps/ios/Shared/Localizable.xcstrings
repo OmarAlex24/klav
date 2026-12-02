@@ -22629,6 +22629,496 @@
           }
         }
       }
+    },
+    "Add MCP server…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir servidor MCP…"
+          }
+        }
+      }
+    },
+    "Add an MCP server": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un servidor MCP"
+          }
+        }
+      }
+    },
+    "Added the MCP server %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se añadió el servidor MCP %@."
+          }
+        }
+      }
+    },
+    "Add server": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir servidor"
+          }
+        }
+      }
+    },
+    "Add the endpoint’s path after the host, such as /mcp.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la ruta del endpoint después del host, como /mcp."
+          }
+        }
+      }
+    },
+    "Add the MCP server %@?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Añadir el servidor MCP %@?"
+          }
+        }
+      }
+    },
+    "Add the MCP server %@ to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir el servidor MCP %@ a %@"
+          }
+        }
+      }
+    },
+    "Agents on this Mac connect to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los agentes de este Mac se conectan a %@"
+          }
+        }
+      }
+    },
+    "A lane takes at most 24 patterns. Use broader prefixes, such as get_*.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cada carril admite 24 patrones como máximo. Usa prefijos más amplios, como get_*."
+          }
+        }
+      }
+    },
+    "Allow some tools or have them ask you. With none, agents can connect but every call is refused.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite algunas herramientas o haz que te pregunten. Sin ninguna, los agentes pueden conectarse, pero se rechaza cada llamada."
+          }
+        }
+      }
+    },
+    "Another header": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otra cabecera"
+          }
+        }
+      }
+    },
+    "A server takes at most 48 tool patterns. Use broader prefixes, such as get_*.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un servidor admite 48 patrones de herramientas como máximo. Usa prefijos más amplios, como get_*."
+          }
+        }
+      }
+    },
+    "Ask for every tool": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preguntar por cada herramienta"
+          }
+        }
+      }
+    },
+    "A tool pattern takes at most 64 characters, so the review can show it in full: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un patrón de herramienta admite 64 caracteres como máximo, para que la revisión lo muestre completo: %@"
+          }
+        }
+      }
+    },
+    "Authentication": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autenticación"
+          }
+        }
+      }
+    },
+    "Authorization: Bearer and the key, what most MCP servers take.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization: Bearer y la llave, lo que acepta la mayoría de los servidores MCP."
+          }
+        }
+      }
+    },
+    "Bearer token": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token bearer"
+          }
+        }
+      }
+    },
+    "Choose the item that holds the server’s API key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige el elemento que guarda la llave de API del servidor."
+          }
+        }
+      }
+    },
+    "Devices and klav-proxy with a Klav older than the MCP gateway then fail to load approvals and to check the log, and a klav-proxy that old stops serving until it’s updated. Devices don’t report their version, so Klav can’t check them for you.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los dispositivos y el klav-proxy con un Klav anterior al gateway MCP dejarán de cargar aprobaciones y de verificar el registro, y un klav-proxy así de viejo deja de servir hasta que lo actualices. Los dispositivos no informan su versión, así que Klav no puede revisarlos por ti."
+          }
+        }
+      }
+    },
+    "Endpoint": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint"
+          }
+        }
+      }
+    },
+    "Fixed header": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cabecera fija"
+          }
+        }
+      }
+    },
+    "For a server that takes the key in a header of its own, such as x-api-key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para un servidor que recibe la llave en una cabecera propia, como x-api-key."
+          }
+        }
+      }
+    },
+    "“%@” isn’t a tool pattern. Write an exact tool name, a name ending in one * (get_*), or * alone.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» no es un patrón de herramienta. Escribe el nombre exacto de una herramienta, un nombre que termine en un solo * (get_*) o * a secas."
+          }
+        }
+      }
+    },
+    "Klav doesn’t ship MCP server presets yet: each one comes once its hand test confirms the vendor’s endpoint, auth and tool names. Until then, name the server and its tools here.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav todavía no trae presets de servidores MCP: cada uno llega cuando su prueba a mano confirma el endpoint, la autenticación y los nombres de herramientas del proveedor. Mientras tanto, indica aquí el servidor y sus herramientas."
+          }
+        }
+      }
+    },
+    "Leave the query (?…) and fragment (#…) out of the URL.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quita de la URL la consulta (?…) y el fragmento (#…)."
+          }
+        }
+      }
+    },
+    "Leave the user name and password out of the URL: the key comes from the item you choose.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quita de la URL el usuario y la contraseña: la llave sale del elemento que elijas."
+          }
+        }
+      }
+    },
+    "MCP servers go through your credential proxy. Set one up first: use Klav Cloud’s, or run klav proxy use own.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los servidores MCP pasan por tu proxy de credenciales. Configura uno primero: usa el de Klav Cloud o ejecuta klav proxy use own."
+          }
+        }
+      }
+    },
+    "Name a header the key can go in: lower-case letters, digits and hyphens, not one HTTP itself uses.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe una cabecera donde pueda ir la llave: minúsculas, dígitos y guiones, y que no sea una de las que usa el propio HTTP."
+          }
+        }
+      }
+    },
+    "Name it with up to 32 lower-case letters, digits and hyphens, starting with a letter.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ponle un nombre de hasta 32 caracteres, en minúsculas, dígitos y guiones, que empiece por una letra."
+          }
+        }
+      }
+    },
+    "Or from the terminal:": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O desde la terminal:"
+          }
+        }
+      }
+    },
+    "Reads go through, writes ask": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las lecturas pasan, las escrituras preguntan"
+          }
+        }
+      }
+    },
+    "Server URL": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL del servidor"
+          }
+        }
+      }
+    },
+    "The endpoint’s path takes at most 64 letters, digits and / . _ - ~, without . or .. segments or //.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ruta del endpoint admite 64 letras, dígitos y / . _ - ~ como máximo, sin segmentos . o .. ni //."
+          }
+        }
+      }
+    },
+    "The port after the host must be a number from 1 to 65535.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El puerto después del host debe ser un número del 1 al 65535."
+          }
+        }
+      }
+    },
+    "This also turns the MCP gateway on for your account. It can’t be turned off.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto también activa el gateway MCP de tu cuenta. No se puede desactivar."
+          }
+        }
+      }
+    },
+    "This is what Klav signs. Agents reach the server through your proxy, never the key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto es lo que firma Klav. Los agentes llegan al servidor a través de tu proxy y nunca reciben la llave."
+          }
+        }
+      }
+    },
+    "Through “%@”, Klav Cloud’s proxy. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them. Klav checks the enclave’s attestation again before anything is shared.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A través de «%@», el proxy de Klav Cloud. Los agentes de este Mac y de tus sandboxes llegan al servidor por él, y la llave nunca entra en ellos. Klav vuelve a comprobar la atestación del enclave antes de compartir nada."
+          }
+        }
+      }
+    },
+    "Through “%@”, your credential proxy. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A través de «%@», tu proxy de credenciales. Los agentes de este Mac y de tus sandboxes llegan al servidor por él, y la llave nunca entra en ellos."
+          }
+        }
+      }
+    },
+    "Tool rules": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reglas de herramientas"
+          }
+        }
+      }
+    },
+    "* under «Allowed» lets every tool through, also the ones the server adds later. Only «Denied» and «Asks you» narrow it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "* en «Permitidas» deja pasar todas las herramientas, también las que el servidor añada después. Solo «Denegadas» y «Te preguntan» lo acotan."
+          }
+        }
+      }
+    },
+    "* under «Asks you» also catches the tools you allow, so they would ask too: the strictest rule wins. Name the tools that ask instead, or leave «Allowed» empty.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "* en «Te preguntan» también abarca las herramientas que permites, así que también te preguntarían: gana la regla más estricta. Indica qué herramientas preguntan o deja «Permitidas» vacío."
+          }
+        }
+      }
+    },
+    "Use an API key or personal access token the server takes in a header. Servers that only sign in with OAuth don’t work through Klav yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa una llave de API o un token de acceso personal que el servidor acepte en una cabecera. Los servidores que solo permiten iniciar sesión con OAuth todavía no funcionan con Klav."
+          }
+        }
+      }
+    },
+    "Write exact tool names, names ending in * (get_*), or * alone, separated by commas. When a tool matches more than one lane, the strictest wins. By default every tool asks you first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe nombres exactos de herramientas, nombres que terminen en * (get_*) o * a secas, separados por comas. Si una herramienta coincide con más de un carril, gana el más estricto. Por defecto, cada herramienta te pregunta antes."
+          }
+        }
+      }
+    },
+    "Write the host in its ASCII form (xn--…), so every character can be checked.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe el host en su forma ASCII (xn--…), para poder revisar cada carácter."
+          }
+        }
+      }
+    },
+    "Write the server’s host name, such as mcp.example.com. An IP address or a name without a dot doesn’t work.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe el nombre del host del servidor, como mcp.example.com. No sirve una dirección IP ni un nombre sin punto."
+          }
+        }
+      }
+    },
+    "Write the server’s URL with https://, such as https://mcp.example.com/mcp.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la URL del servidor con https://, como https://mcp.example.com/mcp."
+          }
+        }
+      }
+    },
+    "Your credential proxy can’t take a new credential right now. Check its row in Development › MCP servers, then try again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy de credenciales no puede recibir una credencial nueva ahora. Revisa su fila en Desarrollo › Servidores MCP y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "Your proxy already uses the profile %@ for another item. Choose another name.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy ya usa el perfil %@ para otro elemento. Elige otro nombre."
+          }
+        }
+      }
+    },
+    "Your vault has no item to use yet. Save the server’s API key as an item, then come back.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu bóveda todavía no tiene un elemento que usar. Guarda la llave de API del servidor como elemento y vuelve."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
