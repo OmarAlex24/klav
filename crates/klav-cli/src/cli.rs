@@ -138,6 +138,28 @@ pub(crate) enum ClientCommand {
     /// Put back the client's settings file as it was before Klav's last
     /// change (from `$KLAV_HOME/client-backups`).
     Restore(ClientRestoreArgs),
+    /// Add, update or remove Klav's marked agent-rules block in a
+    /// repository's `AGENTS.md` or `CLAUDE.md`.
+    Rules(ClientRulesArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ClientRulesArgs {
+    /// Repository root (default: the current directory).
+    #[arg(value_name = "PATH", default_value = ".")]
+    pub(crate) path: PathBuf,
+    /// Instruction file to write: `AGENTS.md`, `CLAUDE.md`, or another path
+    /// inside the repository (relative paths start at the repository root).
+    #[arg(long, value_name = "FILE")]
+    pub(crate) file: Option<String>,
+    /// Show what would change and change nothing.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Remove only Klav's marked block.
+    #[arg(long)]
+    pub(crate) remove: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
 }
 
 /// A client Klav knows.
@@ -251,7 +273,7 @@ pub(crate) enum SkillCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct SkillShowArgs {
-    /// Skill name (`klav`, `klav-migrate`; default: `klav`).
+    /// Skill name (`klav`, `klav-migrate`, `klav-setup`; default: `klav`).
     pub(crate) name: Option<String>,
 }
 

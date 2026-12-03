@@ -1,5 +1,6 @@
 //! `klav skill status | install | update | uninstall | show` (ADR 0033 §6,
-//! E3): the skills this `klav` carries (`klav`, `klav-migrate`) and their
+//! E3): the skills this `klav` carries (`klav`, `klav-migrate`,
+//! `klav-setup`) and their
 //! copies in the clients' skill folders. A copy is Klav's only while it is
 //! what Klav wrote: edited copies are never overwritten and removed ones are
 //! never put back by themselves.
@@ -491,7 +492,7 @@ fn update(ctx: &Ctx, args: &SkillUpdateArgs) -> CliResult<()> {
             .map(|s| s.path.clone())
             .collect()
     };
-    // Newly bundled companion skills (e.g. `klav-migrate`) in folders where
+    // Newly bundled companion skills (e.g. `klav-migrate` or `klav-setup`) in folders where
     // Klav already manages an active skill: install automatically on update
     // when neither recorded (never removed) nor present on disk.
     let companions = if args.keep_mine {

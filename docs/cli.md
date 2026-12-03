@@ -640,6 +640,14 @@ Importa desde otro gestor o un navegador (ADR 0024). Por omisión el destino es
 Personal / General. Primero enseña qué va a pasar (sin valores) y después lo
 hace; `--dry-run` solo enseña.
 
+**La importación real es solo para una persona.** Con `KLAV_AGENT` en el
+entorno, `klav import` sin `--dry-run` se niega con el código 3: un agente
+solo puede correr `klav import <archivo> --dry-run --json`, cuyo JSON lleva
+solamente recuentos, el nombre del formato detectado y avisos sin secretos
+(nunca contraseñas, secretos TOTP, tarjetas, notas, filas, títulos, usuarios,
+bóvedas ni nombres de archivo). La persona corre la importación real en su
+propia terminal o la hace desde la app.
+
 | Origen | Cómo exportar | Archivo |
 |---|---|---|
 | Bitwarden | En la web, Herramientas → Exportar bóveda, formato `.json` (no el «cifrado») | `bitwarden_export_….json` (o `.csv`) |
@@ -1377,24 +1385,34 @@ klav client connect <cliente> [--agent NOMBRE] [--no-skill] [--dry-run] [--yes] 
     [--replace | --adopt] [--expect-sha256 HEX] [--key-store auto|keychain|file] [--json]
 klav client disconnect <cliente> [--keep-skill] [--dry-run] [--yes] [--force] [--json]
 klav client restore <cliente> [--force] [--json]
+klav client rules [RUTA] [--file ARCHIVO] [--dry-run] [--remove] [--json]
 klav client connect <cliente> --mcp PERFIL,… [--proxy-port 8790] [--dry-run] [--yes] \
     [--replace] [--json]
 klav client disconnect <cliente> --mcp [PERFIL,…] [--dry-run] [--yes] [--force] [--json]
 ```
 
-Pone (o quita) la entrada `klav` del servidor MCP y la skill en un cliente
+Pone (o quita) la entrada `klav` del servidor MCP y las skills en un cliente
 de agentes, y registra su agente (ADR
 [0033](decisiones/0033-agentes-desde-la-app-de-mac.md) §1–§5). La app de Mac
 hace lo mismo llamando a estos comandos.
 
 | `<cliente>` | Configuración | Cómo la escribe Klav | Skills |
 |---|---|---|---|
-| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` si está definida), `mcpServers.klav` | solo con `claude mcp add\|remove --scope user`; sin `claude` no escribe y da el comando | `~/.claude/skills/{klav,klav-migrate}/` |
+| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` si está definida), `mcpServers.klav` | solo con `claude mcp add\|remove --scope user`; sin `claude` no escribe y da el comando | `~/.claude/skills/{klav,klav-migrate,klav-setup}/` |
 | `claude-desktop` (macOS) | `~/Library/Application Support/Claude/claude_desktop_config.json`, `mcpServers.klav` | edición del archivo; hay que reiniciar la app | no tiene carpeta: le llega por las descripciones de las herramientas |
-| `codex` | `$CODEX_HOME/config.toml` (`~/.codex/`), `mcp_servers.klav` | `codex mcp add\|remove` si está `codex`; si no, edición del TOML | `~/.agents/skills/{klav,klav-migrate}/` |
-| `cursor` | `~/.cursor/mcp.json`, `mcpServers.klav` con `type: stdio` | edición del archivo | `~/.agents/skills/{klav,klav-migrate}/` |
-| `vscode` | `~/.copilot/mcp-config.json`, `mcpServers.klav` con `type: stdio` | edición del archivo | `~/.agents/skills/{klav,klav-migrate}/` |
-| `antigravity` | `~/.gemini/config/mcp_config.json` (o `~/.gemini/antigravity/mcp_config.json`), `mcpServers.klav` | edición del archivo | `~/.gemini/config/skills/{klav,klav-migrate}/` (también enlazada por T3 Code para sus hilos de Antigravity) |
+| `codex` | `$CODEX_HOME/config.toml` (`~/.codex/`), `mcp_servers.klav` | `codex mcp add\|remove` si está `codex`; si no, edición del TOML | `~/.agents/skills/{klav,klav-migrate,klav-setup}/` |
+| `cursor` | `~/.cursor/mcp.json`, `mcpServers.klav` con `type: stdio` | edición del archivo | `~/.agents/skills/{klav,klav-migrate,klav-setup}/` |
+| `vscode` | `~/.copilot/mcp-config.json`, `mcpServers.klav` con `type: stdio` | edición del archivo | `~/.agents/skills/{klav,klav-migrate,klav-setup}/` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` (o `~/.gemini/antigravity/mcp_config.json`), `mcpServers.klav` | edición del archivo | `~/.gemini/config/skills/{klav,klav-migrate,klav-setup}/` (también enlazada por T3 Code para sus hilos de Antigravity) |
+
+`klav client rules` escribe o actualiza el bloque marcado `<!-- klav:start -->`
+… `<!-- klav:end -->` con las reglas de secretos de Klav en `AGENTS.md` o
+`CLAUDE.md` de un repositorio. `RUTA` puede ser la raíz o una carpeta dentro de
+ella (Klav sube hasta el `.git` más cercano). Sin `--file` elige `AGENTS.md` si
+existe, después `CLAUDE.md`, y crea `AGENTS.md` si no hay ninguno; `--file`
+también acepta otra ruta dentro del repositorio. Nunca toca lo que está fuera
+de las marcas, no hace nada si el bloque ya es el actual, `--dry-run` no
+escribe y `--remove` quita solo el bloque. Una ruta o un enlace que salga del repositorio se rechaza.
 
 - **`list`** no cambia nada. Por cliente dice si está instalado, dónde está
   su configuración (y a dónde apunta si es un enlace), cómo se escribe, la
@@ -1613,9 +1631,10 @@ klav skill uninstall [--client CLIENTE… | --dir DIR…] [--skill NOMBRE…] [-
 klav skill show [NOMBRE]
 ```
 
-Las skills [`skill/SKILL.md`](../skill/SKILL.md) (`klav`) y [`skill/klav-migrate/SKILL.md`](../skill/klav-migrate/SKILL.md) (`klav-migrate`) van dentro del binario (ADR
-0033 §6 y E3). `klav` tiene las reglas, no los detalles de cada herramienta: esos
-vienen con `tools/list` y con el `warning` y el `next` de cada respuesta. Su
+Las skills [`skill/SKILL.md`](../skill/SKILL.md) (`klav`), [`skill/klav-migrate/SKILL.md`](../skill/klav-migrate/SKILL.md) (`klav-migrate`) y [`skill/klav-setup/SKILL.md`](../skill/klav-setup/SKILL.md) (`klav-setup`) van dentro del binario (ADR
+0033 §6 y E3). `klav-setup` guía la instalación, la conexión del agente, la
+importación segura de contraseñas y la preparación del repositorio. `klav`
+tiene las reglas, no los detalles de cada herramienta: esos vienen con `tools/list` y con el `warning` y el `next` de cada respuesta. Su
 versión es `metadata.klav-skill-version` en el *frontmatter*, propia de cada
 skill. Van en `<carpeta>/<nombre>/SKILL.md`, con modo 0644.
 
@@ -1634,9 +1653,9 @@ skill. Van en `<carpeta>/<nombre>/SKILL.md`, con modo 0644.
   - `--adopt` registra como de Klav una copia ajena idéntica a una publicada.
   - Claude Desktop no tiene carpeta de skills.
 - `update` reemplaza las copias de Klav sin cambios que son más viejas e
-  instala automáticamente las nuevas skills acompañantes (como `klav-migrate`)
-  en carpetas donde Klav ya administra una skill activa, siempre que no existan
-  ni hayan sido borradas antes.
+  instala automáticamente las nuevas skills acompañantes (como `klav-migrate` o
+  `klav-setup`) en carpetas donde Klav ya administra una skill activa, siempre
+  que no existan ni hayan sido borradas antes.
   - Una editada no se toca. `--keep-mine` deja de señalarla hasta que haya
     una skill más nueva.
   - Una borrada no vuelve sola: solo con `install`.

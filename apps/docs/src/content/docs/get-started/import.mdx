@@ -75,6 +75,8 @@ Delete the export files now (and empty the trash): they hold your passwords in p
 
 If `klavd` is locked or not running, `klav` asks for your master password first.
 
+The real import is human-only. An agent may run `klav import <file> --dry-run --json` to preview counts, the detected format and non-secret warnings; that JSON contains no passwords, TOTP secrets, card numbers, note text, rows, titles, usernames, vaults or file names. When `KLAV_AGENT` is set, `klav import` without `--dry-run` refuses. Run the real import yourself in your own terminal, or use the extension or iPhone app.
+
 - **The format is detected from the content.** `--from` (`bitwarden`, `1password`, `google`, `chrome`, `edge`, `brave`, `firefox`, `safari` or `csv`) is a hint: if the file doesn't look like that source, the import fails and says what it looks like.
 - **Several files at once** are imported together, for example all the QR codes of one Google Authenticator export: `klav import qr-1.png qr-2.png`.
 - **Google Authenticator links** never go on the command line, because they hold the secrets. Paste them on standard input, one per line, and finish with Ctrl-D:

@@ -1,5 +1,5 @@
 //! The Klav skills (ADR 0033 §6, E3): `skill/SKILL.md` and companion
-//! skills (`skill/klav-migrate/SKILL.md`) built into the binary, their
+//! skills (`skill/klav-migrate/SKILL.md`, `skill/klav-setup/SKILL.md`) built into the binary, their
 //! versions, and the copies Klav installs in the skill folders of agent
 //! clients.
 //!
@@ -22,10 +22,15 @@ pub(crate) const SKILL: &str = include_str!("../../../skill/SKILL.md");
 /// The companion migration skill this binary installs (`klav-migrate/SKILL.md`).
 pub(crate) const MIGRATE_SKILL: &str = include_str!("../../../skill/klav-migrate/SKILL.md");
 
+/// The companion onboarding skill this binary installs (`klav-setup/SKILL.md`).
+pub(crate) const SETUP_SKILL: &str = include_str!("../../../skill/klav-setup/SKILL.md");
+
 /// Name of the primary skill, and of its folder.
 pub(crate) const NAME: &str = "klav";
 /// Name of the companion migration skill, and of its folder.
 pub(crate) const MIGRATE_NAME: &str = "klav-migrate";
+/// Name of the companion onboarding skill, and of its folder.
+pub(crate) const SETUP_NAME: &str = "klav-setup";
 /// File name inside a skill folder.
 pub(crate) const FILE: &str = "SKILL.md";
 
@@ -149,6 +154,12 @@ const MIGRATE_PUBLISHED: &[(&str, &str)] = &[(
     "7e2d2ef291e11d20ead2c85bf730009a0dff7497d13bc3ef14883de3dcce6509",
 )];
 
+/// Every skill Klav published as `name: klav-setup`, oldest first.
+const SETUP_PUBLISHED: &[(&str, &str)] = &[(
+    "0.1.0",
+    "f199c214be9d8be6ed92ea0fb045fea32852c64c36e9a41fce8f86321b4e49e0",
+)];
+
 /// All skills carried by this binary, primary first.
 pub(crate) const BUNDLED: &[BundledSkill] = &[
     BundledSkill {
@@ -160,6 +171,11 @@ pub(crate) const BUNDLED: &[BundledSkill] = &[
         name: MIGRATE_NAME,
         content: MIGRATE_SKILL,
         published: MIGRATE_PUBLISHED,
+    },
+    BundledSkill {
+        name: SETUP_NAME,
+        content: SETUP_SKILL,
+        published: SETUP_PUBLISHED,
     },
 ];
 

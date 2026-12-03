@@ -122,6 +122,7 @@ impl Device {
             .env("KLAV_NO_TOUCH_ID", "1")
             .env_remove("KLAV_NO_DAEMON")
             .env_remove("KLAV_SERVER")
+            .env_remove("KLAV_AGENT")
             // No test may reach the real server by forgetting --server
             // (ADR 0028 §2).
             .env("KLAV_NO_DEFAULT_SERVER", "1")
@@ -140,10 +141,22 @@ impl Device {
 
     /// Like [`Device::run`], in the directory `dir`.
     pub fn run_in(&self, dir: Option<&Path>, args: &[&str], stdin: &str) -> Run {
+        self.run_in_with(dir, args, stdin, |_| {})
+    }
+
+    /// Like [`Device::run_in`], with `tweak` applied to the command last.
+    pub fn run_in_with(
+        &self,
+        dir: Option<&Path>,
+        args: &[&str],
+        stdin: &str,
+        tweak: impl FnOnce(&mut Command),
+    ) -> Run {
         let mut cmd = self.command();
         if let Some(dir) = dir {
             cmd.current_dir(dir);
         }
+        tweak(&mut cmd);
         let mut child = cmd.args(args).spawn().expect("spawn klav");
         // A command that exits without reading its input closes the pipe
         // first: not a failure of the test, which checks the result below.
