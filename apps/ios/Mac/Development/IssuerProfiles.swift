@@ -87,7 +87,7 @@ struct IssuerTarget: Equatable {
 
     init(_ info: CredentialProxyInfo) {
         if info.mode == .klav {
-            proxy = String(localized: "Klav Cloud")
+            proxy = String(localized: "Klav Cloud Sentinel")
             hostedURL = info.hosted.channel.flatMap { $0.isEmpty ? nil : $0 }
             suggestedURL = ""
         } else {
@@ -137,6 +137,14 @@ struct IssuerDraft: Equatable {
     }
 
     /// A new issuer: no profiles yet, `klav-client`'s default limits.
+    /// «Up to 3 at once, each for at most 8 h»: an issuer's two limits, in
+    /// its review and in Sentinel › Proxy & issuers.
+    static func limits(maxLive: UInt32, maxTtlSecs: UInt64) -> String {
+        let hours = maxTtlSecs / 3_600
+        let ttl = maxTtlSecs % 3_600 == 0 ? "\(hours) h" : "\((maxTtlSecs + 59) / 60) min"
+        return String(localized: "Up to \(Int64(maxLive)) at once, each for at most \(ttl)")
+    }
+
     static func new(url: String) -> IssuerDraft {
         IssuerDraft(profiles: [], maxTtlSecs: 8 * 3_600, maxLive: 3, url: url)
     }
@@ -335,10 +343,10 @@ struct IssuerProfilesSheet: View {
                 .font(.ui(13)).foregroundStyle(Palette.tinta)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                SmallAction(title: "Open Sandboxes", filled: true) {
+                SmallAction(title: "Open Proxy & issuers", filled: true) {
                     dismiss()
                     model.openAgent = nil
-                    model.section = .sandboxes
+                    model.section = .proxies
                 }
                 SmallAction(title: "Close") { dismiss() }
             }
@@ -351,14 +359,14 @@ struct IssuerProfilesSheet: View {
     private var noticeText: String {
         switch plan {
         case .noProfiles(let proxy):
-            return String(localized: "\(proxy) holds no profiles yet. Share a credential with it in Development › Sandboxes, then choose which ones this agent’s sandboxes may use.")
+            return String(localized: "\(proxy) holds no profiles yet. Share a credential with it in Sentinel › Proxy & issuers, then choose which ones this agent’s sandboxes may use.")
         case .cloudUnverified:
-            return String(localized: "Klav Cloud’s proxy isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Development › Sandboxes.")
+            return String(localized: "Klav Cloud Sentinel isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Sentinel › Proxy & issuers.")
         default:
             if model.credentialProxy == nil, let why = model.cloudProxyProblem {
                 return String(localized: "Klav couldn’t read the account’s credential proxy: \(why)")
             }
-            return String(localized: "This account has no credential proxy yet. Set up Klav Cloud or your own klav-proxy in Development › Sandboxes, then choose which profiles this agent’s sandboxes may use.")
+            return String(localized: "This account has no credential proxy yet. Set up Klav Cloud Sentinel or your own klav-proxy in Sentinel › Proxy & issuers, then choose which profiles this agent’s sandboxes may use.")
         }
     }
 
@@ -513,9 +521,7 @@ struct IssuerProfilesSheet: View {
     }
 
     private func ttlAndLive(_ shown: ProxyIssuerPreviewInfo) -> String {
-        let hours = shown.maxTtlSecs / 3_600
-        let ttl = shown.maxTtlSecs % 3_600 == 0 ? "\(hours) h" : "\((shown.maxTtlSecs + 59) / 60) min"
-        return String(localized: "Up to \(Int64(shown.maxLive)) at once, each for at most \(ttl)")
+        IssuerDraft.limits(maxLive: shown.maxLive, maxTtlSecs: shown.maxTtlSecs)
     }
 
     private func review() async {

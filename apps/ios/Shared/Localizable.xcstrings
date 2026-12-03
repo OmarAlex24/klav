@@ -1554,12 +1554,12 @@
         }
       }
     },
-    "A copy that isn’t Klav’s, or that you edited, is left as it is. Choose what to do with it in Development › Clients.": {
+    "A copy that isn’t Klav’s, or that you edited, is left as it is. Choose what to do with it in Agents › Connect apps.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Una copia que no es de Klav, o que editaste, se queda como está. Decide qué hacer con ella en Desarrollo › Clientes."
+            "value": "Una copia que no es de Klav, o que editaste, se queda como está. Decide qué hacer con ella en Agentes › Conectar apps."
           }
         }
       }
@@ -1630,6 +1630,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Un comodín le entrega el token a cualquier nombre un nivel por debajo. Si alguien más puede conseguir uno de esos nombres, como una app en un dominio compartido, el token le llega. Usa hosts exactos salvo que ahí solo vivan los servidores del propio proveedor."
+          }
+        }
+      }
+    },
+    "All": {
+      "comment": "Tabs and chips over a list: every item of the kinds shown",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todo"
           }
         }
       }
@@ -1714,6 +1725,17 @@
         }
       }
     },
+    "Connect apps": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3): Agents › Connect apps, the agent clients with Klav’s MCP entry and the skill",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar apps"
+          }
+        }
+      }
+    },
     "Copy the API key": {
       "localizations": {
         "es": {
@@ -1744,12 +1766,34 @@
         }
       }
     },
+    "Development and Agents appear in the sidebar on their own once you keep an API key, connect an agent or set up Sentinel. Turn this on to see them from the start.": {
+      "comment": "Settings › This Mac (ADR 0055 §3.1)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desarrollo y Agentes aparecen solos en la barra lateral en cuanto guardas una llave de API, conectas un agente o configuras Sentinel. Actívalo para verlos desde el principio."
+          }
+        }
+      }
+    },
     "Fills a bearer profile for your gateway; type its host next.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Rellena un perfil con bearer para tu pasarela; después escribe su host."
+          }
+        }
+      }
+    },
+    "Keys & environments": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3): API keys, databases, environments and SSH keys in one row",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Llaves y entornos"
           }
         }
       }
@@ -1979,6 +2023,28 @@
         }
       }
     },
+    "More": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3): folds cards, secure notes, addresses and files",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más"
+          }
+        }
+      }
+    },
+    "More kinds": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3): VoiceOver label of «More»",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más tipos"
+          }
+        }
+      }
+    },
     "Name the header the value goes in.": {
       "localizations": {
         "es": {
@@ -2005,6 +2071,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ponle al perfil un nombre en minúsculas, con dígitos y guiones, que empiece por una letra."
+          }
+        }
+      }
+    },
+    "No agent may start sandboxes through this proxy yet. An agent’s page lets one, once the proxy holds a profile.": {
+      "comment": "Sentinel › Proxy & issuers (ADR 0055 §3.2)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía ningún agente puede iniciar sandboxes con este proxy. Cuando el proxy tenga un perfil, la ficha de un agente te deja permitírselo."
+          }
+        }
+      }
+    },
+    "No credential proxy yet, so no sandbox can use your API keys.": {
+      "comment": "Sentinel › Sandboxes (ADR 0055 §3.2)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay proxy de credenciales, así que ningún sandbox puede usar tus llaves de API."
           }
         }
       }
@@ -2110,6 +2198,17 @@
         }
       }
     },
+    "Proxy & issuers": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3): Sentinel › Proxy & issuers",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy y emisores"
+          }
+        }
+      }
+    },
     "Sandboxes of %@ use the existing “%@”; it doesn’t change.": {
       "localizations": {
         "es": {
@@ -2136,6 +2235,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guardado en Klav. «%1$@» ya puede usar «%2$@»."
+          }
+        }
+      }
+    },
+    "Search keys and environments": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar en llaves y entornos"
+          }
+        }
+      }
+    },
+    "Sentinel": {
+      "comment": "Mac sidebar and its panes (ADR 0055 §3): the layer outside your devices that uses shared credentials. A name, not translated",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel"
+          }
+        }
+      }
+    },
+    "Set up a proxy": {
+      "comment": "Sentinel › Sandboxes (ADR 0055 §3.2)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurar un proxy"
+          }
+        }
+      }
+    },
+    "Show developer & agent sections": {
+      "comment": "Settings › This Mac (ADR 0055 §3.1)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar las secciones de desarrollo y de agentes"
           }
         }
       }
@@ -2186,6 +2329,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Apagar las solicitudes de secretos de estos sandboxes"
+          }
+        }
+      }
+    },
+    "Up to %lld at once, each for at most %@": {
+      "comment": "An issuer's limits (ADR 0036 §4): how many live sandboxes, and how long each",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hasta %lld a la vez, cada uno por %@ como máximo"
           }
         }
       }
@@ -2421,12 +2575,12 @@
         }
       }
     },
-    "This is the credential proxy’s grant. Share credentials with it from Development › Sandboxes; the terminal changes the rest.": {
+    "This is the credential proxy’s grant. Share credentials with it from Sentinel › Proxy & issuers; the terminal changes the rest.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Es el grant del proxy de credenciales. Compártele credenciales desde Desarrollo › Sandboxes; lo demás se cambia desde la terminal."
+            "value": "Es el grant del proxy de credenciales. Compártele credenciales desde Sentinel › Proxy y emisores; lo demás se cambia desde la terminal."
           }
         }
       }
@@ -2563,12 +2717,12 @@
         }
       }
     },
-    "With “%@”, Klav Cloud’s proxy. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.": {
+    "With “%@”, Klav Cloud Sentinel. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Con «%@», el proxy de Klav Cloud. Los sandboxes llaman a través de él y el valor nunca entra en ellos. Klav vuelve a comprobar la atestación del enclave antes de compartir nada."
+            "value": "Con «%@», en Klav Cloud Sentinel. Los sandboxes llaman a través de él y el valor nunca entra en ellos. Klav vuelve a comprobar la atestación del enclave antes de compartir nada."
           }
         }
       }
@@ -5032,12 +5186,12 @@
         }
       }
     },
-    "Connect Claude Code, Codex or Cursor in Clients, and approve it here with Touch ID. For anything else, in the agent’s terminal: klav agent register --name <name>": {
+    "Connect Claude Code, Codex or Cursor in Connect apps, and approve it here with Touch ID. For anything else, in the agent’s terminal: klav agent register --name <name>": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Conecta Claude Code, Codex o Cursor en Clientes y apruébalo aquí con Touch ID. Para cualquier otro, en la terminal del agente: klav agent register --name <nombre>"
+            "value": "Conecta Claude Code, Codex o Cursor en Conectar apps y apruébalo aquí con Touch ID. Para cualquier otro, en la terminal del agente: klav agent register --name <nombre>"
           }
         }
       }
@@ -8181,72 +8335,62 @@
         }
       }
     },
-    "Klav Cloud": {
+    "Klav Cloud Sentinel": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav Cloud"
+            "value": "Klav Cloud Sentinel"
           }
         }
       }
     },
-    "Klav Cloud can run your credential proxy in an attested enclave, so sandboxes keep working while your devices are off.": {
+    "Klav Cloud Sentinel can run your credential proxy in an attested enclave, so sandboxes keep working while your devices are off.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav Cloud puede correr tu proxy de credenciales en un enclave atestado, para que los sandboxes sigan funcionando con tus dispositivos apagados."
+            "value": "Klav Cloud Sentinel puede correr tu proxy de credenciales en un enclave atestado, para que los sandboxes sigan funcionando con tus dispositivos apagados."
           }
         }
       }
     },
-    "Klav Cloud’s proxy": {
+    "Klav Cloud Sentinel’s agent is revoked or gone. Stop using it, or set it up again.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El proxy de Klav Cloud"
+            "value": "El agente de Klav Cloud Sentinel está revocado o ya no existe. Deja de usarlo o vuelve a configurarlo."
           }
         }
       }
     },
-    "Klav Cloud’s proxy agent is revoked or gone. Stop using it, or set it up again.": {
+    "Klav Cloud Sentinel can’t be checked right now. Nothing new is shared with it until it can.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El agente del proxy de Klav Cloud está revocado o ya no existe. Deja de usarlo o vuelve a configurarlo."
+            "value": "Ahora no se puede comprobar Klav Cloud Sentinel. No se le comparte nada nuevo hasta que se pueda."
           }
         }
       }
     },
-    "Klav Cloud’s proxy can’t be checked right now. Nothing new is shared with it until it can.": {
+    "Klav Cloud Sentinel couldn’t be verified. Klav won’t share new credentials with it.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ahora no se puede comprobar el proxy de Klav Cloud. No se le comparte nada nuevo hasta que se pueda."
+            "value": "No se pudo verificar Klav Cloud Sentinel. Klav no le compartirá credenciales nuevas."
           }
         }
       }
     },
-    "Klav Cloud’s proxy couldn’t be verified. Klav won’t share new credentials with it.": {
+    "Klav Cloud Sentinel lost its keys. Set it up again to keep using your credentials from sandboxes.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudo verificar el proxy de Klav Cloud. Klav no le compartirá credenciales nuevas."
-          }
-        }
-      }
-    },
-    "Klav Cloud’s proxy lost its keys. Set it up again to keep using your credentials from sandboxes.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El proxy de Klav Cloud perdió sus llaves. Vuelve a configurarlo para seguir usando tus credenciales desde los sandboxes."
+            "value": "Klav Cloud Sentinel perdió sus llaves. Vuelve a configurarlo para seguir usando tus credenciales desde los sandboxes."
           }
         }
       }
@@ -11155,12 +11299,12 @@
         }
       }
     },
-    "Open Clients": {
+    "Connect an app": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abrir Clientes"
+            "value": "Conectar una app"
           }
         }
       }
@@ -13295,12 +13439,12 @@
         }
       }
     },
-    "Running on this Mac for its local agents, at 127.0.0.1:%@. Sandboxes use Klav Cloud’s proxy.": {
+    "Running on this Mac for its local agents, at 127.0.0.1:%@. Sandboxes use Klav Cloud Sentinel.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Funciona en este Mac para sus agentes locales, en 127.0.0.1:%@. Los sandboxes usan el proxy de Klav Cloud."
+            "value": "Funciona en este Mac para sus agentes locales, en 127.0.0.1:%@. Los sandboxes usan Klav Cloud Sentinel."
           }
         }
       }
@@ -13367,12 +13511,12 @@
         }
       }
     },
-    "Set Klav Cloud’s proxy up again and move your credentials to it": {
+    "Set Klav Cloud Sentinel up again and move your credentials to it": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Volver a configurar el proxy de Klav Cloud y pasarle tus credenciales"
+            "value": "Volver a configurar Klav Cloud Sentinel y pasarle tus credenciales"
           }
         }
       }
@@ -14806,12 +14950,12 @@
         }
       }
     },
-    "Starts sandboxes via Klav Cloud": {
+    "Starts sandboxes via Klav Cloud Sentinel": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Inicia sandboxes en Klav Cloud"
+            "value": "Inicia sandboxes en Klav Cloud Sentinel"
           }
         }
       }
@@ -14857,12 +15001,12 @@
         }
       }
     },
-    "Stop using Klav Cloud’s proxy and change the keys of what it held": {
+    "Stop using Klav Cloud Sentinel and change the keys of what it held": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dejar de usar el proxy de Klav Cloud y cambiar las llaves de lo que tenía"
+            "value": "Dejar de usar Klav Cloud Sentinel y cambiar las llaves de lo que tenía"
           }
         }
       }
@@ -16437,12 +16581,12 @@
         }
       }
     },
-    "This version of Klav can’t check Klav Cloud’s proxy. Update Klav.": {
+    "This version of Klav can’t check Klav Cloud Sentinel. Update Klav.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta versión de Klav no puede comprobar el proxy de Klav Cloud. Actualiza Klav."
+            "value": "Esta versión de Klav no puede comprobar Klav Cloud Sentinel. Actualiza Klav."
           }
         }
       }
@@ -17130,22 +17274,22 @@
         }
       }
     },
-    "Use Klav Cloud Proxy": {
+    "Use Klav Cloud Sentinel": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Usar el proxy de Klav Cloud"
+            "value": "Usar Klav Cloud Sentinel"
           }
         }
       }
     },
-    "Use Klav Cloud’s proxy as your credential proxy": {
+    "Use Klav Cloud Sentinel as your credential proxy": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Usar el proxy de Klav Cloud como tu proxy de credenciales"
+            "value": "Usar Klav Cloud Sentinel como tu proxy de credenciales"
           }
         }
       }
@@ -17977,12 +18121,12 @@
         }
       }
     },
-    "Your account isn’t entitled to Klav Cloud’s proxy any more, so it serves nothing for you.": {
+    "Your account isn’t entitled to Klav Cloud Sentinel any more, so it serves nothing for you.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tu cuenta ya no tiene acceso al proxy de Klav Cloud, así que no te atiende."
+            "value": "Tu cuenta ya no tiene acceso a Klav Cloud Sentinel, así que no te atiende."
           }
         }
       }
@@ -17997,12 +18141,12 @@
         }
       }
     },
-    "Your devices check the enclave’s attestation before anything is shared. Sandboxes then use Klav Cloud’s proxy; your own proxy keeps its credentials and keeps serving the local agents of the machine it runs on.": {
+    "Your devices check the enclave’s attestation before anything is shared. Sandboxes then use Klav Cloud Sentinel; your own proxy keeps its credentials and keeps serving the local agents of the machine it runs on.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tus dispositivos comprueban la atestación del enclave antes de compartir nada. Desde entonces los sandboxes usan el proxy de Klav Cloud; tu propio proxy conserva sus credenciales y sigue atendiendo a los agentes locales de la máquina donde corre."
+            "value": "Tus dispositivos comprueban la atestación del enclave antes de compartir nada. Desde entonces los sandboxes usan Klav Cloud Sentinel; tu propio proxy conserva sus credenciales y sigue atendiendo a los agentes locales de la máquina donde corre."
           }
         }
       }
@@ -18013,6 +18157,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu proxy solo deja pasar las herramientas que estas reglas permiten, te pregunta por las que lo piden y oculta el resto de la lista de cada cliente. Para cambiar las reglas, vuelve a correr klav proxy grant; para añadir un cliente, klav client connect."
+          }
+        }
+      }
+    },
+    "Your vault stays end-to-end encrypted on your devices; Sentinel, Klav Cloud’s attested enclave or your own klav-proxy, uses only the credentials you share with it, so sandboxes and remote MCP servers never hold them.": {
+      "comment": "Sentinel › Proxy & issuers (ADR 0055 §2)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu bóveda sigue cifrada de extremo a extremo en tus dispositivos; Sentinel, el enclave atestado de Klav Cloud o tu propio klav-proxy, usa solo las credenciales que le compartes, así que los sandboxes y los servidores MCP remotos nunca las tienen."
           }
         }
       }
@@ -20852,13 +21007,13 @@
         }
       }
     },
-    "Connect an agent client in Clients, or set up a credential proxy so sandboxes can use your API keys without holding them.": {
+    "Connect an agent client in Agents › Connect apps, or set up a credential proxy so sandboxes can use your API keys without holding them.": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Conecta un cliente de agentes en Clientes, o configura un proxy de credenciales para que los sandboxes usen tus llaves de API sin tenerlas."
+            "value": "Conecta un cliente de agentes en Agentes › Conectar apps, o configura un proxy de credenciales para que los sandboxes usen tus llaves de API sin tenerlas."
           }
         }
       }
@@ -21281,13 +21436,13 @@
         }
       }
     },
-    "Sandboxes reach your API keys only through a credential proxy: Klav Cloud’s, or your own klav-proxy. The proxy holds the key, and a sandbox gets a one-time credential that stops working when it ends.": {
+    "Sandboxes reach your API keys only through a credential proxy: Klav Cloud Sentinel, or your own klav-proxy. The proxy holds the key, and a sandbox gets a one-time credential that stops working when it ends.": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los sandboxes llegan a tus llaves de API solo por un proxy de credenciales: el de Klav Cloud o tu propio klav-proxy. El proxy guarda la llave, y el sandbox recibe una credencial de un solo uso que deja de servir cuando termina."
+            "value": "Los sandboxes llegan a tus llaves de API solo por un proxy de credenciales: Klav Cloud Sentinel o tu propio klav-proxy. El proxy guarda la llave, y el sandbox recibe una credencial de un solo uso que deja de servir cuando termina."
           }
         }
       }
@@ -22337,22 +22492,22 @@
         }
       }
     },
-    "Klav Cloud · attested": {
+    "Klav Cloud Sentinel · attested": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav Cloud · atestado"
+            "value": "Klav Cloud Sentinel · atestado"
           }
         }
       }
     },
-    "Klav Cloud · not verified": {
+    "Klav Cloud Sentinel · not verified": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav Cloud · sin verificar"
+            "value": "Klav Cloud Sentinel · sin verificar"
           }
         }
       }
@@ -22940,12 +23095,12 @@
         }
       }
     },
-    "MCP servers go through your credential proxy. Set one up first: use Klav Cloud’s, or run klav proxy use own.": {
+    "MCP servers go through your credential proxy. Set one up first: use Klav Cloud Sentinel, or run klav proxy use own.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los servidores MCP pasan por tu proxy de credenciales. Configura uno primero: usa el de Klav Cloud o ejecuta klav proxy use own."
+            "value": "Los servidores MCP pasan por tu proxy de credenciales. Configura uno primero: usa Klav Cloud Sentinel o ejecuta klav proxy use own."
           }
         }
       }
@@ -23040,12 +23195,12 @@
         }
       }
     },
-    "Through “%@”, Klav Cloud’s proxy. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them. Klav checks the enclave’s attestation again before anything is shared.": {
+    "Through “%@”, Klav Cloud Sentinel. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them. Klav checks the enclave’s attestation again before anything is shared.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "A través de «%@», el proxy de Klav Cloud. Los agentes de este Mac y de tus sandboxes llegan al servidor por él, y la llave nunca entra en ellos. Klav vuelve a comprobar la atestación del enclave antes de compartir nada."
+            "value": "A través de «%@», en Klav Cloud Sentinel. Los agentes de este Mac y de tus sandboxes llegan al servidor por él, y la llave nunca entra en ellos. Klav vuelve a comprobar la atestación del enclave antes de compartir nada."
           }
         }
       }
@@ -23140,12 +23295,12 @@
         }
       }
     },
-    "Your credential proxy can’t take a new credential right now. Check its row in Development › MCP servers, then try again.": {
+    "Your credential proxy can’t take a new credential right now. Check it in Sentinel › Proxy & issuers, then try again.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tu proxy de credenciales no puede recibir una credencial nueva ahora. Revisa su fila en Desarrollo › Servidores MCP y vuelve a intentarlo."
+            "value": "Tu proxy de credenciales no puede recibir una credencial nueva ahora. Revísalo en Sentinel › Proxy y emisores y vuelve a intentarlo."
           }
         }
       }
@@ -23280,32 +23435,32 @@
         }
       }
     },
-    "Open Sandboxes": {
+    "Open Proxy & issuers": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abrir Sandboxes"
+            "value": "Abrir Proxy y emisores"
           }
         }
       }
     },
-    "%@ holds no profiles yet. Share a credential with it in Development › Sandboxes, then choose which ones this agent’s sandboxes may use.": {
+    "%@ holds no profiles yet. Share a credential with it in Sentinel › Proxy & issuers, then choose which ones this agent’s sandboxes may use.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ todavía no tiene perfiles. Compártele una credencial en Desarrollo › Sandboxes y después elige cuáles pueden usar los sandboxes de este agente."
+            "value": "%@ todavía no tiene perfiles. Compártele una credencial en Sentinel › Proxy y emisores y después elige cuáles pueden usar los sandboxes de este agente."
           }
         }
       }
     },
-    "Klav Cloud’s proxy isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Development › Sandboxes.": {
+    "Klav Cloud Sentinel isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Sentinel › Proxy & issuers.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ahora mismo el proxy de Klav Cloud no está verificado, así que Klav no puede firmar su dirección para este agente. Revísalo en Desarrollo › Sandboxes."
+            "value": "Ahora mismo Klav Cloud Sentinel no está verificado, así que Klav no puede firmar su dirección para este agente. Revísalo en Sentinel › Proxy y emisores."
           }
         }
       }
@@ -23320,12 +23475,12 @@
         }
       }
     },
-    "This account has no credential proxy yet. Set up Klav Cloud or your own klav-proxy in Development › Sandboxes, then choose which profiles this agent’s sandboxes may use.": {
+    "This account has no credential proxy yet. Set up Klav Cloud Sentinel or your own klav-proxy in Sentinel › Proxy & issuers, then choose which profiles this agent’s sandboxes may use.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta cuenta todavía no tiene proxy de credenciales. Configura Klav Cloud o tu propio klav-proxy en Desarrollo › Sandboxes y después elige qué perfiles pueden usar los sandboxes de este agente."
+            "value": "Esta cuenta todavía no tiene proxy de credenciales. Configura Klav Cloud Sentinel o tu propio klav-proxy en Sentinel › Proxy y emisores y después elige qué perfiles pueden usar los sandboxes de este agente."
           }
         }
       }

@@ -168,7 +168,7 @@ struct AgentsStep: View {
             }
             .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
             if report.copies.contains(where: { $0.action == "leave" }) {
-                Text("A copy that isn’t Klav’s, or that you edited, is left as it is. Choose what to do with it in Development › Clients.")
+                Text("A copy that isn’t Klav’s, or that you edited, is left as it is. Choose what to do with it in Agents › Connect apps.")
                     .font(.ui(12)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
             }

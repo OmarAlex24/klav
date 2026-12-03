@@ -196,9 +196,12 @@ struct KlavCommands: Commands {
             .keyboardShortcut("e", modifiers: [.command])
             .disabled(!model.canChangeItems || model.sheetOpen || model.selectedItem == nil || !model.section.isVault)
         }
+        // The numbers never moved (ADR 0055 §3.3): a hidden group shows
+        // while one of its rows is chosen, so each works on any vault.
         CommandMenu("Go") {
             Button("All items") { model.section = .vault(.all) }
                 .keyboardShortcut("1", modifiers: [.command])
+            Button("Keys & environments") { model.section = .vault(.developer) }
             // After the deletion only the vault is left (D-C).
             Group {
                 Button("Requests") { model.section = .requests }
@@ -209,9 +212,9 @@ struct KlavCommands: Commands {
                     .keyboardShortcut("4", modifiers: [.command])
                 Button("Activity") { model.section = .activity }
                     .keyboardShortcut("5", modifiers: [.command])
-                Button("Clients") { model.section = .clients }
+                Button("Connect apps") { model.section = .clients }
                     .keyboardShortcut("6", modifiers: [.command])
-                Button("Sandboxes") { model.section = .sandboxes }
+                Button("Sentinel") { model.section = .sandboxes }
                     .keyboardShortcut("7", modifiers: [.command])
                 Button("MCP servers") { model.section = .mcpServers }
                     .keyboardShortcut("8", modifiers: [.command])

@@ -511,7 +511,7 @@ struct ShareCredentialSheet: View {
     private var intro: String {
         let name = AgentText.line(proxy?.agentName ?? "", max: 64)
         return proxy?.mode == .klav
-            ? String(localized: "With “\(name)”, Klav Cloud’s proxy. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.")
+            ? String(localized: "With “\(name)”, Klav Cloud Sentinel. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.")
             : String(localized: "With “\(name)”, your credential proxy. Sandboxes call through it, and the value never enters them.")
     }
 

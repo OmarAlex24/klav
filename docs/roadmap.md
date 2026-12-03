@@ -624,6 +624,17 @@ Omar lo aceptó el 2026-12-02 con la opción recomendada en cada pregunta: un ti
 - [x] Capa 4 (`klav-ffi`, Mac e iOS): filtro, editor con auto-parseo al pegar y la tarjeta con `env_link` (#113)
 - [x] Capa 5 (extensión y documentación): pestaña «Bases de datos», nombres de campos y tipo en inglés y español, nunca en el autollenado (T313), y en la tarjeta de solicitud de secreto el `env_link` con entorno y variable editables, desmarcado con aviso en un entorno protegido (T314), marcado en uno sin proteger solo en el proyecto propuesto y recalculado al cambiar de proyecto; página de la extensión en `apps/docs`
 
+### La bóveda y Sentinel, y una app de Mac más tranquila (aceptado, ADR [0055](decisiones/0055-vault-and-sentinel-architecture.md))
+
+Omar lo decidió el 2026-12-03: la bóveda (de extremo a extremo, en los dispositivos de la persona) y Sentinel (la única capa fuera de ellos que descifra una credencial compartida, en tránsito: Klav Cloud Sentinel en un enclave Nitro atestado o un `klav-proxy` propio); Klav Cloud son Sync y Sentinel; y la app de Mac con la bóveda personal primero y lo de desarrollo y agentes cuando hace falta.
+
+- [x] Capa 1 (documentos y app de Mac): ADR 0055, índice, glosarios y documentación; la barra lateral con «Más», Salud de la bóveda arriba, «Llaves y entornos» con pestañas, los grupos Desarrollo y Agentes que aparecen solos o con «Mostrar las secciones de desarrollo y de agentes», Agentes y Sentinel como paneles con pestañas (Sentinel › Proxy y emisores nuevo), los atajos ⌘1–⌘9 sin cambiar y «Klav Cloud Sentinel» en lugar de «Klav Cloud» para el enclave; sin cambios en `crates/`
+- [ ] Capa 2: importar desde otro gestor de contraseñas en la app de Mac
+- [ ] Capa 3: la papelera y restaurar en la app de Mac
+- [ ] Capa 4: crear una bóveda o un proyecto en la app de Mac
+- [ ] Capa 5: adjuntos en la app de Mac
+- [ ] Capa 6: configurar Sentinel desde la app de Mac (antes, su ADR o enmienda)
+
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.
 - [ ] ADR que conecte a los agentes personales en la nube (Muse, Grok Bot, Dots) con Klav sin que vean los valores

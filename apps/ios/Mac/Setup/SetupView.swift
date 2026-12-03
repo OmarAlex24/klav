@@ -20,6 +20,8 @@ struct SetupView: View {
     /// «Connect the browsers» while the command line let the development
     /// extension in: keep it or remove it (T122).
     @State private var confirmDev = false
+    /// «Show developer & agent sections» (ADR 0055 §3.1).
+    @AppStorage(DeveloperMode.key) private var developerMode = false
 
     var body: some View {
         ScrollView {
@@ -29,6 +31,7 @@ struct SetupView: View {
                         notices
                         steps
                         openAtLogin.padding(.top, 24)
+                        developerSections.padding(.top, 20)
                         Button("Uninstall Klav from this Mac…") { uninstalling = true }
                             .buttonStyle(SecondaryButtonStyle(compact: true, danger: true, block: false))
                             .padding(.top, 24)
@@ -461,6 +464,23 @@ struct SetupView: View {
             }
             if let problem = installer.problems[.login] { Notice(text: problem) }
         }
+    }
+
+    /// «Show developer & agent sections» (Settings only, ADR 0055 §3.1):
+    /// off by default. Development and Agents show on their own once there
+    /// is something in them; on, they show on an empty vault too. It only
+    /// adds rows to this Mac's window: no data, grant or permission
+    /// changes, and Requests shows either way.
+    private var developerSections: some View {
+        Toggle(isOn: $developerMode) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Show developer & agent sections").font(.ui(13.5)).foregroundStyle(Palette.tinta)
+                Text("Development and Agents appear in the sidebar on their own once you keep an API key, connect an agent or set up Sentinel. Turn this on to see them from the start.")
+                    .font(.ui(12)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(SquareToggleStyle())
     }
 
     /// «Development extension» (T122): off by default, its risk in view

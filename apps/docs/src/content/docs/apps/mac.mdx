@@ -27,13 +27,15 @@ When Klav is locked, the panel offers "Unlock with Touch ID", or a master passwo
 
 ## The window
 
-The sidebar has:
+The sidebar puts your own vault first:
 
-- "All items", one row per kind of item you have, and your vaults when you have more than one;
-- "Requests", the requests from agents that wait for you;
-- "Development", with "Map", "Agents", "Activity" and "Clients";
-- "Passwords", with "Vault health";
+- "All items", "Logins" (with their passkeys), "One-time codes", and "More" for cards, secure notes, addresses and files when you keep any; then "Vault health", and your vaults when you have more than one;
+- "Requests", the requests from agents that wait for you. It is always there;
+- "Development", once you keep an API key, a database, an environment or an SSH key, or link a repository: "Keys & environments" lists them all, with a tab for each kind, and each linked repository follows;
+- "Agents", once you have an agent or a credential proxy: "Agents", "Sentinel" and "Activity";
 - "This Mac" (⌘,) at the bottom, above your account and "Lock": opens Settings › This Mac and shows a cobalt mark when setup items or an older `klav` want attention.
+
+To see "Development" and "Agents" on a new vault, turn on "Show developer & agent sections" in Settings › This Mac. It only adds them to this Mac's sidebar; a shortcut opens its section either way.
 
 | Shortcut | What it does |
 |---|---|
@@ -42,8 +44,8 @@ The sidebar has:
 | ⌘3 | Agents |
 | ⌘4 | Vault health |
 | ⌘5 | Activity |
-| ⌘6 | Clients |
-| ⌘9 | Map |
+| ⌘6 | Agents › Connect apps |
+| ⌘9 | Sentinel › Map |
 | ⌘F | Search |
 | ⌘N | New item |
 | ⌘E | Edit the open item |
@@ -113,17 +115,17 @@ Click a row to open the item. "Fix my reused passwords" offers one of your agent
 The Mac app is where you decide what your agents may do:
 
 - **Requests** (⌘2) holds agents asking to join, task requests and approvals. Each new request also shows a notification. See [Approvals and tasks](/agents/approvals-and-tasks/).
-- **Development** lists its sections in the order you work: Map, Clients, Agents, Sandboxes, MCP servers and Activity.
-- **Development › Map** (⌘9) draws the whole trust boundary: your vault and encrypted sync server (Klav Cloud Sync at `api.klav.dev`, or your self-hosted server), where credential proxies run — Klav Cloud's attested AWS Nitro Enclave, your own `klav-proxy`, or this Mac's local proxy — configured sandbox issuers and upstream APIs even before a sandbox starts, and what uses them. Click a node to select it: the bar at the bottom explains what that layer holds and what it can never see. Choose "Open" there, or double-click the node, to open its section; type in "Find a node…" to pick one out. The map opens zoomed to fit the whole topology; zoom (⌘−, ⌘=) and "Fit" (⌘0) sit at the right of the legend, below the map.
-- **Development › Clients** (⌘6) connects Klav to Claude Code, Codex, Cursor and other agent clients. See [Connect an agent](/agents/connect-an-agent/).
-- **Development › Agents** (⌘3) pauses, changes or revokes an agent. It groups them: "Waiting for you" on top, with everything you need to decide whether to trust one (the start of its ID, where its signed grant says it runs, and its note, in the agent's words); "Agents" for the CLI agents and MCP clients with access; "Infrastructure" for credential proxies and sandbox issuers, each saying where it runs, such as "Klav Cloud · attested" or "Self-hosted on pve-home"; and "Denied or revoked", folded, except an agent whose revocation still has keys to change. A row shows the start of the ID only when two agents share a name; click it for its page, with the full ID, host and note. See [Pause, change or revoke an agent](/agents/pause-and-revoke/).
-- **Development › Activity** (⌘5) is the activity log. See [The activity log](/agents/activity-log/).
+- **Agents** (⌘3) has two tabs, "Agents" and "Connect apps", and **Sentinel** (⌘7) has a tab for each thing Sentinel serves, ending with "Map". Sentinel is the only part of Klav outside your devices that uses a credential for you: Klav Cloud Sentinel or your own `klav-proxy`, with only the credentials you share with it.
+- **Sentinel › Map** (⌘9) draws the whole trust boundary: your vault and encrypted sync server (Klav Cloud Sync at `api.klav.dev`, or your self-hosted server), where credential proxies run — Klav Cloud Sentinel's attested AWS Nitro Enclave, your own `klav-proxy`, or this Mac's local proxy — configured sandbox issuers and upstream APIs even before a sandbox starts, and what uses them. Click a node to select it: the bar at the bottom explains what that layer holds and what it can never see. Choose "Open" there, or double-click the node, to open its section; type in "Find a node…" to pick one out. The map opens zoomed to fit the whole topology; zoom (⌘−, ⌘=) and "Fit" (⌘0) sit at the right of the legend, below the map.
+- **Agents › Connect apps** (⌘6) connects Klav to Claude Code, Codex, Cursor and other agent clients. See [Connect an agent](/agents/connect-an-agent/).
+- **Agents › Agents** (⌘3) pauses, changes or revokes an agent. It groups them: "Waiting for you" on top, with everything you need to decide whether to trust one (the start of its ID, where its signed grant says it runs, and its note, in the agent's words); "Agents" for the CLI agents and MCP clients with access; "Infrastructure" for credential proxies and sandbox issuers, each saying where it runs, such as "Klav Cloud Sentinel · attested" or "Self-hosted on pve-home"; and "Denied or revoked", folded, except an agent whose revocation still has keys to change. A row shows the start of the ID only when two agents share a name; click it for its page, with the full ID, host and note. See [Pause, change or revoke an agent](/agents/pause-and-revoke/).
+- **Activity** (⌘5) is the activity log. See [The activity log](/agents/activity-log/).
 
 ## Settings
 
 Settings (⌘,) has two tabs:
 
-- **This Mac:** the steps of "Set up this Mac" again (see [Install Klav](/get-started/install/#mac-app)), "Open Klav at login", and "Uninstall Klav from this Mac…", which says what it removes and what it leaves before it does anything.
+- **This Mac:** the steps of "Set up this Mac" again (see [Install Klav](/get-started/install/#mac-app)), "Open Klav at login", "Show developer & agent sections", and "Uninstall Klav from this Mac…", which says what it removes and what it leaves before it does anything.
 
 - **Account:** your account, and "Delete my account".
 

@@ -33,7 +33,7 @@ struct CloudProxySection: View {
     @ViewBuilder
     private func content(_ info: HostedProxyInfo) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Klav Cloud").font(.ui(12, relativeTo: .caption))
+            Text("Klav Cloud Sentinel").font(.ui(12, relativeTo: .caption))
                 .foregroundStyle(info.needsAttention ? Palette.rojo : Palette.gris)
             if let line = CloudProxyWords.headline(info) {
                 Text(verbatim: line).font(.ui(15)).foregroundStyle(Palette.tinta)
@@ -62,7 +62,7 @@ struct CloudProxySection: View {
         VStack(spacing: 8) {
             switch info.state {
             case .notUsed:
-                Button("Use Klav Cloud Proxy") { act(.use) }
+                Button("Use Klav Cloud Sentinel") { act(.use) }
                     .buttonStyle(SecondaryButtonStyle())
             case .verified:
                 Button("Stop using it") { act(.stop) }

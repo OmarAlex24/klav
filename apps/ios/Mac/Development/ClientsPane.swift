@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Development › Clients (ADR 0033 E1, ⌘6): one row per agent client with
-/// Klav's MCP entry and its skill, and below, the Klav skill with every
+/// Agents › Connect apps (ADR 0033 E1; ADR 0055 §3.2, ⌘6): one row per
+/// agent client with Klav's MCP entry and its skill, and below, the Klav
+/// skill with every
 /// copy. Everything comes from the bundle's `klav client` and `klav skill`
 /// (§1); writing always shows the summary first (§3.5).
 struct ClientsPane: View {
@@ -51,7 +52,7 @@ struct ClientsPane: View {
                     }
                     if let skill { skillBlock(skill) }
                 }
-                .frame(maxWidth: 700, alignment: .leading)
+                .frame(maxWidth: 740, alignment: .leading)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)

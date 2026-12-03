@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Development › MCP servers (ADR 0049 §3, §9): the MCP profiles the
+/// Sentinel › MCP servers (ADR 0049 §3, §9): the MCP profiles the
 /// account's proxy holds, each with its endpoint, the URL a client on this
 /// Mac connects to, its tool rules in three lanes (allowed, asks you,
 /// denied) and the local clients that may use it. Above them, the
@@ -40,7 +40,7 @@ struct McpServersPane: View {
                         ProgressView().controlSize(.small).padding(.top, 40).frame(maxWidth: .infinity)
                     }
                 }
-                .frame(maxWidth: 660, alignment: .leading)
+                .frame(maxWidth: 740, alignment: .leading)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,6 +49,12 @@ struct McpServersPane: View {
         }
         .task(id: model.generation) { await load() }
         .task(id: model.generation) { await model.loadLocalProxy() }
+        // «Add MCP server…» needs the account's proxy (`canAdd`); Klav
+        // Cloud Sentinel's row itself is in Proxy & issuers. The enclave
+        // limits attestations: read only while nothing was.
+        .task(id: model.generation) {
+            if model.credentialProxy == nil { await model.loadCloudProxy() }
+        }
         .sheet(isPresented: $model.turningOnMcpGateway) {
             TurnOnGatewaySheet { await load() }
                 .environmentObject(model)
@@ -130,7 +136,6 @@ struct McpServersPane: View {
     private func content(_ info: McpServersInfo) -> some View {
         // Local clients reach these servers only through the proxy on this
         // Mac (ADR 0049 §3.1): whether it runs, and Start or Stop.
-        CloudProxyRow(edge: .bottom)
         if info.proxy != nil {
             LocalProxyRow().padding(.bottom, 20)
         }

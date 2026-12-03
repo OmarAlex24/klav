@@ -6,9 +6,14 @@ import AppKit
 ///
 ///   -KlavAppearance light|dark    the app's appearance
 ///   -KlavOpen main,menu           windows to open at launch
-///   -KlavSection requests|agents|sandboxes|mcp|map|activity|clients|health|vault
-///   -KlavSandboxesView map        Development › Sandboxes on its map
-///   -KlavMcpView map              Development › MCP servers on its map
+///   -KlavSection requests|agents|clients|sentinel|sandboxes|mcp|proxies|map|activity|health|keys|vault
+///                                 the window's section (`Section(launchName:)`):
+///                                 clients is Agents › Connect apps; sandboxes
+///                                 (or sentinel), mcp, proxies and map are
+///                                 Sentinel's tabs; keys is «Keys & environments»
+///   -KlavDeveloperMode YES        «Show developer & agent sections» on
+///   -KlavSandboxesView map        Sentinel › Sandboxes on its map
+///   -KlavMcpView map              Sentinel › MCP servers on its map
 ///   -KlavItem <id>                the item open in the vault
 ///   -KlavSheet uninstall|signIn|signUp   a sheet open in the window
 ///   -KlavSampleRegistration invite|closed   how the sample's server takes
@@ -17,7 +22,7 @@ import AppKit
 ///   -KlavSampleInvite <code>      that code typed in the «Invite code» field,
 ///                                 and the e-mail ana@example.com
 ///   -KlavSampleInviteChecked YES  «Continue» pressed on it
-///   -KlavSheet connect-<client>   the summary of «Connect» in Clients
+///   -KlavSheet connect-<client>   the summary of «Connect» in Agents › Connect apps
 ///   -KlavAdvanced YES             «Advanced options» open in «Set up this Mac»
 ///   -KlavSetupAgents YES          the window stays on «Set up this Mac» for
 ///                                 its «Agents» step
@@ -35,7 +40,7 @@ import AppKit
 ///   -KlavSheet fixReused          «Fix my reused passwords» for release-agent,
 ///                                 in Vault health
 ///   -KlavSampleFix YES            that task running (the sample engine)
-///   -KlavAgent <id>               that agent's page in Development › Agents
+///   -KlavAgent <id>               that agent's page in Agents
 ///   -KlavSheet revoke             «Revoke…» on `-KlavAgent`
 ///   -KlavSheet changeGrant        «Change permissions…» on `-KlavAgent`
 ///   -KlavSheet reviewGrant        its review sheet, with a sample change
@@ -47,13 +52,13 @@ import AppKit
 ///                                 a theft signal); integrity: every read fails
 ///                                 its security checks; unregistered: every
 ///                                 state and a revocation the log didn't show
-///   -KlavSheet revokeAllSandboxes «Revoke all» in Development › Sandboxes
+///   -KlavSheet revokeAllSandboxes «Revoke all» in Sentinel › Sandboxes
 ///   -KlavSheet shareCredential    «Share a credential…» there, with an item chosen
 ///   -KlavSheet reviewShare        its review, for that item and Northflank
 ///   -KlavShareCustom YES          with either, «Custom» filled in instead
 ///   -KlavShareTunnels YES         with either, WebSocket tunnels on with an
 ///                                 exact host and a wildcard (ADR 0052)
-///   -KlavSheet addMcpServer       «Add MCP server…» in Development › MCP servers,
+///   -KlavSheet addMcpServer       «Add MCP server…» in Sentinel › MCP servers,
 ///                                 with an API key and Zenith's URL filled in
 ///   -KlavSheet reviewMcpServer    its review, every tool asking
 ///   -KlavMcpReadsThrough YES      with either, «Reads go through, writes ask»
@@ -120,16 +125,8 @@ enum Snapshot {
     @MainActor
     static func apply(to model: MacModel) {
         let defaults = UserDefaults.standard
-        switch defaults.string(forKey: "KlavSection") {
-        case "requests": model.section = .requests
-        case "agents": model.section = .agents
-        case "sandboxes": model.section = .sandboxes
-        case "mcp": model.section = .mcpServers
-        case "map": model.section = .map
-        case "activity": model.section = .activity
-        case "clients": model.section = .clients
-        case "health": model.section = .health
-        default: break
+        if let section = defaults.string(forKey: "KlavSection").flatMap(Section.init(launchName:)) {
+            model.section = section
         }
         if let item = defaults.string(forKey: "KlavItem") { model.selectedItem = item }
         let agent = defaults.string(forKey: "KlavAgent")

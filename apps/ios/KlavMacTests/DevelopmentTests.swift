@@ -523,7 +523,7 @@ final class DevelopmentTests: XCTestCase {
         XCTAssertTrue(board.sharesName(list[4]))
     }
 
-    /// Klav Cloud's proxy reads «Klav Cloud · attested», never its
+    /// Klav Cloud Sentinel reads «Klav Cloud Sentinel · attested», never its
     /// `a<hex>.proxy.klav.dev` host; «attested» only from a read that
     /// verified that very agent.
     func testKlavCloudReadsAsKlavCloudNotItsHexHost() {
@@ -532,13 +532,13 @@ final class DevelopmentTests: XCTestCase {
         let issuer = devAgent("i2", "sandbox-issuer", role: .sandboxIssuer, host: "\(hex).proxy.klav.dev",
                               target: "klav-cloud-proxy")
 
-        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "p2")), "Klav Cloud · attested")
-        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: nil), "Klav Cloud", "not read yet: no «attested»")
-        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "other")), "Klav Cloud")
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "p2")), "Klav Cloud Sentinel · attested")
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: nil), "Klav Cloud Sentinel", "not read yet: no «attested»")
+        XCTAssertEqual(AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "other")), "Klav Cloud Sentinel")
         XCTAssertEqual(AgentRowWords.subtitle(devAgent("6f1c", "klav-cloud-proxy", role: .proxy, host: "a.proxy.klav.dev"),
                                               cloud: SampleCloud.failing(.unverified, reason: "image_revoked")),
-                       "Klav Cloud · not verified")
-        XCTAssertEqual(AgentRowWords.subtitle(issuer, cloud: nil), "Starts sandboxes via Klav Cloud")
+                       "Klav Cloud Sentinel · not verified")
+        XCTAssertEqual(AgentRowWords.subtitle(issuer, cloud: nil), "Starts sandboxes via Klav Cloud Sentinel")
         for words in [AgentRowWords.subtitle(proxy, cloud: SampleCloud.verified(agent: "p2")),
                       AgentRowWords.subtitle(issuer, cloud: nil)] {
             XCTAssertFalse(words?.contains(hex) ?? true)
@@ -585,8 +585,12 @@ final class DevelopmentTests: XCTestCase {
         XCTAssertEqual(AgentRowWords.meta(withProjects, now: now), "klav, web · \(ActivityWords.seen(withProjects, now: now))")
     }
 
-    /// Development in the order of the work; the shortcuts keep their numbers.
-    func testDevelopmentSidebarOrder() {
-        XCTAssertEqual(Section.development, [.map, .clients, .agents, .sandboxes, .mcpServers, .activity])
+    /// Agents and Sentinel in tabs (ADR 0055 §3.2), in the order of the
+    /// work; a tab chooses its pane's sidebar row.
+    func testAgentsAndSentinelTabs() {
+        XCTAssertEqual(Section.agentsTabs, [.agents, .clients])
+        XCTAssertEqual(Section.sentinelTabs, [.sandboxes, .mcpServers, .proxies, .map])
+        for tab in Section.agentsTabs { XCTAssertEqual(tab.sidebarRow, .agents, "\(tab)") }
+        for tab in Section.sentinelTabs { XCTAssertEqual(tab.sidebarRow, .sandboxes, "\(tab)") }
     }
 }

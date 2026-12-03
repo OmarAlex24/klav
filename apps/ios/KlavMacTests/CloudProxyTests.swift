@@ -35,7 +35,7 @@ final class CloudProxyTests: XCTestCase {
         let unreachable = SampleCloud.failing(.unreachable, reason: "unreachable")
         XCTAssertFalse(unreachable.needsAttention)
         XCTAssertEqual(CloudProxyWords.headline(unreachable),
-                       "Klav Cloud’s proxy can’t be checked right now. Nothing new is shared with it until it can.")
+                       "Klav Cloud Sentinel can’t be checked right now. Nothing new is shared with it until it can.")
 
         // Offered only to an entitled account.
         XCTAssertNotNil(CloudProxyWords.headline(SampleCloud.notUsed(entitled: true)))
@@ -135,7 +135,7 @@ final class CloudProxyTests: XCTestCase {
         XCTAssertFalse(board.otherProxy, "it is this Mac's own proxy, not another account's")
         XCTAssertFalse(board.onThisMac)
         XCTAssertEqual(LocalProxyWords.status(board, agent: .enabled),
-                       "Running on this Mac for its local agents, at 127.0.0.1:\(info.port). Sandboxes use Klav Cloud’s proxy.")
+                       "Running on this Mac for its local agents, at 127.0.0.1:\(info.port). Sandboxes use Klav Cloud Sentinel.")
         let without = LocalProxyBoard(state: .running(info: info), accountProxy: "a-hosted-agent")
         XCTAssertTrue(without.otherProxy)
     }
@@ -144,10 +144,10 @@ final class CloudProxyTests: XCTestCase {
 
     func testSpanishIsWrittenNatively() throws {
         let es = try es()
-        XCTAssertEqual(say(es, "Klav Cloud’s proxy couldn’t be verified. Klav won’t share new credentials with it."),
-                       "No se pudo verificar el proxy de Klav Cloud. Klav no le compartirá credenciales nuevas.")
+        XCTAssertEqual(say(es, "Klav Cloud Sentinel couldn’t be verified. Klav won’t share new credentials with it."),
+                       "No se pudo verificar Klav Cloud Sentinel. Klav no le compartirá credenciales nuevas.")
         XCTAssertEqual(say(es, "Stop using it"), "Dejar de usarlo")
-        XCTAssertEqual(say(es, "Use Klav Cloud Proxy"), "Usar el proxy de Klav Cloud")
+        XCTAssertEqual(say(es, "Use Klav Cloud Sentinel"), "Usar Klav Cloud Sentinel")
         XCTAssertEqual(say(es, "Attested: version %@, commit %@, checked just now.", "0.12.0", "3b8f0c2"),
                        "Atestado: versión 0.12.0, commit 3b8f0c2, comprobado hace un momento.")
     }

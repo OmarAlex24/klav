@@ -1,7 +1,8 @@
 import Foundation
 
-// Klav Cloud's proxy (ADR 0051 §6.3) in words, for the Mac's Development ›
-// Sandboxes and › MCP servers and the iPhone's Settings › Credential proxy.
+// Klav Cloud Sentinel, Klav Cloud's hosted proxy (ADR 0051 §6.3; ADR 0055
+// §1), in words, for the Mac's Sentinel › Proxy & issuers and the iPhone's
+// Settings › Credential proxy.
 // Every check runs in `klav-client`; these only say what it found.
 
 /// What the row shows, apart for the tests.
@@ -18,20 +19,20 @@ enum CloudProxyWords {
         case .verified:
             return String(localized: "Attested: version \(info.version ?? "?"), commit \(shortCommit(info.commit)), checked just now.")
         case .unverified:
-            return String(localized: "Klav Cloud’s proxy couldn’t be verified. Klav won’t share new credentials with it.")
+            return String(localized: "Klav Cloud Sentinel couldn’t be verified. Klav won’t share new credentials with it.")
         case .notEntitled:
-            return String(localized: "Your account isn’t entitled to Klav Cloud’s proxy any more, so it serves nothing for you.")
+            return String(localized: "Your account isn’t entitled to Klav Cloud Sentinel any more, so it serves nothing for you.")
         case .lostKeys:
-            return String(localized: "Klav Cloud’s proxy lost its keys. Set it up again to keep using your credentials from sandboxes.")
+            return String(localized: "Klav Cloud Sentinel lost its keys. Set it up again to keep using your credentials from sandboxes.")
         case .revoked:
-            return String(localized: "Klav Cloud’s proxy agent is revoked or gone. Stop using it, or set it up again.")
+            return String(localized: "Klav Cloud Sentinel’s agent is revoked or gone. Stop using it, or set it up again.")
         case .unreachable:
-            return String(localized: "Klav Cloud’s proxy can’t be checked right now. Nothing new is shared with it until it can.")
+            return String(localized: "Klav Cloud Sentinel can’t be checked right now. Nothing new is shared with it until it can.")
         case .unsupported:
-            return String(localized: "This version of Klav can’t check Klav Cloud’s proxy. Update Klav.")
+            return String(localized: "This version of Klav can’t check Klav Cloud Sentinel. Update Klav.")
         case .notUsed:
             guard info.entitled == true else { return nil }
-            return String(localized: "Klav Cloud can run your credential proxy in an attested enclave, so sandboxes keep working while your devices are off.")
+            return String(localized: "Klav Cloud Sentinel can run your credential proxy in an attested enclave, so sandboxes keep working while your devices are off.")
         }
     }
 
@@ -58,10 +59,10 @@ enum CloudProxyWords {
     /// What it means for what it already holds (§6.3).
     static let keeps = String(localized: "What it already holds stays shared until you stop using it. Stopping changes the keys of those credentials; then rotate the tokens at each provider.")
 
-    /// The sheet's text before «Use Klav Cloud Proxy» asks for Touch ID.
+    /// The sheet's text before «Use Klav Cloud Sentinel» asks for Touch ID.
     static func useNote(replacesOwn: Bool) -> String {
         replacesOwn
-            ? String(localized: "Your devices check the enclave’s attestation before anything is shared. Sandboxes then use Klav Cloud’s proxy; your own proxy keeps its credentials and keeps serving the local agents of the machine it runs on.")
+            ? String(localized: "Your devices check the enclave’s attestation before anything is shared. Sandboxes then use Klav Cloud Sentinel; your own proxy keeps its credentials and keeps serving the local agents of the machine it runs on.")
             : String(localized: "Your devices check the enclave’s attestation before anything is shared. Klav can’t see your credentials: only an enclave running an image Klav published holds them.")
     }
 
@@ -75,9 +76,9 @@ extension CloudProxyWords {
     /// What the master-password sheet says it's for.
     static func reasonFor(_ action: HostedProxyAction) -> String {
         switch action {
-        case .use: return String(localized: "Use Klav Cloud’s proxy as your credential proxy")
-        case .stop: return String(localized: "Stop using Klav Cloud’s proxy and change the keys of what it held")
-        case .reset: return String(localized: "Set Klav Cloud’s proxy up again and move your credentials to it")
+        case .use: return String(localized: "Use Klav Cloud Sentinel as your credential proxy")
+        case .stop: return String(localized: "Stop using Klav Cloud Sentinel and change the keys of what it held")
+        case .reset: return String(localized: "Set Klav Cloud Sentinel up again and move your credentials to it")
         }
     }
 }

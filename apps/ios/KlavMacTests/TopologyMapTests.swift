@@ -97,7 +97,7 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(node.detail, "AWS Nitro Enclave · Attested")
         XCTAssertEqual(node.note, "1 credential")
         XCTAssertTrue(node.shares, "«+» opens «Share a credential…» on the account's proxy")
-        XCTAssertEqual(node.opens, .sandboxes)
+        XCTAssertEqual(node.opens, .proxies, "a proxy opens Sentinel › Proxy & issuers")
         let wire = try XCTUnwrap(graph.edges.first { $0.from == "vault" && $0.to == "proxy.cloud" })
         XCTAssertEqual(wire.label, "Attested")
         XCTAssertEqual(wire.status, .active)
