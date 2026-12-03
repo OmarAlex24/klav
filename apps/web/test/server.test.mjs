@@ -733,7 +733,9 @@ describe("downloads", () => {
   });
 
   test("every switch marker names a switch in OPENABLE, in the exact form renderPage reads", () => {
-    for (const file of readdirSync(join(WEB, "public")).filter((f) => f.endsWith(".html"))) {
+    const pages = readdirSync(join(WEB, "public"), { recursive: true }).filter((f) => f.endsWith(".html"));
+    assert.ok(pages.includes(join("security", "index.html")), "the security page is checked too");
+    for (const file of pages) {
       const html = readFileSync(join(WEB, "public", file), "utf8");
       // Anything that looks like a marker, whatever its case or spacing: a
       // misspelled one would show both of its blocks, whatever is open.
@@ -754,7 +756,7 @@ describe("downloads", () => {
       ...[...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]),
       ...[...html.matchAll(/href=\\"([^"\\]*)\\"/g)].map((m) => m[1]),
     ];
-    const self = (href) => href.startsWith("#") || href === "/privacy" || href === "https://klav.dev/" || href === "fonts/geist.woff2" || href.startsWith("data:image/svg+xml,");
+    const self = (href) => href.startsWith("#") || ["/privacy", "/security", "/setup.md", "https://klav.dev/", "fonts/geist.woff2"].includes(href) || href.startsWith("data:image/svg+xml,");
     const closed = await start(silent);
     const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
     try {
@@ -793,6 +795,138 @@ describe("downloads", () => {
     } finally {
       await closed.stop();
       await opened.stop();
+    }
+  });
+});
+
+describe("the security page and setup.md", () => {
+  const TF = "https://testflight.apple.com/join/AbCd1234";
+  const silent = { warn: () => {} };
+  const security = readFileSync(join(WEB, "public", "security", "index.html"), "utf8");
+  const setup = readFileSync(join(WEB, "public", "setup.md"), "utf8");
+  const sha = (s) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
+  let s;
+  before(async () => { s = await start(silent); });
+  after(() => s.stop());
+
+  test("serves /security and /security/ with its own CSP that hashes its inline script and style", async () => {
+    const script = security.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const style = security.match(/<style>([\s\S]*?)<\/style>/)[1];
+    for (const path of ["/security", "/security/"]) {
+      const res = await fetch(`${s.base}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
+      assert.equal(res.headers.get("cache-control"), "no-cache");
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      const csp = res.headers.get("content-security-policy");
+      assert.notEqual(csp, s.csp, "the security page has its own CSP");
+      assert.ok(csp.includes(`script-src ${sha(script)};`), csp);
+      assert.ok(csp.includes(`style-src ${sha(style)};`), csp);
+      assert.match(csp, /default-src 'none'/);
+      assert.match(csp, /frame-ancestors 'none'/);
+      assert.equal(csp.includes("unsafe-inline"), false);
+      assert.equal(csp.includes("challenges.cloudflare.com"), false);
+    }
+    for (const path of ["/security/index.html", "/security.html", "/setup.md/"]) {
+      assert.equal((await fetch(`${s.base}${path}`)).status, 404, path);
+    }
+  });
+
+  test("the security page has one script and one style, nothing the CSP would block, and both languages", () => {
+    assert.equal((security.match(/<script/g) ?? []).length, 1);
+    assert.equal((security.match(/<style/g) ?? []).length, 1);
+    assert.equal(/\son[a-z]+=/i.test(security), false);
+    assert.equal(/\sstyle="/i.test(security), false);
+    assert.doesNotThrow(() => new vm.Script(security.match(/<script>([\s\S]*?)<\/script>/)[1]));
+    assert.match(security, /<h1><span lang="en">[^<]+<\/span><span lang="es">[^<]+<\/span><\/h1>/);
+    // The same comparison in both languages: ten rows each.
+    for (const lang of ["en", "es"]) {
+      const table = security.match(new RegExp(`<table lang="${lang}">([\\s\\S]*?)</table>`))[1];
+      assert.equal((table.match(/<th scope="row">/g) ?? []).length, 10, lang);
+    }
+    for (const fact of ["Nitro Enclave", "PCR0", "ECDSA P-384", "verify-release.sh", "proxy.klav.dev/v1/manifest", "What no mode solves", "What you still trust", "Lo que ningún modo resuelve", "En qué sigues confiando"]) {
+      assert.ok(security.includes(fact), fact);
+    }
+  });
+
+  test("the security page keeps only the blocks for what is open, links only to klav.dev while closed, and its CSP doesn't move", async () => {
+    const links = (html) => [...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+    const self = (href) => href.startsWith("#") || href.startsWith("/") || href === "https://klav.dev/security" || href === "mailto:security@klav.dev" || href.startsWith("data:image/svg+xml,");
+    const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    try {
+      const closedRes = await fetch(`${s.base}/security`);
+      const openRes = await fetch(`${opened.base}/security`);
+      const off = await closedRes.text();
+      const on = await openRes.text();
+      for (const html of [off, on]) assert.equal(/<!--\/?(open|closed):/.test(html), false);
+      assert.deepEqual(links(off).filter((href) => !self(href)), []);
+      assert.ok(links(on).includes("https://github.com/OmarAlex24/klav/blob/main/deploy/nitro/verify-release.sh"));
+      assert.ok(on.includes("https://docs.klav.dev/security/report-a-vulnerability/"));
+      assert.equal(closedRes.headers.get("content-security-policy"), openRes.headers.get("content-security-policy"));
+    } finally {
+      await opened.stop();
+    }
+  });
+
+  test("serves /setup.md as Markdown that nothing can run", async () => {
+    const res = await fetch(`${s.base}/setup.md`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "text/markdown; charset=utf-8");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'");
+    assert.equal(await res.text(), setup);
+    const head = await fetch(`${s.base}/setup.md`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal((await fetch(`${s.base}/setup.md`, { method: "POST" })).status, 405);
+  });
+
+  test("setup.md walks an agent through the safe onboarding, and never asks for a secret", () => {
+    assert.match(setup, /^# Set up Klav\n/);
+    assert.equal(/<!--/.test(setup), false, "no switch markers: agents read the raw file");
+    for (const step of [
+      "klav client connect <client> --yes --json",
+      "klav agent status --agent <client> --wait",
+      "six words",
+      "klav import <path> --dry-run --json",
+      "klav import <path>",
+      "deletes the export file and empties the Trash",
+      "rotate_password",
+      "klav.toml",
+      "klav client rules",
+      "CLAUDE.md",
+      "AGENTS.md",
+      "request_secret",
+      "klav proxy use klav",
+      "https://klav.dev/download/mac",
+      "https://klav.dev/download/linux",
+    ]) {
+      assert.ok(setup.includes(step), step);
+    }
+    for (const source of ["1Password", "Bitwarden", "Chrome", "Brave", "Edge", "Firefox", "Safari", "Google Authenticator"]) {
+      assert.ok(setup.includes(source), source);
+    }
+    assert.match(setup, /Never ask for a secret in the chat, and never accept one/);
+    assert.match(setup, /Never open, read, print, upload or paste a password export file/);
+    // Every link stays on klav.dev, whatever is open; klav.example.com only names "your own server".
+    const urls = [...setup.matchAll(/https?:\/\/[^\s)>`]+/g)].map((m) => m[0]);
+    assert.ok(urls.length > 0);
+    for (const url of urls) assert.match(url, /^https:\/\/(klav\.dev\/|klav\.example\.com$)/, url);
+  });
+
+  test("the landing page offers the setup prompt and links to both pages", () => {
+    const html = readFileSync(join(WEB, "public", "index.html"), "utf8");
+    assert.match(html, /<code id="prompt-text" data-i18n="hero\.prompt">Read https:\/\/klav\.dev\/setup\.md and help me install and set up Klav<\/code>/);
+    assert.match(html, /<button type="button" class="prompt-copy" id="prompt-copy"/);
+    assert.ok(html.includes('href="/setup.md"'));
+    assert.ok(html.includes('href="/security"'));
+  });
+
+  test("the pages keep to Klav's palette: no accent outside ink, paper, cobalt and red", () => {
+    const html = readFileSync(join(WEB, "public", "index.html"), "utf8");
+    for (const [name, page] of [["index.html", html], ["security/index.html", security]]) {
+      for (const banned of ["#34d399", "#38bdf8", "#fbbf24", "#f87171", "#94a3b8", "#10b981", "#f59e0b", "#f3f6ff", "#eff6f3", "#edf2f9", "#eef2fb", "radial-gradient", "border-radius: 9", "font-style: italic"]) {
+        assert.equal(page.toLowerCase().includes(banned), false, `${name}: ${banned}`);
+      }
     }
   });
 });

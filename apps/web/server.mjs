@@ -32,6 +32,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const STATIC = {
   "/": ["index.html", "text/html; charset=utf-8", "no-cache"],
   "/privacy": ["privacy/index.html", "text/html; charset=utf-8", "no-cache"],
+  "/security": ["security/index.html", "text/html; charset=utf-8", "no-cache"],
+  "/setup.md": ["setup.md", "text/markdown; charset=utf-8", "no-cache"],
   "/og.png": ["og.png", "image/png", "public, max-age=86400"],
   "/fonts/geist.woff2": ["fonts/geist.woff2", "font/woff2", "public, max-age=604800"],
   "/fonts/geist-mono-400.woff2": ["fonts/geist-mono-400.woff2", "font/woff2", "public, max-age=604800"],
@@ -419,13 +421,18 @@ export function createSite(options = {}) {
       if (route === "/") throw err; // the page itself must exist
     }
   }
-  // The Turnstile widget goes where the page has <!--turnstile-->, outside
-  // its inline script and style, so their hashes never move.
-  const page = renderPage(files["/"].body.toString("utf8"), open).replace("<!--turnstile-->", turnstileMarkup(turnstile));
-  files["/"].body = Buffer.from(page);
   for (const [route, entry] of Object.entries(files)) {
     if (entry.type.startsWith("text/html")) {
-      entry.csp = contentSecurityPolicy(entry.body.toString("utf8"), route === "/" && Boolean(turnstile));
+      // Every page keeps only the blocks for what is open. The Turnstile
+      // widget goes where the landing page has <!--turnstile-->, outside its
+      // inline script and style, so their hashes never move.
+      let html = renderPage(entry.body.toString("utf8"), open);
+      if (route === "/") html = html.replace("<!--turnstile-->", turnstileMarkup(turnstile));
+      entry.body = Buffer.from(html);
+      entry.csp = contentSecurityPolicy(html, route === "/" && Boolean(turnstile));
+    } else if (entry.type.startsWith("text/")) {
+      // setup.md is text for agents: nothing in it may run or load.
+      entry.csp = "default-src 'none'; frame-ancestors 'none'";
     }
   }
   const csp = files["/"].csp;
@@ -746,7 +753,7 @@ export function createSite(options = {}) {
       }
       if (path === "/healthz") return text(res, 200, "ok\n", { "Cache-Control": "no-store" });
       if (path === "/download" || path.startsWith("/download/") || path === "/releases/mac/appcast.xml") return download(req, res, path);
-      const route = path === "/index.html" ? "/" : path === "/privacy/" ? "/privacy" : path;
+      const route = path === "/index.html" ? "/" : path === "/privacy/" || path === "/security/" ? path.slice(0, -1) : path;
       const file = files[route];
       if (!file) return text(res, 404, "Not found\n");
       if (req.method !== "GET" && req.method !== "HEAD") return text(res, 405, "Method not allowed\n", { Allow: "GET, HEAD" });
