@@ -115,7 +115,7 @@ final class McpGatewayTests: XCTestCase {
         XCTAssertEqual(ActivityWords.actor(entry(tool: "x", client: nil)), "klav-proxy")
         // A plain proxied request keeps the usual words.
         XCTAssertEqual(ActivityWords.actor(entry(client: nil)), "klav-proxy")
-        XCTAssertEqual(ActivityWords.did(entry(client: nil)), "used it (proxy)")
+        XCTAssertEqual(ActivityWords.did(entry(client: nil)), "used it through the proxy")
     }
 
     // MARK: MCP servers

@@ -28,7 +28,6 @@ struct KlavMacApp: App {
             MainWindow()
                 .environmentObject(model)
                 .environmentObject(installer)
-                .onAppear { delegate.model = model }
         }
         // Room for the sidebar and a three-to-five-column map without
         // scrolling (docs/macos.md §13); the minimum stays MainWindow's.
@@ -101,8 +100,6 @@ enum Engines {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    weak var model: MacModel?
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         UNUserNotificationCenter.current().delegate = self
@@ -119,17 +116,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         [.banner, .sound]
     }
 
-    /// A request's notification opens the window on the requests.
+    /// A request's notification, or its «Review», opens the window on the
+    /// requests. The menu bar's label does it: it is there from launch,
+    /// also when the window was never opened.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         await MainActor.run {
-            if model?.accountDeleted != true { model?.section = .requests }
-            NotificationCenter.default.post(name: .klavOpenMain, object: nil)
+            NotificationCenter.default.post(name: .klavOpenMain, object: OpenMain.requests)
         }
     }
 }
 
 extension Notification.Name {
     static let klavOpenMain = Notification.Name("dev.klav.mac.open-main")
+}
+
+/// Where `klavOpenMain` opens the window (its `object`); nil: where it was.
+enum OpenMain {
+    static let requests = "requests"
 }
 
 /// Shows the Dock icon while the window is open, and gives focus to it.

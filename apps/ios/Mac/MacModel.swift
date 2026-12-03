@@ -314,9 +314,13 @@ final class MacModel: ObservableObject, RequestsModel {
     private var timer: Timer?
     private var lastRevision: UInt64?
     private var lastRequests = Date.distantPast
-    private var seenRequests: Set<String> = []
+    /// The requests already notified, kept across launches (never in the
+    /// tests or on the sample vault).
+    var seenRequests = SeenRequests(defaults: MacModel.mayNotify ? UserDefaults.standard : nil)
     private var notificationsAsked = false
-    private var requestsLoaded = false
+    /// Klav was seen unlocked: notifications are wanted from now on (asked
+    /// for once, outside the tests and the sample vault).
+    private(set) var notificationsWanted = false
     /// `klav skill update` ran this launch.
     var skillChecked = false
     /// The clients and the skill were checked this launch (ADR 0033 §4, §6).
@@ -504,7 +508,12 @@ final class MacModel: ObservableObject, RequestsModel {
                 // Covers a sign-in made by the CLI while the app was open.
                 serverUrl = accounts.currentServer()
             }
-            if next == .unlocked { resumeRevoking() }
+            if next == .unlocked {
+                resumeRevoking()
+                // Also when klavd was already unlocked (by the CLI, the
+                // extension) as the app started: no unlock here ever runs.
+                askForNotifications()
+            }
         }
         if lastRevision != info.revision {
             lastRevision = info.revision
@@ -1307,53 +1316,34 @@ final class MacModel: ObservableObject, RequestsModel {
 
     // MARK: Notifications (local: no APNs on the Mac, ADR 0027 §1)
 
-    private func askForNotifications() {
-        guard !notificationsAsked, Bundle.main.bundleIdentifier != nil else { return }
-        // Not in the tests or on the sample vault: nothing is left behind in
-        // the Mac's notification settings.
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              !UserDefaults.standard.bool(forKey: "KlavSample") else { return }
-        notificationsAsked = true
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    /// Not in the tests or on the sample vault: nothing is left behind in
+    /// the Mac's notification settings or its defaults.
+    nonisolated static var mayNotify: Bool {
+        RequestNotices.mayNotify(bundleID: Bundle.main.bundleIdentifier,
+                                 environment: ProcessInfo.processInfo.environment,
+                                 sample: UserDefaults.standard.bool(forKey: "KlavSample"))
     }
 
-    /// One system notification per request seen for the first time. The
-    /// first load after unlocking only remembers what is there.
-    private func notifyNew() {
-        let first = !requestsLoaded
-        requestsLoaded = true
-        var fresh: [(String, String, String)] = []
-        for a in approvals where !seenRequests.contains(a.id) {
-            if let mcp = McpWords.summary(a) {
-                fresh.append((a.id, mcp.who, mcp.what))
-                continue
-            }
-            if let pg = PgWords.summary(a) {
-                // Never the SQL in a notification (T294).
-                fresh.append((a.id, pg.who, pg.what))
-                continue
-            }
-            let target = RequestWords.target(a.target).title
-            fresh.append((a.id, a.agent, RequestWords.wants(a.permission, target)))
-        }
-        for r in registrations where !seenRequests.contains(r.id) {
-            fresh.append((r.id, r.name, String(localized: "Wants to join your Klav as an agent")))
-        }
-        for t in tasks where t.status == "pending" && !seenRequests.contains(t.id) {
-            fresh.append((t.id, t.agent, String(localized: "Asks to start the task “\(t.task)”")))
-        }
-        for sr in secretRequests where sr.status == "pending" && !seenRequests.contains(sr.id) {
-            fresh.append((sr.id, sr.agent, String(localized: "Asks you to save a secret in Klav")))
-        }
-        for (id, _, _) in fresh { seenRequests.insert(id) }
-        guard !first, !fresh.isEmpty, notificationsAsked else { return }
+    private func askForNotifications() {
+        notificationsWanted = true
+        guard !notificationsAsked, Self.mayNotify else { return }
+        notificationsAsked = true
         let center = UNUserNotificationCenter.current()
-        for (id, agent, body) in fresh {
-            let content = UNMutableNotificationContent()
-            content.title = agent
-            content.body = body
-            content.userInfo = ["request": id]
-            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        RequestNotices.register(center)
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    /// One system notification per request not told before, this launch
+    /// or an earlier one: those that came while Klav was closed or locked
+    /// are told now, several at once as one summary.
+    private func notifyNew() {
+        let pending = RequestNotices.pending(approvals: approvals, registrations: registrations, tasks: tasks,
+                                             secretRequests: secretRequests)
+        let shown = RequestNotices.plan(pending, seen: seenRequests)
+        guard !shown.isEmpty, notificationsAsked else { return }
+        let center = UNUserNotificationCenter.current()
+        for notice in shown {
+            center.add(UNNotificationRequest(identifier: notice.id, content: RequestNotices.content(notice), trigger: nil))
         }
     }
 }

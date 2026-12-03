@@ -483,6 +483,9 @@ struct ItemDetailView: View {
     @State private var problem: String?
     /// Confirming or removing the sites an agent added.
     @State private var settlingSites = false
+    /// The presence setting, with the gate on: how long a shown code may
+    /// keep itself current.
+    @State private var presence: PresenceSetting?
 
     var body: some View {
         ScrollView {
@@ -538,14 +541,20 @@ struct ItemDetailView: View {
                 }
                 if detail.hasTotp {
                     if !shown.isEmpty { Rule() }
-                    LiveCode(id: id, title: info.title, style: .detail, fetch: fetchCode,
+                    // With the presence gate on, or a protected item, the
+                    // code waits for «Show» (ADR 0041, ADR 0032 §3.1).
+                    let onDemand = model.info?.presenceGate == true || !info.protectedBy.isEmpty
+                    LiveCode(id: id, title: info.title, style: .field, fetch: fetchCode,
                              onError: { error in
                                  if !(error is CancellationError) { problem = describe(error) }
                              },
                              onCopy: { model.copy($0) },
-                             onDemand: model.info?.presenceGate == true)
+                             onDemand: onDemand,
+                             liveFor: info.protectedBy.isEmpty ? CodeLife.liveFor(presence) : nil,
+                             refetch: refetchCode)
+                        .id(id)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 // Only the sites the person confirmed: the ones an agent
@@ -733,6 +742,23 @@ struct ItemDetailView: View {
         }
     }
 
+    /// The next codes after «Show»: never a question of its own. The
+    /// setting is read again first, so a move to «Ask every time» since
+    /// stops it before `klavd` would show Touch ID; without Touch ID a
+    /// refused one takes `klavd`'s ask off the held connection.
+    private var refetchCode: @Sendable (String) async throws -> TotpInfo {
+        let model = model, engine = model.engine
+        return { id in
+            guard try await model.presenceSetting() != .always else { throw CancellationError() }
+            do {
+                return try await model.run { try $0.totp(id: id) }
+            } catch KlavError.PresenceRequired {
+                await Task.detached { engine.presenceCancel() }.value
+                throw CancellationError()
+            }
+        }
+    }
+
     private func previousLabel(_ entry: PreviousPasswordInfo) -> String {
         let until = Date(timeIntervalSince1970: Double(entry.toMs) / 1000).formatted(date: .abbreviated, time: .omitted)
         return entry.unconfirmed
@@ -750,6 +776,11 @@ struct ItemDetailView: View {
             if let detail, Snapshot.takeTrashSheet() { model.trashing = detail.info }
             #endif
             previous = (try? await model.run { try $0.passwordHistory(id: id) })?.entries ?? []
+            if model.info?.presenceGate == true {
+                presence = try? await model.presenceSetting()
+            } else {
+                presence = nil
+            }
             problem = nil
         } catch KlavError.Locked {
             model.refresh()

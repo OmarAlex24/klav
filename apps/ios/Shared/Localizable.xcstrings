@@ -14313,16 +14313,6 @@
         }
       }
     },
-    "Showing the newest %lld. Narrow the filters, or use klav log in the terminal for the rest.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se muestran los %lld más recientes. Afina los filtros, o usa klav log en la terminal para el resto."
-          }
-        }
-      }
-    },
     "Shown": {
       "localizations": {
         "es": {
@@ -23576,6 +23566,386 @@
           "stringUnit": {
             "state": "translated",
             "value": "Elegir un entorno"
+          }
+        }
+      }
+    },
+    "Show the one-time code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar el código de un solo uso"
+          }
+        }
+      }
+    },
+    "Hide the one-time code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ocultar el código de un solo uso"
+          }
+        }
+      }
+    },
+    "Copy the one-time code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar el código de un solo uso"
+          }
+        }
+      }
+    },
+    "Load more": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargar más"
+          }
+        }
+      }
+    },
+    "Loading…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando…"
+          }
+        }
+      }
+    },
+    "You restored it from the trash": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo restauraste desde la papelera"
+          }
+        }
+      }
+    },
+    "You deleted it for good": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo eliminaste para siempre"
+          }
+        }
+      }
+    },
+    "You deleted its old versions": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminaste sus versiones anteriores"
+          }
+        }
+      }
+    },
+    "You revoked sandbox access": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revocaste el acceso de sandboxes"
+          }
+        }
+      }
+    },
+    "You pinned where an agent may connect": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fijaste a dónde puede conectarse un agente"
+          }
+        }
+      }
+    },
+    "You saved a secret an agent asked for": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardaste un secreto que pidió un agente"
+          }
+        }
+      }
+    },
+    "You denied a secret request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denegaste una solicitud de secreto"
+          }
+        }
+      }
+    },
+    "You answered a secret request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Respondiste una solicitud de secreto"
+          }
+        }
+      }
+    },
+    "used it through the proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "lo usó a través del proxy"
+          }
+        }
+      }
+    },
+    "restored it from the trash": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "lo restauró desde la papelera"
+          }
+        }
+      }
+    },
+    "deleted it for good": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "lo eliminó para siempre"
+          }
+        }
+      }
+    },
+    "deleted its old versions": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "eliminó sus versiones anteriores"
+          }
+        }
+      }
+    },
+    "pinned where an agent may connect": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fijó a dónde puede conectarse un agente"
+          }
+        }
+      }
+    },
+    "started a sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "inició un sandbox"
+          }
+        }
+      }
+    },
+    "activated a sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "activó un sandbox"
+          }
+        }
+      }
+    },
+    "started a new sandbox store": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "empezó un nuevo almacén de sandboxes"
+          }
+        }
+      }
+    },
+    "revoked sandbox access": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "revocó el acceso de sandboxes"
+          }
+        }
+      }
+    },
+    "asked you for a secret": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "te pidió un secreto"
+          }
+        }
+      }
+    },
+    "saved a secret an agent asked for": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "guardó un secreto que pidió un agente"
+          }
+        }
+      }
+    },
+    "denied a secret request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "denegó una solicitud de secreto"
+          }
+        }
+      }
+    },
+    "answered a secret request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "respondió una solicitud de secreto"
+          }
+        }
+      }
+    },
+    "ended a sandbox its issuer stopped": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox que su emisor detuvo"
+          }
+        }
+      }
+    },
+    "ended a sandbox whose time ran out": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox al que se le acabó el tiempo"
+          }
+        }
+      }
+    },
+    "ended an idle sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox inactivo"
+          }
+        }
+      }
+    },
+    "ended a sandbox after a theft signal": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox tras una señal de robo"
+          }
+        }
+      }
+    },
+    "ended a sandbox that shut down": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox que se apagó"
+          }
+        }
+      }
+    },
+    "ended a sandbox whose issuer you removed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox cuyo emisor quitaste"
+          }
+        }
+      }
+    },
+    "ended a sandbox you revoked": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox que revocaste"
+          }
+        }
+      }
+    },
+    "ended a sandbox": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "terminó un sandbox"
+          }
+        }
+      }
+    },
+    "Asks for “%@” (%@)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide «%1$@» (%2$@)"
+          }
+        }
+      }
+    },
+    "Asks for “%@”": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide «%@»"
+          }
+        }
+      }
+    },
+    "Asks to update “%@” (%@)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide actualizar «%1$@» (%2$@)"
+          }
+        }
+      }
+    },
+    "Asks to update “%@”": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide actualizar «%@»"
           }
         }
       }

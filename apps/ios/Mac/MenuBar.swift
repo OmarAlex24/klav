@@ -24,7 +24,9 @@ struct MenuBarLabel: View {
             Snapshot.openWindows({ openWindow(id: $0) }, settings: { openSettings() })
             #endif
         }
-        .onReceive(NotificationCenter.default.publisher(for: .klavOpenMain)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .klavOpenMain)) { note in
+            // After the deletion only the vault is left (ADR 0037 D-C).
+            if (note.object as? String) == OpenMain.requests, !model.accountDeleted { model.section = .requests }
             openWindow(id: WindowID.main)
         }
         // Another klav on the PATH older than this app's, whether klavd
@@ -692,35 +694,6 @@ struct OlderCLIsLine: View {
 struct CompactMark: View {
     var body: some View {
         Rectangle().fill(Palette.cobalto).accessibilityHidden(true)
-    }
-}
-
-/// A small square text button in a row. `label`, when given, is what
-/// VoiceOver says instead of the title (the title alone may not say what
-/// it acts on).
-struct SmallAction: View {
-    let title: LocalizedStringKey
-    var label: String?
-    var filled = false
-    var destructive = false
-    var disabled = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.ui(11, .medium))
-                .foregroundStyle(destructive ? Palette.rojo : filled ? Color.white : Palette.tinta)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(filled ? (destructive ? Palette.rojo : Palette.cobalto) : Color.clear)
-                .overlay(Rectangle().strokeBorder(destructive ? Palette.rojo : filled ? Color.clear : Palette.linea, lineWidth: 1))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
-        .accessibilityLabel(label.map { Text(verbatim: $0) } ?? Text(title))
     }
 }
 
