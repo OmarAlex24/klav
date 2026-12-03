@@ -1,0 +1,180 @@
+{
+  "v": 1,
+  "seq": 9,
+  "seed_epoch": 0,
+  "issued_at_ms": 1796315139000,
+  "expires_at_ms": 1798907139000,
+  "endpoint": "proxy.klav.dev",
+  "server": "api.klav.dev",
+  "images": [
+    {
+      "version": "0.10.0",
+      "commit": "a86a4057033549ee7c6d7783fd3f69b4f761d6f0",
+      "arch": "aarch64",
+      "pcr0": "e4acdfec73f3b60942c54acf5f1d0fc9e7e5d405f34cc46a6b03a2dc561ad18b1d2872a8735c16af659178b86a8b56ee",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "0aeb7a40dafd48002b1202e976c7d6a927755ee0ffa01aba5d1f671dc15411b81633ffc4edff6194af6e2db645696eb3",
+      "status": "draining"
+    },
+    {
+      "version": "0.10.0",
+      "commit": "a86a4057033549ee7c6d7783fd3f69b4f761d6f0",
+      "arch": "aarch64",
+      "pcr0": "2c15082b335c315101a01fd0199967c40e907983ffc5a52808be7d34d752c21ac277da03782d669092326c37ddba4cc7",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "98e1894150419602fa6aa55458bf2f52ea6d203ecaf998010feed88a5f040019b069f26172ca1df0e946b1693332a299",
+      "status": "draining"
+    },
+    {
+      "version": "0.10.0",
+      "commit": "23f82370520574eb91e78dd0d70c7031263d5866",
+      "arch": "aarch64",
+      "pcr0": "d59486ebd20a13a9b7eea4f6f7a5a70717a5912a60df80e61a4bc1f9a7280bac54e8ace3a2a3034e032f408a11cae9c7",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "c82bf5f568ead76b2cbeca2cee3be91d68d439a157eab884d5dff95f6ca71562ff7456d709a62678d3c1b65d8c8857be",
+      "status": "draining"
+    },
+    {
+      "version": "0.10.0",
+      "commit": "23f82370520574eb91e78dd0d70c7031263d5866",
+      "arch": "aarch64",
+      "pcr0": "5fb787478bec5ce5177cd53fda493abbd540fd231ea4f8c521b4b3b82aa85a1319c0025cdb3e36ffac8d0a223a7faa23",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "53c8a3bc595b73dcf8acd799649b39afc6c2468730306c05aa524427b39cf941fa0a4d9f169bb5b8fa34f2b78f73e00a",
+      "status": "draining"
+    },
+    {
+      "version": "0.10.0",
+      "commit": "a41b8e941bf08b9e953e0d9bae0224836903eaa3",
+      "arch": "aarch64",
+      "pcr0": "125d20da15aa7266e5fb5af7047c49155eb5def5d5761cbbbfec6dc62c4eb18d6b96b21264b21f81d71bc99e769df23a",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "a82b0b078ccdb85c52f7947ef914167ef45ee06c0ad2163fe126adfff650c344a988e237a60b0fc1e5307687b9ce7418",
+      "status": "draining"
+    },
+    {
+      "version": "0.10.0",
+      "commit": "a41b8e941bf08b9e953e0d9bae0224836903eaa3",
+      "arch": "aarch64",
+      "pcr0": "421c18a10bec03669ef88150177d2ed561db7fafec55657dca656041fe71342e347f319dccbfb2351f8c3740dfde2a7d",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "3a9572dc5cb0f57b26a1bbff7ee12cd9050ac4899af708dcd04a566f207c352e5fc500a66e72a0829e65ad3559b62b05",
+      "status": "draining"
+    },
+    {
+      "version": "0.12.0",
+      "commit": "17164dca4f40cfe0bb53da21aaf37b7507a4620f",
+      "arch": "aarch64",
+      "pcr0": "b5ba254ed4f944ce6b5180ee4e194ab0004f3ca2a78d5a742ccbe4ffce46489ee9cfbfb32545612f70d925bb81d05a1b",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "96040c21c98e27ed83e8d3ee9586a5d98894b6bf788a7c666d85077ca9dc7a282e8c6cd4a3dad795cbbd71633b01bfad",
+      "status": "draining"
+    },
+    {
+      "version": "0.12.0",
+      "commit": "17164dca4f40cfe0bb53da21aaf37b7507a4620f",
+      "arch": "aarch64",
+      "pcr0": "18170e6b30137371f03718f1768aa885da4f3caff6609b71440eafe16380df18f55b4f1e722182448470fa76b6755886",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "800ab677a94147db87a094a68b7cb2168ff80f6324fee5d00388d25a8513f46c1901ee5a5f80b883ffab2930266ab9aa",
+      "status": "draining"
+    },
+    {
+      "version": "0.12.0",
+      "commit": "f4b6e3c11660f8559a2e462635c1409bd8556d2b",
+      "arch": "aarch64",
+      "pcr0": "0a12751afcf02b0e2411af5e77b52ff6aff345edfdcc683a83c5bcfb9ff33c42a1653a664cdde6af0b9a4ab785e7c164",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "8472196f8c9490d846cc6e3bcfefc219e72c3ddf88f1215d38909ec5a405942b43745f47ec42780a05297888a426dcdc",
+      "status": "draining"
+    },
+    {
+      "version": "0.12.0",
+      "commit": "f4b6e3c11660f8559a2e462635c1409bd8556d2b",
+      "arch": "aarch64",
+      "pcr0": "855d5b062d0eb77f24cd2022e2b7ce789bf2ba56e27bfe04e578851ed5f0c00588d5389ad26c1b4e89f58f1aba1625cd",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "e34f3e567bf23158a3ca5b0d41b469f647ebf77a6601dd234e8ff1579110adac0818895340f9d36f763ff8df9b46d1d8",
+      "status": "draining"
+    },
+    {
+      "version": "0.13.0",
+      "commit": "9b6a3f3c3a5f078d1ee17a7cf5bcabeceaeadf83",
+      "arch": "aarch64",
+      "pcr0": "cfe1fc48bc657871d6024d8ef039ca607cb6ba28565e9fd233a3762d8568ea632ea4b37fe7cbe604dbbee073b1486a0b",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "a07866a4b4e18913076e3059bd7c103a4c8f0bf806f80834e8c15e0d4d940a4a45784387134fbea7cc9a99a21c57d667",
+      "status": "draining"
+    },
+    {
+      "version": "0.13.0",
+      "commit": "9b6a3f3c3a5f078d1ee17a7cf5bcabeceaeadf83",
+      "arch": "aarch64",
+      "pcr0": "96b229a0e46fd4ad2d2e4425385384047cd2131a03114907cced6f6fae386fd30bd139a0516ba8bf3ef08efb29362d3f",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "b287ac84cb265a5a71a8402c1fff7b1ec8ff66c387678a53967cf44bb3610ba15646fed6090854fd538772f37e3cdbc4",
+      "status": "draining"
+    },
+    {
+      "version": "0.13.0",
+      "commit": "5b580dcd8ea838610a8bf7367c5364174c40675f",
+      "arch": "aarch64",
+      "pcr0": "e7a304ed80305fbf3b311f5ed8789138605ca046cb52af86df371699a0eee641e15de025c94af9fa7c666f8b55981878",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "91c8f58dc2639757d6b2ccc7a51e9d3b3d635c5ddecfd53ab01d692fd944389ef755c1f6f19592db5141eb7ebb845c7a",
+      "status": "draining"
+    },
+    {
+      "version": "0.13.0",
+      "commit": "5b580dcd8ea838610a8bf7367c5364174c40675f",
+      "arch": "aarch64",
+      "pcr0": "df86e645faa074280a569920f3ebe0f1c8335d25bb38f50b11b6c63a8b19074c687ecf134f2f2a37b2149fd861d529e8",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "85b38d7d46cd949168832246bfaa954fb41facf70a612dfcafced0e21fa0a65b80f8ff7a2431c0e23226491082b23c1e",
+      "status": "draining"
+    },
+    {
+      "version": "0.13.1",
+      "commit": "3edef9ca839e75f36914deea27badd28fbc0086b",
+      "arch": "aarch64",
+      "pcr0": "fabecee0721eb7b28dc63b2e857e2df805ae9ffb89d9e97fb9c02e5afa37418aad76a4c307788870831b52bd2136192b",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "cfba19082b625734110af9615b1bb4baeaf35ea2e2bc5beb8b394676604640ede2d9601a34ce949ecba6b6485fb6a3eb",
+      "status": "draining"
+    },
+    {
+      "version": "0.13.1",
+      "commit": "3edef9ca839e75f36914deea27badd28fbc0086b",
+      "arch": "aarch64",
+      "pcr0": "73f3b8e298e6aa4b25d5868ecd90253b9f163e95c0b75501b43c74c0d5e33a0ed5e5bf1baeb0144342e663987330032d",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "6f1227fdbd0ad2507b7873619860d6b608893d096da6b30beced66324bd42e1d7e7f56c11018fe7fefa8a15461ad5824",
+      "status": "draining"
+    },
+    {
+      "version": "0.14.0",
+      "commit": "6e94b17db87b1155f90c6f1b4b3ccafb2ddd544d",
+      "arch": "aarch64",
+      "pcr0": "65e7db6dd7bdedf931d44fa0dfb8c7dd3a9c373189f05b713347f8582969818a66eb1f7cd8eff84b29b83c9ab8fc98a4",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "148f2798c9330ed2e8b1cb26cc1d1e348251eb4afaaec1fa8fe83080ccfac8ab2a3777befb3e983332e9ef79d0965361",
+      "status": "current"
+    },
+    {
+      "version": "0.14.0",
+      "commit": "6e94b17db87b1155f90c6f1b4b3ccafb2ddd544d",
+      "arch": "aarch64",
+      "pcr0": "ea7bb0e4d220f16da78c7b6750e97b371a4beab4f7a8c6883b53594214c86421c508604ff8758ff3f6d2d04a1b11811d",
+      "pcr1": "3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03",
+      "pcr2": "7666ecbc0baf187f6c9f829dd06e77be039e1cafd2d8d0dcd6b4b58500d5d8bdc6bf4d8cf0ae85a85798ea13a1e647a1",
+      "status": "current"
+    }
+  ],
+  "parent_roles": [
+    "c736eec14c71000823cc5b011f61cad2ef5e45605bdef47aed8494021b21d5f28011c2f7ebfc1723eb8d929504400eca"
+  ],
+  "egress": [
+    "3.131.48.170/32",
+    "52.14.86.103/32"
+  ]
+}
