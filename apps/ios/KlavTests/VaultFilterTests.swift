@@ -70,4 +70,30 @@ final class VaultFilterTests: XCTestCase {
         }
         XCTAssertEqual(VaultFilter.codes.label, "Codes")
     }
+
+    /// Databases (ADR 0054) get their tab after API keys, with their icon.
+    func testDatabasesHaveTheirOwnTab() {
+        let items = [item(.login), item(.apiKey), item(.database), item(.database)]
+        XCTAssertEqual(VaultFilter.tabs(items, codes: 0, chosen: .all), [
+            .init(filter: .all, count: 4),
+            .init(filter: .login, count: 1),
+            .init(filter: .apiKey, count: 1),
+            .init(filter: .database, count: 2),
+        ])
+        XCTAssertEqual(VaultFilter.database.filtered(items, codeIds: nil).count, 2)
+        XCTAssertEqual(VaultFilter.database.label, "Databases")
+        XCTAssertEqual(VaultFilter.database.icon, .database)
+        XCTAssertEqual(Kind.database.tag, "database")
+    }
+
+    /// The editor never offers a site for a database (T313).
+    func testADatabaseIsCreatableWithItsTemplateAndNoSite() {
+        XCTAssertTrue(ItemDraft.creatable.contains(.database))
+        let specs = ItemDraft.templateFields(.database)
+        XCTAssertEqual(specs.map(\.name), ["url", "engine", "host", "port", "database", "username", "password", "ssl_mode"])
+        let input = ItemDraft.newItem(kind: .database, title: "Redis", project: nil, specs: specs,
+                                      typed: ["url": "redis://cache.example.com:6379/0"], site: "cache.example.com",
+                                      notes: "")
+        XCTAssertEqual(input.urls, [])
+    }
 }

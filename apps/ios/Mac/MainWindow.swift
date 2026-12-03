@@ -151,7 +151,7 @@ private struct Sidebar: View {
         model.projects.filter { !$0.repos.isEmpty }
     }
 
-    private static let kinds: [Kind] = [.login, .totp, .card, .note, .apiKey, .environment, .sshKey, .identity, .file]
+    private static let kinds: [Kind] = [.login, .totp, .card, .note, .apiKey, .database, .environment, .sshKey, .identity, .file]
 
     /// The kinds with something in them, as the iPhone's and the
     /// extension's type tabs, plus the chosen one even if it emptied.
@@ -381,6 +381,7 @@ extension Kind {
         case .card: return String(localized: "Cards")
         case .note: return String(localized: "Secure notes")
         case .apiKey: return String(localized: "API keys")
+        case .database: return String(localized: "Databases", comment: "Sidebar: database and cache connections")
         case .sshKey: return String(localized: "SSH keys")
         case .identity: return String(localized: "Addresses")
         case .file: return String(localized: "Files")

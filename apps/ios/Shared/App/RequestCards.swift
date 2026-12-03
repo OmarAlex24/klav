@@ -26,6 +26,9 @@ protocol RequestsModel: ObservableObject {
     func setAgentLabel(id: String, label: String?, host: String?) async throws
     /// The projects an agent can be given.
     func agentProjects() async throws -> [ProjectInfo]
+    /// The environments a secret request may link into (ADR 0054 §3): of
+    /// `projectId`, or of the project of the item `itemId` (`update`).
+    func linkEnvironments(projectId: String?, itemId: String?) async throws -> [EnvironmentInfo]
     /// The pairing words of an agent this account approved: the grant it
     /// signed ties them to the agent's key, unlike the name, which the
     /// agent chose. Nil for any other agent.
@@ -1077,6 +1080,12 @@ extension SecretRequestItem {
 ///   a punycode/IDN alert when applicable.
 /// - T239: `proxyProposal` toggle is unchecked by default and requires
 ///   presence (Touch ID / Face ID / master password) when enabled.
+/// - A database (ADR 0054 §3): its badge, and a pasted connection URL
+///   previewed as engine, host and database, never its user or password.
+/// - T314: «Also link as VARIABLE in environment» (`EnvLinkDraft`) starts
+///   checked only for an unprotected environment of the proposed project;
+///   a protected one starts unchecked with a warning, and another project
+///   starts it over. Linking asks for presence like the proxy grant.
 /// - From a sandbox (ADR 0053 §3.3): the badge and the sandbox's verified
 ///   label and issuer "according to the proxy" (risk 123); a taken profile
 ///   name refused and its `<name>-N` prefilled (Q7, T300); «Also let it use
@@ -1099,6 +1108,10 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     @State private var proxyName = ""
     @State private var confirmStop = false
     @State private var confirmIssuer = false
+    /// The proposed environment link as the person left it (ADR 0054 §3).
+    @State private var envLink: EnvLinkDraft?
+    /// The destination project's environments; nil until read (or unreadable).
+    @State private var linkEnvironments: [EnvironmentInfo]?
     @State private var busy = false
     @State private var problem: String?
     @State private var initialized = false
@@ -1111,6 +1124,11 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     private var selectedProject: ProjectInfo? {
         projects.first(where: { $0.id == selectedProjectId })
     }
+    /// Where the item lands: the chosen project, or (`update`) the item's own.
+    private var destinationProjectId: String? {
+        isUpdate || selectedProjectId.isEmpty ? nil : selectedProjectId
+    }
+    private var asksPresence: Bool { grantProxy || envLink?.on == true }
 
     var body: some View {
         AgentCard(highlighted: highlighted) {
@@ -1123,6 +1141,9 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                     .accessibilityAddTraits(.isHeader)
             }
             AgentKey<Model>(agentId: card.agentId)
+            if DatabaseRequestWords.isDatabase(card) {
+                Tag(text: Kind.database.label, color: Palette.tinta)
+            }
 
             if isUpdate {
                 let target = card.targetTitle ?? card.targetReference ?? "?"
@@ -1240,7 +1261,21 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                         }
                     }
                     .textFieldStyle(.roundedBorder)
+                    // What klav-core reads in a pasted connection URL; the
+                    // user and the password stay hidden.
+                    if fieldName == "url", DatabaseRequestWords.isDatabase(card),
+                       let preview = DatabaseRequestWords.preview(secret) {
+                        Text(verbatim: preview)
+                            .font(.mono(12, relativeTo: .caption))
+                            .foregroundStyle(Palette.gris)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
+            }
+
+            if canSave, let draft = envLink {
+                envLinkSection(draft)
             }
 
             // T239: optional proxy grant, unchecked by default, requires presence.
@@ -1297,11 +1332,11 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             if let problem { Notice(text: problem).padding(.top, 4) }
 
             Flow(spacing: 8) {
-                Button(busy && grantProxy ? model.waitingForPresence : String(localized: "Save to Klav")) {
+                Button(busy && asksPresence ? model.waitingForPresence : String(localized: "Save to Klav")) {
                     save()
                 }
                 .buttonStyle(PrimaryButtonStyle(compact: true))
-                .disabled(!canSave || secret.isEmpty)
+                .disabled(!canSave || secret.isEmpty || envLink?.problem != nil)
 
                 Button("Deny") { deny() }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
@@ -1363,10 +1398,105 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                 }
             }
         }
+        // Another destination starts the link over (T314): checked only once
+        // that project's environments are known.
+        .task(id: "\(card.decisionKey)|\(selectedProjectId)") { await loadLink() }
         .onDisappear {
             secret = ""
             revealSecret = false
         }
+    }
+
+    /// «Also link as VARIABLE in environment» (ADR 0054 §3).
+    private func envLinkSection(_ draft: EnvLinkDraft) -> some View {
+        let guarded = EnvLinkDraft.isProtected(draft.environment, card: card, projectId: destinationProjectId,
+                                               environments: linkEnvironments)
+        let known = linkEnvironments?.map(\.name) ?? []
+        let proposed = card.envLink?.environment
+        return VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { envLink?.on ?? false }, set: { envLink?.on = $0 })) {
+                Text(verbatim: DatabaseRequestWords.linkTitle(draft))
+                    .font(.ui(13, .medium, relativeTo: .footnote))
+                    .foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if guarded {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    IconView(icon: .lock, size: 12)
+                        .foregroundStyle(Palette.rojo)
+                    Text(verbatim: DatabaseRequestWords.protectedWarning)
+                        .font(.ui(12, .medium, relativeTo: .caption))
+                        .foregroundStyle(Palette.rojo)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            Flow(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Environment")
+                        .font(.ui(12, .medium, relativeTo: .caption))
+                        .foregroundStyle(Palette.gris)
+                    HStack(spacing: 4) {
+                        TextField(String(localized: "Environment"), text: Binding(
+                            get: { envLink?.environment ?? "" },
+                            set: { retargetLink($0) }))
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                            .frame(minWidth: 140)
+                        Menu {
+                            ForEach(known, id: \.self) { name in
+                                Button(name) { retargetLink(name) }
+                            }
+                            if let proposed, !known.contains(proposed) {
+                                Button(DatabaseRequestWords.newEnvironment(proposed)) { retargetLink(proposed) }
+                            }
+                        } label: {
+                            Text(verbatim: "▾").font(.ui(12)).foregroundStyle(Palette.gris)
+                        }
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .accessibilityLabel(Text("Choose an environment"))
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Variable")
+                        .font(.ui(12, .medium, relativeTo: .caption))
+                        .foregroundStyle(Palette.gris)
+                    TextField(String(localized: "Variable"), text: Binding(
+                        get: { envLink?.variable ?? "" },
+                        set: { envLink?.variable = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .font(.mono(13, relativeTo: .footnote))
+                        .frame(minWidth: 160)
+                }
+            }
+            if let problem = draft.problem { Notice(text: problem) }
+        }
+        .padding(.top, 2)
+    }
+
+    private func retargetLink(_ name: String) {
+        let guarded = EnvLinkDraft.isProtected(name, card: card, projectId: destinationProjectId,
+                                               environments: linkEnvironments)
+        envLink?.retarget(name, protected: guarded)
+    }
+
+    /// The link for the destination: unchecked at once (so nothing is
+    /// linked while it loads), then as `EnvLinkDraft.start` says once the
+    /// project's environments are read.
+    private func loadLink() async {
+        guard card.envLink != nil, !card.fromSandbox, card.proposalError == nil else {
+            envLink = nil
+            return
+        }
+        let project = destinationProjectId
+        linkEnvironments = nil
+        envLink = EnvLinkDraft.start(card, projectId: project, environments: nil)
+        let list = try? await model.linkEnvironments(projectId: project, itemId: isUpdate ? card.targetItemId : nil)
+        guard !Task.isCancelled, project == destinationProjectId else { return }
+        linkEnvironments = list
+        envLink = EnvLinkDraft.start(card, projectId: project, environments: list)
     }
 
     private func projectLabel(_ project: ProjectInfo) -> String {
@@ -1395,6 +1525,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             proxyBaseVersion: nil,
             everyDeviceUpdated: false,
             shownWords: nil,
+            envLink: envLink?.input,
             proxyProfile: grantProxy ? SandboxRequestWords.chosenProfile(card, typed: proxyName) : nil,
             attachSandbox: SandboxRequestWords.attach(card, grantProxy: grantProxy, checked: attachSandbox)
         )

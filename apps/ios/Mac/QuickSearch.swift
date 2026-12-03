@@ -46,27 +46,32 @@ enum QuickSearch {
     /// What a result's button copies.
     enum Action: Equatable {
         case username, password, code, key
+        /// A database's connection URL (ADR 0054).
+        case url
     }
 
     /// A result's buttons: «User» when it has a user name, «Password» for
-    /// a login, «Code» when it has a one-time code and «Key» for an API key.
+    /// a login or a database, «Code» when it has a one-time code, «Key» for
+    /// an API key and «URL» for a database.
     static func actions(_ item: ItemInfo, hasCode: Bool) -> [Action] {
         var actions: [Action] = []
         if item.username != nil { actions.append(.username) }
-        if item.kind == .login { actions.append(.password) }
+        if item.kind == .database { actions.append(.url) }
+        if item.kind == .login || item.kind == .database { actions.append(.password) }
         if item.kind == .totp || hasCode { actions.append(.code) }
         if item.kind == .apiKey { actions.append(.key) }
         return actions
     }
 
     /// What Return copies on the selected result: the password of a login,
-    /// the code of a one-time code, the key of an API key, otherwise the
-    /// user name. `nil`: nothing to copy, so Return opens the item.
+    /// the code of a one-time code, the key of an API key, the connection
+    /// URL of a database, otherwise the user name. `nil`: nothing to copy, so Return opens the item.
     static func primary(_ item: ItemInfo, hasCode: Bool) -> Action? {
         switch item.kind {
         case .login: return .password
         case .totp: return .code
         case .apiKey: return .key
+        case .database: return .url
         default:
             let buttons = actions(item, hasCode: hasCode)
             return buttons.contains(.code) ? .code : buttons.first
@@ -104,11 +109,12 @@ extension MacModel {
         case .code:
             return try await value(onAsk: onAsk, { try $0.totp(id: id) },
                                    withPassword: { try $0.totpWithPassword(id: id, password: $1) }).code
-        case .username, .password, .key:
+        case .username, .password, .key, .url:
             let field: String
             switch action {
             case .username: field = "username"
             case .password: field = "password"
+            case .url: field = "url"
             default:
                 let detail = try await run { try $0.item(id: id) }
                 guard let name = QuickSearch.keyField(of: detail) else { throw QuickSearchError.noKey }

@@ -639,6 +639,7 @@ private struct QuickRow: View {
                     case .password: SmallAction(title: "Password") { copy(.password) }
                     case .code: SmallAction(title: "Code") { copy(.code) }
                     case .key: SmallAction(title: "Key", label: String(localized: "Copy the API key")) { copy(.key) }
+                    case .url: SmallAction(title: "URL", label: String(localized: "Copy the connection URL")) { copy(.url) }
                     }
                 }
             }

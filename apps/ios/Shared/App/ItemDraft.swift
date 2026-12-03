@@ -9,6 +9,8 @@ struct FieldSpec: Identifiable, Equatable {
     var generate = false
     var placeholder = ""
     var original: String?
+    /// A secret the item already has (shown as «Unchanged»).
+    var filled = false
 
     var id: String { name }
 }
@@ -19,7 +21,7 @@ struct FieldSpec: Identifiable, Equatable {
 /// the item has.
 enum ItemDraft {
     /// The kinds the apps can create (klav-core's templates).
-    static let creatable: [Kind] = [.login, .apiKey, .card, .note]
+    static let creatable: [Kind] = [.login, .apiKey, .database, .card, .note]
 
     /// The fields of a new item of `kind`.
     static func templateFields(_ kind: Kind) -> [FieldSpec] {
@@ -33,6 +35,19 @@ enum ItemDraft {
             ]
         case .apiKey:
             return [FieldSpec(name: "api_key", label: String(localized: "API key", comment: "Field name"), secret: true)]
+        case .database:
+            // klav-core's template, in its order (ADR 0054 §1.1).
+            return [
+                FieldSpec(name: "url", label: String(localized: "Connection URL", comment: "Field name"), secret: true,
+                          placeholder: "postgres://user:password@host:5432/db"),
+                FieldSpec(name: "engine", label: String(localized: "Engine", comment: "Field name"), placeholder: "postgres"),
+                FieldSpec(name: "host", label: String(localized: "Host", comment: "Field name"), placeholder: "db.example.com"),
+                FieldSpec(name: "port", label: String(localized: "Port", comment: "Field name"), placeholder: "5432"),
+                FieldSpec(name: "database", label: String(localized: "Database", comment: "Field name")),
+                FieldSpec(name: "username", label: String(localized: "Username", comment: "Field name")),
+                FieldSpec(name: "password", label: String(localized: "Password", comment: "Field name"), secret: true, generate: true),
+                FieldSpec(name: "ssl_mode", label: String(localized: "SSL mode", comment: "Field name"), placeholder: "require"),
+            ]
         case .card:
             return [
                 FieldSpec(name: "cardholder", label: String(localized: "Cardholder name", comment: "Field name")),
@@ -52,7 +67,7 @@ enum ItemDraft {
             FieldSpec(name: field.name, label: field.displayName, secret: field.secret,
                       generate: field.kind == .password,
                       placeholder: field.secret && field.filled ? String(localized: "Unchanged") : "",
-                      original: field.value)
+                      original: field.value, filled: field.secret && field.filled)
         }
     }
 
@@ -117,6 +132,82 @@ enum ItemDraft {
             : (notes.isEmpty ? nil : notes)
         return ItemEdit(title: cleanTitle == detail.info.title ? nil : cleanTitle,
                         set: set, addUrls: normalizedSite(site).map { [$0] } ?? [], notes: newNotes)
+    }
+}
+
+// MARK: Database items (ADR 0054 §2)
+
+extension ItemDraft {
+    /// The structured fields a pasted connection URL fills, in the
+    /// template's order. `url` itself is never rewritten.
+    static let databaseParts = ["engine", "host", "port", "database", "username", "password", "ssl_mode"]
+
+    /// klav-core's parser through klav-ffi; tests pass their own.
+    typealias ParseDatabaseUrl = (String) -> DatabaseUrlParts?
+    typealias ComposeDatabaseUrl = (DatabaseUrlParts) -> String?
+
+    /// What a pasted or edited connection URL fills: every structured field
+    /// that is empty, or still holds what the previous URL filled (the
+    /// person didn't touch it), takes the URL's part. A field the person
+    /// typed is never overwritten, and `url` stays exactly as pasted (its
+    /// provider-specific query parameters included). `autofilled` is what
+    /// the previous call filled; the result's is what this one did.
+    static func fillFromUrl(_ values: [String: String], autofilled: [String: String] = [:],
+                            parse: ParseDatabaseUrl = { parseDatabaseUrl(raw: $0) })
+        -> (values: [String: String], autofilled: [String: String]) {
+        let raw = (values["url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, let parts = parse(raw) else { return (values, autofilled) }
+        let parsed: [String: String] = [
+            "engine": parts.engine,
+            "host": parts.host,
+            "port": parts.port.map(String.init) ?? "",
+            "database": parts.database,
+            "username": parts.username,
+            "password": parts.password ?? "",
+            "ssl_mode": parts.sslMode ?? "",
+        ]
+        var out = values
+        var filled: [String: String] = [:]
+        for name in databaseParts {
+            let current = values[name] ?? ""
+            let untouched = current.isEmpty || autofilled[name] == current
+            guard untouched else { continue }
+            let next = parsed[name] ?? ""
+            out[name] = next
+            if !next.isEmpty { filled[name] = next }
+        }
+        return (out, filled)
+    }
+
+    /// «Build URL» is offered while the connection URL is empty and the
+    /// engine and host are filled. Not over a URL or a password the item
+    /// already has: the built URL would replace the first, or leave out
+    /// the second the person didn't type again.
+    static func canBuildUrl(_ values: [String: String], specs: [FieldSpec]) -> Bool {
+        func has(_ name: String) -> Bool { !(values[name] ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+        guard specs.contains(where: { $0.name == "url" }), !has("url"), has("engine"), has("host") else { return false }
+        if specs.contains(where: { $0.name == "url" && $0.filled }) { return false }
+        if specs.contains(where: { $0.name == "password" && $0.filled }), !has("password") { return false }
+        return true
+    }
+
+    /// The connection URL klav-core composes from the structured fields;
+    /// nil when they can't form one (a port that isn't a number, say).
+    static func builtUrl(_ values: [String: String],
+                         compose: ComposeDatabaseUrl = { composeDatabaseUrl(parts: $0) }) -> String? {
+        func value(_ name: String) -> String { (values[name] ?? "").trimmingCharacters(in: .whitespaces) }
+        guard !value("engine").isEmpty, !value("host").isEmpty else { return nil }
+        var port: UInt16?
+        if !value("port").isEmpty {
+            guard let number = UInt16(value("port")) else { return nil }
+            port = number
+        }
+        let password = values["password"] ?? ""
+        let parts = DatabaseUrlParts(engine: value("engine"), username: value("username"),
+                                     password: password.isEmpty ? nil : password, host: value("host"), port: port,
+                                     database: value("database"),
+                                     sslMode: value("ssl_mode").isEmpty ? nil : value("ssl_mode"))
+        return compose(parts)
     }
 }
 

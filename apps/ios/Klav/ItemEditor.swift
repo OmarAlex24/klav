@@ -29,6 +29,8 @@ struct ItemEditor: View {
     @State private var prepared = false
     /// The field the generator sheet is for.
     @State private var generatingFor: String?
+    /// What the last pasted connection URL filled (ADR 0054 §2).
+    @State private var autofilled: [String: String] = [:]
     @FocusState private var focus: String?
 
     private var editing: ItemDetail? {
@@ -47,6 +49,9 @@ struct ItemEditor: View {
         guard let detail = editing else { return ItemDraft.templateFields(kind) }
         return ItemDraft.editFields(detail)
     }
+
+    /// The kind being made, or the kind of the item being edited.
+    private var shownKind: Kind { editing?.info.kind ?? kind }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,9 +77,17 @@ struct ItemEditor: View {
                             .inputBox(focused: focus == "title")
                     }
                     ForEach(fields) { field in
-                        labelled(field.label) { input(field) }
+                        labelled(field.label) {
+                            input(field)
+                            if field.name == "url", shownKind == .database, ItemDraft.canBuildUrl(values, specs: fields) {
+                                Button("Build the URL from the fields below") { buildUrl() }
+                                    .buttonStyle(LinkButtonStyle())
+                            }
+                        }
                     }
-                    if kind == .login || editing?.info.kind == .login {
+                    // Only a login has sites: never an API key or a
+                    // database (ADR 0054 §1.2, T313).
+                    if shownKind == .login {
                         labelled(editing == nil ? "Site" : "Add a site") {
                             TextField("Site", text: $url, prompt: placeholder(String("https://github.com")))
                                 .keyboardType(.URL)
@@ -133,6 +146,7 @@ struct ItemEditor: View {
                 Button {
                     kind = option
                     values = [:]
+                    autofilled = [:]
                 } label: {
                     Text(ItemDraft.shortLabel(option))
                         .font(.ui(14, kind == option ? .medium : .regular))
@@ -170,7 +184,7 @@ struct ItemEditor: View {
 
     @ViewBuilder
     private func input(_ field: FieldSpec) -> some View {
-        let binding = Binding(get: { values[field.name] ?? "" }, set: { values[field.name] = $0 })
+        let binding = Binding(get: { values[field.name] ?? "" }, set: { set(field.name, $0) })
         // With accessibility text «Show» and «Generate» go under the box,
         // or they would break inside their words.
         let layout = typeSize.isAccessibilitySize
@@ -244,6 +258,27 @@ struct ItemEditor: View {
     }
 
     // MARK: Work
+
+    /// A typed value; a database's connection URL fills the empty fields
+    /// it has a part for, and stays exactly as pasted.
+    private func set(_ name: String, _ value: String) {
+        values[name] = value
+        guard name == "url", shownKind == .database else { return }
+        let filled = ItemDraft.fillFromUrl(values, autofilled: autofilled)
+        values = filled.values
+        autofilled = filled.autofilled
+    }
+
+    /// «Build the URL»: klav-core composes it from the fields.
+    private func buildUrl() {
+        guard let built = ItemDraft.builtUrl(values) else {
+            problem = String(localized: "These fields don’t make a connection URL. Check the engine, the host and the port.")
+            return
+        }
+        problem = nil
+        values["url"] = built
+        autofilled = [:]
+    }
 
     private func prepare() async {
         guard !prepared, let service = model.service else { return }

@@ -235,6 +235,8 @@ enum Icon {
     case file
     /// An API key: braces.
     case braces
+    /// A database (ADR 0054): a cylinder with a seam in the middle.
+    case database
     /// An SSH key: a shell prompt.
     case prompt
     /// An address: a house.
@@ -300,6 +302,16 @@ enum Icon {
         case .braces:
             line(p(5.5, 3), p(4.5, 3), p(4.5, 6.75), p(3, 8), p(4.5, 9.25), p(4.5, 13), p(5.5, 13))
             line(p(10.5, 3), p(11.5, 3), p(11.5, 6.75), p(13, 8), p(11.5, 9.25), p(11.5, 13), p(10.5, 13))
+        case .database:
+            // An ellipse on top, the sides, and two lower half-ellipses
+            // (5 × 1.75 radii; 0.5523 is a quarter ellipse's Bézier factor).
+            path.addEllipse(in: CGRect(origin: p(3, 2.25), size: CGSize(width: 10 * s, height: 3.5 * s)))
+            line(p(3, 4), p(3, 12)); line(p(13, 4), p(13, 12))
+            for y: CGFloat in [8, 12] {
+                path.move(to: p(3, y))
+                path.addCurve(to: p(8, y + 1.75), control1: p(3, y + 0.97), control2: p(5.24, y + 1.75))
+                path.addCurve(to: p(13, y), control1: p(10.76, y + 1.75), control2: p(13, y + 0.97))
+            }
         case .prompt:
             line(p(3.5, 4.5), p(7, 8), p(3.5, 11.5))
             line(p(8.5, 12), p(12.5, 12))
