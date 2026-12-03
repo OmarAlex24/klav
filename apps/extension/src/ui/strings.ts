@@ -98,6 +98,12 @@ const FIELD_NAMES: Record<string, [string, MessageKey]> = {
   key_id: ["Key ID", "field_key_id"],
   base_url: ["Base URL", "field_base_url"],
   expires: ["Expires", "field_expires"],
+  url: ["Connection URL", "field_url"],
+  engine: ["Engine", "field_engine"],
+  host: ["Host", "field_host"],
+  port: ["Port", "field_port"],
+  database: ["Database", "field_database"],
+  ssl_mode: ["SSL mode", "field_ssl_mode"],
 };
 
 export function fieldName(f: { name: string; label: string }): string {
@@ -115,6 +121,7 @@ const KINDS: Record<string, [MessageKey, MessageKey]> = {
   totp: ["kind_totp", "kind_short_totp"],
   note: ["kind_note", "kind_short_note"],
   api_key: ["kind_api_key", "kind_short_api_key"],
+  database: ["kind_database", "kind_short_database"],
   environment: ["kind_environment", "kind_short_environment"],
 };
 

@@ -138,6 +138,24 @@
   "field_expires": {
     "message": "Expires"
   },
+  "field_url": {
+    "message": "Connection URL"
+  },
+  "field_engine": {
+    "message": "Engine"
+  },
+  "field_host": {
+    "message": "Host"
+  },
+  "field_port": {
+    "message": "Port"
+  },
+  "field_database": {
+    "message": "Database"
+  },
+  "field_ssl_mode": {
+    "message": "SSL mode"
+  },
   "kind_login": {
     "message": "Login"
   },
@@ -161,6 +179,9 @@
   },
   "kind_api_key": {
     "message": "API key"
+  },
+  "kind_database": {
+    "message": "Database"
   },
   "kind_short_login": {
     "message": "login",
@@ -186,6 +207,9 @@
   },
   "kind_short_api_key": {
     "message": "api key"
+  },
+  "kind_short_database": {
+    "message": "database"
   },
   "master_password": {
     "message": "Master password"
@@ -1587,6 +1611,9 @@
   "filter_api_key": {
     "message": "API keys"
   },
+  "filter_database": {
+    "message": "Databases"
+  },
   "filter_identity": {
     "message": "Addresses"
   },
@@ -1728,6 +1755,28 @@
   },
   "sr_proxy_note": {
     "message": "Also proposes proxy profile “$1” ($2). Saving here stores the vault item only; grant the proxy in the Klav Mac app or CLI."
+  },
+  "sr_env_link": {
+    "message": "Also link as $1 in $2",
+    "description": "$1: the variable (DATABASE_URL); $2: the environment (development)."
+  },
+  "sr_env_protected_warning": {
+    "message": "Protected environment: once linked, this item asks for Touch ID every time it’s shown or used."
+  },
+  "sr_env_environment": {
+    "message": "Environment"
+  },
+  "sr_env_variable": {
+    "message": "Variable"
+  },
+  "sr_env_exists": {
+    "message": "The environment already exists in this project: the variable is added or replaced."
+  },
+  "sr_env_new": {
+    "message": "This creates the environment in the project."
+  },
+  "sr_env_other_project": {
+    "message": "You chose another project, so the link starts off. Turn it on to link it there."
   },
   "sr_save": {
     "message": "Save to Klav"
