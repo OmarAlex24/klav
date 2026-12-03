@@ -2,8 +2,10 @@
 
 use klav_client::ItemFilter;
 use klav_client::ops::{FieldInput, ItemPatch, ItemView, NewItem, SecretText};
+use klav_core::model::database::{DatabaseParts, compose_connection_url};
 use klav_core::model::item::ItemKind;
 use secrecy::ExposeSecret;
+use zeroize::Zeroizing;
 
 use crate::cli::{FieldArgs, ItemCommand, KindArg, ListKindArg, TotpArgs};
 use crate::context::Ctx;
@@ -20,6 +22,7 @@ pub(crate) fn kind(arg: KindArg) -> ItemKind {
         KindArg::Totp => ItemKind::Totp,
         KindArg::Note => ItemKind::Note,
         KindArg::ApiKey => ItemKind::ApiKey,
+        KindArg::Database => ItemKind::Database,
     }
 }
 
@@ -33,6 +36,7 @@ pub(crate) fn list_kind(arg: ListKindArg) -> ItemKind {
         ListKindArg::Totp => ItemKind::Totp,
         ListKindArg::Note => ItemKind::Note,
         ListKindArg::ApiKey => ItemKind::ApiKey,
+        ListKindArg::Database => ItemKind::Database,
     }
 }
 
@@ -128,6 +132,53 @@ fn collect(
         None
     };
     Ok((out, notes))
+}
+
+fn input_value<'a>(inputs: &'a [FieldInput], name: &str) -> Option<&'a str> {
+    inputs
+        .iter()
+        .rev()
+        .find(|f| f.name == name && !f.value.expose().is_empty())
+        .map(|f| f.value.expose())
+}
+
+fn compose_database_url_input(inputs: &mut Vec<FieldInput>) -> CliResult<()> {
+    if input_value(inputs, "url").is_some() {
+        return Ok(());
+    }
+    let missing = |name: &str| usage(format!("--build-url needs the {name} field"));
+    let port = match input_value(inputs, "port") {
+        Some(value) => Some(
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or_else(|| usage("--build-url needs a numeric, nonzero port field"))?,
+        ),
+        None => None,
+    };
+    let parts = DatabaseParts {
+        engine: input_value(inputs, "engine")
+            .ok_or_else(|| missing("engine"))?
+            .to_owned(),
+        username: input_value(inputs, "username").unwrap_or("").to_owned(),
+        password: input_value(inputs, "password").map(|p| Zeroizing::new(p.to_owned())),
+        host: input_value(inputs, "host")
+            .ok_or_else(|| missing("host"))?
+            .to_owned(),
+        port,
+        database: input_value(inputs, "database").unwrap_or("").to_owned(),
+        ssl_mode: input_value(inputs, "ssl_mode").map(str::to_owned),
+    };
+    let url = compose_connection_url(&parts)
+        .ok_or_else(|| usage("--build-url could not compose a connection URL from those fields"))?;
+    inputs.push(FieldInput {
+        name: "url".into(),
+        value: SecretText::new(url.as_str()),
+        kind: None,
+        secret: true,
+    });
+    Ok(())
 }
 
 /// The name of the agent that wrote an item's current version, for its
@@ -270,10 +321,42 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
             vault,
             project,
             username,
+            from_url,
+            from_url_stdin,
+            build_url,
             allow_duplicate,
             fields,
             json,
         } => {
+            let item_kind = kind(k);
+            if item_kind != ItemKind::Database && (from_url || from_url_stdin || build_url) {
+                return Err(usage(
+                    "--from-url, --from-url-stdin and --build-url go only with `item add database`",
+                ));
+            }
+            if item_kind == ItemKind::Database && !fields.urls.is_empty() {
+                return Err(usage(
+                    "--url adds website autofill URLs, which database items never have (T313); give the connection URL with --from-url, --from-url-stdin, --secret url or --secret-stdin url",
+                ));
+            }
+            let url_inputs = usize::from(from_url)
+                + usize::from(from_url_stdin)
+                + fields.secrets.iter().filter(|name| *name == "url").count()
+                + fields
+                    .secrets_stdin
+                    .iter()
+                    .filter(|name| *name == "url")
+                    .count();
+            if item_kind == ItemKind::Database && url_inputs > 1 {
+                return Err(usage("give the database connection URL only once"));
+            }
+            let mut fields = fields;
+            if from_url {
+                fields.secrets.push("url".into());
+            }
+            if from_url_stdin {
+                fields.secrets_stdin.push("url".into());
+            }
             let (mut inputs, notes) = collect(&mut ctx.input, &fields)?;
             if let Some(u) = username {
                 inputs.insert(
@@ -286,8 +369,11 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
                     },
                 );
             }
+            if item_kind == ItemKind::Database && build_url {
+                compose_database_url_input(&mut inputs)?;
+            }
             let new = NewItem {
-                kind: kind(k),
+                kind: item_kind,
                 title,
                 vault,
                 project,

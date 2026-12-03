@@ -98,9 +98,36 @@ fn the_mcp_server_hands_actions_not_values() {
     let init = mcp.initialize();
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
     assert!(init["result"]["capabilities"]["tools"].is_object());
+    let instructions = init["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+    for text in [
+        "database for database or cache connection URLs",
+        "api_key for API tokens",
+        "login only for website or application logins",
+        "DATABASE_URL",
+    ] {
+        assert!(instructions.contains(text), "{text:?} in {instructions}");
+    }
     assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
     let tools = mcp.request("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().expect("tools").clone();
+    let create = tools
+        .iter()
+        .find(|t| t["name"] == "create_item")
+        .expect("create_item");
+    assert!(
+        create["inputSchema"]["properties"]["type"]["enum"]
+            .as_array()
+            .is_some_and(|kinds| kinds.contains(&json!("database"))),
+        "{create}"
+    );
+    assert!(
+        create["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("Postgres, MySQL, Redis, MongoDB")),
+        "{create}"
+    );
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for wanted in [
         "search_items",
@@ -209,6 +236,20 @@ fn the_mcp_server_hands_actions_not_values() {
         json!({ "type": "api_key", "title": "New", "fields": { "api_key": "MARKER-new" }, "reason": "store the new key" }),
     );
     assert!(!err, "{text}");
+    let (text, err) = mcp.tool(
+        "create_item",
+        json!({ "type": "database", "title": "App database", "fields": { "url": "postgres://app:pw_MARKER_mcp_db@db.example.com:5432/appdb" }, "reason": "store the database credential" }),
+    );
+    assert!(!err, "{text}");
+    let (text, err) = mcp.tool(
+        "get_item",
+        json!({ "ref": "App database", "reason": "check the derived fields" }),
+    );
+    assert!(
+        !err && text.contains("\"kind\": \"database\"") && text.contains("\"username\": \"app\""),
+        "{text}"
+    );
+    assert!(!text.contains("pw_MARKER_mcp_db"), "{text}");
     // A second item with the same title would make references ambiguous.
     let (text, err) = mcp.tool(
         "create_item",

@@ -104,9 +104,10 @@ klav item add login --title GitHub --username you@example.com --url https://gith
 Added klav://Personal/General/GitHub
 ```
 
-- Kinds: `login`, `card`, `identity`, `ssh-key`, `totp`, `note` and `api-key`. Items go to Personal / General unless you pass `--vault` and `--project`.
+- Kinds: `login`, `card`, `identity`, `ssh-key`, `totp`, `note`, `api-key` and `database`. Items go to Personal / General unless you pass `--vault` and `--project`.
 - `-g password` fills the field with a generated password. `-s <field>` asks for a secret on the terminal without showing it, and `--secret-stdin <field>` reads it from standard input. No option takes a secret value as an argument.
 - `-f name=value` sets a field that isn't secret, `--url` and `--tag` add a site or a tag, and `--notes-stdin` reads the notes.
+- A database item keeps its connection URL in the concealed `url` field. `--from-url` asks for it without showing it, `--from-url-stdin` reads it from standard input, and Klav fills empty `engine`, `host`, `port`, `database`, `username`, `password` and `ssl_mode` fields from it. With structured fields instead, `--build-url` composes `url`. `--url` is only a website for autofill, so database items refuse it.
 - Titles are unique in a project: `klav` refuses a repeated title unless you pass `--allow-duplicate`.
 
 `klav item edit` takes the same field options (`-g`, `-s`, `--secret-stdin`, `-f`, `--url`, `--tag`, `--notes-stdin`), plus `--title` to rename and `--rm-field` to remove a field. A one-time code is a secret field: paste the setup key or the `otpauth://` link the site gives you.

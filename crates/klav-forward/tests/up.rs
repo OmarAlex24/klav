@@ -1252,7 +1252,7 @@ async fn down_is_a_quiet_no_op_when_nothing_runs_and_never_signals_a_pid() {
     assert!(out.stderr.is_empty(), "{}", text(&out));
     assert!(!state.exists());
     // An empty one stays empty.
-    std::fs::create_dir(&state).unwrap();
+    klav_forward::setup::create_private_dir(&state).unwrap();
     let (out, _, _) = down_json(&dir.0);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);

@@ -122,6 +122,8 @@ A registered agent works through `klav agent …` (see [Use secrets without seei
 | `change_password_url`, `rotate_password`, `rotate_confirm`, `rotate_cancel` | Change a password in your browser without the agent seeing it | `list`; `rotate` inside a task |
 | `passkey_sign_in` | Sign in to a site with your passkey, in your browser | `passkey` inside a task |
 
+For a secret an agent asks you to save, database and cache connection URLs are `database` items, API tokens are `api_key` items, and `login` is only for websites and applications. When a project needs a variable such as `DATABASE_URL`, `request_secret` can also propose linking the saved field into an environment; the approval card shows that link before you approve it.
+
 `klav mcp` uses the `klav.toml` of the folder it starts in: short references, and only that project. If the current folder is a Git repository linked to one or more projects already in the agent's grant (`klav project link <vault/project>`), `search_items` lists items from those projects first and includes `repo_context` naming the matched repository and project(s) — strictly within the agent's existing grant.
 
 Without MCP, `klav agent search [QUERY]` finds the same items, in the same order: `--vault`, `--project`, `--kind` (or `--type`), `--repo-only` and `--limit` (50 by default, 200 at most) narrow it, and `--json` prints what `search_items` returns plus each item's field names. It prints references and metadata, never values, and like `search_items` it needs no reason, since listing is checked on the agent's side by its `list` permission. If `klav agent status` finds several agents on the machine, pass `--agent <name>` or set `KLAV_AGENT`.

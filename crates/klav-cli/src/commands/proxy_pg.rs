@@ -72,17 +72,16 @@ pub(crate) fn spec(args: &ProxyGrantArgs) -> CliResult<ProxyCredentialSpec> {
     let transport = match (&args.pg_direct, &args.pg_northflank_addon) {
         (Some(direct), None) => direct_transport(direct)?,
         (None, Some(addon)) => addon_transport(args, addon)?,
+        (None, None) => PgTransport::Direct {
+            host: String::new(),
+            port: 0,
+        },
         _ => {
             return Err(usage(
-                "--preset postgres needs where the database is: --pg-direct HOST:PORT, or --pg-northflank-addon PROJECT/ADDON",
+                "--preset postgres takes only one of --pg-direct or --pg-northflank-addon",
             ));
         }
     };
-    if args.pg_databases.is_empty() {
-        return Err(usage(
-            "--preset postgres needs the database the sandbox opens: --pg-database NAME (repeatable, up to 4)",
-        ));
-    }
     let tunnel = matches!(transport, PgTransport::NorthflankAddon { .. });
     let tls = match args.pg_tls.as_deref().map(str::trim) {
         // Inside a Northflank tunnel too: the addon's certificate is checked
@@ -110,10 +109,7 @@ pub(crate) fn spec(args: &ProxyGrantArgs) -> CliResult<ProxyCredentialSpec> {
         pg: Some(PgSpec {
             transport,
             databases: args.pg_databases.clone(),
-            user_field: args
-                .pg_user
-                .clone()
-                .unwrap_or_else(|| "username".to_owned()),
+            user_field: args.pg_user.clone().unwrap_or_default(),
             tls,
             write_item: args.pg_write_item.clone(),
             allow_cleartext: args.pg_cleartext,
@@ -197,7 +193,7 @@ mod tests {
             }
         );
         assert_eq!(pg.databases, ["app", "logs"]);
-        assert_eq!(pg.user_field, "username");
+        assert!(pg.user_field.is_empty());
         assert_eq!(pg.tls, PgTls::VerifyFull);
         assert!(pg.read_only && !pg.allow_cleartext && pg.write_item.is_none());
     }
@@ -241,10 +237,23 @@ mod tests {
     }
 
     #[test]
+    fn the_postgres_preset_leaves_database_item_parts_empty() {
+        let spec = spec(&args("proxy grant AppDB --preset postgres")).expect("spec");
+        let pg = spec.pg.expect("pg");
+        assert_eq!(
+            pg.transport,
+            PgTransport::Direct {
+                host: String::new(),
+                port: 0
+            }
+        );
+        assert!(pg.databases.is_empty());
+        assert!(pg.user_field.is_empty());
+    }
+
+    #[test]
     fn the_postgres_preset_refuses_what_it_cannot_sign() {
         for line in [
-            "proxy grant AppDB --preset postgres --pg-database app",
-            "proxy grant AppDB --preset postgres --pg-direct db.example.com:5432",
             "proxy grant AppDB --preset postgres --pg-direct db.example.com --pg-database app",
             "proxy grant AppDB --preset postgres --pg-direct db.example.com:5432 --pg-database app --pg-tls none",
             "proxy grant AppDB --preset postgres --pg-direct db.example.com:5432 --pg-database app --method GET",

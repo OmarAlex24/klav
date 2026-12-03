@@ -31,7 +31,7 @@ Most linked pages are still in Spanish. They move to English in waves ([ADR 0031
 
 ### Your vault and its items
 
-Item kinds: login, card, identity, SSH key, file, one-time code, secure note and API key. Items live in projects, and projects in vaults. Every item has a `klav://Vault/Project/Item` reference. Titles are unique in a project.
+Item kinds: login, card, identity, SSH key, file, one-time code, secure note, API key and database. Items live in projects, and projects in vaults. Every item has a `klav://Vault/Project/Item` reference. Titles are unique in a project.
 
 - **CLI:** `klav item add|attach|get|edit|sites|rm|ls|search|history`, `klav vault ls|create` and `klav project ls|create`. Values stay hidden unless you pass `--reveal`. `klav item ls --kind` filters by kind. [cli.md §4](cli.md#4-elementos)
 - **Extension:** browse and search, with tabs by kind. Create a login, secure note, card or code by hand ("New item"). Update a login from the save bar. There is no form to edit any field of an existing item. [extension.md §7](extension.md#7-the-popup)
