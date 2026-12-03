@@ -547,6 +547,8 @@ pub enum IssuerError {
     ProfileNotAllowed,
     /// The issuer has as many live sandboxes as it may.
     TooMany,
+    /// The account has as many live sandboxes as Klav Cloud allows.
+    AccountLiveLimit(usize),
     /// A TTL past the issuer's limit, a label or profile list out of
     /// format, or a body that is not the request.
     BadRequest(String),
@@ -606,7 +608,7 @@ impl IssuerError {
             Self::ServerDenied => "klav_not_allowed",
             Self::AccountDeleting => "klav_account_deleting",
             Self::NotFound => "klav_sandbox_not_found",
-            Self::Busy => "klav_rate_limited",
+            Self::Busy | Self::AccountLiveLimit(_) => "klav_rate_limited",
             Self::Store | Self::StopNotSaved => "klav_proxy_store",
         }
     }
@@ -626,7 +628,7 @@ impl IssuerError {
             Self::AgentsPaused | Self::AccountDeleting => StatusCode::LOCKED,
             Self::ServerUnreachable | Self::Backlog => StatusCode::SERVICE_UNAVAILABLE,
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Busy => StatusCode::TOO_MANY_REQUESTS,
+            Self::Busy | Self::AccountLiveLimit(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Store | Self::StopNotSaved => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -642,6 +644,9 @@ impl IssuerError {
             Self::NotIssuer => "This agent may not start sandboxes at this credential proxy.".into(),
             Self::ProfileNotAllowed => "This agent may not give a sandbox one of these profiles.".into(),
             Self::TooMany => "This agent already has as many live sandboxes as the person allowed.".into(),
+            Self::AccountLiveLimit(cap) => format!(
+                "This account already has as many live sandboxes as Klav Cloud allows ({cap})."
+            ),
             Self::BadRequest(why) => format!("Klav's credential proxy refused this sandbox request: {why}."),
             Self::AgentsPaused => "The person paused Klav's agents: no sandbox starts until they resume them.".into(),
             Self::ServerUnreachable => "Klav's credential proxy could not reach the Klav server, so it cannot log a new sandbox.".into(),
@@ -661,6 +666,9 @@ impl IssuerError {
             }
             Self::ProfileNotAllowed | Self::TooMany => {
                 "Tell the person this message. Stop a sandbox you no longer need with `klav sandbox stop <id>`, or ask the person to change what this agent may do with `klav proxy issuer add`. Do not copy keys into the sandbox."
+            }
+            Self::AccountLiveLimit(_) => {
+                "Stop a sandbox you no longer need with `klav sandbox stop <id>`, then try again. Do not retry in a loop."
             }
             Self::Busy | Self::StopNotSaved => {
                 "Wait a few seconds and try once more. Do not retry in a loop."
@@ -1098,7 +1106,7 @@ async fn start_inner(
             .count()
             + store.starting.len();
         if all >= cap {
-            return Err(IssuerError::Busy);
+            return Err(IssuerError::AccountLiveLimit(cap));
         }
     }
     let ttl_ms = i64::try_from(ttl.saturating_mul(1000)).unwrap_or(i64::MAX);
@@ -1996,6 +2004,30 @@ mod tests {
     }
 
     #[test]
+    fn the_account_live_limit_is_not_the_contention_error() {
+        let cap = 50;
+        let limited = IssuerError::AccountLiveLimit(cap);
+        assert_eq!(limited.code(), "klav_rate_limited");
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            limited.message(),
+            format!(
+                "This account already has as many live sandboxes as Klav Cloud allows ({cap})."
+            )
+        );
+        assert!(
+            !limited
+                .message()
+                .contains("handling too many sandbox requests right now")
+        );
+        assert!(limited.next().contains("klav sandbox stop"));
+        assert_eq!(
+            IssuerError::Busy.message(),
+            "Klav's credential proxy is handling too many sandbox requests right now."
+        );
+    }
+
+    #[test]
     fn every_issuer_error_carries_its_code_and_says_nothing_secret() {
         let all = [
             (IssuerError::BadSignature, 401, "klav_not_allowed"),
@@ -2007,6 +2039,7 @@ mod tests {
                 "klav_profile_not_allowed",
             ),
             (IssuerError::TooMany, 409, "klav_too_many_sandboxes"),
+            (IssuerError::AccountLiveLimit(50), 429, "klav_rate_limited"),
             (IssuerError::BadRequest("x".into()), 400, "klav_bad_request"),
             (IssuerError::AgentsPaused, 423, "klav_agents_paused"),
             (
