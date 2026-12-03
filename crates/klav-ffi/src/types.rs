@@ -1264,6 +1264,29 @@ pub struct SecretRequestProjectPair {
     pub project_id: String,
 }
 
+/// An environment link proposal as this device resolves it on the card
+/// (ADR 0054 §3).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecretRequestEnvLinkItem {
+    /// Target environment item name.
+    pub environment: String,
+    /// Target variable name.
+    pub variable: String,
+    /// The environment already exists in the proposed project.
+    pub exists: bool,
+    /// Linking there protects the item (`production`/`prod` fail closed).
+    pub protected: bool,
+}
+
+/// The environment variable the person chooses to link (ADR 0054 §3).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecretRequestEnvLinkInput {
+    /// Target environment item name.
+    pub environment: String,
+    /// Target variable name.
+    pub variable: String,
+}
+
 /// A secret request from an agent as the person sees it (ADR 0046).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SecretRequestItem {
@@ -1320,6 +1343,9 @@ pub struct SecretRequestItem {
     pub notes: Option<String>,
     /// Optional proposed `klav-proxy` profile (unchecked by default, T239).
     pub proxy_proposal: Option<SecretRequestProxyProposalItem>,
+    /// Optional proposed environment variable link, resolved against this
+    /// device's vault (unchecked by default; protected targets warn, T314).
+    pub env_link: Option<SecretRequestEnvLinkItem>,
     /// Projects in the asking agent's verified grant, so the card can badge
     /// "Shared with `<agent>`" vs "Not shared with `<agent>`".
     pub agent_projects: Vec<SecretRequestProjectPair>,
@@ -1385,6 +1411,10 @@ pub struct SecretRequestFulfillInput {
     pub every_device_updated: bool,
     /// Proxy pairing words shown (first grant for a pending proxy).
     pub shown_words: Option<String>,
+    /// Environment variable link the person enabled (unchecked by default;
+    /// forbidden on a sandbox's request, T315). `None` applies no link.
+    #[uniffi(default = None)]
+    pub env_link: Option<SecretRequestEnvLinkInput>,
     /// The profile name to grant under (ADR 0053 Q7): `None` takes the
     /// proposal's, or `proxy_profile_suggested` when it is taken.
     #[uniffi(default = None)]

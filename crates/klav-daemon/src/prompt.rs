@@ -450,6 +450,12 @@ pub(crate) enum Prompt<'a> {
         /// profile to it (ADR 0053 §5, Q6 (a)).
         attach_to: Option<&'a str>,
     },
+    /// Fulfill an agent's secret request while linking the item into a
+    /// protected environment (ADR 0054 §3, T314).
+    SecretRequestEnvLink {
+        environment: &'a str,
+        variable: &'a str,
+    },
 }
 
 /// One thing a grant change lets the agent do that it could not before,
@@ -1070,6 +1076,28 @@ impl Prompt<'_> {
                     ))
                     .unwrap_or_default(),
                 name(agent)
+            ),
+            (
+                Prompt::SecretRequestEnvLink {
+                    environment,
+                    variable,
+                },
+                Lang::En,
+            ) => format!(
+                "link the saved secret as {} in environment {}",
+                name(variable),
+                name(environment)
+            ),
+            (
+                Prompt::SecretRequestEnvLink {
+                    environment,
+                    variable,
+                },
+                Lang::Es,
+            ) => format!(
+                "enlazar el secreto guardado como {} en el entorno {}",
+                name(variable),
+                name(environment)
             ),
         };
         match source {

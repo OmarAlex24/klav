@@ -1333,7 +1333,8 @@ impl DaemonEngine {
     }
 
     /// Fulfills a pending secret request through `klavd`. When
-    /// `input.grant_proxy` is true, `klavd` asks for Touch ID.
+    /// `input.grant_proxy` is true or `input.env_link` is present, `klavd`
+    /// asks for Touch ID.
     pub fn fulfill_secret_request(
         &self,
         id: String,
@@ -1343,7 +1344,7 @@ impl DaemonEngine {
     }
 
     /// `fulfill_secret_request` with the master password instead of Touch ID
-    /// when `input.grant_proxy` is true.
+    /// when `input.grant_proxy` is true or `input.env_link` is present.
     pub fn fulfill_secret_request_with_password(
         &self,
         id: String,

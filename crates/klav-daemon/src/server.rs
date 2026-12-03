@@ -3793,8 +3793,18 @@ async fn handle(
 /// `grant_change_apply` asks too, but whether it widens is known only under
 /// the session's lock, and a passkey window can lapse while the request
 /// waits: those are `behind` in [`dispatch`] instead.
+fn secret_fulfillment_needs_presence(
+    input: &klav_client::secret_requests::FulfillSecretRequest,
+    password: &Option<klav_client::ops::SecretText>,
+) -> bool {
+    (input.grant_proxy || input.env_link.is_some()) && password.is_none()
+}
+
 fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
     match request {
+        Request::FulfillSecretRequest {
+            input, password, ..
+        } if secret_fulfillment_needs_presence(input, password) => true,
         Request::ApproveAgent { password, .. }
         | Request::DecideApproval {
             approve: true,
@@ -3808,14 +3818,6 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         }
         | Request::AddToTask { password, .. }
         | Request::OfferTask { password, .. }
-        | Request::FulfillSecretRequest {
-            input:
-                klav_client::secret_requests::FulfillSecretRequest {
-                    grant_proxy: true, ..
-                },
-            password,
-            ..
-        }
         | Request::ProxyUse { password, .. }
         | Request::ProxyCloud { password, .. }
         | Request::ProxyGrant { password, .. }
@@ -5110,6 +5112,15 @@ async fn dispatch(
                         host,
                         attach_to,
                     },
+                    password.clone(),
+                )?;
+            }
+            if let Some(link) = &input.env_link {
+                confirm(
+                    Prompt::SecretRequestEnvLink {
+                        environment: &link.environment,
+                        variable: &link.variable,
+                    },
                     password,
                 )?;
             }
@@ -6204,6 +6215,30 @@ mod tests {
         assert!(counts_as_use(&request(
             serde_json::json!({ "op": "view", "query": "x", "reveal": false })
         )));
+    }
+
+    #[test]
+    fn a_production_environment_link_needs_presence_before_a_dialog_waits() {
+        use klav_client::ops::SecretText;
+        use klav_client::secret_requests::FulfillSecretRequest;
+
+        let input: FulfillSecretRequest = serde_json::from_value(serde_json::json!({
+            "digest": "00",
+            "secret": "postgres://u:p@db.example.com/app",
+            "env_link": { "environment": "production", "variable": "DATABASE_URL" }
+        }))
+        .expect("fulfillment input");
+        assert!(super::secret_fulfillment_needs_presence(&input, &None));
+        assert!(!super::secret_fulfillment_needs_presence(
+            &input,
+            &Some(SecretText::new("person"))
+        ));
+        let mut without_link = input.clone();
+        without_link.env_link = None;
+        assert!(!super::secret_fulfillment_needs_presence(
+            &without_link,
+            &None
+        ));
     }
 
     #[test]

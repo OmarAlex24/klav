@@ -1484,6 +1484,15 @@ impl Unlocked {
                 (profile, rules, None)
             }
             Some(pg) => {
+                let mut pg = pg.clone();
+                if matches!(
+                    self.item_summary(loc)?.kind,
+                    klav_core::model::item::ItemKind::Database
+                ) {
+                    let item = self.open_item(loc)?;
+                    derive_pg_from_database_item(&item, &mut pg);
+                }
+                let pg = &pg;
                 let write_loc = match pg.write_item.as_deref() {
                     None => None,
                     Some(w) => {
@@ -2011,17 +2020,19 @@ impl Unlocked {
         Ok((request, gone))
     }
 
-    /// An item a Postgres profile reads (ADR 0052 §7): a login or an API
-    /// key, whose main secret is the password, with the field that holds
-    /// the role name.
+    /// An item a Postgres profile reads (ADR 0052 §7, amended by ADR 0054
+    /// §4): a login, an API key or a database item, whose password field is
+    /// the database password, with the field that holds the role name.
     fn check_pg_item(&self, loc: ItemLocation, user_field: &str, what: &str) -> ClientResult<()> {
         let item = self.open_item(loc)?;
         if !matches!(
             item.kind(),
-            klav_core::model::item::ItemKind::Login | klav_core::model::item::ItemKind::ApiKey
+            klav_core::model::item::ItemKind::Login
+                | klav_core::model::item::ItemKind::ApiKey
+                | klav_core::model::item::ItemKind::Database
         ) {
             return Err(ClientError::Invalid(format!(
-                "{what} ({:?}) is neither a login nor an API key: a Postgres profile takes the password from the item's main secret",
+                "{what} ({:?}) is neither a login, an API key nor a database item: a Postgres profile takes the password from the item's password field",
                 item.title()
             )));
         }
@@ -2369,6 +2380,45 @@ pub fn credential_profile(
         rules.push(tunnel_rule(item, tunnel, spec_tunnel.ask)?);
     }
     Ok((profile, rules))
+}
+
+/// Fills the parts of a Postgres profile the caller left out from a
+/// database item's structured fields (ADR 0054 §4). Explicit values win.
+pub(crate) fn derive_pg_from_database_item(item: &klav_core::model::Item, pg: &mut PgSpec) {
+    if item.kind() != klav_core::model::item::ItemKind::Database {
+        return;
+    }
+    let text = |name: &str| {
+        item.field(name).and_then(|field| match field.value() {
+            klav_core::model::item::FieldValue::Plain(value) => {
+                (!value.is_empty()).then(|| value.clone())
+            }
+            klav_core::model::item::FieldValue::Secret(value) => {
+                (!value.expose().is_empty()).then(|| value.expose().to_owned())
+            }
+            klav_core::model::item::FieldValue::File(_) => None,
+        })
+    };
+    if let PgTransport::Direct { host, port } = &mut pg.transport {
+        if host.is_empty()
+            && let Some(value) = text("host")
+        {
+            *host = value;
+        }
+        if *port == 0
+            && let Some(value) = text("port").and_then(|v| v.parse::<u16>().ok())
+        {
+            *port = value;
+        }
+    }
+    if pg.databases.is_empty()
+        && let Some(database) = text("database")
+    {
+        pg.databases.push(database);
+    }
+    if pg.user_field.is_empty() {
+        pg.user_field = "username".to_owned();
+    }
 }
 
 /// A Postgres profile and its rules (ADR 0052 §7): the profile's `pg`
@@ -3093,6 +3143,14 @@ fn credential_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn database_text(item: &klav_core::model::Item, name: &str) -> String {
+        match item.field(name).unwrap().value() {
+            klav_core::model::item::FieldValue::Plain(value) => value.clone(),
+            klav_core::model::item::FieldValue::Secret(value) => value.expose().to_owned(),
+            klav_core::model::item::FieldValue::File(_) => String::new(),
+        }
+    }
     use klav_core::policy::{Request, Target, evaluate};
 
     fn spec() -> ProxyCredentialSpec {
@@ -3550,6 +3608,73 @@ mod tests {
                 .get("pg")
                 .is_none()
         );
+    }
+
+    /// ADR 0054 §4: a database item fills only the parts of `klav proxy pg`
+    /// the caller left out; an explicit host, port, database or user field
+    /// wins, and the profile's secret stays the item's `password` field.
+    #[test]
+    fn a_database_item_derives_the_missing_postgres_profile_parts() {
+        let mut item = klav_core::model::Item::from_template(
+            klav_core::model::item::ItemKind::Database,
+            "Production database",
+        )
+        .unwrap();
+        for (name, value) in [
+            ("host", "db.internal.example.com"),
+            ("port", "5433"),
+            ("database", "app"),
+            ("username", "app_user"),
+            ("password", "db-secret"),
+        ] {
+            item.field_mut(name).unwrap().set_value(value).unwrap();
+        }
+        let mut pg = PgSpec {
+            transport: PgTransport::Direct {
+                host: String::new(),
+                port: 0,
+            },
+            databases: Vec::new(),
+            user_field: String::new(),
+            tls: PgTls::VerifyFull,
+            write_item: None,
+            allow_cleartext: false,
+            read_only: true,
+        };
+        derive_pg_from_database_item(&item, &mut pg);
+        assert_eq!(
+            pg.transport,
+            PgTransport::Direct {
+                host: "db.internal.example.com".into(),
+                port: 5433
+            }
+        );
+        assert_eq!(pg.databases, ["app"]);
+        assert_eq!(pg.user_field, "username");
+
+        let mut explicit = PgSpec {
+            transport: PgTransport::Direct {
+                host: "explicit.example.com".into(),
+                port: 15432,
+            },
+            databases: vec!["explicit_db".into()],
+            user_field: "owner".into(),
+            tls: PgTls::VerifyFull,
+            write_item: None,
+            allow_cleartext: false,
+            read_only: true,
+        };
+        derive_pg_from_database_item(&item, &mut explicit);
+        assert_eq!(
+            explicit.transport,
+            PgTransport::Direct {
+                host: "explicit.example.com".into(),
+                port: 15432
+            }
+        );
+        assert_eq!(explicit.databases, ["explicit_db"]);
+        assert_eq!(explicit.user_field, "owner");
+        assert_eq!(database_text(&item, "password"), "db-secret");
     }
 
     /// Revoking a Postgres profile's item takes its write item with it, and

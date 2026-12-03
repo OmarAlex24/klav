@@ -267,8 +267,9 @@ pub fn compose_connection_url(parts: &DatabaseParts) -> Option<Zeroizing<String>
         }
     };
 
+    let (engine, _) = normalized_engine(&parts.engine)?;
     let mut out = String::new();
-    out.push_str(&parts.engine);
+    out.push_str(engine);
     out.push_str("://");
     if !parts.username.is_empty() || parts.password.is_some() {
         out.push_str(&encode_userinfo(&parts.username));
@@ -288,7 +289,7 @@ pub fn compose_connection_url(parts: &DatabaseParts) -> Option<Zeroizing<String>
         out.push_str(&utf8_percent_encode(&parts.database, PATH_ENCODE_SET).to_string());
     }
     if let Some(mode) = &parts.ssl_mode
-        && let Some((key, value)) = ssl_query(&parts.engine, mode)
+        && let Some((key, value)) = ssl_query(engine, mode)
     {
         out.push('?');
         out.push_str(&utf8_percent_encode(key, QUERY_ENCODE_SET).to_string());
@@ -451,6 +452,15 @@ mod tests {
                 .as_deref()
                 .map(String::as_str),
             Some("mongodb://u:p@h/db?tls=true")
+        );
+
+        let mut aliased = parts(&parse("postgres://u:p@h/db"));
+        aliased.engine = "postgresql".into();
+        assert_eq!(
+            compose_connection_url(&aliased)
+                .as_deref()
+                .map(String::as_str),
+            Some("postgres://u:p@h/db")
         );
     }
 

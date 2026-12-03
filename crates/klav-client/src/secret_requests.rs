@@ -27,10 +27,13 @@ use klav_core::crypto::agent::{
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, SandboxId, SecretRequestId, VaultId};
+use klav_core::model::environment::is_production_name;
 use klav_core::model::item::{FieldKind, ItemKind, validate_field_name};
+use klav_core::model::reference::{Reference, Selector};
 use klav_core::secret_request::{
-    ProxyProposal, SECRET_REQUEST_FORMAT_VERSION, SecretRequestDecision, SecretRequestMode,
-    SecretRequestProposal, SecretRequestStatus, validate_setup_url,
+    EnvLinkDecision, EnvLinkProposal, ProxyProposal, SECRET_REQUEST_FORMAT_VERSION,
+    SecretRequestDecision, SecretRequestMode, SecretRequestProposal, SecretRequestStatus,
+    validate_setup_url,
 };
 use klav_proto::Blob;
 use klav_proto::secret_request::{
@@ -81,6 +84,23 @@ pub struct SecretRequestSetupUrl {
     pub has_punycode: bool,
 }
 
+/// An `env_link` proposal as this device's vault resolves it on the card
+/// (ADR 0054 §3): whether the environment exists in the proposed project,
+/// and whether linking there is protected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretRequestEnvLink {
+    /// Target environment item name.
+    pub environment: String,
+    /// Target variable name.
+    pub variable: String,
+    /// The environment item already exists in the proposed project.
+    pub exists: bool,
+    /// ADR 0032's effective protection (`production`/`prod` fail closed
+    /// when the environment does not exist yet).
+    pub protected: bool,
+}
+
 /// A secret request as the person sees it (CLI, `klavd`, Mac, iOS, extension).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretRequestCard {
@@ -123,6 +143,9 @@ pub struct SecretRequestCard {
     /// Decrypted and validated proposal (present while pending and valid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<SecretRequestProposal>,
+    /// The proposal's environment link as this device's vault resolves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_link: Option<SecretRequestEnvLink>,
     /// Why a pending proposal could not be opened or validated (refuses
     /// fulfillment while set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +258,11 @@ pub struct FulfillSecretRequest {
     /// `proxy_spec_from_proposal(&proposal.proxy_proposal, field)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_credential: Option<Box<ProxyCredentialSpec>>,
+    /// Link the saved field into this environment variable (ADR 0054 §3).
+    /// `None` means the person did not enable the link. Forbidden on a
+    /// sandbox's request (T315).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_link: Option<EnvLinkProposal>,
     /// The profile name to grant under, in place of the proposal's (ADR
     /// 0053 Q7). For a sandbox's request whose name is taken, the default
     /// is [`SecretRequestCard::proxy_profile_suggested`]; a taken name is
@@ -551,6 +579,7 @@ pub(crate) fn build_fulfillment_decision(
     in_grant: bool,
     field: String,
     proxy_profile: Option<String>,
+    env_linked: Option<EnvLinkDecision>,
     sandbox: Option<SandboxId>,
     attach_sandbox: Option<SandboxId>,
 ) -> ClientResult<SecretRequestDecision> {
@@ -565,7 +594,7 @@ pub(crate) fn build_fulfillment_decision(
         item_id: in_grant.then_some(item.id),
         field: Some(field),
         proxy_profile,
-        env_linked: None,
+        env_linked,
         attach_sandbox,
     };
     decision
@@ -638,6 +667,55 @@ impl Unlocked {
         ctx
     }
 
+    /// Resolves a proposal's `env_link` against the project the card starts
+    /// with (the update target's project, the proposal's project, or the
+    /// default project). The person can still change the destination; the UI
+    /// recomputes or refuses a mismatch before fulfilling.
+    fn env_link_status(
+        &self,
+        info: &SecretRequestInfo,
+        proposal: Option<&SecretRequestProposal>,
+    ) -> Option<SecretRequestEnvLink> {
+        let link = proposal?.env_link.as_ref()?;
+        let project = match proposal?.mode {
+            SecretRequestMode::Update => info
+                .target_item_id
+                .and_then(|id| self.find_item(&id.to_string()).ok())
+                .map(|loc| loc.project),
+            SecretRequestMode::Create => proposal?.project_id.or_else(|| {
+                self.destination(None, None)
+                    .ok()
+                    .map(|(_, project)| project)
+            }),
+        }?;
+        let existing = self
+            .find_environment(project, &link.environment)
+            .ok()
+            .flatten();
+        let protected = existing.as_ref().map_or_else(
+            || is_production_name(&link.environment),
+            |entry| {
+                self.protection
+                    .contributions
+                    .get(&entry.loc.item)
+                    .map(|contribution| contribution.protected)
+                    .or_else(|| {
+                        self.open_item(entry.loc).ok().map(|item| {
+                            item.environment().is_some_and(|env| env.protected())
+                                || is_production_name(item.title())
+                        })
+                    })
+                    .unwrap_or(true)
+            },
+        );
+        Some(SecretRequestEnvLink {
+            environment: link.environment.clone(),
+            variable: link.variable.clone(),
+            exists: existing.is_some(),
+            protected,
+        })
+    }
+
     fn build_secret_request_card(
         &self,
         info: &SecretRequestInfo,
@@ -664,6 +742,7 @@ impl Unlocked {
             None => None,
         };
         let decision = verify_decision(self.identity.public(), info)?;
+        let env_link = self.env_link_status(info, proposal.as_ref());
         let (target_reference, target_title, target_kind) = match info.target_item_id {
             Some(item_id) => match self
                 .find_item(&item_id.to_string())
@@ -721,6 +800,7 @@ impl Unlocked {
             decided_at: info.decided_at,
             proposal_digest: hex_encode(info.proposal_digest.as_bytes()),
             proposal,
+            env_link,
             proposal_error,
             setup_url,
             agent_projects: ctx.projects_of(info.agent_id),
@@ -764,6 +844,48 @@ impl Unlocked {
         Ok(find_secret_request(&cards, wanted)?.clone())
     }
 
+    /// Applies the person's approved environment link to the item just
+    /// saved. The reference is stored by four IDs (ADR 0032 §1), and
+    /// [`Unlocked::commit_environment`] reissues affected grants before a
+    /// protection-growing environment version is uploaded (ADR 0032 §3.1).
+    async fn link_secret_request_environment(
+        &mut self,
+        item: &ItemSummary,
+        field: &str,
+        link: &EnvLinkProposal,
+    ) -> ClientResult<EnvLinkDecision> {
+        let loc = self.find_item(&item.id.to_string())?;
+        let opened = self.open_item(loc)?;
+        let field_id = opened
+            .field(field)
+            .ok_or_else(|| ClientError::NotFound(format!("field {field:?}")))?
+            .id();
+        let reference = Reference {
+            vault: Selector::Id(item.vault_id),
+            project: Selector::Id(item.project_id),
+            item: Selector::Id(item.id),
+            field: Selector::Id(field_id),
+        };
+        let project = item.project_id.to_string();
+        let edit = crate::environments::EnvironmentEdit {
+            create: true,
+            set: vec![crate::environments::NewVariable {
+                name: link.variable.clone(),
+                value: None,
+                reference: Some(reference.to_string()),
+            }],
+            ..crate::environments::EnvironmentEdit::default()
+        };
+        let prepared = self
+            .prepare_environment(Some(&project), &link.environment, &edit)
+            .await?;
+        self.commit_environment(prepared).await?;
+        Ok(EnvLinkDecision {
+            environment: link.environment.clone(),
+            variable: link.variable.clone(),
+        })
+    }
+
     /// Fulfills pending secret request `id`: saves the secret into the person's
     /// vault (creating a new item or updating the requested field), optionally
     /// grants a `klav-proxy` profile if `input.grant_proxy` is set, and posts
@@ -804,6 +926,15 @@ impl Unlocked {
         let proposal = card.proposal.clone().ok_or_else(|| {
             ClientError::Security(format!("secret request {id} has no decrypted proposal"))
         })?;
+        if let Some(link) = &input.env_link {
+            if info.sandbox_id.is_some() {
+                return Err(ClientError::Invalid(
+                    "env_link is not allowed on a sandbox's secret request".into(),
+                ));
+            }
+            link.validate()
+                .map_err(|e| ClientError::Invalid(e.to_string()))?;
+        }
 
         let field = input
             .field
@@ -907,6 +1038,22 @@ impl Unlocked {
             }
         };
 
+        // A sandbox's request is a proxy's, which has no projects (T302).
+        let in_grant = info.sandbox_id.is_none()
+            && card
+                .agent_projects
+                .iter()
+                .any(|(v, p)| *v == item.vault_id && *p == item.project_id);
+        let env_linked = match &input.env_link {
+            Some(link) => {
+                let linked = self
+                    .link_secret_request_environment(&item, &field, link)
+                    .await?;
+                in_grant.then_some(linked)
+            }
+            None => None,
+        };
+
         let mut proxy_profile = None;
         let mut proxy_warnings = Vec::new();
         if let Some(spec) = spec {
@@ -934,12 +1081,6 @@ impl Unlocked {
             proxy_profile = Some(spec.profile);
         }
 
-        // A sandbox's request is a proxy's, which has no projects (T302).
-        let in_grant = info.sandbox_id.is_none()
-            && card
-                .agent_projects
-                .iter()
-                .any(|(v, p)| *v == item.vault_id && *p == item.project_id);
         let decision = build_fulfillment_decision(
             id,
             info.agent_id,
@@ -947,6 +1088,7 @@ impl Unlocked {
             in_grant,
             field.clone(),
             proxy_profile.clone(),
+            env_linked.clone(),
             info.sandbox_id,
             attach,
         )?;
@@ -967,6 +1109,7 @@ impl Unlocked {
                     in_grant,
                     field,
                     proxy_profile.clone(),
+                    env_linked.clone(),
                     info.sandbox_id,
                     None,
                 )?;
@@ -1303,6 +1446,7 @@ mod tests {
             Some("stripe".into()),
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(!outside.in_grant);
@@ -1318,6 +1462,7 @@ mod tests {
             &item,
             true,
             "api_key".into(),
+            None,
             None,
             None,
             None,
@@ -1492,6 +1637,7 @@ mod tests {
             decided_at: None,
             proposal_digest: String::new(),
             proposal: Some(sample_proposal()),
+            env_link: None,
             proposal_error: None,
             setup_url: None,
             agent_projects: Vec::new(),
@@ -1521,6 +1667,7 @@ mod tests {
             every_device_updated: false,
             shown_words: None,
             proxy_credential: None,
+            env_link: None,
             proxy_profile: None,
             attach_sandbox,
         }
@@ -1643,6 +1790,7 @@ mod tests {
             false,
             "api_key".into(),
             Some("github-2".into()),
+            None,
             Some(sandbox),
             Some(sandbox),
         )
@@ -1659,6 +1807,7 @@ mod tests {
                 false,
                 "api_key".into(),
                 Some("github-2".into()),
+                None,
                 Some(sandbox),
                 Some(SandboxId::generate()),
             )
@@ -1672,6 +1821,7 @@ mod tests {
                 false,
                 "api_key".into(),
                 None,
+                None,
                 Some(sandbox),
                 Some(sandbox),
             )
@@ -1684,6 +1834,7 @@ mod tests {
                 &item,
                 true,
                 "api_key".into(),
+                None,
                 None,
                 Some(sandbox),
                 None,

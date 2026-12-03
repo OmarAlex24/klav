@@ -572,6 +572,12 @@ fn secret_request_id(id: &str) -> KlavResult<SecretRequestId> {
 }
 
 pub(crate) fn secret_request_item(card: SecretRequestCard) -> SecretRequestItem {
+    let env_link = card.env_link.map(|link| SecretRequestEnvLinkItem {
+        environment: link.environment,
+        variable: link.variable,
+        exists: link.exists,
+        protected: link.protected,
+    });
     let (kind, title, vault_id, project_id, field, placeholder, base_url, urls, notes, proxy) =
         match card.proposal {
             Some(p) => (
@@ -640,6 +646,7 @@ pub(crate) fn secret_request_item(card: SecretRequestCard) -> SecretRequestItem 
         urls,
         notes,
         proxy_proposal: proxy,
+        env_link,
         agent_projects: card
             .agent_projects
             .into_iter()
@@ -691,6 +698,12 @@ pub(crate) fn fulfill_secret_request_input(
         every_device_updated: input.every_device_updated,
         shown_words: input.shown_words,
         proxy_credential: None,
+        env_link: input
+            .env_link
+            .map(|link| klav_core::secret_request::EnvLinkProposal {
+                environment: link.environment,
+                variable: link.variable,
+            }),
         proxy_profile: input.proxy_profile,
         attach_sandbox: input.attach_sandbox,
     }
@@ -1636,8 +1649,9 @@ impl KlavCore {
 
     /// Fulfills pending secret request `id`: saves the secret entered in the
     /// hidden input into the person's vault, optionally grants `klav-proxy`
-    /// access if `input.grant_proxy` is true (the app checks Face ID first),
-    /// and posts the account-signed decision.
+    /// access if `input.grant_proxy` is true or links the environment
+    /// variable of `input.env_link` (the app checks Face ID first), and
+    /// posts the account-signed decision.
     pub fn fulfill_secret_request(
         &self,
         id: String,

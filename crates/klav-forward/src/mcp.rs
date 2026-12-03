@@ -241,7 +241,7 @@ impl Server {
 }
 
 /// What `initialize` tells the client about this server.
-const INSTRUCTIONS: &str = "Klav's tools for this sandbox. Call sandbox_info to see what this sandbox may use: each profile's local URL (Klav's proxy adds the credential to every call; send no token, or `klav-placeholder` where a tool insists on one), the Postgres URLs, and the client lines of each remote MCP server. It holds no key: it cannot search, list or read the person's vault. When a credential is missing or expired, call request_secret (with a proxy_proposal for a new API key, or mode update and the profile's name): the person types the value on their own device, it never reaches this sandbox, and they may add the new profile to this sandbox at once. While it answers status pending, follow its `next`: tell the person, run its wait_command in the background, and call get_secret_request when it exits 0. Never run `klav` in a sandbox and never ask the person to paste a key. On an error, tell the person its `message` as it is and follow its `next`; do not retry in a loop.";
+const INSTRUCTIONS: &str = "Klav's tools for this sandbox. Call sandbox_info to see what this sandbox may use: each profile's local URL (Klav's proxy adds the credential to every call; send no token, or `klav-placeholder` where a tool insists on one), the Postgres URLs, and the client lines of each remote MCP server. It holds no key: it cannot search, list or read the person's vault. When a credential is missing or expired, call request_secret (type database for a database or cache connection URL, type api_key with a proxy_proposal for a new API key, or mode update and the profile's name): the person types the value on their own device, it never reaches this sandbox, and they may add the new profile to this sandbox at once. Use login only for website and application logins. While it answers status pending, follow its `next`: tell the person, run its wait_command in the background, and call get_secret_request when it exits 0. Never run `klav` in a sandbox and never ask the person to paste a key. On an error, tell the person its `message` as it is and follow its `next`; do not retry in a loop.";
 
 /// The tools, as `tools/list` gives them.
 pub fn tools() -> Value {
@@ -265,7 +265,7 @@ pub fn tools() -> Value {
                 "properties": {
                     "reason": { "type": "string", "description": "why you need this secret (required, at most 500 characters; the person reads it and it is logged)" },
                     "mode": { "type": "string", "enum": ["create", "update"], "description": "create a new item (default), or update the credential of one of this sandbox's profiles" },
-                    "type": { "type": "string", "enum": ["api_key", "login", "note", "ssh_key", "totp"], "description": "the item's kind in create mode (default api_key)" },
+                    "type": { "type": "string", "enum": ["api_key", "database", "login", "note", "ssh_key", "totp"], "description": "the item's kind in create mode (default api_key; use database for connection URLs, never login)" },
                     "title": { "type": "string", "description": "suggested item title (create mode)" },
                     "profile": { "type": "string", "description": "update mode only: the name of this sandbox's profile whose credential changes (sandbox_info lists them); never an item ID" },
                     "field": { "type": "string", "description": "the secret field (default by type, such as api_key or password; required in update mode)" },
