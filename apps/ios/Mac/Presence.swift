@@ -75,6 +75,23 @@ enum PresenceWords {
     }
 }
 
+/// How long a one-time code shown on demand keeps itself current in an
+/// item's fields (ADR 0041). The app's held connection is declared, so one
+/// verification lets it read values until Klav locks unless the setting is
+/// «Ask every time»; with «5 minutes» it stops short of the window any
+/// undeclared connection would get, so a next code never meets Touch ID.
+enum CodeLife {
+    static let fiveMinutes: TimeInterval = 270
+
+    static func liveFor(_ setting: PresenceSetting?) -> TimeInterval? {
+        switch setting {
+        case .whileUnlocked: return .infinity
+        case .fiveMinutes: return fiveMinutes
+        case .always, nil: return nil
+        }
+    }
+}
+
 extension PresenceLasts {
     /// The window an unlock's question said it opens, sent back as `shown`.
     var window: PresenceSetting {

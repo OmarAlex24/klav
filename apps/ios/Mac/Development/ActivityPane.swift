@@ -7,6 +7,18 @@ import SwiftUI
 struct ActivityPane: View {
     @EnvironmentObject private var model: MacModel
     @State private var lines: [LogEntryInfo] = []
+    /// `lines` by day, grouped once per load, never in `body`.
+    @State private var days: [(String, [LogEntryInfo])] = []
+    /// How many events the log is asked for: a page, and one more page
+    /// per «Load more». Back to one page when the filters change.
+    @State private var limit = ActivityPane.pageSize
+    /// The log has more events than it was asked for.
+    @State private var more = false
+    @State private var loadingMore = false
+    /// The filters the events on screen were read with.
+    @State private var shownFilters: Filters?
+    /// The newest load: an older one that lands later is dropped.
+    @State private var loads = 0
     @State private var status: AuditStatusInfo?
     @State private var loaded = false
     @State private var problem: String?
@@ -20,44 +32,75 @@ struct ActivityPane: View {
     @State private var period: Period = .all
     @FocusState private var searching: Bool
 
-    static let limit: UInt32 = 500
+    /// The events one page holds: the first read, and each «Load more».
+    nonisolated static let pageSize: UInt32 = 50
 
     /// Shared with the iPhone's Activity.
     typealias Period = ActivityPeriod
 
-    /// Reloads when any filter or the account's state moves.
-    private struct Key: Equatable {
-        let generation: Int, text: String, permissions: Set<String>, outcomes: Set<String>
+    /// What the events are filtered by.
+    struct Filters: Equatable {
+        let text: String, permissions: Set<String>, outcomes: Set<String>
         let alerts: Bool, period: Period, item: String?, agent: String?
     }
 
-    private var key: Key {
-        Key(generation: model.generation, text: text, permissions: permissions, outcomes: outcomes,
-            alerts: alertsOnly, period: period, item: model.activityItem, agent: model.activityAgent)
+    /// Reloads when any filter or the account's state moves.
+    private struct Key: Equatable {
+        let generation: Int, filters: Filters
+    }
+
+    private var filterKey: Filters {
+        Filters(text: text, permissions: permissions, outcomes: outcomes,
+                alerts: alertsOnly, period: period, item: model.activityItem, agent: model.activityAgent)
+    }
+
+    private var key: Key { Key(generation: model.generation, filters: filterKey) }
+
+    /// The events `lines` stands for: a folded row counts the session
+    /// messages it holds, as `klavd` counted them against the limit.
+    nonisolated static func events(in lines: [LogEntryInfo]) -> Int {
+        lines.reduce(0) { $0 + 1 + Int($1.folded) }
+    }
+
+    /// Whether the log may hold more than `lines`: it answered as many
+    /// events as it was asked for.
+    nonisolated static func hasMore(_ lines: [LogEntryInfo], limit: UInt32) -> Bool {
+        events(in: lines) >= Int(limit)
+    }
+
+    /// The limit after `pages` more pages, never past `UInt32.max`.
+    nonisolated static func nextLimit(_ limit: UInt32, pages: UInt32 = 1) -> UInt32 {
+        let (sum, overflow) = limit.addingReportingOverflow(pageSize &* pages)
+        return overflow ? .max : sum
     }
 
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(title: "Activity", detail: loaded ? count : nil)
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                // Lazy: only the rows on screen are made. Each day's rows
+                // draw their block's lines themselves (`BlockEdges`), as
+                // `FieldBlock` would around all of them.
+                LazyVStack(alignment: .leading, spacing: 0) {
                     chain
                     filters.padding(.top, 18)
                     if let problem { Notice(text: problem).padding(.top, 16) }
                     if loaded && lines.isEmpty { empty.padding(.top, 28) }
                     ForEach(days, id: \.0) { day, entries in
                         SectionLabel(day).padding(.top, 26).padding(.bottom, 10)
-                        FieldBlock {
-                            ForEach(Array(entries.enumerated()), id: \.element.seq) { index, entry in
-                                if index > 0 { Rule() }
-                                ActivityRow(entry: entry)
-                            }
+                        ForEach(Array(entries.enumerated()), id: \.element.seq) { index, entry in
+                            ActivityRow(entry: entry)
+                                .modifier(BlockEdges(first: index == 0, last: index == entries.count - 1))
                         }
                     }
-                    if lines.count >= Int(Self.limit) {
-                        Text("Showing the newest \(Int64(Self.limit)). Narrow the filters, or use klav log in the terminal for the rest.")
-                            .font(.ui(12)).foregroundStyle(Palette.gris)
-                            .padding(.top, 16)
+                    if more {
+                        Button(loadingMore ? String(localized: "Loading…") : String(localized: "Load more")) {
+                            Task { await loadMore() }
+                        }
+                        .buttonStyle(SecondaryButtonStyle(compact: true))
+                        .fixedSize()
+                        .disabled(loadingMore)
+                        .padding(.top, 16)
                     }
                 }
                 .frame(maxWidth: 720, alignment: .leading)
@@ -66,15 +109,18 @@ struct ActivityPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task(id: key) { await load(debounce: !text.isEmpty) }
+        .task(id: key) {
+            // New filters start again from one page; the same filters (a
+            // change in the account) keep what «Load more» opened.
+            let fresh = shownFilters != filterKey
+            if fresh { limit = Self.pageSize }
+            await load(debounce: fresh && !text.isEmpty)
+        }
     }
 
     private var count: String {
         lines.count == 1 ? String(localized: "1 event") : String(localized: "\(Int64(lines.count)) events")
     }
-
-    /// The events by day, newest first.
-    private var days: [(String, [LogEntryInfo])] { ActivityWords.days(lines) }
 
     // MARK: The chain
 
@@ -230,28 +276,79 @@ struct ActivityPane: View {
 
     // MARK: Loading
 
+    /// One more page: the log is asked again for the newest `limit`
+    /// events. `klavd`'s `until` keeps events at that very millisecond,
+    /// and session messages fold across a page's edge, so a bigger limit,
+    /// not a cursor, is what never repeats or skips one. The rows already
+    /// on screen keep their identity (`seq`): only the new ones are made.
+    private func loadMore() async {
+        guard more, !loadingMore else { return }
+        loadingMore = true
+        limit = Self.nextLimit(limit)
+        await load(debounce: false)
+        loadingMore = false
+    }
+
     private func load(debounce: Bool) async {
         if debounce {
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
         }
+        loads += 1
+        let mine = loads
+        let filters = filterKey, limit = limit
         let search = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let filter = LogFilterInput(item: model.activityItem, agent: model.activityAgent, vault: nil,
                                     sinceMs: period.since(), untilMs: nil, alerts: alertsOnly,
                                     permissions: Array(permissions).sorted(), outcomes: Array(outcomes).sorted(),
-                                    text: search.isEmpty ? nil : search, limit: Self.limit)
+                                    text: search.isEmpty ? nil : search, limit: limit)
         do {
             let found = try await model.run { try $0.auditLog(filter: filter) }
-            if Task.isCancelled { return }
+            if Task.isCancelled || mine != loads { return }
             lines = found
+            days = ActivityWords.days(found)
+            more = Self.hasMore(found, limit: limit)
+            shownFilters = filters
             status = try? await model.run { try $0.auditStatus() }
             problem = nil
         } catch KlavError.Locked {
             model.refresh()
         } catch {
-            problem = describe(error)
+            if mine == loads { problem = describe(error) }
         }
         loaded = true
+    }
+}
+
+/// The lines of a block of rows drawn by each row, so a lazy list makes
+/// only the rows on screen and still looks like `FieldBlock`: a rule over
+/// every row (the block's top, then the dividers), one under the last,
+/// and the cross corners at the block's four corners.
+struct BlockEdges: ViewModifier {
+    let first: Bool
+    let last: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) { Rule() }
+            .overlay(alignment: .bottom) { if last { Rule() } }
+            .overlay {
+                GeometryReader { geo in
+                    Path { p in
+                        let w = geo.size.width, h = geo.size.height
+                        var corners: [(CGFloat, CGFloat)] = []
+                        if first { corners += [(0, 0), (w, 0)] }
+                        if last { corners += [(0, h), (w, h)] }
+                        for (x, y) in corners {
+                            p.move(to: CGPoint(x: x - 4.5, y: y)); p.addLine(to: CGPoint(x: x + 4.5, y: y))
+                            p.move(to: CGPoint(x: x, y: y - 4.5)); p.addLine(to: CGPoint(x: x, y: y + 4.5))
+                        }
+                    }
+                    .stroke(Palette.cruz, lineWidth: 1)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
     }
 }
 

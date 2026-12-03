@@ -179,6 +179,130 @@ final class MacModelTests: XCTestCase {
         }
     }
 
+    // MARK: Notifications
+
+    /// klavd unlocked by the CLI or the extension before the app started:
+    /// no unlock runs here, and notifications are still wanted.
+    func testNotificationsAreWantedWhenKlavWasAlreadyUnlocked() async throws {
+        let model = MacModel.sample(SampleEngine(locked: false, touchID: true))
+        XCTAssertFalse(model.notificationsWanted)
+        model.refresh()
+        try await settle(model) { model.phase == .unlocked }
+        XCTAssertTrue(model.notificationsWanted)
+    }
+
+    func testNotificationsAreWantedOnceUnlocked() async throws {
+        let model = MacModel.sample(SampleEngine(locked: true, touchID: true))
+        model.refresh()
+        try await settle(model) { model.phase == .locked }
+        XCTAssertFalse(model.notificationsWanted, "nothing to tell while locked")
+        try await model.unlockWithTouchID()
+        try await settle(model) { model.phase == .unlocked }
+        XCTAssertTrue(model.notificationsWanted)
+    }
+
+    /// Never in the tests or on the sample vault: nothing is left in the
+    /// Mac's notification settings or its defaults.
+    func testOnlyTheRealAppAsksForNotifications() {
+        XCTAssertFalse(MacModel.mayNotify, "the tests")
+        XCTAssertFalse(RequestNotices.mayNotify(bundleID: "dev.klav.mac", environment: ["XCTestConfigurationFilePath": "x"],
+                                                sample: false))
+        XCTAssertFalse(RequestNotices.mayNotify(bundleID: "dev.klav.mac", environment: [:], sample: true))
+        XCTAssertFalse(RequestNotices.mayNotify(bundleID: nil, environment: [:], sample: false))
+        XCTAssertTrue(RequestNotices.mayNotify(bundleID: "dev.klav.mac", environment: [:], sample: false))
+    }
+
+    /// A secret request names what it asks for and why, in one line each,
+    /// and never anything the person would type.
+    func testASecretRequestNamesTheItemAndTheKind() throws {
+        var card = try XCTUnwrap(DatabaseRequestSamples.cards(now: 0).first)
+        card.placeholder = "sk-live-do-not-show"
+        card.notes = "a note"
+        let notice = RequestNotices.secretRequest(card)
+        XCTAssertEqual(notice.title, "claude-code")
+        XCTAssertEqual(notice.body, "Asks for “Redis (cache)” (Database)\n“The worker queue needs REDIS_URL in development to run the tests.”")
+        XCTAssertEqual(notice.thread, "ag1")
+        XCTAssertEqual(notice.subtitle, "")
+        XCTAssertFalse(notice.body.contains("sk-live"))
+        XCTAssertFalse(notice.body.contains("a note"))
+
+        card.mode = "update"
+        card.targetTitle = "Stripe"
+        card.targetKind = "api_key"
+        XCTAssertTrue(RequestNotices.secretRequest(card).body.hasPrefix("Asks to update “Stripe” (API key)"))
+
+        // A kind this app doesn't know is left out, never said raw.
+        card.mode = "create"
+        card.kind = "quantum_key"
+        XCTAssertTrue(RequestNotices.secretRequest(card).body.hasPrefix("Asks for “Redis (cache)”\n"))
+        card.title = nil
+        XCTAssertTrue(RequestNotices.secretRequest(card).body.hasPrefix("Asks you to save a secret in Klav"))
+
+        // The agent's words in one line, its controls gone (T136).
+        card.reason = "Needs\nit \u{202E}now\u{0007}"
+        card.agent = "evil\nagent"
+        let cleaned = RequestNotices.secretRequest(card)
+        XCTAssertEqual(cleaned.title, "evil agent")
+        XCTAssertTrue(cleaned.body.hasSuffix("\n“Needs it now”"), cleaned.body)
+    }
+
+    func testASandboxRequestNamesItsIssuer() throws {
+        let card = try XCTUnwrap(SandboxRequestSamples.cards(now: 0).first)
+        let notice = RequestNotices.secretRequest(card)
+        XCTAssertEqual(notice.title, "t3code")
+        XCTAssertEqual(notice.subtitle, SandboxRequestWords.badge)
+        XCTAssertTrue(notice.body.hasPrefix("Asks for “OpenAI” (API key)"), notice.body)
+        XCTAssertEqual(notice.thread, card.agentId)
+    }
+
+    func testTheNotificationAsksForAttention() throws {
+        let card = try XCTUnwrap(DatabaseRequestSamples.cards(now: 0).first)
+        let content = RequestNotices.content(RequestNotices.secretRequest(card))
+        XCTAssertNotNil(content.sound)
+        XCTAssertEqual(content.interruptionLevel, .timeSensitive)
+        XCTAssertEqual(content.threadIdentifier, "ag1")
+        XCTAssertEqual(content.categoryIdentifier, RequestNotices.category)
+        XCTAssertEqual(content.userInfo["request"] as? String, card.id)
+    }
+
+    /// Each request is told once, across launches; several at once (they
+    /// came while Klav was closed or locked) are told as one.
+    func testEachRequestIsToldOnceAndManyAsOne() {
+        let seen = SeenRequests(defaults: nil)
+        let notice = { (id: String) in RequestNotice(id: id, title: "claude-code", body: "b", thread: "ag1") }
+        XCTAssertEqual(RequestNotices.plan([notice("a"), notice("b")], seen: seen).map(\.id), ["a", "b"])
+        XCTAssertTrue(RequestNotices.plan([notice("a"), notice("b")], seen: seen).isEmpty, "told already")
+        let many = RequestNotices.plan([notice("a"), notice("c"), notice("d"), notice("e")], seen: seen)
+        XCTAssertEqual(many.count, 1)
+        XCTAssertEqual(many.first?.body, "3 agent requests are waiting")
+        XCTAssertTrue(["c", "d", "e"].allSatisfy(seen.contains))
+    }
+
+    func testSeenRequestsLastAcrossLaunchesAndAreCapped() throws {
+        let suite = "klav-seen-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = SeenRequests(defaults: defaults)
+        first.insert(["sr-1", "sr-2"])
+        XCTAssertTrue(SeenRequests(defaults: defaults).contains("sr-2"), "kept for the next launch")
+        first.insert((0..<250).map { "r\($0)" })
+        let again = SeenRequests(defaults: defaults)
+        XCTAssertEqual(again.ids.count, SeenRequests.cap)
+        XCTAssertTrue(again.contains("r249"))
+        XCTAssertFalse(again.contains("sr-1"), "the oldest go first")
+    }
+
+    /// Loading the requests remembers them (in memory in the tests).
+    func testLoadedRequestsAreSeen() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.showSandboxRequests()
+        let model = MacModel.sample(engine)
+        model.loadRequests()
+        try await settle(model) { !model.secretRequests.isEmpty }
+        for card in model.secretRequests { XCTAssertTrue(model.seenRequests.contains(card.id), card.id) }
+        for approval in model.approvals { XCTAssertTrue(model.seenRequests.contains(approval.id), approval.id) }
+    }
+
     func testRequestWordsMatchTheIPhone() {
         XCTAssertEqual(RequestWords.target("klav://Trabajo/Infra/AWS%20console/password").title, "AWS console (password)")
         XCTAssertEqual(RequestWords.target("klav://Trabajo/Infra/AWS console/password").title, "AWS console (password)")

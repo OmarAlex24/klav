@@ -42,6 +42,17 @@ enum ActivityWords {
         case "item.trashed": return String(localized: "You moved it to the trash")
         case "project.rotated": return String(localized: "You rotated a project key")
         case "passkey.used": return String(localized: "You signed in with a passkey")
+        case "item.restored": return String(localized: "You restored it from the trash")
+        case "item.purged": return String(localized: "You deleted it for good")
+        case "item.versions_purged": return String(localized: "You deleted its old versions")
+        case "sandbox.revoke_requested": return String(localized: "You revoked sandbox access")
+        case "agent.egress_pinned": return String(localized: "You pinned where an agent may connect")
+        case "secret_request.decided":
+            switch e.outcome {
+            case "fulfilled": return String(localized: "You saved a secret an agent asked for")
+            case "denied": return String(localized: "You denied a secret request")
+            default: return String(localized: "You answered a secret request")
+            }
         default: return String(localized: "You") + " " + did(e)
         }
     }
@@ -72,6 +83,7 @@ enum ActivityWords {
         case ("agent.access", "list"): return String(localized: "listed items")
         case ("agent.access", "passkey"):
             return site.map { String(localized: "signed in to \($0) with the passkey") } ?? String(localized: "used the passkey")
+        case ("agent.access", "proxy"): return String(localized: "used it through the proxy")
         case ("agent.access", let p?): return String(localized: "used it (\(p))")
         case ("agent.create", _): return String(localized: "created it")
         case ("agent.update", _): return String(localized: "changed it")
@@ -99,7 +111,40 @@ enum ActivityWords {
         case ("item.trashed", _): return String(localized: "moved it to the trash")
         case ("project.rotated", _): return String(localized: "rotated a project key")
         case ("passkey.used", _): return String(localized: "signed in with a passkey")
+        case ("item.restored", _): return String(localized: "restored it from the trash")
+        case ("item.purged", _): return String(localized: "deleted it for good")
+        case ("item.versions_purged", _): return String(localized: "deleted its old versions")
+        case ("agent.egress_pinned", _): return String(localized: "pinned where an agent may connect")
+        // A credential proxy's sandboxes (ADR 0036 §9) and their secret
+        // requests (ADR 0053), as the proxy signed them.
+        case ("sandbox.issued", _): return String(localized: "started a sandbox")
+        case ("sandbox.claimed", _): return String(localized: "activated a sandbox")
+        case ("sandbox.revoked", _): return sandboxEnded(e.outcome)
+        case ("sandbox.store_reset", _): return String(localized: "started a new sandbox store")
+        case ("sandbox.revoke_requested", _): return String(localized: "revoked sandbox access")
+        case ("secret_request.created", _): return String(localized: "asked you for a secret")
+        case ("secret_request.decided", _):
+            switch e.outcome {
+            case "fulfilled": return String(localized: "saved a secret an agent asked for")
+            case "denied": return String(localized: "denied a secret request")
+            default: return String(localized: "answered a secret request")
+            }
         default: return e.action
+        }
+    }
+
+    /// Why a sandbox ended, from the reason the proxy signed (`outcome`
+    /// of `sandbox.revoked`, klav-proto's `SandboxEnd`).
+    static func sandboxEnded(_ reason: String?) -> String {
+        switch reason {
+        case "stop": return String(localized: "ended a sandbox its issuer stopped")
+        case "ttl": return String(localized: "ended a sandbox whose time ran out")
+        case "inactivity": return String(localized: "ended an idle sandbox")
+        case "theft": return String(localized: "ended a sandbox after a theft signal")
+        case "released": return String(localized: "ended a sandbox that shut down")
+        case "issuer_removed": return String(localized: "ended a sandbox whose issuer you removed")
+        case "person", "person_local": return String(localized: "ended a sandbox you revoked")
+        default: return String(localized: "ended a sandbox")
         }
     }
 
@@ -110,6 +155,7 @@ enum ActivityWords {
         switch e.outcome {
         case "ask": return (String(localized: "Asked you"), .agent)
         case "deny": return (String(localized: "Denied"), .denied)
+        case "theft" where e.action == "sandbox.revoked": return (String(localized: "Theft signal"), .denied)
         case "approve" where e.action == "approval.decided" || e.action == "task.decided":
             return nil
         default: return nil
@@ -159,6 +205,7 @@ enum ActivityWords {
         case "delete": return String(localized: "Delete")
         case "passkey": return String(localized: "Passkey")
         case "rotate": return String(localized: "Change password")
+        case "proxy": return String(localized: "Proxy")
         default: return p
         }
     }
