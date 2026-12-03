@@ -266,6 +266,13 @@ body { width: 360px; min-height: 200px; }
 .env-origin { display: block; margin-top: 3px; font-size: 11px; }
 .env-form { gap: 10px; padding-top: 4px; }
 .env-form[hidden] { display: none; }
+/* A secret request's proposed environment link (ADR 0054 §3). */
+.sr-env { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.sr-env-toggle { flex-wrap: nowrap; align-items: flex-start; font-size: 13px; }
+.sr-env-toggle .check { flex: none; margin-top: 2px; }
+.sr-env-toggle strong { font-weight: 500; font-size: 12px; color: var(--tinta); overflow-wrap: anywhere; }
+.sr-env-warning { padding: 6px 8px; border-left: 2px solid var(--rojo); background: var(--niebla); }
+.sr-env-warning[hidden] { display: none; }
 .env-form-actions { display: flex; gap: 8px; }
 .env-protect { border-top: 1px solid var(--linea); }
 .env-trash { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }

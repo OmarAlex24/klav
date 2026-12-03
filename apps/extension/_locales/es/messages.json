@@ -134,6 +134,24 @@
   "field_expires": {
     "message": "Caduca"
   },
+  "field_url": {
+    "message": "URL de conexión"
+  },
+  "field_engine": {
+    "message": "Motor"
+  },
+  "field_host": {
+    "message": "Host"
+  },
+  "field_port": {
+    "message": "Puerto"
+  },
+  "field_database": {
+    "message": "Base de datos"
+  },
+  "field_ssl_mode": {
+    "message": "Modo SSL"
+  },
   "kind_login": {
     "message": "Login"
   },
@@ -158,6 +176,9 @@
   "kind_api_key": {
     "message": "Llave de API"
   },
+  "kind_database": {
+    "message": "Base de datos"
+  },
   "kind_short_login": {
     "message": "login"
   },
@@ -181,6 +202,9 @@
   },
   "kind_short_api_key": {
     "message": "api key"
+  },
+  "kind_short_database": {
+    "message": "base de datos"
   },
   "master_password": {
     "message": "Contraseña maestra"
@@ -1496,6 +1520,9 @@
   "filter_api_key": {
     "message": "Llaves de API"
   },
+  "filter_database": {
+    "message": "Bases de datos"
+  },
   "filter_identity": {
     "message": "Direcciones"
   },
@@ -1634,6 +1661,28 @@
   },
   "sr_proxy_note": {
     "message": "También propone el perfil de proxy «$1» ($2). Desde aquí solo se guarda el elemento; concede el proxy desde la app de Mac o la CLI."
+  },
+  "sr_env_link": {
+    "message": "Vincular también como $1 en $2",
+    "description": "$1: la variable (DATABASE_URL); $2: el entorno (development)."
+  },
+  "sr_env_protected_warning": {
+    "message": "Entorno protegido: al vincularlo, este elemento pedirá Touch ID cada vez que se muestre o se use."
+  },
+  "sr_env_environment": {
+    "message": "Entorno"
+  },
+  "sr_env_variable": {
+    "message": "Variable"
+  },
+  "sr_env_exists": {
+    "message": "El entorno ya existe en este proyecto: la variable se añade o se reemplaza."
+  },
+  "sr_env_new": {
+    "message": "Se creará el entorno en el proyecto."
+  },
+  "sr_env_other_project": {
+    "message": "Elegiste otro proyecto, así que el vínculo empieza apagado. Actívalo para vincularlo ahí."
   },
   "sr_save": {
     "message": "Guardar en Klav"

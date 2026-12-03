@@ -17,6 +17,8 @@ const WANTED: Record<ItemKind, string> = {
   totp: "login",
   note: "",
   api_key: "",
+  // Never into a web form (ADR 0054 T313).
+  database: "",
   environment: "",
 };
 

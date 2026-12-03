@@ -10,7 +10,7 @@ export const PROTOCOL_VERSION = 1;
 /** Name of the native messaging host. */
 export const HOST_NAME = "dev.klav.host";
 
-export type ItemKind = "login" | "card" | "identity" | "ssh_key" | "file" | "totp" | "note" | "api_key" | "environment";
+export type ItemKind = "login" | "card" | "identity" | "ssh_key" | "file" | "totp" | "note" | "api_key" | "database" | "environment";
 
 export type FieldKind =
   | "username"
@@ -723,6 +723,22 @@ export interface SecretRequestProposal {
   urls?: string[];
   notes?: string | null;
   proxy_proposal?: SecretRequestProxyProposal | null;
+  /** The agent proposes linking the saved field into this environment variable (ADR 0054 §3). */
+  env_link?: EnvLinkProposal | null;
+}
+
+/** An environment variable to link a saved field into (ADR 0054 §3). */
+export interface EnvLinkProposal {
+  environment: string;
+  variable: string;
+}
+
+/** The proposal's `env_link` as this device's vault resolves it, in the project the card starts with. */
+export interface SecretRequestEnvLink extends EnvLinkProposal {
+  /** The environment already exists in that project. */
+  exists: boolean;
+  /** ADR 0032's effective protection (`production`/`prod` fail closed when it does not exist yet). */
+  protected: boolean;
 }
 
 export interface SecretRequestCard {
@@ -741,6 +757,8 @@ export interface SecretRequestCard {
   decided_at?: number | null;
   proposal_digest: string;
   proposal?: SecretRequestProposal | null;
+  /** The proposal's `env_link`, resolved against the project the card starts with (ADR 0054 §3). */
+  env_link?: SecretRequestEnvLink | null;
   proposal_error?: string | null;
   setup_url?: SecretRequestSetupUrl | null;
   agent_projects?: [string, string][];
@@ -780,6 +798,8 @@ export interface FulfillSecretRequestInput {
   notes?: string;
   allow_duplicate?: boolean;
   grant_proxy?: boolean;
+  /** Only when the person left the link on: klavd asks for presence first (ADR 0054 §3). */
+  env_link?: EnvLinkProposal;
 }
 
 export interface FulfillSecretResult {

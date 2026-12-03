@@ -64,7 +64,8 @@ Click Klav's button in the browser's toolbar:
 
 - **Unlock or lock** Klav.
 - **Agent requests** waiting for you, at the top, with "Approve" and "Deny". Approving asks for Touch ID or your master password. Task requests show as one card. See [Approvals and tasks](/agents/approvals-and-tasks/).
-- **Your vault,** with the logins for the current site first, search (press `/` to jump to it) and tabs by kind. Secret values stay hidden until you choose "Show" or "Copy".
+- **Secret requests:** when an agent asks you for a key or a database URL, you type it into a hidden field on its card and "Save to Klav". If the agent proposes linking it into a project environment, such as `DATABASE_URL` in `development`, the card shows "Also link as" with the environment and variable you can change. It starts checked for an unprotected environment in the proposed project, and unchecked, with a warning, for a protected one such as `production`. Linking asks for Touch ID or your master password.
+- **Your vault,** with the logins for the current site first, search (press `/` to jump to it) and tabs by kind. Secret values stay hidden until you choose "Show" or "Copy". A database item shows its engine, host, port, database, username and SSL mode, keeps its connection URL and password hidden, and is never offered to fill a page.
 - **"Previous passwords"** on each item.
 - **"New item"** creates a login, a secure note, a card or a one-time code. A login takes the current site's address by default. A code takes the setup key or the `otpauth://` link the site gives you.
 - **The generator**, with its history.
