@@ -457,6 +457,41 @@ pub struct NewItemInput {
     pub notes: Option<String>,
 }
 
+/// The structured parts of a database connection URL (ADR 0054 §3), as
+/// parsed by `klav-core`. `password` is secret and never appears in `Debug`
+/// (T34).
+#[derive(Clone, uniffi::Record)]
+pub struct DatabaseUrlParts {
+    /// Normalized engine (`postgres`, `mysql`, `redis`, `mongodb`, …).
+    pub engine: String,
+    /// User name (empty when the URL has none).
+    pub username: String,
+    /// Password, when the URL has one.
+    pub password: Option<String>,
+    /// Host name.
+    pub host: String,
+    /// Port, when the URL has one.
+    pub port: Option<u16>,
+    /// Database or key-space path without its leading `/` (empty when absent).
+    pub database: String,
+    /// PostgreSQL `sslmode` query parameter, when present.
+    pub ssl_mode: Option<String>,
+}
+
+impl std::fmt::Debug for DatabaseUrlParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseUrlParts")
+            .field("engine", &self.engine)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("ssl_mode", &self.ssl_mode)
+            .finish()
+    }
+}
+
 /// Changes to an item. Not `Debug`: it carries values (T34).
 #[derive(Clone, Default, uniffi::Record)]
 pub struct ItemEdit {

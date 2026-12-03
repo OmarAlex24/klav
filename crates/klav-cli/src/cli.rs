@@ -2191,6 +2191,7 @@ pub(crate) enum KindArg {
     Totp,
     Note,
     ApiKey,
+    Database,
 }
 
 /// Item types `item ls --kind` filters by (every listed type, plurals too).
@@ -2211,6 +2212,8 @@ pub(crate) enum ListKindArg {
     Note,
     #[value(alias = "api-keys")]
     ApiKey,
+    #[value(alias = "databases")]
+    Database,
 }
 
 /// How to set field values (shared by `add` and `edit`).
@@ -2257,6 +2260,18 @@ pub(crate) enum ItemCommand {
         /// Username (same as `--field username=…`).
         #[arg(long)]
         username: Option<String>,
+        /// Ask for the database connection URL on the terminal, without echo
+        /// (`database` only). Parsing it fills empty structured fields.
+        #[arg(long, conflicts_with = "from_url_stdin")]
+        from_url: bool,
+        /// Read the database connection URL from the next line of stdin
+        /// (`database` only). Parsing it fills empty structured fields.
+        #[arg(long)]
+        from_url_stdin: bool,
+        /// Compose the connection URL from the structured fields when `url`
+        /// is empty (`database` only).
+        #[arg(long)]
+        build_url: bool,
         /// Add it even if the project already has an item with this title
         /// (references by title become ambiguous).
         #[arg(long)]

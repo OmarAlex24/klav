@@ -109,6 +109,47 @@ pub fn core_version() -> String {
     klav_core::VERSION.to_owned()
 }
 
+fn database_url_parts(parts: klav_core::model::database::ParsedDatabaseUrl) -> DatabaseUrlParts {
+    DatabaseUrlParts {
+        engine: parts.engine,
+        username: parts.username,
+        password: parts.password.map(|p| p.as_str().to_owned()),
+        host: parts.host,
+        port: parts.port,
+        database: parts.database,
+        ssl_mode: parts.ssl_mode,
+    }
+}
+
+/// Parses a database connection URL exactly as `klav-core` does (ADR 0054
+/// §3): Postgres, MySQL, Redis, MongoDB and the other engines `klav-core`
+/// knows, with percent-decoded user info and path. `None` when the raw text
+/// is not one of those URLs. The result
+/// holds its password, if any; Swift keeps it only while the paste editor
+/// shows it.
+#[uniffi::export]
+pub fn parse_database_url(raw: String) -> Option<DatabaseUrlParts> {
+    klav_core::model::database::parse_connection_url(zeroize::Zeroizing::new(raw).as_str())
+        .map(database_url_parts)
+}
+
+/// Composes a database connection URL exactly as `klav-core` does (ADR 0054
+/// §3); `None` when the parts cannot form one. The composed string can hold
+/// the password and is secret.
+#[uniffi::export]
+pub fn compose_database_url(parts: DatabaseUrlParts) -> Option<String> {
+    let parts = klav_core::model::database::DatabaseParts {
+        engine: parts.engine,
+        username: parts.username,
+        password: parts.password.map(zeroize::Zeroizing::new),
+        host: parts.host,
+        port: parts.port,
+        database: parts.database,
+        ssl_mode: parts.ssl_mode,
+    };
+    klav_core::model::database::compose_connection_url(&parts).map(|url| url.as_str().to_owned())
+}
+
 /// The server the app signs in to unless the person opens «Use my own
 /// server» (ADR 0028 §2); `None` when `KLAV_NO_DEFAULT_SERVER` is set
 /// (the tests).
@@ -2430,6 +2471,27 @@ impl KlavCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_url_helpers_round_trip_and_redact_the_password() {
+        let raw = "postgres://bea:db-secret@db.example.com:5432/app?sslmode=require";
+        let parts = parse_database_url(raw.to_owned()).expect("parse");
+        assert_eq!(parts.engine, "postgres");
+        assert_eq!(parts.username, "bea");
+        assert_eq!(parts.password.as_deref(), Some("db-secret"));
+        assert_eq!(parts.host, "db.example.com");
+        assert_eq!(parts.port, Some(5432));
+        assert_eq!(parts.database, "app");
+        assert_eq!(parts.ssl_mode.as_deref(), Some("require"));
+
+        let shown = format!("{parts:?}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        assert!(!shown.contains("db-secret"), "{shown}");
+        assert!(parse_database_url("https://example.com".to_owned()).is_none());
+
+        let composed = compose_database_url(parts).expect("compose");
+        assert_eq!(composed, raw);
+    }
 
     #[test]
     fn an_agents_name_and_note_are_shown_plain_and_short() {

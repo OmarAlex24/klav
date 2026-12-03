@@ -339,6 +339,7 @@ MCP y el SDK.
 ```sh
 klav item add login --title GitHub --username ana --url https://github.com -s password -s totp
 klav item add api-key --title Stripe --project Backend --secret-stdin api_key < key.txt
+klav item add database --title "Postgres app" --from-url-stdin < db-url.txt
 klav item add login --title Gmail -g password          # contraseña generada
 klav item get GitHub                                   # secretos enmascarados
 klav item get klav://Personal/General/GitHub/password --reveal
@@ -359,14 +360,14 @@ klav vault ls | create <nombre>
 klav project ls [--vault V] | create --vault V <nombre>
 ```
 
-Tipos de elemento: `login`, `card`, `identity`, `ssh-key`, `totp`, `note` y
-`api-key`.
+Tipos de elemento: `login`, `card`, `identity`, `ssh-key`, `totp`, `note`,
+`api-key` y `database`.
 
 **Filtrar la lista.** `item ls --kind` acepta varios tipos, con comas o
 repitiendo la opción (`--kind login,card` o `--kind ssh --kind note`).
 Además de los tipos de arriba, acepta `file`, y también los plurales
-(`logins`, `cards`, `notes`, `identities`, `files`, `api-keys`, `ssh-keys`)
-y `ssh`.
+(`logins`, `cards`, `notes`, `identities`, `files`, `api-keys`, `ssh-keys`,
+`databases`) y `ssh`.
 
 `item ls --codes` deja solo los elementos con un código de un solo uso, sean
 del tipo que sean: un login con su `totp`, un `totp` suelto o una nota con
@@ -389,6 +390,15 @@ del elemento. Una lista sin `--codes` sigue sin abrir ningún detalle.
 - Cada tipo trae sus campos (`username`/`password`/`totp`, `number`/`cvv`…).
 - `--field NOMBRE=VALOR` añade campos de texto.
 - `-s`, `--secret-stdin` y `-g` añaden campos secretos.
+- **Un `database` guarda la URL de conexión completa en su campo secreto
+  `url`.** Nunca va en argv: `--from-url` la pide en la terminal sin eco y
+  `--from-url-stdin` la lee de la siguiente línea de stdin (las formas
+  generales `-s url` y `--secret-stdin url` también valen). Al guardarla,
+  Klav la conserva literal y rellena los campos estructurados vacíos
+  (`engine`, `host`, `port`, `database`, `username`, `password`, `ssl_mode`)
+  cuando la reconoce (PostgreSQL, MySQL, Redis, MongoDB…). `--build-url`
+  compone `url` desde esos campos cuando `url` está vacío. `--url` sigue
+  siendo de autollenado web y un `database` lo rechaza (T313).
 - **El título nombra al elemento** en las referencias
   (`klav://Bóveda/Proyecto/Título`), así que `item add` se niega a crear un
   segundo elemento con el mismo título (sin distinguir mayúsculas) en el
@@ -2841,9 +2851,13 @@ klav proxy local init --email CORREO [--server URL] [--json]
     `--for`; `klav log` lo escribe como `WebSocket tunnel HOST/RUTA (via
     proxy, according to the proxy)`.
 - **Postgres** ([ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md)
-  §7–§9, capa 15): `--preset postgres` firma un perfil de Postgres para
-  el elemento, que guarda el rol (en el campo `username`, o el que diga
-  `--pg-user`) y la contraseña (su secreto principal). El sandbox se
+  §7–§9, capa 15, y [ADR 0054](decisiones/0054-database-items.md) §4):
+  `--preset postgres` firma un perfil de Postgres para el elemento, que
+  guarda el rol (en el campo `username`, o el que diga `--pg-user`) y la
+  contraseña (su secreto principal). En un elemento `database` esos datos
+  salen de sus campos estructurados: si no se dan `--pg-direct`,
+  `--pg-database` ni `--pg-user`, el cliente los rellena con `host`/`port`,
+  `database` y `username`; una opción explícita siempre gana. El sandbox se
   conecta a `127.0.0.1` sin contraseña y el proxy inicia sesión en la base
   con el elemento y clasifica cada sentencia.
   - **Las reglas del preset:** `read` pasa; `write`, `ddl`, `admin` y
@@ -2861,8 +2875,9 @@ klav proxy local init --email CORREO [--server URL] [--json]
     porque los *addons* de Postgres de Northflank exigen TLS; `--pg-tls
     none` queda para un *addon* con el TLS apagado, donde solo protege el
     TLS del túnel).
-    `--pg-database` (hasta 4) dice las bases que el sandbox puede abrir.
-    `--pg-write-item` nombra otro elemento, con un rol que puede escribir,
+    `--pg-database` (hasta 4) dice las bases que el sandbox puede abrir; en
+    un elemento `database` puede omitirse si su campo `database` ya la
+    nombra. `--pg-write-item` nombra otro elemento, con un rol que puede escribir,
     para las sentencias aprobadas; `--pg-cleartext` permite la contraseña
     en claro si el servidor la pide (solo por TLS).
   - **Antes de Touch ID** el resumen muestra el transporte, las bases, el

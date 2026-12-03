@@ -164,9 +164,11 @@ pub struct PgSpec {
     /// `direct` (`--pg-direct host:port`) or `northflank_addon`
     /// (`--pg-northflank-addon project/addon`).
     pub transport: PgTransport,
-    /// 1–4 databases (`--pg-database`, repeatable).
+    /// 1–4 databases (`--pg-database`, repeatable), or empty to derive the
+    /// one of a database item (ADR 0054 §4).
     pub databases: Vec<String>,
-    /// The item field that holds the role name (`--pg-user`).
+    /// The item field that holds the role name (`--pg-user`), or empty for
+    /// the default (`username`, derived or not).
     pub user_field: String,
     /// TLS toward the database: `verify-full` (on a Northflank addon, inside
     /// the tunnel) unless `--pg-tls none` (on a Northflank addon only).
@@ -1491,6 +1493,9 @@ impl Unlocked {
                 ) {
                     let item = self.open_item(loc)?;
                     derive_pg_from_database_item(&item, &mut pg);
+                }
+                if pg.user_field.is_empty() {
+                    pg.user_field = "username".to_owned();
                 }
                 let pg = &pg;
                 let write_loc = match pg.write_item.as_deref() {

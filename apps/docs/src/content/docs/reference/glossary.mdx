@@ -17,7 +17,7 @@ This page defines the terms Klav uses in its apps, its command line and these do
 - **Emergency kit:** the page with your email, your server and your Secret Key. With your master password, it signs you in on a new device. See [Create an account](/get-started/create-an-account/#the-emergency-kit).
 - **Grant:** what an agent may use: the projects (or whole vaults) and a policy of `allow`, `ask` or `deny` for each permission, signed by your account. See [How agents work](/agents/how-agents-work/#the-grant-projects-and-permissions).
 - **Invite code:** a one-time code, usually made for one email address, that a server in invite mode asks for when you create an account. See [Create an account](/get-started/create-an-account/#with-an-invite-code).
-- **Item:** one entry in a vault: a login, card, identity, SSH key, file, one-time code, secure note or API key.
+- **Item:** one entry in a vault: a login, card, identity, SSH key, file, one-time code, secure note, API key or database.
 - **`klavd`:** the local daemon on a Mac or Linux computer. It keeps your vault unlocked in memory, asks for Touch ID on a Mac, and serves the browser extension and the Mac app. See [The command line](/apps/cli/#unlock-once-with-klavd).
 - **`klav.toml`:** a file in a repository that names, for each environment variable, the reference of its secret, so `klav run` can start a command with the values. See [Use secrets without seeing them](/agents/use-secrets-without-seeing-them/#references-and-klavtoml).
 - **Master password:** the password you choose for your account. Klav never sends it to the server, and nobody can reset it. See [How Klav protects your data](/security/how-klav-protects-your-data/#your-master-password-and-secret-key).

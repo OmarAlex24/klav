@@ -845,3 +845,168 @@ fn use_klav_refuses_an_account_without_the_entitlement() {
     );
     assert_eq!(status(&person)["mode"], "none");
 }
+
+#[test]
+fn a_postgres_grant_derives_its_profile_from_a_database_item() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let person = Device::new(root.path(), "person");
+    person.signup(&server, "ana@example.com");
+    let url =
+        "postgresql://app:pw_MARKER_pg_derive@db.internal.example.com:5432/appdb?sslmode=require";
+
+    let refused = person
+        .unlocked(
+            &[
+                "--no-daemon",
+                "item",
+                "add",
+                "database",
+                "--title",
+                "App database",
+                "--url",
+                "https://db.example.com",
+            ],
+            "",
+        )
+        .err();
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("database items never have"),
+        "{}",
+        refused.stderr
+    );
+
+    person
+        .unlocked(
+            &[
+                "--no-daemon",
+                "item",
+                "add",
+                "database",
+                "--title",
+                "App database",
+                "--from-url-stdin",
+            ],
+            &format!("{url}\n"),
+        )
+        .ok();
+
+    person
+        .unlocked(
+            &[
+                "--no-daemon",
+                "item",
+                "add",
+                "database",
+                "--title",
+                "Built database",
+                "--build-url",
+                "--field",
+                "engine=postgres",
+                "--field",
+                "host=db2.internal.example.com",
+                "--field",
+                "port=5432",
+                "--field",
+                "database=otherdb",
+                "--field",
+                "username=otherapp",
+                "--secret-stdin",
+                "password",
+            ],
+            "pw_MARKER_pg_built\n",
+        )
+        .ok();
+    let built = person
+        .unlocked(
+            &["--no-daemon", "item", "get", "Built database", "--reveal"],
+            "",
+        )
+        .ok();
+    assert!(
+        built.stdout.contains(
+            "postgres://otherapp:pw_MARKER_pg_built@db2.internal.example.com:5432/otherdb"
+        )
+    );
+
+    let words = Device::new(root.path(), "proxy")
+        .run(
+            &[
+                "agent",
+                "register",
+                "--name",
+                "klav-proxy",
+                "--server",
+                &server.url,
+                "--email",
+                "ana@example.com",
+                "--key-store",
+                "file",
+            ],
+            "",
+        )
+        .ok()
+        .stdout
+        .trim()
+        .to_owned();
+    person
+        .unlocked(&["--no-daemon", "proxy", "use", "own", "klav-proxy"], "")
+        .ok();
+
+    let out = person
+        .unlocked(
+            &[
+                "--no-daemon",
+                "proxy",
+                "grant",
+                "App database",
+                "--preset",
+                "postgres",
+                "--every-device-is-updated",
+                "--words",
+                &words,
+            ],
+            "",
+        )
+        .ok();
+    assert!(
+        !out.stdout.contains(url) && !out.stderr.contains(url),
+        "the connection URL leaked"
+    );
+    assert!(
+        !out.stdout.contains("pw_MARKER_pg_derive") && !out.stderr.contains("pw_MARKER_pg_derive"),
+        "the password leaked"
+    );
+    for line in [
+        "\"App database\" → Postgres profile postgres",
+        "database  db.internal.example.com:5432 (direct)",
+        "names     appdb",
+        "login     role from field \"username\"",
+    ] {
+        assert!(out.stderr.contains(line), "{line:?} in {}", out.stderr);
+    }
+
+    let out = person
+        .unlocked(
+            &[
+                "--no-daemon",
+                "proxy",
+                "grant",
+                "App database",
+                "--profile",
+                "postgres-reporting",
+                "--preset",
+                "postgres",
+                "--pg-database",
+                "reporting",
+                "--every-device-is-updated",
+                "--words",
+                &words,
+            ],
+            "",
+        )
+        .ok();
+    assert!(out.stderr.contains("names     reporting"), "{}", out.stderr);
+    assert!(!out.stderr.contains("names     appdb"), "{}", out.stderr);
+}
