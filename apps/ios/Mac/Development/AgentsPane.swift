@@ -1,6 +1,30 @@
 import SwiftUI
 
-/// Development › Agents (ADR 0033 E1, §7.5): «Pause agents» above the
+/// Agents (ADR 0055 §3.2, ⌘3): the account's agents and «Connect apps»
+/// (the clients with Klav's MCP entry and the skill, ⌘6) as tabs of one
+/// pane. Each tab is a `Section`, so the shortcuts and every link land on
+/// the right one; an agent's page drills down from the first.
+struct AgentsHubPane: View {
+    @EnvironmentObject private var model: MacModel
+
+    var body: some View {
+        Group {
+            switch model.section {
+            case .clients: ClientsPane()
+            default: AgentsPane()
+            }
+        }
+        .paneTabs("Agents", tabs, selected: model.section) { model.section = $0 }
+    }
+
+    private var tabs: [PaneTab<Section>] {
+        [PaneTab(value: .agents, title: Text("Agents")),
+         // What changed outside Klav in a client (T131, T132) is in red.
+         PaneTab(value: .clients, title: Text("Connect apps"), alert: !model.shownWarnings.isEmpty)]
+    }
+}
+
+/// Agents › Agents (ADR 0033 E1, §7.5): «Pause agents» above the
 /// list, then the account's agents in groups (`AgentsBoard`): «Waiting for
 /// you» with every identifying detail, «Agents», «Infrastructure» (the
 /// credential proxies and sandbox issuers) and «Denied or revoked», folded.
@@ -50,7 +74,7 @@ struct AgentsPane: View {
                     group("Infrastructure", board.infrastructure, board: board)
                     if board.closedCount > 0 { closed(board) }
                 }
-                .frame(maxWidth: 660, alignment: .leading)
+                .frame(maxWidth: 740, alignment: .leading)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -135,11 +159,11 @@ struct AgentsPane: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text("No agent yet").font(.ui(16, .medium)).foregroundStyle(Palette.tinta)
-                Text("Connect Claude Code, Codex or Cursor in Clients, and approve it here with Touch ID. For anything else, in the agent’s terminal: klav agent register --name <name>")
+                Text("Connect Claude Code, Codex or Cursor in Connect apps, and approve it here with Touch ID. For anything else, in the agent’s terminal: klav agent register --name <name>")
                     .font(.ui(13)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                Button("Open Clients") { model.section = .clients }
+                Button("Connect an app") { model.section = .clients }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
                     .fixedSize()
                     .padding(.top, 6)
@@ -351,7 +375,7 @@ private struct DevAgentRow: View {
         case "pending" where agent.credentialProxy:
             // The account's proxy gets credentials one by one: its first
             // one, shared from Sandboxes, approves it (ADR 0036 §2).
-            SmallAction(title: "Share a credential…") { model.section = .sandboxes }
+            SmallAction(title: "Share a credential…") { model.section = .proxies }
         case "pending":
             SmallAction(title: "Review in Requests") { model.section = .requests }
         case "active":

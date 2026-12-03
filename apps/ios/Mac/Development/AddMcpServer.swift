@@ -110,10 +110,10 @@ struct AddMcpServerSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 6)
         if let proxy, !proxy.canShare {
-            Notice(text: String(localized: "Your credential proxy can’t take a new credential right now. Check its row in Development › MCP servers, then try again."))
+            Notice(text: String(localized: "Your credential proxy can’t take a new credential right now. Check it in Sentinel › Proxy & issuers, then try again."))
                 .padding(.top, 14)
         } else if proxy == nil, problem == nil {
-            Notice(text: String(localized: "MCP servers go through your credential proxy. Set one up first: use Klav Cloud’s, or run klav proxy use own."), tone: .info)
+            Notice(text: String(localized: "MCP servers go through your credential proxy. Set one up first: use Klav Cloud Sentinel, or run klav proxy use own."), tone: .info)
                 .padding(.top, 14)
         }
 
@@ -192,7 +192,7 @@ struct AddMcpServerSheet: View {
     private var intro: String {
         let name = AgentText.line(proxy?.agentName ?? "", max: 64)
         return proxy?.mode == .klav
-            ? String(localized: "Through “\(name)”, Klav Cloud’s proxy. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them. Klav checks the enclave’s attestation again before anything is shared.")
+            ? String(localized: "Through “\(name)”, Klav Cloud Sentinel. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them. Klav checks the enclave’s attestation again before anything is shared.")
             : String(localized: "Through “\(name)”, your credential proxy. Agents on this Mac and in your sandboxes reach the server through it, and the key never enters them.")
     }
 

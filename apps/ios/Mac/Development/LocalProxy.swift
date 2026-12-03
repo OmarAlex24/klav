@@ -5,8 +5,8 @@ import SwiftUI
 // `klav`, and the app talks to it through its local socket, never through
 // klavd. So the live list with the real connection of each sandbox, and
 // «Revoke», work while Klav is locked (E2.3): the row says «Revoked on this
-// Mac». Development › Sandboxes says «On this Mac» in the proxy's header,
-// and Development › MCP servers whether local clients can reach it.
+// Mac». Sentinel › Proxy & issuers says «On this Mac» in the proxy's
+// header, and Sentinel › MCP servers whether local clients can reach it.
 
 /// The proxy on this Mac against the account's proxy: what the panes show.
 struct LocalProxyBoard: Equatable {
@@ -74,7 +74,7 @@ enum LocalProxyWords {
                 return String(localized: "Another credential proxy runs on this Mac (ID \(SandboxWords.idPrefix(info.proxyId))), not your account’s.")
             }
             if board.cloud {
-                return String(localized: "Running on this Mac for its local agents, at 127.0.0.1:\(String(info.port)). Sandboxes use Klav Cloud’s proxy.")
+                return String(localized: "Running on this Mac for its local agents, at 127.0.0.1:\(String(info.port)). Sandboxes use Klav Cloud Sentinel.")
             }
             return String(localized: "Running on this Mac, at 127.0.0.1:\(String(info.port)).")
         case .notRunning(let registered)?:
@@ -148,7 +148,7 @@ extension MacModel {
     }
 }
 
-/// The proxy on this Mac in Development › Sandboxes and › MCP servers:
+/// The proxy on this Mac in Sentinel › Proxy & issuers and › MCP servers:
 /// its state and Start or Stop; how to set one up when there is none.
 struct LocalProxyRow: View {
     @EnvironmentObject private var model: MacModel

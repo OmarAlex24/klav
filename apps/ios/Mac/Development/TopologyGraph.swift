@@ -309,7 +309,7 @@ enum TopologyBuilder {
                     ?? String(localized: "Your proxy"),
                 detail: onThisMac ? localInfo.map { String(localized: "This Mac · port \(String($0.port))") }
                                   : String(localized: "Your own klav-proxy"),
-                status: .active, opens: .sandboxes)
+                status: .active, opens: .proxies)
             if proxy?.mode == .own {
                 if proxy?.pending == true {
                     node.status = .standby
@@ -337,7 +337,7 @@ enum TopologyBuilder {
                                     title: String(localized: "This Mac’s proxy"),
                                     detail: localInfo.map { String(localized: "This Mac · port \(String($0.port))") }
                                         ?? String(localized: "klav-proxy"),
-                                    status: .active, opens: .sandboxes)
+                                    status: .active, opens: .proxies)
             if localInfo == nil {
                 node.status = .offline
                 node.note = String(localized: "Stopped")
@@ -386,8 +386,8 @@ enum TopologyBuilder {
     static func cloudNode(_ hosted: HostedProxyInfo, proxy: CredentialProxyInfo?, column: Int) -> TopologyNode? {
         let using = proxy?.mode == .klav
         var node = TopologyNode(id: "proxy.cloud", column: column, kind: .cloudProxy,
-                                title: String(localized: "Klav Cloud"), detail: nil,
-                                note: String(localized: "AWS Nitro Enclave"), status: .active, opens: .sandboxes)
+                                title: String(localized: "Klav Cloud Sentinel"), detail: nil,
+                                note: String(localized: "AWS Nitro Enclave"), status: .active, opens: .proxies)
         switch hosted.state {
         case .verified:
             if using, proxy?.pending == true {
@@ -454,7 +454,7 @@ enum TopologyBuilder {
         TopologyNode(id: "proxy.other.\(proxyId)", column: column, kind: .ownProxy,
                      title: String(localized: "Another proxy"),
                      detail: String(localized: "ID \(AgentText.idPrefix(proxyId))"),
-                     note: String(localized: "Not your account’s proxy now"), status: .standby, opens: .sandboxes)
+                     note: String(localized: "Not your account’s proxy now"), status: .standby, opens: .proxies)
     }
 
     /// The node serving `s`, adding an «Another proxy» node when needed.
@@ -649,7 +649,7 @@ enum TopologyBuilder {
         let nothing = nodes.count == structural
         let guide = nothing && input.settled
             ? TopologyGuide(title: String(localized: "Nothing uses your vault yet"),
-                            text: String(localized: "Connect an agent client in Clients, or set up a credential proxy so sandboxes can use your API keys without holding them."))
+                            text: String(localized: "Connect an agent client in Agents › Connect apps, or set up a credential proxy so sandboxes can use your API keys without holding them."))
             : nil
         return TopologyGraph(scope: .overview,
                              columns: [vaultColumnTitle(input), String(localized: "Where credentials are held"),
@@ -825,7 +825,7 @@ enum TopologyBuilder {
                                         : String(localized: "\(Int64(sandboxCount)) live sandboxes"))
         let guide = p.count == 0 && input.board?.noProxy == true && shownSandboxes(input.board).isEmpty
             ? TopologyGuide(title: String(localized: "No credential proxy yet"),
-                            text: String(localized: "Sandboxes reach your API keys only through a credential proxy: Klav Cloud’s, or your own klav-proxy. The proxy holds the key, and a sandbox gets a one-time credential that stops working when it ends."),
+                            text: String(localized: "Sandboxes reach your API keys only through a credential proxy: Klav Cloud Sentinel, or your own klav-proxy. The proxy holds the key, and a sandbox gets a one-time credential that stops working when it ends."),
                             command: LocalProxyWords.setUp)
             : nil
         return TopologyGraph(scope: .sandboxes,

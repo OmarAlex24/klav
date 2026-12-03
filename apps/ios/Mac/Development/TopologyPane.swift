@@ -80,11 +80,11 @@ extension MacModel {
     }
 }
 
-/// Development › Map (docs/macos.md §13): the whole topology at a glance —
-/// this Mac's vault, where credentials are held (Klav Cloud's enclave, the
-/// account's own proxy, the one on this Mac, klavd itself), and what uses
-/// them. Each node opens its section; «+» on the account's proxy opens
-/// «Share a credential…».
+/// Sentinel › Map (docs/macos.md §13): the whole topology at a glance —
+/// this Mac's vault, where credentials are held (Klav Cloud Sentinel's
+/// enclave, the account's own proxy, the one on this Mac, klavd itself),
+/// and what uses them. Each node opens its section; «+» on the account's
+/// proxy opens «Share a credential…» (its sheet is `SentinelPane`'s).
 struct TopologyPane: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
@@ -108,11 +108,6 @@ struct TopologyPane: View {
         // The reads live in the model: leaving the map and coming back
         // draws what they last answered, and refreshes it underneath.
         .task(id: model.generation) { await load() }
-        .sheet(isPresented: $model.sharingCredential) {
-            ShareCredentialSheet()
-                .environmentObject(model)
-                .frame(width: 560, height: 660)
-        }
     }
 
     private func load() async {

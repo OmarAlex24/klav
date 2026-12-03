@@ -971,11 +971,11 @@ final class AgentGrantsTests: XCTestCase {
         guard case .add(let target, let moving, let from) = plan else { return XCTFail("\(plan)") }
         XCTAssertTrue(moving)
         XCTAssertEqual(from, "klav-proxy")
-        XCTAssertEqual(target.proxy, String(localized: "Klav Cloud"))
+        XCTAssertEqual(target.proxy, String(localized: "Klav Cloud Sentinel"))
         XCTAssertFalse(target.asksForURL, "Klav Cloud's address is its verified channel")
         XCTAssertEqual(target.startURL(nil), "tls://a6f1c.proxy.klav.dev:443")
         XCTAssertEqual(IssuerSheetPlan.buttonTitle(proxy: proxy, agentId: SandboxSamples.t3code, wasIssuer: true),
-                       String(localized: "Move to \(String(localized: "Klav Cloud"))…"))
+                       String(localized: "Move to \(String(localized: "Klav Cloud Sentinel"))…"))
         var draft = IssuerDraft.new(url: target.startURL(nil))
         draft.toggle("northflank")
         let spec = draft.spec
@@ -1061,6 +1061,6 @@ final class AgentGrantsTests: XCTestCase {
         XCTAssertEqual(say("Allow starting sandboxes…"), "Permitir que inicie sandboxes…")
         XCTAssertEqual(say("Move to %@…"), "Pasar a %@…")
         XCTAssertEqual(say("Proxy address"), "Dirección del proxy")
-        XCTAssertEqual(say("Open Sandboxes"), "Abrir Sandboxes")
+        XCTAssertEqual(say("Open Proxy & issuers"), "Abrir Proxy y emisores")
     }
 }

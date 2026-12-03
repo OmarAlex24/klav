@@ -66,24 +66,30 @@ struct RequestsPane: View {
 }
 
 /// The top of a pane: its name and a short line about it, at the height of
-/// the vault's search bar.
+/// the vault's search bar. Inside a pane with tabs (`paneTabs`), the name
+/// is that pane's, and its tabs close the header.
 struct PaneHeader: View {
     let title: LocalizedStringKey
     var detail: String?
     /// At the end of the header: the «List | Map» toggle.
     var accessory: AnyView?
+    @Environment(\.paneTabsHost) private var host
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
-            if let detail {
-                Text(verbatim: detail).font(.ui(13)).foregroundStyle(Palette.gris)
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(host?.title ?? title).font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
+                if let detail {
+                    Text(verbatim: detail).font(.ui(13)).foregroundStyle(Palette.gris)
+                }
+                Spacer()
+                if let accessory { accessory.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 } }
             }
-            Spacer()
-            if let accessory { accessory.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 } }
+            .padding(.horizontal, 28)
+            .frame(height: 52)
+            // The tabs draw their own hairline.
+            .overlay(alignment: .bottom) { if host == nil { Rule() } }
+            if let host { host.tabs }
         }
-        .padding(.horizontal, 28)
-        .frame(height: 52)
-        .overlay(alignment: .bottom) { Rule() }
     }
 }

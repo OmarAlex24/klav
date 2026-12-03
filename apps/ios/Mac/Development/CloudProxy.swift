@@ -1,11 +1,12 @@
 import SwiftUI
 
-// Klav Cloud's proxy (ADR 0051 §6.1, §6.3, §4.4) in Development ›
-// Sandboxes and › MCP servers: the row when the account uses it (attested,
-// its version and commit, the PCRs on «Details»), the red row when it
-// couldn't be verified (with «Stop using it», and «Set it up again» when it
-// lost its keys), and «Use Klav Cloud Proxy» for an entitled account. Every
-// check runs in `klav-client` through klavd; this only shows the answer.
+// Klav Cloud Sentinel, Klav Cloud's hosted proxy (ADR 0051 §6.1, §6.3,
+// §4.4; ADR 0055 §1), in Sentinel › Proxy & issuers: the row when the
+// account uses it (attested, its version and commit, the PCRs on
+// «Details»), the red row when it couldn't be verified (with «Stop using
+// it», and «Set it up again» when it lost its keys), and «Use Klav Cloud
+// Sentinel» for an entitled account. Every check runs in `klav-client`
+// through klavd; this only shows the answer.
 //
 // The proxy on this Mac (Q5 (a)) stays as it is: its row and its Start and
 // Stop come right after, and it keeps serving this Mac's local agents.
@@ -26,7 +27,7 @@ extension MacModel {
         }
     }
 
-    /// «Use Klav Cloud Proxy», «Stop using it» or «Set it up again»:
+    /// «Use Klav Cloud Sentinel», «Stop using it» or «Set it up again»:
     /// Touch ID in klavd, or the master password here.
     func actOnCloudProxy(_ action: HostedProxyAction) async {
         cloudProxyBusy = true
@@ -48,21 +49,19 @@ extension MacModel {
     }
 }
 
-/// The row, in Development › Sandboxes and › MCP servers.
+/// The row, in Sentinel › Proxy & issuers.
 struct CloudProxyRow: View {
     @EnvironmentObject private var model: MacModel
     @State private var details = false
-    /// Where the gap to its neighbour goes, only when it shows something.
-    var edge: Edge.Set = .top
 
     var body: some View {
         // With nothing to show the stack has no size, and the parents use
-        // no spacing: the gap to the neighbour comes only with content.
+        // no spacing: the gap above comes only with content.
         VStack(alignment: .leading, spacing: 0) {
             if let info = model.cloudProxy {
-                content(info).padding(edge, 12)
+                content(info).padding(.top, 12)
             } else if let problem = model.cloudProxyProblem {
-                Notice(text: problem).padding(edge, 12)
+                Notice(text: problem).padding(.top, 12)
             }
         }
         .task(id: model.generation) { await model.loadCloudProxy() }
@@ -75,7 +74,7 @@ struct CloudProxyRow: View {
         } else if let line = CloudProxyWords.headline(info) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("Klav Cloud").font(.ui(12)).foregroundStyle(Palette.gris)
+                    Text("Klav Cloud Sentinel").font(.ui(12)).foregroundStyle(Palette.gris)
                     Text(verbatim: line)
                         .font(.ui(12.5))
                         .foregroundStyle(info.state == .verified ? Palette.cobalto : Palette.tinta)
@@ -102,7 +101,7 @@ struct CloudProxyRow: View {
             SmallAction(title: "Stop using it") { Task { await model.actOnCloudProxy(.stop) } }
                 .disabled(model.cloudProxyBusy).fixedSize()
         case .notUsed:
-            SmallAction(title: "Use Klav Cloud Proxy") { Task { await model.actOnCloudProxy(.use) } }
+            SmallAction(title: "Use Klav Cloud Sentinel") { Task { await model.actOnCloudProxy(.use) } }
                 .disabled(model.cloudProxyBusy).fixedSize()
         case .unreachable:
             SmallAction(title: "Check again") { Task { await model.loadCloudProxy() } }.fixedSize()
@@ -115,7 +114,7 @@ struct CloudProxyRow: View {
         HStack(alignment: .top, spacing: 0) {
             Rectangle().fill(Palette.rojo).frame(width: 2)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Klav Cloud’s proxy").font(.ui(15, .semibold)).foregroundStyle(Palette.rojo)
+                Text("Klav Cloud Sentinel").font(.ui(15, .semibold)).foregroundStyle(Palette.rojo)
                 if let line = CloudProxyWords.headline(info) {
                     Text(verbatim: line).font(.ui(13)).foregroundStyle(Palette.tinta)
                         .fixedSize(horizontal: false, vertical: true)

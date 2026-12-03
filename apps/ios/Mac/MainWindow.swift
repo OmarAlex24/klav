@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The window: the lock screen, or the sidebar with the vault, the
-/// requests, the agents and the vault's health.
+/// The window: the lock screen, or the sidebar with the vault and its
+/// health, the requests, and, once there is something for them, the
+/// developer's keys and the agents with Sentinel (ADR 0055 §3).
 struct MainWindow: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
@@ -20,7 +21,7 @@ struct MainWindow: View {
                 case .unlocked:
                     HStack(spacing: 0) {
                         Sidebar()
-                            .frame(width: 220)
+                            .frame(width: 228)
                         Rectangle().fill(Palette.linea).frame(width: 1)
                         VStack(spacing: 0) {
                             // ADR 0037 §7.4: while the deletion is pending.
@@ -88,12 +89,10 @@ struct MainWindow: View {
         // Read-only after the deletion (D-C): nothing for the agents.
         case _ where model.accountDeleted: VaultPane(filter: .all)
         case .requests: RequestsPane()
-        case .map: TopologyPane()
-        case .agents: AgentsPane()
-        case .sandboxes: SandboxesPane()
-        case .mcpServers: McpServersPane()
+        // One branch per pane with tabs: changing tabs keeps the pane.
+        case .agents, .clients: AgentsHubPane()
+        case .sandboxes, .mcpServers, .proxies, .map: SentinelPane()
         case .activity: ActivityPane()
-        case .clients: ClientsPane()
         case .health: HealthPane()
         }
     }
@@ -142,28 +141,45 @@ private struct OlderCLIsBand: View {
 
 // MARK: - Sidebar
 
+/// The sidebar (ADR 0055 §3.1): the personal vault on top, calm by
+/// default, then Requests, which is never hidden, and the developer's and
+/// the agents' groups once there is something for them, or with «Show
+/// developer & agent sections» on (`SidebarDisclosure`).
 private struct Sidebar: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
     @Environment(\.openSettings) private var openSettings
+    @AppStorage(DeveloperMode.key) private var developerMode = false
+    /// «More» opened by hand; it also opens while one of its kinds is chosen.
+    @AppStorage("KlavSidebarMore") private var moreOpen = false
 
     private var repoProjects: [ProjectInfo] {
         model.projects.filter { !$0.repos.isEmpty }
     }
 
-    private static let kinds: [Kind] = [.login, .totp, .card, .note, .apiKey, .database, .environment, .sshKey, .identity, .file]
+    /// Under «More»: what a person keeps less often than logins.
+    static let moreKinds: [Kind] = [.card, .note, .identity, .file]
 
-    /// The kinds with something in them, as the iPhone's and the
+    /// The kinds of «More» with something in them, as the iPhone's and the
     /// extension's type tabs, plus the chosen one even if it emptied.
     /// Until the model's snapshot lands (or if it could not be read),
-    /// every kind shows, without a count: the rows never wait on klavd.
-    private var shownKinds: [Kind] {
-        guard model.vaultLoaded else { return Self.kinds }
-        return Self.kinds.filter { (model.kindCounts[$0] ?? 0) > 0 || model.section == .vault(.kind($0)) }
+    /// every one shows, without a count: the rows never wait on klavd.
+    private var shownMore: [Kind] {
+        guard model.vaultLoaded else { return Self.moreKinds }
+        return Self.moreKinds.filter { (model.kindCounts[$0] ?? 0) > 0 || model.section == .vault(.kind($0)) }
+    }
+
+    private var moreChosen: Bool {
+        Self.moreKinds.contains { model.section == .vault(.kind($0)) }
+    }
+
+    private var developerCount: Int {
+        Kind.developer.reduce(0) { $0 + (model.kindCounts[$1] ?? 0) }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let shows = model.sidebarDisclosure(developerMode: developerMode)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Wordmark(size: 17)
                 Spacer()
@@ -172,43 +188,38 @@ private struct Sidebar: View {
             .frame(height: 52)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    Row(icon: .grid, title: "All items", shortcut: "⌘1", count: model.vaultItems?.count ?? 0, section: .vault(.all))
-                    ForEach(shownKinds, id: \.self) { kind in
-                        Row(icon: kind.icon, title: LocalizedStringKey(kind.plural), count: model.kindCounts[kind] ?? 0,
-                            section: .vault(.kind(kind)))
+                    personal
+                    // What asks for a decision stays on its own, above any
+                    // group: it is never hidden (ADR 0033, E1). After the
+                    // deletion only the vault is left (D-C).
+                    if !model.accountDeleted {
+                        Rule().padding(.horizontal, 8).padding(.vertical, 10)
+                        Row(icon: .inbox, title: "Requests", shortcut: "⌘2", count: model.pendingCount, blue: true,
+                            section: .requests)
                     }
-                    if model.vaults.count > 1 {
-                        Group(title: "Vaults")
-                        ForEach(model.vaults, id: \.id) { vault in
-                            Row(icon: .safe, title: LocalizedStringKey(vault.name), count: Int(vault.items),
-                                section: .vault(.vault(vault.id)))
-                        }
-                    }
-                    if !repoProjects.isEmpty {
-                        Group(title: "Repositories")
+                    if shows.development {
+                        GroupTitle(title: "Development")
+                        Row(icon: .braces, title: "Keys & environments", count: developerCount,
+                            section: .vault(.developer))
                         ForEach(repoProjects, id: \.id) { project in
                             Row(icon: .cube,
                                 title: LocalizedStringKey(project.primaryRepoShort ?? project.name),
                                 count: model.projectCounts[project.id] ?? 0,
+                                indent: true,
                                 section: .vault(.project(project.id)))
                         }
                     }
-                    // After the deletion only the vault is left (D-C): the
-                    // agents have no account, and health would change items.
-                    if !model.accountDeleted {
-                        // What asks for a decision stays on its own, above any
-                        // group: it is never hidden (ADR 0033, E1).
-                        Rule().padding(.horizontal, 8).padding(.vertical, 10)
-                        Row(icon: .inbox, title: "Requests", shortcut: "⌘2", count: model.pendingCount, blue: true,
-                            section: .requests)
-                        Group(title: "Development")
-                        ForEach(Section.development, id: \.self) { section in developmentRow(section) }
-                        Group(title: "Passwords")
-                        Row(icon: .pulse, title: "Vault health", shortcut: "⌘4", section: .health)
+                    // The agents have no account after the deletion (D-C).
+                    if shows.agentsGroup, !model.accountDeleted {
+                        GroupTitle(title: "Agents")
+                        Row(icon: .robot, title: "Agents", shortcut: "⌘3", paused: model.everyonePaused != nil,
+                            section: .agents)
+                        Row(icon: .server, title: "Sentinel", shortcut: "⌘7", section: .sandboxes)
+                        Row(icon: .list, title: "Activity", shortcut: "⌘5", section: .activity)
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.bottom, 12)
+                .padding(.bottom, 14)
             }
             Rule()
             ActionRow(icon: .gear, title: "This Mac", shortcut: "⌘,", attention: installer.needsSetupAttention) {
@@ -225,6 +236,42 @@ private struct Sidebar: View {
         // The model keeps the vault's snapshot (`loadVaultSnapshot`): a
         // no-op when this generation's is already read or in flight.
         .onAppear { model.loadVaultSnapshot() }
+    }
+
+    /// The personal vault: everything, logins (with their passkeys), the
+    /// one-time codes, «More» for the rest, the vault's health, and the
+    /// vaults when there are several.
+    @ViewBuilder
+    private var personal: some View {
+        Row(icon: .grid, title: "All items", shortcut: "⌘1", count: model.vaultItems?.count ?? 0, section: .vault(.all))
+        Row(icon: Kind.login.icon, title: LocalizedStringKey(Kind.login.plural), count: model.kindCounts[.login] ?? 0,
+            section: .vault(.kind(.login)))
+        Row(icon: Kind.totp.icon, title: LocalizedStringKey(Kind.totp.plural), count: model.kindCounts[.totp] ?? 0,
+            section: .vault(.kind(.totp)))
+        let more = shownMore
+        if !more.isEmpty {
+            let unfolded = moreOpen || moreChosen
+            MoreRow(unfolded: unfolded, count: unfolded ? 0 : more.reduce(0) { $0 + (model.kindCounts[$1] ?? 0) }) {
+                if !moreChosen { moreOpen.toggle() }
+            }
+            if unfolded {
+                ForEach(more, id: \.self) { kind in
+                    Row(icon: kind.icon, title: LocalizedStringKey(kind.plural), count: model.kindCounts[kind] ?? 0,
+                        indent: true, section: .vault(.kind(kind)))
+                }
+            }
+        }
+        // Health would change items: not after the deletion (D-C).
+        if !model.accountDeleted {
+            Row(icon: .pulse, title: "Vault health", shortcut: "⌘4", section: .health)
+        }
+        if model.vaults.count > 1 {
+            GroupTitle(title: "Vaults")
+            ForEach(model.vaults, id: \.id) { vault in
+                Row(icon: .safe, title: LocalizedStringKey(vault.name), count: Int(vault.items),
+                    section: .vault(.vault(vault.id)))
+            }
+        }
     }
 
     private var account: some View {
@@ -245,31 +292,54 @@ private struct Sidebar: View {
         .padding(12)
     }
 
-    private struct Group: View {
+    private struct GroupTitle: View {
         let title: LocalizedStringKey
         var body: some View {
             Text(title)
                 .font(.ui(11, .medium))
                 .foregroundStyle(Palette.gris)
                 .padding(.horizontal, 8)
-                .padding(.top, 16)
+                .padding(.top, 18)
                 .padding(.bottom, 4)
+                .accessibilityAddTraits(.isHeader)
         }
     }
 
-    /// A row of Development (`Section.development`).
-    @ViewBuilder
-    private func developmentRow(_ section: Section) -> some View {
-        switch section {
-        case .map: Row(icon: .map, title: "Map", shortcut: "⌘9", section: .map)
-        case .clients: Row(icon: .plug, title: "Clients", shortcut: "⌘6", section: .clients)
-        case .agents:
-            Row(icon: .robot, title: "Agents", shortcut: "⌘3", paused: model.everyonePaused != nil,
-                section: .agents)
-        case .sandboxes: Row(icon: .cube, title: "Sandboxes", shortcut: "⌘7", section: .sandboxes)
-        case .mcpServers: Row(icon: .braces, title: "MCP servers", shortcut: "⌘8", section: .mcpServers)
-        case .activity: Row(icon: .list, title: "Activity", shortcut: "⌘5", section: .activity)
-        default: EmptyView()
+    /// «More»: folds the kinds a person keeps less often. Folded, it says
+    /// how many items are under it.
+    private struct MoreRow: View {
+        let unfolded: Bool
+        let count: Int
+        let toggle: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: toggle) {
+                HStack(spacing: 8) {
+                    IconView(icon: .back, size: 12)
+                        .rotationEffect(.degrees(unfolded ? -90 : 180))
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(hovering ? Palette.tinta : Palette.gris)
+                    Text("More")
+                        .font(.ui(13))
+                        .foregroundStyle(Palette.tinta)
+                    Spacer(minLength: 4)
+                    if count > 0 {
+                        Text(count, format: .number)
+                            .font(.ui(11, .medium)).monospacedDigit()
+                            .foregroundStyle(Palette.gris)
+                            .padding(.horizontal, 5)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(hovering ? Palette.niebla.opacity(0.5) : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityLabel(Text("More kinds"))
+            .accessibilityValue(unfolded ? Text("Shown") : Text("Hidden"))
         }
     }
 
@@ -285,13 +355,17 @@ private struct Sidebar: View {
         var blue = false
         /// Every agent is paused: a cobalt «Paused» tag in place of the count.
         var paused = false
+        /// Under the row above it: «More»'s kinds, the repositories.
+        var indent = false
+        /// Where it goes. It shows as chosen on any of its pane's tabs
+        /// (`Section.sidebarRow`), and choosing it again keeps that tab.
         let section: Section
         @State private var hovering = false
 
         var body: some View {
-            let selected = model.section == section
+            let selected = model.section.sidebarRow == section
             Button {
-                model.section = section
+                if !selected { model.section = section }
             } label: {
                 HStack(spacing: 8) {
                     IconView(icon: icon, size: 16)
@@ -320,7 +394,8 @@ private struct Sidebar: View {
                             .background(blue ? Palette.cobalto : Color.clear)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.leading, indent ? 22 : 8)
+                .padding(.trailing, 8)
                 .frame(height: 28)
                 .background(selected ? Palette.niebla : hovering ? Palette.niebla.opacity(0.5) : Color.clear)
                 .overlay(alignment: .leading) {

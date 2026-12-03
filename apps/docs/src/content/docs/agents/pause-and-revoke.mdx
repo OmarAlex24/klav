@@ -39,7 +39,7 @@ klav agent resume --all
 Every agent resumed.
 ```
 
-In the Mac app, pause from the menu bar or Development › Agents, also while Klav is locked. On the iPhone, "Pause agents" is in the Agents sheet.
+In the Mac app, pause from the menu bar or Agents (⌘3), also while Klav is locked. On the iPhone, "Pause agents" is in the Agents sheet.
 
 ## Change a grant
 
@@ -65,7 +65,7 @@ Grant of agent claude-code changed (version 2).
 - `--rotate-removed` also changes the key of each project you take away. The agent already has those keys, so without it a dishonest server could still let it open what you add there later. Items that were already there keep their own keys, so even with it, a dishonest server could let the agent read their new versions.
 - A new grant cancels the agent's requests that are waiting for you.
 
-In the Mac app, it is Development › Agents › "Change permissions…", which shows the same "Check what changes" step. The iPhone can't change a grant yet.
+In the Mac app, it is an agent's page in Agents › "Change permissions…", which shows the same "Check what changes" step. The iPhone can't change a grant yet.
 
 ## Revoke an agent
 
@@ -92,7 +92,7 @@ klav: denied: agent claude-code is revoked: it was revoked; register a new agent
 
 - `--rotate` also changes the keys of the agent's projects and gives the other agents that share them a new grant.
 - A revoked agent can't come back: to give access again, register a new one.
-- In the Mac app, it is Development › Agents › "Revoke…"; on the iPhone, "Revoke…" in the Agents sheet. Both show what the agent used and offer to change its projects' keys. Revoking needs Klav unlocked; while it is locked, the Mac offers "Pause every agent now" instead.
+- In the Mac app, it is an agent's page in Agents › "Revoke…"; on the iPhone, "Revoke…" in the Agents sheet. Both show what the agent used and offer to change its projects' keys. Revoking needs Klav unlocked; while it is locked, the Mac offers "Pause every agent now" instead.
 
 ## What none of them takes back
 

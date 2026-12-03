@@ -7,24 +7,30 @@ import UserNotifications
 /// Lifecycle messages (never values or names from the vault).
 let macLog = Logger(subsystem: "dev.klav.mac", category: "app")
 
-/// Where the window is.
+/// Where the window is. Agents and Sentinel are panes with tabs (ADR 0055
+/// §3.2): each tab is a section of its own, so the ⌘ shortcuts, the menu
+/// bar and every «Open …» land on the right tab.
 enum Section: Hashable {
     case vault(VaultFilter)
     case requests
-    /// Development › Map (docs/macos.md §13): where the vault's credentials
-    /// are held and what uses them, at a glance.
-    case map
-    /// Development (ADR 0033, E1): the agents, their activity and the
-    /// clients with their MCP entry and the skill.
+    /// Agents › Agents (ADR 0033 E1, ⌘3): the account's agents.
     case agents
-    /// Development › Sandboxes (ADR 0036 E4): the proxy on top, then the
-    /// sandboxes it serves.
+    /// Agents › Connect apps (ADR 0033 E1, ⌘6): the clients with Klav's
+    /// MCP entry and the skill.
+    case clients
+    /// Sentinel › Sandboxes (ADR 0036 E4, ⌘7): the sandboxes the account's
+    /// credential proxy serves.
     case sandboxes
-    /// Development › MCP servers (ADR 0049 §3, §9): the proxy's MCP
+    /// Sentinel › MCP servers (ADR 0049 §3, §9, ⌘8): the proxy's MCP
     /// profiles, their tool rules and local clients, and the switch.
     case mcpServers
+    /// Sentinel › Proxy & issuers (ADR 0055 §3.2): Klav Cloud Sentinel,
+    /// the account's proxy, this Mac's, what they hold and the issuers.
+    case proxies
+    /// Sentinel › Map (docs/macos.md §13, ⌘9): where the vault's
+    /// credentials are held and what uses them, at a glance.
+    case map
     case activity
-    case clients
     case health
 }
 
@@ -32,17 +38,59 @@ extension Section {
     /// The vault, whatever its filter.
     var isVault: Bool { if case .vault = self { return true }; return false }
 
-    /// Development in the sidebar, in the order of the work: the whole
-    /// picture, connecting a client, approving its agent, the sandboxes and
-    /// MCP servers it uses, and what it did. The ⌘ shortcuts keep their
-    /// numbers.
-    static let development: [Section] = [.map, .clients, .agents, .sandboxes, .mcpServers, .activity]
+    /// The tabs of Agents, in order.
+    static let agentsTabs: [Section] = [.agents, .clients]
+
+    /// The tabs of Sentinel, in order: what runs, what it serves, where it
+    /// runs, and the whole picture.
+    static let sentinelTabs: [Section] = [.sandboxes, .mcpServers, .proxies, .map]
+
+    /// The sidebar row that shows this section as chosen: a tab chooses
+    /// its pane's row (the first tab's section), and a developer kind
+    /// chooses «Keys & environments».
+    var sidebarRow: Section {
+        switch self {
+        case .clients: return .agents
+        case .mcpServers, .proxies, .map: return .sandboxes
+        case .vault(.kind(let kind)) where Kind.developer.contains(kind): return .vault(.developer)
+        default: return self
+        }
+    }
+}
+
+extension Section {
+    /// A section by the name `-KlavSection` gives it (screenshots,
+    /// Snapshot.swift): a tab opens its pane on that tab.
+    init?(launchName: String) {
+        switch launchName {
+        case "vault": self = .vault(.all)
+        case "keys": self = .vault(.developer)
+        case "requests": self = .requests
+        case "agents": self = .agents
+        case "clients": self = .clients
+        case "sentinel", "sandboxes": self = .sandboxes
+        case "mcp": self = .mcpServers
+        case "proxies": self = .proxies
+        case "map": self = .map
+        case "activity": self = .activity
+        case "health": self = .health
+        default: return nil
+        }
+    }
+}
+
+extension Kind {
+    /// «Keys & environments» (ADR 0055 §3.1): the kinds a developer keeps,
+    /// in the order of its tabs.
+    static let developer: [Kind] = [.apiKey, .database, .environment, .sshKey]
 }
 
 /// What the vault list shows.
 enum VaultFilter: Hashable {
     case all
     case kind(Kind)
+    /// «Keys & environments»: every developer kind (`Kind.developer`).
+    case developer
     case vault(String)
     case project(String)
 
@@ -51,9 +99,76 @@ enum VaultFilter: Hashable {
         switch self {
         case .all: return true
         case .kind(let kind): return item.kind == kind
+        case .developer: return Kind.developer.contains(item.kind)
         case .vault(let id): return item.vaultId == id
         case .project(let id): return item.projectId == id
         }
+    }
+}
+
+/// Which of the sidebar's groups beyond the personal vault show (ADR 0055
+/// §3.1). A group shows once it has something in it, or with «Show
+/// developer & agent sections» on, or while one of its rows is chosen
+/// (a shortcut or a link opened it). The switch only ever adds: it never
+/// hides what is there, and what asks for a decision (Requests) is
+/// outside both groups.
+struct SidebarDisclosure: Equatable {
+    /// The vault holds an item of a developer kind.
+    var developerItems = false
+    /// A project has a linked repository.
+    var repositories = false
+    /// The account has an agent, whatever its state.
+    var agents = false
+    /// A credential proxy is set or known: Klav Cloud Sentinel, the
+    /// account's own, this Mac's, or an MCP server behind one.
+    var sentinel = false
+    /// Settings › This Mac › «Show developer & agent sections».
+    var developerMode = false
+    var section: Section = .vault(.all)
+
+    /// Development: «Keys & environments» and the repositories.
+    var development: Bool {
+        if developerMode || developerItems || repositories { return true }
+        switch section.sidebarRow {
+        case .vault(.developer), .vault(.project): return true
+        default: return false
+        }
+    }
+
+    /// Agents: Agents, Sentinel and Activity.
+    var agentsGroup: Bool {
+        developerMode || agents || sentinel
+            || [.agents, .sandboxes, .activity].contains(section.sidebarRow)
+    }
+}
+
+/// The key of «Show developer & agent sections» in `UserDefaults`: on
+/// this Mac only, never in the vault, so no agent can turn it.
+enum DeveloperMode {
+    static let key = "KlavDeveloperMode"
+}
+
+extension MacModel {
+    /// The sidebar's groups from what the model read last.
+    func sidebarDisclosure(developerMode: Bool) -> SidebarDisclosure {
+        SidebarDisclosure(
+            developerItems: Kind.developer.contains { (kindCounts[$0] ?? 0) > 0 },
+            repositories: projects.contains { !$0.repos.isEmpty },
+            agents: !knownAgents.isEmpty || !registrations.isEmpty || everyonePaused != nil,
+            sentinel: knowsSentinel,
+            developerMode: developerMode,
+            section: section)
+    }
+
+    /// A credential proxy is set or known, from whatever was read: the
+    /// account's setting, Klav Cloud Sentinel in use, the list's proxy,
+    /// the proxy on this Mac, or an MCP server.
+    var knowsSentinel: Bool {
+        (credentialProxy.map { $0.mode != .none } ?? false)
+            || (cloudProxy.map { $0.state != .notUsed } ?? false)
+            || sandboxList?.proxy != nil
+            || localProxyBoard.registered
+            || !(topologyMcp?.servers.isEmpty ?? true)
     }
 }
 
@@ -1227,6 +1342,7 @@ final class MacModel: ObservableObject, RequestsModel {
         }
         var kind: Kind = .login
         if case .vault(.kind(let shown)) = section, ItemDraft.creatable.contains(shown) { kind = shown }
+        if section == .vault(.developer) { kind = .apiKey }
         if case .vault = section {} else { section = .vault(.all) }
         editor = .create(kind)
     }

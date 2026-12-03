@@ -323,6 +323,13 @@ de la app. No hay otras variantes del logo.
   agentes en pausa, la llave de la barra de menús lleva esas dos barras en
   pixel bajo los dientes (ADR 0033 §7.5).
 
+### La barra lateral y los paneles con pestañas del Mac (ADR 0055)
+
+- **La barra lateral** mide 228 pt. Arriba va la bóveda personal; «Más» pliega los tipos menos usados con un chevrón gris, el mismo de los grupos plegados de Agentes y Sandboxes. Los grupos «Desarrollo» y «Agentes» llevan su título en gris de 11 pt, sin línea, y sus filas hijas (los repositorios, los tipos de «Más») entran 14 pt.
+- **Íconos nuevos de la barra**, de la misma familia: «Llaves y entornos» usa las llaves `{ }` de las llaves de API y Sentinel el servidor (dos unidades apiladas), el mismo del proxy en el mapa.
+- **Paneles con pestañas** (Agentes, Sentinel y la lista de «Llaves y entornos»): las mismas pestañas de arriba, con 20 pt entre una y otra, sin íconos salvo en los tipos. La raya de 2 pt de la elegida tapa la línea que cierra la fila. Una pestaña con algo mal lleva un cuadrito rojo de 6 pt tras el nombre; nunca azul.
+- **El contenido** de los paneles mide como mucho 740 pt.
+
 ### En la página (menú, tarjeta, buscador, guardar y aviso)
 
 - **Cinco marcos, una hoja de estilos:** cada superficie es una página de la

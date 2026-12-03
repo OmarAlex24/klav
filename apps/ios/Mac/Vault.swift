@@ -47,19 +47,49 @@ struct VaultPane: View {
 
     private var showsRepoBar: Bool {
         switch filter {
-        case .kind(.apiKey), .kind(.database), .project: return true
+        case .kind(.apiKey), .kind(.database), .developer, .project: return true
         default: return false
         }
+    }
+
+    /// «Keys & environments» (ADR 0055 §3.1): the developer kinds share
+    /// one sidebar row, and the list has their tabs.
+    private var showsDeveloperTabs: Bool {
+        switch filter {
+        case .developer: return true
+        case .kind(let kind): return Kind.developer.contains(kind)
+        default: return false
+        }
+    }
+
+    /// «All», then each developer kind with something in it, plus the
+    /// chosen one even if it emptied (as the sidebar's kinds). Until the
+    /// snapshot lands, every kind shows.
+    private var developerTabs: [PaneTab<VaultFilter>] {
+        let kinds = Kind.developer.filter {
+            !model.vaultLoaded || (model.kindCounts[$0] ?? 0) > 0 || filter == .kind($0)
+        }
+        let all = Kind.developer.reduce(0) { $0 + (model.kindCounts[$1] ?? 0) }
+        var tabs: [PaneTab<VaultFilter>] = [PaneTab(value: .developer, title: Text("All"), count: all)]
+        for kind in kinds {
+            tabs.append(PaneTab(value: .kind(kind), title: Text(verbatim: kind.plural), icon: kind.icon,
+                                count: model.kindCounts[kind] ?? 0))
+        }
+        return tabs
     }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 searchBar
-                if showsRepoBar {
-                    repoBar
+                if showsDeveloperTabs {
+                    // Their own hairline closes them.
+                    PaneTabs(tabs: developerTabs, selected: filter, inset: 14) { model.section = .vault($0) }
                 }
-                Rule()
+                if showsRepoBar {
+                    repoBar.padding(.top, showsDeveloperTabs ? 10 : 0)
+                }
+                if showsRepoBar || !showsDeveloperTabs { Rule() }
                 list
             }
             .frame(width: 320)
@@ -125,7 +155,7 @@ struct VaultPane: View {
                     SmallAction(title: "Link repo…") { linkingRepo = true }
                 }
             }
-            if case .kind(let kind) = filter, kind == .apiKey || kind == .database, !repoProjects.isEmpty {
+            if filter == .developer || filter == .kind(.apiKey) || filter == .kind(.database), !repoProjects.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         Chip(text: String(localized: "All"), on: repoProjectFilter == nil) {
@@ -173,6 +203,7 @@ struct VaultPane: View {
         switch filter {
         case .all: return String(localized: "Search your vault")
         case .kind(let kind): return String(localized: "Search \(kind.plural.lowercased())")
+        case .developer: return String(localized: "Search keys and environments")
         case .vault: return String(localized: "Search this vault")
         case .project: return String(localized: "Search this repository")
         }

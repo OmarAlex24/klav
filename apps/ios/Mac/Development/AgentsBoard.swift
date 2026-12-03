@@ -80,11 +80,11 @@ enum AgentRowWords {
             return nil
         case .proxy:
             if isKlavCloud(item, cloud: cloud) {
-                guard let cloud, cloud.agentId == item.agent.id else { return String(localized: "Klav Cloud") }
+                guard let cloud, cloud.agentId == item.agent.id else { return String(localized: "Klav Cloud Sentinel") }
                 switch cloud.state {
-                case .verified: return String(localized: "Klav Cloud · attested")
-                case .notUsed, .unreachable: return String(localized: "Klav Cloud")
-                default: return String(localized: "Klav Cloud · not verified")
+                case .verified: return String(localized: "Klav Cloud Sentinel · attested")
+                case .notUsed, .unreachable: return String(localized: "Klav Cloud Sentinel")
+                default: return String(localized: "Klav Cloud Sentinel · not verified")
                 }
             }
             var parts: [String] = []
@@ -105,7 +105,7 @@ enum AgentRowWords {
             }
             return parts.joined(separator: " · ")
         case .sandboxIssuer:
-            if isKlavCloud(item, cloud: cloud) { return String(localized: "Starts sandboxes via Klav Cloud") }
+            if isKlavCloud(item, cloud: cloud) { return String(localized: "Starts sandboxes via Klav Cloud Sentinel") }
             if let proxy = item.targetProxyName.map({ AgentText.line($0, max: 40) }), !proxy.isEmpty {
                 return String(localized: "Starts sandboxes via \(proxy)")
             }

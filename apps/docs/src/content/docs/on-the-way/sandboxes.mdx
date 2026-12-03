@@ -26,11 +26,11 @@ An agent that works in a disposable sandbox, such as a cloud virtual machine sta
 - **Every call in your log,** with the name of the sandbox that made it.
 - **Revoke from the Mac app or the terminal.** "Active sandboxes" in the Mac app lists them and lets you revoke one, and so does `klav proxy sandboxes` in the CLI. The same panel on the iPhone is still on the way.
 
-You can run the proxy yourself today, or use Klav Cloud's.
+You can run the proxy yourself today, or use Klav Cloud's. Either one is your Sentinel: the only part of Klav outside your devices that uses a credential for you, and only the ones you share with it.
 
-## Klav Cloud's proxy
+## Klav Cloud Sentinel
 
-Running your own proxy means keeping a machine up, even while your Mac sleeps. Klav Cloud's proxy is one Klav runs for you, so sandboxes keep working while every device of yours is off. It is live in AWS's `us-east-2` region for invited beta accounts, and later becomes a higher tier of the hosted plan. Klav still must not be able to read your tokens, so it runs only inside an AWS Nitro Enclave: an isolated part of a server with no disk and no way to log in, whose memory the host's root user, Klav's operators and AWS's staff can't read.
+Running your own proxy means keeping a machine up, even while your Mac sleeps. Klav Cloud Sentinel, Klav Cloud's proxy, is one Klav runs for you, so sandboxes keep working while every device of yours is off. It is live in AWS's `us-east-2` region for invited beta accounts, and later becomes a higher tier of the hosted plan. Klav still must not be able to read your tokens, so it runs only inside an AWS Nitro Enclave: an isolated part of a server with no disk and no way to log in, whose memory the host's root user, Klav's operators and AWS's staff can't read.
 
 - **Your devices check it first.** Before your Mac, iPhone or the CLI shares a token with it, it asks the enclave for a fresh attestation signed by AWS's hardware (ECDSA P-384, chained to AWS's Nitro root), checks that its `PCR0`, `PCR1` and `PCR2` measurements match an image Klav lists in a signed public manifest, and that the enclave holds the keys your device is about to share with. If one byte differs, your device refuses.
 - **Each account gets its own keys,** so a mistake that mixes accounts up still can't open another account's tokens.
@@ -57,13 +57,13 @@ PCR2: a82b0b07…b9ce7418
 Manifest: seq 3 (deploy/nitro/manifests/3.json in Klav's repository)
 ```
 
-Then `klav proxy grant`, `klav proxy issuer add` and `klav sandbox start` work as with your own proxy, with no proxy on your machine. On the Mac, the "Klav Cloud" row is in Development › Sandboxes; on the iPhone, in Settings › Credential proxy. `klav proxy cloud stop` stops using it.
+Then `klav proxy grant`, `klav proxy issuer add` and `klav sandbox start` work as with your own proxy, with no proxy on your machine. On the Mac, the "Klav Cloud Sentinel" row is in Sentinel › Proxy & issuers; on the iPhone, in Settings › Credential proxy. `klav proxy cloud stop` stops using it.
 
 Until it holds its first credential, the proxy waits, and the Mac says "Attested — share a credential to activate it." next to **Share a credential…**. It never shows up in Requests: a proxy gets credentials one at a time, never whole projects.
 
 ### Share a credential from the Mac
 
-In Development › Sandboxes, **Share a credential…** gives the account's proxy (Klav Cloud's, or your own) one item from your vault, with no terminal:
+In Sentinel › Sandboxes or › Proxy & issuers, **Share a credential…** gives the account's proxy (Klav Cloud's, or your own) one item from your vault, with no terminal:
 
 1. Pick the item. The sheet lists titles, vaults and projects, never a value.
 2. Pick how it's used: the **Northflank**, **Maple**, **Anthropic**, **OpenAI** or **GitHub** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
@@ -82,7 +82,7 @@ When the account already has sandbox issuers, the same sheet has **Allow in my s
 
 ### Add an MCP server from the Mac
 
-The MCP gateway takes your agents, on your Mac and in sandboxes, to a remote MCP server through the same proxy, with the server's key added by the proxy and each tool allowed, asked about or denied. It is still in its hand tests. In Development › MCP servers, **Add MCP server…** registers one from your vault, with no terminal:
+The MCP gateway takes your agents, on your Mac and in sandboxes, to a remote MCP server through the same proxy, with the server's key added by the proxy and each tool allowed, asked about or denied. It is still in its hand tests. In Sentinel › MCP servers, **Add MCP server…** registers one from your vault, with no terminal:
 
 1. Type the server's URL, such as `https://zenith.decodelabs.ai/mcp`. It must be `https://` with the endpoint's path, and an internationalized host is written in its `xn--…` form, shown in red so you can check every character. The profile name comes from the host (`zenith`), and the sheet shows the address your agents on this Mac connect to, such as `http://127.0.0.1:8790/zenith/mcp`.
 2. Pick the item that holds the server's API key or personal access token. Servers that only sign in with OAuth don't work yet.
@@ -98,9 +98,9 @@ klav proxy grant ITEM --profile zenith --mcp-url https://zenith.decodelabs.ai/mc
 
 ### Manage an issuer from the Mac
 
-An agent that is already a sandbox issuer has **Manage sandbox profiles…** in Development › Agents. The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.
+An agent that is already a sandbox issuer has **Manage sandbox profiles…** on its page in Agents; Sentinel › Proxy & issuers lists every issuer with its profiles and limits. The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.
 
-An agent that isn't an issuer of the account's current proxy gets the same sheet to become one. A standard agent shows **Allow starting sandboxes…** once the proxy holds a profile, and an issuer of a proxy the account no longer uses, such as an older self-hosted `klav-proxy` after a switch to Klav Cloud, shows **Move to Klav Cloud…** (or the proxy's name). Pick its profiles and limits, review, and sign with Touch ID. With Klav Cloud the address is its verified channel, so there is nothing to type; with your own proxy, give the address sandboxes reach it at, `tls://host:port`, the same as `klav proxy issuer add --url`. With no credential proxy, or one that holds no profiles yet, the sheet says what is missing and opens Development › Sandboxes.
+An agent that isn't an issuer of the account's current proxy gets the same sheet to become one. A standard agent shows **Allow starting sandboxes…** once the proxy holds a profile, and an issuer of a proxy the account no longer uses, such as an older self-hosted `klav-proxy` after a switch to Klav Cloud, shows **Move to Klav Cloud Sentinel…** (or the proxy's name). Pick its profiles and limits, review, and sign with Touch ID. With Klav Cloud the address is its verified channel, so there is nothing to type; with your own proxy, give the address sandboxes reach it at, `tls://host:port`, the same as `klav proxy issuer add --url`. With no credential proxy, or one that holds no profiles yet, the sheet says what is missing and opens Sentinel › Proxy & issuers.
 
 If the check ever fails, Klav shows a red row and shares no new credentials with it until you act.
 
