@@ -260,7 +260,7 @@ fn kind(text: &str) -> Result<ItemKind, ToolError> {
     serde_json::from_value(Value::String(text.trim().to_lowercase().replace('-', "_"))).map_err(
         |_| {
             ToolError::Msg(format!(
-                "unknown item type {text:?} (login, card, identity, ssh_key, totp, note, api_key)"
+                "unknown item type {text:?} (login, card, identity, ssh_key, totp, note, api_key, database)"
             ))
         },
     )
@@ -420,6 +420,8 @@ impl Server {
                 item_id,
                 field,
                 proxy_profile,
+                env_linked,
+                ..
             } => {
                 let mut out = json!({
                     "status": "fulfilled",
@@ -441,6 +443,12 @@ impl Server {
                 }
                 if let Some(profile) = proxy_profile {
                     out["proxy_profile"] = json!(profile);
+                }
+                if let Some(link) = env_linked {
+                    out["env_linked"] = json!({
+                        "environment": &link.environment,
+                        "variable": &link.variable,
+                    });
                 }
                 out["next"] = json!(if *in_grant {
                     "The person saved the secret in Klav. Use `ref` with run_with_secrets, inject_file, or fill_login — never ask for or reveal the value."
@@ -1045,13 +1053,14 @@ impl Server {
                 let kind = match arg(args, "type") {
                     None => None,
                     Some("api_key" | "api-key") => Some(klav_core::model::item::ItemKind::ApiKey),
+                    Some("database") => Some(klav_core::model::item::ItemKind::Database),
                     Some("login") => Some(klav_core::model::item::ItemKind::Login),
                     Some("note") => Some(klav_core::model::item::ItemKind::Note),
                     Some("ssh_key" | "ssh-key") => Some(klav_core::model::item::ItemKind::SshKey),
                     Some("totp") => Some(klav_core::model::item::ItemKind::Totp),
                     Some(other) => {
                         return Err(ToolError::Msg(format!(
-                            "unsupported item type {other:?} for request_secret (allowed: api_key, login, note, ssh_key, totp)"
+                            "unsupported item type {other:?} for request_secret (allowed: api_key, database, login, note, ssh_key, totp)"
                         )));
                     }
                 };
@@ -1075,11 +1084,20 @@ impl Server {
                             .map_err(|e| ToolError::Msg(format!("invalid proxy_proposal: {e}")))?,
                     ),
                 };
+                let env_link: Option<klav_core::secret_request::EnvLinkProposal> =
+                    match args.get("env_link") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(
+                            serde_json::from_value(v.clone())
+                                .map_err(|e| ToolError::Msg(format!("invalid env_link: {e}")))?,
+                        ),
+                    };
                 let field = match arg(args, "field") {
                     Some(f) => f.to_owned(),
                     None if mode == klav_core::secret_request::SecretRequestMode::Create => {
                         match kind.unwrap_or(klav_core::model::item::ItemKind::ApiKey) {
                             klav_core::model::item::ItemKind::ApiKey => "api_key",
+                            klav_core::model::item::ItemKind::Database => "url",
                             klav_core::model::item::ItemKind::Login => "password",
                             klav_core::model::item::ItemKind::SshKey => "private_key",
                             klav_core::model::item::ItemKind::Totp => "totp",
@@ -1107,6 +1125,7 @@ impl Server {
                     urls,
                     notes: arg(args, "notes").map(str::to_owned),
                     proxy_proposal,
+                    env_link,
                     wait,
                 };
                 let session = self.session().await?;
@@ -1157,7 +1176,7 @@ pub(crate) fn tools() -> Value {
             "properties": {
                 "reason": { "type": "string", "description": "why you need this secret (mandatory, max 500 chars; the person sees it and it is logged)" },
                 "mode": { "type": "string", "enum": ["create", "update"], "description": "create a new item (default) or update a secret field of an existing one" },
-                "type": { "type": "string", "enum": ["api_key", "login", "note", "ssh_key", "totp"], "description": "item kind in create mode (default: api_key)" },
+                "type": { "type": "string", "enum": ["api_key", "database", "login", "note", "ssh_key", "totp"], "description": "item kind in create mode (default: api_key; use database for connection URLs, never login)" },
                 "title": { "type": "string", "description": "suggested item title (create mode)" },
                 "ref": reference.clone(),
                 "field": { "type": "string", "description": "target secret field name (default depends on type, e.g. api_key)" },
@@ -1167,6 +1186,15 @@ pub(crate) fn tools() -> Value {
                 "base_url": { "type": "string", "description": "non-secret API base URL (for api_key items)" },
                 "urls": { "type": "array", "items": { "type": "string" }, "description": "suggested login URLs (unchecked by default on the person's card)" },
                 "notes": { "type": "string", "description": "non-secret notes (create mode)" },
+                "env_link": {
+                    "type": "object",
+                    "description": "optional project environment variable to wire after the person saves the secret (for example DATABASE_URL; local agents only, never sandboxes)",
+                    "properties": {
+                        "environment": { "type": "string", "description": "environment item name, such as development or production" },
+                        "variable": { "type": "string", "description": "environment variable name, such as DATABASE_URL" }
+                    },
+                    "required": ["environment", "variable"]
+                },
                 "proxy_proposal": {
                     "type": "object",
                     "description": "optional klav-proxy profile proposal (unchecked by default; requires separate presence)",

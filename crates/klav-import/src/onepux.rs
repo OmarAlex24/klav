@@ -335,6 +335,12 @@ fn template_field(kind: ItemKind, id: &str, value_kind: &str) -> Option<&'static
         (ItemKind::Identity, "email") => "email",
         (ItemKind::Identity, "defphone" | "cellphone") => "phone",
         (ItemKind::Identity, "birthdate") => "birth_date",
+        (ItemKind::Database, "type") => "engine",
+        (ItemKind::Database, "server") => "host",
+        (ItemKind::Database, "port") => "port",
+        (ItemKind::Database, "database") => "database",
+        (ItemKind::Database, "username") => "username",
+        (ItemKind::Database, "password") => "password",
         (ItemKind::ApiKey, "credential") => "api_key",
         (ItemKind::ApiKey, "username") => "key_id",
         (ItemKind::ApiKey, "hostname") => "base_url",
@@ -420,6 +426,7 @@ pub(crate) fn parse(archive: &[u8]) -> Result<Parsed, ImportError> {
                 "001" | "005" => ItemKind::Login,
                 "002" => ItemKind::Card,
                 "004" => ItemKind::Identity,
+                "102" => ItemKind::Database,
                 "112" => ItemKind::ApiKey,
                 "114" => ItemKind::SshKey,
                 _ => ItemKind::Note,
@@ -487,6 +494,38 @@ pub(crate) fn parse(archive: &[u8]) -> Result<Parsed, ImportError> {
             for section in &d.sections {
                 for f in &section.fields {
                     lost |= !set_or_add(&mut item, kind, f, &section.title);
+                }
+            }
+            if kind == ItemKind::Database && item.field("url").is_some_and(|field| field.is_empty())
+            {
+                let text = |name: &str| {
+                    item.field(name).and_then(|field| match field.value() {
+                        klav_core::model::item::FieldValue::Plain(value) => {
+                            (!value.is_empty()).then(|| value.clone())
+                        }
+                        klav_core::model::item::FieldValue::Secret(value) => {
+                            (!value.expose().is_empty()).then(|| value.expose().to_owned())
+                        }
+                        klav_core::model::item::FieldValue::File(_) => None,
+                    })
+                };
+                let parts = klav_core::model::database::DatabaseParts {
+                    engine: text("engine").unwrap_or_default(),
+                    username: text("username").unwrap_or_default(),
+                    password: text("password").map(Zeroizing::new),
+                    host: text("host").unwrap_or_default(),
+                    port: text("port").and_then(|port| port.parse::<u16>().ok()),
+                    database: text("database").unwrap_or_default(),
+                    ssl_mode: None,
+                };
+                if !parts.engine.is_empty()
+                    && !parts.host.is_empty()
+                    && let Some(url) = klav_core::model::database::compose_connection_url(&parts)
+                {
+                    if let Some(parsed) = klav_core::model::database::parse_connection_url(&url) {
+                        lost |= !set(&mut item, "engine", &parsed.engine);
+                    }
+                    lost |= !set(&mut item, "url", &url);
                 }
             }
             if lost {
@@ -710,6 +749,36 @@ pub(crate) mod tests {
         assert_eq!(value(e, "mail"), "a@example.com");
         assert!(e.item.field("list").is_none());
         assert_eq!(value(e, "escaped"), "a\"bé");
+    }
+
+    #[test]
+    fn database_category_102_imports_as_a_database_item() {
+        let p = parse(&one_item(
+            r#"{"categoryUuid": "102", "overview": {"title": "Production Postgres"},
+              "details": {"sections": [{"fields": [
+                {"title": "type", "id": "type", "value": {"string": "postgresql"}},
+                {"title": "server", "id": "server", "value": {"string": "db.example.com"}},
+                {"title": "port", "id": "port", "value": {"string": "5432"}},
+                {"title": "database", "id": "database", "value": {"string": "app"}},
+                {"title": "username", "id": "username", "value": {"string": "app_user"}},
+                {"title": "password", "id": "password", "value": {"concealed": "db-secret-102"}}]}]}}"#,
+        ))
+        .unwrap();
+        let e = &p.entries[0];
+        assert_eq!(e.item.kind(), ItemKind::Database);
+        assert_eq!(value(e, "engine"), "postgres");
+        assert_eq!(value(e, "host"), "db.example.com");
+        assert_eq!(value(e, "port"), "5432");
+        assert_eq!(value(e, "database"), "app");
+        assert_eq!(value(e, "username"), "app_user");
+        assert_eq!(value(e, "password"), "db-secret-102");
+        assert_eq!(
+            value(e, "url"),
+            "postgres://app_user:db-secret-102@db.example.com:5432/app"
+        );
+        let overview = serde_json::to_string(&e.item.overview()).unwrap();
+        assert!(!overview.contains("db-secret-102"));
+        assert!(!overview.contains("postgres://app_user"));
     }
 
     #[test]

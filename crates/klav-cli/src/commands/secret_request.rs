@@ -15,7 +15,7 @@ use klav_client::secret_requests::{
 };
 use klav_core::ids::SecretRequestId;
 use klav_core::model::item::ItemKind;
-use klav_core::secret_request::{ProxyProposal, SecretRequestMode};
+use klav_core::secret_request::{EnvLinkProposal, ProxyProposal, SecretRequestMode};
 use klav_daemon::protocol::Request;
 use klav_proto::secret_request::SecretRequestState;
 use klav_sdk::{Agent, SecretRequestOutcome, SecretRequestSpec, Session};
@@ -274,6 +274,40 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         None
     };
 
+    let proposed_link = proposal.env_link.clone();
+    let env_link = if args.no_env_link {
+        None
+    } else {
+        let explicit =
+            args.env_link || args.env_environment.is_some() || args.env_variable.is_some();
+        let destination_changed = args.vault.is_some() || args.project.is_some();
+        let checked_by_default =
+            !destination_changed && card.env_link.as_ref().is_some_and(|link| !link.protected);
+        if explicit || checked_by_default {
+            let environment = args
+                .env_environment
+                .clone()
+                .or_else(|| proposed_link.as_ref().map(|link| link.environment.clone()));
+            let variable = args
+                .env_variable
+                .clone()
+                .or_else(|| proposed_link.as_ref().map(|link| link.variable.clone()));
+            match (environment, variable) {
+                (Some(environment), Some(variable)) => Some(EnvLinkProposal {
+                    environment,
+                    variable,
+                }),
+                _ => {
+                    return Err(usage(
+                        "linking an environment needs --env-environment and --env-variable when the proposal does not name both",
+                    ));
+                }
+            }
+        } else {
+            None
+        }
+    };
+
     if !args.json.json && !args.secret_stdin {
         crate::commands::agent::confirm_approval("Save this secret into your vault?", args.yes)?;
     }
@@ -305,6 +339,7 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         every_device_updated: args.every_device_updated,
         shown_words: args.words,
         proxy_credential: None,
+        env_link,
         proxy_profile: args.proxy_profile,
         attach_sandbox: args.attach_sandbox,
     };
@@ -312,7 +347,7 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
     let id = card.id;
     let result: FulfillSecretResult = match ctx.backend().await? {
         Backend::Direct(u) => u.fulfill_secret_request(id, &input).await?,
-        Backend::Daemon(_) if input.grant_proxy => {
+        Backend::Daemon(_) if input.grant_proxy || input.env_link.is_some() => {
             with_presence(ctx, |password| Request::FulfillSecretRequest {
                 request: id.to_string(),
                 input: input.clone(),
@@ -504,6 +539,27 @@ fn print_card(card: &SecretRequestCard) {
                 ));
             }
         }
+        if let Some(link) = &card.env_link {
+            output::line(&format!(
+                "  env_link: {} in {} ({})",
+                link.variable,
+                link.environment,
+                if link.exists {
+                    "existing environment"
+                } else {
+                    "new environment"
+                }
+            ));
+            if link.protected {
+                output::warn(
+                    "Protected environment — linking this item makes it require presence every time. Off by default; pass --env-link to apply it.",
+                );
+            } else {
+                output::line(
+                    "  env_link is on by default for this unprotected target; pass --no-env-link to skip it.",
+                );
+            }
+        }
         if let Some(setup) = &card.setup_url {
             output::line(&format!(
                 "  setup_url: {}  [host: {}]",
@@ -584,6 +640,12 @@ fn print_card(card: &SecretRequestCard) {
                 ""
             }
         ));
+        if let Some(link) = &decision.env_linked {
+            output::line(&format!(
+                "  env_linked: {} in {}",
+                link.variable, link.environment
+            ));
+        }
     }
 }
 
@@ -639,6 +701,18 @@ async fn agent_create(ctx: &mut Ctx, args: AgentSecretRequestCreateArgs) -> CliR
         }
     };
     let proxy_proposal = build_proxy_proposal(&args)?;
+    let env_link = match (args.env_environment.clone(), args.env_variable.clone()) {
+        (None, None) => None,
+        (Some(environment), Some(variable)) => Some(EnvLinkProposal {
+            environment,
+            variable,
+        }),
+        _ => {
+            return Err(usage(
+                "--env-environment and --env-variable must be passed together",
+            ));
+        }
+    };
     let wait = args.wait.unwrap_or(Duration::ZERO);
     let spec = SecretRequestSpec {
         mode,
@@ -654,6 +728,7 @@ async fn agent_create(ctx: &mut Ctx, args: AgentSecretRequestCreateArgs) -> CliR
         urls: args.urls,
         notes: args.notes,
         proxy_proposal,
+        env_link,
         wait,
     };
     let outcome = session.request_secret(&spec, scope).await?;
@@ -666,6 +741,7 @@ fn default_field_for_kind(kind: ItemKind) -> &'static str {
         ItemKind::Login => "password",
         ItemKind::SshKey => "private_key",
         ItemKind::Totp => "totp",
+        ItemKind::Database => "url",
         _ => "secret",
     }
 }
@@ -673,6 +749,7 @@ fn default_field_for_kind(kind: ItemKind) -> &'static str {
 fn kind_from_arg(arg: SecretRequestKindArg) -> ItemKind {
     match arg {
         SecretRequestKindArg::ApiKey => ItemKind::ApiKey,
+        SecretRequestKindArg::Database => ItemKind::Database,
         SecretRequestKindArg::Login => ItemKind::Login,
         SecretRequestKindArg::Note => ItemKind::Note,
         SecretRequestKindArg::SshKey => ItemKind::SshKey,
@@ -768,6 +845,7 @@ fn report_outcome(outcome: &SecretRequestOutcome, json: bool) -> CliResult<()> {
                 reference,
                 field,
                 proxy_profile,
+                env_linked,
                 ..
             } => {
                 output::line(&format!("{request_id}  fulfilled"));
@@ -778,6 +856,12 @@ fn report_outcome(outcome: &SecretRequestOutcome, json: bool) -> CliResult<()> {
                 }
                 if let Some(profile) = proxy_profile {
                     output::line(&format!("  proxy:   {profile}"));
+                }
+                if let Some(link) = env_linked {
+                    output::line(&format!(
+                        "  env:     {} in {}",
+                        link.variable, link.environment
+                    ));
                 }
             }
             SecretRequestOutcome::Denied { request_id } => {

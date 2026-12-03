@@ -2,7 +2,7 @@
 name: klav
 description: Use the person's Klav vault to log in to sites, run commands with API keys and write config files without ever seeing the secrets. Use whenever a task needs a password, API key, token, TOTP code, card or a `.env`/key file, needs credentials in a sandbox, VM, container or CI runner, or mentions Klav, `klav://` references, `klav.toml`, `klav sandbox` or `klav-forward`.
 metadata:
-  klav-skill-version: "0.3.8"
+  klav-skill-version: "0.3.9"
 ---
 
 # Klav: secrets you use without seeing
@@ -58,8 +58,15 @@ person's vault and never enters your context.
    `klav agent secret-request create`): propose the item metadata (and
    `proxy_proposal` if a sandbox needs it) and let the person enter the value
    in a hidden field on their Mac, iPhone, extension or terminal, then wait
-   with the returned `wait_command`. Use `create_item` with `generate: true`
-   when Klav generates a brand-new password, not to store an existing secret.
+   with the returned `wait_command`. Use kind `database` for database and
+   cache connection URLs (Postgres, MySQL, Redis, MongoDB…), kind `api_key`
+   for API tokens and service keys, and kind `login` only for website and
+   application logins. When the project needs the value as a `.env` variable
+   on this machine, include `env_link` such as
+   `{ "environment": "development", "variable": "DATABASE_URL" }` so the
+   person saves and wires it in one approval. Use `create_item` with
+   `generate: true` when Klav generates a brand-new password, not to store
+   an existing secret.
 4. **Give a real reason**, specific to the task ("log in to GitHub to open
    the release PR", not "needed"). The person reads it when approving and in
    the log. Write it as plain text, and never put a secret in it.

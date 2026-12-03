@@ -3,6 +3,7 @@
 //! the daemon socket.
 
 use klav_core::ids::{FieldId, ProjectId, VaultId};
+use klav_core::model::database::parse_connection_url;
 use klav_core::model::item::{Field, FieldKind, FieldValue, ItemKind, template};
 use klav_core::model::reference::{Reference, resolve_field};
 use klav_core::model::{Item, SecretValue};
@@ -310,6 +311,47 @@ fn ensure_not_secret_in_plain(item: &Item, inputs: &[FieldInput]) -> ClientResul
     Ok(())
 }
 
+/// Fills a database item's structured fields from its canonical `url`
+/// (ADR 0054 §2). The URL itself is never rewritten. With `overwrite`
+/// false only empty fields are filled (create/paste); with it true the
+/// structured fields are refreshed (rotating the URL). Returns whether the
+/// URL parsed.
+pub fn apply_database_url_fields(item: &mut Item, overwrite: bool) -> ClientResult<bool> {
+    if item.kind() != ItemKind::Database {
+        return Ok(false);
+    }
+    let url = match item.field("url").map(Field::value) {
+        Some(FieldValue::Secret(value)) => value.expose().to_owned(),
+        Some(FieldValue::Plain(value)) => value.clone(),
+        _ => return Ok(false),
+    };
+    let Some(parsed) = parse_connection_url(&url) else {
+        return Ok(false);
+    };
+    let mut set = |name: &str, value: &str| -> ClientResult<()> {
+        if let Some(field) = item.field_mut(name)
+            && (overwrite || field.is_empty())
+        {
+            field.set_value(value)?;
+        }
+        Ok(())
+    };
+    set("engine", &parsed.engine)?;
+    set("host", &parsed.host)?;
+    if let Some(port) = parsed.port {
+        set("port", &port.to_string())?;
+    }
+    set("database", &parsed.database)?;
+    set("username", &parsed.username)?;
+    if let Some(password) = parsed.password.as_deref() {
+        set("password", password)?;
+    }
+    if let Some(ssl_mode) = parsed.ssl_mode.as_deref() {
+        set("ssl_mode", ssl_mode)?;
+    }
+    Ok(true)
+}
+
 /// Builds an item from a [`NewItem`].
 pub fn build_item(new: &NewItem) -> ClientResult<Item> {
     if new.kind.is_system() {
@@ -331,6 +373,7 @@ pub fn build_item(new: &NewItem) -> ClientResult<Item> {
     if let Some(notes) = &new.notes {
         item.set_notes(Some(notes.expose()));
     }
+    apply_database_url_fields(&mut item, false)?;
     Ok(item)
 }
 
@@ -369,6 +412,9 @@ pub fn patch_item(item: &mut Item, patch: &ItemPatch) -> ClientResult<()> {
     if let Some(notes) = &patch.notes {
         let text = notes.expose();
         item.set_notes((!text.is_empty()).then_some(text));
+    }
+    if patch.set.iter().any(|f| f.name == "url") {
+        apply_database_url_fields(item, true)?;
     }
     Ok(())
 }
@@ -648,6 +694,14 @@ fn duplicate_title(existing: &ItemSummary) -> ClientError {
 mod tests {
     use super::*;
 
+    fn text(item: &Item, name: &str) -> String {
+        match item.field(name).unwrap().value() {
+            FieldValue::Plain(value) => value.clone(),
+            FieldValue::Secret(value) => value.expose().to_owned(),
+            FieldValue::File(_) => String::new(),
+        }
+    }
+
     #[test]
     fn secret_fields_cannot_come_from_plain_input() {
         let new = NewItem {
@@ -724,6 +778,70 @@ mod tests {
         patch_item(&mut item, &remove).unwrap();
         assert!(item.field("account").is_none());
         assert!(item.field("api_key").unwrap().is_empty());
+    }
+
+    /// ADR 0054 §2: the pasted connection URL stays byte-for-byte in `url`;
+    /// on create it fills only empty structured fields, and replacing the
+    /// URL refreshes them.
+    #[test]
+    fn database_urls_fill_and_refresh_their_structured_fields() {
+        let pasted = "postgres://db_user:p%40ss@db.example.com:5433/app?sslmode=require";
+        let new = NewItem {
+            kind: ItemKind::Database,
+            title: "Production database".into(),
+            vault: None,
+            project: None,
+            fields: vec![
+                FieldInput {
+                    name: "url".into(),
+                    value: SecretText::new(pasted),
+                    kind: None,
+                    secret: true,
+                },
+                FieldInput {
+                    name: "database".into(),
+                    value: SecretText::new("explicit_db"),
+                    kind: None,
+                    secret: false,
+                },
+            ],
+            urls: vec![],
+            tags: vec![],
+            notes: None,
+            allow_duplicate: false,
+        };
+        let mut item = build_item(&new).unwrap();
+        assert_eq!(item.kind(), ItemKind::Database);
+        assert_eq!(text(&item, "url"), pasted);
+        assert_eq!(text(&item, "engine"), "postgres");
+        assert_eq!(text(&item, "host"), "db.example.com");
+        assert_eq!(text(&item, "port"), "5433");
+        assert_eq!(text(&item, "database"), "explicit_db");
+        assert_eq!(text(&item, "username"), "db_user");
+        assert_eq!(text(&item, "password"), "p@ss");
+        assert_eq!(text(&item, "ssl_mode"), "require");
+
+        let rotated = "postgresql://new_user:new_secret@other.example.com/app2?sslmode=disable";
+        patch_item(
+            &mut item,
+            &ItemPatch {
+                set: vec![FieldInput {
+                    name: "url".into(),
+                    value: SecretText::new(rotated),
+                    kind: None,
+                    secret: true,
+                }],
+                ..ItemPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(text(&item, "url"), rotated);
+        assert_eq!(text(&item, "engine"), "postgres");
+        assert_eq!(text(&item, "host"), "other.example.com");
+        assert_eq!(text(&item, "database"), "app2");
+        assert_eq!(text(&item, "username"), "new_user");
+        assert_eq!(text(&item, "password"), "new_secret");
+        assert_eq!(text(&item, "ssl_mode"), "disable");
     }
 
     fn dummy_summary() -> ItemSummary {

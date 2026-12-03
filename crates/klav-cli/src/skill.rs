@@ -137,6 +137,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         "0.3.8",
         "8aee4acc6bf62ea33cf3370603dc0ab662eb85fe6f329a87654b3ff14a845e05",
     ),
+    (
+        "0.3.9",
+        "3b2d7526309dcf228de445894fae7aeacb28f94b630be5c06b5cda13907f2ee3",
+    ),
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
@@ -495,9 +499,14 @@ mod tests {
             "pending",
             "attached",
             "local_url",
-            // Field names of `request_secret` and pending responses (ADR 0046).
+            // Field names and item kinds of `request_secret` (ADR 0046,
+            // ADR 0054).
             "proxy_proposal",
             "wait_command",
+            "env_link",
+            "database",
+            "api_key",
+            "login",
             // `run_with_secrets`'s environment field, an environment's name
             // and the `klav.toml` key that picks one (ADR 0032 §4.5, §5).
             "environment",

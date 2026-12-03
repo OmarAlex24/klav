@@ -667,6 +667,21 @@ pub(crate) struct SecretRequestFulfillArgs {
     /// Notes override (create mode).
     #[arg(long)]
     pub(crate) notes: Option<String>,
+    /// Apply the proposal's environment link, including a protected one
+    /// (unchecked by default when the target is protected, T314).
+    #[arg(long, conflicts_with = "no_env_link")]
+    pub(crate) env_link: bool,
+    /// Do not link the environment variable the proposal suggests.
+    #[arg(long)]
+    pub(crate) no_env_link: bool,
+    /// Environment item whose variable receives the reference (overrides the
+    /// proposal and enables the link).
+    #[arg(long, value_name = "NAME")]
+    pub(crate) env_environment: Option<String>,
+    /// Environment variable that receives the reference (overrides the
+    /// proposal and enables the link).
+    #[arg(long, value_name = "VARIABLE")]
+    pub(crate) env_variable: Option<String>,
     /// Allow creating an item whose title matches an existing live item in the
     /// same project.
     #[arg(long)]
@@ -745,6 +760,7 @@ pub(crate) enum SecretRequestModeArg {
 pub(crate) enum SecretRequestKindArg {
     #[value(name = "api-key", alias = "api_key")]
     ApiKey,
+    Database,
     Login,
     Note,
     #[value(name = "ssh-key", alias = "ssh_key")]
@@ -791,6 +807,14 @@ pub(crate) struct AgentSecretRequestCreateArgs {
     /// Suggested non-secret notes (`create` mode).
     #[arg(long)]
     pub(crate) notes: Option<String>,
+    /// Environment item to propose linking the saved field into (for example
+    /// `development`; requires --env-variable).
+    #[arg(long, value_name = "NAME")]
+    pub(crate) env_environment: Option<String>,
+    /// Environment variable to propose linking the saved field as (for
+    /// example `DATABASE_URL`; requires --env-environment).
+    #[arg(long, value_name = "VARIABLE")]
+    pub(crate) env_variable: Option<String>,
     /// Optional proposed `klav-proxy` profile name (unchecked by default, T239).
     #[arg(long)]
     pub(crate) proxy_profile: Option<String>,

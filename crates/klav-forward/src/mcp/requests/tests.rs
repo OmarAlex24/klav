@@ -563,6 +563,7 @@ async fn bad_arguments_never_leave_this_process_and_never_echo_a_value() {
         json!({ "reason": "r", "project_id": value }),
         json!({ "reason": "r", "item_id": value }),
         json!({ "reason": "r", "sandbox_id": value }),
+        json!({ "reason": "r", "env_link": { "environment": "development", "variable": "DATABASE_URL" } }),
         json!({ "reason": "r", "value": value }),
         json!({ "reason": "r", "secret": value }),
         json!({ "reason": "r", "my_token": value }),
@@ -619,6 +620,12 @@ fn the_proposal_by_kind_and_mode_and_the_waits() {
     assert_eq!(wait, DEFAULT_REQUEST_WAIT);
     assert_eq!(body["proposal"]["kind"], "login");
     assert_eq!(body["proposal"]["field"], "password");
+    let (body, _) = request_body(&json!({
+        "reason": "run the migration", "type": "database", "title": "Production Postgres"
+    }))
+    .unwrap();
+    assert_eq!(body["proposal"]["kind"], "database");
+    assert_eq!(body["proposal"]["field"], "url");
     let (body, wait) = request_body(&json!({
         "reason": "the key expired", "mode": "update", "profile": "railway", "field": "api_key",
         "wait_seconds": 9_999

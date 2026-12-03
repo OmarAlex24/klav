@@ -17,8 +17,9 @@ use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::ids::{AgentId, ItemId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use klav_core::model::item::ItemKind;
 use klav_core::secret_request::{
-    ProxyProposal, SECRET_REQUEST_FORMAT_VERSION, SecretRequestDecision, SecretRequestMode,
-    SecretRequestProposal, SecretRequestStatus, validate_reason,
+    EnvLinkDecision, EnvLinkProposal, ProxyProposal, SECRET_REQUEST_FORMAT_VERSION,
+    SecretRequestDecision, SecretRequestMode, SecretRequestProposal, SecretRequestStatus,
+    validate_reason,
 };
 use klav_proto::Blob;
 use klav_proto::secret_request::{
@@ -62,6 +63,8 @@ pub struct SecretRequestSpec {
     pub notes: Option<String>,
     /// Optional `klav-proxy` profile proposal (ADR 0046 Q3).
     pub proxy_proposal: Option<ProxyProposal>,
+    /// Optional environment variable link proposed with the secret (ADR 0054 §3).
+    pub env_link: Option<EnvLinkProposal>,
     /// How long to long-poll before returning `Pending` (`Duration::ZERO`
     /// returns immediately).
     pub wait: Duration,
@@ -102,6 +105,10 @@ pub enum SecretRequestOutcome {
         /// `klav-proxy` profile granted, if the person enabled the toggle.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proxy_profile: Option<String>,
+        /// Environment variable linked, when `in_grant` and the person's
+        /// decision applied it (T316).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env_linked: Option<EnvLinkDecision>,
     },
     /// The person denied the request (verified signature).
     Denied {
@@ -436,8 +443,8 @@ impl Session {
             urls: spec.urls.clone(),
             notes: spec.notes.clone(),
             proxy_proposal: spec.proxy_proposal.clone(),
+            env_link: spec.env_link.clone(),
             // Only a credential proxy names a sandbox (ADR 0053 §3.1).
-            env_link: None,
             sandbox_id: None,
         };
         let (pending, digest) = self
@@ -519,6 +526,7 @@ impl Session {
                     item_id: decision.item_id,
                     field,
                     proxy_profile: decision.proxy_profile,
+                    env_linked: decision.env_linked,
                 })
             }
         }
@@ -615,7 +623,10 @@ mod tests {
             item_id: Some(ItemId::generate()),
             field: Some("api_key".into()),
             proxy_profile: Some("stripe".into()),
-            env_linked: None,
+            env_linked: Some(EnvLinkDecision {
+                environment: "production".into(),
+                variable: "DATABASE_URL".into(),
+            }),
             attach_sandbox: None,
         };
         let info = signed_info(
@@ -629,6 +640,34 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(verified, decision);
+        assert_eq!(
+            verified.env_linked,
+            Some(EnvLinkDecision {
+                environment: "production".into(),
+                variable: "DATABASE_URL".into()
+            })
+        );
+
+        // T316: an `env_linked` value outside the grant is invalid before
+        // the agent can act on it, even with a valid signature.
+        let outside = SecretRequestDecision {
+            in_grant: false,
+            vault_id: None,
+            project_id: None,
+            item_id: None,
+            ..decision.clone()
+        };
+        let outside_info = signed_info(
+            &account,
+            agent,
+            digest,
+            &outside,
+            SecretRequestState::Fulfilled,
+        );
+        assert!(matches!(
+            verify_secret_request_info(account.public(), agent, &outside_info, Some(&digest)),
+            Err(ClientError::Security(_))
+        ));
 
         // Wrong expected digest (server swapped proposal) -> Security error.
         let other_digest = [0x22u8; 32];

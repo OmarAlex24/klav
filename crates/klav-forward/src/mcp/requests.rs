@@ -81,6 +81,7 @@ const REQUEST_CODES: &[&str] = &[
 /// The item kinds a sandbox may propose, as `klav mcp` names them.
 const KINDS: &[(&str, &str, &str)] = &[
     ("api_key", "api_key", "api_key"),
+    ("database", "database", "url"),
     ("login", "login", "password"),
     ("note", "note", "secret"),
     ("ssh_key", "ssh_key", "private_key"),
@@ -121,6 +122,9 @@ fn forbidden(key: &str) -> Option<&'static str> {
         }
         "sandbox_id" | "sandbox" => {
             "the proxy names this sandbox itself, from its channel; a request cannot name one"
+        }
+        "env_link" => {
+            "a sandbox cannot use the person's project environments: propose a proxy profile instead"
         }
         "value" | "secret" | "password" | "token" | "api_key" | "key" => {
             "never send a secret value: the person types it in a hidden field on their own device"
@@ -250,7 +254,8 @@ pub fn request_body(args: &Value) -> Result<(Value, Duration), Failure> {
                 .find(|(name, _, _)| *name == k.replace('-', "_"))
                 .ok_or_else(|| {
                     bad_argument(
-                        "`type` must be one of api_key, login, note, ssh_key or totp.".into(),
+                        "`type` must be one of api_key, database, login, note, ssh_key or totp."
+                            .into(),
                     )
                 })?,
         ),

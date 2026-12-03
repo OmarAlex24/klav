@@ -410,16 +410,17 @@ pub enum Request {
         all: bool,
     },
     /// Fulfills a pending agent secret request: saves the secret into the
-    /// vault, optionally grants `klav-proxy` access (requiring presence when
-    /// `input.grant_proxy` is true), and posts the account-signed decision.
+    /// vault, optionally grants `klav-proxy` access or links an environment
+    /// variable (requiring presence when `input.grant_proxy` is true or
+    /// `input.env_link` is present), and posts the account-signed decision.
     FulfillSecretRequest {
         /// Request ID or unique prefix.
         request: String,
         /// Person's fulfillment inputs (secret, destination, optional proxy
         /// toggle, and the card's `proposal_digest`).
         input: klav_client::secret_requests::FulfillSecretRequest,
-        /// Master password for presence when `input.grant_proxy` is true and
-        /// Touch ID is unavailable.
+        /// Master password for presence when `input.grant_proxy` is true or
+        /// `input.env_link` is present and Touch ID is unavailable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
     },

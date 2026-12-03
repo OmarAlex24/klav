@@ -516,6 +516,11 @@ pub async fn fill(
     let (item_id, field) = session.locate(reference, scope)?;
     session.check_claim(permission, &[item_id], None)?;
     let info = session.item_info(item_id)?;
+    if info.kind == ItemKind::Database {
+        return Err(ClientError::Invalid(
+            "database items are never browser-filled: use their connection URL or structured fields explicitly (T313)".into(),
+        ));
+    }
     let mut cdp = Cdp::connect(&target.endpoint).await?;
     let result = async {
         let target_id = pick_target(&mut cdp, target.target_id.as_deref()).await?;
@@ -869,6 +874,17 @@ mod tests {
         assert!(matches!(
             fillable_host("http://github.com/"),
             Err(ClientError::Denied(_))
+        ));
+    }
+
+    /// T313: a database item has no browser-fill default; even if an
+    /// explicit reference reaches the fill path, it is rejected before CDP.
+    #[test]
+    fn database_items_have_no_browser_fill_plan() {
+        let item = Item::from_template(ItemKind::Database, "Production database").unwrap();
+        assert!(matches!(
+            plan_names(&item, None),
+            Err(ClientError::Invalid(_))
         ));
     }
 
