@@ -213,3 +213,69 @@ fn phase_3_end_to_end() {
         }
     }
 }
+
+#[test]
+fn item_restore_and_purge() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let device = Device::new(root.path(), "laptop");
+    device.signup(&server, "trash-cli@example.com");
+    device
+        .unlocked(
+            &[
+                "item",
+                "add",
+                "login",
+                "--title",
+                "Trash Parity",
+                "--secret-stdin",
+                "password",
+            ],
+            "secret-for-trash-test\n",
+        )
+        .ok();
+
+    device.unlocked(&["item", "rm", "Trash Parity"], "").ok();
+    assert!(
+        !device
+            .unlocked(&["item", "ls"], "")
+            .ok()
+            .stdout
+            .contains("Trash Parity")
+    );
+    let restored = device
+        .unlocked(&["item", "restore", "Trash Parity"], "")
+        .ok();
+    assert!(restored.stderr.contains("Restored"), "{}", restored.stderr);
+    assert!(
+        device
+            .unlocked(&["item", "ls"], "")
+            .ok()
+            .stdout
+            .contains("Trash Parity")
+    );
+
+    device.unlocked(&["item", "rm", "Trash Parity"], "").ok();
+    let needs_yes = device
+        .unlocked(&["item", "purge", "Trash Parity"], "")
+        .err();
+    assert!(needs_yes.stderr.contains("--yes"), "{}", needs_yes.stderr);
+    let purged = device
+        .unlocked(&["item", "purge", "Trash Parity", "--yes"], "")
+        .ok();
+    assert!(
+        purged.stderr.contains("Permanently deleted"),
+        "{}",
+        purged.stderr
+    );
+    assert!(
+        !device
+            .unlocked(&["item", "ls", "--trash"], "")
+            .ok()
+            .stdout
+            .contains("Trash Parity")
+    );
+    device
+        .unlocked(&["item", "purge", "Trash Parity", "--yes"], "")
+        .err();
+}

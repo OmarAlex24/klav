@@ -82,7 +82,7 @@ The list is on the left, with search and live one-time codes, and the open item 
 
 ### Move to the trash
 
-"Move to the trash…", at the end of the item, asks you to confirm. The item stops showing on all your devices. No Klav app can restore an item from the trash yet.
+"Move to the trash…", at the end of the item, asks you to confirm. The item stops showing on all your devices. The app cannot restore it yet; the CLI can with `klav item restore`.
 
 ### Sites an agent added
 
@@ -145,4 +145,4 @@ Settings › Account › "Delete my account" asks the server to delete everythin
 - **The "Pending change" card** of an assisted password change. Decide it in the [browser extension's popup](/apps/browser-extension/#a-password-an-agent-changed) or on the iPhone.
 - **Generator history.** Generated passwords are kept, but you see the list in the extension, the iPhone app or with `klav generated ls`.
 - **Passkeys.** On a Mac, Klav's passkeys work in your browser through [the extension](/apps/browser-extension/#passkeys); the app has no passkey view.
-- **Restoring from the trash, and listing or removing your devices.** No Klav app does these yet.
+- **Restoring from the trash in the apps, and listing or removing your devices.** The CLI restores with `klav item restore`; no Klav app does these yet.

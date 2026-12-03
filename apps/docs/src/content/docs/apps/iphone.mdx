@@ -14,7 +14,7 @@ The vault opens on a search field and a row of tabs by kind: "All", "Logins", "C
 - **Search** by title, username, site or tag.
 - **"Codes"** lists every item with a one-time code, with the code large. Tap anywhere on a row to copy the code.
 - **Open an item** to see it. Secret values stay hidden until you choose "Show", and hide again when Klav goes to the background. "Previous passwords" lists the passwords an item had before.
-- **"+"** creates an item. "Edit" changes one, and "Move to the trash" asks you to confirm. No Klav app can restore an item from the trash yet.
+- **"+"** creates an item. "Edit" changes one, and "Move to the trash" asks you to confirm. The app cannot restore it yet; the CLI can with `klav item restore`.
 - **"Generate"**, next to a password in the editor, opens the password generator with the rules of the item's site. "Use this password" puts it in the field.
 
 A value you copy doesn't go to your other devices through Universal Clipboard, and the iPhone clears it after 30 seconds.
@@ -83,5 +83,5 @@ Settings, the gear button, also has:
 
 - **Fill cards through AutoFill.** Copy them from the item.
 - **Change an agent's permissions.** Use the Mac app or `klav agent approve`.
-- **Restore from the trash, or list and remove your devices.** No Klav app does these yet.
+- **Restore from the trash in the apps, or list and remove your devices.** The CLI restores with `klav item restore`; no Klav app does these yet.
 - **Create an account.** Create it with the Mac app or the CLI, then sign in.

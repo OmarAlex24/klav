@@ -348,6 +348,8 @@ klav item attach APNs key ./AuthKey_ABC123.p8          # adjunto cifrado (campo 
 klav item ls [--vault V] [--project P] [--kind login,card] [--codes] [--tag dev] [--trash] [--json]
 klav item search git
 klav item rm GitHub                                    # a la papelera (30 días)
+klav item restore GitHub                               # vuelve de la papelera
+klav item purge GitHub [--yes]                         # borrado permanente de la papelera
 klav item sites GitHub [--confirm | --remove URL…]     # sitios confirmados y los que añadió un agente
 klav totp GitHub                                       # código actual y segundos restantes
 klav generate [--type smart|random|memorable|pin] [--site HOST] # no necesita cuenta

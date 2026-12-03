@@ -211,6 +211,18 @@ pub enum Request {
         /// Reference, ID or title.
         query: String,
     },
+    /// Restore an item from the trash. `id` is the item ID; a reference or
+    /// unique title also works, for the CLI.
+    Restore {
+        /// Item ID, reference or title.
+        id: String,
+    },
+    /// Permanently delete an item that is in the trash. `id` is the item
+    /// ID; a reference or unique title also works, for the CLI.
+    Purge {
+        /// Item ID, reference or title.
+        id: String,
+    },
     /// Current TOTP code.
     Totp {
         /// Reference, ID or title.

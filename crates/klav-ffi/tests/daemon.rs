@@ -495,12 +495,119 @@ fn the_mac_app_works_through_klavd() {
         "{progress:?}"
     );
     engine.end_task(task.id).expect("end task");
+
     engine.trash_item(twin.id).expect("trash twin");
 
     changes_and_revokes_the_agent(&engine, &agent.to_string());
 
     engine.trash_item(created.id.clone()).expect("trash");
     assert!(engine.items(all_items()).expect("items").is_empty());
+
+    // CLI parity operations the Mac app needs: vault/project creation,
+    // trash restore/purge, attachments and imports, all over klavd.
+    let vault = engine
+        .create_vault("Mac parity".into())
+        .expect("create vault");
+    let project = engine
+        .create_project(vault.id.clone(), "Imports".into())
+        .expect("create project");
+    assert_eq!(project.vault_id, vault.id);
+
+    let trashable = engine
+        .create_item(login(
+            "Trash roundtrip",
+            vec![field(
+                "password",
+                "trash-roundtrip-secret",
+                FieldType::Password,
+            )],
+        ))
+        .expect("create trashable");
+    engine
+        .attach_file(
+            trashable.id.clone(),
+            "receipt".into(),
+            "receipt.txt".into(),
+            b"attachment bytes of the test".to_vec(),
+        )
+        .expect("attach");
+    assert_eq!(
+        engine
+            .attachment_bytes_with_password(
+                trashable.id.clone(),
+                "receipt".into(),
+                PASSWORD.into(),
+            )
+            .expect("attachment bytes"),
+        b"attachment bytes of the test"
+    );
+    engine
+        .trash_item(trashable.id.clone())
+        .expect("trash parity item");
+    assert!(
+        engine
+            .items(all_items())
+            .expect("live items")
+            .iter()
+            .all(|i| i.id != trashable.id)
+    );
+    assert!(
+        engine
+            .items(ItemQuery {
+                trash: true,
+                ..all_items()
+            })
+            .expect("trash")
+            .iter()
+            .any(|i| i.id == trashable.id)
+    );
+    engine
+        .restore_item(trashable.id.clone())
+        .expect("restore parity item");
+    assert_eq!(
+        engine.item(trashable.id.clone()).expect("restored").info.id,
+        trashable.id
+    );
+    engine
+        .trash_item(trashable.id.clone())
+        .expect("trash again");
+    engine
+        .purge_item(trashable.id.clone())
+        .expect("purge parity item");
+    assert!(matches!(
+        engine.item(trashable.id.clone()),
+        Err(KlavError::NotFound { .. })
+    ));
+
+    let sample_path: std::path::PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "..",
+        "examples",
+        "import",
+        "bitwarden.json",
+    ]
+    .iter()
+    .collect();
+    let sample = std::fs::read(&sample_path).expect("bitwarden sample");
+    let added = engine
+        .import_add("bitwarden.json".into(), sample.clone())
+        .expect("import add");
+    assert!(!added.session.is_empty() && added.entries > 0);
+    let preview = engine
+        .import_preview(Some("Mac parity".into()), Some("Imports".into()))
+        .expect("import preview");
+    assert_eq!(preview.new, 5, "{preview:?}");
+    let applied = engine
+        .import_apply(Some("Mac parity".into()), Some("Imports".into()))
+        .expect("import apply");
+    assert_eq!(applied.created, 5, "{applied:?}");
+    let added = engine
+        .import_add("bitwarden.json".into(), sample)
+        .expect("second import add");
+    assert!(!added.session.is_empty());
+    engine.import_cancel().expect("import cancel");
+    assert!(engine.import_preview(None, None).is_err());
 
     // Locking in the app locks klavd, for the CLI and the extension too.
     engine.lock().expect("lock");

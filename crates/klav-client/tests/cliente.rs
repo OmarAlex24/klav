@@ -582,3 +582,65 @@ async fn suggest_lists_the_codes_on_their_own_that_name_the_page() {
     .unwrap();
     assert!(old.codes.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trashed_item_restores_and_purges() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    let (mut u, _kit) = signup(
+        &home,
+        SignupRequest {
+            server: server.url.clone(),
+            email: "trash@example.com".into(),
+            password: MasterPassword::new(PASSWORD),
+            device_name: "laptop".into(),
+            device_kind: DeviceKind::Cli,
+            invite: None,
+        },
+    )
+    .await
+    .expect("sign-up");
+    let vault = u.find_vault("personal").unwrap();
+    let project = u.find_project(vault, "general").unwrap();
+    let loc = u
+        .add_item(vault, project, &github(SECRET))
+        .await
+        .expect("add");
+
+    // Purge is only for the trash; restoring keeps the same item and location.
+    assert!(u.purge_item(loc).await.is_err());
+    u.trash_item(loc).await.expect("trash");
+    assert!(u.list_items(&ItemFilter::default()).unwrap().is_empty());
+    assert_eq!(
+        u.list_items(&ItemFilter {
+            trash: true,
+            ..ItemFilter::default()
+        })
+        .unwrap()
+        .len(),
+        1
+    );
+    let restored = u
+        .restore("klav://Personal/General/GitHub")
+        .await
+        .expect("restore by reference");
+    assert_eq!(restored.id, loc.item);
+    assert!(!restored.trashed);
+    assert_eq!(u.find_item("GitHub").unwrap(), loc);
+
+    // Once purged it is nowhere: neither the live list nor the trash.
+    u.trash_item(loc).await.expect("trash again");
+    let purged = u.purge("GitHub").await.expect("purge by title");
+    assert_eq!(purged.id, loc.item);
+    assert!(u.list_items(&ItemFilter::default()).unwrap().is_empty());
+    assert!(
+        u.list_items(&ItemFilter {
+            trash: true,
+            ..ItemFilter::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
+    assert!(u.find_trashed_item("GitHub").is_err());
+}
