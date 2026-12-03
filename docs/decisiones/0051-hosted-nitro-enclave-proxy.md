@@ -139,8 +139,8 @@ The parent can't attribute traffic to an account (it sees only SNI and bytes), s
 
 | Quota | Default | On excess |
 |---|---|---|
-| Live sandboxes | 10 | `klav_rate_limited` on `klav sandbox start` |
-| Requests per minute | 120 (60 per sandbox stays, ADR 0036 §8) | `429 klav_rate_limited` with `retry_after` |
+| Live sandboxes | 50 | `klav_rate_limited` on `klav sandbox start` |
+| Requests per minute | 300 (60 per sandbox stays, ADR 0036 §8) | `429 klav_rate_limited` with `retry_after` |
 | Request body | 32 MiB | `413`, `klav_upstream_blocked` |
 | Egress bytes per day | 2 GiB up + down | `429` until the window rolls |
 | Concurrent SSE streams | 8, each ≤ 1 hour | the oldest stream closes |
@@ -148,6 +148,8 @@ The parent can't attribute traffic to an account (it sees only SNI and bytes), s
 | Memory for buffers | 64 MiB | new connections refused for that account |
 
 Fairness: one tokio task budget and a byte-based scheduler per account, so a stream-heavy tenant can't starve others. The signed host lists already stop it being an open proxy; quotas bound the bill and Klav's egress reputation. A global ceiling per instance protects the instance itself; the NLB and parent apply per-IP connection limits before any byte reaches the enclave.
+
+**Note (2026-12-03):** the hosted beta defaults were raised from `live_sandboxes` 10 to 50, `requests_per_minute` 120 to 300, and WebSocket `tunnels` 16 to 32. The 50-live ceiling matches the issuer limit the apps can sign (1–50), so Klav Cloud does not silently block an issuer authorized for 40–50 live sandboxes. An account over its live-sandbox quota still answers `429 klav_rate_limited`, but with its own message naming the account cap and directing the caller to stop a sandbox, distinct from transient request contention.
 
 #### 3.4 Routing an inbound channel to its account
 - Each account's channel endpoint is `a<agent_id hex>.proxy.klav.dev` (one wildcard DNS name). The enclave reads the TLS SNI, picks that account's derived key and presents it. `ksb1_` already carries the URL and SPKI hash (spec §13.10), so the format doesn't change.

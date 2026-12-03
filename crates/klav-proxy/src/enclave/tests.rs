@@ -1323,6 +1323,15 @@ async fn each_quota_trips_cleanly() {
         panic!("a third live sandbox started");
     };
     assert_eq!(third.code(), "klav_rate_limited");
+    let issuer_api::SandboxError::Refused { message, next, .. } = &third else {
+        panic!("the account-cap refusal keeps the proxy's message");
+    };
+    assert_eq!(
+        message.as_str(),
+        "This account already has as many live sandboxes as Klav Cloud allows (2)."
+    );
+    assert!(!message.contains("handling too many sandbox requests right now"));
+    assert!(next.contains("klav sandbox stop"));
 
     // The body cap: refused before it reaches the proxy's state.
     let (fwd, local) = forwarder(&h.package, addr, sni(&h.channel)).await;
