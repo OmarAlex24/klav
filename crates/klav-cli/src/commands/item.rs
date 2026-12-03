@@ -1,5 +1,7 @@
 //! `item …` and `totp`.
 
+use std::io::IsTerminal;
+
 use klav_client::ItemFilter;
 use klav_client::ops::{FieldInput, ItemPatch, ItemView, NewItem, SecretText};
 use klav_core::model::database::{DatabaseParts, compose_connection_url};
@@ -534,6 +536,25 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
                 "Moved {} to the trash (kept 30 days).",
                 summary.reference
             ));
+        }
+        ItemCommand::Restore { item } => {
+            let summary = ctx.backend().await?.restore(&item).await?;
+            output::info(&format!("Restored {} from the trash.", summary.reference));
+        }
+        ItemCommand::Purge { item, yes } => {
+            if !yes {
+                if !std::io::stdin().is_terminal() {
+                    return Err(usage(
+                        "`klav item purge` permanently deletes the item: pass --yes to confirm",
+                    ));
+                }
+                crate::commands::agent::confirm_approval(
+                    "Permanently delete this item? This cannot be undone.",
+                    false,
+                )?;
+            }
+            let summary = ctx.backend().await?.purge(&item).await?;
+            output::info(&format!("Permanently deleted {}.", summary.reference));
         }
         ItemCommand::Ls {
             vault,

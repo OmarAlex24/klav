@@ -2579,6 +2579,56 @@ impl Unlocked {
         Ok(())
     }
 
+    /// Restores an item from the trash.
+    pub async fn restore_item(&mut self, loc: ItemLocation) -> ClientResult<()> {
+        if is_system_project(loc.vault, loc.project) {
+            return Err(ClientError::Invalid(
+                "this item belongs to Klav and cannot be restored by hand".into(),
+            ));
+        }
+        self.writable(loc.vault)?;
+        let res = self
+            .authed(
+                Method::POST,
+                &format!("/v1/vaults/{}/items/{}/restore", loc.vault, loc.item),
+                &Body::Empty,
+            )
+            .await?;
+        let wire: WireItem = api::json(res).await?;
+        if wire.id != loc.item || wire.vault_id != loc.vault || wire.project_id != loc.project {
+            return Err(ClientError::Corrupt(
+                "the server answered with another item".into(),
+            ));
+        }
+        if wire.trashed_at.is_some() {
+            return Err(ClientError::Corrupt(
+                "the server answered with the item still in the trash".into(),
+            ));
+        }
+        self.sync().await?;
+        Ok(())
+    }
+
+    /// Permanently deletes an item that is in the trash.
+    pub async fn purge_item(&mut self, loc: ItemLocation) -> ClientResult<()> {
+        if is_system_project(loc.vault, loc.project) {
+            return Err(ClientError::Invalid(
+                "this item belongs to Klav and cannot be purged by hand".into(),
+            ));
+        }
+        self.writable(loc.vault)?;
+        let res = self
+            .authed(
+                Method::POST,
+                &format!("/v1/vaults/{}/items/{}/purge", loc.vault, loc.item),
+                &Body::Empty,
+            )
+            .await?;
+        api::empty(res).await?;
+        self.sync().await?;
+        Ok(())
+    }
+
     /// Resolves a `klav://vault/project/item/field` reference to its value.
     pub fn resolve(&self, reference: &str) -> ClientResult<Resolved> {
         let parsed = Reference::parse(reference.trim())?;

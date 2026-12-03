@@ -682,6 +682,11 @@ mod tests {
             r#"{"op":"resolve","references":[],"variables_only":true}"#,
             r#"{"op":"environment_import_review","name":"development","variables":[["A","x"]]}"#,
             r#"{"op":"shutdown"}"#,
+            // Restore and purge are the person's vault writes: the popup
+            // has no trash, and a compromised extension must not delete
+            // permanently.
+            r#"{"op":"restore","id":"00000000-0000-0000-0000-000000000000"}"#,
+            r#"{"op":"purge","id":"00000000-0000-0000-0000-000000000000"}"#,
             r#"{"op":"agents"}"#,
             // The presence gate (ADR 0041): never `hold` (decision on Q3),
             // nor the presence setting, which is the CLI's and the app's.

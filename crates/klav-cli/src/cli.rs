@@ -2347,6 +2347,19 @@ pub(crate) enum ItemCommand {
         /// Item reference, ID or title.
         item: String,
     },
+    /// Restore an item from the trash.
+    Restore {
+        /// Item reference, ID or title.
+        item: String,
+    },
+    /// Permanently delete an item that is in the trash.
+    Purge {
+        /// Item reference, ID or title.
+        item: String,
+        /// Confirm the permanent deletion.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List items (metadata only).
     Ls {
         /// Only this vault.

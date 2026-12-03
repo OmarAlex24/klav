@@ -224,7 +224,7 @@ klav item rm Stripe-old
 Moved klav://Personal/General/Stripe-old to the trash (kept 30 days).
 ```
 
-`klav item ls --trash` lists the trash. No Klav app or command can restore an item from it yet.
+`klav item ls --trash` lists the trash. `klav item restore <item>` puts an item back in its project. `klav item purge <item> --yes` permanently deletes an item that is already in the trash; without `--yes` it asks you to confirm first. A purge cannot be undone.
 
 ## Sync and offline
 

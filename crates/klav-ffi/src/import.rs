@@ -17,7 +17,7 @@ use crate::{
 /// Rows in a preview.
 const PREVIEW_ROWS: usize = 1000;
 
-fn count(n: usize) -> u32 {
+pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -28,7 +28,7 @@ fn wire<T: Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
-fn remarks(list: &[Remark]) -> Vec<ImportRemarkInfo> {
+pub(crate) fn remarks(list: &[Remark]) -> Vec<ImportRemarkInfo> {
     list.iter()
         .map(|r| ImportRemarkInfo {
             at: r.at.clone(),
@@ -37,7 +37,7 @@ fn remarks(list: &[Remark]) -> Vec<ImportRemarkInfo> {
         .collect()
 }
 
-fn missing(list: Vec<MissingBatch>) -> Vec<ImportMissingInfo> {
+pub(crate) fn missing(list: Vec<MissingBatch>) -> Vec<ImportMissingInfo> {
     list.into_iter()
         .map(|m| ImportMissingInfo {
             size: m.size,
@@ -46,7 +46,7 @@ fn missing(list: Vec<MissingBatch>) -> Vec<ImportMissingInfo> {
         .collect()
 }
 
-fn row(r: Row) -> ImportRowInfo {
+pub(crate) fn row(r: Row) -> ImportRowInfo {
     ImportRowInfo {
         kind: r.kind.into(),
         action: wire(&r.action),
@@ -56,6 +56,18 @@ fn row(r: Row) -> ImportRowInfo {
         host: r.host,
         target: r.target,
         sites_added: r.sites_added,
+    }
+}
+
+pub(crate) fn file_info(s: &klav_client::klav_import::SourceReport) -> ImportFileInfo {
+    ImportFileInfo {
+        name: s.name.clone(),
+        format: s.format.name().to_owned(),
+        items: count(s.items),
+        skipped: remarks(&s.skipped),
+        notes: remarks(&s.notes),
+        more_remarks: count(s.more_remarks),
+        passkeys: count(s.passkeys),
     }
 }
 
@@ -104,19 +116,7 @@ impl ImportSession {
     pub fn state(&self) -> ImportStateInfo {
         let set = self.set();
         ImportStateInfo {
-            files: set
-                .sources()
-                .iter()
-                .map(|s| ImportFileInfo {
-                    name: s.name.clone(),
-                    format: s.format.name().to_owned(),
-                    items: count(s.items),
-                    skipped: remarks(&s.skipped),
-                    notes: remarks(&s.notes),
-                    more_remarks: count(s.more_remarks),
-                    passkeys: count(s.passkeys),
-                })
-                .collect(),
+            files: set.sources().iter().map(file_info).collect(),
             entries: count(set.entries().len()),
             passkeys: count(set.passkeys()),
             missing: missing(set.missing_batches()),

@@ -2,11 +2,11 @@
 //! serialisable inputs and outputs, so the same requests can travel over
 //! the daemon socket.
 
-use klav_core::ids::{FieldId, ProjectId, VaultId};
+use klav_core::ids::{FieldId, ItemId, ProjectId, VaultId, looks_like_id};
 use klav_core::model::database::parse_connection_url;
 use klav_core::model::item::{Field, FieldKind, FieldValue, ItemKind, template};
 use klav_core::model::reference::{Reference, resolve_field};
-use klav_core::model::{Item, SecretValue};
+use klav_core::model::{Catalog, Item, Named, SecretValue};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
@@ -52,6 +52,34 @@ impl<'de> Deserialize<'de> for SecretText {
 impl From<&SecretValue> for SecretText {
     fn from(v: &SecretValue) -> Self {
         Self::new(v.expose())
+    }
+}
+
+/// The catalog references resolve against when the item wanted is in the
+/// trash: the same vaults and projects, but only trashed items.
+struct TrashCatalog<'a> {
+    unlocked: &'a Unlocked,
+    trash: &'a [ItemSummary],
+}
+
+impl Catalog for TrashCatalog<'_> {
+    fn vaults(&self) -> Vec<Named<VaultId>> {
+        <Unlocked as Catalog>::vaults(self.unlocked)
+    }
+
+    fn projects(&self, vault: VaultId) -> Vec<Named<ProjectId>> {
+        <Unlocked as Catalog>::projects(self.unlocked, vault)
+    }
+
+    fn items(&self, vault: VaultId, project: ProjectId) -> Vec<Named<ItemId>> {
+        self.trash
+            .iter()
+            .filter(|s| s.vault_id == vault && s.project_id == project)
+            .map(|s| Named {
+                id: s.id,
+                name: s.title.clone(),
+            })
+            .collect()
     }
 }
 
@@ -667,6 +695,90 @@ impl Unlocked {
         let loc = self.find_item(query)?;
         let summary = self.item_summary(loc)?;
         self.trash_item(loc).await?;
+        Ok(summary)
+    }
+
+    /// Finds an item in the trash: an item ID, a `klav://vault/project/item`
+    /// reference, a `vault/project/item` path or a unique title.
+    pub fn find_trashed_item(&self, wanted: &str) -> ClientResult<ItemLocation> {
+        let wanted = wanted.trim();
+        let trash = self.list_items(&crate::ItemFilter {
+            trash: true,
+            ..crate::ItemFilter::default()
+        })?;
+        let loc = |s: &ItemSummary| ItemLocation {
+            vault: s.vault_id,
+            project: s.project_id,
+            item: s.id,
+        };
+        if looks_like_id(wanted) {
+            let id: ItemId = wanted
+                .parse()
+                .map_err(|_| ClientError::Invalid("invalid item ID".into()))?;
+            return trash
+                .iter()
+                .find(|s| s.id == id)
+                .map(loc)
+                .ok_or_else(|| ClientError::NotFound(format!("item {id} in the trash")));
+        }
+        let as_ref = if wanted
+            .get(..klav_core::model::reference::SCHEME.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(klav_core::model::reference::SCHEME))
+        {
+            Some(wanted.to_owned())
+        } else if wanted.split('/').count() == 3 {
+            Some(format!("klav://{wanted}"))
+        } else {
+            None
+        };
+        if let Some(text) = as_ref {
+            let text = if text["klav://".len()..].split('/').count() == 3 {
+                format!("{text}/x")
+            } else {
+                text
+            };
+            let resolved = Reference::parse(&text)?.resolve(&TrashCatalog {
+                unlocked: self,
+                trash: &trash,
+            })?;
+            return Ok(ItemLocation {
+                vault: resolved.vault,
+                project: resolved.project,
+                item: resolved.item,
+            });
+        }
+        let matches: Vec<&ItemSummary> = trash
+            .iter()
+            .filter(|s| s.title.eq_ignore_ascii_case(wanted))
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok(loc(one)),
+            [] => Err(ClientError::NotFound(format!(
+                "item {wanted:?} in the trash"
+            ))),
+            many => Err(ClientError::Ambiguous(format!(
+                "{} items in the trash are called {wanted:?}; use one of: {}",
+                many.len(),
+                many.iter()
+                    .map(|s| format!("{} (ID {})", s.reference, s.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// Restores the item `query` from the trash.
+    pub async fn restore(&mut self, query: &str) -> ClientResult<ItemSummary> {
+        let loc = self.find_trashed_item(query)?;
+        self.restore_item(loc).await?;
+        self.item_summary(loc)
+    }
+
+    /// Permanently deletes the item `query`, which must be in the trash.
+    pub async fn purge(&mut self, query: &str) -> ClientResult<ItemSummary> {
+        let loc = self.find_trashed_item(query)?;
+        let summary = self.item_summary(loc)?;
+        self.purge_item(loc).await?;
         Ok(summary)
     }
 }

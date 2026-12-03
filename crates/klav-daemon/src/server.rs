@@ -2412,6 +2412,8 @@ fn person_write(request: &Request) -> bool {
             | Request::Create { .. }
             | Request::Edit { .. }
             | Request::Trash { .. }
+            | Request::Restore { .. }
+            | Request::Purge { .. }
             | Request::Attach { .. }
             | Request::PasskeyCreate { .. }
             | Request::ResolvePending { .. }
@@ -2533,6 +2535,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::Create { .. }
         | Request::Edit { .. }
         | Request::Trash { .. }
+        | Request::Restore { .. }
+        | Request::Purge { .. }
         | Request::Totp { .. }
         | Request::Resolve { .. }
         | Request::Autofill { .. }
@@ -4633,13 +4637,23 @@ async fn dispatch(
             ok(u.projects(vault), warnings)
         }
         Request::CreateVault { name } => {
-            u.create_vault(&name).await.map_err(e)?;
-            ok(serde_json::json!({}), warnings)
+            let id = u.create_vault(&name).await.map_err(e)?;
+            let summary = u
+                .vaults()
+                .into_iter()
+                .find(|v| v.id == id)
+                .ok_or_else(|| error_body(&ClientError::NotFound(format!("vault {id}"))))?;
+            ok(summary, warnings)
         }
         Request::CreateProject { vault, name } => {
             let (vault, _) = u.destination(vault.as_deref(), None).map_err(e)?;
-            u.create_project(vault, &name).await.map_err(e)?;
-            ok(serde_json::json!({}), warnings)
+            let id = u.create_project(vault, &name).await.map_err(e)?;
+            let summary = u
+                .projects(Some(vault))
+                .into_iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| error_body(&ClientError::NotFound(format!("project {id}"))))?;
+            ok(summary, warnings)
         }
         Request::SetProjectRepos {
             vault,
@@ -4718,6 +4732,8 @@ async fn dispatch(
         Request::Create { item } => ok(u.create(&item).await.map_err(e)?, warnings),
         Request::Edit { query, patch } => ok(u.edit(&query, &patch).await.map_err(e)?, warnings),
         Request::Trash { query } => ok(u.trash(&query).await.map_err(e)?, warnings),
+        Request::Restore { id } => ok(u.restore(&id).await.map_err(e)?, warnings),
+        Request::Purge { id } => ok(u.purge(&id).await.map_err(e)?, warnings),
         Request::Suggest { url } => ok(u.suggest(&url).map_err(e)?, warnings),
         Request::Autofill {
             item,

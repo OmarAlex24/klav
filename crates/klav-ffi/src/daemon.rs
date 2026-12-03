@@ -23,13 +23,13 @@ use klav_client::proxy_admin::ProxyStatus;
 use crate::mcp::McpServersInfo;
 use klav_client::audit::{ChainStatus, LogLine, VerifyReport};
 use klav_client::history::{GeneratedSelection, GeneratedView, PasswordHistoryView};
-use klav_client::ops::{ItemView, SecretText, TotpCode};
+use klav_client::ops::{ItemView, ResolvedValue, SecretBytes, SecretText, TotpCode};
 use klav_client::secret_requests::{FulfillSecretResult, SecretRequestCard};
 use klav_client::tasks::TaskCard;
 use klav_client::{ItemSummary, ProjectSummary, SyncReport, VaultSummary};
 use klav_daemon::client::DaemonClient;
 use klav_daemon::protocol::{
-    DaemonStatus, ErrorBody, ErrorCode, PauseInEffect, PresencePurpose, Request,
+    DaemonStatus, ErrorBody, ErrorCode, ImportAdded, PauseInEffect, PresencePurpose, Request,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +49,7 @@ use crate::health::{
     VaultHealthInfo, history_info, offer_request, reused_offer_info, task_progress_info,
     vault_health_info,
 };
+use crate::import::{count, file_info, missing, row};
 use crate::pause::{DevAgentInfo, PauseInfo, agent_id, dev_agents, optional_agent};
 use crate::presence::{
     CHANGED_WHILE_CONFIRMING, HELD_WAIT, Held, HeldInfo, PASSWORD_CHECK_RUNNING, PresenceSetting,
@@ -58,10 +59,10 @@ use crate::sandboxes::{
     SandboxListCheckedInfo, SandboxListInfo, SandboxRevokeInfo, revoke_info, sandbox_list_info,
 };
 use crate::types::{
-    AccountDeletionInfo, AgentItem, ApprovalItem, GeneratedEntryInfo, ItemDetail, ItemEdit,
-    ItemInfo, ItemQuery, NewItemInput, ProjectInfo, SecretRequestFulfillInput,
-    SecretRequestFulfillOutput, SecretRequestItem, SignOutCheck, SyncInfo, TaskChoiceInput,
-    TaskItem, TotpInfo, VaultInfo,
+    AccountDeletionInfo, AgentItem, ApprovalItem, GeneratedEntryInfo, ImportAddedInfo,
+    ImportPreviewInfo, ImportResultInfo, ItemDetail, ItemEdit, ItemInfo, ItemQuery, NewItemInput,
+    ProjectInfo, SecretRequestFulfillInput, SecretRequestFulfillOutput, SecretRequestItem,
+    SignOutCheck, SyncInfo, TaskChoiceInput, TaskItem, TotpInfo, VaultInfo,
 };
 use crate::{
     KlavError, KlavResult, agent_item, agent_items, approval_item, default_grant,
@@ -169,6 +170,9 @@ pub struct DaemonEngine {
     /// moved the presence setting off Always, which dropped the old one's
     /// declaration (the ADR's own choice 1).
     reopen: AtomicBool,
+    /// The import the app is feeding, by `klavd`'s session ID. The exact
+    /// method set the Mac binds has no session argument: the engine owns it.
+    import_session: Mutex<Option<String>>,
 }
 
 impl DaemonEngine {
@@ -325,6 +329,47 @@ impl DaemonEngine {
             remaining: code.remaining,
             period,
         }
+    }
+
+    fn import_session_id(&self) -> KlavResult<String> {
+        self.import_session
+            .lock()
+            .map_err(|_| KlavError::invalid("the import session lock is poisoned"))?
+            .clone()
+            .ok_or_else(|| KlavError::invalid("there is no import in progress"))
+    }
+
+    fn attachment_bytes_inner(
+        &self,
+        id: String,
+        field: String,
+        password: Option<String>,
+    ) -> KlavResult<Vec<u8>> {
+        let view: ItemView = self.call(Request::View {
+            query: crate::item_id(&id)?.to_string(),
+            reveal: false,
+            password: None,
+        })?;
+        // Resolve by IDs, not by the names the first read showed: a rename
+        // meanwhile can neither hide the target nor put another item there.
+        let item = view.summary;
+        let reference = format!(
+            "klav://{}/{}/{}/{field}",
+            item.vault_id, item.project_id, item.id
+        );
+        let values: Vec<ResolvedValue> = self.held_value(
+            |password| Request::Resolve {
+                references: vec![reference.clone()],
+                variables_only: false,
+                password,
+            },
+            password,
+        )?;
+        let one = values
+            .into_iter()
+            .next()
+            .ok_or_else(|| KlavError::invalid("the attachment did not resolve"))?;
+        Ok(one.value.expose().to_vec())
     }
 }
 
@@ -619,6 +664,7 @@ impl DaemonEngine {
             runtime,
             held: Mutex::new(Held::new()),
             reopen: AtomicBool::new(false),
+            import_session: Mutex::new(None),
         }))
     }
 
@@ -1045,6 +1091,172 @@ impl DaemonEngine {
         Ok(project_infos(self.call::<Vec<ProjectSummary>>(
             Request::Projects { vault: vault_id },
         )?))
+    }
+
+    /// Creates a vault.
+    pub fn create_vault(&self, name: String) -> KlavResult<VaultInfo> {
+        Ok(self
+            .call::<VaultSummary>(Request::CreateVault { name })?
+            .into())
+    }
+
+    /// Creates a project in `vault_id`.
+    pub fn create_project(&self, vault_id: String, name: String) -> KlavResult<ProjectInfo> {
+        Ok(self
+            .call::<ProjectSummary>(Request::CreateProject {
+                vault: Some(vault_id),
+                name,
+            })?
+            .into())
+    }
+
+    /// Restores an item from the trash.
+    pub fn restore_item(&self, id: String) -> KlavResult<()> {
+        self.call::<ItemSummary>(Request::Restore { id })?;
+        Ok(())
+    }
+
+    /// Permanently deletes an item that is in the trash. Writes need no
+    /// presence (ADR 0041 §3, P6), so there is no password variant.
+    pub fn purge_item(&self, id: String) -> KlavResult<()> {
+        self.call::<ItemSummary>(Request::Purge { id })?;
+        Ok(())
+    }
+
+    /// Adds an export file to the import this engine is feeding, starting
+    /// it when needed. Large files are sent in pieces like the CLI does.
+    pub fn import_add(&self, name: String, data: Vec<u8>) -> KlavResult<ImportAddedInfo> {
+        const PIECE: usize = 16 * 1024 * 1024;
+        let data = zeroize::Zeroizing::new(data);
+        let mut answer: Option<ImportAdded> = None;
+        let pieces = if data.is_empty() {
+            1
+        } else {
+            data.len().div_ceil(PIECE)
+        };
+        let mut session = self
+            .import_session
+            .lock()
+            .map_err(|_| KlavError::invalid("the import session lock is poisoned"))?;
+        for n in 0..pieces {
+            let start = n * PIECE;
+            let end = (start + PIECE).min(data.len());
+            let added: ImportAdded = self.call(Request::ImportAdd {
+                session: session.clone(),
+                name: name.clone(),
+                from: None,
+                data: SecretBytes::new(zeroize::Zeroizing::new(data[start..end].to_vec())),
+                more: n + 1 < pieces,
+            })?;
+            *session = Some(added.session.clone());
+            answer = Some(added);
+        }
+        let added = answer.ok_or_else(|| KlavError::invalid("nothing was imported"))?;
+        Ok(ImportAddedInfo {
+            session: added.session,
+            partial: added.partial,
+            files: added.sources.iter().map(file_info).collect(),
+            entries: count(added.entries),
+            passkeys: count(added.passkeys),
+            missing: missing(added.missing),
+        })
+    }
+
+    /// What importing the files added so far would do.
+    pub fn import_preview(
+        &self,
+        vault: Option<String>,
+        project: Option<String>,
+    ) -> KlavResult<ImportPreviewInfo> {
+        let preview: klav_client::import::ImportPreview = self.call(Request::ImportPreview {
+            session: self.import_session_id()?,
+            vault,
+            project,
+        })?;
+        Ok(ImportPreviewInfo {
+            vault: preview.vault,
+            project: preview.project,
+            new: count(preview.totals.new),
+            merged: count(preview.totals.merged),
+            duplicates: count(preview.totals.duplicates),
+            rows: preview.rows.into_iter().map(row).collect(),
+            rows_total: count(preview.rows_total),
+            passkeys: count(preview.passkeys),
+            missing: missing(preview.missing),
+        })
+    }
+
+    /// Imports the files added so far.
+    pub fn import_apply(
+        &self,
+        vault: Option<String>,
+        project: Option<String>,
+    ) -> KlavResult<ImportResultInfo> {
+        let result: klav_client::import::ImportResult = self.call(Request::ImportApply {
+            session: self.import_session_id()?,
+            vault,
+            project,
+        })?;
+        if let Ok(mut session) = self.import_session.lock() {
+            *session = None;
+        }
+        Ok(ImportResultInfo {
+            vault: result.vault,
+            project: result.project,
+            created: count(result.created),
+            updated: count(result.updated),
+            duplicates: count(result.totals.duplicates),
+            passkeys: count(result.passkeys),
+            passkeys_failed: result.passkeys_failed,
+        })
+    }
+
+    /// Forgets the import this engine is feeding.
+    pub fn import_cancel(&self) -> KlavResult<()> {
+        if let Some(session) = self
+            .import_session
+            .lock()
+            .map_err(|_| KlavError::invalid("the import session lock is poisoned"))?
+            .take()
+        {
+            self.call::<serde_json::Value>(Request::ImportCancel { session })?;
+        }
+        Ok(())
+    }
+
+    /// Adds or replaces a file field of an item. `name` is the field;
+    /// `filename` is the attachment's own file name.
+    pub fn attach_file(
+        &self,
+        id: String,
+        name: String,
+        filename: String,
+        data: Vec<u8>,
+    ) -> KlavResult<()> {
+        self.call::<ItemSummary>(Request::Attach {
+            query: id,
+            field: name,
+            file_name: filename,
+            content: SecretBytes::new(zeroize::Zeroizing::new(data)),
+        })?;
+        Ok(())
+    }
+
+    /// The bytes of an item's attachment. This is a value hand-out, so the
+    /// presence gate applies (ADR 0041).
+    pub fn attachment_bytes(&self, id: String, field: String) -> KlavResult<Vec<u8>> {
+        self.attachment_bytes_inner(id, field, None)
+    }
+
+    /// The bytes of an item's attachment, answering `klavd`'s master
+    /// password ask on the held connection.
+    pub fn attachment_bytes_with_password(
+        &self,
+        id: String,
+        field: String,
+        password: String,
+    ) -> KlavResult<Vec<u8>> {
+        self.attachment_bytes_inner(id, field, Some(password))
     }
 
     /// Replaces the normalized Git repositories linked to a project (ADR 0032).

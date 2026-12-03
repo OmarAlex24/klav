@@ -1002,6 +1002,24 @@ pub struct ImportMissingInfo {
     pub missing: Vec<u32>,
 }
 
+/// What `DaemonEngine::import_add` answers: the daemon-side import session
+/// and what has been read so far.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ImportAddedInfo {
+    /// Import session ID inside `klavd` (opaque to the app).
+    pub session: String,
+    /// Waiting for more pieces of this file.
+    pub partial: bool,
+    /// One per file, in order.
+    pub files: Vec<ImportFileInfo>,
+    /// Entries read.
+    pub entries: u32,
+    /// Passkeys found (not imported).
+    pub passkeys: u32,
+    /// QR codes still missing.
+    pub missing: Vec<ImportMissingInfo>,
+}
+
 /// The files of an import so far.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ImportStateInfo {

@@ -161,6 +161,8 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::Create { .. }
         | Request::Edit { .. }
         | Request::Trash { .. }
+        | Request::Restore { .. }
+        | Request::Purge { .. }
         | Request::Suggest { .. }
         | Request::PasskeyCandidates { .. }
         | Request::Attach { .. }

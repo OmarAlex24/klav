@@ -604,6 +604,36 @@ impl Backend {
         }
     }
 
+    pub(crate) async fn restore(&mut self, query: &str) -> CliResult<ItemSummary> {
+        match self {
+            Backend::Direct(u) => Ok(u.restore(query).await?),
+            Backend::Daemon(d) => {
+                call(
+                    d,
+                    Request::Restore {
+                        id: query.to_owned(),
+                    },
+                )
+                .await
+            }
+        }
+    }
+
+    pub(crate) async fn purge(&mut self, query: &str) -> CliResult<ItemSummary> {
+        match self {
+            Backend::Direct(u) => Ok(u.purge(query).await?),
+            Backend::Daemon(d) => {
+                call(
+                    d,
+                    Request::Purge {
+                        id: query.to_owned(),
+                    },
+                )
+                .await
+            }
+        }
+    }
+
     pub(crate) async fn totp(&mut self, query: &str, field: Option<&str>) -> CliResult<TotpCode> {
         match self {
             Backend::Direct(u) => {
