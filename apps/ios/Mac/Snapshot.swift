@@ -6,11 +6,12 @@ import AppKit
 ///
 ///   -KlavAppearance light|dark    the app's appearance
 ///   -KlavOpen main,menu           windows to open at launch
-///   -KlavSection requests|agents|clients|sentinel|sandboxes|mcp|proxies|map|activity|health|keys|vault
+///   -KlavSection requests|agents|clients|sentinel|sandboxes|mcp|proxies|map|activity|health|keys|vault|trash
 ///                                 the window's section (`Section(launchName:)`):
 ///                                 clients is Agents › Connect apps; sandboxes
 ///                                 (or sentinel), mcp, proxies and map are
-///                                 Sentinel's tabs; keys is «Keys & environments»
+///                                 Sentinel's tabs; keys is «Keys & environments»;
+///                                 trash is More › Trash (ADR 0055, layer 2)
 ///   -KlavDeveloperMode YES        «Show developer & agent sections» on
 ///   -KlavSandboxesView map        Sentinel › Sandboxes on its map
 ///   -KlavMcpView map              Sentinel › MCP servers on its map
@@ -36,6 +37,16 @@ import AppKit
 ///   -KlavSheet newItem            the editor on a new login
 ///   -KlavSheet editItem           the editor on `-KlavItem`
 ///   -KlavSheet trash              «Move to the trash» for `-KlavItem`
+///   -KlavSheet purge              «Delete forever» for `-KlavItem`, a trashed
+///                                 item (with `-KlavSection trash`; the sample's
+///                                 trash has t-dropbox, t-heroku and t-wifi)
+///   -KlavSheet import             File › Import… (ADR 0055, layer 2); with
+///   -KlavImportStep files|preview|done   the sample's Chrome export added,
+///                                 reviewed, or imported
+///   -KlavSheet newVault           File › New Vault…
+///   -KlavSheet newProject         File › New Project…
+///   -KlavSheet attachFile         «Attach file…» on `-KlavItem` with a made-up
+///                                 file picked (i-aws has an attachment already)
 ///   -KlavGenerator YES            the generator open over the editor
 ///   -KlavSheet fixReused          «Fix my reused passwords» for release-agent,
 ///                                 in Vault health
@@ -149,6 +160,17 @@ enum Snapshot {
                 model.addingMcpServer = true
             }
         case "newItem": model.editor = .create(.login)
+        case "import": model.importing = true
+        case "newVault": model.creatingVault = true
+        case "newProject": model.creatingProject = true
+        case "purge":
+            // The trash is read with the snapshot: once it lands.
+            if let item = defaults.string(forKey: "KlavItem") {
+                Task {
+                    for _ in 0..<100 where model.trashItems == nil { try? await Task.sleep(for: .milliseconds(50)) }
+                    model.purging = model.trashItems?.first { $0.id == item }
+                }
+            }
         case "editItem": if let item = defaults.string(forKey: "KlavItem") { model.editor = .edit(item) }
         case "presenceValue":
             if let item = defaults.string(forKey: "KlavItem") {
@@ -190,6 +212,30 @@ enum Snapshot {
         return true
     }
 
+    /// `-KlavSheet attachFile`: the item view opens «Attach file…» once,
+    /// with `sampleAttachment` picked.
+    @MainActor static func takeAttachSheet() -> Bool {
+        guard !attachTaken, UserDefaults.standard.string(forKey: "KlavSheet") == "attachFile" else { return false }
+        attachTaken = true
+        return true
+    }
+
+    /// A made-up file, never read from disk.
+    static var sampleAttachment: PickedFile {
+        PickedFile(filename: "Lease 2026.pdf", data: Data(repeating: 0x20, count: 182_340))
+    }
+
+    /// `-KlavImportStep files|preview|done`: the import's sheet gets the
+    /// sample's Chrome export, then reviews it, then imports it.
+    @MainActor static func feedImport(_ flow: ImportFlow) async {
+        guard !importFed, let step = UserDefaults.standard.string(forKey: "KlavImportStep") else { return }
+        importFed = true
+        let export = ImportSamples.chrome
+        guard await flow.add(export.data, name: export.name, file: export.name), step != "files" else { return }
+        await flow.review()
+        if step == "done" { await flow.apply() }
+    }
+
     /// `-KlavGenerator YES`: the editor opens the generator once.
     @MainActor static func takeGenerator() -> Bool {
         guard !generatorTaken, UserDefaults.standard.bool(forKey: "KlavGenerator") else { return false }
@@ -208,5 +254,7 @@ enum Snapshot {
     @MainActor private static var fixTaken = false
     @MainActor private static var trashTaken = false
     @MainActor private static var generatorTaken = false
+    @MainActor private static var attachTaken = false
+    @MainActor private static var importFed = false
 }
 #endif

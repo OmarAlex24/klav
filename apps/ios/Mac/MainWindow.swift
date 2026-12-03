@@ -74,6 +74,19 @@ struct MainWindow: View {
         .sheet(isPresented: $model.creatingEnvironment) {
             NewEnvironmentSheet()
         }
+        // What the CLI does, in the app too (ADR 0055, layer 2).
+        .sheet(item: $model.purging) { item in
+            PurgeSheet(item: item)
+        }
+        .sheet(isPresented: $model.importing) {
+            ImportSheet(model: model)
+        }
+        .sheet(isPresented: $model.creatingVault) {
+            NewVaultSheet { vault in model.section = .vault(.vault(vault.id)) }
+        }
+        .sheet(isPresented: $model.creatingProject) {
+            NewProjectSheet()
+        }
         .modifier(DockWhileOpen())
         // Signed in from «Set up this Mac»: its «Agents» step comes next,
         // once (ADR 0033 E2.3). The account sheet sets it when it succeeds
@@ -170,7 +183,7 @@ private struct Sidebar: View {
     }
 
     private var moreChosen: Bool {
-        Self.moreKinds.contains { model.section == .vault(.kind($0)) }
+        Self.moreKinds.contains { model.section == .vault(.kind($0)) } || model.section == .vault(.trash)
     }
 
     private var developerCount: Int {
@@ -249,8 +262,10 @@ private struct Sidebar: View {
         Row(icon: Kind.totp.icon, title: LocalizedStringKey(Kind.totp.plural), count: model.kindCounts[.totp] ?? 0,
             section: .vault(.kind(.totp)))
         let more = shownMore
-        if !more.isEmpty {
+        let trash = model.showsTrash
+        if !more.isEmpty || trash {
             let unfolded = moreOpen || moreChosen
+            // Folded, it counts what is kept there; the trash isn't kept.
             MoreRow(unfolded: unfolded, count: unfolded ? 0 : more.reduce(0) { $0 + (model.kindCounts[$1] ?? 0) }) {
                 if !moreChosen { moreOpen.toggle() }
             }
@@ -259,6 +274,10 @@ private struct Sidebar: View {
                     Row(icon: kind.icon, title: LocalizedStringKey(kind.plural), count: model.kindCounts[kind] ?? 0,
                         indent: true, section: .vault(.kind(kind)))
                 }
+                if trash {
+                    Row(icon: .trash, title: "Trash", count: model.trashItems?.count ?? 0, indent: true,
+                        section: .vault(.trash))
+                }
             }
         }
         // Health would change items: not after the deletion (D-C).
@@ -266,7 +285,7 @@ private struct Sidebar: View {
             Row(icon: .pulse, title: "Vault health", shortcut: "⌘4", section: .health)
         }
         if model.vaults.count > 1 {
-            GroupTitle(title: "Vaults")
+            GroupTitle(title: "Vaults", add: model.canChangeItems ? { model.newVault() } : nil)
             ForEach(model.vaults, id: \.id) { vault in
                 Row(icon: .safe, title: LocalizedStringKey(vault.name), count: Int(vault.items),
                     section: .vault(.vault(vault.id)))
@@ -294,14 +313,33 @@ private struct Sidebar: View {
 
     private struct GroupTitle: View {
         let title: LocalizedStringKey
+        /// A quiet «+» at the end: Vaults' «New vault…».
+        var add: (() -> Void)?
+        @State private var hovering = false
+
         var body: some View {
-            Text(title)
-                .font(.ui(11, .medium))
-                .foregroundStyle(Palette.gris)
-                .padding(.horizontal, 8)
-                .padding(.top, 18)
-                .padding(.bottom, 4)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.ui(11, .medium))
+                    .foregroundStyle(Palette.gris)
+                    .accessibilityAddTraits(.isHeader)
+                if let add {
+                    Spacer(minLength: 4)
+                    Button(action: add) {
+                        IconView(icon: .plus, size: 12)
+                            .foregroundStyle(hovering ? Palette.tinta : Palette.gris)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering = $0 }
+                    .help("New vault…")
+                    .accessibilityLabel(Text("New vault"))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 18)
+            .padding(.bottom, 4)
         }
     }
 

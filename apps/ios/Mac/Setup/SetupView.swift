@@ -8,6 +8,7 @@ import SwiftUI
 struct SetupView: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
+    @Environment(\.openWindow) private var openWindow
     var inSettings = false
 
     @State private var account: AccountSheet.Mode?
@@ -32,6 +33,7 @@ struct SetupView: View {
                         steps
                         openAtLogin.padding(.top, 24)
                         developerSections.padding(.top, 20)
+                        importPasswords.padding(.top, 20)
                         Button("Uninstall Klav from this Mac…") { uninstalling = true }
                             .buttonStyle(SecondaryButtonStyle(compact: true, danger: true, block: false))
                             .padding(.top, 24)
@@ -481,6 +483,28 @@ struct SetupView: View {
             }
         }
         .toggleStyle(SquareToggleStyle())
+    }
+
+    /// «Import passwords» (ADR 0055, layer 2): File › Import… from here
+    /// too, so a new Mac finds it without looking through the menus.
+    @ViewBuilder private var importPasswords: some View {
+        if model.canChangeItems {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Import passwords").font(.ui(13.5)).foregroundStyle(Palette.tinta)
+                    Text("Bring logins, cards and one-time codes from Bitwarden, 1Password, a browser or Google Authenticator.")
+                        .font(.ui(12)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Import…") {
+                    openWindow(id: WindowID.main)
+                    model.startImport()
+                    NSApp.activate()
+                }
+                .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                .disabled(model.sheetOpen)
+            }
+        }
     }
 
     /// «Development extension» (T122): off by default, its risk in view

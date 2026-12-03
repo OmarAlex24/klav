@@ -35,9 +35,6 @@ enum Section: Hashable {
 }
 
 extension Section {
-    /// The vault, whatever its filter.
-    var isVault: Bool { if case .vault = self { return true }; return false }
-
     /// The tabs of Agents, in order.
     static let agentsTabs: [Section] = [.agents, .clients]
 
@@ -74,6 +71,7 @@ extension Section {
         case "map": self = .map
         case "activity": self = .activity
         case "health": self = .health
+        case "trash": self = .vault(.trash)
         default: return nil
         }
     }
@@ -93,6 +91,9 @@ enum VaultFilter: Hashable {
     case developer
     case vault(String)
     case project(String)
+    /// The trash (ADR 0055, layer 2): its items, read with the snapshot
+    /// (`MacModel.trashItems`), to restore or delete for good.
+    case trash
 
     /// Whether the list shows `item`.
     func includes(_ item: ItemInfo) -> Bool {
@@ -102,6 +103,7 @@ enum VaultFilter: Hashable {
         case .developer: return Kind.developer.contains(item.kind)
         case .vault(let id): return item.vaultId == id
         case .project(let id): return item.projectId == id
+        case .trash: return item.trashed
         }
     }
 }
@@ -158,6 +160,14 @@ extension MacModel {
             sentinel: knowsSentinel,
             developerMode: developerMode,
             section: section)
+    }
+
+    /// «Trash», last under «More» (ADR 0055, layer 2): only while it holds
+    /// something, or is chosen. Not after the deletion: nothing can be
+    /// restored then (D-C).
+    var showsTrash: Bool {
+        guard !accountDeleted else { return false }
+        return !(trashItems ?? []).isEmpty || section == .vault(.trash)
     }
 
     /// A credential proxy is set or known, from whatever was read: the
@@ -294,6 +304,13 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var trashing: ItemInfo?
     /// «New environment» (ADR 0032 §6): its sheet is open.
     @Published var creatingEnvironment = false
+    /// File › Import… (⇧⌘I): the import's sheet is open (ADR 0055, layer 2).
+    @Published var importing = false
+    /// File › New Vault… and New Project…: their sheets are open.
+    @Published var creatingVault = false
+    @Published var creatingProject = false
+    /// The trashed item waiting for «Delete forever» to be confirmed.
+    @Published var purging: ItemInfo?
     @Published var passwordPrompt: PasswordPrompt? {
         didSet {
             // Replaced or closed without an answer: its caller stops
@@ -396,6 +413,9 @@ final class MacModel: ObservableObject, RequestsModel {
     /// `nil` until the first read after unlocking lands; locking, signing
     /// out and another account forget it.
     @Published private(set) var vaultItems: [ItemInfo]?
+    /// The trash, read with the live items: the sidebar shows «Trash» only
+    /// when it has something (ADR 0055, layer 2). `nil` until it is read.
+    @Published private(set) var trashItems: [ItemInfo]?
     @Published private(set) var vaults: [VaultInfo] = []
     @Published private(set) var projects: [ProjectInfo] = []
     /// How many of `vaultItems` are of each kind and in each project.
@@ -683,6 +703,10 @@ final class MacModel: ObservableObject, RequestsModel {
     private func closeSheets() {
         if editor != nil { editor = nil }
         if trashing != nil { trashing = nil }
+        if purging != nil { purging = nil }
+        if importing { importing = false }
+        if creatingVault { creatingVault = false }
+        if creatingProject { creatingProject = false }
         if passwordPrompt != nil { passwordPrompt = nil }
         if changingGrant != nil { changingGrant = nil }
         if revokingAllSandboxes { revokingAllSandboxes = false }
@@ -721,11 +745,11 @@ final class MacModel: ObservableObject, RequestsModel {
         vaultReadsStarted += 1
         let number = vaultReadsStarted, epoch = vaultEpoch
         let read = Task { () -> Bool in
-            let snapshot: ([ItemInfo], [VaultInfo]?, [ProjectInfo]?)
+            let snapshot: ([ItemInfo], [VaultInfo]?, [ProjectInfo]?, [ItemInfo]?)
             do {
                 snapshot = try await run { engine in
                     (try engine.items(query: QuickSearch.everything), try? engine.vaults(),
-                     try? engine.projects(vaultId: nil))
+                     try? engine.projects(vaultId: nil), try? engine.items(query: QuickSearch.trash))
                 }
             } catch {
                 guard epoch == vaultEpoch else { return false }
@@ -737,7 +761,7 @@ final class MacModel: ObservableObject, RequestsModel {
                 }
                 return false
             }
-            let (items, vaults, projects) = snapshot
+            let (items, vaults, projects, trash) = snapshot
             // Locked, signed out or overtaken meanwhile: nothing lands.
             guard epoch == vaultEpoch, phase == .unlocked, number > vaultReadsLanded else { return false }
             vaultReadsLanded = number
@@ -747,9 +771,12 @@ final class MacModel: ObservableObject, RequestsModel {
             projectCounts = Dictionary(grouping: items, by: \.projectId).mapValues(\.count)
             if let vaults { self.vaults = vaults }
             if let projects { self.projects = projects }
-            // The items landed without the vaults or projects: those keep
-            // what they had, and the next refresh asks again.
-            if vaults == nil || projects == nil, vaultReadGeneration == generation { vaultReadGeneration = nil }
+            if let trash { trashItems = trash }
+            // The items landed without the vaults, the projects or the
+            // trash: those keep what they had, and the next refresh asks again.
+            if vaults == nil || projects == nil || trash == nil, vaultReadGeneration == generation {
+                vaultReadGeneration = nil
+            }
             vaultProblem = nil
             return true
         }
@@ -771,6 +798,7 @@ final class MacModel: ObservableObject, RequestsModel {
         vaultReadGeneration = nil
         vaultLoadedGeneration = nil
         vaultItems = nil
+        trashItems = nil
         vaults = []
         projects = []
         kindCounts = [:]
@@ -1326,10 +1354,14 @@ final class MacModel: ObservableObject, RequestsModel {
     var canChangeItems: Bool { phase == .unlocked && !accountDeleted && !showsSetup }
 
     /// A sheet of the window's is open: the editor (and the generator in
-    /// it), the trash's confirmation, the master password or «Uninstall».
-    /// ⌘N and ⌘E wait for it to close: a new editor would replace the
-    /// sheet and throw away what the person typed in it.
-    var sheetOpen: Bool { editor != nil || trashing != nil || passwordPrompt != nil || uninstalling || creatingEnvironment }
+    /// it), the trash's confirmations, the master password, «Uninstall»,
+    /// the import, or a new vault or project. ⌘N and ⌘E wait for it to
+    /// close: a new editor would replace the sheet and throw away what the
+    /// person typed in it.
+    var sheetOpen: Bool {
+        editor != nil || trashing != nil || purging != nil || passwordPrompt != nil || uninstalling
+            || creatingEnvironment || importing || creatingVault || creatingProject
+    }
 
     /// «New item» (⌘N): of the kind the list shows, if the editor makes
     /// that kind, else a login. Nothing while a sheet is open.
@@ -1343,7 +1375,8 @@ final class MacModel: ObservableObject, RequestsModel {
         var kind: Kind = .login
         if case .vault(.kind(let shown)) = section, ItemDraft.creatable.contains(shown) { kind = shown }
         if section == .vault(.developer) { kind = .apiKey }
-        if case .vault = section {} else { section = .vault(.all) }
+        // The trash lists no live item: the new one shows in All items.
+        if case .vault = section, section != .vault(.trash) {} else { section = .vault(.all) }
         editor = .create(kind)
     }
 
@@ -1354,11 +1387,37 @@ final class MacModel: ObservableObject, RequestsModel {
         creatingEnvironment = true
     }
 
+    /// File › Import… (⇧⌘I), the empty vault's button and Settings: the
+    /// import's sheet. Nothing while another sheet is open.
+    func startImport() {
+        guard canChangeItems, !sheetOpen else { return }
+        importing = true
+    }
+
+    /// File › New Vault… and the sidebar's «+» by Vaults.
+    func newVault() {
+        guard canChangeItems, !sheetOpen else { return }
+        creatingVault = true
+    }
+
+    /// File › New Project….
+    func newProject() {
+        guard canChangeItems, !sheetOpen else { return }
+        creatingProject = true
+    }
+
     /// «Edit» (⌘E): the item open in the vault. Nothing while a sheet is
     /// open.
     func editSelected() {
-        guard canChangeItems, !sheetOpen, case .vault = section, let id = selectedItem else { return }
+        guard canEditSelected, let id = selectedItem else { return }
         editor = .edit(id)
+    }
+
+    /// ⌘E has an item to open: a live one, in the vault, with no sheet
+    /// open. A trashed item is restored first, never edited.
+    var canEditSelected: Bool {
+        guard canChangeItems, !sheetOpen, selectedItem != nil, case .vault(let filter) = section else { return false }
+        return filter != .trash
     }
 
     /// The editor saved: the item opens in the list (all items if the list
@@ -1391,6 +1450,56 @@ final class MacModel: ObservableObject, RequestsModel {
         show(Toast(text: remove ? String(localized: "Removed the sites the agent added.")
                                 : String(localized: "Confirmed. Klav fills on those sites now.")))
         changed()
+    }
+
+    // MARK: The CLI's operations in the app (ADR 0055, layer 2)
+
+    /// «Restore» on a trashed item: it is live again, where it was.
+    func restore(_ item: ItemInfo) async throws {
+        let id = item.id
+        try await run { try $0.restoreItem(id: id) }
+        show(Toast(text: String(localized: "Restored.")))
+        changed()
+    }
+
+    /// «Delete forever», once the person confirmed it: no undo.
+    func purge(_ item: ItemInfo) async throws {
+        let id = item.id
+        try await run { try $0.purgeItem(id: id) }
+        purging = nil
+        if selectedItem == id { selectedItem = nil }
+        show(Toast(text: String(localized: "Deleted for good.")))
+        changed()
+    }
+
+    /// A new vault; `klavd` makes its «General» project with it.
+    func createVault(name: String) async throws -> VaultInfo {
+        let vault = try await run { try $0.createVault(name: name) }
+        show(Toast(text: String(localized: "Vault “\(vault.name)” created.")))
+        changed()
+        return vault
+    }
+
+    func createProject(vaultId: String, name: String) async throws -> ProjectInfo {
+        let project = try await run { try $0.createProject(vaultId: vaultId, name: name) }
+        show(Toast(text: String(localized: "Project “\(project.name)” created.")))
+        changed()
+        return project
+    }
+
+    /// Adds or replaces the file field `field` of an item; the item's view
+    /// reads it again with the next generation.
+    func attach(itemId: String, field: String, filename: String, data: Data) async throws {
+        try await run { try $0.attachFile(id: itemId, name: field, filename: filename, data: data) }
+        show(Toast(text: String(localized: "Attached.")))
+        changed()
+    }
+
+    /// An attachment's bytes, through the presence gate (ADR 0041): Touch
+    /// ID in `klavd`, or the master password in the window's sheet.
+    func attachmentBytes(itemId: String, field: String) async throws -> Data {
+        try await value({ try $0.attachmentBytes(id: itemId, field: field) },
+                        withPassword: { try $0.attachmentBytesWithPassword(id: itemId, field: field, password: $1) })
     }
 
     // MARK: Fix my reused passwords (ADR 0022 §6)

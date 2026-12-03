@@ -194,7 +194,26 @@ struct KlavCommands: Commands {
                 model.editSelected()
             }
             .keyboardShortcut("e", modifiers: [.command])
-            .disabled(!model.canChangeItems || model.sheetOpen || model.selectedItem == nil || !model.section.isVault)
+            .disabled(!model.canEditSelected)
+            // What the CLI does, in the app too (ADR 0055, layer 2).
+            Divider()
+            Button("New Vault…") {
+                openWindow(id: WindowID.main)
+                model.newVault()
+            }
+            .disabled(!model.canChangeItems || model.sheetOpen)
+            Button("New Project…") {
+                openWindow(id: WindowID.main)
+                model.newProject()
+            }
+            .disabled(!model.canChangeItems || model.sheetOpen)
+            Divider()
+            Button("Import…") {
+                openWindow(id: WindowID.main)
+                model.startImport()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(!model.canChangeItems || model.sheetOpen)
         }
         // The numbers never moved (ADR 0055 §3.3): a hidden group shows
         // while one of its rows is chosen, so each works on any vault.
