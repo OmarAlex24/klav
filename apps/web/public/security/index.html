@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klav · Security</title>
+<meta name="description" content="Where Klav's trust boundary runs: your Vault on your devices, Klav Cloud Sync that stores only ciphertext, and Klav Sentinel in an AWS Nitro Enclave your devices attest before they share a token.">
+<link rel="canonical" href="https://klav.dev/security">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Klav">
+<meta property="og:url" content="https://klav.dev/security">
+<meta property="og:title" content="Klav · Security">
+<meta property="og:description" content="Your Vault on your devices, Sync that stores only ciphertext, and Sentinel in an attested AWS Nitro Enclave.">
+<meta property="og:image" content="https://klav.dev/og.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1.5 10 10' shape-rendering='crispEdges'%3E%3Crect x='-1' y='-1.5' width='10' height='10' fill='%2309090b'/%3E%3Cpath fill='%23fff' d='M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z'/%3E%3C/svg%3E">
+<link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+/* klav.dev/security: the proof behind the landing page's Sentinel section.
+ * Same tokens as index.html (docs/diseno-visual/README.md). English and
+ * Spanish are both in the page; <html lang> picks which one shows. */
+@font-face { font-family: "Geist"; src: url("/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+
+:root {
+  --tinta: #09090b; --papel: #ffffff; --niebla: #f4f4f5; --linea: #e4e4e7; --cruz: #a1a1aa; --gris: #71717a;
+  --cobalto: #2337ff; --rojo: #e5484d;
+  --term: #09090b; --term-edge: #09090b; --term-fg: #fafafa; --term-dim: #a1a1aa; --term-line: #27272a;
+  --dither-0: #0d1466; --dither-1: #2337ff; --dither-2: #ffffff;
+  --mask-0: #ffffff; --mask-1: #e4e4e7; --mask-2: #c8c8ce;
+  --ui: "Geist", system-ui, -apple-system, sans-serif; --mono: "Geist Mono", ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --tinta: #fafafa; --papel: #09090b; --niebla: #18181b; --linea: #27272a; --cruz: #52525b; --gris: #a1a1aa;
+    --cobalto: #4555ff; --rojo: #f2555a; --term-edge: #27272a;
+    --dither-0: #0a0f4d; --dither-1: #4555ff; --dither-2: #c9ceff;
+    --mask-0: #09090b; --mask-1: #27272a; --mask-2: #3f3f46;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --tinta: #fafafa; --papel: #09090b; --niebla: #18181b; --linea: #27272a; --cruz: #52525b; --gris: #a1a1aa;
+  --cobalto: #4555ff; --rojo: #f2555a; --term-edge: #27272a;
+  --dither-0: #0a0f4d; --dither-1: #4555ff; --dither-2: #c9ceff;
+  --mask-0: #09090b; --mask-1: #27272a; --mask-2: #3f3f46;
+  color-scheme: dark;
+}
+:root:not([lang="es"]) body [lang="es"], :root[lang="es"] body [lang="en"] { display: none !important; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--papel); color: var(--tinta); font: 400 15.5px/1.6 var(--ui); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+h1, h2, h3, p, ul, ol { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+button { font: inherit; color: inherit; border-radius: 0; }
+:focus-visible { outline: 2px solid var(--cobalto); outline-offset: 2px; }
+code { font-family: var(--mono); font-size: 0.86em; }
+strong { font-weight: 600; }
+.wrap { max-width: 1152px; margin: 0 auto; padding: 0 32px; }
+.key { display: block; flex: none; }
+
+.top { position: sticky; top: 0; z-index: 10; background: var(--papel); border-bottom: 1px solid var(--linea); }
+.top-row { height: 60px; display: flex; align-items: center; gap: 20px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 18px; letter-spacing: -0.04em; text-decoration: none; }
+.brand .key { width: 22px; height: 14px; }
+.back { font-size: 13.5px; color: var(--gris); text-decoration: none; }
+.back:hover { color: var(--tinta); }
+.tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.icon-btn { width: 32px; height: 32px; display: inline-grid; place-items: center; border: 1px solid var(--linea); background: transparent; cursor: pointer; }
+.icon-btn:hover { background: var(--niebla); }
+.icon-btn svg { width: 16px; height: 16px; }
+.theme-sun { display: none; }
+:root[data-theme="dark"] .theme-sun { display: block; }
+:root[data-theme="dark"] .theme-moon { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-sun { display: block; }
+  :root:not([data-theme="light"]) .theme-moon { display: none; }
+}
+.lang { display: flex; }
+.lang button { height: 32px; padding: 0 10px; border: 1px solid var(--linea); background: transparent; color: var(--gris); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.lang button + button { border-left: 0; }
+.lang button[aria-pressed="true"] { background: var(--tinta); border-color: var(--tinta); color: var(--papel); }
+
+.cross { position: relative; }
+.cross::before {
+  content: ""; position: absolute; inset: -5px; pointer-events: none; z-index: 2;
+  --c: linear-gradient(var(--cruz), var(--cruz));
+  background:
+    var(--c) left 0 top 4px / 9px 1px no-repeat, var(--c) left 4px top 0 / 1px 9px no-repeat,
+    var(--c) right 0 top 4px / 9px 1px no-repeat, var(--c) right 4px top 0 / 1px 9px no-repeat,
+    var(--c) left 0 bottom 4px / 9px 1px no-repeat, var(--c) left 4px bottom 0 / 1px 9px no-repeat,
+    var(--c) right 0 bottom 4px / 9px 1px no-repeat, var(--c) right 4px bottom 0 / 1px 9px no-repeat;
+}
+.dither { display: block; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; }
+.seal { width: 26px; height: 24px; flex: none; display: grid; place-items: center; border: 1px solid var(--linea); background: var(--papel); }
+.seal .key { width: 14px; height: 9px; }
+.tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid var(--tinta); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+
+.intro { padding: 72px 0 88px; }
+h1 { max-width: 15em; font-size: clamp(38px, 5.2vw, 64px); font-weight: 600; letter-spacing: -0.052em; line-height: 1.02; text-wrap: balance; }
+.intro-lede { margin-top: 24px; max-width: 42em; font-size: 18px; line-height: 1.6; color: var(--gris); text-wrap: pretty; }
+.intro-lede strong { color: var(--tinta); font-weight: 500; }
+.status { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--linea); font-size: 13.5px; color: var(--gris); }
+.status a { color: var(--tinta); }
+.toc { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 18px; font-size: 13.5px; }
+.toc a { color: var(--gris); text-decoration: none; }
+.toc a:hover { color: var(--tinta); }
+
+.sec { border-top: 1px solid var(--linea); padding: 104px 0; scroll-margin-top: 60px; }
+.head { max-width: 760px; margin-bottom: 52px; }
+h2 { font-size: clamp(28px, 3.3vw, 40px); font-weight: 600; letter-spacing: -0.045em; line-height: 1.08; text-wrap: balance; }
+.lede { margin-top: 18px; font-size: 16.5px; line-height: 1.62; color: var(--gris); max-width: 42em; text-wrap: pretty; }
+.lede code, .body code, li code { color: var(--tinta); }
+h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.3; }
+.body { margin-top: 8px; font-size: 14.5px; line-height: 1.62; color: var(--gris); }
+
+/* The boundary: your devices on the left, everything else on the right. */
+.boundary { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); border: 1px solid var(--linea); }
+.zone { padding: 28px; min-width: 0; }
+.zone + .zone { border-left: 1px dashed var(--cruz); background: var(--niebla); }
+.zone-label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 20px; font: 11.5px var(--mono); color: var(--gris); }
+.box { border: 1px solid var(--linea); background: var(--papel); }
+.box + .box { margin-top: 16px; }
+.box-in { padding: 16px 18px 18px; }
+.box-in > p { margin-top: 6px; font-size: 13.5px; line-height: 1.55; color: var(--gris); }
+.box-in > p code { color: var(--tinta); }
+.box-head { display: flex; align-items: center; gap: 10px; }
+.box-head h3 { font-size: 15.5px; }
+.box-head .tag { margin-left: auto; }
+.from { display: block; padding: 7px 18px; border-bottom: 1px solid var(--linea); font: 11px var(--mono); color: var(--gris); }
+.vault { border-color: var(--tinta); }
+.vault-field { height: 150px; background: var(--dither-0); }
+.devices { margin-top: 14px; border-top: 1px solid var(--linea); }
+.devices li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--linea); font-size: 13.5px; }
+.devices li span:last-child { color: var(--gris); font-size: 12.5px; text-align: right; }
+.keys { margin-top: 14px; font-size: 13.5px; }
+.cipher { height: 26px; margin-top: 12px; }
+.sandbox { display: grid; grid-template-columns: 96px minmax(0, 1fr); }
+.sandbox-field { background: var(--dither-0); border-right: 1px solid var(--linea); min-height: 100%; }
+.boundary-notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 40px; margin-top: 44px; }
+.boundary-notes li { padding-top: 16px; border-top: 1px solid var(--tinta); font-size: 14px; line-height: 1.6; color: var(--gris); }
+.boundary-notes strong { color: var(--tinta); font-weight: 500; }
+
+.cloud { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--tinta); }
+.svc { padding: 28px 40px 0 0; min-width: 0; }
+.svc + .svc { padding: 28px 0 0 40px; border-left: 1px solid var(--linea); }
+.svc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.svc-head h3 { font-size: 21px; letter-spacing: -0.035em; }
+.svc-head span { font: 12px var(--mono); color: var(--gris); }
+.svc-claim { margin-top: 10px; font-size: 16px; font-weight: 500; }
+.facts { margin-top: 18px; border-top: 1px solid var(--linea); }
+.facts li { padding: 11px 0; border-bottom: 1px solid var(--linea); font-size: 14.5px; line-height: 1.58; color: var(--gris); }
+.facts strong { color: var(--tinta); font-weight: 500; }
+.svc .more { display: inline-block; margin-top: 16px; font-size: 14px; }
+
+.att { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 56px; align-items: start; }
+.steps { counter-reset: step; border-top: 1px solid var(--tinta); }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--linea); font-size: 14.5px; line-height: 1.6; color: var(--gris); }
+.steps li::before { content: counter(step); font: 12px/1.9 var(--mono); color: var(--tinta); }
+.steps strong { color: var(--tinta); font-weight: 500; }
+.term { min-width: 0; background: var(--term); color: var(--term-fg); border: 1px solid var(--term-edge); font: 12.5px/1.7 var(--mono); }
+.term-head { display: flex; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--term-line); color: var(--term-dim); font-size: 11.5px; }
+.term-body { padding: 14px 16px; }
+.term-body p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.term .p, .term .dim { color: var(--term-dim); }
+.term .gap { margin-top: 12px; }
+.term-cap { margin-top: 10px; font-size: 12.5px; color: var(--gris); }
+.rebuild { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; margin-top: 56px; }
+.rebuild > div { padding-top: 18px; border-top: 1px solid var(--tinta); }
+.links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font: 12.5px var(--mono); }
+
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+caption { text-align: left; }
+th, td { padding: 13px 16px 13px 0; border-bottom: 1px solid var(--linea); text-align: left; vertical-align: top; }
+thead th { border-bottom: 1px solid var(--tinta); font-weight: 600; font-size: 14.5px; }
+tbody th { width: 22%; font-weight: 500; color: var(--tinta); }
+td { color: var(--gris); }
+th.klav, td.klav { padding-left: 16px; background: var(--niebla); }
+td.klav { color: var(--tinta); }
+thead th.klav { display: table-cell; }
+.th-in { display: inline-flex; align-items: center; gap: 8px; }
+.th-in .key { width: 16px; height: 10px; }
+
+.honest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 40px; margin-top: 64px; }
+.honest > div { padding-top: 18px; border-top: 1px solid var(--tinta); }
+.honest ul { margin-top: 12px; }
+.honest li { padding: 10px 0; border-bottom: 1px solid var(--linea); font-size: 14px; line-height: 1.6; color: var(--gris); }
+.honest li strong { color: var(--tinta); font-weight: 500; }
+
+.report { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; }
+.report ol { border-top: 1px solid var(--tinta); }
+.report li { padding: 14px 0; border-bottom: 1px solid var(--linea); font-size: 14.5px; line-height: 1.6; color: var(--gris); }
+.report li strong { color: var(--tinta); font-weight: 500; }
+
+.foot { border-top: 1px solid var(--linea); padding: 40px 0 56px; }
+.foot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 28px; }
+.foot nav { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-left: auto; font-size: 13px; }
+.foot nav a { color: var(--gris); text-decoration: none; }
+.foot nav a:hover { color: var(--tinta); }
+
+@media (max-width: 960px) {
+  .sec { padding: 80px 0; }
+  .boundary, .cloud, .att, .rebuild, .honest, .report, .boundary-notes { grid-template-columns: minmax(0, 1fr); }
+  .zone + .zone { border-left: 0; border-top: 1px dashed var(--cruz); }
+  .svc, .svc + .svc { padding: 28px 0 0; border-left: 0; }
+  .svc + .svc { margin-top: 32px; border-top: 1px solid var(--linea); }
+  .boundary-notes, .rebuild, .honest { gap: 28px; }
+  .att, .report { gap: 36px; }
+}
+@media (max-width: 720px) {
+  .wrap { padding: 0 20px; }
+  .back { display: none; }
+  .term { font-size: 11.5px; }
+  .term-head span:last-child { display: none; }
+  .zone { padding: 20px 16px; }
+  thead { display: none; }
+  table, tbody, tr, th, td { display: block; width: auto; }
+  tbody tr { padding: 14px 0; border-bottom: 1px solid var(--tinta); }
+  tbody th { padding: 0 0 6px; border: 0; width: auto; font-weight: 600; }
+  td, td.klav { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 12px; padding: 7px 0; border: 0; border-top: 1px solid var(--linea); background: transparent; }
+  td::before { content: attr(data-col); font-size: 12px; color: var(--gris); }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="/" aria-label="Klav">
+      <svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>
+      klav
+    </a>
+    <a class="back" href="/"><span lang="en">← Back to klav.dev</span><span lang="es">← Volver a klav.dev</span></a>
+    <div class="tools">
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle color theme">
+        <svg class="theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5Z"/></svg>
+        <svg class="theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+      </button>
+      <div class="lang" role="group" aria-label="Language">
+        <button type="button" data-lang="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang="es" aria-pressed="false">ES</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="intro">
+    <div class="wrap">
+      <h1><span lang="en">What Klav can read, and what it can’t.</span><span lang="es">Lo que Klav puede leer y lo que no.</span></h1>
+      <p class="intro-lede" lang="en">Your <strong>Vault</strong> is encrypted on your devices, and only your devices can open it. This page shows where that line runs, what crosses it when you turn on <strong>Klav Sentinel</strong>, how your devices check Klav Cloud’s enclave before they share anything with it, and what you still have to trust.</p>
+      <p class="intro-lede" lang="es">Tu <strong>bóveda</strong> se cifra en tus dispositivos, y solo tus dispositivos pueden abrirla. Esta página enseña dónde pasa esa línea, qué la cruza cuando enciendes <strong>Klav Sentinel</strong>, cómo revisan tus dispositivos el enclave de Klav Cloud antes de compartirle nada, y en qué sigues confiando.</p>
+      <nav class="toc" aria-label="On this page">
+        <a href="#boundary"><span lang="en">The line</span><span lang="es">La línea</span></a>
+        <a href="#cloud">Sync &amp; Sentinel</a>
+        <a href="#attestation"><span lang="en">Attestation</span><span lang="es">Atestación</span></a>
+        <a href="#compare"><span lang="en">Compare</span><span lang="es">Comparar</span></a>
+        <a href="#trust"><span lang="en">What you still trust</span><span lang="es">En qué sigues confiando</span></a>
+        <a href="#report"><span lang="en">Report a vulnerability</span><span lang="es">Reportar una vulnerabilidad</span></a>
+      </nav>
+      <p class="status"><span lang="en">Klav is a public preview and hasn’t had an external security audit yet. One is planned before 1.0.</span><span lang="es">Klav es una versión preliminar pública y todavía no tiene una auditoría de seguridad externa. Hay una planeada antes de la 1.0.</span></p>
+    </div>
+  </section>
+
+  <!-- ======================================================== boundary -->
+  <section class="sec" id="boundary">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">The line: your devices, and everything else.</span><span lang="es">La línea: tus dispositivos, y todo lo demás.</span></h2>
+        <p class="lede" lang="en">Everything that can decrypt your Vault stays on your devices. Off them, Sync keeps ciphertext it can’t open, and Sentinel, only if you use it, holds the few credentials you hand it, one at a time.</p>
+        <p class="lede" lang="es">Todo lo que puede descifrar tu bóveda se queda en tus dispositivos. Fuera de ellos, Sync guarda texto cifrado que no puede abrir, y Sentinel, solo si lo usas, guarda las pocas credenciales que le das, una por una.</p>
+      </div>
+
+      <div class="boundary cross">
+        <div class="zone">
+          <p class="zone-label"><span lang="en">On your devices</span><span lang="es">En tus dispositivos</span><span lang="en">decrypts</span><span lang="es">descifra</span></p>
+          <div class="box vault">
+            <div class="vault-field"><canvas class="dither" id="vault-field" aria-hidden="true"></canvas></div>
+            <div class="box-in">
+              <div class="box-head"><h3><span lang="en">Your Vault</span><span lang="es">Tu bóveda</span></h3></div>
+              <p lang="en">Your master password and your 128-bit Secret Key never leave your devices. Each item is encrypted here before it goes anywhere.</p>
+              <p lang="es">Tu contraseña maestra y tu Secret Key de 128 bits nunca salen de tus dispositivos. Cada elemento se cifra aquí antes de ir a cualquier lado.</p>
+              <ul class="devices">
+                <li><span lang="en">Mac app</span><span lang="es">App de Mac</span><span>Touch ID</span></li>
+                <li><span lang="en">iPhone app</span><span lang="es">App de iPhone</span><span>Face ID</span></li>
+                <li><span><code>klav</code> · <code>klavd</code></span><span lang="en">macOS and Linux</span><span lang="es">macOS y Linux</span></li>
+                <li><span lang="en">Browser extension</span><span lang="es">Extensión de navegador</span><span lang="en">asks klavd, holds no keys</span><span lang="es">le pide a klavd, sin llaves</span></li>
+              </ul>
+              <p class="keys" lang="en">Agents on this computer use Klav through <code>klavd</code>, which fills and injects in place. They get actions, not values.</p>
+              <p class="keys" lang="es">Los agentes de esta computadora usan Klav a través de <code>klavd</code>, que rellena e inyecta ahí mismo. Reciben acciones, no valores.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="zone">
+          <p class="zone-label"><span lang="en">Off your devices</span><span lang="es">Fuera de tus dispositivos</span><span lang="en">can’t decrypt your Vault</span><span lang="es">no descifra tu bóveda</span></p>
+          <div class="box">
+            <span class="from" lang="en">← from your devices: every item, encrypted</span>
+            <span class="from" lang="es">← de tus dispositivos: cada elemento, cifrado</span>
+            <div class="box-in">
+              <div class="box-head"><h3>Sync</h3><span class="tag">api.klav.dev</span></div>
+              <p lang="en">Klav Cloud, or your own server. It stores and syncs ciphertext it can’t open.</p>
+              <p lang="es">Klav Cloud, o tu propio servidor. Guarda y sincroniza texto cifrado que no puede abrir.</p>
+              <div class="cipher"><canvas class="dither" data-mask="1" aria-hidden="true"></canvas></div>
+            </div>
+          </div>
+          <div class="box">
+            <span class="from" lang="en">← from your devices: one credential you shared, after attestation</span>
+            <span class="from" lang="es">← de tus dispositivos: una credencial que compartiste, tras la atestación</span>
+            <div class="box-in">
+              <div class="box-head"><span class="seal"><svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg></span><h3>Sentinel</h3><span class="tag" lang="en">optional</span><span class="tag" lang="es">opcional</span></div>
+              <p lang="en">Your own <code>klav-proxy</code>, or Klav Cloud’s in an AWS Nitro Enclave. It decrypts a credential only to add it to a request on its way out.</p>
+              <p lang="es">Tu propio <code>klav-proxy</code>, o el de Klav Cloud en un AWS Nitro Enclave. Descifra una credencial solo para ponerla en una petición que va de salida.</p>
+            </div>
+          </div>
+          <div class="box sandbox">
+            <div class="sandbox-field"><canvas class="dither" id="sandbox-field" aria-hidden="true"></canvas></div>
+            <div class="box-in">
+              <div class="box-head"><h3><span lang="en">A sandbox</span><span lang="es">Un sandbox</span></h3></div>
+              <p lang="en">Where an agent runs on someone else’s computer. It holds a credential that works only through Sentinel and dies with the sandbox, never your token.</p>
+              <p lang="es">Donde un agente corre en la computadora de alguien más. Tiene una credencial que solo sirve a través de Sentinel y muere con el sandbox, nunca tu token.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <ul class="boundary-notes">
+        <li lang="en"><strong>Without Sentinel, nothing readable leaves your devices.</strong> Passwords, 2FA codes and local keys stay zero-knowledge, wherever your agents run on your own computer.</li>
+        <li lang="es"><strong>Sin Sentinel, nada legible sale de tus dispositivos.</strong> Contraseñas, códigos 2FA y llaves locales siguen en conocimiento cero, mientras tus agentes corran en tu propia computadora.</li>
+        <li lang="en"><strong>Sentinel exists for remote work.</strong> A sandbox, CI or remote agent needs something trusted to attach your credential to its outbound calls. That’s the only reason a credential ever leaves.</li>
+        <li lang="es"><strong>Sentinel existe para el trabajo remoto.</strong> Un sandbox, la CI o un agente remoto necesitan algo de confianza que ponga tu credencial en sus llamadas de salida. Es la única razón por la que una credencial sale.</li>
+        <li lang="en"><strong>You share one credential at a time,</strong> with the hosts, paths and methods it may reach, and you take it back with <code>klav proxy revoke</code>.</li>
+        <li lang="es"><strong>Compartes una credencial a la vez,</strong> con los hosts, rutas y métodos a los que puede llegar, y la retiras con <code>klav proxy revoke</code>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================================================ cloud -->
+  <section class="sec" id="cloud">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">Klav Cloud is two services, with two different guarantees.</span><span lang="es">Klav Cloud son dos servicios, con dos garantías distintas.</span></h2>
+        <p class="lede" lang="en">Sync is zero-knowledge: it never has a key. Sentinel has to use a key, so it runs where nobody, us included, can look inside, and your devices prove that before they trust it.</p>
+        <p class="lede" lang="es">Sync es de conocimiento cero: nunca tiene una llave. Sentinel tiene que usar una llave, así que corre donde nadie, nosotros incluidos, puede mirar adentro, y tus dispositivos lo comprueban antes de confiar en él.</p>
+      </div>
+      <div class="cloud">
+        <div class="svc">
+          <div class="svc-head"><h3>Klav Cloud Sync</h3><span>api.klav.dev</span></div>
+          <p class="svc-claim"><span lang="en">Zero-knowledge. It can’t read your Vault.</span><span lang="es">Conocimiento cero. No puede leer tu bóveda.</span></p>
+          <ul class="facts" lang="en">
+            <li><strong>Encrypted on your device.</strong> Each item is sealed with XChaCha20-Poly1305 before upload, under keys derived from your master password (Argon2id) and your Secret Key.</li>
+            <li><strong>No password on the wire.</strong> You sign in with OPAQUE, so the server never sees your master password.</li>
+            <li><strong>What it does see:</strong> your email, your devices’ names, how many items you have and how big they are, when things change, and for agents, their names, the reasons they give and the audit log.</li>
+            <li><strong>The same on your own server.</strong> A self-hosted Klav server stores exactly the same ciphertext.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Cifrado en tu dispositivo.</strong> Cada elemento se sella con XChaCha20-Poly1305 antes de subir, con llaves que salen de tu contraseña maestra (Argon2id) y de tu Secret Key.</li>
+            <li><strong>Sin contraseña en la red.</strong> Inicias sesión con OPAQUE, así que el servidor nunca ve tu contraseña maestra.</li>
+            <li><strong>Lo que sí ve:</strong> tu correo, los nombres de tus dispositivos, cuántos elementos tienes y cuánto pesan, cuándo cambian, y de los agentes, sus nombres, los motivos que dan y la bitácora.</li>
+            <li><strong>Igual en tu propio servidor.</strong> Un servidor de Klav propio guarda exactamente el mismo texto cifrado.</li>
+          </ul>
+          <!--open:docs--><a class="more" href="https://docs.klav.dev/security/how-klav-protects-your-data/#what-the-server-sees"><span lang="en">Everything the server sees →</span><span lang="es">Todo lo que ve el servidor →</span></a><!--/open:docs-->
+        </div>
+        <div class="svc">
+          <div class="svc-head"><h3>Klav Cloud Sentinel</h3><span>proxy.klav.dev</span></div>
+          <p class="svc-claim"><span lang="en">Hardware-attested. Only what you share, only inside the enclave.</span><span lang="es">Atestado por hardware. Solo lo que compartes, solo dentro del enclave.</span></p>
+          <ul class="facts" lang="en">
+            <li><strong>Sealed memory.</strong> <code>klav-proxy</code> runs inside an AWS Nitro Enclave in us-east-2, with no SSH, no login and no disk. Root on the host, Klav’s operators and AWS’s staff can’t read its memory.</li>
+            <li><strong>No debug door.</strong> A debug console would zero the enclave’s measurements, and your devices would refuse it.</li>
+            <li><strong>The host relays only ciphertext.</strong> Your sandboxes’ pinned TLS 1.3 channel ends inside the enclave, at <code>*.proxy.klav.dev</code>.</li>
+            <li><strong>Works while you sleep.</strong> Your sandboxes keep working with every device of yours off. One zone serves and the other waits; failover is manual for now.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Memoria sellada.</strong> <code>klav-proxy</code> corre dentro de un AWS Nitro Enclave en us-east-2, sin SSH, sin inicio de sesión y sin disco. Ni root en el servidor, ni los operadores de Klav, ni el personal de AWS pueden leer su memoria.</li>
+            <li><strong>Sin puerta de depuración.</strong> Una consola de depuración pondría en cero las medidas del enclave, y tus dispositivos lo rechazarían.</li>
+            <li><strong>El servidor solo pasa texto cifrado.</strong> El canal TLS 1.3 fijado de tus sandboxes termina dentro del enclave, en <code>*.proxy.klav.dev</code>.</li>
+            <li><strong>Funciona mientras duermes.</strong> Tus sandboxes siguen funcionando con todos tus dispositivos apagados. Una zona sirve y la otra espera; por ahora el relevo es a mano.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================== attestation -->
+  <section class="sec" id="attestation">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">Your devices check the enclave before they share a token.</span><span lang="es">Tus dispositivos revisan el enclave antes de compartir un token.</span></h2>
+        <p class="lede" lang="en">Before your account enrolls Klav Cloud Sentinel, and again before every credential you share with it, your Mac, your iPhone or the CLI runs these checks. Any one failing blocks the share and shows a red row.</p>
+        <p class="lede" lang="es">Antes de que tu cuenta se inscriba en Sentinel de Klav Cloud, y otra vez antes de cada credencial que le compartes, tu Mac, tu iPhone o la CLI hacen estas revisiones. Si cualquiera falla, no se comparte nada y aparece una fila roja.</p>
+      </div>
+      <div class="att">
+        <div>
+          <ol class="steps" lang="en">
+            <li><span><strong>Ask for a fresh attestation.</strong> The enclave answers with a document bound to a new nonce and to your account.</span></li>
+            <li><span><strong>Check who signed it.</strong> ECDSA P-384, chained up to AWS’s Nitro Enclaves Root-G1 certificate, pinned in Klav.</span></li>
+            <li><span><strong>Compare the measurements.</strong> <code>PCR0</code>, <code>PCR1</code> and <code>PCR2</code> describe the exact image running. They must match a manifest signed by Klav’s release key.</span></li>
+            <li><span><strong>Only then, wrap the token</strong> to that enclave. One changed byte anywhere, and your device refuses.</span></li>
+          </ol>
+          <ol class="steps" lang="es">
+            <li><span><strong>Pedir una atestación reciente.</strong> El enclave responde con un documento ligado a un nonce nuevo y a tu cuenta.</span></li>
+            <li><span><strong>Revisar quién la firmó.</strong> ECDSA P-384, encadenada hasta el certificado Nitro Enclaves Root-G1 de AWS, fijado en Klav.</span></li>
+            <li><span><strong>Comparar las medidas.</strong> <code>PCR0</code>, <code>PCR1</code> y <code>PCR2</code> describen la imagen exacta que corre. Tienen que coincidir con un manifiesto firmado con la llave de publicación de Klav.</span></li>
+            <li><span><strong>Solo entonces, envolver el token</strong> para ese enclave. Un solo byte distinto en cualquier parte, y tu dispositivo se niega.</span></li>
+          </ol>
+        </div>
+        <div>
+          <div class="term" aria-label="Terminal output of klav proxy cloud status and verify-release.sh">
+            <div class="term-head"><span lang="en">enclave attestation · manifest seq 3</span><span lang="es">atestación del enclave · manifiesto seq 3</span><span>us-east-2</span></div>
+            <div class="term-body">
+              <p><span class="p">$</span> klav proxy cloud status</p>
+              <p>Klav Cloud's proxy: attested, version 0.10.0 (aarch64), commit a41b8e941bf0…, checked just now</p>
+              <p>PCR0: 125d20da15aa7266…9e769df23a</p>
+              <p>PCR1: 3b4a7e1b5f13c5a1…6ba0974d03</p>
+              <p>PCR2: a82b0b078ccdb85c…87b9ce7418</p>
+              <p>Manifest: seq 3 (deploy/nitro/manifests/3.json in Klav's repository)</p>
+              <p class="gap"><span class="p">$</span> deploy/nitro/verify-release.sh --seq 3 \</p>
+              <p>    --release-key a8aa68a5… --no-rebuild</p>
+              <p>signature: OK (release key a8aa68a51a5d6cee…)</p>
+              <p>seq 3, seed_epoch 0, endpoint proxy.klav.dev, server api.klav.dev</p>
+              <p class="dim">…</p>
+              <p>image 0.10.0 a41b8e941bf0 aarch64 current</p>
+              <p class="dim"><span lang="en"># without --no-rebuild, it rebuilds each image and compares its PCRs</span><span lang="es"># sin --no-rebuild, recompila cada imagen y compara sus PCR</span></p>
+            </div>
+          </div>
+          <p class="term-cap" lang="en">Real output from 2026-11-27, with the hashes trimmed. Newer manifests have been published since.</p>
+          <p class="term-cap" lang="es">Salida real del 2026-11-27, con los hashes recortados. Desde entonces se publicaron manifiestos más nuevos.</p>
+        </div>
+      </div>
+
+      <div class="rebuild">
+        <div>
+          <h3><span lang="en">Rebuild it yourself.</span><span lang="es">Recompílalo tú.</span></h3>
+          <p class="body" lang="en">The code is open and the enclave image builds the same, byte for byte, every time. <code>verify-release.sh</code> checks a manifest’s signature and rebuilds each commit it lists, to the same PCRs.</p>
+          <p class="body" lang="es">El código es abierto y la imagen del enclave sale idéntica, byte por byte, cada vez que se compila. <code>verify-release.sh</code> revisa la firma de un manifiesto y recompila cada commit de su lista hasta obtener los mismos PCR.</p>
+          <p class="links"><!--open:repo--><a href="https://github.com/OmarAlex24/klav/tree/main/deploy/nitro/manifests">manifests</a><a href="https://github.com/OmarAlex24/klav/blob/main/deploy/nitro/verify-release.sh">verify-release.sh</a><a href="https://proxy.klav.dev/v1/manifest">proxy.klav.dev/v1/manifest</a><!--/open:repo--><!--closed:repo--><code>proxy.klav.dev/v1/manifest</code><!--/closed:repo--></p>
+        </div>
+        <div>
+          <h3><span lang="en">Upgrades happen in the open.</span><span lang="es">Las actualizaciones pasan a la vista.</span></h3>
+          <p class="body" lang="en">A running enclave hands its keys to a new version only once that version’s signed manifest is public on GitHub. A version nobody can see can’t take over.</p>
+          <p class="body" lang="es">Un enclave en marcha le entrega sus llaves a una versión nueva solo cuando el manifiesto firmado de esa versión ya es público en GitHub. Una versión que nadie puede ver no puede tomar el control.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================== compare -->
+  <section class="sec" id="compare">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">No Sentinel, your own, or ours.</span><span lang="es">Sin Sentinel, el tuyo o el nuestro.</span></h2>
+        <p class="lede" lang="en">What changes for an agent in a sandbox, depending on where its credentials come from.</p>
+        <p class="lede" lang="es">Qué cambia para un agente en un sandbox, según de dónde salgan sus credenciales.</p>
+      </div>
+
+      <table lang="en">
+        <caption hidden>No Sentinel, self-hosted Sentinel and Klav Cloud Sentinel</caption>
+        <thead>
+          <tr><th scope="col"></th><th scope="col">No Sentinel</th><th scope="col" class="klav"><span class="th-in"><svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>Self-hosted Sentinel</span></th><th scope="col" class="klav"><span class="th-in"><svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>Klav Cloud Sentinel</span></th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Available</th><td data-col="No Sentinel">Today</td><td class="klav" data-col="Self-hosted">Today, in early preview</td><td class="klav" data-col="Klav Cloud">Today, in the invited beta</td></tr>
+          <tr><th scope="row">Where your tokens live</th><td data-col="No Sentinel">Inside every sandbox</td><td class="klav" data-col="Self-hosted">On your server or your Mac</td><td class="klav" data-col="Klav Cloud">In an AWS Nitro Enclave that Klav runs</td></tr>
+          <tr><th scope="row">Who could read them</th><td data-col="No Sentinel">The agent, and whoever runs the sandbox</td><td class="klav" data-col="Self-hosted">You, and whoever hosts your server</td><td class="klav" data-col="Klav Cloud">No one at Klav, and not root on the host. You trust AWS’s hardware and Klav’s published releases</td></tr>
+          <tr><th scope="row">Can Klav see them</th><td data-col="No Sentinel">No</td><td class="klav" data-col="Self-hosted">No</td><td class="klav" data-col="Klav Cloud">No: your devices check the enclave’s attestation before they share each token</td></tr>
+          <tr><th scope="row">When the sandbox is deleted</th><td data-col="No Sentinel">The token stays alive</td><td class="klav" data-col="Self-hosted">Access ends at once</td><td class="klav" data-col="Klav Cloud">Access ends at once</td></tr>
+          <tr><th scope="row">With your devices off</th><td data-col="No Sentinel">Works</td><td class="klav" data-col="Self-hosted">Only if it runs on an always-on server</td><td class="klav" data-col="Klav Cloud">Works</td></tr>
+          <tr><th scope="row">Approvals and log per sandbox</th><td data-col="No Sentinel">No</td><td class="klav" data-col="Self-hosted">Yes</td><td class="klav" data-col="Klav Cloud">Yes</td></tr>
+          <tr><th scope="row">Who runs and updates it</th><td data-col="No Sentinel">No one</td><td class="klav" data-col="Self-hosted">You</td><td class="klav" data-col="Klav Cloud">Klav</td></tr>
+          <tr><th scope="row">Setup</th><td data-col="No Sentinel">None</td><td class="klav" data-col="Self-hosted">Deploy it and pair it once, with six words and Face ID or Touch ID</td><td class="klav" data-col="Klav Cloud"><code>klav proxy use klav</code>, once Klav turns it on for your account</td></tr>
+          <tr><th scope="row">Cost</th><td data-col="No Sentinel">Nothing</td><td class="klav" data-col="Self-hosted">What hosting it costs you</td><td class="klav" data-col="Klav Cloud">Free in the beta; then part of a higher hosted plan, price to be confirmed</td></tr>
+        </tbody>
+      </table>
+
+      <table lang="es">
+        <caption hidden>Sin Sentinel, Sentinel propio y Sentinel en Klav Cloud</caption>
+        <thead>
+          <tr><th scope="col"></th><th scope="col">Sin Sentinel</th><th scope="col" class="klav"><span class="th-in"><svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>Sentinel propio</span></th><th scope="col" class="klav"><span class="th-in"><svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>Sentinel en Klav Cloud</span></th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Disponible</th><td data-col="Sin Sentinel">Hoy</td><td class="klav" data-col="Propio">Hoy, en versión preliminar</td><td class="klav" data-col="Klav Cloud">Hoy, en la beta con invitación</td></tr>
+          <tr><th scope="row">Dónde están tus tokens</th><td data-col="Sin Sentinel">Dentro de cada sandbox</td><td class="klav" data-col="Propio">En tu servidor o en tu Mac</td><td class="klav" data-col="Klav Cloud">En un AWS Nitro Enclave que opera Klav</td></tr>
+          <tr><th scope="row">Quién podría leerlos</th><td data-col="Sin Sentinel">El agente, y quien opera el sandbox</td><td class="klav" data-col="Propio">Tú, y quien hospeda tu servidor</td><td class="klav" data-col="Klav Cloud">Nadie en Klav, ni root en el servidor. Confías en el hardware de AWS y en las versiones que Klav publica</td></tr>
+          <tr><th scope="row">Klav puede verlos</th><td data-col="Sin Sentinel">No</td><td class="klav" data-col="Propio">No</td><td class="klav" data-col="Klav Cloud">No: tus dispositivos revisan la atestación del enclave antes de compartirle cada token</td></tr>
+          <tr><th scope="row">Al borrar el sandbox</th><td data-col="Sin Sentinel">El token sigue vivo</td><td class="klav" data-col="Propio">El acceso muere al instante</td><td class="klav" data-col="Klav Cloud">El acceso muere al instante</td></tr>
+          <tr><th scope="row">Con tus dispositivos apagados</th><td data-col="Sin Sentinel">Funciona</td><td class="klav" data-col="Propio">Solo si corre en un servidor siempre encendido</td><td class="klav" data-col="Klav Cloud">Funciona</td></tr>
+          <tr><th scope="row">Aprobaciones y bitácora por sandbox</th><td data-col="Sin Sentinel">No</td><td class="klav" data-col="Propio">Sí</td><td class="klav" data-col="Klav Cloud">Sí</td></tr>
+          <tr><th scope="row">Quién lo mantiene y actualiza</th><td data-col="Sin Sentinel">Nadie</td><td class="klav" data-col="Propio">Tú</td><td class="klav" data-col="Klav Cloud">Klav</td></tr>
+          <tr><th scope="row">Configuración</th><td data-col="Sin Sentinel">Ninguna</td><td class="klav" data-col="Propio">Lo despliegas y lo emparejas una vez, con seis palabras y Face ID o Touch ID</td><td class="klav" data-col="Klav Cloud"><code>klav proxy use klav</code>, en cuanto Klav lo activa para tu cuenta</td></tr>
+          <tr><th scope="row">Costo</th><td data-col="Sin Sentinel">Nada</td><td class="klav" data-col="Propio">Lo que te cueste hospedarlo</td><td class="klav" data-col="Klav Cloud">Gratis en la beta; después, parte de un plan alojado superior, con precio por confirmar</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ trust -->
+  <section class="sec" id="trust">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">What no design removes.</span><span lang="es">Lo que ningún diseño quita.</span></h2>
+        <p class="lede" lang="en">Sentinel keeps your tokens out of the sandbox. It doesn’t make the sandbox, or the agent in it, trustworthy.</p>
+        <p class="lede" lang="es">Sentinel deja tus tokens fuera del sandbox. No hace confiable al sandbox, ni al agente que corre en él.</p>
+      </div>
+      <div class="honest">
+        <div>
+          <h3><span lang="en">With your own Sentinel, it’s on you to:</span><span lang="es">Con tu propio Sentinel, te toca:</span></h3>
+          <ul lang="en">
+            <li><strong>Keep it running.</strong> If it runs on your Mac and the Mac sleeps, sandboxes can’t use your tokens until it wakes.</li>
+            <li><strong>Update it</strong> when a new version comes out.</li>
+            <li><strong>Protect the machine it runs on.</strong> Whoever runs that machine could, in principle, read its memory. To keep even your cloud provider out, run it on a machine with confidential computing.</li>
+            <li><strong>Expose it to your sandboxes</strong> through a tunnel or a private network.</li>
+          </ul>
+          <ul lang="es">
+            <li><strong>Mantenerlo encendido.</strong> Si corre en tu Mac y se duerme, los sandboxes no pueden usar tus tokens hasta que despierte.</li>
+            <li><strong>Actualizarlo</strong> cuando salga una versión nueva.</li>
+            <li><strong>Proteger la máquina donde corre.</strong> Quien opera esa máquina podría, en principio, leer su memoria. Para dejar fuera incluso a tu proveedor de nube, córrelo en una máquina con confidential computing.</li>
+            <li><strong>Exponerlo a tus sandboxes</strong> con un túnel o una red privada.</li>
+          </ul>
+        </div>
+        <div>
+          <h3><span lang="en">What no mode solves:</span><span lang="es">Lo que ningún modo resuelve:</span></h3>
+          <ul lang="en">
+            <li><strong>Whoever runs the sandbox sees what the agent sends and receives.</strong> Sentinel keeps your tokens and your Klav keys out, not the data.</li>
+            <li><strong>While a sandbox lives, the agent can do what the token allows</strong> through Sentinel. That’s what the allow lists and approvals are for.</li>
+            <li><strong>Sentinel protects the token,</strong> not data the agent decides to send somewhere else.</li>
+          </ul>
+          <ul lang="es">
+            <li><strong>Quien opera el sandbox ve lo que el agente manda y recibe.</strong> Sentinel deja fuera tus tokens y tus llaves de Klav, no los datos.</li>
+            <li><strong>Mientras el sandbox vive, el agente puede hacer lo que el token permite</strong> a través de Sentinel. Para eso están las listas de permitidos y las aprobaciones.</li>
+            <li><strong>Sentinel protege el token,</strong> no los datos que el agente decida sacar por otro lado.</li>
+          </ul>
+        </div>
+        <div>
+          <h3><span lang="en">What you still trust:</span><span lang="es">En qué sigues confiando:</span></h3>
+          <ul lang="en">
+            <li><strong>For Sentinel in Klav Cloud:</strong> AWS’s Nitro hardware and its attestation keys, and whoever signs Klav’s releases, who would have to publish a bad one where anyone can see it.</li>
+            <li><strong>The host still sees metadata:</strong> which services you call, when, and how much.</li>
+            <li><strong>For Sync:</strong> the server can’t read your items, but it sees the metadata above, and one that wants to can keep encrypted data after you delete your account.</li>
+          </ul>
+          <ul lang="es">
+            <li><strong>Para Sentinel en Klav Cloud:</strong> el hardware Nitro de AWS y sus llaves de atestación, y quien firma las versiones de Klav, que tendría que publicar una mala donde cualquiera la vea.</li>
+            <li><strong>El servidor sigue viendo metadatos:</strong> a qué servicios llamas, cuándo y cuánto.</li>
+            <li><strong>Para Sync:</strong> el servidor no puede leer tus elementos, pero ve los metadatos de arriba, y uno que quiera puede quedarse con los datos cifrados después de que borres tu cuenta.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================== report -->
+  <section class="sec" id="report">
+    <div class="wrap report">
+      <div>
+        <h2><span lang="en">Found something? Tell us privately.</span><span lang="es">¿Encontraste algo? Dínoslo en privado.</span></h2>
+        <p class="lede" lang="en">Never in a public issue, discussion or pull request. We acknowledge within 72 hours, and publish the advisory with the fix.</p>
+        <p class="lede" lang="es">Nunca en un issue, una discusión o un pull request públicos. Respondemos en 72 horas y publicamos el aviso junto con el arreglo.</p>
+      </div>
+      <ol lang="en">
+        <li><strong>Preferred:</strong> GitHub’s private vulnerability reporting, under Security › Report a vulnerability in <!--open:repo--><a href="https://github.com/OmarAlex24/klav/security">Klav’s repository</a><!--/open:repo--><!--closed:repo-->Klav’s repository<!--/closed:repo-->.</li>
+        <li><strong>If you can’t use GitHub:</strong> email <a href="mailto:security@klav.dev">security@klav.dev</a> with the subject “Klav security”, without details, and we’ll set up a private channel.</li>
+        <!--open:docs--><li><a href="https://docs.klav.dev/security/report-a-vulnerability/">What to include, and what to expect →</a></li><!--/open:docs-->
+      </ol>
+      <ol lang="es">
+        <li><strong>Mejor:</strong> el reporte privado de vulnerabilidades de GitHub, en Security › Report a vulnerability del <!--open:repo--><a href="https://github.com/OmarAlex24/klav/security">repositorio de Klav</a><!--/open:repo--><!--closed:repo-->repositorio de Klav<!--/closed:repo-->.</li>
+        <li><strong>Si no puedes usar GitHub:</strong> escribe a <a href="mailto:security@klav.dev">security@klav.dev</a> con el asunto «Klav security», sin detalles, y abrimos un canal privado.</li>
+        <!--open:docs--><li><a href="https://docs.klav.dev/security/report-a-vulnerability/">Qué incluir y qué esperar →</a></li><!--/open:docs-->
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <a class="brand" href="/" aria-label="Klav">
+      <svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>
+      klav
+    </a>
+    <nav aria-label="Footer">
+      <a href="/"><span lang="en">Home</span><span lang="es">Inicio</span></a>
+      <a href="/#sentinel">Sentinel</a>
+      <a href="/#download"><span lang="en">Downloads</span><span lang="es">Descargas</span></a>
+      <a href="/#beta"><span lang="en">Request a beta invite</span><span lang="es">Pide una invitación a la beta</span></a>
+      <a href="/setup.md">setup.md</a>
+      <a href="/privacy"><span lang="en">Privacy</span><span lang="es">Privacidad</span></a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  const darkMedia = matchMedia("(prefers-color-scheme: dark)");
+  const store = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
+  const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+
+  const theme = params.get("theme") || read("klav-theme");
+  if (theme === "dark" || theme === "light") root.dataset.theme = theme;
+
+  const TITLE = { en: "Klav · Security", es: "Klav · Seguridad" };
+  const THEME_LABEL = { en: "Toggle color theme", es: "Cambiar tema claro u oscuro" };
+  function setLang(next) {
+    const lang = next === "es" ? "es" : "en";
+    root.lang = lang;
+    document.title = TITLE[lang];
+    document.getElementById("theme-toggle").setAttribute("aria-label", THEME_LABEL[lang]);
+    document.querySelectorAll(".lang button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+    store("klav-lang", lang);
+  }
+  document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => setLang(b.dataset.lang)));
+  const lang = params.get("lang") || read("klav-lang") || ((navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en");
+  setLang(lang);
+
+  // The 8×8 Bayer dither of docs/diseno-visual/README.md §3, drawn once:
+  // the keyhole on the Vault, the agent's band on the sandbox and the mask
+  // over what Sync stores but can't read.
+  const BAYER = [[0,32,8,40,2,34,10,42],[48,16,56,24,50,18,58,26],[12,44,4,36,14,46,6,38],[60,28,52,20,62,30,54,22],
+                 [3,35,11,43,1,33,9,41],[51,19,59,27,49,17,57,25],[15,47,7,39,13,45,5,37],[63,31,55,23,61,29,53,21]];
+  const clamp = (n) => Math.min(1, Math.max(0, n));
+  function hash(x, y, seed) {
+    let h = (x * 374761393 + y * 668265263 + seed * 2147483647) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+  function noise(x, y, seed = 7) {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const a = hash(xi, yi, seed), b = hash(xi + 1, yi, seed), c = hash(xi, yi + 1, seed), d = hash(xi + 1, yi + 1, seed);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+  }
+  const streaks = (u, v, aspect, rows) => noise(u * aspect * 2.2 + 1, v * rows) * 0.65 + noise(u * aspect * 9, v * rows * 2, 11) * 0.35;
+  function keyhole(u, v, aspect) {
+    const x = u * aspect, cx = aspect / 2, cy = 0.22, r = 0.17;
+    const circle = Math.hypot(x - cx, v - cy) - r;
+    const t = clamp((v - cy) / (r * 2.6));
+    const slot = Math.max(Math.abs(x - cx) - r * (0.42 + 0.36 * t), Math.max(cy - v, v - (cy + r * 2.6)));
+    const d = Math.min(circle, slot);
+    if (d <= 0) return 1;
+    const ground = 0.12 + v * 0.42 + (streaks(u, v, aspect, 24) - 0.5) * 0.5;
+    return clamp(Math.max(ground, Math.exp(-d * 16) * 0.75 + ground * 0.4));
+  }
+  const band = (u, v, aspect) => clamp(0.08 + v * 0.95 + (streaks(u, v, aspect, 22) - 0.5) * 0.45);
+  const mask = (u, v, aspect) => clamp(0.42 + (noise(u * aspect * 3 + 3, v * 2.4, 5) - 0.5) * 1.3);
+  const hex = (name) => {
+    const h = getComputedStyle(root).getPropertyValue(name).trim().replace(/^#/, ""), n = parseInt(h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  function paint(canvas, field, pixel, pal) {
+    const r = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(r.width / pixel)), h = Math.max(1, Math.round(r.height / pixel));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const img = ctx.createImageData(w, h), out = img.data, aspect = w / h;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const steps = pal.length - 1, s = field(w > 1 ? x / (w - 1) : 0, h > 1 ? y / (h - 1) : 0, aspect) * steps;
+        const i = Math.min(steps - 1, Math.floor(s)), th = (BAYER[y & 7][x & 7] + 0.5) / 64;
+        const c = pal[s - i > th ? i + 1 : i], o = (y * w + x) * 4;
+        out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; out[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  function draw() {
+    const blue = ["--dither-0", "--dither-1", "--dither-2"].map(hex);
+    const grey = ["--mask-0", "--mask-1", "--mask-2"].map(hex);
+    paint(document.getElementById("vault-field"), keyhole, 4, blue);
+    paint(document.getElementById("sandbox-field"), band, 3, blue);
+    document.querySelectorAll("canvas[data-mask]").forEach((c) => paint(c, mask, 2, grey));
+  }
+  draw();
+  let pending = 0;
+  const later = () => { cancelAnimationFrame(pending); pending = requestAnimationFrame(draw); };
+  new ResizeObserver(later).observe(document.querySelector(".boundary"));
+  darkMedia.addEventListener("change", later);
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const dark = root.dataset.theme === "dark" || (root.dataset.theme !== "light" && darkMedia.matches);
+    root.dataset.theme = dark ? "light" : "dark";
+    store("klav-theme", root.dataset.theme);
+    draw();
+  });
+})();
+</script>
+</body>
+</html>

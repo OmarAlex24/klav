@@ -14,6 +14,8 @@ bóveda, no comparte base de datos y no tiene dependencias de npm.
 | `public/fonts/` | Geist, Geist Mono y Departure Mono, copiadas de la extensión (OFL) |
 | `public/og.png` | La imagen para redes (1200×630); su fuente es `tools/og.html` |
 | `public/privacy/index.html` | La política de privacidad, en inglés y español en la misma página y sin JavaScript, servida en `/privacy` y `/privacy/`. Su texto es el de [privacidad.md](privacidad.md) |
+| `public/security/index.html` | La página de seguridad, servida en `/security` y `/security/`: la línea entre tus dispositivos y lo demás, Sync y Sentinel de Klav Cloud, la atestación del Nitro Enclave, la tabla de los tres modos y lo que ningún modo resuelve. Inglés y español en la misma página (`<html lang>` elige cuál se ve) |
+| `public/setup.md` | La guía para que un agente instale y configure Klav, servida en `/setup.md` como `text/markdown`. La portada ofrece copiar «Read https://klav.dev/setup.md and help me install and set up Klav» |
 | `server.mjs` | Servidor: `node:http` y `node:sqlite` (Node ≥ 22.13) |
 | `entrypoint.sh`, `Dockerfile` | La imagen para Railway |
 | `test/server.test.mjs` | Pruebas con `node:test` |
@@ -130,8 +132,8 @@ En CI corren dentro de la tarea `extension`, que ya prepara Node 22.
     Las columnas se quedan, con lo que tenían. La versión vieja no las lee ni
     las exporta, y la nueva, al volver, las encuentra y solo sube el número.
 
-El resto de rutas: `GET /`, `GET /privacy` (y `/privacy/`), una lista fija de archivos (las tres fuentes y
-`og.png`) y las descargas (abajo); cualquier otra cosa es `404`. `GET /healthz` responde `ok`.
+El resto de rutas: `GET /`, `GET /privacy` (y `/privacy/`), `GET /security` (y `/security/`),
+`GET /setup.md`, una lista fija de archivos (las tres fuentes y `og.png`) y las descargas (abajo); cualquier otra cosa es `404`. `GET /healthz` responde `ok`.
 
 **Descargas.** Los archivos son los de la última *release* de GitHub, con
 los nombres fijos de [releasing.md](releasing.md) §1. El sitio no los sirve:
@@ -141,8 +143,9 @@ de estas rutas de descarga lleva a GitHub. Los enlaces de la página al
 repositorio van entre `<!--open:repo-->` y `<!--/open:repo-->`, así que,
 con `repo` apagado, ningún enlace de `klav.dev` lleva a GitHub; una prueba
 lo comprueba. Con `repo` apagado, el pie dice «Open source when it
-launches» en lugar de «Open source», y el botón de la portada lleva a
-«Downloads» en lugar de a GitHub. Otra prueba comprueba que cada marcador
+launches» en lugar de «Open source», y la portada no muestra «View on GitHub».
+El botón principal de la portada sigue a `mac`: «Download for Mac» encendido,
+«Downloads» (a `#download`) apagado. Otra prueba comprueba que cada marcador
 nombra un interruptor de `OPENABLE`, tal como lo lee `renderPage`.
 
 | Ruta | Se enciende con | Encendida, redirige a | Apagada |
@@ -173,8 +176,8 @@ como `SUFeedURL` ([macos.md](macos.md) §6): esa ruta no puede cambiar.
 - **La página sigue al interruptor.** Lo que va entre
   `<!--open:NOMBRE-->` y `<!--/open:NOMBRE-->` solo sale si `NOMBRE` está
   encendido; lo que va entre `<!--closed:NOMBRE-->` y `<!--/closed:NOMBRE-->`,
-  solo si está apagado. El servidor lo resuelve al arrancar, antes de calcular
-  la CSP. Los marcadores no van dentro del `<script>` ni del `<style>`, así
+  solo si está apagado. El servidor lo resuelve al arrancar, en cada página
+  HTML (la portada y `/security`), antes de calcular la CSP. Los marcadores no van dentro del `<script>` ni del `<style>`, así
   que la CSP no cambia con el interruptor; las pruebas lo comprueban.
 
 **Para encender las descargas,** el día de la primera *release*, en este
@@ -208,7 +211,8 @@ servidor calcula al arrancar el `sha256` de los `<script>` (o `'none'` en
 exige tocar la CSP. Por la misma razón, las páginas no pueden llevar atributos
 `style="…"` ni manejadores `on…=`: las pruebas lo comprueban. Además: `nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`
-y HSTS.
+y HSTS. `/setup.md` no es HTML: sale con `default-src 'none'; frame-ancestors
+'none'`, para que nada en él cargue ni corra.
 
 ## 3. Exportar la lista y marcar las invitaciones
 
@@ -515,13 +519,21 @@ la página no se mezcla antes.
 | Descargas: el iPhone pide iOS 18, entra a una cuenta creada en la Mac o con la CLI, y sale por una beta pública de TestFlight | [ios.md](ios.md); [publicar-ios.md](publicar-ios.md) |
 | Descargas: el servidor propio con `docker compose up`, SQLite o Postgres, detrás de tu TLS; el nuestro, gratis durante su beta con invitación | [self-hosting.md](self-hosting.md); la beta, [ADR 0048](decisiones/0048-invite-beta-and-distribution.md) §4 y Q1 |
 | La beta de `api.klav.dev` («Request a free beta invite», la tarjeta «Hosted by us» en `#beta`): gratis mientras sea con invitación; después, un plan de 20 USD al año con al menos 60 días de aviso; el servidor propio, gratis siempre | [ADR 0048](decisiones/0048-invite-beta-and-distribution.md) §4, Q1 y Q5 (aceptado el 2026-11-25); el modo `invite` de `klav-server` y el código en `klav signup` y en la app de Mac (capas 1 y 2 del ADR). **Lo que la página no dice:** que la cuenta se pueda llevar a un servidor propio. ADR 0048 Q5 (a) nombra `klav account set-server`, pero hoy solo cambia la dirección de una cuenta que el servidor nuevo ya tiene ([cli.md](cli.md) §3, `set_server_cmd` en `crates/klav-cli/src/commands/account.rs`), y no hay forma de exportar una cuenta de `api.klav.dev` a un servidor propio vacío. Ni la página, ni los correos, ni los docs lo prometen hasta que exista ese camino; hace falta antes de que termine la beta. La página tampoco nombra las cuotas de la beta: dependen de las variables de producción |
-| La sección `#proxy` lleva «Early preview» / «Versión preliminar», no «Coming soon»: el proxy propio (`klav-proxy`, `klav-forward`, `klav proxy`, `klav sandbox`) está en `main` en versión preliminar, y el de Klav Cloud funciona para las cuentas invitadas de la beta. El *lede* nombra Northflank (el único *preset* de la API que funciona; `railway` necesita un modo que el proxy aún no tiene) o «cualquier API HTTPS de tu lista» (`--upstream`) | [features.md](features.md), «Agent sandboxes with a credential proxy»; `crates/klav-cli/src/cli.rs` (`--preset`) |
-| El bloque de Klav Cloud (`#enclave`): corre en un AWS Nitro Enclave en `us-east-2`, detrás de `proxy.klav.dev` y `*.proxy.klav.dev`; beta con invitación, y Klav lo activa por cuenta (`klav-server hosted-proxy enable`) antes de `klav proxy use klav`; nadie entra al enclave ni tiene disco, y ni root en el servidor, ni los operadores de Klav, ni el personal de AWS leen su memoria; una consola de depuración pone los PCR en cero y los dispositivos la rechazan; el servidor ve direcciones, horarios, tamaños y la cuenta de cada conexión (el SNI) | [ADR 0051](decisiones/0051-hosted-nitro-enclave-proxy.md) §1, §1.1, §2.2 (paso 6), §3.4, §18 («Live in `us-east-2`»); el roadmap, capa 6 |
+| En `#sentinel`, el Sentinel propio lleva «Early preview» / «Versión preliminar» y el de Klav Cloud «Invited beta», no «Coming soon»: el proxy propio (`klav-proxy`, `klav-forward`, `klav proxy`, `klav sandbox`) está en `main` en versión preliminar, y el de Klav Cloud funciona para las cuentas invitadas de la beta. El *lede* nombra Northflank (el único *preset* de la API que funciona; `railway` necesita un modo que el proxy aún no tiene) o «cualquier API HTTPS de tu lista» (`--upstream`) | [features.md](features.md), «Agent sandboxes with a credential proxy»; `crates/klav-cli/src/cli.rs` (`--preset`) |
+| Klav Cloud Sentinel (en `#sentinel`, en corto, y en `/security`, completo): corre en un AWS Nitro Enclave en `us-east-2`, detrás de `proxy.klav.dev` y `*.proxy.klav.dev`; beta con invitación, y Klav lo activa por cuenta (`klav-server hosted-proxy enable`) antes de `klav proxy use klav`; nadie entra al enclave ni tiene disco, y ni root en el servidor, ni los operadores de Klav, ni el personal de AWS leen su memoria; una consola de depuración pone los PCR en cero y los dispositivos la rechazan; el servidor ve direcciones, horarios, tamaños y la cuenta de cada conexión (el SNI) | [ADR 0051](decisiones/0051-hosted-nitro-enclave-proxy.md) §1, §1.1, §2.2 (paso 6), §3.4, §18 («Live in `us-east-2`»); el roadmap, capa 6 |
 | Tu Mac, tu iPhone o la CLI revisan una atestación reciente (ECDSA P-384 hasta AWS Nitro Enclaves Root-G1) y comparan `PCR0`–`PCR2` con un manifiesto firmado antes de envolver; si cambia un byte, se niegan | ADR 0051 §2.2; `klav-core` (feature `nitro-attestation`), que `klav-cli`, `klavd` y `klav-ffi` compilan con `hosted-proxy` |
-| La terminal del bloque: la salida de `klav proxy cloud status` y de `verify-release.sh --seq 3 --no-rebuild`, con los *hashes* recortados con «…» | Las cadenas de `print_hosted` en `crates/klav-cli/src/commands/proxy.rs`; `deploy/nitro/manifests/3.json` (las imágenes `join` de `a41b8e94`, `current`, que listan la versión 0.10.0); la salida real de `deploy/nitro/verify-release.sh --seq 3 --release-key a8aa68a5… --no-rebuild`, corrida el 2026-11-27 |
+| La terminal de `/security`: la salida de `klav proxy cloud status` y de `verify-release.sh --seq 3 --no-rebuild`, con los *hashes* recortados con «…» | Las cadenas de `print_hosted` en `crates/klav-cli/src/commands/proxy.rs`; `deploy/nitro/manifests/3.json` (las imágenes `join` de `a41b8e94`, `current`, que listan la versión 0.10.0); la salida real de `deploy/nitro/verify-release.sh --seq 3 --release-key a8aa68a5… --no-rebuild`, corrida el 2026-11-27 |
 | «Recompílalo tú», «Actualizaciones a la vista» y «En qué sigues confiando»: la imagen es reproducible y `verify-release.sh` recompila cada *commit*; el TLS 1.3 del canal termina dentro del enclave (no el de la API de `proxy.klav.dev`, que termina en el NLB y se autentica sola, y la página no lo afirma); un enclave entrega la semilla solo si el manifiesto ya es público en `main`; se confía en el hardware de AWS y en la autoridad de publicación, y el servidor ve los metadatos | ADR 0051 §2.1, §2.3, §2.5, §4.2 (paso 2), §7.3, §18 y §19 |
-| Las seis tarjetas de `#proxy` y la fila «Aprobaciones y bitácora por sandbox», ya en presente: una regla `ask` del perfil crea una aprobación normal del servidor, que la persona decide donde decide las demás (la CLI, Solicitudes en la Mac, el iPhone); cada acceso del proxy lleva su `sandbox` en la bitácora. Lo que falta, la tarjeta propia del sandbox en el iPhone y el panel de sandboxes activos del iPhone, va en «More for sandboxes» | `crates/klav-proxy/src/proxy.rs` (`approval_key`, `ApprovalStatus`); el roadmap, ADR 0036 (capa 6, «con `sandbox` en cada acceso»; las casillas abiertas de la capa 6b y de las aprobaciones por llamada con *push*) |
-| La tabla de `#proxy`, columna «Klav Cloud»: «Hoy, en la beta con invitación»; funciona con la computadora apagada (una zona sirve y la otra espera; el relevo es a mano, y la página no promete redundancia); el costo, «parte de un plan alojado superior; precio por confirmar» | ADR 0051 §18; el [roadmap](roadmap.md#el-proxy-alojado-de-klav-cloud-en-un-aws-nitro-enclave-aceptado-adr-0051) («Es un plan superior y posterior»). No hay precio decidido |
+| La fila «Aprobaciones y bitácora por sandbox» de la tabla de `/security`, ya en presente: una regla `ask` del perfil crea una aprobación normal del servidor, que la persona decide donde decide las demás (la CLI, Solicitudes en la Mac, el iPhone); cada acceso del proxy lleva su `sandbox` en la bitácora. Lo que falta, la tarjeta propia del sandbox en el iPhone y el panel de sandboxes activos del iPhone, va en «More for sandboxes» | `crates/klav-proxy/src/proxy.rs` (`approval_key`, `ApprovalStatus`); el roadmap, ADR 0036 (capa 6, «con `sandbox` en cada acceso»; las casillas abiertas de la capa 6b y de las aprobaciones por llamada con *push*) |
+| La tabla de `/security`, columna «Klav Cloud Sentinel»: «Hoy, en la beta con invitación»; funciona con la computadora apagada (una zona sirve y la otra espera; el relevo es a mano, y la página no promete redundancia); el costo, «parte de un plan alojado superior; precio por confirmar» | ADR 0051 §18; el [roadmap](roadmap.md#el-proxy-alojado-de-klav-cloud-en-un-aws-nitro-enclave-aceptado-adr-0051) («Es un plan superior y posterior»). No hay precio decidido |
+| Los nombres de la página: **Vault** (la bóveda cifrada de extremo a extremo en los dispositivos de la persona), **Sentinel** (la capa fuera de sus dispositivos que descifra solo las credenciales que le comparte, para las llamadas de salida de sandboxes, servidores MCP remotos y Postgres; es `klav-proxy`, propio o el de Klav Cloud) y **Klav Cloud**, dividido en **Sync** (solo texto cifrado, `api.klav.dev`) y **Sentinel** (el Nitro Enclave atestado, `proxy.klav.dev`) | Decisión de Omar para el rediseño de la portada (2026-12-03). En el código y en los demás documentos, Sentinel sigue siendo «el proxy» o `klav-proxy` |
+| «Your agents act. They never read.»: Klav empezó con un encargo, que un agente personal pagara la luz sin darle la contraseña | La historia de Omar; la ilustración de `fill_login` ya usaba «pay the power bill» |
+| La salud de la bóveda (repetidas, débiles, viejas y, si se enciende, filtradas con el prefijo de 5 caracteres del SHA-1) y «Fix my reused passwords»: el agente recibe los sitios, nunca cuáles compartían contraseña, ni un valor | [cli.md](cli.md) §4, «Salud de la bóveda» y «Arreglar las repetidas con un agente»; [features.md](features.md), «Vault health and assisted password change» |
+| Importar desde 1Password (`.1pux`, CSV), Bitwarden (JSON con passkeys, CSV), Google Authenticator (QR), Chrome, Brave, Edge, Arc, Dia, Firefox y Safari, desde la extensión, la app de iPhone o `klav import`; se fusiona y la contraseña anterior va al historial | [cli.md](cli.md) §4, «Importar»; [features.md](features.md), «Import from another password manager» (la app de Mac no importa) |
+| `klav client connect` para Claude Code, Claude Desktop, Codex, Cursor, VS Code y Antigravity; el agente no recibe nada hasta que la persona lo aprueba | [cli.md](cli.md) §9, «Conectar un cliente de agentes»; la terminal de la portada copia las líneas de `crates/klav-cli/src/commands/client.rs` |
+| «On the way to Sentinel»: Postgres con un guardia de SQL y servidores MCP remotos con reglas por herramienta | [features.md](features.md), «Accepted, not built» (ADR 0052 parte 2 y ADR 0049): construidos, todavía no listos para usarse |
+| `/setup.md`: el orden y las reglas de la incorporación (nada de secretos en el chat, el archivo exportado nunca se abre, los comandos que solo corre la persona, `klav client connect … --yes --json` y `klav agent status --wait`, `klav import … --dry-run --json`) | [`skill/SKILL.md`](../skill/SKILL.md), «If you are not connected to Klav yet» y su lista de comandos de la persona; [`skill/klav-migrate/SKILL.md`](../skill/klav-migrate/SKILL.md); [cli.md](cli.md) §3 y §4. `klav client rules` aún no está en `main`: la guía da el bloque de reglas a mano para un `klav` que no lo tenga |
+| `/security`: lo que ve el servidor, OPAQUE, XChaCha20-Poly1305, Argon2id y la Secret Key; el resto del bloque de Klav Cloud, que antes estaba en la portada | [`apps/docs/…/security/how-klav-protects-your-data.mdx`](../apps/docs/src/content/docs/security/how-klav-protects-your-data.mdx), «What the server sees»; README, «Security & architecture»; las filas de `#enclave` de arriba |
 | Mientras queden lugares, la invitación llega por correo; si no, se espera en la lista (la etiqueta del formulario, y los mensajes `invited`, `already_invited` y de la lista) | §3, «Invitaciones automáticas» y «Mandar las invitaciones»; [ADR 0050](decisiones/0050-auto-beta-invites.md) |
 
 **Próximamente** (sin implementar en `main`). La lista sale de
@@ -529,11 +541,15 @@ la página no se mezcla antes.
 [0039](decisiones/0039-public-docs-site.md) §3, y su enmienda del 2026-11-13):
 solo lo que está en «Accepted, not built», y los mismos elementos que «On the
 way» en los docs. Quien cambie una lista cambia las otras dos en el mismo PR.
+Desde el rediseño del 2026-12-03 la portada ya no muestra la lista («Also on
+the way»): solo «On the way to Sentinel» en `#sentinel`, y con `docs`
+encendido, el enlace de las descargas a «On the way». La lista de abajo sigue
+siendo la de los docs.
 
 - **Más para los sandboxes** (el elemento «More for sandboxes» de «Also on
   the way»): el modo `HTTPS_PROXY` transparente y el panel de sandboxes
   activos del iPhone; ADR [0036](decisiones/0036-sandboxes-de-agentes.md),
-  aceptado. La sección «Your tokens never enter the sandbox» ya no es
+  aceptado. La sección de Sentinel (`#sentinel`) ya no es
   «Próximamente»: el proxy propio está en versión preliminar y el de Klav
   Cloud en la beta con invitación (ADR
   [0051](decisiones/0051-hosted-nitro-enclave-proxy.md); sus fuentes, en la
