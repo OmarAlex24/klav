@@ -133,6 +133,21 @@ final class QuickSearchTests: XCTestCase {
         XCTAssertEqual(QuickSearch.primary(item("1", "Discord", kind: .totp), hasCode: false), .code)
         XCTAssertEqual(QuickSearch.primary(item("1", "Stripe", kind: .apiKey), hasCode: false), .key)
         XCTAssertNil(QuickSearch.primary(item("1", "Note", kind: .note), hasCode: false), "Return opens it")
+        // A database (ADR 0054): its connection URL first, then its password.
+        XCTAssertEqual(QuickSearch.actions(item("1", "Postgres", kind: .database, user: "app"), hasCode: false),
+                       [.username, .url, .password])
+        XCTAssertEqual(QuickSearch.primary(item("1", "Postgres", kind: .database), hasCode: false), .url)
+    }
+
+    /// «URL» copies a database's connection URL, through the presence gate.
+    func testTheDatabaseButtonCopiesItsConnectionUrl() async throws {
+        let model = try await unlockedModel()
+        let db = try XCTUnwrap(model.vaultItems?.first { $0.id == "i-db" })
+        XCTAssertEqual(db.kind, .database)
+        let value = try await model.quickValue(.url, of: db)
+        let expected = try await model.run { try $0.fieldValue(id: "i-db", field: "url") }
+        XCTAssertEqual(value, expected)
+        XCTAssertTrue(value.hasPrefix("postgres://"))
     }
 
     /// «Key» copies `api_key`, the main secret, else the first secret.

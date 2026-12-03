@@ -47,7 +47,7 @@ struct VaultPane: View {
 
     private var showsRepoBar: Bool {
         switch filter {
-        case .kind(.apiKey), .project: return true
+        case .kind(.apiKey), .kind(.database), .project: return true
         default: return false
         }
     }
@@ -125,7 +125,7 @@ struct VaultPane: View {
                     SmallAction(title: "Link repo…") { linkingRepo = true }
                 }
             }
-            if case .kind(.apiKey) = filter, !repoProjects.isEmpty {
+            if case .kind(let kind) = filter, kind == .apiKey || kind == .database, !repoProjects.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         Chip(text: String(localized: "All"), on: repoProjectFilter == nil) {
@@ -221,7 +221,7 @@ struct VaultPane: View {
         if let repo = projectsById[item.projectId]?.primaryRepoShort {
             return repo
         }
-        if item.kind == .apiKey {
+        if item.kind == .apiKey || item.kind == .database {
             return "\(item.vault) / \(item.project)"
         }
         return nil

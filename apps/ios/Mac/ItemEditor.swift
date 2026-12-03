@@ -28,6 +28,8 @@ struct ItemEditorSheet: View {
     @State private var prepared = false
     /// The field the generator is open for.
     @State private var generatingFor: String?
+    /// What the last pasted connection URL filled (ADR 0054 §2).
+    @State private var autofilled: [String: String] = [:]
     @FocusState private var focus: String?
 
     private var editing: Bool { if case .edit = request { return true }; return false }
@@ -46,6 +48,8 @@ struct ItemEditorSheet: View {
     }
 
     private var isLogin: Bool { detail.map { $0.info.kind == .login } ?? (!editing && kind == .login) }
+
+    private var isDatabase: Bool { detail.map { $0.info.kind == .database } ?? (!editing && kind == .database) }
 
     /// Another item of the project already has this title (klav-client
     /// refuses it too; this says so before saving, in the person's words).
@@ -91,7 +95,13 @@ struct ItemEditorSheet: View {
                         }
                     }
                     ForEach(fields) { field in
-                        labelled(field.label) { input(field) }
+                        labelled(field.label) {
+                            input(field)
+                            if field.name == "url", isDatabase, ItemDraft.canBuildUrl(values, specs: fields) {
+                                Button("Build the URL from the fields below") { buildUrl() }
+                                    .buttonStyle(LinkButtonStyle())
+                            }
+                        }
                     }
                     if isLogin {
                         labelled(editing ? "Add a site" : "Site") {
@@ -166,6 +176,7 @@ struct ItemEditorSheet: View {
                     kind = option
                     values = [:]
                     visible = []
+                    autofilled = [:]
                 } label: {
                     HStack(spacing: 6) {
                         IconView(icon: option.icon, size: 16)
@@ -209,7 +220,7 @@ struct ItemEditorSheet: View {
 
     @ViewBuilder
     private func input(_ field: FieldSpec) -> some View {
-        let binding = Binding(get: { values[field.name] ?? "" }, set: { values[field.name] = $0 })
+        let binding = Binding(get: { values[field.name] ?? "" }, set: { set(field.name, $0) })
         let shown = visible.contains(field.name)
         HStack(spacing: 8) {
             Group {
@@ -276,6 +287,27 @@ struct ItemEditorSheet: View {
     }
 
     // MARK: Work
+
+    /// A typed value; a database's connection URL fills the empty fields
+    /// it has a part for, and stays exactly as pasted.
+    private func set(_ name: String, _ value: String) {
+        values[name] = value
+        guard name == "url", isDatabase else { return }
+        let filled = ItemDraft.fillFromUrl(values, autofilled: autofilled)
+        values = filled.values
+        autofilled = filled.autofilled
+    }
+
+    /// «Build the URL»: klav-core composes it from the fields.
+    private func buildUrl() {
+        guard let built = ItemDraft.builtUrl(values) else {
+            problem = String(localized: "These fields don’t make a connection URL. Check the engine, the host and the port.")
+            return
+        }
+        problem = nil
+        values["url"] = built
+        autofilled = [:]
+    }
 
     private func prepare() async {
         guard !prepared else { return }
@@ -364,6 +396,7 @@ struct ItemEditorSheet: View {
         notes = ""
         originalNotes = nil
         generatingFor = nil
+        autofilled = [:]
     }
 }
 

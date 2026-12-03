@@ -23359,6 +23359,226 @@
           }
         }
       }
+    },
+    "Database": {
+      "comment": "Kind of item\nKind of item, short, before the vault\nField name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base de datos"
+          }
+        }
+      }
+    },
+    "database": {
+      "comment": "Kind of item, small tag at the end of a row",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "base de datos"
+          }
+        }
+      }
+    },
+    "Databases": {
+      "comment": "Sidebar: database and cache connections",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bases de datos"
+          }
+        }
+      }
+    },
+    "filter.database": {
+      "comment": "Type tab in the vault: database and cache connections",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Databases"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bases de datos"
+          }
+        }
+      }
+    },
+    "Connection URL": {
+      "comment": "Field name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL de conexión"
+          }
+        }
+      }
+    },
+    "Engine": {
+      "comment": "Field name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Motor"
+          }
+        }
+      }
+    },
+    "Host": {
+      "comment": "Field name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        }
+      }
+    },
+    "Port": {
+      "comment": "Field name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puerto"
+          }
+        }
+      }
+    },
+    "SSL mode": {
+      "comment": "Field name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo SSL"
+          }
+        }
+      }
+    },
+    "Build the URL from the fields below": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Armar la URL con los campos de abajo"
+          }
+        }
+      }
+    },
+    "These fields don’t make a connection URL. Check the engine, the host and the port.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con estos campos no sale una URL de conexión. Revisa el motor, el host y el puerto."
+          }
+        }
+      }
+    },
+    "URL": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL"
+          }
+        }
+      }
+    },
+    "Copy the connection URL": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar la URL de conexión"
+          }
+        }
+      }
+    },
+    "Also link as %@ in %@": {
+      "comment": "Secret request card: link the saved item into a project environment's variable (ADR 0054)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincular también como %@ en %@"
+          }
+        }
+      }
+    },
+    "Protected environment — linking this item makes it require Touch ID every time.": {
+      "comment": "Secret request card: the environment to link into is protected (ADR 0054 T314)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entorno protegido: si lo vinculas, este elemento pedirá Touch ID cada vez que se use."
+          }
+        }
+      }
+    },
+    "Protected environment — linking this item makes it require Face ID every time.": {
+      "comment": "Secret request card: the environment to link into is protected (ADR 0054 T314)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entorno protegido: si lo vinculas, este elemento pedirá Face ID cada vez que se use."
+          }
+        }
+      }
+    },
+    "Save and link %@ in %@ for %@": {
+      "comment": "Touch ID or Face ID prompt: save an agent's secret request and link it into an environment",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar y vincular %@ en %@ para %@"
+          }
+        }
+      }
+    },
+    "%@ (new)": {
+      "comment": "Secret request card: an environment that saving would create",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (nuevo)"
+          }
+        }
+      }
+    },
+    "Variable": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variable"
+          }
+        }
+      }
+    },
+    "Choose an environment": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir un entorno"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

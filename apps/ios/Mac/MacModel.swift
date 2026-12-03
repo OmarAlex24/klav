@@ -1073,8 +1073,14 @@ final class MacModel: ObservableObject, RequestsModel {
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput {
         let id = card.id
         let saved = Box<SecretRequestFulfillOutput?>(nil)
-        if input.grantProxy {
-            try await withPresence(String(localized: "Save and grant credential proxy for \(card.agent)")) { engine, password in
+        // klavd asks for Touch ID for a proxy grant or an environment link
+        // (ADR 0054 §3): with the master password when there is none.
+        if input.grantProxy || input.envLink != nil {
+            var reason = String(localized: "Save and grant credential proxy for \(card.agent)")
+            if !input.grantProxy, let link = input.envLink {
+                reason = DatabaseRequestWords.presenceReason(card, link: link)
+            }
+            try await withPresence(reason) { engine, password in
                 saved.value = try engine.fulfillSecretRequestWithPassword(id: id, input: input, password: password)
             } done: { [weak self] in
                 self?.secretRequests.removeAll { $0.id == id }
@@ -1156,6 +1162,13 @@ final class MacModel: ObservableObject, RequestsModel {
 
     func agentProjects() async throws -> [ProjectInfo] {
         try await run { try $0.projects(vaultId: nil) }
+    }
+
+    func linkEnvironments(projectId: String?, itemId: String?) async throws -> [EnvironmentInfo] {
+        try await run { engine -> [EnvironmentInfo] in
+            guard let project = try projectId ?? itemId.map({ try engine.item(id: $0).info.projectId }) else { return [] }
+            return try engine.environments(projectId: project)
+        }
     }
 
     /// Saves or clears a person-owned label and/or machine host for an agent

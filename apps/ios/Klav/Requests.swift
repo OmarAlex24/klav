@@ -51,6 +51,14 @@ extension AppModel: RequestsModel {
         guard let service else { throw KlavError.Locked }
         return try await service.run { core, _ in try core.projects(vaultId: nil) }
     }
+
+    func linkEnvironments(projectId: String?, itemId: String?) async throws -> [EnvironmentInfo] {
+        guard let service else { throw KlavError.Locked }
+        return try await service.run { core, _ -> [EnvironmentInfo] in
+            guard let project = try projectId ?? itemId.map({ try core.item(id: $0).info.projectId }) else { return [] }
+            return try core.environments(projectId: project)
+        }
+    }
 }
 
 extension AppModel: FixOffering {

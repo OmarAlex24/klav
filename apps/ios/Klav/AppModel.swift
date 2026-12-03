@@ -1075,6 +1075,11 @@ final class AppModel: ObservableObject {
             guard await confirmPresence(String(localized: "Save and grant credential proxy for \(card.agent)")) else {
                 throw RequestError.notConfirmed
             }
+        } else if let link = input.envLink {
+            // Linking into an environment needs the person (ADR 0054 §3).
+            guard await confirmPresence(DatabaseRequestWords.presenceReason(card, link: link)) else {
+                throw RequestError.notConfirmed
+            }
         }
         let id = card.id
         let output = try await service.run { core, _ in

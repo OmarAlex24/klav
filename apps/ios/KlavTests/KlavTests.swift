@@ -144,6 +144,11 @@ final class KlavTests: XCTestCase {
         XCTAssertEqual(spanish("Password"), "Contraseña")
         XCTAssertEqual(spanish("kind.login"), "Inicio de sesión")
         XCTAssertEqual(spanish("Login"), "Login")
+        // A database's (ADR 0054 §1.1).
+        XCTAssertEqual(Kind.database.label, "Database")
+        XCTAssertEqual(fieldName(name: "ssl_mode", label: "SSL mode"), "SSL mode")
+        XCTAssertEqual(spanish("Database"), "Base de datos")
+        XCTAssertEqual(spanish("SSL mode"), "Modo SSL")
     }
 
     func testCopiedValuesExpireAndStayOnThisDevice() throws {

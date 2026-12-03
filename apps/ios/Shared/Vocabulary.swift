@@ -15,6 +15,7 @@ extension Kind {
         case .totp: return String(localized: "One-time code", comment: "Kind of item")
         case .note: return String(localized: "Secure note", comment: "Kind of item")
         case .apiKey: return String(localized: "API key", comment: "Kind of item")
+        case .database: return String(localized: "Database", comment: "Kind of item")
         case .environment: return String(localized: "Environment", comment: "Kind of item: a project's set of variables")
         }
     }
@@ -33,6 +34,7 @@ extension Kind {
         case .totp: return String(localized: "Code", comment: "Kind of item, short, before the vault")
         case .note: return String(localized: "Note", comment: "Kind of item, short, before the vault")
         case .apiKey: return String(localized: "API key", comment: "Kind of item, short, before the vault")
+        case .database: return String(localized: "Database", comment: "Kind of item, short, before the vault")
         case .environment: return String(localized: "Environment", comment: "Kind of item, short, before the vault")
         }
     }
@@ -48,6 +50,7 @@ extension Kind {
         case .totp: return String(localized: "code", comment: "Kind of item, small tag at the end of a row")
         case .note: return String(localized: "note", comment: "Kind of item, small tag at the end of a row")
         case .apiKey: return String(localized: "api key", comment: "Kind of item, small tag at the end of a row")
+        case .database: return String(localized: "database", comment: "Kind of item, small tag at the end of a row")
         case .environment: return String(localized: "environment", comment: "Kind of item, small tag at the end of a row")
         }
     }
@@ -64,6 +67,7 @@ extension Kind {
         case .card: return .card
         case .note: return .page
         case .apiKey: return .braces
+        case .database: return .database
         case .sshKey: return .prompt
         case .identity: return .house
         case .file: return .file
@@ -119,6 +123,13 @@ private func knownField(_ name: String) -> (english: String, shown: String)? {
     case "api_key": return ("API key", String(localized: "API key", comment: "Field name"))
     case "key_id": return ("Key ID", String(localized: "Key ID", comment: "Field name"))
     case "base_url": return ("Base URL", String(localized: "Base URL", comment: "Field name"))
+    // A database's (ADR 0054 §1.1).
+    case "url": return ("Connection URL", String(localized: "Connection URL", comment: "Field name"))
+    case "engine": return ("Engine", String(localized: "Engine", comment: "Field name"))
+    case "host": return ("Host", String(localized: "Host", comment: "Field name"))
+    case "port": return ("Port", String(localized: "Port", comment: "Field name"))
+    case "database": return ("Database", String(localized: "Database", comment: "Field name"))
+    case "ssl_mode": return ("SSL mode", String(localized: "SSL mode", comment: "Field name"))
     case "expires": return ("Expires", String(localized: "Expires", comment: "Field name"))
     default: return nil
     }

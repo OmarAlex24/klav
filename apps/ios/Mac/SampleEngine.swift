@@ -25,14 +25,22 @@ import Foundation
 /// `-KlavSampleSandboxRequest YES` adds three secret requests from
 /// sandboxes (ADR 0053 §3.3): one that may attach, one whose profile name
 /// is taken, and one whose sandbox ended (`SandboxRequestSamples`).
+/// `-KlavSampleDatabaseRequest YES` adds two database requests that
+/// propose an environment link (ADR 0054 §3): `development`, unprotected,
+/// and `production`, protected (`DatabaseRequestSamples`).
 final class SampleEngine: MacEngine, @unchecked Sendable {
     private let mutex = NSLock()
     private var unlocked: Bool
     private var loggedIn: Bool
     private var approvalList: [ApprovalItem]
     private var taskList: [TaskItem]
-    private var secretRequestList: [SecretRequestItem] = UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest")
-        ? SandboxRequestSamples.cards(now: SampleEngine.now) : []
+    private var secretRequestList: [SecretRequestItem] =
+        (UserDefaults.standard.bool(forKey: "KlavSampleDatabaseRequest")
+            ? DatabaseRequestSamples.cards(now: SampleEngine.now) : [])
+        + (UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest")
+            ? SandboxRequestSamples.cards(now: SampleEngine.now) : [])
+    /// Tests: every environment link a fulfilled request asked for.
+    private(set) var envLinkCalls: [SecretRequestEnvLinkInput] = []
     /// The issuers whose opt-in a card turned off (ADR 0053 T297).
     private(set) var issuerSecretRequestsOff: [String] = []
     /// The account's MCP gateway switch (ADR 0049 §9).
@@ -621,6 +629,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             case "password": return "sample-\(s.info.title.lowercased().filter(\.isLetter))-Vx7q-29Lm"
             case "number": return "4111 1111 1111 1111"
             case "cvv": return "123"
+            case "url": return "postgres://app_user:sample-Vx7q-29Lm@db.internal.example:5432/app?sslmode=require"
             default: return "sample-secret-\(field)"
             }
         }
@@ -865,7 +874,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// A field the sample keeps: plain values as typed, secrets only as
     /// filled (revealing one gives a made-up value).
     private static func field(for edit: FieldEdit) -> FieldInfo {
-        let secret = ["password", "totp", "api_key", "number", "cvv"].contains(edit.name)
+        let secret = ["password", "totp", "api_key", "number", "cvv", "url"].contains(edit.name)
         let kind: FieldType = switch edit.name {
         case "username": .username
         case "password": .password
@@ -988,6 +997,13 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         secretRequestList = SandboxRequestSamples.cards(now: Self.now)
     }
 
+    /// The database requests of `DatabaseRequestSamples`, for the tests.
+    func showDatabaseRequests() {
+        mutex.lock()
+        defer { mutex.unlock() }
+        secretRequestList = DatabaseRequestSamples.cards(now: Self.now)
+    }
+
     func stopIssuerSecretRequestsWithPassword(id: String, password: String?) throws -> Bool {
         try presence(true, password)
         return try locked {
@@ -1005,7 +1021,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func fulfillSecretRequestWithPassword(id: String, input: SecretRequestFulfillInput,
                                           password: String?) throws -> SecretRequestFulfillOutput {
-        try presence(input.grantProxy, password)
+        // klavd asks for presence for a proxy grant or an environment link.
+        try presence(input.grantProxy || input.envLink != nil, password)
         return try locked {
             guard let index = secretRequestList.firstIndex(where: { $0.id == id }) else {
                 throw KlavError.NotFound(message: id)
@@ -1018,6 +1035,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             if asked.proxyProfileTaken, let name = input.proxyProfile, name == asked.proxyProposal?.profile {
                 throw KlavError.Invalid(message: "a sandbox can't propose a profile name the proxy already has")
             }
+            if input.envLink != nil && asked.fromSandbox {
+                throw KlavError.Invalid(message: "env_link is not allowed on a sandbox's secret request")
+            }
             var card = secretRequestList.remove(at: index)
             card.status = "fulfilled"
             card.decidedAt = Self.now
@@ -1027,15 +1047,18 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             case "note": .note
             case "ssh_key": .sshKey
             case "card": .card
+            case "database": .database
             default: .apiKey
             }
+            let projectId = input.project ?? card.projectId ?? "p-general"
+            let project = sampleProjects.first { $0.id == projectId }
             let item = ItemInfo(
                 id: card.targetItemId ?? UUID().uuidString,
-                reference: "klav://Personal/General/\(title)",
+                reference: "klav://\(project?.vault ?? "Personal")/\(project?.name ?? "General")/\(title)",
                 vaultId: input.vault ?? card.vaultId ?? "v-personal",
-                vault: "Personal",
-                projectId: input.project ?? card.projectId ?? "p-general",
-                project: "General",
+                vault: project?.vault ?? "Personal",
+                projectId: projectId,
+                project: project?.name ?? "General",
                 kind: kind,
                 title: title,
                 username: nil,
@@ -1046,6 +1069,20 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 trashed: false,
                 confirmedUrls: input.urls ?? []
             )
+            if let link = input.envLink {
+                envLinkCalls.append(link)
+                // The variable points at the saved field (ADR 0032 §1),
+                // in the environment of the item's project.
+                let field = input.field ?? card.field ?? "url"
+                if let env = samples.first(where: { $0.info.kind == .environment && $0.info.projectId == item.projectId
+                    && $0.info.title == link.environment }) {
+                    var variables = (environmentVariables[env.info.id] ?? []).filter { $0.name != link.variable }
+                    variables.append(SampleVariable(name: link.variable,
+                                                    reference: "klav://\(item.vault)/\(item.project)/\(title)/\(field)",
+                                                    target: "\(title) › \(field)"))
+                    environmentVariables[env.info.id] = variables
+                }
+            }
             let profile = input.grantProxy ? (input.proxyProfile ?? SandboxRequestWords.profileToGrant(card)) : nil
             let attached = input.attachSandbox ? card.sandboxId : nil
             if let attached, let profile {
@@ -1735,6 +1772,17 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 stripe.info.protectedBy = ["production"]
                 return stripe
             }(),
+            // A database (ADR 0054): no site, the user name in the list.
+            Sample(info: info("i-db", work, backend, .database, "Postgres (staging)", "app_user", [], 9),
+                   fields: [field("url", "Connection URL", .concealed, secret: true),
+                            field("engine", "Engine", .text, "postgres"),
+                            field("host", "Host", .text, "db.internal.example"),
+                            field("port", "Port", .text, "5432"),
+                            field("database", "Database", .text, "app"),
+                            field("username", "Username", .username, "app_user"),
+                            field("password", "Password", .password, secret: true),
+                            field("ssl_mode", "SSL mode", .text, "require")],
+                   notes: nil, totp: false),
             Sample(info: info("e-dev", work, backend, .environment, "development", nil, [], 2),
                    fields: [], notes: nil, totp: false),
             {
@@ -2688,7 +2736,7 @@ enum SandboxRequestSamples {
             createdAt: now - 2 * 60_000, expiresAt: now + 13 * 60_000, decidedAt: nil,
             proposalDigest: "d-\(id)", proposalError: nil, kind: "api_key", title: title, vaultId: nil, projectId: nil,
             field: "api_key", placeholder: "sk-…", setupUrl: nil, baseUrl: nil, urls: [], notes: nil,
-            proxyProposal: proxy, agentProjects: [], fromSandbox: true, sandboxId: sandbox, sandboxLabel: label,
+            proxyProposal: proxy, envLink: nil, agentProjects: [], fromSandbox: true, sandboxId: sandbox, sandboxLabel: label,
             sandboxIssuerId: issuer, sandboxIssuer: issuerName, sandboxLive: live,
             sandboxExpiresAt: now + 5 * 3_600_000, proxyProfileTaken: taken, proxyProfileSuggested: suggested,
             proxyIssuersKeeping: keeping, attachAvailable: attach)
@@ -2709,6 +2757,50 @@ enum SandboxRequestSamples {
                  issuerName: "t3code", live: false, title: "Northflank",
                  reason: "The deploy step needs a Northflank token.",
                  proxy: proposal("northflank-ci", upstream: "api.northflank.com"), attach: false, now: now),
+        ]
+    }
+}
+#endif
+
+#if DEBUG
+/// An agent's requests for a database that propose an environment link
+/// (ADR 0054 §3), as `klav-ffi` resolves them on this device: one into the
+/// sample's `development` of Trabajo / Backend (unprotected, so the link
+/// starts checked) and one into its `production` (protected: unchecked,
+/// with the warning, T314).
+enum DatabaseRequestSamples {
+    static let development = "sr-db-development"
+    static let production = "sr-db-production"
+
+    static func card(_ id: String, title: String, reason: String, placeholder: String,
+                     link: SecretRequestEnvLinkItem, now: Int64) -> SecretRequestItem {
+        SecretRequestItem(
+            id: id, status: "pending", agentId: "ag1", agent: "claude-code", mode: "create",
+            targetItemId: nil, targetReference: nil, targetTitle: nil, targetKind: nil, reason: reason,
+            createdAt: now - 60_000, expiresAt: now + 14 * 60_000, decidedAt: nil,
+            proposalDigest: "d-\(id)", proposalError: nil, kind: "database", title: title, vaultId: "v2",
+            projectId: "p2", field: "url", placeholder: placeholder, setupUrl: nil, baseUrl: nil, urls: [],
+            notes: nil, proxyProposal: nil, envLink: link,
+            agentProjects: [SecretRequestProjectPair(vaultId: "v2", projectId: "p2")], fromSandbox: false,
+            sandboxId: nil, sandboxLabel: nil, sandboxIssuerId: nil, sandboxIssuer: nil, sandboxLive: false,
+            sandboxExpiresAt: nil, proxyProfileTaken: false, proxyProfileSuggested: nil, proxyIssuersKeeping: [],
+            attachAvailable: false)
+    }
+
+    static func cards(now: Int64) -> [SecretRequestItem] {
+        [
+            card(development, title: "Redis (cache)",
+                 reason: "The worker queue needs REDIS_URL in development to run the tests.",
+                 placeholder: "redis://…",
+                 link: SecretRequestEnvLinkItem(environment: "development", variable: "REDIS_URL",
+                                                exists: true, protected: false),
+                 now: now),
+            card(production, title: "Postgres (production)",
+                 reason: "The migration job needs the production DATABASE_URL.",
+                 placeholder: "postgres://…",
+                 link: SecretRequestEnvLinkItem(environment: "production", variable: "DATABASE_URL",
+                                                exists: true, protected: true),
+                 now: now),
         ]
     }
 }
