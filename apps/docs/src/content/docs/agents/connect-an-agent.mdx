@@ -13,12 +13,12 @@ This page explains how to give an AI agent access to Klav: connect an agent clie
 
 | Client | `klav client connect …` | Where Klav adds its MCP entry | Where the skills go |
 |---|---|---|---|
-| Claude Code | `claude-code` | `~/.claude.json`, through `claude mcp add` | `~/.claude/skills/{klav,klav-migrate}/` |
+| Claude Code | `claude-code` | `~/.claude.json`, through `claude mcp add` | `~/.claude/skills/{klav,klav-migrate,klav-setup}/` |
 | Claude Desktop (macOS) | `claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` | No skills folder: the rules come with the tools |
-| Codex | `codex` | `~/.codex/config.toml`, through `codex mcp add` when `codex` is installed | `~/.agents/skills/{klav,klav-migrate}/` |
-| Cursor | `cursor` | `~/.cursor/mcp.json` | `~/.agents/skills/{klav,klav-migrate}/` |
-| VS Code | `vscode` | `~/.copilot/mcp-config.json` | `~/.agents/skills/{klav,klav-migrate}/` |
-| Antigravity | `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills/{klav,klav-migrate}/` |
+| Codex | `codex` | `~/.codex/config.toml`, through `codex mcp add` when `codex` is installed | `~/.agents/skills/{klav,klav-migrate,klav-setup}/` |
+| Cursor | `cursor` | `~/.cursor/mcp.json` | `~/.agents/skills/{klav,klav-migrate,klav-setup}/` |
+| VS Code | `vscode` | `~/.copilot/mcp-config.json` | `~/.agents/skills/{klav,klav-migrate,klav-setup}/` |
+| Antigravity | `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills/{klav,klav-migrate,klav-setup}/` |
 
 Using **T3 Code**? T3 Code inherits MCP settings and skills from Claude Code, Codex and Cursor, and links Antigravity's skills folder (it isolates Antigravity's MCP config, so Antigravity threads in T3 Code use `klav agent …`).
 
@@ -30,7 +30,7 @@ It shows what it will change and asks before it writes. Then it:
 
 1. registers the client's agent, named after the client, and prints its six words;
 2. adds a `klav` entry to the client's MCP settings that runs `klav mcp --agent claude-code`, after copying the file to `client-backups/` in your Klav folder. It changes only that entry, and the entry never holds a key;
-3. installs Klav's skill in the client's skills folder.
+3. installs Klav's bundled skills in the client's skills folder.
 
 The agent gets nothing until you approve it. Approve it in the Mac app's Requests, on the iPhone, or in a terminal, after you compare the six words:
 
@@ -47,7 +47,7 @@ At a terminal it asks whether the words match the ones the agent showed; in a sc
 Restart the client if it was open, so it loads its MCP servers again.
 
 - `klav client list` shows, for each client, whether it is installed and connected. It changes nothing.
-- `klav client disconnect claude-code` removes Klav's entry and the skill. **The agent keeps its access:** to stop it, [pause or revoke it](/agents/pause-and-revoke/).
+- `klav client disconnect claude-code` removes Klav's entry and its bundled skills. **The agent keeps its access:** to stop it, [pause or revoke it](/agents/pause-and-revoke/).
 - `klav client restore claude-code` puts back the settings file from before Klav's last change.
 - An entry Klav didn't write is left alone unless you pass `--replace` or `--adopt`. Klav doesn't write a file it can't read, or one an organization manages.
 
@@ -130,17 +130,29 @@ Without MCP, `klav agent search [QUERY]` finds the same items, in the same order
 
 ## Klav's skills
 
-Klav bundles two skills inside the `klav` binary (`klav`, for day-to-day vault use, and `klav-migrate`, for moving a repository's `.env` and loose key files into Klav). Their versions always match your installed `klav`. `klav client connect` installs them; these commands manage them:
+Klav bundles three skills inside the `klav` binary: `klav` for day-to-day vault use, `klav-migrate` for moving a repository's `.env` and loose key files into Klav, and `klav-setup` for agent-guided onboarding (installing Klav, connecting the agent, importing passwords safely and setting up the repository). They travel inside your installed `klav`, so updating `klav` updates the skills it carries. `klav client connect` installs them; these commands manage them:
 
 ```sh
 klav skill status       # where they are installed, and whether each copy is up to date
 klav skill install      # into the folders of the clients installed here
 klav skill update       # replace Klav's older copies and install newly bundled skills
 klav skill uninstall
-klav skill show [name]  # print a bundled skill (`klav` or `klav-migrate`)
+klav skill show [name]  # print a bundled skill (`klav`, `klav-migrate` or `klav-setup`)
 ```
 
 Klav never overwrites a copy you edited, and never puts back a copy you removed. The Mac app offers the skills in the last step of "Set up this Mac", and keeps them up to date automatically when it starts.
+
+## Klav's rules in a repository
+
+`klav client rules` adds Klav's short agent rules to a repository's `AGENTS.md` or `CLAUDE.md` inside a marked `<!-- klav:start -->` … `<!-- klav:end -->` block:
+
+```sh
+klav client rules              # create or update the block
+klav client rules --dry-run    # show what it would do
+klav client rules --remove     # remove only Klav's marked block
+```
+
+The optional path may be the repository root or a folder inside it; Klav uses the nearest ancestor with a `.git` entry. Without `--file`, it uses an existing `AGENTS.md`, then an existing `CLAUDE.md`, and creates `AGENTS.md` when neither exists. `--file` can name `CLAUDE.md`, `AGENTS.md` or another instruction file inside the repository. The command is idempotent, preserves everything outside its markers, and refuses a path or link that leaves the repository.
 
 ## Next
 

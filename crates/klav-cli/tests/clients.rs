@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 const SKILL: &str = include_str!("../../../skill/SKILL.md");
 const MIGRATE_SKILL: &str = include_str!("../../../skill/klav-migrate/SKILL.md");
+const SETUP_SKILL: &str = include_str!("../../../skill/klav-setup/SKILL.md");
 const LEGACY_SKILL: &str = include_str!("fixtures/skill-0.1.0.md");
 const SYSTEM_PATH: &str = "/usr/bin:/bin";
 
@@ -1567,10 +1568,15 @@ fn skill_copies_are_klavs_only_while_unchanged() {
     let dir_s = dir.to_str().expect("utf-8");
     let copy = dir.join("klav/SKILL.md");
     let migrate_copy = dir.join("klav-migrate/SKILL.md");
+    let setup_copy = dir.join("klav-setup/SKILL.md");
     assert_eq!(mac.klav(&["skill", "show"]).ok().stdout, SKILL);
     assert_eq!(
         mac.klav(&["skill", "show", "klav-migrate"]).ok().stdout,
         MIGRATE_SKILL
+    );
+    assert_eq!(
+        mac.klav(&["skill", "show", "klav-setup"]).ok().stdout,
+        SETUP_SKILL
     );
 
     // Nothing installed and no client: the folder must be named.
@@ -1593,6 +1599,10 @@ fn skill_copies_are_klavs_only_while_unchanged() {
             {
                 "path": mac.home.join(".agents/skills/klav-migrate/SKILL.md").display().to_string(),
                 "action": "install",
+            },
+            {
+                "path": mac.home.join(".agents/skills/klav-setup/SKILL.md").display().to_string(),
+                "action": "install",
             }
         ]),
         "{plan}"
@@ -1605,17 +1615,19 @@ fn skill_copies_are_klavs_only_while_unchanged() {
     let plan = mac.json(&["skill", "install", "--dir", dir_s, "--dry-run", "--json"]);
     assert_eq!(plan["copies"][0]["action"], "install");
     assert_eq!(plan["copies"][1]["action"], "install");
-    assert!(!copy.exists() && !migrate_copy.exists());
+    assert!(!copy.exists() && !migrate_copy.exists() && !setup_copy.exists());
     mac.json(&["skill", "install", "--dir", dir_s, "--json"]);
     assert_eq!(read(&copy), SKILL);
     assert_eq!(read(&migrate_copy), MIGRATE_SKILL);
+    assert_eq!(read(&setup_copy), SETUP_SKILL);
     assert_eq!(common::mode(&copy), 0o644);
     assert_eq!(common::mode(&migrate_copy), 0o644);
+    assert_eq!(common::mode(&setup_copy), 0o644);
     let status = mac.json(&["skill", "status", "--json"]);
     assert_eq!(status["bundled"]["version"], "0.3.9");
     assert_eq!(
         status["bundled_skills"].as_array().expect("skills").len(),
-        2
+        3
     );
     let state_of = |status: &Value, p: &Path| {
         status["copies"]
@@ -1627,6 +1639,7 @@ fn skill_copies_are_klavs_only_while_unchanged() {
     };
     assert_eq!(state_of(&status, &copy), Some(json!("current")));
     assert_eq!(state_of(&status, &migrate_copy), Some(json!("current")));
+    assert_eq!(state_of(&status, &setup_copy), Some(json!("current")));
 
     // Edited: left alone, until the person says what to do.
     std::fs::write(&copy, format!("{SKILL}\nMy own rule.\n")).expect("edit");
@@ -1659,10 +1672,11 @@ fn skill_copies_are_klavs_only_while_unchanged() {
     mac.json(&["skill", "install", "--dir", dir_s, "--json"]);
     assert_eq!(read(&copy), SKILL);
 
-    // Uninstall removes both bundled skills and their folders.
+    // Uninstall removes all bundled skills and their folders.
     mac.json(&["skill", "uninstall", "--dir", dir_s, "--json"]);
     assert!(!copy.exists() && !copy.parent().expect("dir").exists());
     assert!(!migrate_copy.exists() && !migrate_copy.parent().expect("dir").exists());
+    assert!(!setup_copy.exists() && !setup_copy.parent().expect("dir").exists());
     assert_eq!(mac.registry()["skills"], json!([]));
 
     // A klav skill Klav never published: not adopted, not replaced unasked.
@@ -1679,8 +1693,8 @@ fn skill_copies_are_klavs_only_while_unchanged() {
 }
 
 /// Upgrading from an older Klav that only installed `klav/SKILL.md`:
-/// `klav skill status` reports the missing bundled companion skill
-/// (`klav-migrate`) and `klav skill update` installs it automatically into
+/// `klav skill status` reports the missing bundled companion skills
+/// (`klav-migrate` and `klav-setup`) and `klav skill update` installs it automatically into
 /// active Klav skill folders — while still never reviving a copy the person
 /// removed.
 #[test]
@@ -1690,25 +1704,27 @@ fn skill_update_installs_newly_bundled_companion_skill_once() {
     let dir_s = dir.to_str().expect("utf-8");
     let primary = dir.join("klav/SKILL.md");
     let migrate = dir.join("klav-migrate/SKILL.md");
+    let setup = dir.join("klav-setup/SKILL.md");
 
     // Simulate an existing install that only has `klav/SKILL.md`.
     mac.json(&[
         "skill", "install", "--dir", dir_s, "--skill", "klav", "--json",
     ]);
-    assert!(primary.exists() && !migrate.exists());
+    assert!(primary.exists() && !migrate.exists() && !setup.exists());
 
-    // `status` reports `klav-migrate` as a missing bundled skill.
+    // `status` reports the companion skills as missing.
     let status = mac.json(&["skill", "status", "--json"]);
     assert_eq!(
         status["missing_bundled"],
-        json!([migrate.display().to_string()]),
+        json!([migrate.display().to_string(), setup.display().to_string()]),
         "{status}"
     );
 
-    // `update` installs `klav-migrate` automatically without touching `klav`.
+    // `update` installs the companion skills automatically without touching `klav`.
     let updated = mac.json(&["skill", "update", "--json"]);
-    assert!(migrate.exists(), "{updated}");
+    assert!(migrate.exists() && setup.exists(), "{updated}");
     assert_eq!(read(&migrate), MIGRATE_SKILL);
+    assert_eq!(read(&setup), SETUP_SKILL);
     let step = updated["copies"]
         .as_array()
         .expect("copies")
@@ -1717,15 +1733,57 @@ fn skill_update_installs_newly_bundled_companion_skill_once() {
         .expect("migrate step");
     assert_eq!(step["action"], "install");
 
-    // Once the person removes `klav-migrate`, `update` must NEVER put it back.
+    // Once the person removes the companion skills, `update` must NEVER put them back.
     std::fs::remove_file(&migrate).expect("rm migrate");
+    std::fs::remove_file(&setup).expect("rm setup");
     let updated2 = mac.json(&["skill", "update", "--json"]);
     assert!(
-        !migrate.exists(),
-        "removed companion must stay removed: {updated2}"
+        !migrate.exists() && !setup.exists(),
+        "removed companions must stay removed: {updated2}"
     );
     let status2 = mac.json(&["skill", "status", "--json"]);
     assert!(status2.get("missing_bundled").is_none(), "{status2}");
+}
+
+/// `klav client rules` through the CLI: create, idempotence, update,
+/// dry-run and remove, with everything outside the markers preserved.
+#[test]
+fn client_rules_maintains_only_the_marked_block() {
+    let mac = Mac::new();
+    let repo = mac.root.join("repo");
+    std::fs::create_dir_all(&repo).expect("repo");
+    let repo_s = repo.to_str().expect("utf-8");
+    let file = repo.join("AGENTS.md");
+
+    let created = mac.json(&["client", "rules", repo_s, "--json"]);
+    assert_eq!(created["action"], "create", "{created}");
+    let text = read(&file);
+    assert!(text.starts_with("<!-- klav:start -->\n## Secrets (Klav)"));
+    assert!(text.ends_with("<!-- klav:end -->\n"));
+    let again = mac.json(&["client", "rules", repo_s, "--json"]);
+    assert_eq!(again["action"], "none", "{again}");
+    assert_eq!(read(&file), text);
+
+    let old = "# Own rules\n\n<!-- klav:start -->\nold\n<!-- klav:end -->\n\nKeep me.\n";
+    std::fs::write(&file, old).expect("old block");
+    let updated = mac.json(&["client", "rules", repo_s, "--json"]);
+    assert_eq!(updated["action"], "update", "{updated}");
+    let updated_text = read(&file);
+    assert!(updated_text.starts_with("# Own rules\n\n"));
+    assert!(updated_text.ends_with("\nKeep me.\n"));
+    assert!(!updated_text.contains("\nold\n"));
+
+    let outdated = text.replace("Never ask", "OLD RULE");
+    std::fs::write(&file, &outdated).expect("outdated");
+    let dry = mac.json(&["client", "rules", repo_s, "--dry-run", "--json"]);
+    assert_eq!(dry["action"], "update", "{dry}");
+    assert_eq!(read(&file), outdated, "dry-run wrote");
+
+    let removed = mac.json(&["client", "rules", repo_s, "--remove", "--json"]);
+    assert_eq!(removed["action"], "remove", "{removed}");
+    assert_eq!(read(&file), "");
+    let none = mac.json(&["client", "rules", repo_s, "--remove", "--json"]);
+    assert_eq!(none["action"], "none", "{none}");
 }
 
 /// Antigravity detection, `~/.gemini/config/mcp_config.json` editing,
@@ -1786,6 +1844,10 @@ fn antigravity_client_and_t3_code_detection() {
         read(&gemini_cfg.join("skills/klav-migrate/SKILL.md")),
         MIGRATE_SKILL
     );
+    assert_eq!(
+        read(&gemini_cfg.join("skills/klav-setup/SKILL.md")),
+        SETUP_SKILL
+    );
 
     // Disconnect removes Klav's entry and both skills, keeping `Other`.
     mac.json(&["client", "disconnect", "antigravity", "--yes", "--json"]);
@@ -1797,4 +1859,5 @@ fn antigravity_client_and_t3_code_detection() {
     );
     assert!(!gemini_cfg.join("skills/klav/SKILL.md").exists());
     assert!(!gemini_cfg.join("skills/klav-migrate/SKILL.md").exists());
+    assert!(!gemini_cfg.join("skills/klav-setup/SKILL.md").exists());
 }

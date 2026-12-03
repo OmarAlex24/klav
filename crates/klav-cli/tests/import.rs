@@ -69,14 +69,31 @@ fn imports_merge_and_keep_every_password() {
     assert_eq!(preview["totals"]["new"], 5, "{}", dry.stdout);
     // The shop's passkey comes with its key: none is left out.
     assert_eq!(preview["passkeys"], 0);
-    let shop = preview["rows"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .find(|r| r["title"] == "Passkey Shop")
-        .expect("the shop's row");
-    assert_eq!(shop["changes"], serde_json::json!(["passkey_added"]));
-    assert_eq!(preview["vault"], "Personal");
+    // An agent may read `--dry-run --json`: it carries counts, format names
+    // and non-secret warnings only — never rows, titles, vault names or file names.
+    for key in preview.as_object().expect("preview").keys() {
+        assert!(
+            matches!(key.as_str(), "sources" | "totals" | "passkeys" | "missing"),
+            "unexpected dry-run key {key}"
+        );
+    }
+    let source_keys: Vec<_> = preview["sources"][0]
+        .as_object()
+        .expect("source")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for key in source_keys {
+        assert!(
+            matches!(
+                key,
+                "format" | "items" | "skipped" | "notes" | "more_remarks" | "passkeys"
+            ),
+            "unexpected source key {key}"
+        );
+    }
+    assert_eq!(preview["sources"][0]["format"], "Bitwarden");
+    assert_eq!(preview["sources"][0]["items"], 5);
     let ls = device.unlocked(&["--no-daemon", "item", "ls"], "").ok();
     assert!(!ls.stdout.contains("GitHub"), "{}", ls.stdout);
 
@@ -199,6 +216,72 @@ fn imports_merge_and_keep_every_password() {
     assert_ne!(bad.code, 0);
     assert!(bad.stderr.contains("chrome.csv"), "{}", bad.stderr);
     drop(server);
+}
+
+/// An agent may preview counts, but applying a plain-text export is
+/// human-only. The JSON preview is strict: no password, TOTP seed, card
+/// number, note, title, user name, vault or file name leaves the importer.
+#[test]
+fn agents_can_only_preview_an_import() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let device = Device::new(root.path(), "home");
+    device.signup(&server, "import-agent@example.com");
+    let agent = |cmd: &mut std::process::Command| {
+        cmd.env("KLAV_AGENT", "claude-code");
+    };
+
+    let refused = device.run_in_with(
+        None,
+        &[
+            "--password-stdin",
+            "--no-daemon",
+            "import",
+            &sample("bitwarden.json"),
+        ],
+        &format!("{}\n", common::PASSWORD),
+        agent,
+    );
+    assert_eq!(refused.code, 3, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("human-only")
+            && refused.stderr.contains("--dry-run --json")
+            && refused.stderr.contains("their own terminal"),
+        "{}",
+        refused.stderr
+    );
+    no_values(&refused.stdout);
+    no_values(&refused.stderr);
+
+    let preview_out = device
+        .run_in_with(
+            None,
+            &[
+                "--password-stdin",
+                "--no-daemon",
+                "import",
+                &sample("bitwarden.json"),
+                "--dry-run",
+                "--json",
+            ],
+            &format!("{}\n", common::PASSWORD),
+            agent,
+        )
+        .ok();
+    no_values(&preview_out.stdout);
+    no_values(&preview_out.stderr);
+    let preview = &json(&preview_out.stdout)["preview"];
+    assert_eq!(preview["totals"]["new"], 5, "{}", preview_out.stdout);
+    assert_eq!(preview["sources"][0]["format"], "Bitwarden");
+    assert_eq!(preview["sources"][0]["items"], 5);
+    for row_key in ["rows", "vault", "project", "file", "name"] {
+        assert!(
+            preview.get(row_key).is_none(),
+            "{row_key} leaked into dry-run JSON: {preview}"
+        );
+    }
+    let ls = device.unlocked(&["--no-daemon", "item", "ls"], "").ok();
+    assert!(!ls.stdout.contains("GitHub"), "{}", ls.stdout);
 }
 
 /// The passkey Bitwarden exported signs in Klav: `klavd` answers a sign-in

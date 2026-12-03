@@ -41,6 +41,7 @@ pub(crate) async fn client_cmd(ctx: &mut Ctx, cmd: ClientCommand) -> CliResult<(
         }
         ClientCommand::Disconnect(args) => disconnect(ctx, &args),
         ClientCommand::Restore(args) => restore(ctx, &args),
+        ClientCommand::Rules(args) => super::client_rules::rules_cmd(&args),
     }
 }
 

@@ -122,10 +122,11 @@ An agent has its own identity and a grant you approve: a set of projects and a p
 
 ### Connect an agent
 
-- **Agent clients:** Claude Code, Claude Desktop, Codex, Cursor and VS Code. `klav client connect <client>` adds Klav's MCP entry to the client's settings (with a backup), installs the skill and registers the agent. `klav client list|disconnect|restore` manage it. [cli.md](cli.md#conectar-un-cliente-de-agentes-klav-client)
+- **Agent clients:** Claude Code, Claude Desktop, Codex, Cursor and VS Code. `klav client connect <client>` adds Klav's MCP entry to the client's settings (with a backup), installs Klav's bundled skills and registers the agent. `klav client list|disconnect|restore` manage it. [cli.md](cli.md#conectar-un-cliente-de-agentes-klav-client)
 - **Any other runtime:** `klav agent register --name <name>`.
 - **Six words:** the agent prints six pairing words, and you compare them when you approve. Approve with `klav agent approve`, in the Mac app (Requests) or on the iPhone.
-- **The skill:** `klav skill status|install|update|uninstall|show`. An edited copy is never overwritten. The Mac app installs it from "Set up this Mac" and keeps it up to date.
+- **The skills:** `klav`, `klav-migrate` and `klav-setup` are bundled; `klav skill status|install|update|uninstall|show` manages them. An edited copy is never overwritten. The Mac app installs them from "Set up this Mac" and keeps them up to date.
+- **Repository rules:** `klav client rules` adds, updates or removes Klav's marked agent-rules block in a repository's `AGENTS.md` or `CLAUDE.md`.
 - **Mac app:** Development › Clients connects or disconnects a client, with a summary of the change before it writes.
 
 ### The tools an agent uses

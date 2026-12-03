@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use crate::backend::ImportFile;
 use crate::cli::ImportArgs;
 use crate::context::Ctx;
-use crate::error::{CliError, CliResult, usage};
+use crate::error::{CliError, CliResult, EXIT_SECURITY, usage};
 use crate::output;
 
 /// The longest file read (a `.1pux` with attachments can be large).
@@ -194,7 +194,55 @@ fn print_result(done: &ImportResult) {
     }
 }
 
+/// JSON of `--dry-run --json`: counts, format names and non-secret
+/// warnings only. File names, rows, titles, user names, sites and every
+/// value stay out, because an agent may read this output.
+fn dry_run_json(preview: &ImportPreview) -> serde_json::Value {
+    let sources: Vec<_> = preview
+        .sources
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "format": s.format.name(),
+                "items": s.items,
+                "skipped": s.skipped,
+                "notes": s.notes,
+                "more_remarks": s.more_remarks,
+                "passkeys": s.passkeys,
+            })
+        })
+        .collect();
+    let missing: Vec<_> = preview
+        .missing
+        .iter()
+        .map(|m| serde_json::json!({ "size": m.size, "missing": m.missing }))
+        .collect();
+    serde_json::json!({
+        "preview": {
+            "sources": sources,
+            "totals": preview.totals,
+            "passkeys": preview.passkeys,
+            "missing": missing,
+        }
+    })
+}
+
+/// Importing a plain-text export writes the vault and is a human-only
+/// action. Agents may preview counts with `--dry-run --json`, but must not
+/// read the export or apply it.
+fn refuse_agent_import() -> CliError {
+    CliError::Coded {
+        code: EXIT_SECURITY,
+        error: Some("klav_import_human_only".into()),
+        message: "importing a plain-text password export is a human-only action; an agent may only run `klav import <file> --dry-run --json` to preview counts and warnings without values".into(),
+        next: Some("the person runs `klav import <file>` in their own terminal, or imports in the Klav app; never paste or read the export in chat".into()),
+    }
+}
+
 pub(crate) async fn import_cmd(ctx: &mut Ctx, args: ImportArgs) -> CliResult<()> {
+    if !args.dry_run && std::env::var_os("KLAV_AGENT").is_some() {
+        return Err(refuse_agent_import());
+    }
     let from = args
         .from
         .as_deref()
@@ -218,7 +266,7 @@ pub(crate) async fn import_cmd(ctx: &mut Ctx, args: ImportArgs) -> CliResult<()>
     if args.dry_run {
         backend.import_cancel(&pending).await?;
         if args.json {
-            return output::json(&serde_json::json!({ "preview": preview }));
+            return output::json(&dry_run_json(&preview));
         }
         print_preview(&preview);
         output::info("Nothing imported (--dry-run).");
