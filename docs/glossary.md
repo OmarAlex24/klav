@@ -28,6 +28,10 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | gestor de contraseñas | password manager | |
 | cifrado de extremo a extremo | end-to-end encrypted (adj.), end-to-end encryption (n.) | site (`apps/web`) |
 | *zero-knowledge* | zero-knowledge | |
+| Klav Cloud | Klav Cloud | Never translated. The hosted service as a whole (the plan, the account), made of Klav Cloud Sync and Klav Cloud Sentinel ([ADR 0055](decisiones/0055-vault-and-sentinel-architecture.md) §1.3). Alone it never names one of the two |
+| Sincronización de Klav Cloud | Klav Cloud Sync | ADR 0055 §1.3; UI on the Mac's map. `klav-server` at `api.klav.dev`: zero-knowledge, it stores and relays ciphertext only |
+| Klav Cloud Sentinel | Klav Cloud Sentinel | ADR 0055 §1.2, §1.3; ADR 0051. Never translated. The UI name of Klav Cloud's hosted proxy: `klav-proxy` in a hardware-attested AWS Nitro Enclave. Formerly "Klav Cloud" or "Klav Cloud's proxy" in the apps. Code keeps `proxy.mode = "klav"`, `HostedProxyInfo`, `klav proxy cloud` and the `klav-cloud-proxy` agent |
+| Sentinel | Sentinel | ADR 0055 §1.2. Never translated. The only layer outside the person's devices that decrypts a shared credential, in flight, to use it for them: Klav Cloud Sentinel or a self-hosted `klav-proxy`. It gets only the items shared with it, one by one. In code and the CLI it is the credential proxy (`klav-proxy`, `proxy.mode`) |
 | cuenta | account | UI "Account" |
 | correo (electrónico) | email | UI "Email" (iOS `SignInView.swift`); "email" in running text, not "e-mail". The emergency kit prints `E-mail:`, quoted as is |
 | contraseña maestra | master password | UI "Master password"; lowercase in running text |
@@ -69,7 +73,7 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 
 | Spanish | English | Source / note |
 |---|---|---|
-| bóveda | vault | UI "Your vault" |
+| bóveda | vault | UI "Your vault". Also the layer of [ADR 0055](decisiones/0055-vault-and-sentinel-architecture.md) §1.1, "the Vault": everything the person keeps, end-to-end encrypted on their own devices (`klavd`, Mac, iPhone, extension), as opposed to Sentinel. There is one vault per account in that sense; "a vault" (Personal, Work) is still a container of projects |
 | proyecto | project | UI "Choose a project" |
 | referencia | reference | `klav://vault/project/item[/field]`, an item's address; Docs site, Reference › Glossary |
 | proyecto de sistema | system project | code `system_project_id` |
@@ -168,7 +172,7 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | cliente de agentes | agent client | ADR 0033; `klav client`. Claude Code, Claude Desktop, Codex, Cursor, VS Code |
 | ampliar / reducir (un grant) | widen / narrow | ADR 0033, amendment of 2026-11-10 (F3). Widening asks for presence; narrowing does not (P8) |
 | presencia | presence | ADR 0014 §5.4. Touch ID, Face ID or the master password; code `confirm`, `password` |
-| Cambiar permisos… | Change permissions… | UI (Mac app, Development › Agents; `AgentPage.swift`), ADR 0033 amendment of 2026-11-10 (F5) |
+| Cambiar permisos… | Change permissions… | UI (Mac app, Agents › an agent's page; `AgentPage.swift`), ADR 0033 amendment of 2026-11-10 (F5) |
 | Revocado. Faltan llaves por cambiar | Revoked. Keys left to change | UI (planned), ADR 0033 amendment of 2026-11-10 (F2); `agent_revocations` |
 | cambio de llaves | key change | ADR 0033 amendment of 2026-11-10 (F2): the projects' keys a revocation or a narrowing changes, one per step; `rotation_step`, `revocations.bin` (spec §12.2) |
 | Terminar (una rotación) | Finish | UI (Mac app, the agent's page; `AgentPage.swift`), ADR 0033 amendment of 2026-11-10 (F2) |
@@ -199,8 +203,8 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 |---|---|---|
 | sandbox | sandbox | ADR 0036. A disposable VM or container where an agent works (Boat) |
 | proxy de credenciales | credential proxy | ADR 0036 §1; `klav-proxy`. UI "Credential proxy" (planned) |
-| proxy propio / proxy atestado | your own proxy / attested proxy | ADR 0036 §1, §12; `proxy.mode = own`. The attested proxy is Klav Cloud's hosted proxy of ADR 0051 (`proxy.mode = "klav"`; live for invited beta accounts since `v0.11.0`): `klav-proxy` in an AWS Nitro Enclave that a device verifies before it wraps anything for it. UI "Klav Cloud" (the row in the apps; the column of the table on klav.dev). Not in the public glossary yet |
-| proxy alojado (de Klav Cloud) | (Klav Cloud's) hosted proxy | ADR 0051. Same thing as the attested proxy; "hosted" says who runs it, "attested" why it can be trusted. Not in the public glossary yet |
+| proxy propio / proxy atestado | your own proxy / attested proxy | ADR 0036 §1, §12; `proxy.mode = own`. The attested proxy is Klav Cloud's hosted proxy of ADR 0051 (`proxy.mode = "klav"`; live for invited beta accounts since `v0.11.0`): `klav-proxy` in an AWS Nitro Enclave that a device verifies before it wraps anything for it. UI "Klav Cloud Sentinel" in the apps since ADR 0055 (formerly "Klav Cloud"; the column of the table on klav.dev still says "Klav Cloud") |
+| proxy alojado (de Klav Cloud) | (Klav Cloud's) hosted proxy | ADR 0051. Same thing as the attested proxy; "hosted" says who runs it, "attested" why it can be trusted. In the UI, Klav Cloud Sentinel (ADR 0055) |
 | manifiesto del enclave | enclave manifest | ADR 0051 §2.4, spec §15.5: the Klav Enclave Transparency Manifest, a signed list of the enclave images the release authority accepts (`current`, `draining`, `revoked`), with a `seq` watermark and a 30-day expiry; `klav/v1/sig/enclave-manifest`. Not in the public glossary until built |
 | autoridad de publicación | release authority | ADR 0051 §2.1, §11.5: whoever holds the key that signs the enclave manifest (today, Omar), with an offline backup key; both public halves pinned in `klav-core`. Not in the public glossary until built |
 | PCR | PCR | AWS Nitro Enclaves: a Platform Configuration Register, a 48-byte SHA-384 measurement in the attestation document. PCR0 is the image, PCR1 the kernel, PCR2 the application, PCR3 the parent instance's IAM role. All zeros means a debug-mode enclave. Never translated |
@@ -211,7 +215,7 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | imagen `genesis` / imagen `join` | genesis image / join image | ADR 0051 §18: the two enclave images built from each commit. `genesis` makes a new seed and is started by hand; `join` takes the seed from the enclave in service and is the one `klav-enclave.service` starts |
 | reenviador | forwarder | `klav-forward`, inside the sandbox: claims it over the pinned channel and relays `127.0.0.1` to the proxy (ADR 0036 §5, api.md §8.11) |
 | emisor | issuer | ADR 0036 §4. The program or agent that starts sandboxes; `klav proxy issuer add`. Listed in the proxy's grant (`issuers`); its own grant names the proxy (`sandbox`) |
-| Infraestructura (grupo) | Infrastructure (group) | Mac app UI, Development › Agents: the group of active credential proxies and sandbox issuers, apart from the CLI agents and MCP clients («Agentes»). They are still agents of the account (ADR 0002, 0033, 0036). A UI label, not a product term |
+| Infraestructura (grupo) | Infrastructure (group) | Mac app UI, Agents › Agents: the group of active credential proxies and sandbox issuers, apart from the CLI agents and MCP clients («Agentes»). They are still agents of the account (ADR 0002, 0033, 0036). A UI label, not a product term |
 | grant de emisores / `v: 3` | issuer grant / version 3 grant | Spec §13.4; `GrantPayload` `v: 3`, only with `issuers` or `sandbox` |
 | paquete del sandbox | sandbox package | `ksb1_…`, ADR 0036 §4. Not the ADR 0029 «paquete» |
 | huella fijada del proxy | proxy pin | Spec §13.10. SHA-256 of the SPKI of the proxy identity's Ed25519 key; what the forwarder pins |
@@ -392,7 +396,13 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | ítem de inicio / «Abrir Klav al iniciar sesión» | login item / "Open Klav at login" | UI "Login Items & Extensions" (System Settings › General, the pane's name since macOS 15), "Open Klav at login"; `SMAppService`. Klav has two: `klavd`'s LaunchAgent (the background service) and, when that switch is on, the app itself (`SMAppService.mainApp`) |
 | extensión de desarrollo | development extension | UI "Development extension"; the build loaded unpacked, allowed with `klav extension install-host --dev` |
 | cargar sin empaquetar | load unpacked | Chrome's "Load unpacked"; Firefox calls it a temporary add-on |
-| Desarrollo (sección de la app de Mac) | Development | UI; ADR 0033 E1 |
+| Desarrollo (sección de la app de Mac) | Development | UI; ADR 0033 E1. Since ADR 0055 §3.1, a sidebar group with "Keys & environments" and the repositories, shown when relevant |
+| Llaves y entornos | Keys & environments | UI, Mac sidebar (ADR 0055 §3.1): one row for API keys, databases, environments and SSH keys, with a tab per kind |
+| Agentes (grupo de la barra lateral) | Agents (sidebar group) | UI, Mac sidebar (ADR 0055 §3.1): Agents, Sentinel and Activity, shown when relevant |
+| Conectar apps | Connect apps | UI, Mac app, Agents › Connect apps (ADR 0055 §3.2): the agent clients with Klav's MCP entry and the skill; formerly Development › Clients |
+| Proxy y emisores | Proxy & issuers | UI, Mac app, Sentinel › Proxy & issuers (ADR 0055 §3.2): the account's proxy, Klav Cloud Sentinel, the shared credentials, this Mac's proxy and the sandbox issuers |
+| Más (barra lateral) | More | UI, Mac sidebar (ADR 0055 §3.1): folds cards, secure notes, addresses and files |
+| «Mostrar las secciones de desarrollo y de agentes» | "Show developer & agent sections" | UI, Settings › This Mac (ADR 0055 §3.1). Local to the Mac (`KlavDeveloperMode`), off by default, and it only adds rows. Not the "Development" switch of ADR 0032 §7 |
 | sitio web | website | `apps/web`, klav.dev |
 | sitio de documentación / docs públicos | docs site, public docs | `apps/docs`; ADR 0039. Not "the website", which is `apps/web` |
 | Nimbus | Nimbus | The docs site's framework (`@cloudflare/nimbus-docs`, scaffolder `@cloudflare/create-nimbus-docs`); ADR 0039. Never translated |
@@ -470,7 +480,7 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | ronda de seguridad | security round | ADR 0030 |
 | ronda de consolidación | consolidation round | roadmap, Omar's decision of 2026-11-10 |
 | mapa de funciones | feature map | roadmap; `docs/features.md` |
-| mapa (de Desarrollo) | map | The Mac app's Development › Map and the «List \| Map» toggle in Sandboxes and MCP servers (docs/macos.md §13): where the vault's credentials are held and what uses them. UI «Mapa» |
+| mapa (de Sentinel) | map | The Mac app's Sentinel › Map (Development › Map before ADR 0055) and the «List \| Map» toggle in Sandboxes and MCP servers (docs/macos.md §13): where the vault's credentials are held and what uses them. UI «Mapa» |
 | superficie | surface | `docs/features.md`: where a capability lives (CLI, `klavd`, extension, iOS app, Mac app, `klav mcp`, SDK, skill) |
 | ola (de traducción) | wave | ADR 0031 |
 | *ruleset* (de `main`) | ruleset | ADR 0031 §6, ADR 0040. GitHub's rules on a branch: PR required, required checks, merge method |
