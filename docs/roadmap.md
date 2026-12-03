@@ -621,7 +621,7 @@ Omar lo aceptó el 2026-12-02 con la opción recomendada en cada pregunta: un ti
 - [x] Capa 1 (`klav-core`, vectores y especificación): `ItemKind::Database`, su plantilla, `model::database`, `EnvLinkProposal` y `EnvLinkDecision`, T312–T317 (#109)
 - [x] Capa 2 (`klav-client`, `klav-daemon`, `klav-sdk` y `klav-import`): cumplir con auto-parseo y `env_link` atómico con presencia, `klav proxy pg` desde un elemento `database`, y la categoría `102` de 1Password (#110)
 - [x] Capa 3 (`klav-cli`, `klav mcp`, `klav-forward` y la skill): `klav item add database --from-url`, `request_secret` con `kind: "database"` y `env_link`, instrucciones para agentes (#111)
-- [ ] Capa 4 (`klav-ffi`, Mac e iOS): filtro, editor con auto-parseo al pegar y la tarjeta con `env_link`
+- [x] Capa 4 (`klav-ffi`, Mac e iOS): filtro, editor con auto-parseo al pegar y la tarjeta con `env_link` (#113)
 - [x] Capa 5 (extensión y documentación): pestaña «Bases de datos», nombres de campos y tipo en inglés y español, nunca en el autollenado (T313), y en la tarjeta de solicitud de secreto el `env_link` con entorno y variable editables, desmarcado con aviso en un entorno protegido (T314), marcado en uno sin proteger solo en el proyecto propuesto y recalculado al cambiar de proyecto; página de la extensión en `apps/docs`
 
 ### Agentes personales en la nube (idea de Omar, sin ADR)
