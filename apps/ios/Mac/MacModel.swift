@@ -349,6 +349,21 @@ final class MacModel: ObservableObject, RequestsModel {
     /// What the lock screen's master password opens (ADR 0041 §2.4), read
     /// on the held connection the password goes to. `nil` with the gate off.
     @Published private(set) var unlockQuestion: UnlockQuestionInfo?
+    /// The presence setting as this app last read or set it (ADR 0041): read
+    /// once per unlock and again with every `presenceSetting()`; nil while
+    /// locked, with the gate off, or before the first read lands.
+    @Published private(set) var presenceWindowSetting: PresenceSetting?
+    /// Until when this app's own connection reads unprotected values with
+    /// no question, as far as the app can be sure (`.distantFuture`: until
+    /// Klav locks); nil when it can't. Only an unlock of its own (Q-N1) or
+    /// a value it asked for and got opens it, and never past what `klavd`
+    /// grants: under «5 minutes», `CodeLife.fiveMinutes`. Live one-time
+    /// codes show only while it is open (`canShowLiveCodes`).
+    @Published private(set) var presenceWindowUntil: Date?
+    /// When the window last opened, kept for `CodeLife.klavdWindow`: `klavd`
+    /// doesn't move a 5-minute window on the reads it covers, so a value
+    /// got before then may have asked nothing, and opens nothing.
+    @Published private(set) var presenceWindowOpenedAt: Date?
     /// The app menu's «Uninstall Klav from this Mac…» opens its sheet.
     @Published var uninstalling = false
     /// What Activity shows when «Open in the log» opened it.
@@ -484,6 +499,13 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Signs in or creates the account in this process (ADR 0027 §3).
     let accounts: AccountMaker
     private var timer: Timer?
+    /// An unlock of this app's own that opened its window, waiting for the
+    /// setting to say how long it lasts.
+    private var unlockedHereAt: Date?
+    /// Ends the window at its time, then forgets when it opened.
+    private var presenceWindowEnd: Task<Void, Never>?
+    /// When a live code last read the setting again (`liveCode`).
+    private var presenceSettingCheckedAt = Date.distantPast
     private var lastRevision: UInt64?
     private var lastRequests = Date.distantPast
     /// The requests already notified, kept across launches (never in the
@@ -687,6 +709,9 @@ final class MacModel: ObservableObject, RequestsModel {
                 // Also when klavd was already unlocked (by the CLI, the
                 // extension) as the app started: no unlock here ever runs.
                 askForNotifications()
+                // How long one confirmation lasts, for the live codes. No
+                // window yet: only an unlock here or a confirmation opens it.
+                if info.presenceGate { loadPresenceWindowSetting() }
             }
         }
         if lastRevision != info.revision {
@@ -845,6 +870,7 @@ final class MacModel: ObservableObject, RequestsModel {
         projectCounts = [:]
         quickCodes = []
         vaultProblem = nil
+        forgetPresenceWindow()
     }
 
     /// The pending agents «Requests» shows, counts and notifies.
@@ -900,7 +926,7 @@ final class MacModel: ObservableObject, RequestsModel {
         defer { unlocking = false }
         let shown = unlockQuestion.flatMap { $0.gate ? $0.lasts?.window : nil }
         let outcome = try await run { try $0.unlock(password: password, shown: shown) }
-        opened(outcome, typed: true)
+        opened(outcome, typed: true, shown: shown)
     }
 
     /// Reads what the lock screen's password opens, with the gate on. It
@@ -913,8 +939,17 @@ final class MacModel: ObservableObject, RequestsModel {
         unlockQuestion = try? await run { try $0.unlockQuestion() }
     }
 
-    private func opened(_ outcome: UnlockOutcome, typed: Bool) {
+    /// `shown`: what a typed password's question said it opens.
+    private func opened(_ outcome: UnlockOutcome, typed: Bool, shown: PresenceSetting? = nil) {
         unlockQuestion = nil
+        // The window this unlock opened for the app's own connection (ADR
+        // 0041 §2.4): none when it found Klav already unlocked and nothing
+        // was typed (Q-N1), and none for a typed password whose question
+        // said none, since `klavd` opens only what it said.
+        if typed ? shown != nil : !outcome.alreadyUnlocked {
+            unlockedHereAt = Date()
+            loadPresenceWindowSetting()
+        }
         var said: [String] = []
         if outcome.alreadyUnlocked {
             // ADR 0041 Q-N1.
@@ -1098,9 +1133,14 @@ final class MacModel: ObservableObject, RequestsModel {
         }
     }
 
-    /// The presence setting, read again whenever Settings shows it.
+    /// The presence setting, read again whenever Settings shows it. The
+    /// model's `presenceWindowSetting` follows every read.
     func presenceSetting() async throws -> PresenceSetting {
-        try await run { try $0.presenceWindow() }
+        let epoch = vaultEpoch
+        let setting = try await run { try $0.presenceWindow() }
+        // Locked meanwhile: what it read is no longer this unlock's.
+        if epoch == vaultEpoch { notePresenceSetting(setting) }
+        return setting
     }
 
     /// Changes the presence setting: tightening asks nothing, loosening asks
@@ -1108,7 +1148,139 @@ final class MacModel: ObservableObject, RequestsModel {
     func setPresenceSetting(_ setting: PresenceSetting, done: @escaping @MainActor (PresenceSetting) -> Void) async throws {
         try await withPresenceResult(PresenceWords.loosening(setting), host: .settings) { engine, password in
             try engine.setPresenceWindow(window: setting, password: password)
-        } done: { done($0) }
+        } done: { [weak self] now in
+            self?.notePresenceSetting(now)
+            done(now)
+        }
+    }
+
+    // MARK: Presence window (live one-time codes)
+
+    /// One-time codes may keep themselves current with no question: the
+    /// gate is off, or this app's window is open (ADR 0041).
+    func canShowLiveCodes(at now: Date = Date()) -> Bool {
+        info?.presenceGate != true || presenceWindowUntil.map { $0 > now } == true
+    }
+
+    /// An item's code waits for «Show»: a protected item's always (Touch
+    /// ID every time, ADR 0032 §3.1), any other while the window is closed.
+    func codeOnDemand(protectedBy: [String], at now: Date = Date()) -> Bool {
+        !protectedBy.isEmpty || !canShowLiveCodes(at: now)
+    }
+
+    /// A value of an unprotected item came through the gate on this app's
+    /// connection: Touch ID or the master password confirmed it, so the
+    /// window is open for as long as the setting says. An open window
+    /// stays as it is, and within `CodeLife.klavdWindow` of the last
+    /// opening the value may have asked nothing, so it opens nothing.
+    func notePresenceConfirmed(at now: Date = Date()) {
+        guard presenceWindowUntil.map({ $0 <= now }) ?? true, presenceWindowSettled(at: now) else { return }
+        openPresenceWindow(at: now)
+    }
+
+    /// No value got now can be one `klavd`'s last window covered.
+    func presenceWindowSettled(at now: Date = Date()) -> Bool {
+        presenceWindowOpenedAt.map { now.timeIntervalSince($0) > CodeLife.klavdWindow } ?? true
+    }
+
+    /// Live codes wait for the next confirmation.
+    func clearPresenceWindow() {
+        if presenceWindowUntil != nil { presenceWindowUntil = nil }
+    }
+
+    /// «Show live codes»: one code through the gate (Touch ID or the master
+    /// password, once), and the window it opens shows every unprotected
+    /// code live. Under «Ask every time» it asks nothing: no window opens.
+    func unlockLiveCodes(firstItemId id: String) async throws {
+        if presenceWindowSetting == nil { _ = try await presenceSetting() }
+        guard presenceWindowSetting != .always else { return }
+        _ = try await value({ try $0.totp(id: id) },
+                            withPassword: { try $0.totpWithPassword(id: id, password: $1) })
+        notePresenceConfirmed()
+    }
+
+    /// A one-time code while the window is open, never a question of its
+    /// own: refused past the window and under «Ask every time» (read again
+    /// first, at most every 2 s: set elsewhere, it drops the held
+    /// connection), and any refusal from `klavd` closes the window, so
+    /// nothing goes on asking.
+    func liveCode(id: String) async throws -> TotpInfo {
+        guard canShowLiveCodes() else { throw CancellationError() }
+        let gated = info?.presenceGate == true
+        if gated, Date().timeIntervalSince(presenceSettingCheckedAt) >= 2 {
+            presenceSettingCheckedAt = Date()
+            _ = try await presenceSetting()
+            guard canShowLiveCodes() else { throw CancellationError() }
+        }
+        do {
+            return try await run { try $0.totp(id: id) }
+        } catch let error as KlavError {
+            switch error {
+            case .NotFound, .Invalid:
+                // No code: the row stops asking.
+                break
+            case .PresenceRequired:
+                // Without Touch ID: the window is closed. The ask goes off
+                // the held connection, and the next confirmation opens one.
+                let engine = engine
+                await Task.detached { engine.presenceCancel() }.value
+                clearPresenceWindow()
+                presenceWindowOpenedAt = nil
+                throw CancellationError()
+            default:
+                // Touch ID refused, a prompt already open, Klav locked: the
+                // window can't be trusted.
+                if gated { clearPresenceWindow() }
+            }
+            throw error
+        }
+    }
+
+    private func loadPresenceWindowSetting() {
+        Task { _ = try? await presenceSetting() }
+    }
+
+    /// What `klavd` said the setting is. Tighter than before, it applies at
+    /// once (§2.4), and the window closes; looser, it opens none.
+    private func notePresenceSetting(_ setting: PresenceSetting) {
+        if let known = presenceWindowSetting, setting.reach < known.reach { clearPresenceWindow() }
+        if presenceWindowSetting != setting { presenceWindowSetting = setting }
+        if let at = unlockedHereAt {
+            unlockedHereAt = nil
+            openPresenceWindow(at: at)
+        }
+    }
+
+    /// Opens the window from `now`, for as long as the setting lets one
+    /// confirmation last; ends it at its time, then forgets when it opened.
+    private func openPresenceWindow(at now: Date) {
+        guard let life = CodeLife.liveFor(presenceWindowSetting) else { return }
+        let until = life == .infinity ? Date.distantFuture : now.addingTimeInterval(life)
+        presenceWindowUntil = until
+        presenceWindowOpenedAt = now
+        presenceWindowEnd?.cancel()
+        presenceWindowEnd = Task { [weak self] in
+            if until != .distantFuture {
+                try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                guard !Task.isCancelled else { return }
+                if self?.presenceWindowUntil == until { self?.presenceWindowUntil = nil }
+            }
+            let settled = now.addingTimeInterval(CodeLife.klavdWindow).timeIntervalSinceNow
+            try? await Task.sleep(for: .seconds(max(0, settled)))
+            guard !Task.isCancelled else { return }
+            if self?.presenceWindowOpenedAt == now { self?.presenceWindowOpenedAt = nil }
+        }
+    }
+
+    /// Locked or signed out: `klavd` dropped every window, and the setting
+    /// can't be read until the next unlock.
+    private func forgetPresenceWindow() {
+        presenceWindowEnd?.cancel()
+        presenceWindowEnd = nil
+        unlockedHereAt = nil
+        clearPresenceWindow()
+        if presenceWindowOpenedAt != nil { presenceWindowOpenedAt = nil }
+        if presenceWindowSetting != nil { presenceWindowSetting = nil }
     }
 
     /// Closes a master-password prompt shown over `host` (its window or

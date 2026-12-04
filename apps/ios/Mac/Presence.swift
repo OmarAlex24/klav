@@ -75,14 +75,30 @@ enum PresenceWords {
     }
 }
 
-/// How long a one-time code shown on demand keeps itself current in an
-/// item's fields (ADR 0041). The app's held connection is declared, so one
+extension PresenceSetting {
+    /// How far one confirmation reaches: «Ask every time», then 5 minutes,
+    /// then until Klav locks. A move down tightens, and applies at once.
+    var reach: Int {
+        switch self {
+        case .always: 0
+        case .fiveMinutes: 1
+        case .whileUnlocked: 2
+        }
+    }
+}
+
+/// How long this app's presence window stays open after one confirmation
+/// (`MacModel.presenceWindowUntil`, ADR 0041), so one-time codes keep
+/// themselves current. The app's held connection is declared, so one
 /// verification lets it read values until Klav locks unless the setting is
 /// «Ask every time»; with «5 minutes» it stops short of the window any
 /// undeclared connection would get, so a next code never meets Touch ID.
 enum CodeLife {
     static let fiveMinutes: TimeInterval = 270
+    /// `klavd`'s own 5-minute window, from the verification that opened it.
+    static let klavdWindow: TimeInterval = 300
 
+    /// Nil: no window («Ask every time», the gate off, or not read yet).
     static func liveFor(_ setting: PresenceSetting?) -> TimeInterval? {
         switch setting {
         case .whileUnlocked: return .infinity

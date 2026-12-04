@@ -485,7 +485,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func setPresenceWindow(window: PresenceSetting, password: String?) throws -> PresenceSetting {
         try locked {
             guard presenceGate else { throw KlavError.NotSupported(message: "the presence gate is off") }
-            if Self.rank(window) > Self.rank(presenceSetting) {
+            if window.reach > presenceSetting.reach {
                 if password == nil && !touchID { throw KlavError.BiometryUnavailable(message: "turned off") }
                 if let password, password != "sample" { throw KlavError.WrongCredentials }
             }
@@ -496,14 +496,6 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     }
 
     func presenceCancel() {}
-
-    private static func rank(_ setting: PresenceSetting) -> Int {
-        switch setting {
-        case .always: 0
-        case .fiveMinutes: 1
-        case .whileUnlocked: 2
-        }
-    }
 
     /// A value through the gate: with it on and no Touch ID, the master
     /// password until the window opens (inside `locked`).
