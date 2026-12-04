@@ -30,8 +30,14 @@ import Foundation
 /// `-KlavSampleDatabaseRequest YES` adds two database requests that
 /// propose an environment link (ADR 0054 §3): `development`, unprotected,
 /// and `production`, protected (`DatabaseRequestSamples`).
+/// `-KlavSampleStopped YES` has no `klavd` answering, as when macOS
+/// enabled its LaunchAgent and never started it (with `-KlavSampleAgent
+/// YES`, «Set up, but not running yet»).
 final class SampleEngine: MacEngine, @unchecked Sendable {
     private let mutex = NSLock()
+    /// Whether `klavd` answers (`status().running`); tests start and stop it.
+    private var daemonRunning = !UserDefaults.standard.bool(forKey: "KlavSampleStopped")
+    func setRunning(_ running: Bool) { mutex.lock(); daemonRunning = running; mutex.unlock() }
     private var unlocked: Bool
     private var loggedIn: Bool
     private var approvalList: [ApprovalItem]
@@ -404,6 +410,16 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func status() -> DaemonInfo {
         mutex.lock()
         defer { mutex.unlock() }
+        // What `DaemonEngine` says when nobody answers: the account from
+        // its files, and nothing else.
+        guard daemonRunning else {
+            return DaemonInfo(running: false, version: nil, pid: nil, loggedIn: loggedIn,
+                              email: loggedIn ? "ana@example.com" : nil, unlocked: false, unlockedWith: nil,
+                              idleLockSecs: 0, locksInSecs: nil, touchIdAvailable: false, touchIdEnrolled: false,
+                              passwordRequired: nil, revision: 0, syncing: false, browsers: [], agentsPaused: [],
+                              accountDeletion: nil, accountDeleted: false, revocations: [],
+                              revocationsUnreadable: false, revocationsNewer: false)
+        }
         let seen = UInt64(Self.now - 120_000)
         return DaemonInfo(running: true, version: "0.9.0", pid: 4242, loggedIn: loggedIn,
                           email: loggedIn ? "ana@example.com" : nil,
@@ -2381,7 +2397,14 @@ final class SampleSystem: MacSystem, @unchecked Sendable {
     }
 
     func agentState() -> AgentState { mutex.lock(); defer { mutex.unlock() }; return state }
-    func registerAgent() throws { mutex.lock(); state = .enabled; mutex.unlock() }
+    /// Times the LaunchAgent was registered.
+    private(set) var registrations = 0
+    func registerAgent() throws { mutex.lock(); registrations += 1; state = registersAs; mutex.unlock() }
+    /// What `registerAgent` leaves: `.requiresApproval` when macOS wants
+    /// the person to allow it in Login Items.
+    var registersAs: AgentState = .enabled
+    /// The person allows it (or turns it off) in System Settings.
+    func setAgentState(_ agent: AgentState) { mutex.lock(); state = agent; mutex.unlock() }
     /// What `unregisterAgent` throws instead (macOS keeping it).
     var agentError: Error?
     func unregisterAgent() throws {
@@ -2389,7 +2412,20 @@ final class SampleSystem: MacSystem, @unchecked Sendable {
         if let agentError { throw agentError }
         state = .notRegistered
     }
-    func restartAgent() throws { mutex.lock(); restarts += 1; mutex.unlock() }
+    /// What `restartAgent` throws instead (`launchctl kickstart` failing);
+    /// the try still counts in `restarts`.
+    var restartError: Error?
+    /// Runs after each `restartAgent` that doesn't throw: tests start their
+    /// `SampleEngine` there, as a kickstart starts `klavd`.
+    var afterRestart: (@Sendable () -> Void)?
+    func restartAgent() throws {
+        mutex.lock()
+        restarts += 1
+        let failure = restartError, after = afterRestart
+        mutex.unlock()
+        if let failure { throw failure }
+        after?()
+    }
 
     /// The proxy's LaunchAgent (ADR 0036, layer 11): a flag too.
     private var proxyState: AgentState = .notRegistered

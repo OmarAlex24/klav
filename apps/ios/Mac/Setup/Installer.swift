@@ -370,6 +370,9 @@ final class Installer: ObservableObject {
         setManifests(state.4, read: hostRead)
         (otherCLIs, appBuild, checkedCLIs) = (state.3.others, state.3.app, state.3.checked)
         refreshed = true
+        // Not enabled (it may wait for Login Items): enabling it again gets
+        // one automatic start. A `klavd` that answered spends it.
+        if agent != .enabled { autoStartSpent = false } else if info?.running == true { autoStartSpent = true }
         if let why = helpersUntrusted {
             macLog.error("not signed by Klav's team, nothing is set up: \(why, privacy: .public)")
         }
@@ -524,16 +527,84 @@ final class Installer: ObservableObject {
     }
 
     /// 1. `klavd` as a LaunchAgent: it starts at login, and macOS lists it
-    /// in Login Items as «Klav».
+    /// in Login Items as «Klav». macOS 15 may enable it and still not start
+    /// it until the next login (`launchctl print` says `job state =
+    /// uninitialized`, `runs = 0`): when `klavd` doesn't answer soon after,
+    /// it is started here with `launchctl kickstart`.
     func setUpDaemon(engine: MacEngine, info: DaemonInfo?) async {
+        // This step starts it, so the automatic start doesn't too; `refresh`
+        // gives it back while the agent waits for Login Items.
+        autoStartSpent = true
         await step(.daemon) {
             let system = system
-            try await Task.detached {
+            let latest = try await Task.detached { () -> DaemonInfo? in
                 if system.agentState() != .enabled { try system.registerAgent() }
+                guard system.agentState() == .enabled else { return nil }
+                let first = await Self.status(of: engine, waitingUpTo: .milliseconds(800))
+                if first.running { return first }
+                try system.restartAgent()
+                return await Self.status(of: engine, waitingUpTo: .milliseconds(1500))
             }.value
             if system.agentState() == .requiresApproval { system.openLoginItems() }
-            await refresh(info: info)
+            await refresh(info: latest ?? info)
         }
+    }
+
+    /// The automatic start of `klavd` is spent: it was tried, or `klavd`
+    /// answered, since this launch or since the LaunchAgent was last
+    /// enabled (`refresh`). One try, never a loop. A `klavd` that stops
+    /// after it answered was stopped on purpose (`klav lock --stop`, `klav
+    /// logout`, «Delete this Mac’s copy», an update's restart), or crashed
+    /// and launchd starts it again (`KeepAlive`): the app doesn't start it
+    /// behind the person's back, and «Start now» is there.
+    private var autoStartSpent = false
+
+    /// When the window or the menu bar sees `klavd` not answering while its
+    /// LaunchAgent is enabled and it hasn't answered yet (macOS 15 left it
+    /// unstarted after it was allowed in Login Items, or the app opens
+    /// before the next login): starts it once with `launchctl kickstart`.
+    /// A start that fails says why under the step, and «Start now» tries
+    /// again. Never with the sample vault. True when it tried.
+    func ensureDaemonRunning(engine: MacEngine, info: DaemonInfo?) async -> Bool {
+        guard placement.canInstall, !helpersMissing, helpersUntrusted == nil, otherDaemon == nil,
+              agent == .enabled, info?.running == false, busy == nil, !autoStartSpent,
+              system.refusal(for: paths) == nil else { return false }
+        autoStartSpent = true
+        await kickstartDaemon(engine: engine)
+        return true
+    }
+
+    /// «Start now»: the LaunchAgent is enabled but `klavd` doesn't answer.
+    func startDaemon(engine: MacEngine) async {
+        autoStartSpent = true
+        await kickstartDaemon(engine: engine)
+    }
+
+    /// `launchctl kickstart` of `klavd`'s LaunchAgent, unless it answers
+    /// already, then waits up to 1.5 s for it.
+    private func kickstartDaemon(engine: MacEngine) async {
+        await step(.daemon) {
+            let system = system
+            let latest = try await Task.detached { () -> DaemonInfo in
+                let now = engine.status()
+                if now.running { return now }
+                try system.restartAgent()
+                return await Self.status(of: engine, waitingUpTo: .milliseconds(1500))
+            }.value
+            await refresh(info: latest)
+        }
+    }
+
+    /// `klavd`'s state once it answers, asked every 100 ms for up to
+    /// `limit`; at once when it already does.
+    private nonisolated static func status(of engine: MacEngine, waitingUpTo limit: Duration) async -> DaemonInfo {
+        let deadline = ContinuousClock.now + limit
+        var info = engine.status()
+        while !info.running, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            info = engine.status()
+        }
+        return info
     }
 
     /// Stops a `klavd` from another path and starts this app's.
