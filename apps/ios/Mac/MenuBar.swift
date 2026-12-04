@@ -32,6 +32,16 @@ struct MenuBarLabel: View {
         // Another klav on the PATH older than this app's, whether klavd
         // runs or not (docs/macos.md §3).
         .task { await installer.checkCLIs() }
+        // macOS 15 may leave klavd's LaunchAgent enabled but not started
+        // until the next login: when the app opens, with or without the
+        // window, it starts it once (Installer.ensureDaemonRunning).
+        .onChange(of: model.info?.running == false) { _, stopped in
+            guard stopped else { return }
+            Task {
+                await installer.refresh(info: model.info)
+                if await installer.ensureDaemonRunning(engine: model.engine, info: model.info) { model.refresh() }
+            }
+        }
         // After an update, klavd may still be the old app's (ADR 0027 §4).
         .onChange(of: model.info?.running == true, initial: true) { _, running in
             guard running, let info = model.info else { return }

@@ -65,10 +65,12 @@ struct SetupView: View {
         // step, the last one: it opens at the bottom (ADR 0033 E2.3).
         .defaultScrollAnchor(model.agentsStepPending && !inSettings || inSettings && settingsAtEnd ? .bottom : .top)
         .background(Palette.papel)
-        .task(id: model.info?.running) { await installer.refresh(info: model.info) }
-        // The person may change Login Items in System Settings and come back.
+        .task(id: model.info?.running) { await refreshAndStartDaemon() }
+        // The person may change Login Items in System Settings and come
+        // back: allowing Klav there may leave klavd enabled but not started.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             installer.refreshOpenAtLogin()
+            if model.info?.running != true { Task { await refreshAndStartDaemon() } }
         }
         #if DEBUG
         .onAppear {
@@ -164,10 +166,17 @@ struct SetupView: View {
 
     // MARK: Steps
 
+    /// Reads the setup again and, when klavd doesn't answer while its
+    /// LaunchAgent is enabled, starts it once (`Installer.ensureDaemonRunning`).
+    private func refreshAndStartDaemon() async {
+        await installer.refresh(info: model.info)
+        if await installer.ensureDaemonRunning(engine: model.engine, info: model.info) { model.refresh() }
+    }
+
     private var daemonStep: some View {
         StepRow(title: "Background service",
                 touches: "Adds Klav to System Settings › General › Login Items & Extensions: klavd starts when you log in, from inside this app.",
-                done: installer.daemonReady,
+                done: installer.daemonReady && model.info?.running == true,
                 problem: installer.problems[.daemon]) {
             if let other = installer.otherDaemon {
                 Status(text: String(localized: "Another klavd is running: \(other)"), tone: .warning)
@@ -176,9 +185,14 @@ struct SetupView: View {
             } else {
                 switch installer.agent {
                 case .enabled:
-                    Status(text: model.info?.running == true
-                           ? String(localized: "Running, version \(model.info?.version ?? "?")")
-                           : String(localized: "Set up, but not running: it starts at your next login"), tone: .done)
+                    if model.info?.running == true {
+                        Status(text: String(localized: "Running, version \(model.info?.version ?? "?")"), tone: .done)
+                    } else {
+                        Status(text: String(localized: "Set up, but not running yet"), tone: .warning)
+                        action(installer.busy == .daemon ? "Starting…" : "Start now") {
+                            Task { await installer.startDaemon(engine: model.engine); model.refresh() }
+                        }
+                    }
                 case .requiresApproval:
                     Status(text: String(localized: "Allow Klav in System Settings › General › Login Items & Extensions"), tone: .warning)
                     Button("Open Login Items") { installer.system.openLoginItems() }

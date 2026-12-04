@@ -15316,12 +15316,12 @@
         }
       }
     },
-    "Set up, but not running: it starts at your next login": {
+    "Set up, but not running yet": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configurado, pero no está en marcha: arranca en tu próximo inicio de sesión"
+            "value": "Configurado, pero aún no está en marcha"
           }
         }
       }
@@ -15929,6 +15929,16 @@
         }
       }
     },
+    "Start now": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrancar ahora"
+          }
+        }
+      }
+    },
     "Start over": {
       "localizations": {
         "es": {
@@ -15945,6 +15955,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Iniciado en este Mac · llave verificada"
+          }
+        }
+      }
+    },
+    "Starting…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrancando…"
           }
         }
       }

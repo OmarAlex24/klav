@@ -743,6 +743,140 @@ final class InstallerTests: XCTestCase {
         }
     }
 
+    /// macOS 15 may enable the LaunchAgent and still not start klavd until
+    /// the next login (`job state = uninitialized`, `runs = 0`): setting it
+    /// up starts it with `launchctl kickstart`.
+    func testSettingUpStartsAKlavdMacOSEnabledButDidNotStart() async throws {
+        let system = SampleSystem()
+        let installer = try installer(system: system)
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.setRunning(false)
+        system.afterRestart = { engine.setRunning(true) }
+        await installer.setUpDaemon(engine: engine, info: engine.status())
+        XCTAssertEqual(system.registrations, 1)
+        XCTAssertEqual(system.restarts, 1, "started once")
+        XCTAssertEqual(installer.agent, .enabled)
+        XCTAssertTrue(engine.status().running)
+        XCTAssertTrue(installer.daemonReady)
+        XCTAssertNil(installer.problems[.daemon])
+        XCTAssertNil(installer.busy)
+
+        let tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertFalse(tried, "it answers: nothing to start")
+        XCTAssertEqual(system.restarts, 1)
+    }
+
+    /// A klavd that answers once registered is never restarted.
+    func testSettingUpLeavesARunningKlavdAlone() async throws {
+        let system = SampleSystem()
+        let installer = try installer(system: system)
+        let engine = SampleEngine(locked: false, touchID: true)
+        await installer.setUpDaemon(engine: engine, info: nil)
+        XCTAssertEqual(system.registrations, 1)
+        XCTAssertEqual(system.restarts, 0, "klavd answered: not restarted")
+        XCTAssertTrue(installer.daemonReady)
+        XCTAssertNil(installer.problems[.daemon])
+    }
+
+    /// Allowed in Login Items, the agent is enabled but klavd doesn't start:
+    /// coming back to the app starts it once, and not again while it stays
+    /// down. One stopped after it answered (`klav lock --stop`, `klav
+    /// logout`) is not started behind the person's back.
+    func testAllowingItInLoginItemsStartsKlavdOnce() async throws {
+        let system = SampleSystem()
+        system.registersAs = .requiresApproval
+        let installer = try installer(system: system)
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.setRunning(false)
+        await installer.setUpDaemon(engine: engine, info: engine.status())
+        XCTAssertEqual(installer.agent, .requiresApproval)
+        XCTAssertEqual(system.loginItemsOpened, 1)
+        XCTAssertEqual(system.restarts, 0)
+        var tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertFalse(tried, "nothing to start before the person allows it")
+
+        // The person allows Klav in System Settings and comes back.
+        system.setAgentState(.enabled)
+        await installer.refresh(info: engine.status())
+        XCTAssertEqual(installer.agent, .enabled)
+        tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertTrue(tried)
+        XCTAssertEqual(system.restarts, 1)
+        XCTAssertNil(installer.problems[.daemon])
+
+        // Still not answering: no loop, however often the app comes back.
+        for _ in 0..<2 {
+            await installer.refresh(info: engine.status())
+            tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+            XCTAssertFalse(tried, "one automatic start per stop")
+        }
+        XCTAssertEqual(system.restarts, 1)
+
+        // It answered, then was stopped on purpose: not started again.
+        engine.setRunning(true)
+        await installer.refresh(info: engine.status())
+        engine.setRunning(false)
+        await installer.refresh(info: engine.status())
+        tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertFalse(tried, "a klavd stopped on purpose stays stopped")
+        XCTAssertEqual(system.restarts, 1)
+
+        // Taken off in Login Items and allowed again: one start again.
+        system.setAgentState(.requiresApproval)
+        await installer.refresh(info: engine.status())
+        system.setAgentState(.enabled)
+        await installer.refresh(info: engine.status())
+        system.afterRestart = { engine.setRunning(true) }
+        tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertTrue(tried)
+        XCTAssertEqual(system.restarts, 2)
+        XCTAssertTrue(engine.status().running)
+    }
+
+    /// Before klavd's state is read, nothing is started.
+    func testNothingStartsBeforeKlavdsStateIsRead() async throws {
+        let system = SampleSystem(agent: .enabled)
+        let installer = try installer(system: system)
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.setRunning(false)
+        await installer.refresh(info: nil)
+        let tried = await installer.ensureDaemonRunning(engine: engine, info: nil)
+        XCTAssertFalse(tried)
+        XCTAssertEqual(system.restarts, 0)
+    }
+
+    /// A start that fails says why under the step and isn't tried again on
+    /// its own; «Start now» tries again and clears it.
+    func testAFailedStartSaysWhyAndStartNowTriesAgain() async throws {
+        let system = SampleSystem(agent: .enabled)
+        let installer = try installer(system: system)
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.setRunning(false)
+        let why = "Could not find service \"dev.klav.klavd\" in domain for user gui: 501"
+        system.restartError = SetupError.failed(why)
+        await installer.refresh(info: engine.status())
+        var tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertTrue(tried)
+        XCTAssertEqual(system.restarts, 1)
+        let problem = try XCTUnwrap(installer.problems[.daemon])
+        XCTAssertTrue(problem.contains(why), problem)
+        XCTAssertNil(installer.busy)
+
+        await installer.refresh(info: engine.status())
+        tried = await installer.ensureDaemonRunning(engine: engine, info: engine.status())
+        XCTAssertFalse(tried, "not in a loop")
+        XCTAssertEqual(system.restarts, 1)
+
+        // «Start now».
+        system.restartError = nil
+        system.afterRestart = { engine.setRunning(true) }
+        await installer.startDaemon(engine: engine)
+        XCTAssertEqual(system.restarts, 2)
+        XCTAssertNil(installer.problems[.daemon])
+        XCTAssertTrue(engine.status().running)
+        XCTAssertTrue(installer.daemonReady)
+    }
+
     func testAnUpdatedAppRestartsTheOldKlavd() async throws {
         let system = SampleSystem(agent: .enabled)
         let installer = try installer(system: system)
