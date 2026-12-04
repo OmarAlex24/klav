@@ -21,11 +21,14 @@ enum Section: Hashable {
     /// Sentinel › Sandboxes (ADR 0036 E4, ⌘7): the sandboxes the account's
     /// credential proxy serves.
     case sandboxes
+    /// Sentinel › Credentials (ADR 0055 §3.2): what the person allowed in
+    /// Sentinel, the issuers that may use each, and «Allow credential…».
+    case sentinelCredentials
     /// Sentinel › MCP servers (ADR 0049 §3, §9, ⌘8): the proxy's MCP
     /// profiles, their tool rules and local clients, and the switch.
     case mcpServers
-    /// Sentinel › Proxy & issuers (ADR 0055 §3.2): Klav Cloud Sentinel,
-    /// the account's proxy, this Mac's, what they hold and the issuers.
+    /// Sentinel › Setup (ADR 0055 §3.2): the account's proxy, Klav Cloud
+    /// Sentinel, this Mac's and the sandbox issuers.
     case proxies
     /// Sentinel › Map (docs/macos.md §13, ⌘9): where the vault's
     /// credentials are held and what uses them, at a glance.
@@ -38,9 +41,9 @@ extension Section {
     /// The tabs of Agents, in order.
     static let agentsTabs: [Section] = [.agents, .clients]
 
-    /// The tabs of Sentinel, in order: what runs, what it serves, where it
-    /// runs, and the whole picture.
-    static let sentinelTabs: [Section] = [.sandboxes, .mcpServers, .proxies, .map]
+    /// The tabs of Sentinel, in order: what runs, what it may use, what it
+    /// serves, where it runs, and the whole picture.
+    static let sentinelTabs: [Section] = [.sandboxes, .sentinelCredentials, .mcpServers, .proxies, .map]
 
     /// The sidebar row that shows this section as chosen: a tab chooses
     /// its pane's row (the first tab's section), and a developer kind
@@ -48,7 +51,7 @@ extension Section {
     var sidebarRow: Section {
         switch self {
         case .clients: return .agents
-        case .mcpServers, .proxies, .map: return .sandboxes
+        case .sentinelCredentials, .mcpServers, .proxies, .map: return .sandboxes
         case .vault(.kind(let kind)) where Kind.developer.contains(kind): return .vault(.developer)
         default: return self
         }
@@ -66,8 +69,9 @@ extension Section {
         case "agents": self = .agents
         case "clients": self = .clients
         case "sentinel", "sandboxes": self = .sandboxes
+        case "credentials": self = .sentinelCredentials
         case "mcp": self = .mcpServers
-        case "proxies": self = .proxies
+        case "proxies", "setup": self = .proxies
         case "map": self = .map
         case "activity": self = .activity
         case "health": self = .health
@@ -105,6 +109,23 @@ enum VaultFilter: Hashable {
         case .project(let id): return item.projectId == id
         case .trash: return item.trashed
         }
+    }
+
+    /// «Keys & environments» or one of its tabs (ADR 0055 §3.1): the list
+    /// has the developer kinds' tabs and the repositories' chips.
+    var keysAndEnvironments: Bool {
+        switch self {
+        case .developer: return true
+        case .kind(let kind): return Kind.developer.contains(kind)
+        default: return false
+        }
+    }
+
+    /// The «Repositories» bar with «Link repo…» (ADR 0032 §2): on «Keys &
+    /// environments», on every one of its tabs, and on a repository's list.
+    var showsRepositories: Bool {
+        if case .project = self { return true }
+        return keysAndEnvironments
     }
 }
 
@@ -195,6 +216,13 @@ enum EditorRequest: Identifiable, Equatable {
     }
 }
 
+/// «Link repo…» (ADR 0032 §2): the project the sheet opens on; nil, the
+/// first one.
+struct LinkRepoRequest: Identifiable, Equatable {
+    let projectId: String?
+    var id: String { projectId ?? "" }
+}
+
 /// Asks for the master password when Touch ID cannot confirm, then runs
 /// the action again with it.
 struct PasswordPrompt: Identifiable {
@@ -239,7 +267,7 @@ enum PromptHost: Equatable {
     case deleteCopy
     /// «Turn on the MCP gateway?» (ADR 0049 §9).
     case mcpGatewaySheet
-    /// «Share a credential…» (ADR 0036 §2, §7).
+    /// «Allow credential…» (ADR 0036 §2, §7).
     case shareCredentialSheet
     /// «Add MCP server…» (ADR 0049 §2.2).
     case addMcpServerSheet
@@ -344,9 +372,18 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var cloudProxyProblem: String?
     @Published var cloudProxyBusy = false
     /// The account's credential proxy and what it holds, read with Klav
-    /// Cloud's row: «Share a credential…» in Development › Sandboxes.
+    /// Cloud's row: Sentinel › Credentials and an item's «Sentinel» row.
     @Published var credentialProxy: CredentialProxyInfo?
+    /// The generation `credentialProxy` was last asked for: the enclave
+    /// limits attestations, so it is read once per generation, whichever
+    /// pane or item asks first, and once more after each unlock.
+    var credentialProxyGeneration: Int?
+    /// «Allow credential…» is open over the window, with `sharingItemId`
+    /// chosen when an item's page opened it (`allowInSentinel`).
     @Published var sharingCredential = false
+    @Published var sharingItemId: String?
+    /// «Link repo…» is open over the window (`linkRepo`).
+    @Published var linkingRepo: LinkRepoRequest?
     /// «Manage sandbox profiles…» open on this issuer (ADR 0036 §4).
     @Published var managingIssuer: IssuerProfilesRequest?
     /// When `sandboxList` was read, by this Mac's clock (Unix ms): the
@@ -565,7 +602,7 @@ final class MacModel: ObservableObject, RequestsModel {
 
     /// Waiting for the person: registrations, secret requests, tasks to
     /// decide, approvals. A pending credential proxy is none of them: it
-    /// gets credentials one by one from Development › Sandboxes.
+    /// gets credentials one by one from Sentinel › Credentials.
     var pendingCount: Int {
         approvals.count
             + registrations.count
@@ -634,6 +671,8 @@ final class MacModel: ObservableObject, RequestsModel {
             if next != .unlocked {
                 clearRequests()
                 forgetVaultSnapshot()
+                // The next unlock reads the account's proxy once more.
+                credentialProxyGeneration = nil
             }
             if next == .signedOut {
                 serverUrl = nil
@@ -711,6 +750,7 @@ final class MacModel: ObservableObject, RequestsModel {
         if changingGrant != nil { changingGrant = nil }
         if revokingAllSandboxes { revokingAllSandboxes = false }
         if sharingCredential { sharingCredential = false }
+        if linkingRepo != nil { linkingRepo = nil }
         if managingIssuer != nil { managingIssuer = nil }
         if turningOnMcpGateway { turningOnMcpGateway = false }
         if addingMcpServer { addingMcpServer = false }
@@ -827,7 +867,7 @@ final class MacModel: ObservableObject, RequestsModel {
                 // The account's credential proxy is never approved with
                 // whole projects (klavd refuses it, ADR 0036 §2), and Klav
                 // Cloud's has no words to compare: its first credential,
-                // shared from Development › Sandboxes, approves it. Every
+                // allowed from Sentinel › Credentials, approves it. Every
                 // other pending agent is a registration, as before.
                 registrations = Self.registrations(in: agents)
                 knownAgents = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1361,6 +1401,7 @@ final class MacModel: ObservableObject, RequestsModel {
     var sheetOpen: Bool {
         editor != nil || trashing != nil || purging != nil || passwordPrompt != nil || uninstalling
             || creatingEnvironment || importing || creatingVault || creatingProject
+            || sharingCredential || linkingRepo != nil
     }
 
     /// «New item» (⌘N): of the kind the list shows, if the editor makes
@@ -1404,6 +1445,24 @@ final class MacModel: ObservableObject, RequestsModel {
     func newProject() {
         guard canChangeItems, !sheetOpen else { return }
         creatingProject = true
+    }
+
+    /// «Link repo…» from the vault's list, an environment or an item (ADR
+    /// 0032 §2): one sheet over the window, open on `projectId` (else the
+    /// first project). Nothing while another sheet is open.
+    func linkRepo(projectId: String?) {
+        guard canChangeItems, !sheetOpen else { return }
+        linkingRepo = LinkRepoRequest(projectId: projectId)
+    }
+
+    /// «Allow credential…» from Sentinel, the map, an agent or an item's
+    /// «Use in Sentinel…» (ADR 0036 §2, §7): one sheet over the window,
+    /// with `itemId` chosen. Nothing while another sheet is open, so it
+    /// never shows twice.
+    func allowInSentinel(itemId: String? = nil) {
+        guard canChangeItems, !sheetOpen else { return }
+        sharingItemId = itemId
+        sharingCredential = true
     }
 
     /// «Edit» (⌘E): the item open in the vault. Nothing while a sheet is

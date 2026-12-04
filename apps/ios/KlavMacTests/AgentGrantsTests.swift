@@ -1061,6 +1061,6 @@ final class AgentGrantsTests: XCTestCase {
         XCTAssertEqual(say("Allow starting sandboxes…"), "Permitir que inicie sandboxes…")
         XCTAssertEqual(say("Move to %@…"), "Pasar a %@…")
         XCTAssertEqual(say("Proxy address"), "Dirección del proxy")
-        XCTAssertEqual(say("Open Proxy & issuers"), "Abrir Proxy y emisores")
+        XCTAssertEqual(say("Open Sentinel"), "Abrir Sentinel")
     }
 }

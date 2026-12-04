@@ -103,7 +103,7 @@ struct TopologyNode: Identifiable, Equatable {
     /// Where a click goes.
     var opens: Section?
     /// It is the account's credential proxy and can take a credential:
-    /// its «+» opens «Share a credential…».
+    /// its «+» opens «Allow credential…».
     var shares = false
     /// What the inspector says this layer holds and never sees. Kept out
     /// of `shownText`, so the search never matches this boilerplate.
@@ -422,7 +422,7 @@ enum TopologyBuilder {
             node.detail = String(localized: "Update Klav to check it")
         }
         if hosted.needsAttention { node.status = .attention }
-        // The same condition as «Share a credential…» in the list.
+        // The same condition as «Allow credential…» in Credentials.
         node.shares = using && proxy?.canShare == true
         return node
     }

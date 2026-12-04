@@ -50,7 +50,7 @@ struct McpServersPane: View {
         .task(id: model.generation) { await load() }
         .task(id: model.generation) { await model.loadLocalProxy() }
         // «Add MCP server…» needs the account's proxy (`canAdd`); Klav
-        // Cloud Sentinel's row itself is in Proxy & issuers. The enclave
+        // Cloud Sentinel's row itself is in Setup. The enclave
         // limits attestations: read only while nothing was.
         .task(id: model.generation) {
             if model.credentialProxy == nil { await model.loadCloudProxy() }

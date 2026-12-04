@@ -5,7 +5,8 @@ import SwiftUI
 /// (klavd asks for Touch ID every time in a protected one, or the master
 /// password where there is none), where a reference comes from, what an
 /// agent changed, the form to add or change a variable, the protected flag
-/// and the trash. Values go when the page closes or Klav locks.
+/// and the trash, and the project's repository with «Link repo…». Values go
+/// when the page closes or Klav locks.
 struct EnvironmentDetailView: View {
     @EnvironmentObject private var model: MacModel
     let projectId: String
@@ -54,6 +55,8 @@ struct EnvironmentDetailView: View {
                     Text(verbatim: env.name).font(.mono(24)).foregroundStyle(Palette.tinta)
                     Text(verbatim: "\(Kind.environment.shortName) · \(env.vault) / \(env.project)")
                         .font(.ui(13)).foregroundStyle(Palette.gris)
+                    // The repository its project is linked to (ADR 0032 §2).
+                    LinkedRepoLine(projectId: projectId).padding(.top, 2)
                 }
                 Spacer(minLength: 12)
             }

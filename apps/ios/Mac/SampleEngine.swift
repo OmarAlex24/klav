@@ -21,7 +21,9 @@ import Foundation
 /// and Activity rows (ADR 0052 §9.6), or
 /// has the account's MCP gateway off with an own proxy (the warning first)
 /// or with this Mac alone (no warning, ADR 0049 amendment of 2026-11-27).
-/// `-KlavSampleCloud on|unverified|lost`: Klav Cloud's proxy (ADR 0051).
+/// `-KlavSampleCloud on|unverified|lost|invite`: Klav Cloud's proxy (ADR
+/// 0051); `invite` is an account not entitled to it (the invite-only beta).
+/// `-KlavSampleIssuers none`: the account's proxy has no sandbox issuer.
 /// `-KlavSampleSandboxRequest YES` adds three secret requests from
 /// sandboxes (ADR 0053 §3.3): one that may attach, one whose profile name
 /// is taken, and one whose sandbox ended (`SandboxRequestSamples`).
@@ -51,7 +53,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var mcpNeedsUpdateWarning = UserDefaults.standard.string(forKey: "KlavSampleMcp") != "off-alone"
     /// Klav Cloud's proxy (ADR 0051): `-KlavSampleCloud on|unverified|lost`
     /// has the account use it, verified, failing its check, or after it lost
-    /// its keys; without it the account is entitled and doesn't use it.
+    /// its keys; `invite`, not entitled to it; without it the account is
+    /// entitled and doesn't use it.
     var cloudProxyInfo: HostedProxyInfo = {
         switch UserDefaults.standard.string(forKey: "KlavSampleCloud") {
         case "on": return SampleCloud.verified(agent: "6f1c")
@@ -59,6 +62,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         case "pending": return SampleCloud.verified(agent: "6f1c", credentials: 0)
         case "unverified": return SampleCloud.failing(.unverified, reason: "image_revoked")
         case "lost": return SampleCloud.failing(.lostKeys, reason: "lost_keys")
+        case "invite": return SampleCloud.notUsed(entitled: false)
         default: return SampleCloud.notUsed()
         }
     }()
@@ -80,8 +84,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// MCP servers «Add MCP server…» added, after the sample's own two.
     private(set) var addedMcpServers: [McpServerInfo] = []
     /// The sandbox issuers of the account's proxy: t3code with room for
-    /// another profile. Tests change them.
-    var sampleIssuers: [ProxyIssuerRowInfo] = [
+    /// another profile; none with `-KlavSampleIssuers none`. Tests change
+    /// them.
+    var sampleIssuers: [ProxyIssuerRowInfo] = UserDefaults.standard.string(forKey: "KlavSampleIssuers") == "none" ? [] : [
         ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
                            url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3)
     ]
@@ -2873,6 +2878,10 @@ extension SampleEngine {
     private func proxyNow() -> CredentialProxyInfo {
         let hosted = cloudProxyInfo
         if hosted.state == .notUsed {
+            if sandboxScenario == "none" {
+                return CredentialProxyInfo(mode: .none, agentId: nil, agentName: nil, pending: false,
+                                           canShare: false, credentials: [], issuers: [], hosted: hosted)
+            }
             return CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "proxy-fly",
                                        pending: sampleProxy.ownPending, canShare: true, credentials: sampleProxy.own,
                                        issuers: sampleIssuers, hosted: hosted)

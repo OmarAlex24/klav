@@ -110,7 +110,7 @@ struct AddMcpServerSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 6)
         if let proxy, !proxy.canShare {
-            Notice(text: String(localized: "Your credential proxy can’t take a new credential right now. Check it in Sentinel › Proxy & issuers, then try again."))
+            Notice(text: String(localized: "Your credential proxy can’t take a new credential right now. Check it in Sentinel › Setup, then try again."))
                 .padding(.top, 14)
         } else if proxy == nil, problem == nil {
             Notice(text: String(localized: "MCP servers go through your credential proxy. Set one up first: use Klav Cloud Sentinel, or run klav proxy use own."), tone: .info)
@@ -489,7 +489,7 @@ struct AddMcpServerSheet: View {
     }
 
     /// A pending proxy of the person's own: its six words, compared by
-    /// eye with what `klav-proxy init` showed, as in «Share a credential…».
+    /// eye with what `klav-proxy init` showed, as in «Allow credential…».
     private func words(_ p: ProxyGrantPreviewInfo) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel("Pairing words")
@@ -592,7 +592,7 @@ struct AddMcpServerSheet: View {
         if model.credentialProxy == nil { await model.loadCloudProxy() }
         do {
             let list = try await model.run { try $0.items(query: ItemQuery()) }
-            // As «Share a credential…»: klavd refuses what can't be shared
+            // As «Allow credential…»: klavd refuses what can't be shared
             // in its own words.
             items = list.filter { $0.kind != .environment && !$0.trashed }
             #if DEBUG

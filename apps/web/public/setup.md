@@ -279,17 +279,39 @@ the credential to each request it sends out. That's Sentinel. It decrypts
 only the credentials the person explicitly shares with it, and the sandbox
 gets a credential that dies with it.
 
-- **Klav Cloud Sentinel** (invited beta): runs in an AWS Nitro Enclave that
-  the person's devices check before they share a token. Klav turns it on
-  per account; then the person runs `klav proxy use klav`.
-- **Self-hosted Sentinel** (early preview): `klav-proxy` on the person's own
-  server or Mac, paired once with six words, then
-  `klav proxy use own <its agent name>`.
-- **Sharing a credential** is the person's step: `klav proxy grant …` and
-  `klav proxy issuer add …`, or "Share a credential…" in the Mac app's
-  Development › Sandboxes. Then you start sandboxes with
-  `klav sandbox start --label <purpose> --profile <name> -- <command that creates the sandbox>`,
-  and never put a token in one.
+Go in this order:
+
+1. **Where Sentinel runs.** The person picks one:
+   - **Klav Cloud Sentinel** (invite-only beta): runs in an AWS Nitro
+     Enclave that the person's devices check before they share a token.
+     Klav turns it on per account; without access yet, the person can
+     request it at <https://klav.dev/#beta> when new spots open. With
+     access, they run `klav proxy use klav` (or choose "Use Klav Cloud
+     Sentinel" in the Mac app).
+   - **Self-hosted Sentinel** (`klav-proxy`, free; early preview): on a
+     machine the person controls, best an always-on mini PC or home server
+     on their home network, so sandboxes keep working when a laptop sleeps.
+     Never inside an agent sandbox. They run `klav-proxy init` there,
+     compare its six words once, then `klav proxy use own <its agent name>`.
+2. **Allow the credentials** the projects need. That's the person's step:
+   `klav proxy grant …`, or "Allow credential…" in the Mac app's
+   Sentinel › Credentials (or "Use in Sentinel…" on an item in Keys &
+   environments).
+3. **The sandbox issuer**, always self-hosted: the orchestrator or runner
+   that starts the VMs or sandboxes and connects them to Sentinel. Best on
+   the same home-network mini PC, or a CI runner. It registers as an agent,
+   and the person grants it the profiles it may use
+   (`klav proxy issuer add …`, or the issuer's page in the Mac app's
+   Agents). Then you start sandboxes with
+   `klav sandbox start --label <purpose> --profile <name> -- <command that creates the sandbox>`,
+   and never put a token in one.
+4. **Hand off the environment.** Once Sentinel and the issuer are wired and
+   a test sandbox works, give the person the environment URL to add in
+   T3 Code (Settings → Linked environments) or in their ADE's Environments
+   settings.
+
+In the Mac app, Sentinel › Setup shows steps 1 and 3, in that order, and
+Sentinel › Credentials step 2.
 
 How the enclave is verified, and what each option trusts:
 <https://klav.dev/security>.

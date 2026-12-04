@@ -1,7 +1,7 @@
 import Foundation
 
 // Klav Cloud Sentinel, Klav Cloud's hosted proxy (ADR 0051 §6.3; ADR 0055
-// §1), in words, for the Mac's Sentinel › Proxy & issuers and the iPhone's
+// §1), in words, for the Mac's Sentinel › Setup and the iPhone's
 // Settings › Credential proxy.
 // Every check runs in `klav-client`; these only say what it found.
 
@@ -55,6 +55,11 @@ enum CloudProxyWords {
             return String(localized: "Its attestation or its list of approved images doesn’t check out.")
         }
     }
+
+    /// The Mac's Sentinel › Setup, for an account that isn't entitled to
+    /// it: where to ask, and the free way meanwhile. `headline` stays nil
+    /// for that account, so the row elsewhere still shows nothing.
+    static let inviteOnlyNote = String(localized: "Invite-only beta — request access at klav.dev as new spots open, or self-host klav-proxy below for free.")
 
     /// What it means for what it already holds (§6.3).
     static let keeps = String(localized: "What it already holds stays shared until you stop using it. Stopping changes the keys of those credentials; then rotate the tokens at each provider.")

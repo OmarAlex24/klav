@@ -518,7 +518,7 @@ private struct StatusMark: View {
     }
 }
 
-/// «+» on the account's proxy: «Share a credential…».
+/// «+» on the account's proxy: «Allow credential…».
 private struct ShareButton: View {
     let node: TopologyNode
     let action: () -> Void
@@ -534,8 +534,8 @@ private struct ShareButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(Text("Share a credential…"))
-        .accessibilityLabel(Text(verbatim: String(localized: "Share a credential with \(node.title)")))
+        .help(Text("Allow credential…"))
+        .accessibilityLabel(Text(verbatim: String(localized: "Allow a credential in \(node.title)")))
     }
 }
 

@@ -7,7 +7,6 @@ struct VaultPane: View {
 
     @State private var query = ""
     @State private var repoProjectFilter: String?
-    @State private var linkingRepo = false
     /// How many variables each environment in the list has (ADR 0032 §6).
     @State private var environmentCounts: [String: Int] = [:]
     /// An item opened from the menu bar, to scroll to once it is listed.
@@ -50,22 +49,13 @@ struct VaultPane: View {
         return items.filter { $0.projectId == repoProjectFilter }
     }
 
-    private var showsRepoBar: Bool {
-        switch filter {
-        case .kind(.apiKey), .kind(.database), .developer, .project: return true
-        default: return false
-        }
-    }
+    /// The «Repositories» bar: on «Keys & environments», each of its tabs
+    /// and a repository's own list (ADR 0032 §2).
+    private var showsRepoBar: Bool { filter.showsRepositories }
 
     /// «Keys & environments» (ADR 0055 §3.1): the developer kinds share
     /// one sidebar row, and the list has their tabs.
-    private var showsDeveloperTabs: Bool {
-        switch filter {
-        case .developer: return true
-        case .kind(let kind): return Kind.developer.contains(kind)
-        default: return false
-        }
-    }
+    private var showsDeveloperTabs: Bool { filter.keysAndEnvironments }
 
     /// «All», then each developer kind with something in it, plus the
     /// chosen one even if it emptied (as the sidebar's kinds). Until the
@@ -147,16 +137,14 @@ struct VaultPane: View {
             repoProjectFilter = nil
             scrollPending = model.selectedItem
         }
-        .sheet(isPresented: $linkingRepo) {
-            LinkRepoSheet(projects: projects, initialProjectId: initialLinkProjectId)
-                .environmentObject(model)
-                .frame(width: 460, height: 380)
-        }
     }
 
+    /// The project «Link repo…» opens on: the repository's own list, the
+    /// chosen chip, or the open item's project.
     private var initialLinkProjectId: String? {
         if case .project(let id) = filter { return id }
-        return repoProjectFilter ?? projects.first?.id
+        if let repoProjectFilter { return repoProjectFilter }
+        return model.selectedItem.flatMap { id in items.first { $0.id == id }?.projectId }
     }
 
     private var repoBar: some View {
@@ -172,10 +160,11 @@ struct VaultPane: View {
                 }
                 Spacer(minLength: 6)
                 if model.canChangeItems {
-                    SmallAction(title: "Link repo…") { linkingRepo = true }
+                    SmallAction(title: "Link repo…") { model.linkRepo(projectId: initialLinkProjectId) }
                 }
             }
-            if filter == .developer || filter == .kind(.apiKey) || filter == .kind(.database), !repoProjects.isEmpty {
+            // A repository's own list is one already: no chips there.
+            if filter.keysAndEnvironments, !repoProjects.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         Chip(text: String(localized: "All"), on: repoProjectFilter == nil) {
@@ -344,18 +333,26 @@ struct VaultPane: View {
     }
 }
 
-/// Sheet to link or unlink Git repositories on a project (ADR 0032 §2).
-private struct LinkRepoSheet: View {
+/// «Link a repository» (ADR 0032 §2): a project's Git repositories, typed
+/// or read from a local clone's `origin` («Choose local repo…»), with «New
+/// project…» in the project's menu. One sheet over the window
+/// (`MacModel.linkRepo`), from the vault's list, an environment or an item.
+struct LinkRepoSheet: View {
     @EnvironmentObject private var model: MacModel
     @Environment(\.dismiss) private var dismiss
-    let projects: [ProjectInfo]
     let initialProjectId: String?
 
-    @State private var selectedProjectId = ""
+    /// Read here, so a project made with «New project…» is listed at once.
+    @State private var projects: [ProjectInfo] = []
+    @State private var selectedProjectId: String?
     @State private var repoInput = ""
     @State private var repos: [String] = []
     @State private var busy = false
     @State private var problem: String?
+    /// What «Choose local repo…» found, and whether it filled the field.
+    @State private var localNote: String?
+    @State private var localFound = false
+    @State private var newProject = false
 
     private var selectedProject: ProjectInfo? {
         projects.first { $0.id == selectedProjectId }
@@ -368,6 +365,7 @@ private struct LinkRepoSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }
                     .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 22)
             .frame(height: 56)
@@ -381,13 +379,8 @@ private struct LinkRepoSheet: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         FieldLabel("Project")
-                        Picker(String(localized: "Project"), selection: $selectedProjectId) {
-                            ForEach(projects, id: \.id) { project in
-                                Text(project.displayWithRepo).tag(project.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .onChange(of: selectedProjectId) { _, _ in syncSelected() }
+                        ProjectMenu(projects: projects, selection: $selectedProjectId, accessibility: "Project",
+                                    newProject: model.canChangeItems ? { newProject = true } : nil)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -405,6 +398,21 @@ private struct LinkRepoSheet: View {
                             .buttonStyle(PrimaryButtonStyle(compact: true))
                             .fixedSize()
                             .disabled(busy || repoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedProject == nil)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Button("Choose local repo…") { Task { await chooseLocalRepo() } }
+                                .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                                .fixedSize()
+                                .disabled(busy)
+                            if localFound, let localNote {
+                                Text(verbatim: localNote)
+                                    .font(.ui(12)).foregroundStyle(Palette.gris)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.top, 4)
+                        if !localFound, let localNote {
+                            Notice(text: localNote, tone: .info).padding(.top, 2)
                         }
                     }
 
@@ -431,15 +439,52 @@ private struct LinkRepoSheet: View {
             }
         }
         .background(Palette.papel)
-        .onAppear {
-            selectedProjectId = initialProjectId ?? projects.first?.id ?? ""
-            syncSelected()
+        .task {
+            // What the window already read first, then a fresh list.
+            show(ProjectMenu.sorted(model.projects), select: initialProjectId)
+            await reloadProjects(select: initialProjectId)
         }
+        .onChange(of: selectedProjectId) { _, _ in syncSelected() }
+        .sheet(isPresented: $newProject) {
+            NewProjectSheet(vaultId: selectedProject?.vaultId) { project in
+                Task { await reloadProjects(select: project.id) }
+            }
+            .environmentObject(model)
+        }
+    }
+
+    private func show(_ listed: [ProjectInfo], select id: String?) {
+        projects = listed
+        if let id, listed.contains(where: { $0.id == id }) {
+            selectedProjectId = id
+        } else if selectedProject == nil {
+            selectedProjectId = ProjectMenu.standard(listed)?.id
+        }
+        syncSelected()
+    }
+
+    private func reloadProjects(select id: String?) async {
+        guard let listed = try? await model.run({ try $0.projects(vaultId: nil) }) else { return }
+        show(ProjectMenu.sorted(listed), select: id)
     }
 
     private func syncSelected() {
         repos = selectedProject?.repos ?? []
         problem = nil
+    }
+
+    /// «Choose local repo…»: a folder, and its `origin` remote in the
+    /// field, read from its Git config (never by running `git`).
+    private func chooseLocalRepo() async {
+        guard let folder = await FilePanels.chooseFolder(prompt: String(localized: "Choose")) else { return }
+        let found = await Task.detached(priority: .userInitiated) { GitRemote.origin(ofFolder: folder) }.value
+        localNote = found.note(folder: folder.lastPathComponent)
+        if case .url(let url) = found {
+            repoInput = url
+            localFound = true
+        } else {
+            localFound = false
+        }
     }
 
     private func addRepo() async {
@@ -451,8 +496,9 @@ private struct LinkRepoSheet: View {
         do {
             let updated = try await model.setProjectRepos(vaultId: project.vaultId, projectId: project.id,
                                                           repos: repos + [raw])
-            repos = updated.repos
+            saved(updated)
             repoInput = ""
+            localNote = nil
         } catch {
             problem = describe(error)
         }
@@ -467,11 +513,54 @@ private struct LinkRepoSheet: View {
             let next = repos.filter { $0 != repo }
             let updated = try await model.setProjectRepos(vaultId: project.vaultId, projectId: project.id,
                                                           repos: next)
-            repos = updated.repos
+            saved(updated)
         } catch {
             problem = describe(error)
         }
         busy = false
+    }
+
+    /// The project as `klavd` saved it, also in the menu's list.
+    private func saved(_ updated: ProjectInfo) {
+        repos = updated.repos
+        if let index = projects.firstIndex(where: { $0.id == updated.id }) { projects[index] = updated }
+    }
+}
+
+/// Under an item's or an environment's title (ADR 0032 §2): the
+/// repository its project is linked to, with «Repos…» to change them, or
+/// «Link repo…» when there is none. Both open `LinkRepoSheet` on it.
+struct LinkedRepoLine: View {
+    @EnvironmentObject private var model: MacModel
+    let projectId: String
+
+    var body: some View {
+        if let project = model.projects.first(where: { $0.id == projectId }),
+           !project.repos.isEmpty || model.canChangeItems {
+            HStack(alignment: .center, spacing: 8) {
+                IconView(icon: .cube, size: 12).foregroundStyle(Palette.gris)
+                if project.repos.isEmpty {
+                    Text("No repository linked").font(.ui(12.5)).foregroundStyle(Palette.gris)
+                } else {
+                    Text(verbatim: Self.repos(project.repos))
+                        .font(.mono(12)).foregroundStyle(Palette.tinta)
+                        .lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                if model.canChangeItems {
+                    SmallAction(title: project.repos.isEmpty ? "Link repo…" : "Repos…") {
+                        model.linkRepo(projectId: projectId)
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+    }
+
+    /// `owner/repo`, and how many more: `owner/repo +1`.
+    static func repos(_ repos: [String]) -> String {
+        guard let first = repos.first.map(ProjectInfo.shortRepoName) else { return "" }
+        return repos.count > 1 ? "\(first) +\(repos.count - 1)" : first
     }
 }
 
@@ -589,6 +678,10 @@ struct ItemDetailView: View {
                     Title(info.title, size: 26)
                     Text(verbatim: "\(info.kind.shortName) · \(info.vault) / \(info.project)")
                         .font(.ui(13)).foregroundStyle(Palette.gris)
+                    // A developer's key: the repository its project is for.
+                    if Kind.developer.contains(info.kind) {
+                        LinkedRepoLine(projectId: info.projectId).padding(.top, 2)
+                    }
                 }
                 Spacer(minLength: 12)
                 // Read-only after the deletion (ADR 0037 D-C).
@@ -657,6 +750,10 @@ struct ItemDetailView: View {
             .padding(.top, 24)
 
             if !info.pendingUrls.isEmpty { agentSites(info) }
+
+            // Whether Sentinel may use it (ADR 0055 §3.2); nothing after
+            // the deletion, when there is no account to run it for.
+            if !model.accountDeleted { SentinelItemSection(item: info) }
 
             if detail.hasNotes {
                 SectionLabel("Notes").padding(.top, 28).padding(.bottom, 10)
@@ -922,6 +1019,10 @@ struct ItemDetailView: View {
                 presence = nil
             }
             problem = nil
+            // Its «Sentinel» row reads the account's proxy once, not per item.
+            if let detail, SentinelItemState.considers(detail.info.kind) {
+                await model.loadCredentialProxy(ifMissing: true)
+            }
         } catch KlavError.Locked {
             model.refresh()
         } catch {
