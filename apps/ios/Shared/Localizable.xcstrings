@@ -2725,17 +2725,6 @@
         }
       }
     },
-    "No agent may start sandboxes through this proxy yet. An agent’s page lets one, once the proxy holds a profile.": {
-      "comment": "Sentinel › Proxy & issuers (ADR 0055 §3.2)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Todavía ningún agente puede iniciar sandboxes con este proxy. Cuando el proxy tenga un perfil, la ficha de un agente te deja permitírselo."
-          }
-        }
-      }
-    },
     "No item matches.": {
       "localizations": {
         "es": {
@@ -3180,18 +3169,18 @@
       }
     },
     "sentinel.setupPrompt": {
-      "comment": "Sentinel's setup prompt, pasted into a coding agent (Claude Code, Cursor, Codex). Keep the URL, the commands and the rule against secrets in chat",
+      "comment": "Sentinel's setup prompt, pasted into a coding agent (Claude Code, Cursor, Codex). Keep the URL, the commands, the five numbered steps, “T3 Code (Settings → Linked environments)” and the rule against secrets in chat",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Help me set up Klav Sentinel so my sandboxes and remote MCP servers can call APIs and databases without ever seeing the raw credentials. Follow https://klav.dev/setup.md and guide me one step at a time: first check klav status and klav proxy status, help me either enable Klav Cloud Sentinel or set up my own klav-proxy (preferably on an always-on mini PC or server on my home network, never inside an agent sandbox), then help me allow the credentials my projects need and configure my sandbox issuer. Never ask me for passwords or keys in chat, and give me any klav proxy command to run in my own terminal."
+            "value": "Help me set up Klav Sentinel and my self-hosted sandbox issuer so my sandboxes and remote MCP servers can call APIs and databases without ever seeing the raw credentials. Follow https://klav.dev/setup.md and guide me one step at a time: (1) check klav status and klav proxy status; (2) help me either enable Klav Cloud Sentinel (if my account has beta access) or set up my own klav-proxy — preferably on an always-on mini PC or server on my home network, never inside an agent sandbox; (3) help me allow the credentials my projects need; (4) help me set up my self-hosted sandbox issuer (also preferably on my home-network mini PC) and grant it the right profiles; and (5) once everything is verified, give me the environment URL to add in T3 Code (Settings → Linked environments) or my ADE's Environments settings. Never ask me for passwords or keys in chat, and give me any klav proxy command to run in my own terminal."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ayúdame a configurar Klav Sentinel para que mis sandboxes y servidores MCP remotos puedan usar APIs y bases de datos sin ver nunca las credenciales reales. Sigue https://klav.dev/setup.md y guíame paso a paso: primero revisa klav status y klav proxy status, ayúdame a activar Klav Cloud Sentinel o configurar mi propio klav-proxy (de preferencia en una mini PC o servidor siempre encendido en mi red doméstica, nunca dentro de un sandbox de agentes), y luego a permitir las credenciales que necesitan mis proyectos y configurar mi emisor de sandboxes. Nunca me pidas contraseñas ni llaves en el chat, y dame cualquier comando klav proxy para correrlo yo en mi terminal."
+            "value": "Ayúdame a configurar Klav Sentinel y mi emisor de sandboxes self-hosted para que mis sandboxes y servidores MCP remotos puedan usar APIs y bases de datos sin ver nunca las credenciales reales. Sigue https://klav.dev/setup.md y guíame paso a paso: (1) revisa klav status y klav proxy status; (2) ayúdame a activar Klav Cloud Sentinel (si mi cuenta tiene acceso a la beta) o a configurar mi propio klav-proxy — de preferencia en una mini PC o servidor siempre encendido en mi red doméstica, nunca dentro de un sandbox de agentes; (3) ayúdame a permitir las credenciales que necesitan mis proyectos; (4) ayúdame a configurar mi emisor de sandboxes self-hosted (también de preferencia en mi mini PC en red doméstica) y darle los perfiles adecuados; y (5) al terminar y verificar todo, dame la URL del entorno para agregarla en T3 Code (Settings → Linked environments) o en la sección de Environments de mi ADE. Nunca me pidas contraseñas ni llaves en el chat, y dame cualquier comando klav proxy para correrlo yo en mi terminal."
           }
         }
       }
@@ -11391,16 +11380,6 @@
         }
       }
     },
-    "No proxy": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin proxy"
-          }
-        }
-      }
-    },
     "No proxy trusted": {
       "localizations": {
         "es": {
@@ -15277,16 +15256,6 @@
         }
       }
     },
-    "Set one up in the terminal: run klav-proxy init where it will live, then klav proxy use own with its name.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configura uno desde la terminal: corre klav-proxy init donde vaya a vivir y luego klav proxy use own con su nombre."
-          }
-        }
-      }
-    },
     "Set up": {
       "localizations": {
         "es": {
@@ -19087,16 +19056,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Con los datos de tu kit de emergencia."
-          }
-        }
-      }
-    },
-    "Without a credential proxy there are no sandboxes with their own credentials, no presets that keep a token out of a sandbox, no approval and log entry for each call, no MCP gate and no theft signal.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin un proxy de credenciales no hay sandboxes con credenciales propias, ni presets que dejen un token fuera del sandbox, ni aprobación y registro en la bitácora de cada llamada, ni puerta de MCP, ni señal de robo."
           }
         }
       }
@@ -25136,6 +25095,152 @@
           }
         }
       }
+    },
+    "1. Where Sentinel runs": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 1, a section label",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Dónde corre Sentinel"
+          }
+        }
+      }
+    },
+    "2. Sandbox issuers": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 2, a section label",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. Emisores de sandboxes"
+          }
+        }
+      }
+    },
+    "Pick one of the two. You can switch later.": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): above Klav Cloud Sentinel and a self-hosted klav-proxy while the account has no Sentinel",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige una de las dos; puedes cambiar después."
+          }
+        }
+      }
+    },
+    "Managed in an attested AWS Nitro Enclave. Zero servers to run; sandboxes keep working while your Mac is off.": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): the Klav Cloud Sentinel option",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Administrado en un AWS Nitro Enclave atestado. Cero servidores que mantener; tus sandboxes siguen funcionando con tu Mac apagado."
+          }
+        }
+      }
+    },
+    "Managed": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): tag beside Klav Cloud Sentinel for an entitled account",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Administrado"
+          }
+        }
+      }
+    },
+    "Invite-only beta": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): tag beside Klav Cloud Sentinel for an account that is not entitled",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beta por invitación"
+          }
+        }
+      }
+    },
+    "Invite-only beta — request access at klav.dev as new spots open, or self-host klav-proxy below for free.": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): Klav Cloud Sentinel for an account that is not entitled; “below” is the self-hosted option",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beta por invitación — solicita acceso en klav.dev cuando abran nuevos cupos, o corre tu propio klav-proxy abajo gratis."
+          }
+        }
+      }
+    },
+    "Request access at klav.dev": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): VoiceOver label of the klav.dev button",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicitar acceso en klav.dev"
+          }
+        }
+      }
+    },
+    "Self-hosted (klav-proxy)": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): the self-hosted option",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autoalojado (klav-proxy)"
+          }
+        }
+      }
+    },
+    "Run Sentinel on a machine you control — best on an always-on mini PC or server on your home network (never inside an agent sandbox).": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): the self-hosted option",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Corre Sentinel en una máquina que controles — mejor en una mini PC o servidor siempre encendido en tu red doméstica (nunca dentro de un sandbox de agentes)."
+          }
+        }
+      }
+    },
+    "Or test locally on this Mac:": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): before the command that sets up a proxy on this Mac",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O pruébalo en este Mac:"
+          }
+        }
+      }
+    },
+    "Sandbox issuers always run on your own infrastructure — for example, an always-on mini PC on your home network (like an orchestrator) or a CI runner. They start sandboxes and connect them to Sentinel.": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 2, what a sandbox issuer is",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los emisores de sandboxes siempre corren en tu propia infraestructura — por ejemplo, una mini PC siempre encendida en tu red doméstica (como un orquestador) o un runner de CI. Arrancan los sandboxes y los conectan a Sentinel."
+          }
+        }
+      }
+    },
+    "No sandbox issuer configured yet. Register the machine or orchestrator that starts sandboxes as an agent, then grant it the profiles it may use.": {
+      "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 2 without an issuer",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay ningún emisor de sandboxes. Registra como agente la máquina u orquestador que arranca los sandboxes y luego dale los perfiles que puede usar."
+          }
+        }
+      }
+    },
+    "klav.dev": {
+      "shouldTranslate": false
     }
   },
   "version": "1.0"

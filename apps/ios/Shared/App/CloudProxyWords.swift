@@ -56,6 +56,11 @@ enum CloudProxyWords {
         }
     }
 
+    /// The Mac's Sentinel › Setup, for an account that isn't entitled to
+    /// it: where to ask, and the free way meanwhile. `headline` stays nil
+    /// for that account, so the row elsewhere still shows nothing.
+    static let inviteOnlyNote = String(localized: "Invite-only beta — request access at klav.dev as new spots open, or self-host klav-proxy below for free.")
+
     /// What it means for what it already holds (§6.3).
     static let keeps = String(localized: "What it already holds stays shared until you stop using it. Stopping changes the keys of those credentials; then rotate the tokens at each provider.")
 

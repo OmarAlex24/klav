@@ -77,7 +77,11 @@ import AppKit
 ///   -KlavSampleFirstShare YES     the next share is the account's first one by
 ///                                 one: the review asks that every device is updated
 ///   -KlavSampleCloud pending      Klav Cloud's proxy just used, waiting for
-///                                 its first credential
+///                                 its first credential; invite: an account
+///                                 not entitled to it (Sentinel › Setup's
+///                                 invite-only beta, with
+///                                 `-KlavSampleSandboxes none`)
+///   -KlavSampleIssuers none       the account's proxy has no sandbox issuer
 ///   -KlavSampleOwnProxy pending   the own proxy waiting for its first one
 ///   -KlavSheet presenceValue      with `-KlavSamplePresence YES`
 ///                                 `-KlavSampleNoTouchID YES`, the master

@@ -372,23 +372,11 @@ struct ProxyBlock: View {
         }
     }
 
-    @ViewBuilder
+    /// Setup shows the block only with a proxy or a security problem
+    /// (without one, it offers the two ways to set Sentinel up): no proxy
+    /// here means none is trusted, and Sandboxes says why.
     private var withoutProxy: some View {
-        Group {
-            if board.security == nil { Text("No proxy") } else { Text("No proxy trusted") }
-        }
-        .font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
-        if board.security == nil {
-            Text("Without a credential proxy there are no sandboxes with their own credentials, no presets that keep a token out of a sandbox, no approval and log entry for each call, no MCP gate and no theft signal.")
-                .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Set one up in the terminal: run klav-proxy init where it will live, then klav proxy use own with its name.")
-                .font(.ui(12.5)).foregroundStyle(Palette.tinta)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: SandboxWords.chooseProxy)
-                .font(.mono(12)).foregroundStyle(Palette.gris)
-                .textSelection(.enabled)
-        }
+        Text("No proxy trusted").font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
     }
 }
 

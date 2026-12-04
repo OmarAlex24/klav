@@ -5,8 +5,10 @@ import SwiftUI
 // account uses it (attested, its version and commit, the PCRs on
 // «Details»), the red row when it couldn't be verified (with «Stop using
 // it», and «Set it up again» when it lost its keys), and «Use Klav Cloud
-// Sentinel» for an entitled account. Every check runs in `klav-client`
-// through klavd; this only shows the answer.
+// Sentinel» for an entitled account. While the account has no Sentinel,
+// Setup's step 1 offers it instead (`SentinelChoice`, `CloudOffer`).
+// Every check runs in `klav-client` through klavd; this only shows the
+// answer.
 //
 // The proxy on this Mac (Q5 (a)) stays as it is: its row and its Start and
 // Stop come right after, and it keeps serving this Mac's local agents.
@@ -43,6 +45,15 @@ extension MacModel {
     var sentinelNotSetUp: Bool {
         if let credentialProxy { return credentialProxy.mode == .none }
         return sandboxBoard?.noProxy ?? false
+    }
+
+    /// Setup still has a step for the person: no Sentinel yet, or a
+    /// Sentinel with no sandbox issuer. Before the account's proxy is read,
+    /// only what `sentinelNotSetUp` knows, so a finished setup never shows
+    /// the agent's prompt while it loads.
+    var sentinelSetupUnfinished: Bool {
+        if let credentialProxy { return credentialProxy.mode == .none || credentialProxy.issuers.isEmpty }
+        return sentinelNotSetUp
     }
 
     /// «Use Klav Cloud Sentinel», «Stop using it» or «Set it up again»:
