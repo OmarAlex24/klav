@@ -3,22 +3,6 @@ import CoreImage
 import SwiftUI
 import UIKit
 
-/// Reads the QR codes in a picture (a screenshot of Google
-/// Authenticator's Transfer accounts screen). Core Image, on the device:
-/// the picture goes nowhere.
-enum QRReader {
-    static func messages(in data: Data) -> [String] {
-        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return [] }
-        return messages(in: image)
-    }
-
-    static func messages(in image: CIImage) -> [String] {
-        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
-                                  options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
-        return (detector?.features(in: image) ?? []).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
-    }
-}
-
 /// Whether the camera can be used to scan, and asks once.
 enum CameraAccess {
     case ready, denied, missing
@@ -177,9 +161,4 @@ struct QRScanSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Palette.niebla)
     }
-}
-
-/// "This export has 3 QR codes and 2 aren’t here yet."
-func missingText(_ batch: ImportMissingInfo) -> String {
-    String(localized: "This export has \(Int(batch.size)) QR codes and \(batch.missing.count) aren’t here yet. Add them too.")
 }

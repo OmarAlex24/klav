@@ -629,10 +629,10 @@ Omar lo aceptó el 2026-12-02 con la opción recomendada en cada pregunta: un ti
 Omar lo decidió el 2026-12-03: la bóveda (de extremo a extremo, en los dispositivos de la persona) y Sentinel (la única capa fuera de ellos que descifra una credencial compartida, en tránsito: Klav Cloud Sentinel en un enclave Nitro atestado o un `klav-proxy` propio); Klav Cloud son Sync y Sentinel; y la app de Mac con la bóveda personal primero y lo de desarrollo y agentes cuando hace falta.
 
 - [x] Capa 1 (documentos y app de Mac): ADR 0055, índice, glosarios y documentación; la barra lateral con «Más», Salud de la bóveda arriba, «Llaves y entornos» con pestañas, los grupos Desarrollo y Agentes que aparecen solos o con «Mostrar las secciones de desarrollo y de agentes», Agentes y Sentinel como paneles con pestañas (Sentinel › Proxy y emisores nuevo), los atajos ⌘1–⌘9 sin cambiar y «Klav Cloud Sentinel» en lugar de «Klav Cloud» para el enclave; sin cambios en `crates/`
-- [ ] Capa 2: importar desde otro gestor de contraseñas en la app de Mac
-- [ ] Capa 3: la papelera y restaurar en la app de Mac
-- [ ] Capa 4: crear una bóveda o un proyecto en la app de Mac
-- [ ] Capa 5: adjuntos en la app de Mac
+- [x] Capa 2: importar desde otro gestor de contraseñas en la app de Mac (Archivo › Importar…, ⇧⌘I: archivos elegidos o soltados y QR de Google Authenticator leídos en el Mac, la revisión sin valores, importar y el aviso de borrar la exportación), sobre los métodos de `DaemonEngine` de `klav-ffi` para la app de Mac (`import_add`, `import_preview`, `import_apply`, `import_cancel`)
+- [x] Capa 3: la papelera y restaurar en la app de Mac (Más › Papelera, «Recuperar» y «Borrar para siempre…», con `restore_item` y `purge_item`)
+- [x] Capa 4: crear una bóveda o un proyecto en la app de Mac (Archivo › Nueva bóveda… y Nuevo proyecto…, el «+» de Bóvedas y «Nuevo proyecto…» y «Nueva bóveda…» en el «Dónde» del editor y de la importación)
+- [x] Capa 5: adjuntos en la app de Mac («Adjuntos» en la ficha: «Guardar…» por la puerta de presencia y en `0600`, y «Adjuntar archivo…»)
 - [ ] Capa 6: configurar Sentinel desde la app de Mac (antes, su ADR o enmienda)
 
 ### Agentes personales en la nube (idea de Omar, sin ADR)

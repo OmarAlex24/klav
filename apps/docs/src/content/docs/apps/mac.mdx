@@ -82,7 +82,13 @@ The list is on the left, with search and live one-time codes, and the open item 
 
 ### Move to the trash
 
-"Move to the trash…", at the end of the item, asks you to confirm. The item stops showing on all your devices. The app cannot restore it yet; the CLI can with `klav item restore`.
+"Move to the trash…", at the end of the item, asks you to confirm. The item stops showing on all your devices. Trashed items live under **More › Trash**, where you can **Restore** an item or **Delete forever…** (after confirming).
+
+### Import, vaults, projects and attachments
+
+- **Import (`⇧⌘I` or File › Import…):** bring in Bitwarden (`.json`, `.csv`), 1Password (`.1pux`, `.csv`), Chrome/Brave/Edge/Firefox/Safari CSVs, or Google Authenticator QR photos. Preview counts and skipped rows before importing into your chosen vault and project.
+- **Vaults and projects:** create new vaults or projects from the **File** menu, the `+` next to **Vaults**, or directly inside the project picker when editing or importing.
+- **Attachments:** attach encrypted files to any item ("Attach file…") and save them out ("Save…") through the presence gate with `0600` permissions.
 
 ### Sites an agent added
 
@@ -141,8 +147,7 @@ Settings › Account › "Delete my account" asks the server to delete everythin
 
 ## What the Mac app can't do yet
 
-- **Import.** Use the [browser extension, the iPhone app or the CLI](/get-started/import/).
 - **The "Pending change" card** of an assisted password change. Decide it in the [browser extension's popup](/apps/browser-extension/#a-password-an-agent-changed) or on the iPhone.
 - **Generator history.** Generated passwords are kept, but you see the list in the extension, the iPhone app or with `klav generated ls`.
 - **Passkeys.** On a Mac, Klav's passkeys work in your browser through [the extension](/apps/browser-extension/#passkeys); the app has no passkey view.
-- **Restoring from the trash in the apps, and listing or removing your devices.** The CLI restores with `klav item restore`; no Klav app does these yet.
+- **Listing or removing your devices.** Use the CLI for device management; restoring from the trash works in the Mac app (under **More › Trash**) and with `klav item restore`.

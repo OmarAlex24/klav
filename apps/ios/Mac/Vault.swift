@@ -17,13 +17,18 @@ struct VaultPane: View {
 
     /// The model's snapshot (`loadVaultSnapshot`) through this list's
     /// filter and search, in klavd's order: filtering it here gives what
-    /// asking klavd with the same query gives, without asking again.
+    /// asking klavd with the same query gives, without asking again. The
+    /// trash has its own list, read with it.
     private var items: [ItemInfo] {
         let text = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return (model.vaultItems ?? []).filter {
+        return ((inTrash ? model.trashItems : model.vaultItems) ?? []).filter {
             filter.includes($0) && (text.isEmpty || QuickSearch.matches($0, lowercased: text))
         }
     }
+
+    /// The trash (ADR 0055, layer 2): read-only rows, «Restore» and
+    /// «Delete forever…» on the right.
+    private var inTrash: Bool { filter == .trash }
 
     private var projects: [ProjectInfo] { model.projects }
 
@@ -82,6 +87,14 @@ struct VaultPane: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 searchBar
+                if inTrash {
+                    Text("Restore an item to use it again, or delete it forever.")
+                        .font(.ui(12)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                }
                 if showsDeveloperTabs {
                     // Their own hairline closes them.
                     PaneTabs(tabs: developerTabs, selected: filter, inset: 14) { model.section = .vault($0) }
@@ -95,7 +108,14 @@ struct VaultPane: View {
             .frame(width: 320)
             Rectangle().fill(Palette.linea).frame(width: 1)
             Group {
-                if let id = model.selectedItem, let env = items.first(where: { $0.id == id && $0.kind == .environment }) {
+                if inTrash {
+                    // Only what the list knows: no value of a trashed item is read.
+                    if let id = model.selectedItem, let item = items.first(where: { $0.id == id }) {
+                        TrashedItemView(item: item).id(id)
+                    } else {
+                        empty
+                    }
+                } else if let id = model.selectedItem, let env = items.first(where: { $0.id == id && $0.kind == .environment }) {
                     // An environment has its own page (ADR 0032 §6).
                     EnvironmentDetailView(projectId: env.projectId, name: env.title).id(id)
                 } else if let id = model.selectedItem {
@@ -184,8 +204,8 @@ struct VaultPane: View {
                 .focused($searching)
                 .onSubmit { listFocused = true }
             Text(verbatim: "⌘F").font(.ui(11)).foregroundStyle(Palette.gris)
-            // Read-only after the deletion (ADR 0037 D-C).
-            if model.canChangeItems {
+            // Read-only after the deletion (ADR 0037 D-C); nothing is made in the trash.
+            if model.canChangeItems, !inTrash {
                 IconButton(icon: .plus, label: "New item", size: 26) { model.newItem() }
                     .help("New item (⌘N)")
             }
@@ -206,6 +226,7 @@ struct VaultPane: View {
         case .developer: return String(localized: "Search keys and environments")
         case .vault: return String(localized: "Search this vault")
         case .project: return String(localized: "Search this repository")
+        case .trash: return String(localized: "Search the trash")
         }
     }
 
@@ -216,7 +237,7 @@ struct VaultPane: View {
                     if let problem {
                         Notice(text: problem).padding(14)
                     } else if visibleItems.isEmpty, model.vaultLoaded {
-                        Text(query.isEmpty ? "Nothing here yet." : "Nothing matches “\(query)”.")
+                        Text(!query.isEmpty ? "Nothing matches “\(query)”." : inTrash ? "The trash is empty." : "Nothing here yet.")
                             .font(.ui(13)).foregroundStyle(Palette.gris)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
@@ -270,10 +291,25 @@ struct VaultPane: View {
             KeyGlyphShape(square: true)
                 .fill(Palette.linea)
                 .frame(width: 56, height: 56)
-            Text(visibleItems.isEmpty ? "Your vault is empty" : "Pick an item")
-                .font(.ui(15, .medium)).foregroundStyle(Palette.tinta)
-            Text("Copy a password with ⌘C and a user name with ⇧⌘C once it’s open.")
-                .font(.ui(13)).foregroundStyle(Palette.gris)
+            if inTrash {
+                Text(visibleItems.isEmpty ? "The trash is empty" : "Pick an item")
+                    .font(.ui(15, .medium)).foregroundStyle(Palette.tinta)
+                Text("What you move to the trash waits here until you restore it or delete it forever.")
+                    .font(.ui(13)).foregroundStyle(Palette.gris)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            } else {
+                Text(visibleItems.isEmpty ? "Your vault is empty" : "Pick an item")
+                    .font(.ui(15, .medium)).foregroundStyle(Palette.tinta)
+                Text("Copy a password with ⌘C and a user name with ⇧⌘C once it’s open.")
+                    .font(.ui(13)).foregroundStyle(Palette.gris)
+                // A first vault: what another password manager holds is one step away.
+                if model.canChangeItems, model.vaultItems?.isEmpty == true {
+                    Button("Import from another password manager…") { model.startImport() }
+                        .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                        .padding(.top, 6)
+                }
+            }
         }
     }
 
@@ -466,7 +502,8 @@ private struct ItemRow: View {
             }
             // With the presence gate on, a code may ask for Touch ID: rows
             // fetch none on their own (ADR 0041), the item shows it on demand.
-            if (item.kind == .totp || item.kind == .login) && !noCode && model.info?.presenceGate != true {
+            // Nor does a trashed one: it hands nothing out until restored.
+            if (item.kind == .totp || item.kind == .login) && !noCode && model.info?.presenceGate != true && !item.trashed {
                 LiveCode(id: item.id, title: item.title, style: .row,
                          fetch: fetchCode, onNone: { noCode = true })
                     .scaleEffect(0.82, anchor: .trailing)
@@ -517,6 +554,8 @@ struct ItemDetailView: View {
     /// The presence setting, with the gate on: how long a shown code may
     /// keep itself current.
     @State private var presence: PresenceSetting?
+    /// A file picked with «Attach file…», waiting for its field's name.
+    @State private var attaching: PickedFile?
 
     var body: some View {
         ScrollView {
@@ -535,6 +574,9 @@ struct ItemDetailView: View {
         .onDisappear { hideAll() }
         // Opening the editor, or coming back from it, hides what was shown.
         .onChange(of: model.editor) { _, _ in hideAll() }
+        .sheet(item: $attaching) { file in
+            if let detail { AttachFileSheet(detail: detail, file: file).environmentObject(model) }
+        }
     }
 
     @ViewBuilder
@@ -645,6 +687,8 @@ struct ItemDetailView: View {
                 .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
             }
 
+            attachments(detail)
+
             // After the deletion the log is gone with the account (D-C).
             if !model.accountDeleted { WhoUsedIt(itemId: id) }
 
@@ -714,6 +758,70 @@ struct ItemDetailView: View {
             }
             .disabled(settlingSites)
             .padding(.top, 10)
+        }
+    }
+
+    /// Attachments (ADR 0055, layer 2): each file field with its file and
+    /// «Save…», which hands the bytes out through the presence gate, and
+    /// «Attach file…» while items can change.
+    @ViewBuilder
+    private func attachments(_ detail: ItemDetail) -> some View {
+        let files = ItemAttachment.of(detail)
+        if !files.isEmpty || model.canChangeItems {
+            SectionLabel("Attachments").padding(.top, 28).padding(.bottom, 10)
+            if !files.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(files.enumerated()), id: \.element.field.name) { index, file in
+                        if index > 0 { Rule() }
+                        row(label: LocalizedStringKey(file.field.displayName)) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(verbatim: file.attachment.fileName)
+                                    .font(.ui(14)).foregroundStyle(Palette.tinta)
+                                    .lineLimit(1).truncationMode(.middle)
+                                Text(verbatim: Int64(file.attachment.size).formatted(.byteCount(style: .file)))
+                                    .font(.ui(12)).foregroundStyle(Palette.gris)
+                            }
+                        } actions: {
+                            SmallAction(title: "Save…", label: String(localized: "Save \(file.attachment.fileName)")) {
+                                Task { await save(file) }
+                            }
+                        }
+                    }
+                }
+                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+            }
+            if model.canChangeItems {
+                Button("Attach file…") { Task { await pickAttachment() } }
+                    .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                    .padding(.top, files.isEmpty ? 0 : 10)
+            }
+        }
+    }
+
+    /// «Save…»: where first, then the bytes (Touch ID or the master
+    /// password, ADR 0041), written for this user only (0600).
+    private func save(_ file: ItemAttachment) async {
+        guard let url = await FilePanels.saveLocation(suggesting: file.attachment.fileName) else { return }
+        let id = id, field = file.field.name
+        do {
+            let data = try await model.attachmentBytes(itemId: id, field: field)
+            try PrivateFile.save(data, to: url)
+            model.show(Toast(text: String(localized: "Saved \(url.lastPathComponent).")))
+        } catch is CancellationError {
+        } catch KlavError.Locked {
+            model.refresh()
+        } catch let error as KlavError {
+            problem = error.macMessage
+        } catch {
+            problem = String(localized: "Couldn’t save \(url.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    private func pickAttachment() async {
+        guard let url = await FilePanels.choose(multiple: false, prompt: String(localized: "Attach")).first else { return }
+        switch await PickedFile.read(url) {
+        case .success(let file): attaching = file
+        case .failure(let why): problem = why.message
         }
     }
 
@@ -805,6 +913,7 @@ struct ItemDetailView: View {
             detail = try await model.run { try $0.item(id: id) }
             #if DEBUG
             if let detail, Snapshot.takeTrashSheet() { model.trashing = detail.info }
+            if Snapshot.takeAttachSheet() { attaching = Snapshot.sampleAttachment }
             #endif
             previous = (try? await model.run { try $0.passwordHistory(id: id) })?.entries ?? []
             if model.info?.presenceGate == true {
@@ -882,5 +991,144 @@ struct ItemDetailView: View {
     private func hideAll() {
         revealed = [:]
         notes = nil
+    }
+}
+
+/// A trashed item (ADR 0055, layer 2): what the list knows of it, read
+/// only, and «Restore» or «Delete forever…». No value of it is read.
+struct TrashedItemView: View {
+    @EnvironmentObject private var model: MacModel
+    let item: ItemInfo
+
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 14) {
+                    Tile(title: item.title, site: item.confirmedUrls.first, size: 44)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Title(item.title, size: 26)
+                        Text(verbatim: "\(item.kind.shortName) · \(item.vault) / \(item.project)")
+                            .font(.ui(13)).foregroundStyle(Palette.gris)
+                    }
+                    Spacer(minLength: 12)
+                }
+                if let problem { Notice(text: problem).padding(.top, 14) }
+
+                VStack(spacing: 0) {
+                    if let username = item.username, !username.isEmpty {
+                        line("Username") {
+                            Text(verbatim: username).font(.ui(14)).foregroundStyle(Palette.tinta).textSelection(.enabled)
+                        }
+                        Rule()
+                    }
+                    ForEach(Array(item.urls.enumerated()), id: \.offset) { _, url in
+                        line("Website") {
+                            Text(verbatim: url).font(.ui(14)).foregroundStyle(Palette.tinta).textSelection(.enabled)
+                        }
+                        Rule()
+                    }
+                    line("Last changed") {
+                        Text(verbatim: Date(timeIntervalSince1970: Double(item.updatedAt) / 1000)
+                            .formatted(date: .abbreviated, time: .shortened))
+                            .font(.ui(14)).foregroundStyle(Palette.tinta)
+                    }
+                }
+                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                .crossCorners()
+                .padding(.top, 24)
+
+                Text("While it’s in the trash, agents and klav run can’t reach it by its reference. Restore it to use it again.")
+                    .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 10)
+
+                if model.canChangeItems {
+                    HStack(spacing: 8) {
+                        Button(busy ? "Restoring…" : "Restore") { Task { await restore() } }
+                            .buttonStyle(PrimaryButtonStyle(compact: true))
+                            .fixedSize()
+                        Button("Delete forever…") { model.purging = item }
+                            .buttonStyle(SecondaryButtonStyle(compact: true, danger: true, block: false))
+                    }
+                    .disabled(busy)
+                    .padding(.top, 24)
+                }
+            }
+            .padding(.horizontal, 36)
+            .padding(.vertical, 30)
+            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func line<Value: View>(_ label: LocalizedStringKey, @ViewBuilder value: () -> Value) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.ui(12)).foregroundStyle(Palette.gris)
+            value()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func restore() async {
+        busy = true
+        defer { busy = false }
+        problem = nil
+        do {
+            try await model.restore(item)
+        } catch KlavError.Locked {
+            model.refresh()
+        } catch {
+            problem = describe(error)
+        }
+    }
+}
+
+/// «Delete forever», confirmed in a sheet like «Move to the trash»: Return
+/// does nothing here, Escape cancels.
+struct PurgeSheet: View {
+    @EnvironmentObject private var model: MacModel
+    let item: ItemInfo
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Title("Delete “\(item.title)” forever?", size: 20)
+            Text("There’s no undo: it’s deleted from all your devices, and nobody can restore it.")
+                .font(.ui(14)).foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+            if let problem { Notice(text: problem) }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") { model.purging = nil }
+                    .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                    .keyboardShortcut(.cancelAction)
+                Button(busy ? "Deleting…" : "Delete forever") { Task { await purge() } }
+                    .buttonStyle(SecondaryButtonStyle(compact: true, danger: true, block: false))
+                    .disabled(busy)
+            }
+            .padding(.top, 6)
+        }
+        .padding(24)
+        .frame(width: 400)
+        .background(Palette.papel)
+    }
+
+    private func purge() async {
+        busy = true
+        defer { busy = false }
+        problem = nil
+        do {
+            try await model.purge(item)
+        } catch KlavError.Locked {
+            model.refresh()
+        } catch {
+            problem = describe(error)
+        }
     }
 }

@@ -12,6 +12,9 @@ enum QuickSearch {
     static let everything = ItemQuery(vaultId: nil, projectId: nil, text: nil, kind: nil, trash: false)
     /// The live items with a one-time code (the «Codes» view's filter).
     static let withCodes = ItemQuery(vaultId: nil, projectId: nil, text: nil, kind: nil, codes: true, trash: false)
+    /// The trash (ADR 0055, layer 2): read with the snapshot, never searched
+    /// from the menu bar.
+    static let trash = ItemQuery(vaultId: nil, projectId: nil, text: nil, kind: nil, trash: true)
 
     /// The items matching `query`, as `klavd`'s list matches it (title,
     /// user name, sites and tags, ignoring case), titles that start with

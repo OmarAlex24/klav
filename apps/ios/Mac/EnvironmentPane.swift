@@ -37,7 +37,7 @@ struct EnvironmentDetailView: View {
         .confirmationDialog(Text("Move “\(name)” to the trash?"), isPresented: $confirmTrash) {
             Button("Move to the trash", role: .destructive) { Task { await trash() } }
         } message: {
-            Text("Agents and klav run stop finding it. You can restore it from the trash with the CLI.")
+            Text("Agents and klav run stop finding it. You can restore it from Trash, under More in the sidebar.")
         }
     }
 

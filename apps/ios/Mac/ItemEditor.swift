@@ -30,6 +30,9 @@ struct ItemEditorSheet: View {
     @State private var generatingFor: String?
     /// What the last pasted connection URL filled (ADR 0054 §2).
     @State private var autofilled: [String: String] = [:]
+    /// «New project…» and «New vault…» from «Where» (ADR 0055, layer 2).
+    @State private var newProject = false
+    @State private var newVault = false
     @FocusState private var focus: String?
 
     private var editing: Bool { if case .edit = request { return true }; return false }
@@ -82,7 +85,10 @@ struct ItemEditorSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if !editing {
                         kindPicker
-                        labelled("Where") { projectPicker }
+                        labelled("Where") {
+                            ProjectMenu(projects: projects, selection: $projectId,
+                                        newProject: { newProject = true }, newVault: { newVault = true })
+                        }
                     }
                     labelled("Title") {
                         TextField("", text: $title, prompt: placeholder("GitHub, Bank, Test server…", font: .ui(14)))
@@ -156,6 +162,18 @@ struct ItemEditorSheet: View {
             }
             .environmentObject(model)
         }
+        .sheet(isPresented: $newProject) {
+            NewProjectSheet(vaultId: projects.first { $0.id == projectId }?.vaultId) { project in
+                Task { await reloadProjects(select: project.id) }
+            }
+            .environmentObject(model)
+        }
+        .sheet(isPresented: $newVault) {
+            NewVaultSheet { vault in
+                Task { await reloadProjects(inVault: vault.id) }
+            }
+            .environmentObject(model)
+        }
         .task { await prepare() }
         .onChange(of: projectId) { _, _ in Task { await loadSiblings() } }
         // Hidden again whenever the app goes to the background, like the
@@ -193,29 +211,6 @@ struct ItemEditorSheet: View {
                 .accessibilityAddTraits(kind == option ? .isSelected : [])
             }
         }
-    }
-
-    private var projectPicker: some View {
-        Menu {
-            ForEach(projects, id: \.id) { project in
-                Button(project.displayWithRepo) { projectId = project.id }
-            }
-        } label: {
-            HStack {
-                Text(projects.first { $0.id == projectId }?.displayWithRepo ?? String(localized: "Choose a project"))
-                    .font(.ui(14)).foregroundStyle(Palette.tinta)
-                Spacer()
-                Text(verbatim: "▾").font(.ui(10)).foregroundStyle(Palette.gris).accessibilityHidden(true)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 40)
-            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Where to save it")
     }
 
     @ViewBuilder
@@ -322,9 +317,9 @@ struct ItemEditorSheet: View {
                 await loadSiblings()
             case .create(let chosen):
                 kind = chosen
-                projects = try await model.run { try $0.projects(vaultId: nil) }
-                    .sorted { ($0.vault, $0.name) < ($1.vault, $1.name) }
-                projectId = (projects.first { $0.vault == "Personal" && $0.name == "General" } ?? projects.first)?.id
+                let listed = try await model.run { try $0.projects(vaultId: nil) }
+                projects = ProjectMenu.sorted(listed)
+                projectId = ProjectMenu.standard(projects)?.id
                 focus = "title"
                 #if DEBUG
                 if Snapshot.takeGenerator() { generatingFor = "password" }
@@ -334,6 +329,18 @@ struct ItemEditorSheet: View {
             model.refresh()
         } catch {
             problem = describe(error)
+        }
+    }
+
+    /// The projects again after making one here, with the new one chosen
+    /// (or a new vault's own project).
+    private func reloadProjects(select id: String? = nil, inVault vaultId: String? = nil) async {
+        guard let listed = try? await model.run({ try $0.projects(vaultId: nil) }) else { return }
+        projects = ProjectMenu.sorted(listed)
+        if let id {
+            projectId = id
+        } else if let vaultId, let first = ProjectMenu.first(in: vaultId, of: projects) {
+            projectId = first.id
         }
     }
 

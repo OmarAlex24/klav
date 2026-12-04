@@ -264,6 +264,8 @@ enum Icon {
     case server
     /// The Mac's Map: three nodes and the wires between them.
     case map
+    /// The Mac's Trash (ADR 0055, layer 2): a bin with its lid.
+    case trash
 
     func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height) / 16
@@ -363,6 +365,11 @@ enum Icon {
             path.addCurve(to: p(10.5, 4.25), control1: p(8, 8.25), control2: p(8, 4.25))
             path.move(to: p(5.5, 8.25))
             path.addCurve(to: p(10.5, 11.75), control1: p(8, 8.25), control2: p(8, 11.75))
+        case .trash:
+            line(p(2.5, 4.5), p(13.5, 4.5))
+            line(p(6, 4.5), p(6, 2.5), p(10, 2.5), p(10, 4.5))
+            line(p(4, 4.5), p(4.75, 13.5), p(11.25, 13.5), p(12, 4.5))
+            line(p(6.75, 7), p(6.75, 11)); line(p(9.25, 7), p(9.25, 11))
         case .copy:
             path.addRect(CGRect(origin: p(5.5, 5.5), size: CGSize(width: 7 * s, height: 7 * s)))
             line(p(3.5, 10.5), p(3.5, 3.5), p(10.5, 3.5))

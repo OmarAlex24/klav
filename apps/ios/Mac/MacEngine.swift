@@ -135,6 +135,26 @@ protocol MacEngine: VaultEngine {
                                      password: String?) throws -> EnvironmentSavedInfo
     func trashEnvironment(projectId: String, name: String) throws -> EnvironmentSavedInfo
     func trashEnvironmentWithPassword(projectId: String, name: String, password: String?) throws -> EnvironmentSavedInfo
+
+    // What the CLI does that the app does too (ADR 0055, layer 2): vaults
+    // and projects, the trash, imports from another password manager and
+    // attachments. Writes ask for nothing (ADR 0041 §3, P6); an
+    // attachment's bytes are a value, so they go through the presence gate.
+    func createVault(name: String) throws -> VaultInfo
+    func createProject(vaultId: String, name: String) throws -> ProjectInfo
+    func restoreItem(id: String) throws
+    func purgeItem(id: String) throws
+    /// Adds a file (or a QR code's text) to the import this engine feeds,
+    /// starting it when there is none; `klavd` tells the format.
+    func importAdd(name: String, data: Data) throws -> ImportAddedInfo
+    /// `vault` and `project` by name or ID; nil: the default ones.
+    func importPreview(vault: String?, project: String?) throws -> ImportPreviewInfo
+    func importApply(vault: String?, project: String?) throws -> ImportResultInfo
+    func importCancel() throws
+    /// `name` is the item's field; `filename`, the attachment's own name.
+    func attachFile(id: String, name: String, filename: String, data: Data) throws
+    func attachmentBytes(id: String, field: String) throws -> Data
+    func attachmentBytesWithPassword(id: String, field: String, password: String) throws -> Data
 }
 
 extension DaemonEngine: MacEngine {}

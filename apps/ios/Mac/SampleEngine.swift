@@ -74,8 +74,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var shareLeavesUnfinished = false
     /// The items shared, in order.
     private(set) var proxyGrantCalls: [String] = []
-    /// How many times the whole list (`codes` off) was read: the tests
-    /// check the app reads it once per generation.
+    /// How many times the whole list (`codes` and `trash` off) was read:
+    /// the tests check the app reads it once per generation.
     private(set) var itemListReads = 0
     /// MCP servers «Add MCP server…» added, after the sample's own two.
     private(set) var addedMcpServers: [McpServerInfo] = []
@@ -158,10 +158,30 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         var fields: [FieldInfo]
         var notes: String?
         var totp: Bool
+        /// Its file fields' attachments (ADR 0055, layer 2).
+        var attachments: [SampleAttachment] = []
+    }
+
+    /// An attachment: the file field that points at it, its metadata, and
+    /// made-up bytes.
+    private struct SampleAttachment {
+        var field: String
+        var info: AttachmentInfo
+        var data: Data
     }
 
     /// The items; creating, editing and trashing change them.
     private var samples: [Sample]
+    /// The trash: trashing moves an item here, restoring moves it back and
+    /// deleting for good drops it.
+    private var trashedSamples: [Sample]
+    /// The vaults; creating one adds it (with its «General» project).
+    private var sampleVaults: [(id: String, name: String)] = [("v1", "Personal"), ("v2", "Trabajo")]
+    /// The import being fed (`importAdd`), as `klavd` keeps it: the files
+    /// read and what they hold, never a value. Nil: no import.
+    private var sampleImport: SampleImport?
+    /// Tests: an import is open (between the first file and apply or cancel).
+    var importOpen: Bool { mutex.lock(); defer { mutex.unlock() }; return sampleImport != nil }
 
     /// A variable of a sample environment: its own value, or a reference
     /// to another sample item's field (ADR 0032 §1).
@@ -218,6 +238,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             break
         }
         samples = Self.makeSamples(now: now)
+        trashedSamples = Self.makeTrash(now: now)
         pauses = defaults.bool(forKey: "KlavSamplePaused")
             ? [PauseInfo(agentId: nil, sinceMs: now - 6 * 60_000, untilMs: now + 54 * 60_000, local: false,
                          serverUnsupported: false)]
@@ -554,8 +575,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func vaults() throws -> [VaultInfo] {
         try locked {
-            [VaultInfo(id: "v1", name: "Personal", items: UInt32(samples.filter { $0.info.vaultId == "v1" }.count)),
-             VaultInfo(id: "v2", name: "Trabajo", items: UInt32(samples.filter { $0.info.vaultId == "v2" }.count))]
+            sampleVaults.map { vault in
+                VaultInfo(id: vault.id, name: vault.name, items: UInt32(samples.filter { $0.info.vaultId == vault.id }.count))
+            }
         }
     }
 
@@ -584,9 +606,10 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func items(query: ItemQuery) throws -> [ItemInfo] {
         try locked {
-            if !query.codes { itemListReads += 1 }
-            // Like klavd: `codes` keeps the items with a one-time code.
-            return samples.filter { !query.codes || $0.totp }.map(\.info).filter { info in
+            if !query.codes && !query.trash { itemListReads += 1 }
+            // Like klavd: `codes` keeps the items with a one-time code, and
+            // `trash` lists the trash instead of the live items.
+            return (query.trash ? trashedSamples : samples).filter { !query.codes || $0.totp }.map(\.info).filter { info in
                 (query.kind == nil || info.kind == query.kind)
                     && (query.vaultId == nil || info.vaultId == query.vaultId)
                     && (query.text.map { t in
@@ -608,7 +631,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func item(id: String) throws -> ItemDetail {
         try locked {
             let s = try sample(id)
-            return ItemDetail(info: s.info, fields: s.fields, hasNotes: s.notes != nil, hasTotp: s.totp, attachments: [])
+            return ItemDetail(info: s.info, fields: s.fields, hasNotes: s.notes != nil, hasTotp: s.totp,
+                              attachments: s.attachments.map(\.info))
         }
     }
 
@@ -665,9 +689,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func createItem(input: NewItemInput) throws -> ItemInfo {
         try locked {
             if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
-            let projects: [(id: String, vaultId: String, vault: String, name: String)] = [
-                ("p1", "v1", "Personal", "General"), ("p2", "v2", "Trabajo", "Backend"), ("p3", "v2", "Trabajo", "Infra")]
-            let project = projects.first { $0.id == input.projectId } ?? projects[0]
+            let project = sampleProjects.first { $0.id == input.projectId } ?? sampleProjects[0]
             let title = input.title.trimmingCharacters(in: .whitespaces)
             if titleTaken(title, in: project.id, items: samples.map(\.info)) {
                 throw KlavError.Invalid(message: "klav://\(project.vault)/\(project.name)/\(title) already exists")
@@ -725,9 +747,242 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func trashItem(id: String) throws {
         try locked {
             if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
-            guard samples.contains(where: { $0.info.id == id }) else { throw KlavError.NotFound(message: id) }
-            samples.removeAll { $0.info.id == id }
+            guard let index = samples.firstIndex(where: { $0.info.id == id }) else { throw KlavError.NotFound(message: id) }
+            var gone = samples.remove(at: index)
+            gone.info.trashed = true
+            gone.info.updatedAt = Self.now
+            trashedSamples.insert(gone, at: 0)
         }
+    }
+
+    // MARK: Vaults, projects, the trash, imports and attachments (ADR 0055, layer 2)
+
+    /// A vault or project name as klav-core takes it: 1 to 64 characters,
+    /// no `/`, no control characters, no spaces around it.
+    private static func checkName(_ name: String) throws {
+        guard (1...64).contains(name.count), name.trimmingCharacters(in: .whitespaces) == name,
+              !name.contains("/"), !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { throw KlavError.Invalid(message: "invalid name") }
+    }
+
+    /// As klav-client: a vault's name is unique, ignoring ASCII case, and a
+    /// new vault comes with its «General» project.
+    func createVault(name: String) throws -> VaultInfo {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            try Self.checkName(name)
+            if sampleVaults.contains(where: { $0.name.lowercased() == name.lowercased() }) {
+                throw KlavError.Invalid(message: "a vault named \"\(name)\" already exists")
+            }
+            let id = "v\(sampleVaults.count + 1)-new"
+            sampleVaults.append((id: id, name: name))
+            sampleProjects.append(ProjectInfo(id: "\(id)-general", vaultId: id, vault: name, name: "General", repos: []))
+            return VaultInfo(id: id, name: name, items: 0)
+        }
+    }
+
+    func createProject(vaultId: String, name: String) throws -> ProjectInfo {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            try Self.checkName(name)
+            guard let vault = sampleVaults.first(where: { $0.id == vaultId }) else {
+                throw KlavError.NotFound(message: "vault \(vaultId)")
+            }
+            if sampleProjects.contains(where: { $0.vaultId == vaultId && $0.name.lowercased() == name.lowercased() }) {
+                throw KlavError.Invalid(message: "a project named \"\(name)\" already exists")
+            }
+            let project = ProjectInfo(id: "p\(sampleProjects.count + 1)-new", vaultId: vaultId, vault: vault.name,
+                                      name: name, repos: [])
+            sampleProjects.append(project)
+            return project
+        }
+    }
+
+    func restoreItem(id: String) throws {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            guard let index = trashedSamples.firstIndex(where: { $0.info.id == id }) else {
+                throw KlavError.NotFound(message: "item \(id) in the trash")
+            }
+            var back = trashedSamples.remove(at: index)
+            back.info.trashed = false
+            back.info.version += 1
+            back.info.updatedAt = Self.now
+            samples.append(back)
+        }
+    }
+
+    /// Only from the trash, as klavd: a live item is never deleted for good.
+    func purgeItem(id: String) throws {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            guard trashedSamples.contains(where: { $0.info.id == id }) else {
+                throw KlavError.NotFound(message: "item \(id) in the trash")
+            }
+            trashedSamples.removeAll { $0.info.id == id }
+        }
+    }
+
+    func importAdd(name: String, data: Data) throws -> ImportAddedInfo {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            var open = sampleImport ?? SampleImport()
+            try open.add(name: name, data: data)
+            sampleImport = open
+            return open.added
+        }
+    }
+
+    func importPreview(vault: String?, project: String?) throws -> ImportPreviewInfo {
+        try locked {
+            guard let open = sampleImport else { throw KlavError.Invalid(message: "there is no import in progress") }
+            let place = try importDestination(vault: vault, project: project)
+            let rows = open.rows(against: samples.map(\.info))
+            return ImportPreviewInfo(vault: place.vault, project: place.name,
+                                     new: UInt32(rows.filter { $0.action == "new" }.count),
+                                     merged: UInt32(rows.filter { $0.action == "merge" }.count),
+                                     duplicates: UInt32(rows.filter { $0.action == "duplicate" }.count),
+                                     rows: rows, rowsTotal: UInt32(rows.count), passkeys: 0, missing: [])
+        }
+    }
+
+    /// Creates the new items and changes the merged ones (no value is
+    /// kept: their secrets read as made-up ones), then forgets the import.
+    func importApply(vault: String?, project: String?) throws -> ImportResultInfo {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            guard let open = sampleImport else { throw KlavError.Invalid(message: "there is no import in progress") }
+            let place = try importDestination(vault: vault, project: project)
+            let rows = open.rows(against: samples.map(\.info))
+            var created = 0, updated = 0
+            for (row, entry) in zip(rows, open.entries) {
+                switch row.action {
+                case "merge":
+                    if let index = samples.firstIndex(where: { $0.info.title == row.target && $0.info.kind == row.kind }) {
+                        samples[index].info.version += 1
+                        samples[index].info.updatedAt = Self.now
+                        updated += 1
+                    }
+                case "new":
+                    let urls = entry.host.map { ["https://\($0)"] } ?? []
+                    let info = ItemInfo(id: "i-import-\(samples.count)",
+                                        reference: "klav://\(place.vault)/\(place.name)/\(row.target)",
+                                        vaultId: place.vaultId, vault: place.vault, projectId: place.id,
+                                        project: place.name, kind: entry.kind, title: row.target, username: entry.username,
+                                        urls: urls, tags: [], version: 1, updatedAt: Self.now, trashed: false,
+                                        confirmedUrls: urls)
+                    var fields: [FieldInfo] = []
+                    if let user = entry.username {
+                        fields.append(FieldInfo(name: "username", label: "Username", kind: .username, secret: false,
+                                                filled: true, value: user))
+                    }
+                    if entry.kind == .login {
+                        fields.append(FieldInfo(name: "password", label: "Password", kind: .password, secret: true,
+                                                filled: true, value: nil))
+                    }
+                    if entry.kind == .totp {
+                        fields.append(FieldInfo(name: "totp", label: "One-time password", kind: .totp, secret: true,
+                                                filled: true, value: nil))
+                    }
+                    samples.append(Sample(info: info, fields: fields, notes: nil, totp: entry.kind == .totp))
+                    created += 1
+                default:
+                    break
+                }
+            }
+            sampleImport = nil
+            return ImportResultInfo(vault: place.vault, project: place.name, created: UInt32(created),
+                                    updated: UInt32(updated),
+                                    duplicates: UInt32(rows.filter { $0.action == "duplicate" }.count),
+                                    passkeys: 0, passkeysFailed: [])
+        }
+    }
+
+    func importCancel() throws {
+        mutex.lock(); sampleImport = nil; mutex.unlock()
+    }
+
+    /// `vault` and `project` by ID or name, as klav-client finds them; the
+    /// default ones (Personal / General) when absent.
+    private func importDestination(vault: String?, project: String?) throws -> ProjectInfo {
+        let wantedVault = vault ?? "Personal"
+        guard let found = sampleVaults.first(where: { $0.id == wantedVault || $0.name.lowercased() == wantedVault.lowercased() })
+        else { throw KlavError.NotFound(message: "vault \(wantedVault)") }
+        let wantedProject = project ?? "General"
+        guard let place = sampleProjects.first(where: {
+            $0.vaultId == found.id && ($0.id == wantedProject || $0.name.lowercased() == wantedProject.lowercased())
+        }) else { throw KlavError.NotFound(message: "project \(wantedProject)") }
+        return place
+    }
+
+    /// As klav-client: the field name is `[a-z0-9][a-z0-9_-]{0,63}`, a
+    /// field that holds something else is refused, and a file field's
+    /// attachment is replaced.
+    func attachFile(id: String, name: String, filename: String, data: Data) throws {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            guard AttachmentNames.isValid(name) else { throw KlavError.Invalid(message: "invalid field name \(name)") }
+            guard let index = samples.firstIndex(where: { $0.info.id == id }) else { throw KlavError.NotFound(message: id) }
+            if let field = samples[index].fields.first(where: { $0.name == name }), field.kind != .file {
+                throw KlavError.Invalid(message: "field \"\(name)\" is not a file field")
+            }
+            let attachment = AttachmentInfo(id: "att-\(id)-\(name)-\(samples[index].info.version + 1)",
+                                            fileName: filename, size: UInt64(data.count), mediaType: nil)
+            samples[index].attachments.removeAll { $0.field == name }
+            samples[index].attachments.append(SampleAttachment(field: name, info: attachment, data: data))
+            let field = FieldInfo(name: name, label: "", kind: .file, secret: false, filled: true, value: attachment.id)
+            if let at = samples[index].fields.firstIndex(where: { $0.name == name }) {
+                samples[index].fields[at] = field
+            } else {
+                samples[index].fields.append(field)
+            }
+            samples[index].info.version += 1
+            samples[index].info.updatedAt = Self.now
+        }
+    }
+
+    func attachmentBytes(id: String, field: String) throws -> Data { try attachmentBytes(id: id, field: field, password: nil) }
+
+    func attachmentBytesWithPassword(id: String, field: String, password: String) throws -> Data {
+        try attachmentBytes(id: id, field: field, password: password)
+    }
+
+    /// A value hand-out: through the presence gate, like a field's value.
+    private func attachmentBytes(id: String, field: String, password: String?) throws -> Data {
+        try locked {
+            let s = try sample(id)
+            guard let attachment = s.attachments.first(where: { $0.field == field }) else {
+                throw KlavError.NotFound(message: "attachment \(field)")
+            }
+            try present(.show, s.info.title, password: password)
+            return attachment.data
+        }
+    }
+
+    /// What the sample's trash starts with: a login, a note and an API key
+    /// moved there days ago.
+    private static func makeTrash(now: Int64) -> [Sample] {
+        let day: Int64 = 86_400_000
+        func info(_ id: String, _ vault: (String, String), _ project: (String, String), _ kind: Kind, _ title: String,
+                  _ user: String?, _ urls: [String], _ age: Int64) -> ItemInfo {
+            ItemInfo(id: id, reference: "klav://\(vault.1)/\(project.1)/\(title)", vaultId: vault.0, vault: vault.1,
+                     projectId: project.0, project: project.1, kind: kind, title: title, username: user, urls: urls,
+                     tags: [], version: 4, updatedAt: now - age * day, trashed: true, confirmedUrls: urls)
+        }
+        let personal = ("v1", "Personal"), work = ("v2", "Trabajo")
+        return [
+            Sample(info: info("t-heroku", work, ("p2", "Backend"), .apiKey, "Heroku", nil, ["https://dashboard.heroku.com"], 3),
+                   fields: [FieldInfo(name: "secret", label: "Secret key", kind: .concealed, secret: true, filled: true, value: nil)],
+                   notes: nil, totp: false),
+            Sample(info: info("t-dropbox", personal, ("p1", "General"), .login, "Dropbox", "ana@example.com",
+                              ["https://www.dropbox.com"], 12),
+                   fields: [FieldInfo(name: "username", label: "Username", kind: .username, secret: false, filled: true,
+                                      value: "ana@example.com"),
+                            FieldInfo(name: "password", label: "Password", kind: .password, secret: true, filled: true, value: nil)],
+                   notes: nil, totp: false),
+            Sample(info: info("t-wifi", personal, ("p1", "General"), .note, "Wi-Fi (old flat)", nil, [], 41),
+                   fields: [], notes: "Network: Depa-2019.", totp: false),
+        ]
     }
 
     // MARK: Environments (ADR 0032 §6)
@@ -863,7 +1118,13 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
             guard let s = environmentSample(projectId, name) else { throw KlavError.NotFound(message: name) }
             if environmentProtected[s.info.id] == true { try presence(true, password) }
-            samples.removeAll { $0.info.id == s.info.id }
+            // To the trash, like klavd: it can be restored from there.
+            if let index = samples.firstIndex(where: { $0.info.id == s.info.id }) {
+                var gone = samples.remove(at: index)
+                gone.info.trashed = true
+                gone.info.updatedAt = Self.now
+                trashedSamples.insert(gone, at: 0)
+            }
             environmentVariables[s.info.id] = nil
             environmentProtected[s.info.id] = nil
             return EnvironmentSavedInfo(name: name, id: s.info.id, created: false, protected: false,
@@ -1750,7 +2011,19 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         return [
             login("i-gh", work, backend, "GitHub", "ana-dev", "https://github.com", age: 30, totp: true,
                   notes: "Recovery codes are in the safe."),
-            login("i-aws", work, infra, "AWS console", "ana@example.com", "https://signin.aws.amazon.com", age: 540, totp: true),
+            {
+                // Its recovery codes as an attachment (ADR 0055, layer 2).
+                var aws = login("i-aws", work, infra, "AWS console", "ana@example.com", "https://signin.aws.amazon.com",
+                                age: 540, totp: true)
+                let codes = Data("AWS console recovery codes (sample, not real)\nsample-7Kq2-Lx9P\nsample-3Vn8-Wd4R\n".utf8)
+                aws.fields.append(field("recovery_codes", "Recovery codes", .file, "att-aws-1"))
+                aws.attachments = [SampleAttachment(
+                    field: "recovery_codes",
+                    info: AttachmentInfo(id: "att-aws-1", fileName: "aws-recovery-codes.txt", size: UInt64(codes.count),
+                                         mediaType: "text/plain"),
+                    data: codes)]
+                return aws
+            }(),
             {
                 // deploy-bot added a site nobody confirmed yet (ADR 0030 §7).
                 var cf = login("i-cf", work, infra, "Cloudflare", "ana@example.com", "https://dash.cloudflare.com",
@@ -2289,6 +2562,138 @@ extension MacModel {
     static func sample(_ engine: SampleEngine) -> MacModel {
         MacModel(engine: engine, accounts: SampleAccounts(engine: engine))
     }
+}
+
+// MARK: - The sample's import (ADR 0024, ADR 0055 layer 2)
+
+/// What a sample import holds, read roughly as klav-import reads it: each
+/// file's format and entries (title, user name, site, kind), never a value.
+private struct SampleImport {
+    struct Entry {
+        var title: String
+        var username: String?
+        var host: String?
+        var kind: Kind
+    }
+
+    private(set) var files: [ImportFileInfo] = []
+    private(set) var entries: [Entry] = []
+
+    var added: ImportAddedInfo {
+        ImportAddedInfo(session: "sample-import", partial: false, files: files,
+                        entries: UInt32(entries.count), passkeys: 0, missing: [])
+    }
+
+    mutating func add(name: String, data: Data) throws {
+        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            throw KlavError.Invalid(message: "\(name): the file is not text, a .1pux or a PNG")
+        }
+        let read: (format: String, entries: [Entry])
+        if text.hasPrefix("otpauth-migration://") || text.hasPrefix("otpauth://") {
+            read = ("Google Authenticator", Self.codes(text))
+        } else if text.hasPrefix("{") {
+            read = ("Bitwarden", try Self.bitwarden(data, name: name))
+        } else {
+            read = try Self.csv(text, name: name)
+        }
+        files.append(ImportFileInfo(name: name, format: read.format, items: UInt32(read.entries.count),
+                                    skipped: [], notes: [], moreRemarks: 0, passkeys: 0))
+        entries += read.entries
+    }
+
+    /// One row per entry: merged into a live item of the same kind, site
+    /// and user name, or new.
+    func rows(against live: [ItemInfo]) -> [ImportRowInfo] {
+        entries.map { entry in
+            let match = live.first { info in
+                info.kind == entry.kind && entry.host != nil && info.username == entry.username
+                    && info.urls.contains { Self.host($0) == entry.host }
+            }
+            if let match {
+                return ImportRowInfo(title: entry.title, kind: entry.kind, username: entry.username, host: entry.host,
+                                     action: "merge", target: match.title, changes: ["password_replaced"],
+                                     sitesAdded: [])
+            }
+            return ImportRowInfo(title: entry.title, kind: entry.kind, username: entry.username, host: entry.host,
+                                 action: "new", target: entry.title, changes: [], sitesAdded: [])
+        }
+    }
+
+    private static func host(_ url: String?) -> String? {
+        guard let url, !url.isEmpty else { return nil }
+        return displayHost(url.contains("://") ? url : "https://\(url)")
+    }
+
+    /// A browser's or Bitwarden's CSV: the header names the columns.
+    private static func csv(_ text: String, name: String) throws -> (format: String, entries: [Entry]) {
+        func cells(_ line: Substring) -> [String] {
+            line.split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) }
+        }
+        let lines = text.split(whereSeparator: \.isNewline)
+        let header = lines.first.map { cells($0).map { $0.lowercased() } } ?? []
+        func column(_ names: String...) -> Int? { names.lazy.compactMap { header.firstIndex(of: $0) }.first }
+        guard let urlAt = column("url", "login_uri") else {
+            throw KlavError.Invalid(message: "\(name): the file is not an export Klav knows")
+        }
+        let titleAt = column("name", "title"), userAt = column("username", "login_username")
+        let format = header.contains("login_uri") ? "Bitwarden (CSV)"
+            : header.contains("httprealm") ? "Firefox"
+            : header.contains("otpauth") ? "Safari"
+            : "Chrome"
+        let entries = lines.dropFirst().compactMap { line -> Entry? in
+            let row = cells(line)
+            func at(_ index: Int?) -> String? {
+                guard let index, index < row.count, !row[index].isEmpty else { return nil }
+                return row[index]
+            }
+            let host = Self.host(at(urlAt))
+            guard let title = at(titleAt) ?? host else { return nil }
+            return Entry(title: title, username: at(userAt), host: host, kind: .login)
+        }
+        return (format, entries)
+    }
+
+    /// Bitwarden's .json: its items with their names, user names and sites.
+    private static func bitwarden(_ data: Data, name: String) throws -> [Entry] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = root["items"] as? [[String: Any]] else {
+            throw KlavError.Invalid(message: "\(name): the file is not an export Klav knows")
+        }
+        return items.compactMap { item in
+            guard let title = item["name"] as? String else { return nil }
+            let login = item["login"] as? [String: Any]
+            let uri = (login?["uris"] as? [[String: Any]])?.first?["uri"] as? String
+            return Entry(title: title, username: login?["username"] as? String, host: host(uri), kind: .login)
+        }
+    }
+
+    /// `otpauth://totp/Issuer:account?…` links, one per line; a migration
+    /// link stands for one code.
+    private static func codes(_ text: String) -> [Entry] {
+        text.split(whereSeparator: \.isNewline).enumerated().map { index, line in
+            let label = URLComponents(string: String(line))?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+            let parts = label.split(separator: ":", maxSplits: 1).map(String.init)
+            let title = parts.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Code \(index + 1)"
+            return Entry(title: title, username: parts.count > 1 ? parts[1] : nil, host: nil, kind: .totp)
+        }
+    }
+}
+
+/// Export files for the screenshots of «Import» (`-KlavImportStep`): made
+/// up, with made-up passwords the sample never keeps.
+enum ImportSamples {
+    static let chrome: (name: String, data: Data) = ("Chrome Passwords.csv", Data("""
+    name,url,username,password,note
+    GitHub,https://github.com/login,ana-dev,sample-gh-Vx7q,
+    Fastmail,https://app.fastmail.com,ana@example.com,sample-fm-29Lm,
+    Linear,https://linear.app,ana@example.com,sample-li-Q8rt,
+    Figma,https://www.figma.com,ana@example.com,sample-fi-K2pw,
+    Notion,https://www.notion.so,ana.lopez,sample-no-77xa,
+    Vercel,https://vercel.com,ana-dev,sample-ve-Z3cd,
+    Hacker News,https://news.ycombinator.com,analopez,sample-hn-Lp0q,
+    """.utf8))
 }
 
 // MARK: - The proxy on this Mac (ADR 0036 E3.5, layer 11)

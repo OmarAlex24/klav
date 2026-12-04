@@ -258,6 +258,16 @@
         }
       }
     },
+    "%@ is too large to attach: 64 MB at most.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ es demasiado grande para adjuntarlo: 64 MB como máximo."
+          }
+        }
+      }
+    },
     "%@ is too large to import.": {
       "localizations": {
         "es": {
@@ -431,6 +441,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@, %2$lld solicitudes esperando"
+          }
+        }
+      }
+    },
+    "%@, QR code %lld": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, QR %2$lld"
           }
         }
       }
@@ -1265,6 +1285,46 @@
         }
       }
     },
+    "%lld rows of the files are skipped or shortened. They’re listed with each file.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld row of the files is skipped or shortened. It’s listed with its file."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld rows of the files are skipped or shortened. They’re listed with each file."
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld fila de los archivos se omite o se acorta. Aparece junto a su archivo."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld filas de los archivos se omiten o se acortan. Aparecen junto a cada archivo."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld sandboxes on this Mac": {
       "localizations": {
         "es": {
@@ -1574,6 +1634,26 @@
         }
       }
     },
+    "A name can’t contain line breaks or tabs.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un nombre no puede llevar saltos de línea ni tabuladores."
+          }
+        }
+      }
+    },
+    "A name can’t contain “/”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un nombre no puede llevar «/»."
+          }
+        }
+      }
+    },
     "A new grant cancels this agent’s requests waiting for you.": {
       "localizations": {
         "es": {
@@ -1624,12 +1704,42 @@
         }
       }
     },
+    "A vault keeps its items apart, under its own key. Klav adds a General project to it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una bóveda guarda sus elementos aparte, con su propia llave. Klav le añade un proyecto General."
+          }
+        }
+      }
+    },
     "A wildcard gives the token to any name one level under it. If anyone else can get such a name, like an app on a shared domain, the token reaches them. Use exact hosts unless only the provider’s own servers live there.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Un comodín le entrega el token a cualquier nombre un nivel por debajo. Si alguien más puede conseguir uno de esos nombres, como una app en un dominio compartido, el token le llega. Usa hosts exactos salvo que ahí solo vivan los servidores del propio proveedor."
+          }
+        }
+      }
+    },
+    "Add more files…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir más archivos…"
+          }
+        }
+      }
+    },
+    "Agents and klav run stop finding it. You can restore it from Trash, under More in the sidebar.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los agentes y klav run dejan de encontrarlo. Puedes recuperarlo desde Papelera, en Más, en la barra lateral."
           }
         }
       }
@@ -1685,12 +1795,82 @@
         }
       }
     },
+    "Attach": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjuntar"
+          }
+        }
+      }
+    },
+    "Attach a file": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjuntar un archivo"
+          }
+        }
+      }
+    },
+    "Attach file…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjuntar archivo…"
+          }
+        }
+      }
+    },
+    "Attached.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjuntado."
+          }
+        }
+      }
+    },
+    "Attaching…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjuntando…"
+          }
+        }
+      }
+    },
+    "Attachments": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjuntos"
+          }
+        }
+      }
+    },
     "Attested — share a credential to activate it.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Atestado: compártele una credencial para activarlo."
+          }
+        }
+      }
+    },
+    "Backend, Home, Taxes…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend, Casa, Impuestos…"
           }
         }
       }
@@ -1705,12 +1885,52 @@
         }
       }
     },
+    "Bitwarden (.json or .csv), 1Password (.1pux), a browser’s .csv (Chrome, Brave, Edge, Firefox, Safari) or pictures of Google Authenticator’s QR codes. Nothing is imported until you review it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bitwarden (.json o .csv), 1Password (.1pux), el .csv de un navegador (Chrome, Brave, Edge, Firefox, Safari) o imágenes de los códigos QR de Google Authenticator. No se importa nada hasta que lo revises."
+          }
+        }
+      }
+    },
+    "Bring logins, cards and one-time codes from Bitwarden, 1Password, a browser or Google Authenticator.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trae logins, tarjetas y códigos de un solo uso de Bitwarden, 1Password, un navegador o Google Authenticator."
+          }
+        }
+      }
+    },
     "Calls go to": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Las llamadas van a"
+          }
+        }
+      }
+    },
+    "Choose files…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir archivos…"
+          }
+        }
+      }
+    },
+    "Choose the files": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige los archivos"
           }
         }
       }
@@ -1746,6 +1966,36 @@
         }
       }
     },
+    "Couldn’t save %@: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo guardar %1$@: %2$@"
+          }
+        }
+      }
+    },
+    "Create project": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear proyecto"
+          }
+        }
+      }
+    },
+    "Create vault": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear bóveda"
+          }
+        }
+      }
+    },
     "Credential": {
       "localizations": {
         "es": {
@@ -1766,6 +2016,56 @@
         }
       }
     },
+    "Delete forever": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar para siempre"
+          }
+        }
+      }
+    },
+    "Delete forever…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar para siempre…"
+          }
+        }
+      }
+    },
+    "Delete your exported file and empty the Trash when you’re done.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borra el archivo exportado y vacía la Papelera cuando termines."
+          }
+        }
+      }
+    },
+    "Delete “%@” forever?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Borrar «%@» para siempre?"
+          }
+        }
+      }
+    },
+    "Deleted for good.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrado para siempre."
+          }
+        }
+      }
+    },
     "Development and Agents appear in the sidebar on their own once you keep an API key, connect an agent or set up Sentinel. Turn this on to see them from the start.": {
       "comment": "Settings › This Mac (ADR 0055 §3.1)",
       "localizations": {
@@ -1777,12 +2077,92 @@
         }
       }
     },
+    "Drop export files here": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suelta aquí los archivos exportados"
+          }
+        }
+      }
+    },
+    "Family, Side project…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Familia, Proyecto personal…"
+          }
+        }
+      }
+    },
+    "Field name": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre del campo"
+          }
+        }
+      }
+    },
     "Fills a bearer profile for your gateway; type its host next.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Rellena un perfil con bearer para tu pasarela; después escribe su host."
+          }
+        }
+      }
+    },
+    "Import from another password manager…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar desde otro gestor de contraseñas…"
+          }
+        }
+      }
+    },
+    "Import more": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar más"
+          }
+        }
+      }
+    },
+    "Import passwords": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar contraseñas"
+          }
+        }
+      }
+    },
+    "Import…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar…"
+          }
+        }
+      }
+    },
+    "It holds your passwords in plain text, and QR code pictures hold your one-time code secrets.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guarda tus contraseñas en texto claro, y las imágenes de códigos QR guardan los secretos de tus códigos de un solo uso."
           }
         }
       }
@@ -1982,6 +2362,16 @@
         }
       }
     },
+    "Last changed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Último cambio"
+          }
+        }
+      }
+    },
     "Let at least one method go through.": {
       "localizations": {
         "es": {
@@ -2071,6 +2461,76 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ponle al perfil un nombre en minúsculas, con dígitos y guiones, que empiece por una letra."
+          }
+        }
+      }
+    },
+    "New Project…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuevo proyecto…"
+          }
+        }
+      }
+    },
+    "New Vault…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva bóveda…"
+          }
+        }
+      }
+    },
+    "New project": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuevo proyecto"
+          }
+        }
+      }
+    },
+    "New project…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuevo proyecto…"
+          }
+        }
+      }
+    },
+    "New vault": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva bóveda"
+          }
+        }
+      }
+    },
+    "New vault…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva bóveda…"
+          }
+        }
+      }
+    },
+    "No QR code found in %@. Use a screenshot with the whole QR code on screen.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró ningún código QR en %@. Usa una captura con el código QR entero en pantalla."
           }
         }
       }
@@ -2198,6 +2658,26 @@
         }
       }
     },
+    "Project “%@” created.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proyecto «%@» creado."
+          }
+        }
+      }
+    },
+    "Projects group items inside a vault. Agents are granted projects, never a whole vault.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los proyectos agrupan elementos dentro de una bóveda. A los agentes se les dan proyectos, nunca una bóveda entera."
+          }
+        }
+      }
+    },
     "Proxy & issuers": {
       "comment": "Mac sidebar and its panes (ADR 0055 §3): Sentinel › Proxy & issuers",
       "localizations": {
@@ -2209,12 +2689,122 @@
         }
       }
     },
+    "Replaces %@ in this field.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reemplaza %@ en este campo."
+          }
+        }
+      }
+    },
+    "Restore": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperar"
+          }
+        }
+      }
+    },
+    "Restore an item to use it again, or delete it forever.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recupera un elemento para volver a usarlo, o bórralo para siempre."
+          }
+        }
+      }
+    },
+    "Restored.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperado."
+          }
+        }
+      }
+    },
+    "Restoring…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperando…"
+          }
+        }
+      }
+    },
+    "Review %lld entries": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Review %lld entry"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Review %lld entries"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Revisar %lld entrada"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Revisar %lld entradas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Sandboxes of %@ use the existing “%@”; it doesn’t change.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Los sandboxes de %1$@ usan el «%2$@» que ya existe, y ese no cambia."
+          }
+        }
+      }
+    },
+    "Save %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar %@"
+          }
+        }
+      }
+    },
+    "Saved %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ guardado."
           }
         }
       }
@@ -2239,6 +2829,16 @@
         }
       }
     },
+    "Save…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar…"
+          }
+        }
+      }
+    },
     "Search keys and environments": {
       "comment": "Mac sidebar and its panes (ADR 0055 §3)",
       "localizations": {
@@ -2246,6 +2846,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Buscar en llaves y entornos"
+          }
+        }
+      }
+    },
+    "Search the trash": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar en la papelera"
           }
         }
       }
@@ -2303,12 +2913,82 @@
         }
       }
     },
+    "That looks like an ID. Choose a name.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eso parece un ID. Elige un nombre."
+          }
+        }
+      }
+    },
+    "The trash is empty": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La papelera está vacía"
+          }
+        }
+      }
+    },
+    "The trash is empty.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La papelera está vacía."
+          }
+        }
+      }
+    },
+    "There’s already one called “%@”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya hay uno llamado «%@»."
+          }
+        }
+      }
+    },
+    "There’s no undo: it’s deleted from all your devices, and nobody can restore it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede deshacer: se borra de todos tus dispositivos y nadie puede recuperarlo."
+          }
+        }
+      }
+    },
+    "This item already has a field called “%@”. Choose another name.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este elemento ya tiene un campo llamado «%@». Elige otro nombre."
+          }
+        }
+      }
+    },
     "This sandbox has ended. You can still save the item; it can’t use it.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Este sandbox ya terminó. Puedes guardar el elemento igual, pero él ya no podrá usarlo."
+          }
+        }
+      }
+    },
+    "Trash": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Papelera"
           }
         }
       }
@@ -2340,6 +3020,76 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hasta %lld a la vez, cada uno por %@ como máximo"
+          }
+        }
+      }
+    },
+    "Use 64 characters at most.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa 64 caracteres como máximo."
+          }
+        }
+      }
+    },
+    "Use lowercase letters, digits, - and _, starting with a letter or a digit.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa minúsculas, dígitos, - y _, empezando por una letra o un dígito."
+          }
+        }
+      }
+    },
+    "Vault": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bóveda"
+          }
+        }
+      }
+    },
+    "Vault “%@” created.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bóveda «%@» creada."
+          }
+        }
+      }
+    },
+    "What you move to the trash waits here until you restore it or delete it forever.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que mueves a la papelera espera aquí hasta que lo recuperes o lo borres para siempre."
+          }
+        }
+      }
+    },
+    "Where to import": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dónde importar"
+          }
+        }
+      }
+    },
+    "While it’s in the trash, agents and klav run can’t reach it by its reference. Restore it to use it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mientras está en la papelera, los agentes y klav run no lo alcanzan por su referencia. Recupéralo para volver a usarlo."
           }
         }
       }

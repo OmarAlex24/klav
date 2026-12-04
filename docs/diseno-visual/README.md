@@ -326,7 +326,8 @@ de la app. No hay otras variantes del logo.
 ### La barra lateral y los paneles con pestañas del Mac (ADR 0055)
 
 - **La barra lateral** mide 228 pt. Arriba va la bóveda personal; «Más» pliega los tipos menos usados con un chevrón gris, el mismo de los grupos plegados de Agentes y Sandboxes. Los grupos «Desarrollo» y «Agentes» llevan su título en gris de 11 pt, sin línea, y sus filas hijas (los repositorios, los tipos de «Más») entran 14 pt.
-- **Íconos nuevos de la barra**, de la misma familia: «Llaves y entornos» usa las llaves `{ }` de las llaves de API y Sentinel el servidor (dos unidades apiladas), el mismo del proxy en el mapa.
+- **Íconos nuevos de la barra**, de la misma familia: «Llaves y entornos» usa las llaves `{ }` de las llaves de API y Sentinel el servidor (dos unidades apiladas), el mismo del proxy en el mapa. «Papelera», al final de «Más», un cubo con su tapa; su fila solo sale con algo dentro o elegida.
+- **Lo que la CLI hace, en el Mac** (capa 2): las hojas de importar, nueva bóveda, nuevo proyecto, adjuntar y «Borrar para siempre» son las de siempre, en tinta y papel con líneas finas. «Borrar para siempre» es el único rojo (botón secundario con texto rojo); el aviso de borrar el archivo exportado va en un bloque con esquinas en cruz, sin rojo. La zona donde se sueltan los archivos se pone cobalto de 1,5 pt mientras un archivo está encima, como el foco de un campo.
 - **Paneles con pestañas** (Agentes, Sentinel y la lista de «Llaves y entornos»): las mismas pestañas de arriba, con 20 pt entre una y otra, sin íconos salvo en los tipos. La raya de 2 pt de la elegida tapa la línea que cierra la fila. Una pestaña con algo mal lleva un cuadrito rojo de 6 pt tras el nombre; nunca azul.
 - **El contenido** de los paneles mide como mucho 740 pt.
 
