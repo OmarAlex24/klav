@@ -3185,13 +3185,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Help me set up Klav Sentinel so my sandboxes and remote MCP servers can call APIs and databases without ever seeing the raw credentials. Follow https://klav.dev/setup.md and guide me one step at a time: first check klav status and klav proxy status, help me either enable Klav Cloud Sentinel or set up my own klav-proxy, then help me allow the credentials my projects need and configure my sandbox issuer. Never ask me for passwords or keys in chat, and give me any klav proxy command to run in my own terminal."
+            "value": "Help me set up Klav Sentinel so my sandboxes and remote MCP servers can call APIs and databases without ever seeing the raw credentials. Follow https://klav.dev/setup.md and guide me one step at a time: first check klav status and klav proxy status, help me either enable Klav Cloud Sentinel or set up my own klav-proxy (preferably on an always-on mini PC or server on my home network, never inside an agent sandbox), then help me allow the credentials my projects need and configure my sandbox issuer. Never ask me for passwords or keys in chat, and give me any klav proxy command to run in my own terminal."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ayúdame a configurar Klav Sentinel para que mis sandboxes y servidores MCP remotos puedan usar APIs y bases de datos sin ver nunca las credenciales reales. Sigue https://klav.dev/setup.md y guíame paso a paso: primero revisa klav status y klav proxy status, ayúdame a activar Klav Cloud Sentinel o configurar mi propio klav-proxy, y luego a permitir las credenciales que necesitan mis proyectos y configurar mi emisor de sandboxes. Nunca me pidas contraseñas ni llaves en el chat, y dame cualquier comando klav proxy para correrlo yo en mi terminal."
+            "value": "Ayúdame a configurar Klav Sentinel para que mis sandboxes y servidores MCP remotos puedan usar APIs y bases de datos sin ver nunca las credenciales reales. Sigue https://klav.dev/setup.md y guíame paso a paso: primero revisa klav status y klav proxy status, ayúdame a activar Klav Cloud Sentinel o configurar mi propio klav-proxy (de preferencia en una mini PC o servidor siempre encendido en mi red doméstica, nunca dentro de un sandbox de agentes), y luego a permitir las credenciales que necesitan mis proyectos y configurar mi emisor de sandboxes. Nunca me pidas contraseñas ni llaves en el chat, y dame cualquier comando klav proxy para correrlo yo en mi terminal."
           }
         }
       }

@@ -61,12 +61,14 @@ final class SentinelTabsTests: XCTestCase {
         XCTAssertTrue(prompt.contains("klav proxy status"), prompt)
         XCTAssertTrue(prompt.contains("Never ask me for passwords or keys in chat"), prompt)
         XCTAssertTrue(prompt.contains("in my own terminal"), prompt)
+        XCTAssertTrue(prompt.contains("home network"), prompt)
 
         let spanish = try es().localizedString(forKey: "sentinel.setupPrompt", value: "∅", table: nil)
         XCTAssertTrue(spanish.hasPrefix("Ayúdame a configurar Klav Sentinel"), spanish)
         XCTAssertTrue(spanish.contains(SentinelWords.setupGuide), spanish)
         XCTAssertTrue(spanish.contains("Nunca me pidas contraseñas ni llaves en el chat"), spanish)
         XCTAssertTrue(spanish.contains("klav proxy status"), spanish)
+        XCTAssertTrue(spanish.contains("red doméstica"), spanish)
     }
 
     /// «Copy prompt»: plain text on the clipboard. Not a secret, so not

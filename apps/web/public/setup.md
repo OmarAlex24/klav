@@ -282,12 +282,15 @@ gets a credential that dies with it.
 - **Klav Cloud Sentinel** (invited beta): runs in an AWS Nitro Enclave that
   the person's devices check before they share a token. Klav turns it on
   per account; then the person runs `klav proxy use klav`.
-- **Self-hosted Sentinel** (early preview): `klav-proxy` on the person's own
-  server or Mac, paired once with six words, then
-  `klav proxy use own <its agent name>`.
-- **Sharing a credential** is the person's step: `klav proxy grant …` and
-  `klav proxy issuer add …`, or "Share a credential…" in the Mac app's
-  Development › Sandboxes. Then you start sandboxes with
+- **Self-hosted Sentinel** (early preview): `klav-proxy` on a machine the
+  person controls — preferably an always-on mini PC or home server on their
+  home network (so sandboxes keep working when a laptop sleeps, and never
+  inside the same sandbox where agents run), paired once with six words,
+  then `klav proxy use own <its agent name>`.
+- **Allowing a credential** is the person's step: `klav proxy grant …` and
+  `klav proxy issuer add …`, or "Allow credential…" in the Mac app's
+  Sentinel › Credentials (or "Use in Sentinel…" on an item in Keys &
+  environments). Then you start sandboxes with
   `klav sandbox start --label <purpose> --profile <name> -- <command that creates the sandbox>`,
   and never put a token in one.
 
