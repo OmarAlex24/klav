@@ -84,7 +84,7 @@ extension MacModel {
 /// this Mac's vault, where credentials are held (Klav Cloud Sentinel's
 /// enclave, the account's own proxy, the one on this Mac, klavd itself),
 /// and what uses them. Each node opens its section; «+» on the account's
-/// proxy opens «Share a credential…» (its sheet is `SentinelPane`'s).
+/// proxy opens «Allow credential…» (the window's sheet).
 struct TopologyPane: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
@@ -99,7 +99,7 @@ struct TopologyPane: View {
                 if let problem = model.cloudProxyProblem { Notice(text: problem) }
                 if let integrity = model.sandboxIntegrity { Notice(text: integrity.text) }
                 TopologyMapView(graph: TopologyBuilder.graph(.overview, model.overviewInput),
-                                open: model.openTopologyNode, share: { model.sharingCredential = true },
+                                open: model.openTopologyNode, share: { model.allowInSentinel() },
                                 loading: !model.topologyReady)
             }
             .padding(.horizontal, 24)

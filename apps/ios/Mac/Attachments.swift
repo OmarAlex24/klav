@@ -138,6 +138,17 @@ enum FilePanels {
         return panel.urls
     }
 
+    /// One folder: «Choose local repo…» in «Link a repository».
+    static func chooseFolder(prompt: String) async -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = prompt
+        guard await run(panel) else { return nil }
+        return panel.url
+    }
+
     static func saveLocation(suggesting name: String) async -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name

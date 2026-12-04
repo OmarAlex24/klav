@@ -6,12 +6,13 @@ import AppKit
 ///
 ///   -KlavAppearance light|dark    the app's appearance
 ///   -KlavOpen main,menu           windows to open at launch
-///   -KlavSection requests|agents|clients|sentinel|sandboxes|mcp|proxies|map|activity|health|keys|vault|trash
+///   -KlavSection requests|agents|clients|sentinel|sandboxes|credentials|mcp|setup|map|activity|health|keys|vault|trash
 ///                                 the window's section (`Section(launchName:)`):
 ///                                 clients is Agents › Connect apps; sandboxes
-///                                 (or sentinel), mcp, proxies and map are
-///                                 Sentinel's tabs; keys is «Keys & environments»;
-///                                 trash is More › Trash (ADR 0055, layer 2)
+///                                 (or sentinel), credentials, mcp, setup (or
+///                                 proxies) and map are Sentinel's tabs; keys is
+///                                 «Keys & environments»; trash is More › Trash
+///                                 (ADR 0055, layer 2)
 ///   -KlavDeveloperMode YES        «Show developer & agent sections» on
 ///   -KlavSandboxesView map        Sentinel › Sandboxes on its map
 ///   -KlavMcpView map              Sentinel › MCP servers on its map
@@ -64,7 +65,7 @@ import AppKit
 ///                                 its security checks; unregistered: every
 ///                                 state and a revocation the log didn't show
 ///   -KlavSheet revokeAllSandboxes «Revoke all» in Sentinel › Sandboxes
-///   -KlavSheet shareCredential    «Share a credential…» there, with an item chosen
+///   -KlavSheet shareCredential    «Allow credential…» there, with an item chosen
 ///   -KlavSheet reviewShare        its review, for that item and Northflank
 ///   -KlavShareCustom YES          with either, «Custom» filled in instead
 ///   -KlavShareTunnels YES         with either, WebSocket tunnels on with an
@@ -107,7 +108,7 @@ enum Snapshot {
     /// sheet with a sample change (one project more, `inject` on «deny»).
     static var reviewGrant: Bool { UserDefaults.standard.string(forKey: "KlavSheet") == "reviewGrant" }
 
-    /// `-KlavSheet shareCredential` or `reviewShare`: «Share a credential…»
+    /// `-KlavSheet shareCredential` or `reviewShare`: «Allow credential…»
     /// with the first login or API key chosen, and with `reviewShare` its
     /// review.
     static var shareCredential: Bool { ["shareCredential", "reviewShare"].contains(UserDefaults.standard.string(forKey: "KlavSheet")) }

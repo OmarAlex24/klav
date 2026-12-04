@@ -74,7 +74,7 @@ protocol MacEngine: VaultEngine {
     // and «Set it up again», with Touch ID in klavd or the master password.
     func hostedProxy() throws -> HostedProxyInfo
     func hostedProxyActWithPassword(action: HostedProxyAction, password: String?) throws -> HostedProxyOutcomeInfo
-    // «Share a credential…» (ADR 0036 §2, §7; ADR 0051 §6.1): the account's
+    // «Allow credential…» (ADR 0036 §2, §7; ADR 0051 §6.1): the account's
     // proxy with what it holds and Klav Cloud's row from the same read,
     // what a share would sign (every check of `klav proxy grant`, run in
     // klavd), and the share itself, with Touch ID in klavd or the master

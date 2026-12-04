@@ -1,7 +1,7 @@
 import XCTest
 @testable import Klav
 
-/// «Share a credential…» (ADR 0036 §2, §7; ADR 0051 §6.1) and what Omar hit
+/// «Allow credential…» (ADR 0036 §2, §7; ADR 0051 §6.1) and what Omar hit
 /// after «Use Klav Cloud Proxy»: the proxy's pending agent showed in
 /// Requests as a registration that klavd then refused to approve, and the
 /// only way to give it a credential was the terminal.
@@ -81,7 +81,7 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(proxy.mode, .klav)
         XCTAssertTrue(proxy.pending)
         XCTAssertTrue(proxy.canShare)
-        XCTAssertEqual(ShareWords.status(proxy), "Attested — share a credential to activate it.")
+        XCTAssertEqual(ShareWords.status(proxy), "Attested — allow a credential to activate it.")
 
         // No words to compare: its attestation stands for them.
         let preview = try engine.proxyGrantPreview(itemId: stripe, spec: northflank)
@@ -170,7 +170,7 @@ final class ShareCredentialTests: XCTestCase {
         let unfinished = ProxyGrantReportInfo(granted: true, complete: false, grantVersion: 3,
                                               failed: "re-issuing stopped", notRegranted: ["deploy-bot: timeout"])
         XCTAssertEqual(ShareWords.unfinished(unfinished),
-                       "Shared, but not finished: re-issuing stopped deploy-bot: timeout Share it again to finish.")
+                       "Allowed, but not finished: re-issuing stopped deploy-bot: timeout Allow it again to finish.")
     }
 
     // MARK: The sheet's choices
@@ -316,14 +316,104 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertTrue(engine.sampleIssuers.isEmpty)
     }
 
+    // MARK: From an item (ADR 0055 §3.2)
+
+    /// «Use in Sentinel…» opens the sheet on that item when the sheet lists
+    /// it; anything else opens it on none, as from Sentinel.
+    func testOpeningFromAnItemChoosesIt() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let items = try engine.items(query: ItemQuery()).filter { $0.kind != .environment && !$0.trashed }
+        XCTAssertTrue(items.contains { $0.id == stripe })
+        XCTAssertEqual(ShareDraft(opening: stripe, in: items).itemId, stripe)
+        var chosen = ShareDraft()
+        chosen.itemId = stripe
+        XCTAssertEqual(ShareDraft(opening: stripe, in: items), chosen, "only the item changes")
+        XCTAssertNil(ShareDraft(opening: "i-not-listed", in: items).itemId)
+        XCTAssertEqual(ShareDraft(opening: nil, in: items), ShareDraft())
+    }
+
+    /// An item's «Sentinel» row: allowed with its profile and host, «Use in
+    /// Sentinel…» while Sentinel can take it, «Set up Sentinel» without
+    /// one, and no row for a login Sentinel doesn't hold.
+    func testAnItemsSentinelRow() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let proxy = try engine.credentialProxy()
+        XCTAssertEqual(proxy.mode, .own)
+        XCTAssertTrue(proxy.canShare)
+        let key = try engine.item(id: stripe).info
+        let database = try engine.item(id: "i-db").info
+        let login = try XCTUnwrap(try engine.items(query: ItemQuery()).first { $0.kind == .login })
+
+        XCTAssertNil(SentinelItemState.of(key, proxy: nil), "nothing before the proxy is read")
+        XCTAssertEqual(SentinelItemState.of(key, proxy: proxy), .allowable)
+        XCTAssertEqual(SentinelItemState.of(database, proxy: proxy), .allowable)
+        XCTAssertNil(SentinelItemState.of(login, proxy: proxy), "a login Sentinel doesn't hold has no row")
+
+        var holding = proxy
+        let row = ProxyCredentialRowInfo(itemId: stripe, title: "Stripe", profile: "stripe",
+                                         upstream: "https://api.stripe.com")
+        let loginRow = ProxyCredentialRowInfo(itemId: login.id, title: login.title, profile: "northflank",
+                                              upstream: "https://api.northflank.com")
+        holding.credentials += [row, loginRow]
+        XCTAssertEqual(SentinelItemState.of(key, proxy: holding), .allowed(row))
+        XCTAssertEqual(SentinelItemState.of(login, proxy: holding), .allowed(loginRow), "any item Sentinel holds")
+        XCTAssertEqual(ShareWords.detail(row), "stripe · api.stripe.com")
+
+        var unverified = proxy
+        unverified.canShare = false
+        XCTAssertEqual(SentinelItemState.of(key, proxy: unverified), .unavailable)
+
+        let none = CredentialProxyInfo(mode: .none, agentId: nil, agentName: nil, pending: false, canShare: false,
+                                       credentials: [], issuers: [], hosted: SampleCloud.notUsed())
+        XCTAssertEqual(SentinelItemState.of(key, proxy: none), .notSetUp)
+        XCTAssertNil(SentinelItemState.of(login, proxy: none))
+    }
+
+    /// Credentials lists which Sentinel it is and, for each credential,
+    /// the issuers whose grant names its profile.
+    func testCredentialsSayWhoHoldsThemAndWhoMayUseThem() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let proxy = try engine.credentialProxy()
+        XCTAssertEqual(ShareWords.who(proxy), "proxy-fly · your own klav-proxy")
+        let northflank = try XCTUnwrap(proxy.credentials.first { $0.profile == "northflank" })
+        let maple = try XCTUnwrap(proxy.credentials.first { $0.profile == "maple" })
+        XCTAssertEqual(ShareWords.issuers(of: northflank, in: proxy), ["t3code"])
+        XCTAssertEqual(ShareWords.issuers(of: maple, in: proxy), [], "no issuer names maple")
+        var noProfile = northflank
+        noProfile.profile = nil
+        XCTAssertEqual(ShareWords.issuers(of: noProfile, in: proxy), [])
+
+        engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
+        XCTAssertEqual(ShareWords.who(try engine.credentialProxy()), "klav-cloud-proxy · Klav Cloud Sentinel")
+    }
+
+    /// «Use in Sentinel…», the map's «+» and «Allow credential…» open one
+    /// sheet over the window: a second never replaces it, nor its item.
+    func testAllowingOpensOneSheet() async throws {
+        let model = try await unlocked(SampleEngine(locked: false, touchID: true))
+        model.allowInSentinel(itemId: stripe)
+        XCTAssertTrue(model.sharingCredential)
+        XCTAssertEqual(model.sharingItemId, stripe)
+        XCTAssertTrue(model.sheetOpen)
+        model.allowInSentinel()
+        XCTAssertEqual(model.sharingItemId, stripe, "the open sheet keeps its item")
+        model.sharingCredential = false
+        model.allowInSentinel()
+        XCTAssertTrue(model.sharingCredential)
+        XCTAssertNil(model.sharingItemId, "from Sentinel, no item is chosen")
+    }
+
     // MARK: Spanish
 
     func testSpanishIsWrittenNatively() throws {
         let es = try XCTUnwrap(Bundle(for: MacModel.self).path(forResource: "es", ofType: "lproj").flatMap(Bundle.init(path:)))
         func say(_ key: String) -> String { es.localizedString(forKey: key, value: "∅", table: nil) }
-        XCTAssertEqual(say("Share a credential…"), "Compartir una credencial…")
-        XCTAssertEqual(say("Attested — share a credential to activate it."),
-                       "Atestado: compártele una credencial para activarlo.")
+        XCTAssertEqual(say("Allow credential…"), "Permitir credencial…")
+        XCTAssertEqual(say("Allow a credential in Sentinel"), "Permitir una credencial en Sentinel")
+        XCTAssertEqual(say("Allow in Sentinel"), "Permitir en Sentinel")
+        XCTAssertEqual(say("Use in Sentinel…"), "Usar en Sentinel…")
+        XCTAssertEqual(say("Attested — allow a credential to activate it."),
+                       "Atestado: permítele una credencial para activarlo.")
         XCTAssertEqual(say("They match"), "Coinciden")
         XCTAssertEqual(say("method.through"), "Pasa")
         XCTAssertEqual(say("LLM gateway (cliproxy)"), "Pasarela LLM (cliproxy)")

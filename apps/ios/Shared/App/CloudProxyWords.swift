@@ -1,7 +1,7 @@
 import Foundation
 
 // Klav Cloud Sentinel, Klav Cloud's hosted proxy (ADR 0051 §6.3; ADR 0055
-// §1), in words, for the Mac's Sentinel › Proxy & issuers and the iPhone's
+// §1), in words, for the Mac's Sentinel › Setup and the iPhone's
 // Settings › Credential proxy.
 // Every check runs in `klav-client`; these only say what it found.
 

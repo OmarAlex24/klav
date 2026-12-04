@@ -1,7 +1,8 @@
 import SwiftUI
 
-// «Share a credential…» in Development › Sandboxes (ADR 0036 §2, §7, §14;
-// ADR 0051 §6.1): one item of the vault goes to the account's credential
+// «Allow credential…» (ADR 0036 §2, §7, §14; ADR 0051 §6.1; ADR 0055
+// §3.2), from Sentinel › Credentials, the map, an agent or an item's «Use
+// in Sentinel…»: one item of the vault goes to the account's credential
 // proxy, with a preset's profile or the person's own. What is signed is
 // what `klav proxy grant` signs: klavd builds the grant, shows it here
 // before presence, builds it again for the share and refuses if anything
@@ -151,7 +152,17 @@ struct ShareDraft: Equatable {
     }
 }
 
-/// The words of «Share a credential…» and of the block above it.
+extension ShareDraft {
+    /// «Allow credential…» opened from an item's «Use in Sentinel…»: that
+    /// item chosen, when the sheet lists it (it leaves environments and
+    /// the trash out).
+    init(opening itemId: String?, in items: [ItemInfo]) {
+        self.init()
+        if let itemId, items.contains(where: { $0.id == itemId }) { self.itemId = itemId }
+    }
+}
+
+/// The words of «Allow credential…» and of Sentinel › Credentials.
 enum ShareWords {
     /// What each preset does, in the person's words.
     static func presetNote(_ name: String) -> String? {
@@ -182,14 +193,14 @@ enum ShareWords {
         }
     }
 
-    /// The line beside «Share a credential…», when there's one to say.
+    /// The line beside «Allow credential…», when there's one to say.
     static func status(_ proxy: CredentialProxyInfo) -> String? {
         if proxy.pending {
             switch proxy.mode {
             case .klav where proxy.hosted.state == .verified:
-                return String(localized: "Attested — share a credential to activate it.")
+                return String(localized: "Attested — allow a credential to activate it.")
             case .own:
-                return String(localized: "Waiting for its first credential. You’ll compare its 6 words when you share one.")
+                return String(localized: "Waiting for its first credential. You’ll compare its 6 words when you allow one.")
             default:
                 return nil
             }
@@ -206,6 +217,24 @@ enum ShareWords {
         return [row.profile, host].compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// Which Sentinel it is: its agent's name, and Klav Cloud Sentinel or
+    /// the person's own.
+    static func who(_ proxy: CredentialProxyInfo) -> String {
+        let kind = proxy.mode == .klav ? String(localized: "Klav Cloud Sentinel") : String(localized: "your own klav-proxy")
+        let name = AgentText.line(proxy.agentName ?? "", max: 64)
+        return name.isEmpty ? kind : "\(name) · \(kind)"
+    }
+
+    /// The issuers whose sandboxes may use a credential: those whose grant
+    /// names its profile (ADR 0036 §4).
+    static func issuers(of row: ProxyCredentialRowInfo, in proxy: CredentialProxyInfo) -> [String] {
+        guard let profile = row.profile else { return [] }
+        return proxy.issuers.filter { $0.profiles.contains(profile) }.map { issuer in
+            let name = AgentText.line(issuer.name, max: 40)
+            return name.isEmpty ? AgentText.idPrefix(issuer.agentId) : name
+        }
+    }
+
     static func methods(_ list: [String]) -> String {
         list.isEmpty ? String(localized: "None") : list.joined(separator: ", ")
     }
@@ -217,8 +246,8 @@ enum ShareWords {
         parts.append(contentsOf: report.notRegranted.map { AgentText.line($0, max: 200) })
         let why = parts.joined(separator: " ")
         return report.granted
-            ? String(localized: "Shared, but not finished: \(why) Share it again to finish.")
-            : String(localized: "Not shared: \(why) Nothing changed. Share it again.")
+            ? String(localized: "Allowed, but not finished: \(why) Allow it again to finish.")
+            : String(localized: "Not allowed: \(why) Nothing changed. Allow it again.")
     }
 }
 
@@ -248,67 +277,203 @@ extension MacModel {
     }
 }
 
-/// The block in Development › Sandboxes: what the account's proxy holds,
-/// and «Share a credential…».
-struct SharedCredentialsBlock: View {
+/// Sentinel › Credentials: which Sentinel it is with «Allow credential…»,
+/// then what it holds, each with its profile and host, its WebSocket
+/// tunnel hosts, the issuers whose sandboxes may use it, and «Open».
+struct AllowedCredentialsBlock: View {
     @EnvironmentObject private var model: MacModel
+    let proxy: CredentialProxyInfo
 
     var body: some View {
-        if let proxy = model.credentialProxy, proxy.mode != .none {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionLabel("Shared credentials")
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: ShareWords.who(proxy))
+                        .font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
+                        .lineLimit(1)
                     if let line = ShareWords.status(proxy) {
                         Text(verbatim: line)
                             .font(.ui(12.5, proxy.pending ? .medium : .regular))
                             .foregroundStyle(proxy.pending ? Palette.cobalto : Palette.gris)
                             .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 8)
-                    if proxy.canShare {
-                        SmallAction(title: "Share a credential…") { model.sharingCredential = true }
-                            .fixedSize()
+                    } else if !proxy.canShare {
+                        Text("Sentinel can’t take a credential right now.")
+                            .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if !proxy.credentials.isEmpty {
-                    FieldBlock {
-                        ForEach(Array(proxy.credentials.enumerated()), id: \.element.itemId) { index, row in
-                            if index > 0 { Rule() }
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(verbatim: row.title.isEmpty ? String(localized: "An item this Mac no longer sees") : row.title)
-                                    .font(.ui(13)).foregroundStyle(row.title.isEmpty ? Palette.gris : Palette.tinta)
-                                Spacer(minLength: 8)
-                                Text(verbatim: ShareWords.detail(row))
-                                    .font(.mono(11)).foregroundStyle(Palette.gris)
-                                    .lineLimit(1).truncationMode(.middle)
-                            }
-                            .padding(.horizontal, 12).padding(.top, 9)
-                            .padding(.bottom, row.tunnelHosts.isEmpty ? 9 : 2)
-                            if !row.tunnelHosts.isEmpty {
-                                // Its WebSocket tunnel hosts (ADR 0052 §2),
-                                // a wildcard in red (T287).
-                                HStack(spacing: 6) {
-                                    Text("Tunnels").font(.ui(11.5)).foregroundStyle(Palette.gris)
-                                    ForEach(row.tunnelHosts, id: \.host) { t in
-                                        Text(verbatim: t.host).font(.mono(11))
-                                            .foregroundStyle(t.wildcard ? Palette.rojo : Palette.gris)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .lineLimit(1)
-                                .padding(.horizontal, 12).padding(.bottom, 9)
-                            }
-                        }
+                Spacer(minLength: 8)
+                if !proxy.canShare {
+                    SmallAction(title: "Open setup") { model.section = .proxies }.fixedSize()
+                }
+                Button("Allow credential…") { model.allowInSentinel() }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                    .fixedSize()
+                    .disabled(!proxy.canShare || !model.canChangeItems)
+            }
+            if !proxy.credentials.isEmpty {
+                SectionLabel("Allowed credentials").padding(.top, 24).padding(.bottom, 10)
+                FieldBlock {
+                    ForEach(Array(proxy.credentials.enumerated()), id: \.element.itemId) { index, row in
+                        if index > 0 { Rule() }
+                        credentialRow(row)
                     }
                 }
             }
-            .padding(.top, 20)
+        }
+    }
+
+    private func credentialRow(_ row: ProxyCredentialRowInfo) -> some View {
+        let issuers = ShareWords.issuers(of: row, in: proxy)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(verbatim: row.title.isEmpty ? String(localized: "An item this Mac no longer sees") : row.title)
+                    .font(.ui(13, .medium)).foregroundStyle(row.title.isEmpty ? Palette.gris : Palette.tinta)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(verbatim: ShareWords.detail(row))
+                    .font(.mono(11)).foregroundStyle(Palette.gris)
+                    .lineLimit(1).truncationMode(.middle)
+                if !row.title.isEmpty {
+                    SmallAction(title: "Open", label: String(localized: "Open \(row.title)")) {
+                        model.openItem(row.itemId)
+                    }
+                    .fixedSize()
+                }
+            }
+            // Its WebSocket tunnel hosts (ADR 0052 §2), a wildcard in red
+            // (T287).
+            if !row.tunnelHosts.isEmpty { TunnelHostsLine(hosts: row.tunnelHosts) }
+            if !issuers.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Issuers").font(.ui(11.5)).foregroundStyle(Palette.gris)
+                    Text(verbatim: issuers.joined(separator: ", "))
+                        .font(.mono(11)).foregroundStyle(Palette.gris)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+    }
+}
+
+/// A credential's WebSocket tunnel hosts on one line, a wildcard in red.
+struct TunnelHostsLine: View {
+    let hosts: [TunnelHostInfo]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Tunnels").font(.ui(11.5)).foregroundStyle(Palette.gris)
+            ForEach(hosts, id: \.host) { t in
+                Text(verbatim: t.host).font(.mono(11))
+                    .foregroundStyle(t.wildcard ? Palette.rojo : Palette.gris)
+            }
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1)
+    }
+}
+
+/// Where an item stands with Sentinel, for the «Sentinel» row on its page.
+enum SentinelItemState: Equatable {
+    /// Sentinel holds it: its profile, its host and its tunnel hosts.
+    case allowed(ProxyCredentialRowInfo)
+    /// Sentinel can take it now: «Use in Sentinel…».
+    case allowable
+    /// The account has no Sentinel yet: «Set up Sentinel».
+    case notSetUp
+    /// A Sentinel that can't take a credential now (unverified, or
+    /// something wrong with its setting).
+    case unavailable
+
+    /// The kinds whose page has the row before Sentinel holds them: the
+    /// credentials a sandbox or a remote MCP server calls with.
+    static func considers(_ kind: Kind) -> Bool { kind == .apiKey || kind == .database }
+
+    /// nil: no row (the account's proxy isn't read yet, or the item is
+    /// one Sentinel doesn't hold and isn't for).
+    static func of(_ item: ItemInfo, proxy: CredentialProxyInfo?) -> SentinelItemState? {
+        guard let proxy else { return nil }
+        if let row = proxy.credentials.first(where: { $0.itemId == item.id }) { return .allowed(row) }
+        guard considers(item.kind) else { return nil }
+        if proxy.mode == .none { return .notSetUp }
+        return proxy.canShare ? .allowable : .unavailable
+    }
+}
+
+/// An item's «Sentinel» row (ADR 0055 §3.2): allowed, with its profile and
+/// host and «View in Sentinel»; not yet, with «Use in Sentinel…», which
+/// opens «Allow credential…» on it; or no Sentinel, with «Set up
+/// Sentinel». The item's page reads the account's proxy for it
+/// (`loadCredentialProxy`).
+struct SentinelItemSection: View {
+    @EnvironmentObject private var model: MacModel
+    let item: ItemInfo
+
+    var body: some View {
+        if let state = SentinelItemState.of(item, proxy: model.credentialProxy) {
+            SectionLabel("Sentinel").padding(.top, 28).padding(.bottom, 10)
+            content(state)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ state: SentinelItemState) -> some View {
+        switch state {
+        case .allowed(let row):
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Allowed in Sentinel").font(.ui(14, .medium)).foregroundStyle(Palette.tinta)
+                    let detail = ShareWords.detail(row)
+                    if !detail.isEmpty {
+                        Text(verbatim: detail).font(.mono(12)).foregroundStyle(Palette.gris)
+                            .textSelection(.enabled)
+                    }
+                    if !row.tunnelHosts.isEmpty { TunnelHostsLine(hosts: row.tunnelHosts) }
+                }
+                Spacer(minLength: 8)
+                SmallAction(title: "View in Sentinel") { model.section = .sentinelCredentials }.fixedSize()
+            }
+        case .allowable:
+            line("Not allowed in Sentinel yet",
+                 note: "Sandboxes and remote MCP servers can call with it through Sentinel, never seeing the value.") {
+                if model.canChangeItems {
+                    SmallAction(title: "Use in Sentinel…") { model.allowInSentinel(itemId: item.id) }.fixedSize()
+                }
+            }
+        case .notSetUp:
+            line("Not set up", note: nil) {
+                SmallAction(title: "Set up Sentinel") { model.section = .proxies }.fixedSize()
+            }
+        case .unavailable:
+            line("Sentinel can’t take a credential right now.", note: nil) {
+                SmallAction(title: "Open Sentinel") { model.section = .proxies }.fixedSize()
+            }
+        }
+    }
+
+    private func line<Actions: View>(_ title: LocalizedStringKey, note: LocalizedStringKey?,
+                                     @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.ui(14)).foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let note {
+                    Text(note).font(.ui(12.5)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            actions()
         }
     }
 }
 
-/// «Share a credential…»: the item and how it goes, then what klavd will
-/// sign, then Touch ID (or the master password).
 /// Whether an issuer row can take the profile a share creates, and its
 /// default in «Allow in my sandboxes» (ADR 0036 §4).
 enum ShareIssuerState: Equatable {
@@ -352,9 +517,13 @@ struct ShareWithIssuersOutcome: Sendable {
     let issuerFailures: [String]
 }
 
+/// «Allow credential…»: the item and how Sentinel uses it, then what klavd
+/// will sign, then Touch ID (or the master password).
 struct ShareCredentialSheet: View {
     @EnvironmentObject private var model: MacModel
     @Environment(\.dismiss) private var dismiss
+    /// The item an item's «Use in Sentinel…» opened it on.
+    var initialItemId: String?
 
     @State private var items: [ItemInfo] = []
     @State private var search = ""
@@ -413,11 +582,16 @@ struct ShareCredentialSheet: View {
 
     @ViewBuilder
     private var compose: some View {
-        Title("Share a credential", size: 22)
+        Title("Allow a credential in Sentinel", size: 22)
+        if let proxy {
+            Text(verbatim: ShareWords.who(proxy))
+                .font(.ui(12.5, .medium)).foregroundStyle(Palette.tinta)
+                .padding(.top, 6)
+        }
         Text(verbatim: intro)
             .font(.ui(13)).foregroundStyle(Palette.gris)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 6)
+            .padding(.top, 4)
 
         SectionLabel("Credential").padding(.top, 24).padding(.bottom, 8)
         TextField("", text: $search, prompt: placeholder("Search by title, vault or project", font: .ui(14)))
@@ -508,11 +682,12 @@ struct ShareCredentialSheet: View {
         }
     }
 
+    /// What happens, in one line: only this credential, encrypted to
+    /// Sentinel, used on the wire.
     private var intro: String {
-        let name = AgentText.line(proxy?.agentName ?? "", max: 64)
-        return proxy?.mode == .klav
-            ? String(localized: "With “\(name)”, Klav Cloud Sentinel. Sandboxes call through it, and the value never enters them. Klav checks the enclave’s attestation again before anything is shared.")
-            : String(localized: "With “\(name)”, your credential proxy. Sandboxes call through it, and the value never enters them.")
+        proxy?.mode == .klav
+            ? String(localized: "Sentinel receives only this credential (encrypted to its attested enclave) and injects it for the host and rules below. Sandboxes never see the value.")
+            : String(localized: "Sentinel receives only this credential (encrypted to your klav-proxy’s key) and injects it for the host and rules below. Sandboxes never see the value.")
     }
 
     private var needsField: Bool { chosen.map { !ShareDraft.hasMainSecret($0.kind) } ?? false }
@@ -758,7 +933,7 @@ struct ShareCredentialSheet: View {
 
     @ViewBuilder
     private func review(_ p: ProxyGrantPreviewInfo) -> some View {
-        Title(String(localized: "Share “\(AgentText.line(p.title, max: 64))”?"), size: 22)
+        Title(String(localized: "Allow “\(AgentText.line(p.title, max: 64))” in Sentinel?"), size: 22)
         Text("This is what Klav signs. Sandboxes get calls through it, never the value.")
             .font(.ui(13)).foregroundStyle(Palette.gris)
             .fixedSize(horizontal: false, vertical: true)
@@ -899,7 +1074,7 @@ struct ShareCredentialSheet: View {
                     .buttonStyle(SecondaryButtonStyle(compact: true))
                     .disabled(busy)
                     .fixedSize()
-                Button(busy ? model.waitingForPresence : String(localized: "Share")) { Task { await share() } }
+                Button(busy ? model.waitingForPresence : String(localized: "Allow in Sentinel")) { Task { await share() } }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canShare)
@@ -929,7 +1104,14 @@ struct ShareCredentialSheet: View {
             // Environments have their own screens; nothing else is left out
             // here, and klavd refuses what can't be shared (Klav's own
             // project) in its own words.
-            items = list.filter { $0.kind != .environment && !$0.trashed }
+            var listed = list.filter { $0.kind != .environment && !$0.trashed }
+            // Opened from an item: that one chosen, first in the list.
+            if let id = initialItemId, let index = listed.firstIndex(where: { $0.id == id }) {
+                let opened = listed.remove(at: index)
+                listed.insert(opened, at: 0)
+            }
+            items = listed
+            draft = ShareDraft(opening: initialItemId, in: listed)
             #if DEBUG
             if Snapshot.shareCredential, let first = items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
                 draft.itemId = first.id
@@ -998,7 +1180,8 @@ struct ShareCredentialSheet: View {
         do {
             let rows = selectedIssuerRows(profile: spec.profile)
             let everyDeviceUpdated = everyDeviceUpdated
-            try await model.withPresenceResult("Confirm sharing the credential", host: .shareCredentialSheet) { engine, password in
+            try await model.withPresenceResult(String(localized: "Allow “\(AgentText.line(preview.title, max: 64))” in Sentinel"),
+                                               host: .shareCredentialSheet) { engine, password in
                 let report = try engine.proxyGrantWithPassword(
                     itemId: preview.itemId, spec: spec, baseVersion: preview.baseVersion,
                     shownWords: preview.first ? preview.pairingWords : nil,
@@ -1037,7 +1220,7 @@ struct ShareCredentialSheet: View {
                         await model.loadSandboxes(maxAge: 0)
                     }
                     if outcome.issuerFailures.isEmpty {
-                        model.show(Toast(text: String(localized: "Shared “\(AgentText.line(preview.title, max: 64))” with \(AgentText.line(preview.agent, max: 64)).")))
+                        model.show(Toast(text: String(localized: "Allowed “\(AgentText.line(preview.title, max: 64))” in Sentinel.")))
                         dismiss()
                     } else {
                         problem = String(localized: "The credential was shared with the proxy, but these sandbox issuers were not updated: \(outcome.issuerFailures.joined(separator: "; "))")

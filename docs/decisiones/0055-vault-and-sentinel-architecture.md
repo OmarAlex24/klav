@@ -1,6 +1,6 @@
 # 0055 · Vault and Sentinel: the product's two layers, Klav Cloud as Sync and Sentinel, and a calmer Mac app
 
-- Status: accepted (2026-12-03). Omar decided the model, the names and the Mac app's direction in this thread (recorded under "Omar's decisions" below).
+- Status: accepted (2026-12-03). Omar decided the model, the names and the Mac app's direction in this thread (recorded under "Omar's decisions" below). Amended on 2026-12-04 after Omar tested `v0.15.0` ("Amendment of 2026-12-04", at the end): Sentinel has five tabs, a credential is allowed from its item, and repositories link from every developer tab.
 - Date: 2026-12-03
 - Read on: `fix/mac-totp-activity-notifications` at `995c2ab3` (PR #118, 2026-12-03). Paths below are from that commit.
 - Amends:
@@ -156,3 +156,29 @@ The iPhone app and the extension follow §1's names as their screens change; tha
 - **No two physical vaults:** one vault, shared item by item with HPKE when granted to Sentinel.
 - **The Mac app:** a clean personal vault by default; Development and Agents shown when relevant or with a "developer mode" switch in Settings; the six infrastructure rows become three calm panes, Agents, Sentinel and Activity, with tabs.
 - **The CLI's features in the Mac app** (import, trash and restore, creating vaults and projects, attachments, proxy setup) come as layers 2 and later, so this PR stays on layer 1.
+
+## Amendment of 2026-12-04: Sentinel in five tabs, allowing a credential from its item, and linking repositories
+
+Omar tested `v0.15.0` on his Mac. Sandboxes and Proxy & issuers looked the same (both showed the account's proxy with its heartbeat, "Share a credential…" and the way to the other tab), "Share a credential…" didn't say what it does or why it is needed when the vault is already encrypted end to end, an item had no way to reach Sentinel, and the Repositories bar with "Link repo…" disappeared on the Environments and SSH keys tabs. This amends §3.2 and §3.4 for the Mac app only: no change in `crates/`, in the FFI or in what is signed.
+
+### Sentinel's tabs (amends §3.1 and §3.2)
+`Sentinel ⌘7 tabs: Sandboxes · Credentials · MCP servers (⌘8) · Setup · Map (⌘9)`. They separate what runs, what Sentinel may use, what it serves, and what is set up once:
+
+- **Sandboxes:** what runs, as before (the security problems, the pause, theft signals, "Active sandboxes" with "Revoke" and "Revoke all…", "Ended in the last 24 h" and the log's footer), without the account's proxy line. A red line with "Open setup" shows only when Setup needs the person: a heartbeat the server held back, or Klav Cloud Sentinel failing its check.
+- **Credentials** (new, `Section.sentinelCredentials`, `-KlavSection credentials`): one sentence on why a credential is allowed here, which Sentinel it is, what it holds (each credential with its profile, its host, its WebSocket tunnel hosts, the issuers whose grant names its profile, and "Open", which opens the item), and "Allow credential…".
+- **MCP servers:** as before.
+- **Setup** (`Section.proxies`, still `-KlavSection proxies`, and now also `setup`): what was Proxy & issuers, without the shared credentials: the note of §2, the account's proxy with its heartbeat or what is lost without one, Klav Cloud Sentinel's row, this Mac's proxy and the sandbox issuers. The tab keeps the red square of §3.2.
+- **Map:** as before; a proxy's node opens Setup, and its "+", "Allow credential…".
+
+### Allowing a credential (amends §3.4)
+- "Share a credential…" is "Allow credential…" (ES «Permitir credencial…»). Its sheet is "Allow a credential in Sentinel", says in one line that Sentinel gets only that credential, encrypted to its attested enclave (or to the person's `klav-proxy`'s key), and injects it for the host and rules shown, and its button is "Allow in Sentinel". What is signed doesn't change: it is the per-item share of ADR 0036 §2 (`klav proxy grant`). Code names (`ShareCredentialSheet`, `proxy_grant`) stay.
+- The sheet is the window's, opened by `MacModel.allowInSentinel(itemId:)` from Credentials, the map, a pending proxy's row in Agents and an item's page, so it never shows twice.
+- **An item's "Sentinel" row:** an API key or a database (and any item Sentinel holds) says "Allowed in Sentinel" with its profile and host and "View in Sentinel", or "Use in Sentinel…", which opens the sheet with that item chosen, or "Set up Sentinel" when the account has none. The page reads the account's proxy once, not per item (`loadCredentialProxy`), so opening items never asks Klav Cloud Sentinel's enclave for another attestation.
+
+### Setting Sentinel up with an agent (not layer 6)
+While the account has no Sentinel, Sandboxes, Credentials and Setup show "Set up Sentinel with your agent": a prompt, in English or Spanish, to paste into a coding agent, which follows `https://klav.dev/setup.md` one step at a time, never asks for a password or a key in the chat and gives the person each `klav proxy` command to run in their own terminal. "Copy prompt" puts it on the clipboard as plain text: it holds no secret. The app sets nothing up and changes no key or trust, so layer 6 (setting up Sentinel from the app) still needs its own ADR or amendment.
+
+### Repositories (ADR 0032 §2)
+- The Repositories bar with "Link repo…" shows on every tab of "Keys & environments", Environments and SSH keys included, with the chips on each (`VaultFilter.showsRepositories`, `keysAndEnvironments`).
+- An environment's page and a developer item's page show their project's repository under the title, with "Repos…" or "Link repo…". The three open one sheet over the window (`MacModel.linkRepo`).
+- "Link a repository" adds "Choose local repo…", which reads a chosen folder's `origin` from its Git config in Swift, without running `git` (a worktree through `commondir`, a submodule through its `gitdir:`), and leaves out a password or token in an `https://` remote; and "New project…" in the project's menu (`ProjectMenu`, as in the editor and the import).

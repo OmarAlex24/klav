@@ -589,7 +589,7 @@ final class DevelopmentTests: XCTestCase {
     /// work; a tab chooses its pane's sidebar row.
     func testAgentsAndSentinelTabs() {
         XCTAssertEqual(Section.agentsTabs, [.agents, .clients])
-        XCTAssertEqual(Section.sentinelTabs, [.sandboxes, .mcpServers, .proxies, .map])
+        XCTAssertEqual(Section.sentinelTabs, [.sandboxes, .sentinelCredentials, .mcpServers, .proxies, .map])
         for tab in Section.agentsTabs { XCTAssertEqual(tab.sidebarRow, .agents, "\(tab)") }
         for tab in Section.sentinelTabs { XCTAssertEqual(tab.sidebarRow, .sandboxes, "\(tab)") }
     }

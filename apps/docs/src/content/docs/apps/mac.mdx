@@ -65,6 +65,8 @@ The list is on the left, with search and live one-time codes, and the open item 
 - **Website** has "Open". "Reference for agents" copies the item's `klav://` reference.
 - **Notes** and **Previous passwords** show when you ask. A previous password is copied the same way as a current one.
 - **Who used it** lists the last uses of the item by agents. See [The activity log](/agents/activity-log/).
+- **Repository:** an API key, a database, an SSH key or an environment shows, under its title, the repository its project is linked to, with "Repos…" to change them, or "Link repo…" when there is none.
+- **Sentinel:** an API key or a database shows whether [Sentinel](#agents) may use it: "Allowed in Sentinel" with its profile and host, and "View in Sentinel"; "Use in Sentinel…" while it isn't, which opens "Allow credential…" with that item chosen; or "Set up Sentinel" when your account has none.
 
 ### Create and edit
 
@@ -89,6 +91,14 @@ The list is on the left, with search and live one-time codes, and the open item 
 - **Import (`⇧⌘I` or File › Import…):** bring in Bitwarden (`.json`, `.csv`), 1Password (`.1pux`, `.csv`), Chrome/Brave/Edge/Firefox/Safari CSVs, or Google Authenticator QR photos. Preview counts and skipped rows before importing into your chosen vault and project.
 - **Vaults and projects:** create new vaults or projects from the **File** menu, the `+` next to **Vaults**, or directly inside the project picker when editing or importing.
 - **Attachments:** attach encrypted files to any item ("Attach file…") and save them out ("Save…") through the presence gate with `0600` permissions.
+
+### Link a repository
+
+"Keys & environments" has a "Repositories" bar on every tab (All, API keys, Databases, Environments and SSH keys), with "Link repo…"; with linked repositories, it also has a chip for each one to narrow the list. "Link repo…" opens "Link a repository", the same sheet an item's or an environment's "Link repo…" opens:
+
+- **Project:** the project to link. "New project…" at the end of the menu creates one without leaving the sheet.
+- **Repository URL:** type `github.com/owner/repo` or `git@github.com:owner/repo.git`, or choose "Choose local repo…" and pick the folder of a clone on this Mac. Klav reads its `origin` remote from the folder's Git config, a worktree's too, without running `git`, and fills the field. A password or token in an `https://` remote is left out. A folder that isn't a repository, or has no `origin`, says so.
+- **Linked repositories** lists the project's repositories, each with "Remove".
 
 ### Sites an agent added
 
@@ -121,7 +131,14 @@ Click a row to open the item. "Fix my reused passwords" offers one of your agent
 The Mac app is where you decide what your agents may do:
 
 - **Requests** (⌘2) holds agents asking to join, task requests and approvals. Each new request also shows a notification. See [Approvals and tasks](/agents/approvals-and-tasks/).
-- **Agents** (⌘3) has two tabs, "Agents" and "Connect apps", and **Sentinel** (⌘7) has a tab for each thing Sentinel serves, ending with "Map". Sentinel is the only part of Klav outside your devices that uses a credential for you: Klav Cloud Sentinel or your own `klav-proxy`, with only the credentials you share with it.
+- **Agents** (⌘3) has two tabs, "Agents" and "Connect apps". Sentinel is the only part of Klav outside your devices that uses a credential for you: Klav Cloud Sentinel or your own `klav-proxy`, with only the credentials you allow in it.
+- **Sentinel** (⌘7) has five tabs:
+  - **Sandboxes:** what runs. Active sandboxes with "Revoke" and "Revoke all…", theft signals, the pause, and those that ended in the last 24 hours. A red line with "Open setup" shows only when Setup needs you: the server held your proxy's heartbeat back, or Klav Cloud Sentinel failed its check.
+  - **Credentials:** what Sentinel may use, one credential at a time. Each one shows its profile and host, its WebSocket tunnel hosts, the sandbox issuers whose profiles include it, and "Open". "Allow credential…" opens "Allow a credential in Sentinel": pick the item and how it's used, review what Klav signs, and choose "Allow in Sentinel". See [Sandboxes with a credential proxy](/on-the-way/sandboxes/#allow-a-credential-from-the-mac).
+  - **MCP servers** (⌘8): the remote MCP servers Sentinel serves.
+  - **Setup:** the account's proxy and its heartbeat, Klav Cloud Sentinel's row, this Mac's `klav-proxy` with Start and Stop, and the sandbox issuers with their profiles and limits.
+  - **Map** (⌘9), below.
+- **Set up Sentinel with your agent.** While your account has no Sentinel, Sandboxes, Credentials and Setup show a prompt to paste into Claude Code, Cursor, Codex or another agent. "Copy prompt" copies it. The agent follows [klav.dev/setup.md](https://klav.dev/setup.md) one step at a time, never asks for a password or key in the chat, and gives you each `klav proxy` command to run in your own terminal.
 - **Sentinel › Map** (⌘9) draws the whole trust boundary: your vault and encrypted sync server (Klav Cloud Sync at `api.klav.dev`, or your self-hosted server), where credential proxies run — Klav Cloud Sentinel's attested AWS Nitro Enclave, your own `klav-proxy`, or this Mac's local proxy — configured sandbox issuers and upstream APIs even before a sandbox starts, and what uses them. Click a node to select it: the bar at the bottom explains what that layer holds and what it can never see. Choose "Open" there, or double-click the node, to open its section; type in "Find a node…" to pick one out. The map opens zoomed to fit the whole topology; zoom (⌘−, ⌘=) and "Fit" (⌘0) sit at the right of the legend, below the map.
 - **Agents › Connect apps** (⌘6) connects Klav to Claude Code, Codex, Cursor and other agent clients. See [Connect an agent](/agents/connect-an-agent/).
 - **Agents › Agents** (⌘3) pauses, changes or revokes an agent. It groups them: "Waiting for you" on top, with everything you need to decide whether to trust one (the start of its ID, where its signed grant says it runs, and its note, in the agent's words); "Agents" for the CLI agents and MCP clients with access; "Infrastructure" for credential proxies and sandbox issuers, each saying where it runs, such as "Klav Cloud Sentinel · attested" or "Self-hosted on pve-home"; and "Denied or revoked", folded, except an agent whose revocation still has keys to change. A row shows the start of the ID only when two agents share a name; click it for its page, with the full ID, host and note. See [Pause, change or revoke an agent](/agents/pause-and-revoke/).

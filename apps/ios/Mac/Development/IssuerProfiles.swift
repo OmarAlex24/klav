@@ -138,7 +138,7 @@ struct IssuerDraft: Equatable {
 
     /// A new issuer: no profiles yet, `klav-client`'s default limits.
     /// «Up to 3 at once, each for at most 8 h»: an issuer's two limits, in
-    /// its review and in Sentinel › Proxy & issuers.
+    /// its review and in Sentinel › Setup.
     static func limits(maxLive: UInt32, maxTtlSecs: UInt64) -> String {
         let hours = maxTtlSecs / 3_600
         let ttl = maxTtlSecs % 3_600 == 0 ? "\(hours) h" : "\((maxTtlSecs + 59) / 60) min"
@@ -343,10 +343,11 @@ struct IssuerProfilesSheet: View {
                 .font(.ui(13)).foregroundStyle(Palette.tinta)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                SmallAction(title: "Open Proxy & issuers", filled: true) {
+                SmallAction(title: "Open Sentinel", filled: true) {
                     dismiss()
                     model.openAgent = nil
-                    model.section = .proxies
+                    // A proxy with no profiles needs a credential; the rest, its setup.
+                    if case .noProfiles = plan { model.section = .sentinelCredentials } else { model.section = .proxies }
                 }
                 SmallAction(title: "Close") { dismiss() }
             }
@@ -359,14 +360,14 @@ struct IssuerProfilesSheet: View {
     private var noticeText: String {
         switch plan {
         case .noProfiles(let proxy):
-            return String(localized: "\(proxy) holds no profiles yet. Share a credential with it in Sentinel › Proxy & issuers, then choose which ones this agent’s sandboxes may use.")
+            return String(localized: "\(proxy) holds no profiles yet. Allow a credential in Sentinel › Credentials, then choose which ones this agent’s sandboxes may use.")
         case .cloudUnverified:
-            return String(localized: "Klav Cloud Sentinel isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Sentinel › Proxy & issuers.")
+            return String(localized: "Klav Cloud Sentinel isn’t verified right now, so Klav can’t sign its address for this agent. Check it in Sentinel › Setup.")
         default:
             if model.credentialProxy == nil, let why = model.cloudProxyProblem {
                 return String(localized: "Klav couldn’t read the account’s credential proxy: \(why)")
             }
-            return String(localized: "This account has no credential proxy yet. Set up Klav Cloud Sentinel or your own klav-proxy in Sentinel › Proxy & issuers, then choose which profiles this agent’s sandboxes may use.")
+            return String(localized: "This account has no credential proxy yet. Set up Klav Cloud Sentinel or your own klav-proxy in Sentinel › Setup, then choose which profiles this agent’s sandboxes may use.")
         }
     }
 

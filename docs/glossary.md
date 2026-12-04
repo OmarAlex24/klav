@@ -400,7 +400,9 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | Llaves y entornos | Keys & environments | UI, Mac sidebar (ADR 0055 §3.1): one row for API keys, databases, environments and SSH keys, with a tab per kind |
 | Agentes (grupo de la barra lateral) | Agents (sidebar group) | UI, Mac sidebar (ADR 0055 §3.1): Agents, Sentinel and Activity, shown when relevant |
 | Conectar apps | Connect apps | UI, Mac app, Agents › Connect apps (ADR 0055 §3.2): the agent clients with Klav's MCP entry and the skill; formerly Development › Clients |
-| Proxy y emisores | Proxy & issuers | UI, Mac app, Sentinel › Proxy & issuers (ADR 0055 §3.2): the account's proxy, Klav Cloud Sentinel, the shared credentials, this Mac's proxy and the sandbox issuers |
+| Configuración (de Sentinel) | Setup | UI, Mac app, Sentinel › Setup (ADR 0055, amendment of 2026-12-04; "Proxy & issuers" before it, «Proxy y emisores»): the account's proxy, Klav Cloud Sentinel, this Mac's proxy and the sandbox issuers. `Section.proxies` in code |
+| Credenciales (de Sentinel) | Credentials | UI, Mac app, Sentinel › Credentials (ADR 0055, amendment of 2026-12-04): what Sentinel holds, each credential with its profile, host, tunnel hosts and issuers, and «Permitir credencial…». `Section.sentinelCredentials` in code |
+| permitir (una credencial en Sentinel) | allow (a credential in Sentinel) | UI, Mac app: «Permitir credencial…» / "Allow credential…", «Usar en Sentinel…» / "Use in Sentinel…" on an item's page, and «Permitir en Sentinel» / "Allow in Sentinel" ("Share a credential…" before the amendment of 2026-12-04 to ADR 0055). Under it, the item is shared with the proxy one by one (ADR 0036 §2, `klav proxy grant`), as before |
 | Más (barra lateral) | More | UI, Mac sidebar (ADR 0055 §3.1): folds cards, secure notes, addresses and files |
 | «Mostrar las secciones de desarrollo y de agentes» | "Show developer & agent sections" | UI, Settings › This Mac (ADR 0055 §3.1). Local to the Mac (`KlavDeveloperMode`), off by default, and it only adds rows. Not the "Development" switch of ADR 0032 §7 |
 | sitio web | website | `apps/web`, klav.dev |

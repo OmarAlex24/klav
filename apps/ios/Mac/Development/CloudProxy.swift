@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Klav Cloud Sentinel, Klav Cloud's hosted proxy (ADR 0051 §6.1, §6.3,
-// §4.4; ADR 0055 §1), in Sentinel › Proxy & issuers: the row when the
+// §4.4; ADR 0055 §1), in Sentinel › Setup: the row when the
 // account uses it (attested, its version and commit, the PCRs on
 // «Details»), the red row when it couldn't be verified (with «Stop using
 // it», and «Set it up again» when it lost its keys), and «Use Klav Cloud
@@ -27,6 +27,24 @@ extension MacModel {
         }
     }
 
+    /// `loadCloudProxy` at most once per generation, whichever asks first:
+    /// Sandboxes, Credentials or an item's «Sentinel» row. Flipping tabs,
+    /// List and Map, or items never asks the enclave again (it limits
+    /// attestations). `ifMissing`: only while nothing was read yet.
+    func loadCredentialProxy(ifMissing: Bool = false) async {
+        if ifMissing, credentialProxy != nil { return }
+        guard credentialProxyGeneration != generation else { return }
+        credentialProxyGeneration = generation
+        await loadCloudProxy()
+    }
+
+    /// The account has no Sentinel: its setting says none or, before that
+    /// is read, the sandboxes' list names no proxy and nothing is wrong.
+    var sentinelNotSetUp: Bool {
+        if let credentialProxy { return credentialProxy.mode == .none }
+        return sandboxBoard?.noProxy ?? false
+    }
+
     /// «Use Klav Cloud Sentinel», «Stop using it» or «Set it up again»:
     /// Touch ID in klavd, or the master password here.
     func actOnCloudProxy(_ action: HostedProxyAction) async {
@@ -49,7 +67,7 @@ extension MacModel {
     }
 }
 
-/// The row, in Sentinel › Proxy & issuers.
+/// The row, in Sentinel › Setup.
 struct CloudProxyRow: View {
     @EnvironmentObject private var model: MacModel
     @State private var details = false

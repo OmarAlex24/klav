@@ -87,6 +87,17 @@ struct MainWindow: View {
         .sheet(isPresented: $model.creatingProject) {
             NewProjectSheet()
         }
+        // «Link repo…» from the vault's list, an environment or an item.
+        .sheet(item: $model.linkingRepo) { request in
+            LinkRepoSheet(initialProjectId: request.projectId)
+                .frame(width: 460, height: 440)
+        }
+        // «Allow credential…» from any Sentinel tab, an agent or an item's
+        // «Use in Sentinel…»: one sheet, over the window, never two.
+        .sheet(isPresented: $model.sharingCredential) {
+            ShareCredentialSheet(initialItemId: model.sharingItemId)
+                .frame(width: 560, height: 660)
+        }
         .modifier(DockWhileOpen())
         // Signed in from «Set up this Mac»: its «Agents» step comes next,
         // once (ADR 0033 E2.3). The account sheet sets it when it succeeds
@@ -104,7 +115,7 @@ struct MainWindow: View {
         case .requests: RequestsPane()
         // One branch per pane with tabs: changing tabs keeps the pane.
         case .agents, .clients: AgentsHubPane()
-        case .sandboxes, .mcpServers, .proxies, .map: SentinelPane()
+        case .sandboxes, .sentinelCredentials, .mcpServers, .proxies, .map: SentinelPane()
         case .activity: ActivityPane()
         case .health: HealthPane()
         }

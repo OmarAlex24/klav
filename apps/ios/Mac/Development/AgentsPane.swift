@@ -374,8 +374,9 @@ private struct DevAgentRow: View {
         switch agent.status {
         case "pending" where agent.credentialProxy:
             // The account's proxy gets credentials one by one: its first
-            // one, shared from Sandboxes, approves it (ADR 0036 §2).
-            SmallAction(title: "Share a credential…") { model.section = .proxies }
+            // one, allowed here or in Sentinel › Credentials, approves it
+            // (ADR 0036 §2).
+            SmallAction(title: "Allow credential…") { model.allowInSentinel() }
         case "pending":
             SmallAction(title: "Review in Requests") { model.section = .requests }
         case "active":

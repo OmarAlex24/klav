@@ -57,7 +57,8 @@ final class SidebarTests: XCTestCase {
     /// A shortcut or a link into a hidden group shows that group while one
     /// of its rows is chosen, and only that group.
     func testAChosenRowShowsItsGroup() {
-        for section: Section in [.agents, .clients, .sandboxes, .mcpServers, .proxies, .map, .activity] {
+        for section: Section in [.agents, .clients, .sandboxes, .sentinelCredentials, .mcpServers, .proxies, .map,
+                                 .activity] {
             let shows = SidebarDisclosure(section: section)
             XCTAssertTrue(shows.agentsGroup, "\(section)")
             XCTAssertFalse(shows.development, "\(section)")
@@ -164,7 +165,8 @@ final class SidebarTests: XCTestCase {
         let names: [String: Section] = [
             "vault": .vault(.all), "keys": .vault(.developer), "requests": .requests,
             "agents": .agents, "clients": .clients,
-            "sentinel": .sandboxes, "sandboxes": .sandboxes, "mcp": .mcpServers, "proxies": .proxies, "map": .map,
+            "sentinel": .sandboxes, "sandboxes": .sandboxes, "credentials": .sentinelCredentials, "mcp": .mcpServers,
+            "setup": .proxies, "proxies": .proxies, "map": .map,
             "activity": .activity, "health": .health,
         ]
         for (name, section) in names {
@@ -172,13 +174,13 @@ final class SidebarTests: XCTestCase {
         }
         XCTAssertNil(Section(launchName: "development"))
         XCTAssertEqual(Section(launchName: "clients")?.sidebarRow, .agents, "Agents, on Connect apps")
-        for name in ["sandboxes", "mcp", "proxies", "map"] {
+        for name in ["sandboxes", "credentials", "mcp", "setup", "proxies", "map"] {
             XCTAssertEqual(Section(launchName: name)?.sidebarRow, .sandboxes, "Sentinel, on \(name)")
         }
     }
 
-    /// A proxy node on the map opens Proxy & issuers, where the proxies are.
-    func testAProxyOnTheMapOpensProxyAndIssuers() {
+    /// A proxy node on the map opens Setup, where the proxies are.
+    func testAProxyOnTheMapOpensSetup() {
         let hosted = SampleCloud.verified(agent: "a-hosted-agent", credentials: 1)
         let graph = TopologyBuilder.graph(.overview, TopologyInput(proxy: nil, hosted: hosted))
         XCTAssertEqual(graph.node("proxy.cloud")?.opens, .proxies)
@@ -192,7 +194,8 @@ final class SidebarTests: XCTestCase {
         func say(_ key: String) -> String { es.localizedString(forKey: key, value: "∅", table: nil) }
         XCTAssertEqual(say("Keys & environments"), "Llaves y entornos")
         XCTAssertEqual(say("Connect apps"), "Conectar apps")
-        XCTAssertEqual(say("Proxy & issuers"), "Proxy y emisores")
+        XCTAssertEqual(say("Setup"), "Configuración")
+        XCTAssertEqual(say("Credentials"), "Credenciales")
         XCTAssertEqual(say("Sentinel"), "Sentinel")
         XCTAssertEqual(say("Show developer & agent sections"), "Mostrar las secciones de desarrollo y de agentes")
         XCTAssertNotEqual(say(SentinelWords.note), "∅")

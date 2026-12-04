@@ -1,19 +1,17 @@
 import SwiftUI
 
-/// Sentinel › Sandboxes (ADR 0036 E2, E4; ADR 0055 §3.2): a security
-/// problem apart from the warnings, the account's proxy in one line with
-/// «Share a credential…» (§2, §7), the theft signals in red, «Active
-/// sandboxes» with «Revoke all» and «Revoke» on each row, and «Ended in the
-/// last 24 h», folded. Revoking asks nothing (E2.3). The proxies, Klav
-/// Cloud Sentinel and the issuers are in Proxy & issuers.
+/// Sentinel › Sandboxes (ADR 0036 E2, E4; ADR 0055 §3.2): what runs. A
+/// security problem apart from the warnings, a red line only when Setup
+/// needs the person, the theft signals in red, «Active sandboxes» with
+/// «Revoke all» and «Revoke» on each row, and «Ended in the last 24 h»,
+/// folded. Revoking asks nothing (E2.3). Without Sentinel, the agent's
+/// setup prompt. The proxies, Klav Cloud Sentinel and the issuers are in
+/// Setup; what Sentinel holds, in Credentials.
 struct SandboxesPane: View {
     @EnvironmentObject private var model: MacModel
     @State private var showEnded = false
     /// «List» or «Map» (docs/macos.md §13); the list by default.
     @AppStorage("KlavSandboxesView") private var mode: PaneMode = .list
-    /// The generation this pane last read Klav Cloud Sentinel's row in:
-    /// flipping between List and Map doesn't ask the enclave again.
-    @State private var cloudRead: Int?
 
     var body: some View {
         // Ages grow while the pane is open, without reading again.
@@ -62,14 +60,9 @@ struct SandboxesPane: View {
             }
         }
         .sandboxReads()
-        // The proxy's line offers «Share a credential…» once the account's
-        // proxy can take one, and the map draws Klav Cloud Sentinel: read
-        // its row once per generation (the enclave limits attestations).
-        .task(id: model.generation) {
-            guard cloudRead != model.generation || model.credentialProxy == nil else { return }
-            cloudRead = model.generation
-            await model.loadCloudProxy()
-        }
+        // The map draws Klav Cloud Sentinel, and its red line shows here:
+        // read its row once per generation (the enclave limits attestations).
+        .task(id: model.generation) { await model.loadCredentialProxy() }
         .sheet(isPresented: $model.revokingAllSandboxes, onDismiss: { model.revokeAllFor = nil }) {
             RevokeAllSandboxesSheet()
                 .environmentObject(model)
@@ -99,7 +92,7 @@ struct SandboxesPane: View {
                 // One red line each: the map shows the sandbox in red, and the
                 // list has the whole block with its actions.
                 ForEach(board.thefts, id: \.sandboxId) { theft in
-                    MapAlertLine(text: String(localized: "Theft signal in “\(AgentText.line(theft.label, max: 40))”")) { mode = .list }
+                    AlertLine(text: String(localized: "Theft signal in “\(AgentText.line(theft.label, max: 40))”")) { mode = .list }
                 }
                 ForEach(board.warnings, id: \.self) { warning in
                     Notice(text: AgentText.line(warning, max: 300), tone: .info)
@@ -117,12 +110,26 @@ struct SandboxesPane: View {
                                 open: { node in
                                     if node.opens == .sandboxes { mode = .list } else { model.openTopologyNode(node) }
                                 },
-                                share: { model.sharingCredential = true })
+                                share: { model.allowInSentinel() })
             }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// What in Setup needs the person, one line each: a heartbeat the
+    /// server held back, Klav Cloud Sentinel failing its check. A quiet or
+    /// healthy proxy says nothing here.
+    private func setupAlerts(_ board: SandboxBoard) -> [String] {
+        var lines: [String] = []
+        if board.proxy?.noSigns == .rollback {
+            lines.append(String(localized: "Security warning: the server held your proxy’s latest heartbeat back."))
+        }
+        if let cloud = model.cloudProxy, cloud.needsAttention, let line = CloudProxyWords.headline(cloud) {
+            lines.append(line)
+        }
+        return lines
     }
 
     private func detail(_ board: SandboxBoard?) -> String? {
@@ -140,9 +147,14 @@ struct SandboxesPane: View {
         if board.paused {
             PausedLine().padding(.bottom, 16)
         }
-        // With a security problem and no proxy, the block above says it all.
-        if board.proxy != nil || board.security == nil {
-            ProxyLine(board: board)
+        if board.noProxy {
+            // No Sentinel yet: how to set it up, with an agent's help.
+            SentinelAgentPromptCard(openSetup: { model.section = .proxies })
+        }
+        // Setup's state shows here only when it needs the person.
+        ForEach(setupAlerts(board), id: \.self) { line in
+            AlertLine(text: line, actionTitle: "Open setup") { model.section = .proxies }
+                .padding(.bottom, 12)
         }
         ForEach(board.warnings, id: \.self) { warning in
             Notice(text: AgentText.line(warning, max: 300), tone: .info).padding(.top, 12)
@@ -232,50 +244,6 @@ struct SandboxesPane: View {
     }
 }
 
-/// The account's proxy in one line above the sandboxes (ADR 0055 §3.2):
-/// its name and heartbeat, «Share a credential…» once it can take one, and
-/// the way to Proxy & issuers, where the proxies and the issuers are.
-/// Without a proxy, what is missing and the way to set one up.
-private struct ProxyLine: View {
-    @EnvironmentObject private var model: MacModel
-    let board: SandboxBoard
-
-    var body: some View {
-        let beat = board.proxy.map {
-            SandboxWords.heartbeat($0, paused: board.paused, now: board.now, readMs: board.readMs, stale: board.stale)
-        }
-        let alert = beat?.1 == .alert
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let proxy = board.proxy, let beat {
-                let (text, tone) = beat
-                Text(verbatim: SandboxWords.proxyName(proxy))
-                    .font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
-                    .lineLimit(1)
-                Text(verbatim: text)
-                    .font(.ui(12.5, alert ? .medium : .regular))
-                    .foregroundStyle(alert ? Palette.rojo : tone == .agent ? Palette.cobalto : Palette.gris)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("No credential proxy yet, so no sandbox can use your API keys.")
-                    .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            if board.proxy != nil, model.credentialProxy?.canShare == true {
-                SmallAction(title: "Share a credential…") { model.sharingCredential = true }.fixedSize()
-            }
-            SmallAction(title: board.proxy == nil ? "Set up a proxy" : "Proxy & issuers") {
-                model.section = .proxies
-            }
-            .fixedSize()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .overlay(Rectangle().strokeBorder(alert ? Palette.rojo : Palette.linea, lineWidth: 1))
-        .accessibilityElement(children: .contain)
-    }
-}
-
 extension View {
     /// The reads a pane about sandboxes keeps going while it is open: the
     /// list every minute, so the proxy's quiet is judged again by
@@ -305,9 +273,11 @@ private struct SandboxReads: ViewModifier {
     }
 }
 
-/// A red line above the map, with «Open the list».
-private struct MapAlertLine: View {
+/// A red line with its way out: «Open the list» above the map, «Open
+/// setup» above the list.
+private struct AlertLine: View {
     let text: String
+    var actionTitle: LocalizedStringKey = "Open the list"
     let open: () -> Void
 
     var body: some View {
@@ -316,7 +286,7 @@ private struct MapAlertLine: View {
             Text(verbatim: text).font(.ui(13, .medium)).foregroundStyle(Palette.rojo)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            SmallAction(title: "Open the list", action: open).fixedSize()
+            SmallAction(title: actionTitle, action: open).fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -331,7 +301,7 @@ private struct MapAlertLine: View {
 /// paused or not, the age of its heartbeat or why there are no signs. A
 /// heartbeat that went back is a security warning, in red. Without a
 /// proxy: what is lost and how to set one, in the terminal. It heads
-/// Sentinel › Proxy & issuers (ADR 0055 §3.2).
+/// Sentinel › Setup (ADR 0055 §3.2).
 struct ProxyBlock: View {
     let board: SandboxBoard
     /// The account's proxy runs on this Mac (E4).

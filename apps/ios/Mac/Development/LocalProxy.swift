@@ -5,7 +5,7 @@ import SwiftUI
 // `klav`, and the app talks to it through its local socket, never through
 // klavd. So the live list with the real connection of each sandbox, and
 // «Revoke», work while Klav is locked (E2.3): the row says «Revoked on this
-// Mac». Sentinel › Proxy & issuers says «On this Mac» in the proxy's
+// Mac». Sentinel › Setup says «On this Mac» in the proxy's
 // header, and Sentinel › MCP servers whether local clients can reach it.
 
 /// The proxy on this Mac against the account's proxy: what the panes show.
@@ -148,7 +148,7 @@ extension MacModel {
     }
 }
 
-/// The proxy on this Mac in Sentinel › Proxy & issuers and › MCP servers:
+/// The proxy on this Mac in Sentinel › Setup and › MCP servers:
 /// its state and Start or Stop; how to set one up when there is none.
 struct LocalProxyRow: View {
     @EnvironmentObject private var model: MacModel
