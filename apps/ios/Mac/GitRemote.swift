@@ -141,6 +141,40 @@ enum GitRemote {
         return String(url[..<scheme.upperBound]) + rest[rest.index(after: at)...]
     }
 
+    /// The repository's own name, to suggest as its project's:
+    /// `https://github.com/acme/horizon.git`, `git@github.com:acme/horizon.git`
+    /// and `github.com/acme/horizon/` all give `horizon`. Nil unless it has
+    /// a host and an `owner/repo` path, as `normalize_repo_url` asks.
+    static func repoName(from raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains(where: { $0.isWhitespace }) else { return nil }
+        let host: Substring
+        let path: Substring
+        if let scheme = text.range(of: "://") {
+            let rest = text[scheme.upperBound...]
+            let slash = rest.firstIndex(of: "/") ?? rest.endIndex
+            host = rest[..<slash]
+            path = rest[slash...]
+        } else if let colon = text.firstIndex(of: ":"), !text[..<colon].contains("/") {
+            // SCP-style SSH: `git@github.com:owner/repo.git`.
+            host = text[..<colon]
+            path = text[text.index(after: colon)...]
+        } else {
+            guard let slash = text.firstIndex(of: "/") else { return nil }
+            host = text[..<slash]
+            path = text[slash...]
+        }
+        guard !host.isEmpty else { return nil }
+        var segments = path.prefix { $0 != "?" && $0 != "#" }
+            .split(separator: "/").map(String.init)
+        if let last = segments.last, last.lowercased().hasSuffix(".git") {
+            segments[segments.count - 1] = String(last.dropLast(4))
+        }
+        segments.removeAll { $0.isEmpty }
+        guard segments.count >= 2, !segments.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        return segments.last
+    }
+
     private static func resolve(_ path: String, against base: URL) -> URL {
         let expanded = (path as NSString).expandingTildeInPath
         let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)

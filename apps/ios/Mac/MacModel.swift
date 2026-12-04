@@ -217,7 +217,7 @@ enum EditorRequest: Identifiable, Equatable {
 }
 
 /// «Link repo…» (ADR 0032 §2): the project the sheet opens on; nil, the
-/// first one.
+/// first that isn't General (`LinkRepoSheet.defaultProject`).
 struct LinkRepoRequest: Identifiable, Equatable {
     let projectId: String?
     var id: String { projectId ?? "" }
@@ -1449,7 +1449,7 @@ final class MacModel: ObservableObject, RequestsModel {
 
     /// «Link repo…» from the vault's list, an environment or an item (ADR
     /// 0032 §2): one sheet over the window, open on `projectId` (else the
-    /// first project). Nothing while another sheet is open.
+    /// first project that isn't General). Nothing while another sheet is open.
     func linkRepo(projectId: String?) {
         guard canChangeItems, !sheetOpen else { return }
         linkingRepo = LinkRepoRequest(projectId: projectId)
