@@ -10,7 +10,6 @@
  * works.
  */
 import { animate, ditherCanvas, keyhole } from "../shared/dither";
-import { installCommand } from "../shared/ext";
 import { formatNumber, locale, type MessageKey, localizePage, plural, t } from "../shared/i18n";
 import { daemon } from "../shared/messages";
 import {
@@ -25,7 +24,7 @@ import {
   type ProjectSummary,
 } from "../shared/protocol";
 import { clear, h } from "./dom";
-import { glyph, icon, tile } from "./kit";
+import { glyph, hostSetup, icon, tile } from "./kit";
 import { siteTile } from "./siteicon";
 import { errorText, kindName } from "./strings";
 import { unlockOpens } from "../shared/presence";
@@ -193,15 +192,8 @@ function showProblem(error: DaemonError): void {
   const body = screen();
   put(body,
     heading(t("unavailable_title"), errorText(error.code, error.message)),
-    // As in the popup: what to run so this build can reach klavd.
-    error.code === "host_missing" &&
-      h(
-        "div",
-        { class: "imp-install" },
-        h("p", {}, t("unavailable_install")),
-        h("code", { class: "imp-command" }, installCommand()),
-        h("p", { class: "imp-rule" }, t("unavailable_restart")),
-      ),
+    // As in the popup: how to let this browser reach klavd.
+    error.code === "host_missing" && hostSetup(),
     h("div", { class: "imp-actions" }, h("button", { class: "btn", type: "button", onclick: () => void start() }, t("retry"))),
   );
 }

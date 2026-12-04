@@ -85,6 +85,16 @@ ul { list-style: none; margin: 0; padding: 0; }
 /* A small tag with a line around it, as on the Mac and iPhone ("From a sandbox", ADR 0053). */
 .tag { display: inline-block; align-self: flex-start; color: var(--cobalto); border: 1px solid currentColor; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 6px; margin: 0 0 6px; }
 
+/* A command to copy into a terminal. */
+.command {
+  display: block; padding: 10px 12px; border: 1px solid var(--linea); background: var(--niebla);
+  font: 400 12px/1.4 var(--mono); color: var(--tinta); user-select: all; overflow-wrap: anywhere;
+}
+
+/* How to let this browser reach klavd (`hostSetup`): the Mac app, then the command. */
+.host-setup { display: flex; flex-direction: column; gap: 8px; align-self: stretch; }
+.host-alt { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--linea); color: var(--gris); font-size: 12px; }
+
 /* -------------------------------------------------------------- buttons */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;

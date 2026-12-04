@@ -3,7 +3,9 @@
  * styles): line icons, the item tile, the one-time code's time blocks and
  * the field glyph. Everything is built with DOM calls.
  */
+import { installCommand, isDevBuild } from "../shared/ext";
 import { buildGlyph } from "../shared/glyph";
+import { t, tNodes } from "../shared/i18n";
 import { h } from "./dom";
 import type { VaultFilter } from "./filters";
 
@@ -95,6 +97,28 @@ export function tile(title: string): HTMLElement {
 /** The Klav key glyph, cropped to the key. */
 export function glyph(className = "glyph"): SVGSVGElement {
   return buildGlyph(document, { className });
+}
+
+/**
+ * How to let this browser reach klavd (`host_missing`), in the popup and
+ * the import page: the Mac app first, where most people have Klav, then
+ * the command for Linux or a terminal. The development build also needs
+ * «Development extension» in the app, or `--dev` on the command.
+ */
+export function hostSetup(): HTMLElement {
+  return h(
+    "div",
+    { class: "host-setup" },
+    h("p", {}, t(isDevBuild() ? "unavailable_mac_dev" : "unavailable_mac")),
+    h(
+      "p",
+      { class: "sub" },
+      ...tNodes("unavailable_get_klav", h("a", { class: "btn-link", href: "https://klav.dev/", target: "_blank", rel: "noopener noreferrer" }, "klav.dev")),
+    ),
+    h("p", { class: "host-alt" }, t("unavailable_terminal")),
+    h("code", { class: "command" }, installCommand()),
+    h("p", { class: "sub" }, t("unavailable_restart")),
+  );
 }
 
 /** The one-time code's period as 30 blocks, `remaining` of them lit. */

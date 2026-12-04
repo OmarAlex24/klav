@@ -9,12 +9,17 @@ export const ext: typeof chrome =
 /** The Chromium development build's ID (fixed by the public `key` of its manifest). */
 export const DEV_CHROMIUM_ID = "niiplppgdljgimbnmokojdkofdcjkgao";
 
+/** Whether this is the Chromium development build (loaded unpacked, with the public key). */
+export function isDevBuild(): boolean {
+  return ext.runtime.id === DEV_CHROMIUM_ID;
+}
+
 /**
  * The command that lets this build talk to klavd: the development build
  * needs `--dev`, since its ID comes from a public key (layer 09).
  */
 export function installCommand(): string {
-  return ext.runtime.id === DEV_CHROMIUM_ID ? "klav extension install-host --dev" : "klav extension install-host";
+  return isDevBuild() ? "klav extension install-host --dev" : "klav extension install-host";
 }
 
 /** The extension's own origin (`chrome-extension://…/`, `moz-extension://…/`). */
