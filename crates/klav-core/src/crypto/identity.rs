@@ -26,6 +26,21 @@ pub const LABEL_FINGERPRINT: &str = "klav/v1/identity/fingerprint";
 type HpkePrivateKey = <X25519HkdfSha256 as Kem>::PrivateKey;
 type HpkePublicKey = <X25519HkdfSha256 as Kem>::PublicKey;
 
+/// Clamps an X25519 private key as RFC 9180's `SerializePrivateKey` and
+/// returns it with its public key.
+pub(crate) fn x25519_keypair(x25519: &[u8; 32]) -> (Box<[u8; 32]>, [u8; 32]) {
+    let sk = HpkePrivateKey::from_bytes(x25519).expect("32-byte X25519 keys always deserialize");
+    let public = X25519HkdfSha256::sk_to_pk(&sk);
+    let mut clamped = Box::new([0u8; 32]);
+    {
+        use zeroize::Zeroize as _;
+        let mut bytes = sk.to_bytes();
+        clamped.copy_from_slice(&bytes);
+        bytes.as_mut_slice().zeroize();
+    }
+    (clamped, public.to_bytes().into())
+}
+
 /// Public half of an identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicIdentity {
@@ -117,19 +132,10 @@ impl IdentityKeyPair {
 
     /// Builds an identity from its two private keys. The X25519 key is clamped.
     pub(crate) fn from_secret_bytes(x25519: &[u8; 32], ed25519: &[u8; 32]) -> Self {
-        let sk =
-            HpkePrivateKey::from_bytes(x25519).expect("32-byte X25519 keys always deserialize");
-        let x_pk = X25519HkdfSha256::sk_to_pk(&sk);
-        let mut clamped = Box::new([0u8; 32]);
-        {
-            use zeroize::Zeroize as _;
-            let mut bytes = sk.to_bytes();
-            clamped.copy_from_slice(&bytes);
-            bytes.as_mut_slice().zeroize();
-        }
+        let (clamped, x_pk) = x25519_keypair(x25519);
         let signing = SigningKey::from_bytes(ed25519);
         let public = PublicIdentity {
-            x25519: x_pk.to_bytes().into(),
+            x25519: x_pk,
             ed25519: signing.verifying_key().to_bytes(),
         };
         Self {

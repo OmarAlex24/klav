@@ -70,6 +70,11 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 | `klav/v1/share/project-key` | `info` de HPKE, llave de proyecto (§8) |
 | `klav/v1/share/item-key` | `info` de HPKE, llave de un elemento compartida en un grant por elemento (§8, §13.4) |
 | `klav/v1/sig/vault-key` | la cuenta dueña firma su llave de bóveda compartida, ADR [0030](decisiones/0030-ronda-de-seguridad-2026-11.md) (§8.3) |
+| `klav/v1/link/id` | resumen del `fetch_key` que nombra el hueco de un enlace de dispositivo (§16) |
+| `klav/v1/link/server` | resumen del servidor canónico en una oferta de modo A (§16) |
+| `klav/v1/link/words` | resumen del que salen las 6 palabras de verificación de un enlace (§16) |
+| `klav/v1/link/payload` | `info` de HPKE del paquete de un enlace de dispositivo (§16) |
+| `klav/v1/sig/device-link` | la cuenta firma la aprobación de un enlace de dispositivo (§16) |
 | `klav/v1/attachment` | AAD de cada bloque de un adjunto (§10) |
 | `klav/v1/sig/…` | prefijo obligatorio de toda firma (§9) |
 | `klav/v1/agent/labels` | AAD de los nombres que acompañan un grant (§13.4) |
@@ -136,6 +141,7 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x05` | public-identity | 66 | llaves públicas X25519 + Ed25519 | §6.2 |
 | `0x06` | kdf-params | 30 | parámetros de Argon2id y sal | §4.4 |
 | `0x07` | agent-secret | 66 | llaves privadas de un agente, sin cifrar (solo en la máquina del agente) | §13.2 |
+| `0x08` | link-offer | 59 o 39 + n | oferta pública para añadir un dispositivo (modo A o B) | §16 |
 | `0x10` | item-overview | 42 + n | sección *overview* de un elemento | §7 |
 | `0x11` | item-details | 42 + n | sección *details* de un elemento | §7 |
 | `0x12` | vault-meta | 42 + n | nombre y descripción de una bóveda | §7.2 |
@@ -145,6 +151,7 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x16` | password-record | 42 + n | contraseñas anteriores y pendiente de un elemento, selladas con la llave de bóveda (ADR 0022) | §7.3 |
 | `0x20` | shared-vault-key | 82 | llave de bóveda cifrada con HPKE para un miembro | §8 |
 | `0x21` | shared-project-key | 82 | llave de proyecto cifrada con HPKE para un miembro | §8 |
+| `0x22` | link-payload | 50 + n | paquete de un enlace de dispositivo, cifrado con HPKE para la llave efímera del dispositivo nuevo | §16 |
 | `0x23` | shared-item-key | 82 | llave de un elemento cifrada con HPKE para un agente con un grant por elemento (ADR 0036 §2 y E10) | §8, §13.4 |
 | `0x25` | secret-request-proposal | 50 + n | propuesta JSON de una solicitud de secreto cifrada con HPKE para la cuenta (ADR 0046 §1) | §13.14 |
 | `0x28` | enclave-handoff | 82 + n | semilla del proxy alojado y estado del enclave, cifrados con HPKE para la llave X25519 atestiguada de otro enclave (ADR 0051 §4.2) | §15.6 |
@@ -155,7 +162,7 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x42` | keystore-wrap | 74 | llave local envuelta con un secreto del almacén de la plataforma (Secure Enclave) | §12.3 |
 | `0x43` | local-outbox | 42 + n | cola de salida local, sellada con la llave local (nunca sale del dispositivo): la del historial del generador en `klavd` (ADR 0022) y la de la extensión de iOS (ADR 0020) | §14.7 |
 
-Los valores `0x08–0x0F`, `0x17–0x1F`, `0x22`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x22` es del paquete del enlace del ADR 0029, el `0x24` del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
+Los valores `0x09–0x0F`, `0x17–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
 
 ### 3.1 Sobre XChaCha20-Poly1305
 Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x15`, `0x16` y `0x43`):
@@ -562,6 +569,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `elemento.json` | secciones *overview* y *details* (§7) |
 | `entorno.json` | entornos (ADR 0032): *overview* y *details* de un entorno con un valor y una referencia, documentos que hay que rechazar (variable repetida, valor y referencia a la vez, referencia a otro entorno, referencia por nombre, listas que no coinciden) y el conjunto protegido a partir de versiones de la persona y de agentes (§7.1) |
 | `compartir.json` | llaves de bóveda y de proyecto con HPKE (§8) |
+| `dispositivo.json` | ofertas de enlace de dispositivo A/B y su texto `KD1-…`, `link_id` y `server_hash`, las 6 palabras, la firma `device-link` y paquetes HPKE aceptados; también un paquete con otro `link_id` y uno vencido que hay que rechazar (§16) |
 | `item-grant.json` | llave de un elemento con HPKE (`0x23`, §8.2), y un `GrantPayload` `v: 2` que la lleva, con su mensaje y la firma de la cuenta (§13.4) |
 | `sandbox-grant.json` | dos `GrantPayload` `v: 3` (§13.4): el del proxy, con un emisor en `issuers`, y el del emisor, con `sandbox` y sin proyectos; y el `v: 6` del proxy, cuyo emisor lleva `secret_requests` (ADR 0053). Cada uno con su mensaje y la firma de la cuenta |
 | `llave-de-boveda.json` | blob `0x20`, mensaje y firma de la cuenta dueña sobre su llave de bóveda (§8.3) |
@@ -1592,10 +1600,96 @@ firma = Ed25519(tuple("klav/v1/sig/hosted-proxy-registration", account_id(16), a
 - La comprobación del servidor vive en `klav_core::crypto::hosted`, sin feature, para que el servidor no compile las dependencias de la atestación.
 - Vectores en `hosted-proxy-registration.json` (§11), que corren con `cargo test -p klav-core`.
 
-## 16. Registro de cambios
+## 16. Añadir un dispositivo con un QR (ADR 0029)
+
+Esta sección fija solo la criptografía y los formatos del enlace. Las rutas del servidor, la aprobación con presencia y las interfaces son de sus capas del ADR [0029](decisiones/0029-anadir-dispositivo-con-qr.md). Todo vive en `klav_core::crypto::device`; el paquete nunca se guarda en el dispositivo nuevo después de abrirlo.
+
+### 16.1 La oferta (`kind = 0x08`)
+
+La oferta es pública: no lleva ningún secreto. El dispositivo nuevo **N** genera una llave efímera X25519 (`pk_N`, con su secreto en `SecretBox` y descartado al terminar) y un `fetch_key` de 32 bytes aleatorios. El `link_id` del modo A es:
+
+```
+link_id = SHA-256(tuple("klav/v1/link/id", fetch_key))[0..16]
+```
+
+En el modo B el `link_id` son 16 bytes aleatorios; el mismo resumen del `fetch_key` va al servidor como `claim_hash` cuando la capa de red exista. Los dos formatos son:
+
+```
+modo A: 0x01 ‖ 0x08 ‖ 0x41 ('A') ‖ link_id(16) ‖ pk_N(32) ‖ server_hash(8)  (59 bytes)
+modo B: 0x01 ‖ 0x08 ‖ 0x42 ('B') ‖ link_id(16) ‖ qr_nonce(16) ‖ lp(server_url)  (39 + n bytes)
+
+server_hash = SHA-256(tuple("klav/v1/link/server", server_url_canónica))[0..8]
+```
+
+`qr_nonce` son 16 bytes aleatorios que atan las palabras al QR que se vio. La URL canónica del servidor:
+
+- es `https:`; `http:` solo vale para `localhost` o una dirección de loopback;
+- no lleva usuario ni contraseña, consulta ni fragmento;
+- se analiza y serializa con las reglas WHATWG de `url` (host en minúsculas y ASCII/punycode, puerto por defecto quitado), y se quitan las `/` finales;
+- cabe en 2048 bytes.
+
+El texto es `"KD1-" ‖ BASE32_NOPAD(oferta)`. En el QR la parte BASE32 va seguida; en el texto copiado se agrupa de 4 en 4 con guiones. Al leerlo se ignoran guiones, espacios y mayúsculas/minúsculas, pero el BASE32 decodificado tiene que ser canónico y el binario tiene que pasar el lector estricto: versión `0x01`, tipo `0x08`, modo `A` o `B`, longitud exacta y, en modo B, URL UTF-8 canónica de 1 a 2048 bytes sin bytes de más.
+
+El resumen del servidor del modo A se compara con el servidor de la cuenta antes de aprobar. El resumen de la oferta que usan las palabras y HPKE es siempre sobre los bytes binarios exactos:
+
+```
+offer_digest = SHA-256(oferta_binaria)
+```
+
+### 16.2 Las 6 palabras
+
+```
+words_digest = SHA-256(tuple("klav/v1/link/words", oferta_binaria, pk_N))
+```
+
+Las palabras salen de `words_digest` exactamente como el código de emparejamiento de §13.1: 6 palabras de la EFF Large Wordlist (la misma lista, sin duplicarla), `word_i = EFF[u32_be(digest[4i..4i+4]) mod 7776]`. La comparación acepta mayúsculas/minúsculas y espacios, guiones o comas como separadores. En el modo B son obligatorias antes de sellar; en el modo A confirman que se escaneó el dispositivo que está delante.
+
+### 16.3 El paquete (`kind = 0x22`)
+
+El sobre es el HPKE de §8, en modo `base` y con la misma suite:
+
+```
+(enc, ct) = SealBase(pkR = pk_N, info, aad = header, pt = payload_json)
+info        = tuple("klav/v1/link/payload", link_id, offer_digest, pk_N)
+blob        = header(2) ‖ enc(32) ‖ ct(n + 16)       header = 0x01 ‖ 0x22
+```
+
+El texto plano es JSON UTF-8 compacto, con los campos en este orden y sin ningún otro:
+
+```json
+{"v":1,"link_id":"…","server":"…","email":"…","account_id":"…",
+ "secret_key":"…","approved_by":{"device_id":"…","device_name":"…"},
+ "issued_at_ms":…,"expires_at_ms":…,"signature":"…"}
+```
+
+- `v` es el número `1`.
+- `link_id` son sus 16 bytes en base64url sin relleno; `signature` son los 64 bytes de la firma, igual.
+- `account_id` y `approved_by.device_id` van como UUID canónicos con guiones (§2.5).
+- `server` es la URL canónica de §16.1; `email` tiene de 3 a 254 bytes, exactamente un `@` con parte local y dominio no vacíos, y ningún carácter de control ni espacio.
+- `secret_key` es la forma de texto canónica `K1-…` de §4.2.
+- `approved_by.device_name` tiene de 1 a 64 caracteres y ninguno oculto (`klav_core::text::is_hidden`).
+- `issued_at_ms` y `expires_at_ms` son números enteros de milisegundos Unix, con `expires_at_ms > issued_at_ms`.
+
+Un lector rechaza campos desconocidos o repetidos, otro tipo JSON, texto no canónico y más de 4096 bytes de texto plano (4146 bytes de blob como máximo). Al abrirlo, N comprueba además que `link_id` es el de la oferta, que `server` es exactamente el servidor canónico que usó para reclamarlo y que `now_ms < expires_at_ms`. En el modo A, el sobre y la apertura comprueban también que `pk_N` es el de la oferta. Cualquier alteración del `enc`, del ciphertext, del encabezado, del `link_id` o del `offer_digest` del `info` hace fallar HPKE; cualquier desacuerdo posterior es un error de enlace distinto de `Decryption`.
+
+### 16.4 La firma de la cuenta
+
+El dispositivo que aprueba firma con la identidad Ed25519 de la cuenta (§9):
+
+```
+mensaje = tuple("klav/v1/sig/device-link", account_id(16), link_id(16), pk_N(32),
+                approved_by_device_id(16), server, u64_be(issued_at_ms))
+```
+
+La firma no cubre el Secret Key, así que el servidor puede guardarla en el evento de bitácora de su capa. N la verifica después de iniciar sesión, con la `public_identity` que ya comprobó al abrir su identidad sellada (T9) y con la misma `pk_N` efímera que abrió el paquete. Si no verifica, el paquete no fue hecho por la cuenta y el alta se cancela.
+
+Los vectores están en [`docs/vectores/dispositivo.json`](vectores/dispositivo.json): ofertas de los dos modos con su texto, derivación de `link_id` y `server_hash`, palabras, mensaje y firma, y paquetes HPKE aceptados y rechazados (`link_id` interno distinto y paquete vencido).
+
+## 17. Registro de cambios
 
 | Fecha | Cambio |
 |---|---|
+| 2026-12-04 | **ADR 0029 en código, capa 1 (`klav-core`):** §3: tipos `0x08` (link-offer) y `0x22` (link-payload); §2.3: etiquetas `klav/v1/link/*` y `klav/v1/sig/device-link`; §16 nueva: ofertas A/B y su texto `KD1-…`, las 6 palabras, el paquete HPKE y la firma de la cuenta. Vector nuevo `dispositivo.json`; los demás no cambian. El registro de cambios pasa a §17. |
 | 2026-11-02 | Versión inicial del formato v1. |
 | 2026-11-02 | §7.1: esquema JSON v1 de las secciones de un elemento; vectores TOTP/HOTP. |
 | 2026-11-02 | §4.3: entrada de OPAQUE `O`; §4.5: suite `klav-opaque-v1`; §4.6: tokens de sesión. `kdf.json` gana el campo `opaque_input` (los demás valores no cambian). |

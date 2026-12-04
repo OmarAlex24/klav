@@ -9,6 +9,7 @@ pub mod attachment;
 pub mod audit;
 pub mod channel;
 pub mod context;
+pub mod device;
 pub mod encoding;
 mod error;
 pub mod hosted;

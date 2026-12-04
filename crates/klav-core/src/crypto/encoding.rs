@@ -31,6 +31,9 @@ pub enum Kind {
     /// keychain, a 0600 file or an environment variable). Never sent to the
     /// server.
     AgentSecret = 0x07,
+    /// Device-link offer carried by a QR code or its `KD1-…` text (spec
+    /// §16, ADR 0029 §6).
+    LinkOffer = 0x08,
     /// Item overview (metadata visible with the `list` permission).
     ItemOverview = 0x10,
     /// Item details (fields and notes).
@@ -52,7 +55,9 @@ pub enum Kind {
     SharedVaultKey = 0x20,
     /// Project key wrapped with HPKE for a member (agent grant).
     SharedProjectKey = 0x21,
-    // `0x22` belongs to the link payload of ADR 0029 (not implemented yet).
+    /// Device-link package sealed with HPKE for the new device's ephemeral
+    /// key (spec §16, ADR 0029 §5).
+    LinkPayload = 0x22,
     /// Item key wrapped with HPKE for an agent: a per-item grant, such as
     /// the credential proxy's (spec §8.2, ADR 0036 §2 and E10).
     SharedItemKey = 0x23,

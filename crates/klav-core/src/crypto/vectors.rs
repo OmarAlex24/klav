@@ -22,7 +22,7 @@ use super::kdf::{self, KdfParams, MasterPassword};
 use super::keys::{AttachmentKey, ItemKey, Kek, LocalKey, ProjectKey, VaultKey, sealed::Sealed};
 use super::secret_key::SecretKey;
 use super::{
-    aead, agent, hosted, keystore, local, meta, passkey, record, sandbox, share, sign, wrap,
+    aead, agent, device, hosted, keystore, local, meta, passkey, record, sandbox, share, sign, wrap,
 };
 use crate::ids::{
     AccountId, AgentId, ApprovalId, AttachmentId, DeviceId, ItemId, ProjectId, SandboxId, TaskId,
@@ -458,6 +458,295 @@ fn item_check(case: &Value) {
         item::decrypt_item_section(&key, &item_ctx(case), version + 1, section(case), &blob)
             .is_err()
     );
+}
+
+// ------------------------------------------------------------------ device --
+
+/// Device-link offers, words, signatures and HPKE packages (ADR 0029, spec §16).
+fn device_inputs() -> Vec<Value> {
+    let base = json!({
+        "fetch_key": hx(&det::<32>("device fetch key")),
+        "recipient_x25519_seed": hx(&det::<32>("device recipient x25519")),
+        "account_x25519_seed": hx(&det::<32>("identity x25519")),
+        "account_ed25519_seed": hx(&det::<32>("identity ed25519")),
+        "account_id": hx(&det::<16>("account")),
+        "approved_by_device_id": hx(&det::<16>("approver device")),
+        "device_name": "Mac de Omar",
+        "email": "person@example.com",
+        "secret_key": hx(&det::<16>("device secret key")),
+        "issued_at_ms": 1_800_000_000_000u64,
+    });
+    let mode_a = with_outputs(
+        &base,
+        json!({
+            "name": "mode-a",
+            "mode": "A",
+            "server": "https://api.klav.dev",
+            "expires_at_ms": 1_800_000_300_000u64,
+            "now_ms": 1_800_000_001_000u64,
+            "ikm_e": hx(&det::<32>("device mode A ikmE")),
+        }),
+    );
+    let mode_b = with_outputs(
+        &base,
+        json!({
+            "name": "mode-b",
+            "mode": "B",
+            "link_id": hx(&det::<16>("device mode B link id")),
+            "qr_nonce": hx(&det::<16>("device mode B qr nonce")),
+            "server": "https://links.example.com/base",
+            "expires_at_ms": 1_800_000_300_000u64,
+            "now_ms": 1_800_000_001_000u64,
+            "ikm_e": hx(&det::<32>("device mode B ikmE")),
+        }),
+    );
+    let wrong_link = with_outputs(
+        &mode_a,
+        json!({
+            "name": "rejected-wrong-link-id",
+            "payload_link_id": hx(&det::<16>("device wrong link id")),
+            "ikm_e": hx(&det::<32>("device wrong link ikmE")),
+        }),
+    );
+    let expired = with_outputs(
+        &mode_a,
+        json!({
+            "name": "rejected-expired",
+            "expires_at_ms": 1_800_000_060_000u64,
+            "now_ms": 1_800_000_060_000u64,
+            "ikm_e": hx(&det::<32>("device expired ikmE")),
+        }),
+    );
+    vec![mode_a, mode_b, wrong_link, expired]
+}
+
+struct DeviceCase {
+    recipient: device::DeviceLinkKeyPair,
+    account: IdentityKeyPair,
+    offer: device::DeviceLinkOffer,
+    payload: device::DeviceLinkPayload,
+    payload_link_id: device::LinkId,
+    server: String,
+    now_ms: u64,
+}
+
+fn device_parts(case: &Value) -> DeviceCase {
+    let recipient = device::DeviceLinkKeyPair::from_seed(&array(case, "recipient_x25519_seed"));
+    let account = IdentityKeyPair::from_secret_bytes(
+        &array(case, "account_x25519_seed"),
+        &array(case, "account_ed25519_seed"),
+    );
+    let server = text(case, "server").to_owned();
+    let fetch_key = device::FetchKey::from_bytes(array(case, "fetch_key"));
+    let offer_link_id = if text(case, "mode") == "A" {
+        device::link_id_from_fetch_key(&fetch_key)
+    } else {
+        device::LinkId::from_bytes(array(case, "link_id"))
+    };
+    let offer = if text(case, "mode") == "A" {
+        device::DeviceLinkOffer::A(
+            device::DeviceLinkOfferA::for_server(offer_link_id, *recipient.public_key(), &server)
+                .expect("server"),
+        )
+    } else {
+        device::DeviceLinkOffer::B(
+            device::DeviceLinkOfferB::new(offer_link_id, array(case, "qr_nonce"), &server)
+                .expect("server"),
+        )
+    };
+    let payload_link_id = case
+        .get("payload_link_id")
+        .map(|_| device::LinkId::from_bytes(array(case, "payload_link_id")))
+        .unwrap_or(offer_link_id);
+    let account_id = AccountId::from_bytes(array(case, "account_id"));
+    let approver = DeviceId::from_bytes(array(case, "approved_by_device_id"));
+    let issued_at_ms = number(case, "issued_at_ms");
+    let signature = device::sign_device_link(
+        &account,
+        account_id,
+        payload_link_id,
+        recipient.public_key(),
+        approver,
+        &server,
+        issued_at_ms,
+    )
+    .expect("signature");
+    let payload = device::DeviceLinkPayload::new(
+        payload_link_id,
+        &server,
+        text(case, "email").to_owned(),
+        account_id,
+        SecretKey::from_bytes(array(case, "secret_key")),
+        device::ApprovedBy::new(approver, text(case, "device_name").to_owned()).expect("name"),
+        issued_at_ms,
+        number(case, "expires_at_ms"),
+        signature,
+    )
+    .expect("payload");
+    DeviceCase {
+        recipient,
+        account,
+        offer,
+        payload,
+        payload_link_id,
+        server,
+        now_ms: number(case, "now_ms"),
+    }
+}
+
+fn device_seal_unchecked(parts: &DeviceCase, ikm_e: Vec<u8>) -> Vec<u8> {
+    let header = Kind::LinkPayload.header();
+    let info = device::payload_info(
+        parts.offer.link_id(),
+        &parts.offer.digest(),
+        parts.recipient.public_key(),
+    );
+    let plaintext = parts.payload.plaintext().expect("payload serializes");
+    let (enc, ciphertext) = share::hpke_seal(
+        parts.recipient.public_key(),
+        info.as_bytes(),
+        &header,
+        &plaintext,
+        &mut FixedRng(ikm_e),
+    )
+    .expect("HPKE seals");
+    let mut blob = header.to_vec();
+    blob.extend_from_slice(&enc);
+    blob.extend_from_slice(&ciphertext);
+    blob
+}
+
+fn device_open_error(parts: &DeviceCase, blob: &[u8]) -> Option<&'static str> {
+    match device::open_device_link_payload(
+        &parts.recipient,
+        &parts.offer,
+        blob,
+        &parts.server,
+        parts.now_ms,
+    ) {
+        Ok(_) => None,
+        Err(super::CryptoError::DeviceLinkMismatch("link_id")) => Some("link_id"),
+        Err(super::CryptoError::DeviceLinkExpired) => Some("expired"),
+        Err(_) => Some("other"),
+    }
+}
+
+fn device_compute(case: &Value) -> Value {
+    let parts = device_parts(case);
+    let offer_bytes = parts.offer.encode();
+    let words = device::verification_words(&parts.offer, parts.recipient.public_key());
+    let info = device::payload_info(
+        parts.offer.link_id(),
+        &parts.offer.digest(),
+        parts.recipient.public_key(),
+    );
+    let plaintext = parts.payload.plaintext().expect("payload serializes");
+    let signature_message = device::device_link_signature_message(
+        parts.payload.account_id(),
+        parts.payload_link_id,
+        parts.recipient.public_key(),
+        parts.payload.approved_by().device_id(),
+        &parts.server,
+        parts.payload.issued_at_ms(),
+    )
+    .expect("signature message");
+    let mismatched = parts.payload_link_id != parts.offer.link_id();
+    let blob = if mismatched {
+        device_seal_unchecked(&parts, bytes(case, "ikm_e"))
+    } else {
+        device::seal_payload_with_rng(
+            &parts.payload,
+            parts.recipient.public_key(),
+            &parts.offer,
+            &mut FixedRng(bytes(case, "ikm_e")),
+        )
+        .expect("HPKE seals")
+    };
+    let open_error = device_open_error(&parts, &blob);
+    let fetch_key = device::FetchKey::from_bytes(array(case, "fetch_key"));
+    json!({
+        "link_id": hx(parts.offer.link_id().as_bytes()),
+        "claim_hash": hx(device::link_id_from_fetch_key(&fetch_key).as_bytes()),
+        "server_hash": hx(&device::server_hash(&parts.server).expect("server")),
+        "offer": hx(&offer_bytes),
+        "offer_digest": hx(&parts.offer.digest()),
+        "qr_text": parts.offer.to_qr_text(),
+        "text": parts.offer.to_text(),
+        "words_digest": hx(&device::words_digest(&parts.offer, parts.recipient.public_key())),
+        "words": words,
+        "payload_plaintext": hx(plaintext.as_slice()),
+        "signature_message": hx(&signature_message),
+        "signature": hx(&parts.payload.signature().to_bytes()),
+        "info": hx(info.as_bytes()),
+        "aad": hx(&Kind::LinkPayload.header()),
+        "payload": hx(&blob),
+        "open_error": open_error.unwrap_or(""),
+    })
+}
+
+fn device_check(case: &Value) {
+    let parts = device_parts(case);
+    let offer_bytes = bytes(case, "offer");
+    let offer = device::DeviceLinkOffer::decode(&offer_bytes).expect("offer decodes");
+    assert_eq!(offer, parts.offer);
+    assert_eq!(
+        device::DeviceLinkOffer::parse(text(case, "text")).expect("text parses"),
+        offer
+    );
+    assert_eq!(
+        device::DeviceLinkOffer::parse(text(case, "qr_text")).expect("QR text parses"),
+        offer
+    );
+    assert!(offer.matches_server(&parts.server).expect("server"));
+    assert_eq!(&bytes(case, "payload")[..2], &[0x01, 0x22]);
+    let plaintext: Value = serde_json::from_slice(&bytes(case, "payload_plaintext")).expect("JSON");
+    assert_eq!(plaintext["v"], 1);
+    assert_eq!(
+        plaintext["email"],
+        Value::String(text(case, "email").to_owned())
+    );
+    assert_eq!(
+        plaintext["secret_key"],
+        Value::String(
+            parts
+                .payload
+                .secret_key()
+                .to_text()
+                .expose_secret()
+                .to_owned()
+        )
+    );
+    let result = device::open_device_link_payload(
+        &parts.recipient,
+        &offer,
+        &bytes(case, "payload"),
+        &parts.server,
+        parts.now_ms,
+    );
+    match text(case, "open_error") {
+        "" => {
+            let opened = result.expect("payload opens");
+            assert_eq!(opened.link_id(), offer.link_id());
+            assert_eq!(opened.server(), parts.server);
+            assert_eq!(opened.email(), text(case, "email"));
+            assert_eq!(
+                opened.secret_key().bytes(),
+                &array::<16>(case, "secret_key")
+            );
+            device::verify_device_link_payload(
+                &opened,
+                parts.account.public(),
+                parts.recipient.public_key(),
+            )
+            .expect("signature verifies");
+        }
+        "link_id" => assert!(matches!(
+            result,
+            Err(super::CryptoError::DeviceLinkMismatch("link_id"))
+        )),
+        "expired" => assert!(matches!(result, Err(super::CryptoError::DeviceLinkExpired))),
+        other => panic!("unexpected open_error {other}"),
+    }
 }
 
 // ------------------------------------------------------------------- share --
@@ -2885,6 +3174,14 @@ fn files() -> Vec<VectorFile> {
             inputs: item_inputs,
             compute: item_compute,
             check: item_check,
+        },
+        VectorFile {
+            name: "dispositivo",
+            description: "Añadir un dispositivo con QR (ADR 0029): ofertas A/B, palabras, firma device-link y paquetes HPKE aceptados y rechazados",
+            spec: "§16",
+            inputs: device_inputs,
+            compute: device_compute,
+            check: device_check,
         },
         VectorFile {
             name: "compartir",
