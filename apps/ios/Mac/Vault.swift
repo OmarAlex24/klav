@@ -139,12 +139,13 @@ struct VaultPane: View {
         }
     }
 
-    /// The project «Link repo…» opens on: the repository's own list, the
-    /// chosen chip, or the open item's project.
+    /// The project «Link repo…» opens on: the repository's own list or the
+    /// chosen chip. Else none, and the sheet picks one that isn't General
+    /// (`LinkRepoSheet.defaultProject`): the open item is often in General,
+    /// which holds a person's own items, not a repository's.
     private var initialLinkProjectId: String? {
         if case .project(let id) = filter { return id }
-        if let repoProjectFilter { return repoProjectFilter }
-        return model.selectedItem.flatMap { id in items.first { $0.id == id }?.projectId }
+        return repoProjectFilter
     }
 
     private var repoBar: some View {
@@ -337,6 +338,8 @@ struct VaultPane: View {
 /// or read from a local clone's `origin` («Choose local repo…»), with «New
 /// project…» in the project's menu. One sheet over the window
 /// (`MacModel.linkRepo`), from the vault's list, an environment or an item.
+/// It never picks General on its own: General holds a person's own items,
+/// and a repository linked to it would show all of them as the repo's.
 struct LinkRepoSheet: View {
     @EnvironmentObject private var model: MacModel
     @Environment(\.dismiss) private var dismiss
@@ -356,6 +359,24 @@ struct LinkRepoSheet: View {
 
     private var selectedProject: ProjectInfo? {
         projects.first { $0.id == selectedProjectId }
+    }
+
+    /// No project yet, or General: the sheet offers one for this repository.
+    private var needsOwnProject: Bool {
+        selectedProject.map(Self.isGeneral) ?? true
+    }
+
+    /// The project it opens on: the one asked for, if it is listed (an
+    /// item's or a repository's own, General too, with the warning). Else
+    /// the first that isn't General, else none.
+    static func defaultProject(in projects: [ProjectInfo], initial: String?) -> ProjectInfo? {
+        if let initial, let asked = projects.first(where: { $0.id == initial }) { return asked }
+        return projects.first { !isGeneral($0) }
+    }
+
+    /// General, in any case: the project every vault comes with.
+    static func isGeneral(_ project: ProjectInfo) -> Bool {
+        project.name.caseInsensitiveCompare("General") == .orderedSame
     }
 
     var body: some View {
@@ -381,6 +402,16 @@ struct LinkRepoSheet: View {
                         FieldLabel("Project")
                         ProjectMenu(projects: projects, selection: $selectedProjectId, accessibility: "Project",
                                     newProject: model.canChangeItems ? { newProject = true } : nil)
+                        if let selectedProject, Self.isGeneral(selectedProject) {
+                            Notice(text: String(localized: "General holds your personal items. Link repositories to a dedicated project instead so agents and repository views stay scoped to this repo."))
+                                .padding(.top, 2)
+                        }
+                        if needsOwnProject, model.canChangeItems {
+                            Button(ownProjectTitle) { newProject = true }
+                                .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                                .fixedSize()
+                                .padding(.top, 2)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -446,11 +477,19 @@ struct LinkRepoSheet: View {
         }
         .onChange(of: selectedProjectId) { _, _ in syncSelected() }
         .sheet(isPresented: $newProject) {
-            NewProjectSheet(vaultId: selectedProject?.vaultId) { project in
+            NewProjectSheet(vaultId: selectedProject?.vaultId,
+                            initialName: GitRemote.repoName(from: repoInput) ?? "") { project in
                 Task { await reloadProjects(select: project.id) }
             }
             .environmentObject(model)
         }
+    }
+
+    /// «Create “horizon” project» when the field names a repository, else
+    /// «New project…»: both open «New project», the name already typed.
+    private var ownProjectTitle: String {
+        guard let name = GitRemote.repoName(from: repoInput) else { return String(localized: "New project…") }
+        return String(localized: "Create “\(name)” project")
     }
 
     private func show(_ listed: [ProjectInfo], select id: String?) {
@@ -458,7 +497,7 @@ struct LinkRepoSheet: View {
         if let id, listed.contains(where: { $0.id == id }) {
             selectedProjectId = id
         } else if selectedProject == nil {
-            selectedProjectId = ProjectMenu.standard(listed)?.id
+            selectedProjectId = Self.defaultProject(in: listed, initial: id)?.id
         }
         syncSelected()
     }

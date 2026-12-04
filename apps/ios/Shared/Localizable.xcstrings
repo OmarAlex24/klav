@@ -5689,6 +5689,17 @@
         }
       }
     },
+    "Choose a project…": {
+      "comment": "Mac, the project picker before a project is chosen",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir un proyecto…"
+          }
+        }
+      }
+    },
     "Choose an agent": {
       "localizations": {
         "es": {
@@ -6665,6 +6676,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Crea tu cuenta"
+          }
+        }
+      }
+    },
+    "Create “%@” project": {
+      "comment": "Mac, «Link a repository»: opens «New project» with the repository’s name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear proyecto «%@»"
           }
         }
       }
@@ -8044,6 +8066,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "General"
+          }
+        }
+      }
+    },
+    "General holds your personal items. Link repositories to a dedicated project instead so agents and repository views stay scoped to this repo.": {
+      "comment": "Mac, «Link a repository» when General is chosen",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General guarda tus elementos personales. Enlaza los repositorios a un proyecto propio para que los agentes y las vistas del repo solo vean sus llaves."
           }
         }
       }

@@ -64,6 +64,80 @@ final class LinkRepoTests: XCTestCase {
         XCTAssertNil(model.linkingRepo, "never over «Allow credential…»")
     }
 
+    // MARK: Never General on its own
+
+    private let personal = ProjectInfo(id: "p1", vaultId: "v1", vault: "Personal", name: "General", repos: [])
+    private let backend = ProjectInfo(id: "p2", vaultId: "v2", vault: "Trabajo", name: "Backend", repos: [])
+    private let workGeneral = ProjectInfo(id: "v2-general", vaultId: "v2", vault: "Trabajo", name: "general", repos: [])
+
+    /// General holds a person's own items: linking a repository to it
+    /// would show all of them as the repository's. Opened from the bar
+    /// (no project asked for), the sheet takes the first other project.
+    func testItSkipsGeneralWhenAnotherProjectExists() {
+        let listed = ProjectMenu.sorted([backend, personal, workGeneral])
+        XCTAssertEqual(listed.first?.id, "p1", "Personal / General sorts first")
+        XCTAssertEqual(LinkRepoSheet.defaultProject(in: listed, initial: nil)?.id, "p2")
+    }
+
+    /// A new account has only Personal / General: nothing is chosen, and
+    /// the sheet offers a project for the repository instead.
+    func testOnlyGeneralChoosesNothing() {
+        XCTAssertNil(LinkRepoSheet.defaultProject(in: [personal], initial: nil))
+        XCTAssertNil(LinkRepoSheet.defaultProject(in: [personal, workGeneral], initial: nil), "General in any vault, any case")
+        XCTAssertNil(LinkRepoSheet.defaultProject(in: [], initial: nil))
+    }
+
+    /// From an item or a repository's own list, its project, General too
+    /// (the sheet then warns); a project no longer listed falls back.
+    func testAProjectAskedForIsKept() {
+        let listed = ProjectMenu.sorted([backend, personal, workGeneral])
+        XCTAssertEqual(LinkRepoSheet.defaultProject(in: listed, initial: "p2")?.id, "p2")
+        XCTAssertEqual(LinkRepoSheet.defaultProject(in: listed, initial: "p1")?.id, "p1", "asked for, so kept")
+        XCTAssertEqual(LinkRepoSheet.defaultProject(in: listed, initial: "gone")?.id, "p2")
+        XCTAssertNil(LinkRepoSheet.defaultProject(in: [personal], initial: "gone"))
+    }
+
+    /// The sample vault, read as the sheet reads it: Personal / General
+    /// sorts first, and the bar's «Link repo…» opens on Trabajo / Backend.
+    func testTheSampleVaultOpensOnBackend() async throws {
+        let model = try await unlocked()
+        let listed = try await ProjectMenu.sorted(model.run { try $0.projects(vaultId: nil) })
+        XCTAssertEqual(ProjectMenu.standard(listed)?.name, "General", "the item editor's default stays")
+        XCTAssertEqual(LinkRepoSheet.defaultProject(in: listed, initial: nil)?.name, "Backend")
+    }
+
+    func testGeneralInAnyCase() {
+        for name in ["General", "general", "GENERAL", "gEnErAl"] {
+            XCTAssertTrue(LinkRepoSheet.isGeneral(ProjectInfo(id: "x", vaultId: "v", vault: "V", name: name, repos: [])), name)
+        }
+        for name in ["Backend", "General stuff", "Generals", "Gen", ""] {
+            XCTAssertFalse(LinkRepoSheet.isGeneral(ProjectInfo(id: "x", vaultId: "v", vault: "V", name: name, repos: [])), name)
+        }
+    }
+
+    // MARK: A project named after the repository
+
+    func testTheRepositorysName() {
+        XCTAssertEqual(GitRemote.repoName(from: "https://github.com/omaralex24/horizon.git"), "horizon")
+        XCTAssertEqual(GitRemote.repoName(from: "https://github.com/omaralex24/horizon"), "horizon")
+        XCTAssertEqual(GitRemote.repoName(from: "https://github.com/omaralex24/horizon/"), "horizon")
+        XCTAssertEqual(GitRemote.repoName(from: "https://github.com/omaralex24/horizon.git/"), "horizon")
+        XCTAssertEqual(GitRemote.repoName(from: "git@github.com:omaralex24/t3-boat-sentinel.git"), "t3-boat-sentinel")
+        XCTAssertEqual(GitRemote.repoName(from: "ssh://git@github.com:22/acme/api.GIT"), "api")
+        XCTAssertEqual(GitRemote.repoName(from: "github.com/acme/backend"), "backend")
+        XCTAssertEqual(GitRemote.repoName(from: "  github.com/acme/backend/  \n"), "backend")
+        XCTAssertEqual(GitRemote.repoName(from: "gitlab.com/group/sub/Infra"), "Infra", "the last segment, as typed")
+        XCTAssertEqual(GitRemote.repoName(from: "https://github.com/acme/web?tab=readme#top"), "web")
+    }
+
+    func testNoNameWithoutARepository() {
+        for bad in ["", "   ", "\n", "github.com", "github.com/", "github.com/only-owner", "horizon",
+                    "https://github.com", "https:///acme/web", ":acme/web", "/acme/web",
+                    "github.com/acme/has space", "https://github.com/acme/../evil", "github.com/acme/.git"] {
+            XCTAssertNil(GitRemote.repoName(from: bad), "\(bad.debugDescription)")
+        }
+    }
+
     func testLockingClosesIt() async throws {
         let engine = SampleEngine(locked: false, touchID: true, signedOut: false, deletion: "")
         let model = MacModel.sample(engine)
@@ -225,5 +299,9 @@ final class LinkRepoTests: XCTestCase {
         XCTAssertEqual(say("“%@” has no origin remote. Type the repository’s URL instead."),
                        "«%@» no tiene un remoto origin. Escribe la URL del repositorio.")
         XCTAssertEqual(say("No repository linked"), "Sin repositorio enlazado")
+        XCTAssertEqual(say("Choose a project…"), "Elegir un proyecto…")
+        XCTAssertEqual(say("Create “%@” project"), "Crear proyecto «%@»")
+        XCTAssertTrue(say("General holds your personal items. Link repositories to a dedicated project instead so agents and repository views stay scoped to this repo.")
+            .hasPrefix("General guarda tus elementos personales."))
     }
 }

@@ -96,7 +96,7 @@ The list is on the left, with search and live one-time codes, and the open item 
 
 "Keys & environments" has a "Repositories" bar on every tab (All, API keys, Databases, Environments and SSH keys), with "Link repo…"; with linked repositories, it also has a chip for each one to narrow the list. "Link repo…" opens "Link a repository", the same sheet an item's or an environment's "Link repo…" opens:
 
-- **Project:** the project to link. "New project…" at the end of the menu creates one without leaving the sheet.
+- **Project:** the project to link. "New project…" at the end of the menu creates one without leaving the sheet. Opened from the "Repositories" bar, the sheet starts on your first project other than General, or on none. General holds your personal items, so choosing it shows a warning, and the sheet offers "Create “horizon” project" (named after the repository you typed) or "New project…" to give the repository its own.
 - **Repository URL:** type `github.com/owner/repo` or `git@github.com:owner/repo.git`, or choose "Choose local repo…" and pick the folder of a clone on this Mac. Klav reads its `origin` remote from the folder's Git config, a worktree's too, without running `git`, and fills the field. A password or token in an `https://` remote is left out. A folder that isn't a repository, or has no `origin`, says so.
 - **Linked repositories** lists the project's repositories, each with "Remove".
 

@@ -57,8 +57,13 @@ struct ProjectMenu: View {
             }
         } label: {
             HStack {
-                Text(projects.first { $0.id == selection }?.displayWithRepo ?? String(localized: "Choose a project"))
-                    .font(.ui(14)).foregroundStyle(Palette.tinta)
+                if let chosen = projects.first(where: { $0.id == selection }) {
+                    Text(verbatim: chosen.displayWithRepo)
+                        .font(.ui(14)).foregroundStyle(Palette.tinta)
+                } else {
+                    Text("Choose a project…")
+                        .font(.ui(14)).foregroundStyle(Palette.gris)
+                }
                 Spacer()
                 Text(verbatim: "▾").font(.ui(10)).foregroundStyle(Palette.gris).accessibilityHidden(true)
             }
@@ -146,6 +151,8 @@ struct NewProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// The vault it opens on; nil: the one the window shows, else Personal.
     var vaultId: String?
+    /// The name already typed: «Link a repository» passes the repo's.
+    var initialName = ""
     var created: (ProjectInfo) -> Void = { _ in }
 
     @State private var chosenVault: String?
@@ -198,6 +205,7 @@ struct NewProjectSheet: View {
         }
         .onAppear {
             chosenVault = vaultId ?? shownVault ?? (model.vaults.first { $0.name == "Personal" } ?? model.vaults.first)?.id
+            if name.isEmpty { name = initialName }
             focused = true
         }
         .onChange(of: chosenVault) { _, _ in problem = nil }
