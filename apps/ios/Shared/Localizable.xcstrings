@@ -23245,16 +23245,6 @@
         }
       }
     },
-    "Close": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cerrar"
-          }
-        }
-      }
-    },
     "Profiles": {
       "localizations": {
         "es": {
@@ -23335,16 +23325,6 @@
         }
       }
     },
-    "Back": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Volver"
-          }
-        }
-      }
-    },
     "Remove as issuer…": {
       "localizations": {
         "es": {
@@ -23365,8 +23345,15 @@
         }
       }
     },
-    "Keep it": {
+    "issuer.keep": {
+      "comment": "Sandbox issuers: keep the issuer instead of removing it (masculine: el emisor)",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep it"
+          }
+        },
         "es": {
           "stringUnit": {
             "state": "translated",

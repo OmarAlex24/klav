@@ -6,7 +6,14 @@ struct VaultPane: View {
     let filter: VaultFilter
 
     @State private var query = ""
+    /// `query` as the list applies it: after a short pause in the typing,
+    /// at once when it is cleared, the filter changes or the menu bar opens
+    /// an item.
+    @State private var searched = ""
     @State private var repoProjectFilter: String?
+    /// What the list shows, worked out again only when what it depends on
+    /// changes (`relist`), never on a redraw: a snapshot can hold thousands.
+    @State private var listing = VaultListing()
     /// How many variables each environment in the list has (ADR 0032 §6).
     @State private var environmentCounts: [String: Int] = [:]
     /// An item opened from the menu bar, to scroll to once it is listed.
@@ -14,16 +21,8 @@ struct VaultPane: View {
     @FocusState private var searching: Bool
     @FocusState private var listFocused: Bool
 
-    /// The model's snapshot (`loadVaultSnapshot`) through this list's
-    /// filter and search, in klavd's order: filtering it here gives what
-    /// asking klavd with the same query gives, without asking again. The
-    /// trash has its own list, read with it.
-    private var items: [ItemInfo] {
-        let text = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return ((inTrash ? model.trashItems : model.vaultItems) ?? []).filter {
-            filter.includes($0) && (text.isEmpty || QuickSearch.matches($0, lowercased: text))
-        }
-    }
+    /// The snapshot through this list's filter and search (`VaultListing`).
+    private var items: [ItemInfo] { listing.items }
 
     /// The trash (ADR 0055, layer 2): read-only rows, «Restore» and
     /// «Delete forever…» on the right.
@@ -34,7 +33,7 @@ struct VaultPane: View {
     /// Why the vault could not be read, while there is no list to show.
     private var problem: String? { model.vaultLoaded ? nil : model.vaultProblem }
 
-    private var listsEnvironments: Bool { items.contains { $0.kind == .environment } }
+    private var listsEnvironments: Bool { listing.hasEnvironments }
 
     private var projectsById: [String: ProjectInfo] {
         Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
@@ -44,10 +43,7 @@ struct VaultPane: View {
         projects.filter { !$0.repos.isEmpty }
     }
 
-    private var visibleItems: [ItemInfo] {
-        guard let repoProjectFilter else { return items }
-        return items.filter { $0.projectId == repoProjectFilter }
-    }
+    private var visibleItems: [ItemInfo] { listing.visible }
 
     /// The «Repositories» bar: on «Keys & environments», each of its tabs
     /// and a repository's own list (ADR 0032 §2).
@@ -119,24 +115,55 @@ struct VaultPane: View {
         .task(id: "\(model.generation)|\(listsEnvironments)") { await loadEnvironmentCounts() }
         .onAppear {
             model.loadVaultSnapshot()
+            relist()
             settleSelection()
         }
         .onChange(of: filter) { _, _ in
             repoProjectFilter = nil
+            searched = query
+            relist()
             settleSelection()
         }
-        .onChange(of: query) { _, _ in settleSelection() }
+        // Typing waits for a short pause; clearing the search applies at once.
+        .task(id: query) {
+            let typed = query
+            if !typed.isEmpty {
+                try? await Task.sleep(for: .milliseconds(120))
+                if Task.isCancelled { return }
+            }
+            searched = typed
+        }
+        .onChange(of: searched) { _, _ in
+            relist()
+            settleSelection()
+        }
+        .onChange(of: repoProjectFilter) { _, _ in relist() }
+        .onChange(of: model.vaultItems) { _, _ in relist() }
+        .onChange(of: model.trashItems) { _, _ in relist() }
         // Every landing, also one with the same list: it makes it current.
-        .onChange(of: model.vaultLoadedGeneration) { _, _ in settleSelection() }
+        .onChange(of: model.vaultLoadedGeneration) { _, _ in
+            relist()
+            settleSelection()
+        }
         // A new pane (the window just opened, or another section) shows the
         // open item, however far down the list it is.
         .onAppear { scrollPending = model.selectedItem }
         // The menu bar opened an item: nothing of this list's own may hide it.
         .onChange(of: model.itemOpenRequests) { _, _ in
             query = ""
+            searched = ""
             repoProjectFilter = nil
+            relist()
             scrollPending = model.selectedItem
         }
+    }
+
+    /// Works the list out again from the snapshot, the filter, the search
+    /// and the chip, each time one of them changes. The trash has its own
+    /// list, read with the snapshot.
+    private func relist() {
+        listing = VaultListing((inTrash ? model.trashItems : model.vaultItems) ?? [], filter: filter,
+                               query: searched, projectId: repoProjectFilter)
     }
 
     /// The project «Link repo…» opens on: the repository's own list or the
@@ -221,22 +248,27 @@ struct VaultPane: View {
     }
 
     private var list: some View {
-        ScrollViewReader { proxy in
+        // Once per redraw, not once per row.
+        let projectsById = projectsById
+        let liveCodes = model.info?.presenceGate != true
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if let problem {
                         Notice(text: problem).padding(14)
                     } else if visibleItems.isEmpty, model.vaultLoaded {
-                        Text(!query.isEmpty ? "Nothing matches “\(query)”." : inTrash ? "The trash is empty." : "Nothing here yet.")
+                        Text(!searched.isEmpty ? "Nothing matches “\(searched)”." : inTrash ? "The trash is empty." : "Nothing here yet.")
                             .font(.ui(13)).foregroundStyle(Palette.gris)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
                     }
                     ForEach(visibleItems) { item in
                         ItemRow(item: item,
-                                repoBadge: rowBadge(for: item),
+                                repoBadge: rowBadge(for: item, projectsById),
                                 variables: environmentCounts[item.id],
-                                selected: model.selectedItem == item.id)
+                                selected: model.selectedItem == item.id,
+                                engine: model.engine,
+                                liveCodes: liveCodes)
                             .id(item.id)
                             .onTapGesture { model.selectedItem = item.id }
                         Rule().padding(.leading, 58)
@@ -248,7 +280,8 @@ struct VaultPane: View {
             .focusEffectDisabled()
             .onKeyPress(.downArrow) { move(1, proxy); return .handled }
             .onKeyPress(.upArrow) { move(-1, proxy); return .handled }
-            .onChange(of: model.vaultItems) { _, _ in scrollToPending(proxy) }
+            // After each new list, not the snapshot it came from: only then is it current.
+            .onChange(of: visibleItems) { _, _ in scrollToPending(proxy) }
             .onChange(of: scrollPending) { _, _ in scrollToPending(proxy) }
         }
     }
@@ -259,7 +292,7 @@ struct VaultPane: View {
         proxy.scrollTo(id, anchor: .center)
     }
 
-    private func rowBadge(for item: ItemInfo) -> String? {
+    private func rowBadge(for item: ItemInfo, _ projectsById: [String: ProjectInfo]) -> String? {
         if let repo = projectsById[item.projectId]?.primaryRepoShort {
             return repo
         }
@@ -331,6 +364,29 @@ struct VaultPane: View {
         let listed = (try? await model.run { try $0.environments(projectId: nil) }) ?? []
         guard !Task.isCancelled else { return }
         environmentCounts = Dictionary(listed.map { ($0.id, Int($0.variables)) }, uniquingKeysWith: { a, _ in a })
+    }
+}
+
+/// What the vault list shows: the model's snapshot (`loadVaultSnapshot`)
+/// through the list's filter, its search and the repository chip, in
+/// klavd's order. Filtering it here gives what asking klavd with the same
+/// query gives, without asking again. Pure, so the tests check it without
+/// a window.
+struct VaultListing {
+    /// Through the filter and the search.
+    private(set) var items: [ItemInfo] = []
+    /// `items` with the chosen repository chip.
+    private(set) var visible: [ItemInfo] = []
+    /// `items` holds an environment, whose variables the rows count.
+    private(set) var hasEnvironments = false
+
+    init() {}
+
+    init(_ snapshot: [ItemInfo], filter: VaultFilter, query: String, projectId: String?) {
+        let text = query.trimmingCharacters(in: .whitespaces).lowercased()
+        items = snapshot.filter { filter.includes($0) && (text.isEmpty || QuickSearch.matches($0, lowercased: text)) }
+        visible = projectId.map { id in items.filter { $0.projectId == id } } ?? items
+        hasEnvironments = items.contains { $0.kind == .environment }
     }
 }
 
@@ -606,11 +662,15 @@ struct LinkedRepoLine: View {
 /// A row: the site's tile, the title, the user name, and the live code of
 /// an item with one (docs/diseno-visual §4.1).
 private struct ItemRow: View {
-    @EnvironmentObject private var model: MacModel
     let item: ItemInfo
     let repoBadge: String?
     var variables: Int?
     let selected: Bool
+    /// Plain inputs rather than the model itself: a row draws again only
+    /// when what it shows changes, not on every change of the model.
+    let engine: MacEngine
+    /// Rows fetch their own codes: not with the presence gate on.
+    let liveCodes: Bool
     @State private var noCode = false
 
     var body: some View {
@@ -631,7 +691,7 @@ private struct ItemRow: View {
             // With the presence gate on, a code may ask for Touch ID: rows
             // fetch none on their own (ADR 0041), the item shows it on demand.
             // Nor does a trashed one: it hands nothing out until restored.
-            if (item.kind == .totp || item.kind == .login) && !noCode && model.info?.presenceGate != true && !item.trashed {
+            if (item.kind == .totp || item.kind == .login) && !noCode && liveCodes && !item.trashed {
                 LiveCode(id: item.id, title: item.title, style: .row,
                          fetch: fetchCode, onNone: { noCode = true })
                     .scaleEffect(0.82, anchor: .trailing)
@@ -660,7 +720,7 @@ private struct ItemRow: View {
     }
 
     private var fetchCode: @Sendable (String) async throws -> TotpInfo {
-        let engine = model.engine
+        let engine = engine
         return { id in try await Task.detached { try engine.totp(id: id) }.value }
     }
 }

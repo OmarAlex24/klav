@@ -26,8 +26,9 @@ struct LiveCode: View {
     let id: String
     let title: String
     var style: Style = .row
-    /// Asks klav-core for the code.
-    let fetch: @Sendable (String) async throws -> TotpInfo
+    /// Asks klav-core for the code. Called only from this view, on the main
+    /// actor; the closures callers pass in still do the work off it.
+    let fetch: @MainActor (String) async throws -> TotpInfo
     /// The item has no code after all.
     var onNone: () -> Void = {}
     /// Any other failure (a locked vault, mostly).
@@ -45,7 +46,7 @@ struct LiveCode: View {
     /// On demand: the next codes after the first, asked for without any
     /// question (no Touch ID of the app's own, no password sheet). Any
     /// refusal hides the code again. Nil: `fetch`.
-    var refetch: (@Sendable (String) async throws -> TotpInfo)?
+    var refetch: (@MainActor (String) async throws -> TotpInfo)?
 
     @State private var info: TotpInfo?
     @State private var validUntil = Date.distantPast

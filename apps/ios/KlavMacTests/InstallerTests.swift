@@ -390,13 +390,17 @@ final class InstallerTests: XCTestCase {
         _ = try mkdir("\(support)/Mozilla")
         let system = SampleSystem()
         let installer = try installer(system: system)
-        let read = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        let (reads, read) = AsyncStream.makeStream(of: Void.self)
+        let gate = DispatchSemaphore(value: 0)
         system.afterEachHostStatus {
-            read.signal()
+            read.yield()
             _ = gate.wait(timeout: .now() + 10)
         }
         let old = Task { await installer.refresh(info: nil) }
-        let started = await Task.detached { read.wait(timeout: .now() + 10) == .success }.value
+        // An old refresh that ends without reading the browsers ends the wait.
+        Task { await old.value; read.finish() }
+        var started = false
+        for await _ in reads { started = true; break }
         XCTAssertTrue(started, "the old refresh read the browsers")
         system.afterEachHostStatus(nil)
 

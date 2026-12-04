@@ -1030,13 +1030,15 @@ final class AppModel: ObservableObject {
     func decideTask(_ card: TaskItem, approve: Bool) async throws {
         guard let service else { return }
         let edits = taskEdits[card.id] ?? TaskEdits()
-        var choice: TaskChoiceInput?
+        let choice: TaskChoiceInput?
         if approve {
             guard edits.anyChecked(card) else { throw RequestError.nothingChecked }
             guard await confirmPresence(String(localized: "Approve \(card.agent)’s task")) else {
                 throw RequestError.notConfirmed
             }
             choice = edits.choice(for: card)
+        } else {
+            choice = nil
         }
         let id = card.id
         let digest = card.requestDigest
