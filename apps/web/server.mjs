@@ -33,6 +33,7 @@ const STATIC = {
   "/": ["index.html", "text/html; charset=utf-8", "no-cache"],
   "/privacy": ["privacy/index.html", "text/html; charset=utf-8", "no-cache"],
   "/security": ["security/index.html", "text/html; charset=utf-8", "no-cache"],
+  "/support": ["support/index.html", "text/html; charset=utf-8", "no-cache"],
   "/setup.md": ["setup.md", "text/markdown; charset=utf-8", "no-cache"],
   "/og.png": ["og.png", "image/png", "public, max-age=86400"],
   "/fonts/geist.woff2": ["fonts/geist.woff2", "font/woff2", "public, max-age=604800"],
@@ -753,7 +754,7 @@ export function createSite(options = {}) {
       }
       if (path === "/healthz") return text(res, 200, "ok\n", { "Cache-Control": "no-store" });
       if (path === "/download" || path.startsWith("/download/") || path === "/releases/mac/appcast.xml") return download(req, res, path);
-      const route = path === "/index.html" ? "/" : path === "/privacy/" || path === "/security/" ? path.slice(0, -1) : path;
+      const route = path === "/index.html" ? "/" : path === "/privacy/" || path === "/security/" || path === "/support/" ? path.slice(0, -1) : path;
       const file = files[route];
       if (!file) return text(res, 404, "Not found\n");
       if (req.method !== "GET" && req.method !== "HEAD") return text(res, 405, "Method not allowed\n", { Allow: "GET, HEAD" });

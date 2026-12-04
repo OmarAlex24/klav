@@ -15,6 +15,7 @@ bóveda, no comparte base de datos y no tiene dependencias de npm.
 | `public/og.png` | La imagen para redes (1200×630); su fuente es `tools/og.html` |
 | `public/privacy/index.html` | La política de privacidad, en inglés y español en la misma página y sin JavaScript, servida en `/privacy` y `/privacy/`. Su texto es el de [privacidad.md](privacidad.md) |
 | `public/security/index.html` | La página de seguridad, servida en `/security` y `/security/`: la línea entre tus dispositivos y lo demás, Sync y Sentinel de Klav Cloud, la atestación del Nitro Enclave, la tabla de los tres modos y lo que ningún modo resuelve. Inglés y español en la misma página (`<html lang>` elige cuál se ve) |
+| `public/support/index.html` | La página de soporte, servida en `/support` y `/support/`: el correo `support@klav.dev`, lo que conviene incluir y lo que nunca hay que mandar, enlaces a `setup.md`, `/security` y `/privacy`, y respuestas cortas sobre el servicio en segundo plano y Touch ID en el Mac, el Autorrelleno y las passkeys en el iPhone, la extensión, el servidor propio, borrar la cuenta y la contraseña maestra. Es la *Support URL* de la App Store ([publicar-ios.md](publicar-ios.md), B8 y D4). Inglés y español en la misma página, como `/security` |
 | `public/setup.md` | La guía para que un agente instale y configure Klav, servida en `/setup.md` como `text/markdown`. La portada ofrece copiar «Read https://klav.dev/setup.md and help me install and set up Klav» |
 | `server.mjs` | Servidor: `node:http` y `node:sqlite` (Node ≥ 22.13) |
 | `entrypoint.sh`, `Dockerfile` | La imagen para Railway |
@@ -132,7 +133,7 @@ En CI corren dentro de la tarea `extension`, que ya prepara Node 22.
     Las columnas se quedan, con lo que tenían. La versión vieja no las lee ni
     las exporta, y la nueva, al volver, las encuentra y solo sube el número.
 
-El resto de rutas: `GET /`, `GET /privacy` (y `/privacy/`), `GET /security` (y `/security/`),
+El resto de rutas: `GET /`, `GET /privacy` (y `/privacy/`), `GET /security` (y `/security/`), `GET /support` (y `/support/`),
 `GET /setup.md`, una lista fija de archivos (las tres fuentes y `og.png`) y las descargas (abajo); cualquier otra cosa es `404`. `GET /healthz` responde `ok`.
 
 **Descargas.** Los archivos son los de la última *release* de GitHub, con
@@ -177,7 +178,7 @@ como `SUFeedURL` ([macos.md](macos.md) §6): esa ruta no puede cambiar.
   `<!--open:NOMBRE-->` y `<!--/open:NOMBRE-->` solo sale si `NOMBRE` está
   encendido; lo que va entre `<!--closed:NOMBRE-->` y `<!--/closed:NOMBRE-->`,
   solo si está apagado. El servidor lo resuelve al arrancar, en cada página
-  HTML (la portada y `/security`), antes de calcular la CSP. Los marcadores no van dentro del `<script>` ni del `<style>`, así
+  HTML (la portada, `/security` y `/support`), antes de calcular la CSP. Los marcadores no van dentro del `<script>` ni del `<style>`, así
   que la CSP no cambia con el interruptor; las pruebas lo comprueban.
 
 **Para encender las descargas,** el día de la primera *release*, en este
@@ -534,6 +535,7 @@ la página no se mezcla antes.
 | «On the way to Sentinel»: Postgres con un guardia de SQL y servidores MCP remotos con reglas por herramienta | [features.md](features.md), «Accepted, not built» (ADR 0052 parte 2 y ADR 0049): construidos, todavía no listos para usarse |
 | `/setup.md`: el orden y las reglas de la incorporación (nada de secretos en el chat, el archivo exportado nunca se abre, los comandos que solo corre la persona, `klav client connect … --yes --json` y `klav agent status --wait`, `klav import … --dry-run --json`) | [`skill/SKILL.md`](../skill/SKILL.md), «If you are not connected to Klav yet» y su lista de comandos de la persona; [`skill/klav-migrate/SKILL.md`](../skill/klav-migrate/SKILL.md); [cli.md](cli.md) §3 y §4. `klav client rules` aún no está en `main`: la guía da el bloque de reglas a mano para un `klav` que no lo tenga |
 | `/security`: lo que ve el servidor, OPAQUE, XChaCha20-Poly1305, Argon2id y la Secret Key; el resto del bloque de Klav Cloud, que antes estaba en la portada | [`apps/docs/…/security/how-klav-protects-your-data.mdx`](../apps/docs/src/content/docs/security/how-klav-protects-your-data.mdx), «What the server sees»; README, «Security & architecture»; las filas de `#enclave` de arriba |
+| `/support`: el correo `support@klav.dev` (también el de la política y el *Feedback Email* de TestFlight); respuesta en 30 días a las solicitudes de datos; `klavd` arranca al iniciar sesión desde Ítems de inicio y extensiones, «Configurado, pero aún no está en marcha» con «Arrancar ahora», Touch ID pide la contraseña maestra tras reiniciar y cada 14 días, desbloquear otra vez tras una actualización; el Autorrelleno se activa en Ajustes › General › Autorrelleno y contraseñas, las passkeys piden Face ID y una creada desde el Autorrelleno se pierde si se desinstala Klav antes de abrir la app; la extensión en Chrome, Brave, Edge, Arc, Dia, Ardia y Firefox, sin llaves, con un solo candado en el Mac, y «Klav no responde» con el comando que muestra o «Conectar los navegadores»; el servidor propio (un proceso con SQLite, Docker Compose recomendado, «Usar mi propio servidor», `--server`/`KLAV_SERVER`, qué pasa si se cae, `klav account kit`); borrar la cuenta (7 días, los agentes se detienen, se cancela desde otro dispositivo); nadie restablece la contraseña maestra | [privacidad.md](privacidad.md) («Quién es el responsable», «Tus derechos», «Borrar tu cuenta»); [publicar-ios.md](publicar-ios.md) D4 y §9; [`apps/docs/…/apps/mac.mdx`](../apps/docs/src/content/docs/apps/mac.mdx) («Lock and unlock», «Open Klav at login»); [`get-started/install.mdx`](../apps/docs/src/content/docs/get-started/install.mdx) («Mac app», paso 1); [`apps/iphone.mdx`](../apps/docs/src/content/docs/apps/iphone.mdx) («AutoFill», «Passkeys»); [`apps/browser-extension.mdx`](../apps/docs/src/content/docs/apps/browser-extension.mdx); `unavailable_title` en `apps/extension/_locales/*/messages.json` y `installCommand()` en `apps/extension/src/ui/popup.ts`; [`self-hosting/index.mdx`](../apps/docs/src/content/docs/self-hosting/index.mdx); [`security/how-klav-protects-your-data.mdx`](../apps/docs/src/content/docs/security/how-klav-protects-your-data.mdx) («Nobody can reset them»); los textos en español, de `apps/ios/Shared/Localizable.xcstrings`; [SECURITY.md](../SECURITY.md) para `security@klav.dev` |
 | Mientras queden lugares, la invitación llega por correo; si no, se espera en la lista (la etiqueta del formulario, y los mensajes `invited`, `already_invited` y de la lista) | §3, «Invitaciones automáticas» y «Mandar las invitaciones»; [ADR 0050](decisiones/0050-auto-beta-invites.md) |
 
 **Próximamente** (sin implementar en `main`). La lista sale de

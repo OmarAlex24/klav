@@ -214,7 +214,7 @@ passkey,llaves de acceso,2fa,autenticador,totp,autorrelleno,bóveda,secretos,cif
 
 | App Store Connect field | Value | Note |
 |---|---|---|
-| *Support URL* (required, per language) | `https://klav.dev/support` (D4) | Apple asks for it to lead to real contact information ("must lead to actual contact information"). Today `klav.dev` only serves `/` and the waitlist (`apps/web/server.mjs:19-23`), and `github.com/OmarAlex24/klav/issues` doesn't open while the repository is private. Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4). **Still to do:** publish it (publicar-ios.md, blocker B8) |
+| *Support URL* (required, per language) | `https://klav.dev/support` (D4) | Apple asks for it to lead to real contact information ("must lead to actual contact information"). `github.com/OmarAlex24/klav/issues` doesn't open while the repository is private, so Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4). Served from `apps/web/public/support/index.html`, in English and Spanish. **Still to do:** deploy it (publicar-ios.md, blocker B8) |
 | *Marketing URL* (optional) | `https://klav.dev` | |
 | *Privacy Policy URL* (required) | `https://klav.dev/privacy` | Served from `apps/web/public/privacy/index.html` (source: [privacidad.md](../../../docs/privacidad.md)). Links to `SECURITY.md` in the repository, which opens when the repo goes public |
 | *User Privacy Choices URL* (optional) | empty | Klav offers no privacy settings on a website |

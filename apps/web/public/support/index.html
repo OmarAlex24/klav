@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klav · Support</title>
+<meta name="description" content="Reach Klav at support@klav.dev, and find answers about the Mac and iPhone apps, the browser extension, your own server and your account.">
+<link rel="canonical" href="https://klav.dev/support">
+<meta name="robots" content="index, follow">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Klav">
+<meta property="og:url" content="https://klav.dev/support">
+<meta property="og:title" content="Klav · Support">
+<meta property="og:description" content="Write to support@klav.dev, in English or Spanish.">
+<meta property="og:image" content="https://klav.dev/og.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1.5 10 10' shape-rendering='crispEdges'%3E%3Crect x='-1' y='-1.5' width='10' height='10' fill='%2309090b'/%3E%3Cpath fill='%23fff' d='M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z'/%3E%3C/svg%3E">
+<link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+/* klav.dev/support: the Support URL of the App Store listing
+ * (docs/publicar-ios.md, B8 and D4). Same tokens as index.html and
+ * /security (docs/diseno-visual/README.md). English and Spanish are both in
+ * the page; <html lang> picks which one shows. Cobalt marks only what is
+ * for agents (the setup prompt) and focus. */
+@font-face { font-family: "Geist"; src: url("/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+
+:root {
+  --tinta: #09090b; --papel: #ffffff; --niebla: #f4f4f5; --linea: #e4e4e7; --cruz: #a1a1aa; --gris: #71717a;
+  --cobalto: #2337ff; --rojo: #e5484d;
+  --ui: "Geist", system-ui, -apple-system, sans-serif; --mono: "Geist Mono", ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --tinta: #fafafa; --papel: #09090b; --niebla: #18181b; --linea: #27272a; --cruz: #52525b; --gris: #a1a1aa;
+    --cobalto: #4555ff; --rojo: #f2555a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --tinta: #fafafa; --papel: #09090b; --niebla: #18181b; --linea: #27272a; --cruz: #52525b; --gris: #a1a1aa;
+  --cobalto: #4555ff; --rojo: #f2555a;
+  color-scheme: dark;
+}
+:root:not([lang="es"]) body [lang="es"], :root[lang="es"] body [lang="en"] { display: none !important; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--papel); color: var(--tinta); font: 400 15.5px/1.6 var(--ui); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+h1, h2, h3, p, ul, dl, dd { margin: 0; }
+ul { padding: 0; list-style: none; }
+a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+button { font: inherit; color: inherit; border-radius: 0; }
+:focus-visible { outline: 2px solid var(--cobalto); outline-offset: 2px; }
+code { font-family: var(--mono); font-size: 0.86em; color: var(--tinta); }
+strong { font-weight: 500; color: var(--tinta); }
+.wrap { max-width: 1152px; margin: 0 auto; padding: 0 32px; }
+.key { display: block; flex: none; }
+
+.top { position: sticky; top: 0; z-index: 10; background: var(--papel); border-bottom: 1px solid var(--linea); }
+.top-row { height: 60px; display: flex; align-items: center; gap: 20px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 18px; letter-spacing: -0.04em; text-decoration: none; }
+.brand .key { width: 22px; height: 14px; }
+.back { font-size: 13.5px; color: var(--gris); text-decoration: none; }
+.back:hover { color: var(--tinta); }
+.tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.icon-btn { width: 32px; height: 32px; display: inline-grid; place-items: center; border: 1px solid var(--linea); background: transparent; cursor: pointer; }
+.icon-btn:hover { background: var(--niebla); }
+.icon-btn svg { width: 16px; height: 16px; }
+.theme-sun { display: none; }
+:root[data-theme="dark"] .theme-sun { display: block; }
+:root[data-theme="dark"] .theme-moon { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-sun { display: block; }
+  :root:not([data-theme="light"]) .theme-moon { display: none; }
+}
+.lang { display: flex; }
+.lang button { height: 32px; padding: 0 10px; border: 1px solid var(--linea); background: transparent; color: var(--gris); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.lang button + button { border-left: 0; }
+.lang button[aria-pressed="true"] { background: var(--tinta); border-color: var(--tinta); color: var(--papel); }
+
+.cross { position: relative; }
+.cross::before {
+  content: ""; position: absolute; inset: -5px; pointer-events: none; z-index: 2;
+  --c: linear-gradient(var(--cruz), var(--cruz));
+  background:
+    var(--c) left 0 top 4px / 9px 1px no-repeat, var(--c) left 4px top 0 / 1px 9px no-repeat,
+    var(--c) right 0 top 4px / 9px 1px no-repeat, var(--c) right 4px top 0 / 1px 9px no-repeat,
+    var(--c) left 0 bottom 4px / 9px 1px no-repeat, var(--c) left 4px bottom 0 / 1px 9px no-repeat,
+    var(--c) right 0 bottom 4px / 9px 1px no-repeat, var(--c) right 4px bottom 0 / 1px 9px no-repeat;
+}
+
+/* The intro: what the page is for on the left, the address on the right. */
+.intro { padding: 72px 0 80px; }
+.intro-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; }
+h1 { font-size: clamp(38px, 5.2vw, 60px); font-weight: 600; letter-spacing: -0.052em; line-height: 1.02; text-wrap: balance; }
+.intro-lede { margin-top: 24px; max-width: 32em; font-size: 18px; line-height: 1.6; color: var(--gris); text-wrap: pretty; }
+.toc { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--linea); font-size: 13.5px; }
+.toc a { color: var(--gris); text-decoration: none; }
+.toc a:hover { color: var(--tinta); }
+.report-note { margin-top: 18px; font-size: 13.5px; color: var(--gris); }
+.report-note a { color: var(--tinta); }
+
+.contact { border: 1px solid var(--tinta); background: var(--papel); }
+.contact-in { padding: 26px 28px 28px; }
+.label { font-size: 13px; font-weight: 500; color: var(--gris); }
+.address { display: inline-block; margin-top: 10px; font-size: clamp(28px, 3.4vw, 40px); font-weight: 600; letter-spacing: -0.045em; line-height: 1.1; overflow-wrap: anywhere; text-underline-offset: 6px; text-decoration-thickness: 2px; }
+.contact-in > p { margin-top: 12px; font-size: 14.5px; line-height: 1.6; color: var(--gris); }
+.brief { border-top: 1px solid var(--linea); background: var(--niebla); }
+.brief > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 16px; padding: 14px 28px; font-size: 14px; line-height: 1.6; }
+.brief > div + div { border-top: 1px solid var(--linea); }
+.brief dt { font-weight: 600; }
+.brief dd { color: var(--gris); }
+
+.sec { border-top: 1px solid var(--linea); padding: 96px 0; scroll-margin-top: 60px; }
+.head { max-width: 760px; margin-bottom: 48px; }
+h2 { font-size: clamp(28px, 3.3vw, 40px); font-weight: 600; letter-spacing: -0.045em; line-height: 1.08; text-wrap: balance; }
+.lede { margin-top: 18px; font-size: 16.5px; line-height: 1.62; color: var(--gris); max-width: 42em; text-wrap: pretty; }
+h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.3; }
+
+.cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 48px 40px; }
+.cols > div { min-width: 0; padding-top: 18px; border-top: 1px solid var(--tinta); scroll-margin-top: 84px; }
+.cols p { margin-top: 10px; font-size: 14.5px; line-height: 1.62; color: var(--gris); }
+.prompt { margin-top: 14px; padding: 12px 14px 12px 16px; border: 1px solid var(--linea); border-left: 2px solid var(--cobalto); background: var(--niebla); }
+.prompt code { font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 14px; }
+.links a { text-decoration-color: var(--cruz); }
+.links a:hover { text-decoration-color: currentColor; }
+.facts { margin-top: 12px; border-top: 1px solid var(--linea); }
+.facts li { padding: 10px 0; border-bottom: 1px solid var(--linea); font-size: 14px; line-height: 1.6; color: var(--gris); }
+
+.foot { border-top: 1px solid var(--linea); padding: 40px 0 56px; }
+.foot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 28px; }
+.foot nav { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-left: auto; font-size: 13px; }
+.foot nav a { color: var(--gris); text-decoration: none; }
+.foot nav a:hover { color: var(--tinta); }
+
+@media (max-width: 960px) {
+  .intro-grid, .cols { grid-template-columns: minmax(0, 1fr); }
+  .intro-grid { gap: 48px; }
+  .sec { padding: 80px 0; }
+}
+@media (max-width: 720px) {
+  .wrap { padding: 0 20px; }
+  .back { display: none; }
+  .intro { padding: 48px 0 64px; }
+  .contact-in { padding: 22px 20px 24px; }
+  .brief > div { grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 12px 20px; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="/" aria-label="Klav">
+      <svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>
+      klav
+    </a>
+    <a class="back" href="/"><span lang="en">← Back to klav.dev</span><span lang="es">← Volver a klav.dev</span></a>
+    <div class="tools">
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle color theme">
+        <svg class="theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5Z"/></svg>
+        <svg class="theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+      </button>
+      <div class="lang" role="group" aria-label="Language">
+        <button type="button" data-lang="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang="es" aria-pressed="false">ES</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="intro">
+    <div class="wrap intro-grid">
+      <div>
+        <h1><span lang="en">Questions about Klav? Write to us.</span><span lang="es">¿Dudas con Klav? Escríbenos.</span></h1>
+        <p class="intro-lede" lang="en">One address for everything: your account, the Mac and iPhone apps, the browser extension and your own server. The most common answers are below.</p>
+        <p class="intro-lede" lang="es">Una sola dirección para todo: tu cuenta, las apps de Mac y de iPhone, la extensión del navegador y tu propio servidor. Abajo están las respuestas más comunes.</p>
+        <nav class="toc" aria-label="On this page">
+          <a href="#start"><span lang="en">Start here</span><span lang="es">Por dónde empezar</span></a>
+          <a href="#mac">Mac</a>
+          <a href="#iphone">iPhone</a>
+          <a href="#extension"><span lang="en">Browser extension</span><span lang="es">Extensión</span></a>
+          <a href="#self-hosting"><span lang="en">Your own server</span><span lang="es">Tu propio servidor</span></a>
+          <a href="#account"><span lang="en">Your account</span><span lang="es">Tu cuenta</span></a>
+        </nav>
+        <p class="report-note" lang="en">Found a security vulnerability? Don’t send it to support: <a href="/security#report">report it privately</a>.</p>
+        <p class="report-note" lang="es">¿Encontraste una vulnerabilidad? No la mandes a soporte: <a href="/security#report">repórtala en privado</a>.</p>
+      </div>
+
+      <div class="contact cross">
+        <div class="contact-in">
+          <p class="label"><span lang="en">Email</span><span lang="es">Correo</span></p>
+          <a class="address" href="mailto:support@klav.dev">support@klav.dev</a>
+          <p lang="en">Write in English or Spanish. For help with your account, write from its email address.</p>
+          <p lang="es">Escribe en español o en inglés. Si es sobre tu cuenta, escribe desde su correo.</p>
+        </div>
+        <dl class="brief" lang="en">
+          <div><dt>Include</dt><dd>Which app and version (Klav › About Klav on a Mac, or <code>klav --version</code>), what you did, the exact message you saw, and your server if it isn’t <code>api.klav.dev</code>.</dd></div>
+          <div><dt>Never send</dt><dd>Your master password, your Secret Key, your emergency kit or a password export. No one at Klav will ever ask for them.</dd></div>
+        </dl>
+        <dl class="brief" lang="es">
+          <div><dt>Incluye</dt><dd>Qué app y qué versión (Klav › Acerca de Klav en un Mac, o <code>klav --version</code>), qué hiciste, el mensaje exacto que viste y tu servidor, si no es <code>api.klav.dev</code>.</dd></div>
+          <div><dt>Nunca mandes</dt><dd>Tu contraseña maestra, tu Secret Key, tu kit de emergencia ni una exportación de contraseñas. Nadie de Klav te los va a pedir nunca.</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ start -->
+  <section class="sec" id="start">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">Start here.</span><span lang="es">Por dónde empezar.</span></h2>
+        <p class="lede" lang="en">Three pages that answer most questions before you need to write.</p>
+        <p class="lede" lang="es">Tres páginas que responden casi todo antes de que tengas que escribir.</p>
+      </div>
+      <div class="cols">
+        <div>
+          <h3><span lang="en">Set up Klav with your agent</span><span lang="es">Configura Klav con tu agente</span></h3>
+          <p lang="en">Paste this into Claude Code, Codex, Cursor or another agent. It walks you through installing Klav one step at a time, and never asks for a password in the chat.</p>
+          <p lang="es">Pégalo en Claude Code, Codex, Cursor u otro agente. Te guía paso a paso para instalar Klav, y nunca te pide una contraseña en el chat.</p>
+          <p class="prompt" lang="en"><code>Read https://klav.dev/setup.md and help me install and set up Klav</code></p>
+          <p class="prompt" lang="es"><code>Lee https://klav.dev/setup.md y ayúdame a instalar y configurar Klav</code></p>
+          <p class="links"><a href="/setup.md">klav.dev/setup.md</a><!--open:docs--><a href="https://docs.klav.dev/get-started/install/"><span lang="en">Install guide →</span><span lang="es">Guía de instalación (en inglés) →</span></a><!--/open:docs--></p>
+        </div>
+        <div>
+          <h3><span lang="en">Security</span><span lang="es">Seguridad</span></h3>
+          <p lang="en">What Klav can read and what it can’t, and how your devices check Klav Cloud before they share anything with it.</p>
+          <p lang="es">Lo que Klav puede leer y lo que no, y cómo revisan tus dispositivos a Klav Cloud antes de compartirle nada.</p>
+          <p lang="en">To report a vulnerability, never use a public issue: use GitHub’s private reporting, or email <a href="mailto:security@klav.dev">security@klav.dev</a> with the subject “Klav security” and no details.</p>
+          <p lang="es">Para reportar una vulnerabilidad, nunca en un issue público: usa el reporte privado de GitHub o escribe a <a href="mailto:security@klav.dev">security@klav.dev</a> con el asunto «Klav security» y sin detalles.</p>
+          <p class="links"><a href="/security">klav.dev/security</a><!--open:repo--><a href="https://github.com/OmarAlex24/klav/blob/main/SECURITY.md">SECURITY.md</a><!--/open:repo--></p>
+        </div>
+        <div>
+          <h3><span lang="en">Privacy</span><span lang="es">Privacidad</span></h3>
+          <p lang="en">What Klav’s server, apps and browser extension see, and what they don’t. No analytics and no tracking.</p>
+          <p lang="es">Qué ven el servidor, las apps y la extensión de Klav, y qué no. Sin analítica y sin rastreo.</p>
+          <p lang="en">To get a copy of your account data, or have it corrected or deleted, write to <a href="mailto:support@klav.dev">support@klav.dev</a>. We respond within 30 days.</p>
+          <p lang="es">Para pedir una copia de los datos de tu cuenta, corregirlos o borrarlos, escribe a <a href="mailto:support@klav.dev">support@klav.dev</a>. Respondemos en un plazo máximo de 30 días.</p>
+          <p class="links"><a href="/privacy">klav.dev/privacy</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================== topics -->
+  <section class="sec" id="topics">
+    <div class="wrap">
+      <div class="head">
+        <h2><span lang="en">Common questions.</span><span lang="es">Preguntas comunes.</span></h2>
+        <p class="lede" lang="en">If yours isn’t here, write to <a href="mailto:support@klav.dev">support@klav.dev</a>.</p>
+        <p class="lede" lang="es">Si la tuya no está aquí, escribe a <a href="mailto:support@klav.dev">support@klav.dev</a>.</p>
+      </div>
+      <div class="cols">
+        <div id="mac">
+          <h3><span lang="en">Mac: the background service and Touch ID</span><span lang="es">Mac: el servicio en segundo plano y Touch ID</span></h3>
+          <ul class="facts" lang="en">
+            <li><strong><code>klavd</code> starts when you log in.</strong> It’s Klav’s background service, and the browser extension and the CLI need it. If macOS asks, allow Klav in System Settings › General › Login Items &amp; Extensions.</li>
+            <li><strong>“Set up, but not running yet”?</strong> Choose “Start now” in that step, in Settings › This Mac.</li>
+            <li><strong>Touch ID unlocks Klav.</strong> It asks for your master password after the Mac restarts and every 14 days.</li>
+            <li><strong>After an update,</strong> unlock once more: the app restarts <code>klavd</code> so the new one runs.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong><code>klavd</code> arranca al iniciar sesión.</strong> Es el servicio en segundo plano de Klav, y la extensión del navegador y la CLI lo necesitan. Si macOS lo pide, permite Klav en Ajustes del Sistema › General › Ítems de inicio y extensiones.</li>
+            <li><strong>¿Dice «Configurado, pero aún no está en marcha»?</strong> Elige «Arrancar ahora» en ese paso, en Ajustes › Este Mac.</li>
+            <li><strong>Touch ID desbloquea Klav.</strong> Pide tu contraseña maestra cuando el Mac se reinicia y cada 14 días.</li>
+            <li><strong>Después de una actualización,</strong> desbloquea otra vez: la app reinicia <code>klavd</code> para que corra el nuevo.</li>
+          </ul>
+          <!--open:docs--><p class="links"><a href="https://docs.klav.dev/apps/mac/#lock-and-unlock"><span lang="en">The Mac app in the docs →</span><span lang="es">La app de Mac en los docs (en inglés) →</span></a></p><!--/open:docs-->
+        </div>
+        <div id="iphone">
+          <h3><span lang="en">iPhone: AutoFill and passkeys</span><span lang="es">iPhone: Autorrelleno y passkeys</span></h3>
+          <ul class="facts" lang="en">
+            <li><strong>Turn Klav on</strong> in the iPhone’s Settings › General › AutoFill &amp; Passwords. Until you do, the app shows you how.</li>
+            <li><strong>Passkeys:</strong> when a site offers to sign in with a passkey or to create one, choose Klav. Both ask for Face ID.</li>
+            <li><strong>Open the app after you create a passkey</strong> from AutoFill: it’s saved on this iPhone first, and the app syncs it. If you uninstall Klav before that, the passkey is lost.</li>
+            <li><strong>AutoFill fills from the last sync.</strong> If a login is missing or nothing fills, open the app to sync or unlock.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Activa Klav</strong> en Ajustes del iPhone › General › Autorrelleno y contraseñas. Mientras no lo hagas, la app te enseña cómo.</li>
+            <li><strong>Passkeys:</strong> cuando un sitio te ofrezca iniciar sesión con una passkey o crear una, elige Klav. Las dos cosas piden Face ID.</li>
+            <li><strong>Abre la app después de crear una passkey</strong> desde el Autorrelleno: se guarda primero en este iPhone, y la app la sincroniza. Si desinstalas Klav antes, la passkey se pierde.</li>
+            <li><strong>El Autorrelleno usa la última sincronización.</strong> Si falta un login o no se rellena nada, abre la app para sincronizar o desbloquear.</li>
+          </ul>
+          <!--open:docs--><p class="links"><a href="https://docs.klav.dev/apps/iphone/#autofill"><span lang="en">The iPhone app in the docs →</span><span lang="es">La app de iPhone en los docs (en inglés) →</span></a></p><!--/open:docs-->
+        </div>
+        <div id="extension">
+          <h3><span lang="en">The browser extension</span><span lang="es">La extensión del navegador</span></h3>
+          <ul class="facts" lang="en">
+            <li><strong>It works in</strong> Chrome, Brave, Edge, Arc, Dia, Ardia and Firefox.</li>
+            <li><strong>It needs Klav on the same computer:</strong> the Mac app or, on Linux, the CLI download. The extension holds no keys; it asks <code>klavd</code> for everything.</li>
+            <li><strong>On a Mac, one lock for all three:</strong> unlocking in the extension, the app or the CLI unlocks them all, and locking anywhere locks them all.</li>
+            <li><strong>“Klav isn’t responding”?</strong> Run the command the extension shows, or, on a Mac, choose “Connect the browsers” in Settings › This Mac. Then quit and reopen the browser.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Funciona en</strong> Chrome, Brave, Edge, Arc, Dia, Ardia y Firefox.</li>
+            <li><strong>Necesita Klav en la misma computadora:</strong> la app de Mac o, en Linux, la descarga de la CLI. La extensión no guarda llaves; todo se lo pide a <code>klavd</code>.</li>
+            <li><strong>En un Mac, un solo candado para las tres:</strong> desbloquear en la extensión, en la app o en la CLI las desbloquea todas, y bloquear en cualquiera las bloquea todas.</li>
+            <li><strong>¿Dice «Klav no responde»?</strong> Corre el comando que muestra la extensión o, en un Mac, elige «Conectar los navegadores» en Ajustes › Este Mac. Luego cierra y vuelve a abrir el navegador.</li>
+          </ul>
+          <!--open:docs--><p class="links"><a href="https://docs.klav.dev/apps/browser-extension/"><span lang="en">The extension in the docs →</span><span lang="es">La extensión en los docs (en inglés) →</span></a></p><!--/open:docs-->
+        </div>
+        <div id="self-hosting">
+          <h3><span lang="en">Your own server</span><span lang="es">Tu propio servidor</span></h3>
+          <ul class="facts" lang="en">
+            <li><strong>One process with SQLite.</strong> Docker Compose on a small VPS is the recommended setup; Railway or a computer at home work too.</li>
+            <li><strong>Point Klav at it</strong> with “Use my own server” when you create the account or sign in, or with <code>--server</code> or <code>KLAV_SERVER</code> in the CLI.</li>
+            <li><strong>If it goes down,</strong> every device keeps reading its own copy. Until it’s back, nothing syncs and your agents’ requests don’t arrive.</li>
+            <li><strong>Its address is in your emergency kit;</strong> <code>klav account kit</code> prints it again.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Un solo proceso con SQLite.</strong> Lo recomendado es Docker Compose en un VPS pequeño; también sirven Railway o una computadora en casa.</li>
+            <li><strong>Conecta Klav a él</strong> con «Usar mi propio servidor» al crear la cuenta o al iniciar sesión, o con <code>--server</code> o <code>KLAV_SERVER</code> en la CLI.</li>
+            <li><strong>Si se cae,</strong> cada dispositivo sigue leyendo su propia copia. Hasta que vuelva, nada se sincroniza y las solicitudes de tus agentes no llegan.</li>
+            <li><strong>Su dirección está en tu kit de emergencia;</strong> <code>klav account kit</code> la vuelve a imprimir.</li>
+          </ul>
+          <!--open:docs--><p class="links"><a href="https://docs.klav.dev/self-hosting/"><span lang="en">Self-hosting in the docs →</span><span lang="es">Tu propio servidor en los docs (en inglés) →</span></a></p><!--/open:docs-->
+        </div>
+        <div id="account">
+          <h3><span lang="en">Delete your account</span><span lang="es">Borrar tu cuenta</span></h3>
+          <ul class="facts" lang="en">
+            <li><strong>From the app:</strong> Settings › Account › “Delete my account” on the iPhone or the Mac, or <code>klav account delete</code> in the CLI.</li>
+            <li><strong>Klav waits 7 days</strong> before it deletes everything on the server. Every agent stops at once, and you can cancel from any signed-in device.</li>
+            <li><strong>Your devices keep their copy</strong> until you remove it. <a href="/privacy">The privacy policy</a> lists what is deleted and what isn’t.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Desde la app:</strong> Ajustes › Cuenta › «Borrar mi cuenta» en el iPhone o en el Mac, o <code>klav account delete</code> en la CLI.</li>
+            <li><strong>Klav espera 7 días</strong> antes de borrar todo en el servidor. Todos los agentes se detienen al momento, y puedes cancelar desde cualquier dispositivo con sesión iniciada.</li>
+            <li><strong>Tus dispositivos conservan su copia</strong> hasta que la borres. <a href="/privacy">La política de privacidad</a> dice qué se borra y qué no.</li>
+          </ul>
+        </div>
+        <div id="master-password">
+          <h3><span lang="en">Forgot your master password?</span><span lang="es">¿Olvidaste tu contraseña maestra?</span></h3>
+          <ul class="facts" lang="en">
+            <li><strong>Nobody can reset it,</strong> Klav included. Your devices ask for it after a restart and every 14 days; from then on, without it, your vault can’t be opened.</li>
+            <li><strong>Lost your emergency kit?</strong> A signed-in device shows your Secret Key again: <code>klav account kit</code>.</li>
+            <li><strong>Without the kit and every signed-in device,</strong> no new device can sign in. Klav has no back door.</li>
+          </ul>
+          <ul class="facts" lang="es">
+            <li><strong>Nadie puede restablecerla,</strong> ni siquiera Klav. Tus dispositivos la piden tras reiniciarse y cada 14 días; desde ese momento, sin ella, tu bóveda no se puede abrir.</li>
+            <li><strong>¿Perdiste tu kit de emergencia?</strong> Un dispositivo con sesión iniciada vuelve a mostrar tu Secret Key: <code>klav account kit</code>.</li>
+            <li><strong>Sin el kit y sin ningún dispositivo con sesión,</strong> ningún dispositivo nuevo puede entrar. Klav no tiene puerta trasera.</li>
+          </ul>
+          <!--open:docs--><p class="links"><a href="https://docs.klav.dev/security/how-klav-protects-your-data/#your-master-password-and-secret-key"><span lang="en">Your master password and Secret Key →</span><span lang="es">Tu contraseña maestra y tu Secret Key (en inglés) →</span></a></p><!--/open:docs-->
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <a class="brand" href="/" aria-label="Klav">
+      <svg class="key" viewBox="0 1 8 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z"/></svg>
+      klav
+    </a>
+    <nav aria-label="Footer">
+      <a href="/"><span lang="en">Home</span><span lang="es">Inicio</span></a>
+      <a href="/#download"><span lang="en">Downloads</span><span lang="es">Descargas</span></a>
+      <a href="/setup.md">setup.md</a>
+      <a href="/security"><span lang="en">Security</span><span lang="es">Seguridad</span></a>
+      <a href="/privacy"><span lang="en">Privacy</span><span lang="es">Privacidad</span></a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  const darkMedia = matchMedia("(prefers-color-scheme: dark)");
+  const store = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
+  const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+
+  const theme = params.get("theme") || read("klav-theme");
+  if (theme === "dark" || theme === "light") root.dataset.theme = theme;
+
+  const TITLE = { en: "Klav · Support", es: "Klav · Soporte" };
+  const THEME_LABEL = { en: "Toggle color theme", es: "Cambiar tema claro u oscuro" };
+  function setLang(next) {
+    const lang = next === "es" ? "es" : "en";
+    root.lang = lang;
+    document.title = TITLE[lang];
+    document.getElementById("theme-toggle").setAttribute("aria-label", THEME_LABEL[lang]);
+    document.querySelectorAll(".lang button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+    store("klav-lang", lang);
+  }
+  document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => setLang(b.dataset.lang)));
+  setLang(params.get("lang") || read("klav-lang") || ((navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en"));
+
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const dark = root.dataset.theme === "dark" || (root.dataset.theme !== "light" && darkMedia.matches);
+    root.dataset.theme = dark ? "light" : "dark";
+    store("klav-theme", root.dataset.theme);
+  });
+})();
+</script>
+</body>
+</html>
