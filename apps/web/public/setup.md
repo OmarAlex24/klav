@@ -69,7 +69,10 @@ background service (`klavd`) with it.
 3. "Set up this Mac" walks them through: the background service, the
    command line (`/usr/local/bin/klav`; macOS asks for an administrator
    password in its own dialog, never in the chat), the browsers, the
-   account (Step 2) and the agent skill.
+   account (Step 2) and the agent skill. In the browsers step, each
+   Chromium browser (Chrome, Brave, Edge, Arc, Dia, Ardia) has "Install from
+   Chrome Web Store", which opens Klav's listing in that browser; they don't
+   download or load anything unpacked.
 4. Check: `klav status`.
 
 ### On Linux (x86_64, glibc 2.36 or later)
@@ -92,6 +95,16 @@ tell the person and stop. Homebrew also works:
 `brew install omaralex24/tap/klav-cli`.
 
 `klav status` should print `account: none (run klav signup or klav login)`.
+
+### The browser extension
+
+In Chrome, Brave, Edge, Arc, Dia and Ardia, the person adds Klav from the
+Chrome Web Store:
+<https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph>.
+On a Mac, the app's browsers step opens that page. On Linux, they then run
+`klav extension install-host` and restart the browser. Firefox gets a file
+Mozilla signed, from <https://klav.dev/download/extension/firefox>; if that
+address leads back to `klav.dev/#download`, the Firefox build isn't out yet.
 
 ## Step 2 · Create the account, or sign in (the person does this)
 

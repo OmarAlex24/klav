@@ -415,7 +415,6 @@ h1 span { display: block; }
 .dl-browsers { grid-column: 2 / 4; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 40px; }
 .dl-intro { grid-column: 1 / -1; font-size: 14.5px; color: var(--gris); }
 .dl-browser h4 { font-size: 14.5px; font-weight: 600; }
-.dl-preview { color: var(--gris); font-weight: 400; }
 .dl-browser ol { margin-top: 10px; padding-left: 18px; list-style: decimal; color: var(--gris); font-size: 13.5px; line-height: 1.58; }
 .dl-browser li + li { margin-top: 6px; }
 .dl-risk { margin-top: 12px; padding-left: 10px; border-left: 1px solid var(--linea); font-size: 12.5px; color: var(--gris); }
@@ -1023,25 +1022,22 @@ h1 span { display: block; }
             <p data-i18n="dl.extReq">Needs the Mac app on the same computer or, on Linux, the command line</p>
           </div>
           <div class="dl-browsers">
-            <p class="dl-intro" data-i18n="dl.extIntro">It isn’t in the browser stores yet, so you install it by hand. It asks Klav’s background service for everything, and holds no keys itself.</p>
+            <p class="dl-intro" data-i18n="dl.extIntro">In Chromium browsers it comes from the Chrome Web Store and updates itself; in Firefox, you install a file Mozilla signed. It asks Klav’s background service for everything, and holds no keys itself.</p>
             <div class="dl-browser">
-              <h4><span data-i18n="dl.chrName">Chrome, Brave, Edge, Arc and Dia</span> <span class="dl-preview" data-i18n="dl.preview">· preview</span></h4>
+              <h4 data-i18n="dl.chrName">Chrome, Brave, Edge, Arc and Dia</h4>
               <ol>
-                <li data-i18n="dl.chr1">Unzip the download into a folder of its own, and keep that folder: the browser runs Klav from it.</li>
-                <li data-i18n-html="dl.chr2">Open <code>chrome://extensions</code>, turn on Developer mode, choose “Load unpacked” and pick the folder.</li>
-                <li data-i18n-html="dl.chr3">In the Mac app, open “Set up this Mac” › Browsers › “Advanced options” and turn on “Development extension”. With the CLI: <code>klav extension install-host --dev</code>. Then restart the browser.</li>
+                <li data-i18n="dl.chr1">Open Klav in the Chrome Web Store and add it to your browser. In Edge, allow extensions from other stores first.</li>
+                <li data-i18n-html="dl.chr2">In the Mac app, “Connect the browsers”. With the CLI: <code>klav extension install-host</code>. Then restart the browser.</li>
               </ol>
-              <p class="dl-risk" data-i18n="dl.chrRisk">A preview. Until Klav is in the Chrome Web Store, any unpacked extension that carries the public key from Klav’s source code can talk to Klav’s background service, not only Klav’s. Load only extensions you trust.</p>
               <div class="dl-get">
-                <!--open:chromium--><a class="btn" href="/download/extension/chromium" data-i18n="dl.chrBtn">Download for Chromium</a><!--/open:chromium-->
-                <!--closed:chromium--><span class="soon" data-i18n="dl.soon">Coming soon</span><!--/closed:chromium-->
+                <a class="btn" href="https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph" data-i18n="dl.chrBtn">Install from Chrome Web Store</a>
               </div>
             </div>
             <div class="dl-browser">
               <h4>Firefox</h4>
               <ol>
                 <li data-i18n-html="dl.ff1">Open <code>about:addons</code>, click the gear, choose “Install Add-on From File…” and pick the <code>.xpi</code>. Mozilla signed it, so it stays installed.</li>
-                <li data-i18n-html="dl.ff2">In the Mac app, “Connect the browsers”. With the CLI: <code>klav extension install-host --browser firefox</code>, or <code>--dev</code> instead if you also load the Chromium download: it connects Firefox too. Then restart Firefox.</li>
+                <li data-i18n-html="dl.ff2">In the Mac app, “Connect the browsers”. With the CLI: <code>klav extension install-host</code>, which connects Firefox and your Chromium browsers together. Then restart Firefox.</li>
               </ol>
               <p class="dl-risk" data-i18n="dl.ffRisk">It doesn’t update itself until Klav is on addons.mozilla.org: install each new version from here.</p>
               <div class="dl-get">
@@ -1085,7 +1081,7 @@ h1 span { display: block; }
         </article>
       </div>
 
-      <!--open:docs--><p class="dl-next"><span data-i18n="dl.next">What isn’t out yet, like the browser stores, the App Store and open sign-up on our server, is listed in</span> <a href="https://docs.klav.dev/on-the-way/">On the way</a>.</p><!--/open:docs-->
+      <!--open:docs--><p class="dl-next"><span data-i18n="dl.next">What isn’t out yet, like addons.mozilla.org, the App Store and open sign-up on our server, is listed in</span> <a href="https://docs.klav.dev/on-the-way/">On the way</a>.</p><!--/open:docs-->
     </div>
   </section>
 
@@ -1304,16 +1300,13 @@ h1 span { display: block; }
     "dl.cliWait": "Las versiones para Linux están en camino. En la Mac, usa la app.",
     "dl.extName": "Extensión de navegador",
     "dl.extReq": "Necesita la app de Mac en la misma computadora o, en Linux, la línea de comandos",
-    "dl.extIntro": "Todavía no está en las tiendas de los navegadores, así que la instalas a mano. Todo se lo pide al servicio en segundo plano de Klav; ella no guarda ninguna llave.",
+    "dl.extIntro": "En los navegadores Chromium viene de la Chrome Web Store y se actualiza sola; en Firefox, instalas un archivo que firmó Mozilla. Todo se lo pide al servicio en segundo plano de Klav; ella no guarda ninguna llave.",
     "dl.chrName": "Chrome, Brave, Edge, Arc y Dia",
-    "dl.preview": "· versión preliminar",
-    "dl.chr1": "Descomprime la descarga en una carpeta propia y no la borres: el navegador corre Klav desde ahí.",
-    "dl.chr2": "Abre <code>chrome://extensions</code>, enciende el modo de desarrollador, elige «Cargar descomprimida» y escoge la carpeta.",
-    "dl.chr3": "En la app de Mac, abre «Configurar este Mac» › Navegadores › «Opciones avanzadas» y enciende «Extensión de desarrollo». Con la CLI: <code>klav extension install-host --dev</code>. Después reinicia el navegador.",
-    "dl.chrRisk": "Es una versión preliminar. Mientras Klav no esté en la Chrome Web Store, cualquier extensión sin empaquetar que lleve la llave pública del código de Klav puede hablar con el servicio en segundo plano de Klav, no solo la de Klav. Carga solo extensiones en las que confíes.",
-    "dl.chrBtn": "Descargar para Chromium",
+    "dl.chr1": "Abre Klav en la Chrome Web Store y agrégala a tu navegador. En Edge, antes permite las extensiones de otras tiendas.",
+    "dl.chr2": "En la app de Mac, «Conectar los navegadores». Con la CLI: <code>klav extension install-host</code>. Después reinicia el navegador.",
+    "dl.chrBtn": "Instalar desde Chrome Web Store",
     "dl.ff1": "Abre <code>about:addons</code>, haz clic en el engrane, elige «Instalar complemento desde archivo…» y escoge el <code>.xpi</code>. Mozilla lo firmó, así que se queda instalado.",
-    "dl.ff2": "En la app de Mac, «Conectar los navegadores». Con la CLI: <code>klav extension install-host --browser firefox</code>, o <code>--dev</code> si también cargaste la de Chromium, que conecta Firefox de paso. Después reinicia Firefox.",
+    "dl.ff2": "En la app de Mac, «Conectar los navegadores». Con la CLI: <code>klav extension install-host</code>, que conecta Firefox y tus navegadores Chromium a la vez. Después reinicia Firefox.",
     "dl.ffRisk": "No se actualiza solo hasta que Klav esté en addons.mozilla.org: cada versión nueva la instalas desde aquí.",
     "dl.ffWait": "La versión para Firefox espera la firma de Mozilla.",
     "dl.ffBtn": "Descargar para Firefox",
@@ -1328,7 +1321,7 @@ h1 span { display: block; }
     "dl.srvText": "Cada app entra a un servidor de Klav, y ese servidor solo guarda datos cifrados. <code>docker compose up</code> con SQLite o Postgres, detrás de tu propio TLS. Tu cuenta la creas ahí con la app de Mac o con la línea de comandos. Corre <code>klav-proxy</code> a su lado para tener tu propio Sentinel.",
     "dl.srvBtn": "Leer la guía para alojarlo",
     "dl.srvWait": "La guía se publica con los docs.",
-    "dl.next": "Lo que todavía no sale, como las tiendas de los navegadores, la App Store y el registro abierto en nuestro servidor, está en",
+    "dl.next": "Lo que todavía no sale, como addons.mozilla.org, la App Store y el registro abierto en nuestro servidor, está en",
     "pr.title": "Gratis en tu servidor, siempre. Gratis en el nuestro durante la beta.",
     "pr.lede": "El mismo Klav, el mismo cifrado. Solo cambia quién mantiene el servidor encendido.",
     "pr.selfName": "En tu servidor",
