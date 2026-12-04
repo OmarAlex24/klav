@@ -2873,6 +2873,10 @@ extension SampleEngine {
     private func proxyNow() -> CredentialProxyInfo {
         let hosted = cloudProxyInfo
         if hosted.state == .notUsed {
+            if sandboxScenario == "none" {
+                return CredentialProxyInfo(mode: .none, agentId: nil, agentName: nil, pending: false,
+                                           canShare: false, credentials: [], issuers: [], hosted: hosted)
+            }
             return CredentialProxyInfo(mode: .own, agentId: SandboxSamples.proxy, agentName: "proxy-fly",
                                        pending: sampleProxy.ownPending, canShare: true, credentials: sampleProxy.own,
                                        issuers: sampleIssuers, hosted: hosted)
