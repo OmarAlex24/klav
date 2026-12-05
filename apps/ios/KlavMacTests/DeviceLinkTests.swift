@@ -254,7 +254,8 @@ final class DeviceLinkTests: XCTestCase {
     }
 
     func testThisMacsOwnCodeIsTheOtherDirection() async {
-        let flow = DeviceLinkAddFlow(host: MacModel.sample(engine()))
+        let model = MacModel.sample(engine())
+        let flow = DeviceLinkAddFlow(host: model)
         await flow.inspect(SampleDeviceLinks.slot, pasted: true)
         XCTAssertEqual(flow.step, .start)
         XCTAssertEqual(flow.problem,
