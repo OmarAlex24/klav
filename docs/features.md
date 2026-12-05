@@ -51,7 +51,7 @@ Item kinds: login, card, identity, SSH key, file, one-time code, secure note, AP
 ### One-time codes
 
 - **CLI:** `klav totp <item>`, and `klav item ls --codes`.
-- **Extension:** live codes in the popup and its "Codes" tab, copy with one click, and the code filled on the page after the password. [extension.md §6](extension.md#6-saving-generating-and-one-time-codes)
+- **Extension:** live codes in the popup and its "Codes" tab, copy with one click, the code filled on the page after the password, and codes saved on their own (an Authenticator import) offered and filled on the site they name. [extension.md §6](extension.md#6-saving-generating-and-one-time-codes)
 - **iOS app:** the "Codes" view, codes in AutoFill (iOS 18 or later), and Klav in "Set up codes in" so a site's `otpauth://` link saves its code in Klav. [ios.md, ADR 0035](ios.md#set-up-codes-in-klav-adr-0035)
 - **Mac app:** the live code in the item, and "Code" to copy from the menu bar.
 
