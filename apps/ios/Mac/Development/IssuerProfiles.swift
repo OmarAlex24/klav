@@ -512,7 +512,7 @@ struct IssuerProfilesSheet: View {
                 Text("Remove it as an issuer? Its live sandboxes end and it can no longer start new ones.")
                     .font(.ui(12)).foregroundStyle(Palette.tinta)
                 HStack(spacing: 10) {
-                    SmallAction(title: "Keep it") { removing = false }
+                    SmallAction(title: "issuer.keep") { removing = false }
                     SmallAction(title: "Remove as issuer", destructive: true) { Task { await removeIssuer(row) } }
                 }
             } else {

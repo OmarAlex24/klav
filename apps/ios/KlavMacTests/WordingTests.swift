@@ -64,4 +64,36 @@ final class WordingTests: XCTestCase {
             XCTAssertFalse(spanish.contains("Touch ID"), spanish)
         }
     }
+
+    /// Each key once in the string catalog: JSON readers keep only one of
+    /// two equal keys, so a second «Keep it» with its own Spanish silently
+    /// took the place of the first, or was lost. Read from the catalog
+    /// itself, where `JSONSerialization` would hide the repeat.
+    func testTheCatalogHasEachKeyOnce() throws {
+        let catalog = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Shared/Localizable.xcstrings")
+        let data = try Data(contentsOf: catalog)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let strings = try XCTUnwrap(json?["strings"] as? [String: Any])
+        // The entries of `strings`, each opening on its own line at four
+        // spaces (Xcode's layout); deeper keys have more.
+        let keys = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line -> Substring? in
+            guard line.hasPrefix("    \""), line.hasSuffix("{"),
+                  let colon = line.range(of: "\"", options: .backwards) else { return nil }
+            return line[line.index(line.startIndex, offsetBy: 4)..<colon.upperBound]
+        }
+        let repeated = Dictionary(grouping: keys, by: { $0 }).filter { $0.value.count > 1 }.keys.sorted()
+        XCTAssertEqual(repeated, [], "keys written twice")
+        XCTAssertEqual(keys.count, strings.count, "every entry read once")
+    }
+
+    /// «Keep it» keeps a passkey or the development extension (feminine);
+    /// the issuer sheet keeps «el emisor», with a key of its own.
+    func testKeepItAgreesWithWhatItKeeps() throws {
+        let es = try es()
+        XCTAssertEqual(es.localizedString(forKey: "Keep it", value: "∅", table: nil), "Conservarla")
+        XCTAssertEqual(es.localizedString(forKey: "issuer.keep", value: "∅", table: nil), "Conservarlo")
+        XCTAssertEqual(Bundle(for: MacModel.self).localizedString(forKey: "issuer.keep", value: "∅", table: nil), "Keep it")
+    }
 }
