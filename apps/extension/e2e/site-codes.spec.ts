@@ -1,9 +1,10 @@
 /**
- * «Codes» starts with the page's codes: those of its logins and the codes
- * saved on their own whose issuer names its site (klavd's `suggest`,
- * `codes`), under «On <host>», and nothing up there repeats in the list
- * below. A page without codes shows the tab as before, and a page cannot
- * steer the match with the labels before its own domain.
+ * «All» and «Codes» start with the page's codes: those of its logins and
+ * the codes saved on their own whose issuer names its site (klavd's
+ * `suggest`, `codes`), under «On <host>». In «All» a code on its own gets
+ * «Fill» and its live code like a login; nothing up there repeats its live
+ * code in the list below. A page without codes shows the tab as before, and
+ * a page cannot steer the match with the labels before its own domain.
  */
 import { expect, type Page, test } from "@playwright/test";
 import { type Browser, launch, type Stack, startStack, unlockInBrowser } from "./harness";
@@ -62,12 +63,29 @@ async function popupOn(url: string): Promise<{ page: Page; popup: Page }> {
   return { page, popup };
 }
 
+test("«All» shows the page's login and its code on its own up top, with their live codes, and not again below", async () => {
+  const { page, popup } = await popupOn(at("acme.localhost", "/login"));
+  const here = popup.locator("section", { has: popup.getByRole("heading", { name: "On acme.localhost" }) });
+  // The login first, then the code on its own (issued by «Acme»), each with «Fill» and its live code.
+  await expect(here.locator(".row-title")).toHaveText(["Acme", "Second factor"]);
+  await expect(here.locator(".row-sub")).toHaveText(["ana", "One-time code"]);
+  for (const title of ["Acme", "Second factor"]) {
+    await expect(here.getByRole("group", { name: `One-time code for ${title}` })).toContainText(/^\d{3} \d{3}$/);
+    await expect(here.getByRole("button", { name: `Copy code for ${title}` })).toBeVisible();
+    await expect(here.getByRole("button", { name: `Fill ${title}` })).toBeVisible();
+  }
+  // Below, in «Your vault», they are listed once more, without a second live code.
+  const vault = popup.locator("section", { has: popup.getByRole("heading", { name: "Your vault" }) });
+  await expect(vault.locator(".row-title")).toHaveText(["Acme", "Globex", "Hooli", "Initech", "Second factor"]);
+  for (const title of ["Acme", "Second factor"]) await expect(vault.locator(".row", { hasText: title }).locator(".row-totp")).toHaveCount(0);
+  await expect(vault.locator(".row", { hasText: "Globex" }).locator(".row-totp")).toHaveCount(1);
+  await popup.close();
+  await page.close();
+});
+
 test("«Codes» shows the page's codes first, and not again below", async () => {
   const { page, popup } = await popupOn(at("acme.localhost", "/login"));
-  // «All» as before: the page's login with its code, the code on its own in the list.
   await expect(popup.getByRole("heading", { name: "On acme.localhost" })).toBeVisible();
-  await expect(popup.getByRole("group", { name: "One-time code for Acme" })).toContainText(/^\d{3} \d{3}$/);
-  await expect(popup.locator(".list .row-title").filter({ hasText: "Second factor" })).toHaveCount(1);
 
   await popup.getByRole("tab", { name: "Codes, 5" }).click();
   const top = popup.locator("section", { has: popup.getByRole("heading", { name: "On acme.localhost" }) });
@@ -90,10 +108,11 @@ test("«Codes» shows the page's codes first, and not again below", async () => 
   await expect(below).toBeHidden();
   await expect(popup.getByText("No one-time codes yet.")).toHaveCount(0);
 
-  // Back to «All»: as before.
+  // Back to «All»: the login and the code on its own up top again.
   await popup.getByLabel("Search your vault").fill("");
   await popup.getByRole("tab", { name: "All, 5" }).click();
   await expect(popup.getByRole("button", { name: "Fill Acme" })).toBeVisible();
+  await expect(popup.getByRole("button", { name: "Fill Second factor" })).toBeVisible();
   await expect(popup.locator(".code-row")).toHaveCount(0);
   await popup.close();
   await page.close();
@@ -118,6 +137,9 @@ test("a page that puts the site's name before its own domain gets none of its co
   // (evil.localhost) count, so neither Acme's login nor «Second factor»
   // (issued by «Acme») goes up top.
   const { page, popup } = await popupOn(at("acme.evil.localhost", "/login"));
+  await expect(popup.getByRole("tab", { name: "All, 5" })).toBeVisible();
+  await expect(popup.getByRole("heading", { name: /^On / })).toHaveCount(0);
+  await expect(popup.getByRole("button", { name: /^Fill / })).toHaveCount(0);
   await popup.getByRole("tab", { name: "Codes, 5" }).click();
   await expect(popup.locator(".code-row")).toHaveCount(5);
   await expect(popup.getByRole("heading", { name: /^On / })).toHaveCount(0);

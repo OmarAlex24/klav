@@ -253,6 +253,8 @@ export class InPage {
     const rect = field.getBoundingClientRect();
     if (rect.width < 80 || rect.height < 16) {
       this.hideIcon();
+      // No glyph in a box this small (a digit of a split code), but its menu still opens under it.
+      this.anchor = field;
       return;
     }
     if (this.pausedFor !== undefined) {

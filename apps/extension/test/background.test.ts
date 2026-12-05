@@ -728,3 +728,70 @@ describe("an agent's passkey use (ADR 0020 §9)", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 });
+
+describe("a one-time code saved on its own", () => {
+  const code = { id: "c1", kind: "totp", title: "Acme", location: "Personal/General", totp: true };
+  const empty = { logins: [], codes: [], cards: [], identities: [] };
+  /** klavd: the code names `named` only; its values are only its live code. */
+  const vault = (named: string) => (r: Request): unknown => {
+    if (r.op === "status") return unlocked;
+    if (r.op === "suggest") return new URL(r.url).hostname.endsWith(named) ? { ...empty, host: new URL(r.url).hostname, codes: [code] } : empty;
+    if (r.op === "autofill") return { id: "c1", kind: "totp", title: "Acme", fields: [{ name: "totp", kind: "totp", value: "593612" }] };
+    return null;
+  };
+  const fills = (): Record<string, unknown>[] => toTabs.filter((t) => t.message.type === "fill" || t.message.type === "popup_fill").map((t) => t.message);
+
+  it("is offered on its page's code field, and fills only its code, pressing nothing", async () => {
+    tabUrl.set(20, "https://app.acme.example/login/2fa");
+    daemon = vault("acme.example");
+    // The code field asks: Klav has a code here, so its menu opens.
+    expect(await value({ type: "code_here" }, content(20))).toBe(true);
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "otp" }, content(20));
+    const state = await value<{ suggestions: { codes: unknown[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.codes).toEqual([code]);
+    toTabs.length = 0;
+    await value({ type: "menu_fill", menuId, item: "c1", part: "totp" }, page("menu.html", `#${menuId}`));
+    expect(calls.find((c) => c.op === "autofill")).toMatchObject({ item: "c1", part: "totp", url: "https://app.acme.example/login/2fa" });
+    expect(fills()).toEqual([{ type: "fill", token: menuId, kind: "totp", values: [] }]);
+  });
+
+  it("opens no menu by itself on a code field of a page it does not name", async () => {
+    tabUrl.set(21, "https://acme.evil.example/2fa");
+    daemon = vault("acme.example");
+    expect(await value({ type: "code_here" }, content(21))).toBe(false);
+  });
+
+  it("never goes into a frame of its site inside another site's page", async () => {
+    tabUrl.set(22, "https://shop.example/checkout");
+    daemon = vault("acme.example");
+    const framed = { ...content(22, 4), url: "https://auth.acme.example/2fa" };
+    expect(await value({ type: "code_here" }, framed)).toBe(false);
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "otp" }, framed);
+    const state = await value<{ suggestions: { codes: unknown[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.codes).toEqual([]);
+    toTabs.length = 0;
+    // klavd would give its code for the frame's address: the page on top decides.
+    const reply = await send({ type: "menu_fill", menuId, item: "c1", part: "totp" }, page("menu.html", `#${menuId}`));
+    expect(reply).toMatchObject({ ok: false, error: { code: "denied" } });
+    expect(fills()).toEqual([]);
+  });
+
+  it("goes into a frame of its site inside a page of its site", async () => {
+    tabUrl.set(23, "https://app.acme.example/account");
+    daemon = vault("acme.example");
+    const framed = { ...content(23, 5), url: "https://auth.acme.example/2fa" };
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "otp" }, framed);
+    const state = await value<{ suggestions: { codes: unknown[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.codes).toEqual([code]);
+    toTabs.length = 0;
+    await value({ type: "menu_fill", menuId, item: "c1", part: "totp" }, page("menu.html", `#${menuId}`));
+    expect(fills()).toMatchObject([{ type: "fill", kind: "totp" }]);
+  });
+
+  it("fills from the popup into the active tab: only its code, pressing nothing", async () => {
+    tabUrl.set(3, "https://app.acme.example/login/2fa");
+    daemon = vault("acme.example");
+    expect(await value({ type: "popup_fill", item: "c1" }, page("popup.html"))).toEqual({ filled: 1 });
+    expect(fills()).toEqual([{ type: "popup_fill", doc: "DOC-3", kind: "totp", values: [] }]);
+  });
+});

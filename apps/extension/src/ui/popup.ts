@@ -389,11 +389,15 @@ function parentRow(login: Suggestion, host: string, page: string, open: (id: str
   return itemRow({ id: login.id, title: login.title, sub, site: host, page }, open, fill);
 }
 
-/** A login of the current site: «Rellenar» and, with a code, the live code under it. */
+/**
+ * A login of the current site, or a code saved on its own that names it:
+ * «Rellenar» and, with a code, the live code under it.
+ */
 function hereRow(login: Suggestion, host: string, page: string, open: (id: string) => void): { el: HTMLElement; stop?: () => void; codeId?: string } {
   const fill = h("button", { class: "btn", type: "button", "aria-label": t("fill_item", login.title) }, t("fill"));
   fill.addEventListener("click", () => void fillFromPopup(login.id, fill));
-  const row = itemRow({ id: login.id, title: login.title, sub: login.username ?? login.hint ?? "", site: host, page }, open, fill);
+  const sub = login.username ?? login.hint ?? (login.kind === "totp" ? t("one_time_code") : "");
+  const row = itemRow({ id: login.id, title: login.title, sub, site: host, page }, open, fill);
   if (!login.totp) return { el: row };
   const code = liveCode(login.id, login.title, "s");
   row.classList.add("row-here");
@@ -767,7 +771,7 @@ async function showVault(status: DaemonStatus, query = "", filter: VaultFilter =
     }
   };
 
-  /** The logins of the page in the active tab, above the vault. */
+  /** The logins of the page in the active tab and the codes saved on their own that name it, above the vault. */
   const showHere = async (): Promise<void> => {
     const url = await activeTabUrl().catch(() => undefined);
     if (!url) return;
@@ -789,10 +793,13 @@ async function showVault(status: DaemonStatus, query = "", filter: VaultFilter =
     const codes = [...s.logins.filter((l) => l.totp), ...(s.codes ?? [])];
     pageCodes = s.host && codes.length > 0 ? { host: s.host, page: url, items: codes } : undefined;
     pageCodeIds = new Set(pageCodes?.items.map((c) => c.id));
-    if (s.host && s.logins.length > 0) {
-      context.here = { host: s.host, ids: new Set(s.logins.map((l: Suggestion) => l.id)) };
-      const rows = s.logins.map((l) => hereRow(l, s.host ?? "", url, open));
+    // «All»: the logins first, then the codes on their own, each with «Fill» and its live code.
+    const onPage = [...s.logins, ...(s.codes ?? [])];
+    if (s.host && onPage.length > 0) {
+      context.here = { host: s.host, ids: new Set(onPage.map((l) => l.id)) };
+      const rows = onPage.map((l) => hereRow(l, s.host ?? "", url, open));
       for (const r of rows) if (r.stop) hereStops.push(r.stop);
+      // ⌘C / Ctrl+C: a login's code first, else the first code on its own.
       siteCode = rows.find((r) => r.codeId)?.codeId;
       here.append(h("h2", { class: "label" }, t("on_host", s.host)), h("ul", { class: "list" }, ...rows.map((r) => r.el)));
     }
@@ -801,8 +808,8 @@ async function showVault(status: DaemonStatus, query = "", filter: VaultFilter =
       const host = s.host;
       here.append(h("h2", { class: "label" }, t("group_parent")), h("ul", { class: "list" }, ...s.parent.map((l) => parentRow(l, host, url, open))));
     }
-    // A login of this page shows its code up here, not again in the list;
-    // in «Codes», neither do the codes of the page's section.
+    // A login or a code of this page shows its code up here, not again in
+    // the list; in «Codes», neither do the codes of the page's section.
     const now = context.here?.ids;
     const changed = (a?: Set<string>, b?: Set<string>): boolean => (a?.size ?? 0) !== (b?.size ?? 0) || [...(a ?? [])].some((id) => !b?.has(id));
     if (painted && (changed(had, now) || changed(hadCodes, pageCodeIds))) await refresh();

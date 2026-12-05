@@ -50,8 +50,9 @@ In a new-password field, such as a sign-up or change-password form, Klav's menu 
 ## One-time codes
 
 - After Klav fills a login that has a one-time code, the code field on the next page opens Klav's menu with that login first. Choose it to fill the code.
+- A code saved on its own, such as one imported from Google Authenticator, works on the site its title or issuer names, even with no login for it in Klav: the site's code field opens Klav's menu with it, and choosing it fills the code. A page that only puts the site's name before its own domain, such as `northflank.example.net`, gets none.
 - In a sign-in that Klav followed step by step, the code goes in by itself.
-- In the popup, the login for the current site shows its live code. Click it, or press ⌘C (Ctrl+C) with nothing selected, to copy it.
+- In the popup, the login for the current site and any code saved on its own for it show their live code and "Fill". Click the code, or press ⌘C (Ctrl+C) with nothing selected, to copy it.
 - The "Codes" tab lists every item with a one-time code, those for the current site first. Click a row to copy its code.
 
 ## Passkeys

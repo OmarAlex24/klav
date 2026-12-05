@@ -71,8 +71,8 @@ export type ContentMessage =
   | { type: "username_seen"; username: string }
   /** A page loaded in the top frame: is a save waiting for it? */
   | { type: "save_pending" }
-  /** A one-time code field got the focus: offer the login just filled? */
-  | { type: "recent_login" }
+  /** A one-time code field got the focus: is there a code to offer (the login just filled, or the page's)? */
+  | { type: "code_here" }
   /** A field marked `webauthn`: does the page wait for a passkey in this frame (conditional mediation)? */
   | { type: "passkey_waiting" }
   /** This frame has a sign-in form (`token` names it for a fill). */

@@ -384,14 +384,25 @@ form with only an email is the first step of a sign-in if
 something says so (`identifier`, `login`, `iniciar`…).
 
 - **Frames:** the *content script* runs in every frame; each one
-  fills its own. In a frame, a login is offered and filled only if it
-  matches the frame **and** the top page (the address
-  bar): a sign-in from another subdomain of the same site
-  (`idmsa.apple.com` inside `appleid.apple.com`, for an item for
-  `apple.com`) does; the login of the framed site inside another site's
-  page doesn't. Cards do, because of payment frames.
+  fills its own. In a frame, a login, or a one-time code saved on its
+  own, is offered and filled only if it matches the frame **and** the
+  top page (the address bar): a sign-in from another subdomain of the
+  same site (`idmsa.apple.com` inside `appleid.apple.com`, for an item for
+  `apple.com`) does; the login or code of the framed site inside another
+  site's page doesn't. Cards do, because of payment frames.
 - **Codes in boxes:** 4 to 8 consecutive one-character boxes are a
-  single code; each digit goes into its box.
+  single code; each digit goes into its box. Numeric boxes (`inputmode`,
+  `type=tel` or `number`, a digits `pattern`) always count; plain text
+  boxes (a React OTP input) only when the smallest element holding them
+  holds no other field and its words ask for a code.
+- **Codes in plain text boxes:** a `text` or `tel` box of 4 to 8
+  characters (or with a digits `pattern` such as `[0-9]{6}`) is a code
+  when its own words say so ("code", "PIN", "token", "passcode", "login
+  code"). A box that says nothing at all is a code when it is alone in a
+  container whose words ask for a two-factor or verification code (a
+  heading and a paragraph, as on app.northflank.com). Postal, promo,
+  coupon, gift, referral, country and card codes, search boxes and
+  phone boxes that say so never are.
 - **Shadow DOM:** fields are looked for in open *shadow roots*, and a
   field's form is looked for across its hosts. Closed ones can't
   be seen.
@@ -622,8 +633,14 @@ randomness).
   site check as the password.
 - **In a sign-in in several steps** that Klav was following (§5),
   the code goes in on its own, because the person already picked the login.
-- **In any code field:** the menu first shows the site's logins
-  that have TOTP.
+- **In any code field:** the menu shows the site's logins that have
+  TOTP, then the codes saved on their own that name the page (`codes` in
+  `suggest`, §7 "Codes"), each once. When the page has any of them, the
+  menu opens on its own as the field gets the focus, as after a login,
+  and waits for a click. Picking a code saved on its own fills only its
+  live code (`autofill` with `part: "totp"`; `klavd` checks the title,
+  the issuer or the confirmed URLs again), in one box or a digit per box,
+  and presses nothing. A page with no code for it opens nothing by itself.
 
 ![The code offered after the login](img/extension/codigo-tras-login.png)
 
@@ -643,17 +660,20 @@ Klav's button in the browser's toolbar opens the *popup*:
   rest when the browser is free (100 at most). While the
   *popup* is open it asks for `status` (every 250 ms if `klavd` is syncing,
   otherwise every 3 s) and asks for the list again only if `revision` changed.
-- **On this page:** the logins for the active tab's site, with
-  "Fill". The *background* asks the browser for the address (the same
+- **On this page:** the logins for the active tab's site and, after
+  them, the codes saved on their own that name it (`codes`), each with
+  "Fill"; a code's subtitle is its username or "One-time code". The *background* asks the browser for the address (the same
   `where`/`here` exchange agents use, with `sender.url`), so
   neither the `tabs` permission nor `activeTab` is needed. When filling,
   `klavd` checks the site again and the values go only to the top
   document of that tab: to the form of the field with the focus or, if there is
   none, to the one that best fits the login.
-- **Codes in view:** the row of the site's login shows its live code
-  (Departure Mono, with 30 blocks that go out one per second) and it is copied
-  with a click or with **⌘C** (`Ctrl+C`) if no text is selected. In the
-  list, items with TOTP also show their code. Codes are
+- **Codes in view:** the row of the site's login, or of a code on its
+  own, shows its live code (Departure Mono, with 30 blocks that go out one
+  per second) and it is copied with a click or with **⌘C** (`Ctrl+C`) if
+  no text is selected: a login's code first, else the first code on its
+  own. In the list, items with TOTP also show their code, except those
+  already up there. Codes are
   asked of `klavd` (`totp`) only while their row is visible.
 - **Tabs by kind**, on a discreet line under the search:
   "All", "Logins", "Codes", "Cards", "Notes", "SSH keys", "API
@@ -1249,7 +1269,9 @@ policy in [privacidad.md](privacidad.md).
   *host* and Chromium with the extension in a throwaway profile. Unlocking,
   autofill, frames, saving, generating, codes, the *popup*, the
   clipboard, the tabs by kind and "Codes" (`tipos.spec.ts`), the
-  page's codes above "Codes" (`site-codes.spec.ts`), creating items from the *popup*, agents through MCP, task requests (card,
+  page's codes above "All" and "Codes" (`site-codes.spec.ts`), a code
+  saved on its own for a site with no login, in a plain text box and in
+  one box per digit (`standalone-code.spec.ts`), creating items from the *popup*, agents through MCP, task requests (card,
   "Outside the task" and "End task"), the menu covered by a layer that
   lets the click through or with the host moved (`tapado.spec.ts`), the
   languages and the site icons

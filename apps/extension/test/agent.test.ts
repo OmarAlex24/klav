@@ -3,7 +3,7 @@
 // password or a one-time code only goes into an input fit for it, and the
 // form is sent only if it got the password and sends to the same origin.
 import { beforeEach, describe, expect, it } from "vitest";
-import { agentFill, submitScope } from "../src/content/agent";
+import { agentFill, bestScope, submitScope } from "../src/content/agent";
 import { originOf } from "../src/shared/origin";
 import type { FillValue } from "../src/shared/protocol";
 
@@ -50,6 +50,17 @@ describe("agentFill", () => {
     expect(byId("q").value).toBe("");
     agentFill(document, "totp", code, [{ field: "totp", selector: "#code" }], always);
     expect(byId("code").value).toBe("123456");
+  });
+
+  it("finds the code box for a code saved on its own, not the sign-in form with more fields", () => {
+    const parsed = new DOMParser().parseFromString(`
+      <form id=login action=/session><input id=user autocomplete=username><input id=pass type=password></form>
+      <form id=verify action=/verify><input id=otp type=text maxlength=6 aria-label="Code"></form>`, "text/html");
+    document.body.replaceChildren(...[...parsed.body.childNodes].map((n) => document.importNode(n, true)));
+    expect(bestScope(document, "totp", always)).toBe(byId("verify"));
+    const out = agentFill(document, "totp", [{ name: "totp", kind: "totp", value: "123456" }], [], always);
+    expect(out.filled).toEqual(["totp"]);
+    expect([byId("user").value, byId("pass").value, byId("otp").value]).toEqual(["", "", "123456"]);
   });
 
   it("does not send a form that got no password", () => {

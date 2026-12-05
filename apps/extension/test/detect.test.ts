@@ -151,6 +151,94 @@ describe("detection", () => {
   });
 });
 
+/** Puts `html` in the page. */
+function html(markup: string): void {
+  const parsed = new DOMParser().parseFromString(markup, "text/html");
+  document.body.replaceChildren(...[...parsed.body.childNodes].map((n) => document.importNode(n, true)));
+}
+
+/** Six one-character text boxes (a React OTP input), with `before` in their container. */
+const splitText = (before: string, label = ""): string =>
+  `<div class="otp">${before}<div class="boxes">${[1, 2, 3, 4, 5, 6].map((n) => `<div><input id="b${String(n)}" type="text" maxlength="1"${label ? ` aria-label="${label} ${String(n)}"` : ""}></div>`).join("")}</div><button>Verify</button></div>`;
+
+describe("one-time codes in plain text boxes", () => {
+  it("takes a short text or tel box whose words say code", () => {
+    html(`<form><label for="c">Enter code</label><input id="c" type="text" maxlength="6"></form>
+      <form><input id="t" type="tel" maxlength="6" name="otp_code"></form>
+      <form><input id="pat" type="text" pattern="[0-9]{6}" aria-label="Code"></form>
+      <form><input id="pat2" pattern="\\d{6}" placeholder="Login code"></form>
+      <form><input id="pin" type="text" maxlength="4" name="pin"></form>`);
+    expect(roles("c")).toEqual({ c: "otp" });
+    expect(roles("t")).toEqual({ t: "otp" });
+    expect(roles("pat")).toEqual({ pat: "otp" });
+    expect(roles("pat2")).toEqual({ pat2: "otp" });
+    expect(roles("pin")).toEqual({ pin: "otp" });
+  });
+
+  it("takes «the code we e-mailed you» as the code, not the address", () => {
+    html(`<form><input id="em" type="text" maxlength="6" aria-label="Code sent to your email"></form>`);
+    expect(roles("em")).toEqual({ em: "otp" });
+  });
+
+  it("takes six one-character text boxes as a split code when their container asks for one", () => {
+    html(splitText("<p>Enter the 6-digit code from your authenticator app</p>"));
+    expect(roles("b1")).toEqual({ b1: "otp", b2: "otp", b3: "otp", b4: "otp", b5: "otp", b6: "otp" });
+    // Their own labels are enough («Digit 1»…), in a container that says nothing.
+    html(splitText("", "Digit"));
+    expect(roles("b1")).toEqual({ b1: "otp", b2: "otp", b3: "otp", b4: "otp", b5: "otp", b6: "otp" });
+  });
+
+  it("takes a box of one character with a digit keyboard (`type=tel`) as a digit, never a phone", () => {
+    html(`<form><p>Verification</p>${[1, 2, 3, 4].map((n) => `<input id="t${String(n)}" type="tel" maxlength="1">`).join("")}</form>`);
+    expect(roles("t1")).toEqual({ t1: "otp", t2: "otp", t3: "otp", t4: "otp" });
+  });
+
+  it("takes a lone box that says nothing under words that ask for a two-factor code (app.northflank.com)", () => {
+    // A React page: no form, no label; the prompt is a heading and a paragraph.
+    html(`<header><input id="q" type="search" placeholder="Search docs"></header>
+      <main><div class="card"><h2>Two-factor authentication</h2>
+        <p>Enter the code from your authenticator app to continue.</p>
+        <div class="field"><input id="nf" type="text"></div>
+        <button>Verify</button><a href="/recovery">Use a recovery code</a></div></main>`);
+    expect(roles("nf")).toEqual({ nf: "otp" });
+    // In Spanish too, in a form.
+    html(`<form><h2>Verificación en dos pasos</h2><p>Escribe el código de 6 dígitos de tu app.</p><input id="es" type="text" name="valor"><button>Continuar</button></form>`);
+    expect(roles("es")).toEqual({ es: "otp" });
+  });
+
+  it("does not take a search box, a sign-up or a phone box for a code", () => {
+    html(`<div><h3>Search the help center: two-factor codes</h3><input id="s1" type="search"></div>
+      <div><p>Find a verification code in your history</p><input id="s2" type="text" name="q" placeholder="Search"></div>`);
+    expect(roles("s1")).toEqual({});
+    expect(roles("s2")).toEqual({});
+    html(`<form><h2>Create your account: we will send a verification code</h2><input id="nick" type="text"><input id="pw" type="password"></form>`);
+    expect(roles("nick")).toEqual({ nick: "username", pw: "current-password" });
+    html(`<div><h2>Two-factor authentication</h2><p>We text a code to this phone</p><input id="ph" type="tel" aria-label="Phone number"></div>`);
+    expect(roles("ph")).toEqual({ ph: "tel" });
+  });
+
+  it("does not take a postal, promo or coupon code for a one-time code", () => {
+    html(`<form><input id="zip" type="text" maxlength="5" aria-label="ZIP code"></form>
+      <form><input id="pc" type="text" maxlength="8" placeholder="Postcode"></form>
+      <form><label for="promo">Promo code</label><input id="promo" type="text" maxlength="8"></form>
+      <div><p>Have a coupon? Enter the 6-digit code to verify your discount.</p><input id="coupon" type="text"></div>`);
+    expect(roles("zip")).toEqual({ zip: "postal-code" });
+    expect(roles("pc")).toEqual({ pc: "postal-code" });
+    expect(roles("promo")).toEqual({});
+    expect(roles("coupon")).toEqual({});
+  });
+
+  it("keeps a card's CVV the card's", () => {
+    html(`<form><input id="num" autocomplete="cc-number"><input id="cvv" type="text" maxlength="4" aria-label="Security code"><input id="cvc" type="text" maxlength="3" placeholder="CVC"></form>`);
+    expect(roles("num")).toEqual({ num: "cc-number", cvv: "cc-csc", cvc: "cc-csc" });
+  });
+
+  it("does not take one-character boxes that ask for no code (a word game)", () => {
+    html(`<div><p>Guess the word</p>${[1, 2, 3, 4, 5].map((n) => `<input id="w${String(n)}" type="text" maxlength="1">`).join("")}</div>`);
+    expect(roles("w1")).toEqual({});
+  });
+});
+
 describe("filling", () => {
   it("types the username and password and fires input events", () => {
     load("login-autocomplete.html");
@@ -211,6 +299,30 @@ describe("filling", () => {
     const filled = fillFields("login", [{ name: "totp", kind: "totp", value: "289591" }], fieldsOf(scopeOf(byId("d1"))), always);
     expect(filled).toEqual(["totp"]);
     expect(["d1", "d2", "d3", "d4", "d5", "d6"].map((id) => byId(id).value).join("")).toBe("289591");
+  });
+
+  it("types a code saved on its own into one code box, and nothing else", () => {
+    html(`<form><input id="user" autocomplete="username"><input id="c" type="text" maxlength="6" aria-label="Code"></form>`);
+    const values: FillValue[] = [
+      { name: "account", kind: "username", value: "ana" },
+      { name: "totp", kind: "totp", value: "123456" },
+    ];
+    expect(fillFields("totp", values, fieldsOf(scopeOf(byId("c"))), always)).toEqual(["totp"]);
+    expect(byId("c").value).toBe("123456");
+    expect(byId("user").value).toBe("");
+  });
+
+  it("types a code saved on its own into six one-character text boxes, a digit in each", () => {
+    html(splitText("<p>Enter the 6-digit code from your authenticator app</p>"));
+    const filled = fillFields("totp", [{ name: "totp", kind: "totp", value: "289591" }], fieldsOf(scopeOf(byId("b1"))), always);
+    expect(filled).toEqual(["totp"]);
+    expect(["b1", "b2", "b3", "b4", "b5", "b6"].map((id) => byId(id).value).join("")).toBe("289591");
+  });
+
+  it("types a code saved on its own into the lone box of a two-factor page", () => {
+    html(`<main><h2>Two-factor authentication</h2><p>Enter the code from your authenticator app.</p><div><input id="nf" type="text"></div><button>Verify</button></main>`);
+    expect(fillFields("totp", [{ name: "totp", kind: "totp", value: "593612" }], fieldsOf(scopeOf(byId("nf"))), always)).toEqual(["totp"]);
+    expect(byId("nf").value).toBe("593612");
   });
 
   it("types card expiry dates in the shape each field asks for", () => {

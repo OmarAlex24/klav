@@ -69,7 +69,8 @@ function choice(s: Suggestion, slot: HTMLElement, state: MenuState, part?: "totp
   const button = h(
     "button",
     { class: "choice", type: "button", "data-id": s.id },
-    s.kind === "login" ? siteTile(s.title, state.host, state.page) : siteTile(s.title),
+    // A login or a code of this page: the page's icon.
+    s.kind === "login" || s.kind === "totp" ? siteTile(s.title, state.host, state.page) : siteTile(s.title),
     h("span", { class: "row-main" }, h("span", { class: "row-title" }, s.title), h("span", { class: "row-sub" }, sub)),
     h("span", { class: "kbd choice-enter", "aria-hidden": "true" }, "↵"),
   );
@@ -243,8 +244,10 @@ function showSuggestions(state: MenuState): void {
     body.push(h("h2", { class: "section-title" }, t("group_passkeys")), h("div", { class: "list" }, ...passkeys.map((c) => passkeyChoice(c, slot, state))));
   }
   const otp = state.role === "otp";
-  // Codes first: the login just filled in this tab, then any login with a code.
-  const withCode = otp ? [...(state.recent ? [state.recent] : []), ...(s?.logins ?? []).filter((l) => l.totp && l.id !== state.recent?.id)] : [];
+  // Codes first: the login just filled in this tab, then any login with a
+  // code, then the codes saved on their own that name the page.
+  const offered = otp ? [...(state.recent ? [state.recent] : []), ...(s?.logins ?? []).filter((l) => l.totp), ...(s?.codes ?? [])] : [];
+  const withCode = offered.filter((item, i) => offered.findIndex((o) => o.id === item.id) === i);
   if (withCode.length > 0) {
     body.push(h("h2", { class: "section-title" }, t("one_time_code")), h("div", { class: "list" }, ...withCode.map((item) => choice(item, slot, state, "totp"))));
   } else {
