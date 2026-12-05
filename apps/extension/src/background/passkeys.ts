@@ -80,15 +80,21 @@ export interface AgentArm {
 }
 
 const arms = new Map<number, AgentArm>();
+/** The ID of Klav's frame open in each tab (a passkey call's, or the presence gate's). */
+const shownIn = new Map<number, string>();
 /** Klav's frame opens in a tab: the top card there goes (the same corner). */
 let onShow: (tabId: number) => void = () => undefined;
+/** …and it closed: what waited for it may show. */
+let onHide: (tabId: number) => void = () => undefined;
 
-export function startPasskeys(native: NativeBridge, shown?: (tabId: number) => void): void {
+export function startPasskeys(native: NativeBridge, shown?: (tabId: number) => void, hidden?: (tabId: number) => void): void {
   bridge = native;
   if (shown) onShow = shown;
+  if (hidden) onHide = hidden;
   ext.tabs.onRemoved.addListener((tabId) => {
     for (const p of pending.values()) if (p.tabId === tabId) forget(p.id);
     arms.delete(tabId);
+    shownIn.delete(tabId);
   });
 }
 
@@ -118,7 +124,7 @@ function forget(id: string): Pending | undefined {
   if (!p) return undefined;
   pending.delete(id);
   clearTimeout(p.timer);
-  void toTop(p.tabId, { type: "passkey_hide", id });
+  hideFrame(p.tabId, id);
   return p;
 }
 
@@ -140,8 +146,21 @@ function live(id: string): Pending {
  * cover the frame, and the frame then ignores the clicks as covered (T62).
  */
 async function showFrame(tabId: number, id: string): Promise<void> {
+  shownIn.set(tabId, id);
   onShow(tabId);
   await toTop(tabId, { type: "passkey_show", id });
+}
+
+/**
+ * Closes Klav's frame `id` in `tabId` (also a call that never showed one,
+ * a conditional one). It counts as closed before the tab hears it, so
+ * what waited for it (`onHide`) can show.
+ */
+function hideFrame(tabId: number, id: string): void {
+  const shown = shownIn.get(tabId) === id;
+  if (shown) shownIn.delete(tabId);
+  void toTop(tabId, { type: "passkey_hide", id });
+  if (shown) onHide(tabId);
 }
 
 /** Opens Klav's frame in `tabId` for the presence gate's master password (`presence.ts`). */
@@ -151,17 +170,15 @@ export function showFrameFor(tabId: number, id: string): Promise<void> {
 
 /** Closes a frame [`showFrameFor`] opened. */
 export function hideFrameFor(tabId: number, id: string): void {
-  void toTop(tabId, { type: "passkey_hide", id });
+  hideFrame(tabId, id);
 }
 
-/** Whether Klav's passkey frame is open in `tab` (no top card meanwhile). */
+/**
+ * Whether Klav's frame is open in `tab`, for a passkey or the presence
+ * gate: no top card or save bar meanwhile (the same corner).
+ */
 export function passkeyFrameIn(tabId: number): boolean {
-  for (const p of pending.values()) {
-    if (p.tabId !== tabId) continue;
-    const conditional = p.call.kind === "get" && p.call.conditional === true;
-    if (!conditional || p.chosen !== undefined) return true;
-  }
-  return false;
+  return shownIn.has(tabId);
 }
 
 /** The tab of a call still waiting, whose top frame draws its passkey frame. */
@@ -440,7 +457,7 @@ export function passkeyClosed(id: string): void {
   const p = pending.get(id);
   if (p?.chosen !== undefined) {
     delete p.chosen;
-    void toTop(p.tabId, { type: "passkey_hide", id });
+    hideFrame(p.tabId, id);
     return;
   }
   finish(id, failure("NotAllowedError", "The operation either timed out or was not allowed."));

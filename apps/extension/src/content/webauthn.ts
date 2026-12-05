@@ -104,9 +104,12 @@ ext.runtime.onMessage.addListener((message: ToContent, sender: chrome.runtime.Me
     }
     case "passkey_show":
       if (window.top !== window) return false;
+      // Its host goes last in <html>, past the main content script's (which
+      // makes way, `InPage.pause`): Klav's own surfaces never cover this frame.
       ui ??= new InPage(
         () => undefined,
         () => undefined,
+        true,
       );
       ui.show("passkey", message.id, true);
       return false;

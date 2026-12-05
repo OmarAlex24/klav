@@ -278,6 +278,7 @@ describe("a page that leaves Klav alone", () => {
     const bridge = new InPage(
       () => undefined,
       () => undefined,
+      true,
     );
     try {
       const field = document.getElementById("field") as HTMLInputElement;
@@ -357,6 +358,165 @@ describe("a page that leaves Klav alone", () => {
     ui.show("menu", "m1");
     ui.size("menu", "m1", 172);
     expect(frameOf().getBoundingClientRect().height).toBe(172);
+  });
+});
+
+describe("the passkey frame and the main content script's surfaces, top right both (npmjs.com)", () => {
+  // The password goes in on one step and the next asks for the security key
+  // (a passkey in Klav): the save bar, the card or the menu of the main
+  // content script was still there when the passkey bridge (webauthn.ts)
+  // drew its frame. Klav's own other host then counted as covering the
+  // passkey frame (T62): «The page is covering part of this box».
+  let bridge: InPage;
+  beforeEach(() => {
+    bridge = new InPage(
+      () => undefined,
+      () => undefined,
+      true,
+    );
+  });
+  afterEach(() => {
+    bridge.hide("passkey");
+  });
+
+  const hosts = (): Element[] => [...document.documentElement.children].filter((e) => e.localName === "klav-ui");
+  /** The pages of the frames Klav shows now, in both hosts. */
+  const shown = (): string[] =>
+    created.mock.results
+      .map((r) => r.value as unknown)
+      .filter((el): el is HTMLIFrameElement => el instanceof HTMLIFrameElement && el.isConnected)
+      .map((f) => new URL(f.src).pathname.slice(1))
+      .sort();
+
+  it("with the save bar open, the passkey frame opens alone and counts; the bar comes back when it closes", async () => {
+    ui.show("save", "s1");
+    vi.advanceTimersByTime(450);
+    const main = host();
+    // passkey_show: the bridge hears it, then the main content script.
+    bridge.show("passkey", "p1", true);
+    ui.pause("p1");
+    expect(main.isConnected).toBe(false);
+    expect(hosts()).toHaveLength(1);
+    expect(shown()).toEqual(["passkey.html"]);
+    vi.advanceTimersByTime(450);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    // T62 as before: a node the page names `klav-ui`, after the frame's host, covers it.
+    const fake = document.createElement("klav-ui");
+    fake.setAttribute("style", "position: fixed; inset: 0; pointer-events: none");
+    document.documentElement.append(fake);
+    await settle();
+    expect(bridge.isClear("passkey", "p1")).toBe(false);
+    fake.remove();
+    await settle();
+    expect(bridge.isClear("passkey", "p1")).toBe(false);
+    vi.advanceTimersByTime(350);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    // passkey_hide: the frame goes, and the same save bar shows again.
+    bridge.hide("passkey", "p1");
+    ui.resume("p1");
+    expect(shown()).toEqual(["save.html"]);
+    expect(ui.idOf("save")).toBe("s1");
+    vi.advanceTimersByTime(450);
+    expect(ui.isClear("save", "s1")).toBe(true);
+  });
+
+  it("the card, the menu and the glyph go too; the card and the menu do not come back, the palette does", () => {
+    const field = document.getElementById("field") as HTMLInputElement;
+    ui.showIcon(field);
+    ui.show("menu", "m1");
+    ui.show("card", "c1");
+    ui.show("find", "f1");
+    bridge.show("passkey", "p1", true);
+    ui.pause("p1");
+    expect(hosts()).toHaveLength(1);
+    expect(shown()).toEqual(["passkey.html"]);
+    expect(ui.iconClear()).toBe(false);
+    vi.advanceTimersByTime(450);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    bridge.hide("passkey", "p1");
+    ui.resume("p1");
+    // The background closed the card when the frame opened; the menu opens again from the field.
+    expect(shown()).toEqual(["find.html"]);
+    expect(ui.idOf("find")).toBe("f1");
+  });
+
+  it("a save bar, card or palette asked for while the frame is open waits for it, and a hidden one stays hidden", () => {
+    bridge.show("passkey", "p1", true);
+    ui.pause("p1");
+    ui.show("save", "s1");
+    ui.show("card", "c1");
+    ui.show("find", "f1");
+    expect(hosts()).toHaveLength(1);
+    expect(shown()).toEqual(["passkey.html"]);
+    vi.advanceTimersByTime(450);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    // The background closes the card meanwhile (the person typed, a fill).
+    ui.hide("card", "c1");
+    // Another frame's hide (an older call) does not end this wait.
+    ui.resume("p0");
+    expect(shown()).toEqual(["passkey.html"]);
+    bridge.hide("passkey", "p1");
+    ui.resume("p1");
+    expect(shown()).toEqual(["find.html", "save.html"]);
+    expect(hosts()).toHaveLength(1);
+  });
+
+  it("the field's glyph waits too (under the frame's host it could not be clicked), and a menu does not open", () => {
+    bridge.show("passkey", "p1", true);
+    ui.pause("p1");
+    const field = document.getElementById("field") as HTMLInputElement;
+    ui.showIcon(field);
+    ui.show("menu", "m1");
+    expect(hosts()).toHaveLength(1);
+    expect(shown()).toEqual(["passkey.html"]);
+    vi.advanceTimersByTime(450);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    bridge.hide("passkey", "p1");
+    ui.resume("p1");
+    expect(ui.iconClear()).toBe(true);
+    expect(ui.menuOpen).toBe(false);
+    // The person left the field meanwhile: no glyph after the frame.
+    bridge.show("passkey", "p2", true);
+    ui.pause("p2");
+    ui.hideIcon();
+    bridge.hide("passkey", "p2");
+    ui.resume("p2");
+    expect(ui.iconClear()).toBe(false);
+    expect(hosts()).toHaveLength(0);
+  });
+
+  it("a save bar shown while the frame is open goes before the frame's host, never after it", () => {
+    // A main content script that started after passkey_show (document_idle)
+    // never paused; the background holds its save bar until the frame
+    // closes, but nothing it shows may cover the frame.
+    bridge.show("passkey", "p1", true);
+    const passkeyHost = host();
+    ui.show("save", "s1");
+    expect(hosts()).toHaveLength(2);
+    expect(document.documentElement.lastElementChild).toBe(passkeyHost);
+    vi.advanceTimersByTime(450);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    // The frame's host is after the bar's: the bar counts as covered, not the frame.
+    expect(ui.isClear("save", "s1")).toBe(false);
+    bridge.hide("passkey", "p1");
+    expect(hosts()).toHaveLength(1);
+    vi.advanceTimersByTime(350);
+    expect(ui.isClear("save", "s1")).toBe(true);
+  });
+
+  it("the frame's host goes past a page's own `klav-ui` that was there before it, and the agent notice stays under it", () => {
+    ui.show("notice", "n1");
+    const fake = document.createElement("klav-ui");
+    document.documentElement.append(fake);
+    bridge.show("passkey", "p1", true);
+    ui.pause("p1");
+    expect(ui.idOf("notice")).toBe("n1");
+    expect(document.documentElement.lastElementChild).not.toBe(fake);
+    expect(hosts()).toHaveLength(3);
+    vi.advanceTimersByTime(450);
+    expect(bridge.isClear("passkey", "p1")).toBe(true);
+    // The page's node still covers the main content script's notice (the old rule for a node named `klav-ui`).
+    expect(ui.isClear("notice", "n1")).toBe(false);
   });
 });
 

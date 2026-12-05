@@ -226,6 +226,64 @@ describe("the top card and the passkey frame (same corner)", () => {
   });
 });
 
+describe("the save bar and the passkey frame (same corner)", () => {
+  // npmjs.com: the password goes in, the next page asks for the security
+  // key (a passkey in Klav) as it loads, and the save bar for that password
+  // would show over Klav's passkey frame, which then refused every click.
+  const call = { kind: "get", rp_id: "shop.example", challenge: "A".repeat(22), allow: [] };
+  const saves = (tabId: number) => toTabs.filter((t) => t.tabId === tabId && t.message.type === "show" && t.message.surface === "save");
+  beforeEach(() => {
+    daemon = (r) => {
+      if (r.op === "status") return unlocked;
+      if (r.op === "passkey_candidates") return { rp_id: "shop.example", candidates: [{ item: "i1", title: "Shop", user_name: "ana" }] };
+      return null;
+    };
+  });
+
+  it("waits for the frame to close, then shows in the same document", async () => {
+    tabUrl.set(40, "https://shop.example/login");
+    await value({ type: "submit_seen", username: "ana", password: "MARKER-new" }, content(40));
+    tabUrl.set(40, "https://shop.example/login/2fa");
+    const { pending } = await value<{ pending: string }>({ type: "passkey_request", call, same_origin_as_top: true }, content(40));
+    // The main content script starts (document_idle) after the frame opened.
+    expect(await value({ type: "save_pending" }, content(40))).toBeNull();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(saves(40)).toEqual([]);
+    // The person closes the frame: the bar shows, in the top document that asked.
+    await value({ type: "close", surface: "passkey", id: pending }, page("passkey.html", `#${pending}`));
+    await vi.waitFor(() => {
+      expect(saves(40)).toHaveLength(1);
+    });
+    const hide = toTabs.findIndex((t) => t.tabId === 40 && t.message.type === "passkey_hide" && t.message.id === pending);
+    const show = toTabs.findIndex((t) => t.tabId === 40 && t.message.type === "show" && t.message.surface === "save");
+    expect(hide).toBeGreaterThanOrEqual(0);
+    expect(show).toBeGreaterThan(hide);
+    // The same save the page would have had, and only once.
+    expect(await value({ type: "save_pending" }, content(40))).toBe(saves(40)[0]?.message.id);
+  });
+
+  it("waits for a presence frame too, and is dropped if the tab left the site meanwhile", async () => {
+    const { hideFrameFor, showFrameFor } = await import("../src/background/passkeys");
+    tabUrl.set(41, "https://shop.example/login");
+    await value({ type: "submit_seen", username: "ana", password: "MARKER-new" }, content(41));
+    await showFrameFor(41, "presence-1");
+    expect(await value({ type: "save_pending" }, content(41))).toBeNull();
+    tabUrl.set(41, "https://other.example/");
+    hideFrameFor(41, "presence-1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(saves(41)).toEqual([]);
+    tabUrl.set(41, "https://shop.example/login");
+    expect(await value({ type: "save_pending" }, content(41))).toBeNull();
+  });
+
+  it("shows at once when no frame is open, and a conditional call (no frame) does not hold it", async () => {
+    tabUrl.set(42, "https://shop.example/login");
+    await value({ type: "passkey_request", call: { ...call, conditional: true }, same_origin_as_top: true }, content(42));
+    await value({ type: "submit_seen", username: "ana", password: "MARKER-new" }, content(42));
+    expect(await value({ type: "save_pending" }, content(42))).toEqual(expect.any(String));
+  });
+});
+
 describe("a login of another site, confirmed in the palette", () => {
   it("never goes into a plain http page", async () => {
     tabUrl.set(2, "http://evil.example/login");

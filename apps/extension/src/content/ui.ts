@@ -76,10 +76,20 @@ export class InPage {
   private hostStyle: string | null = null;
   private watcher: MutationObserver | undefined;
   private sampler: ReturnType<typeof setInterval> | undefined;
+  /** The passkey frame this host makes way for (`pause`), and the surfaces and glyph that wait for it to close. */
+  private pausedFor: string | undefined;
+  private readonly waiting = new Map<Surface, string>();
+  private iconWaiting: Element | undefined;
 
   constructor(
     private readonly onIcon: () => void,
     private readonly onBackdrop: (findId: string) => void,
+    /**
+     * The passkey bridge's (`webauthn.ts`): its host goes at the very end
+     * of `<html>`, after Klav's other host too. Any other `InPage` never
+     * puts its host after another `<klav-ui>` (`ensure`, `keepLast`).
+     */
+    private readonly onTop = false,
   ) {}
 
   get menuOpen(): boolean {
@@ -103,7 +113,11 @@ export class InPage {
     style(host, HOST_STYLE);
     this.hostStyle = host.getAttribute("style");
     const root = host.attachShadow({ mode: "closed" });
-    document.documentElement.append(host);
+    // At the end of `<html>`, but never after the passkey bridge's host:
+    // passing it would cover its frame (a script that loaded after the
+    // frame opened, or a save bar asked for just before it).
+    const html = document.documentElement;
+    html.insertBefore(host, this.onTop ? null : html.querySelector(":scope > klav-ui"));
     this.host = host;
     this.root = root;
     this.frames.clear();
@@ -130,7 +144,9 @@ export class InPage {
    * (`webauthn.ts`) draws Klav's passkey frame in a host of its own, and
    * passing it would cover that frame. Klav's hosts keep the order they
    * had; a page that names its node `klav-ui` only gets the old behaviour
-   * (its node counts as covering).
+   * (its node counts as covering). The bridge's host needs none of this:
+   * it shows one frame, in a new host each time, made at the very end
+   * (`ensure`).
    *
    * `moveBefore` (Chromium) moves the host with its frames alive; a plain
    * move would reload them, so without it the host moves only while no
@@ -239,6 +255,10 @@ export class InPage {
       this.hideIcon();
       return;
     }
+    if (this.pausedFor !== undefined) {
+      this.iconWaiting = field;
+      return;
+    }
     const root = this.ensure();
     this.keepLast();
     this.anchor = field;
@@ -292,6 +312,7 @@ export class InPage {
   }
 
   hideIcon(): void {
+    this.iconWaiting = undefined;
     this.icon?.remove();
     this.icon = undefined;
     if (!this.frames.has("menu")) this.anchor = undefined;
@@ -310,9 +331,50 @@ export class InPage {
     this.detach();
   }
 
+  /**
+   * Klav's passkey frame `id` opened in this tab (`passkey_show`; the
+   * presence gate's master password uses it too). The passkey bridge
+   * draws it top right, where the card and the save bar go, in a host of
+   * its own that comes after this one: one of Klav's prompts at a time.
+   * Until it closes (`resume`), what this host would show counts as
+   * covered by it (T62), so it goes, and with nothing left the host
+   * leaves `<html>`. The save bar, the palette and the glyph wait and come
+   * back; so does a card, save bar or palette asked for meanwhile. An open
+   * card does not (the background closes it when the frame opens), nor a
+   * menu, whose fill still arrives (the presence gate asks while it
+   * waits, ADR 0041 §3.2). The agent notice, along the bottom, stays.
+   */
+  pause(id: string): void {
+    this.pausedFor = id;
+    const field = this.icon ? this.anchor : undefined;
+    for (const [surface, f] of [...this.frames]) {
+      if (surface === "notice") continue;
+      this.hide(surface);
+      if (surface === "save" || surface === "find") this.waiting.set(surface, f.id);
+    }
+    this.hideIcon();
+    this.iconWaiting = field;
+  }
+
+  /** The passkey frame `id` closed: what waited for it shows. */
+  resume(id: string): void {
+    if (this.pausedFor !== id) return;
+    this.pausedFor = undefined;
+    const waiting = [...this.waiting];
+    const field = this.iconWaiting;
+    this.waiting.clear();
+    this.iconWaiting = undefined;
+    for (const [surface, shownId] of waiting) this.show(surface, shownId);
+    if (field?.isConnected) this.showIcon(field);
+  }
+
   /** Opens a surface (an extension page in a frame); `focus` gives it the keyboard; `tall`: the menu has the generator. */
   show(surface: Surface, id: string, focus = false, tall = false): void {
     if (this.frames.get(surface)?.id === id) return;
+    if (this.pausedFor !== undefined && surface !== "notice") {
+      if (surface !== "menu") this.waiting.set(surface, id);
+      return;
+    }
     this.hide(surface);
     const root = this.ensure();
     this.keepLast();
@@ -391,6 +453,8 @@ export class InPage {
 
   /** Closes a surface (only if it is still the one with `id`, when given). */
   hide(surface: Surface, id?: string): void {
+    const later = this.waiting.get(surface);
+    if (later !== undefined && (id === undefined || later === id)) this.waiting.delete(surface);
     const f = this.frames.get(surface);
     if (!f || (id !== undefined && f.id !== id)) return;
     f.el.remove();
@@ -402,8 +466,11 @@ export class InPage {
     this.dropIfEmpty();
   }
 
-  /** Removes the field's glyph and menu (the page navigated, or the field went away). */
+  /** Removes the field's glyph and menu (the page navigated): nothing waits for a passkey frame any more. */
   reset(): void {
+    this.pausedFor = undefined;
+    this.waiting.clear();
+    this.iconWaiting = undefined;
     this.hide("menu");
     this.hideIcon();
     this.anchor = undefined;
