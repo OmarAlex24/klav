@@ -461,7 +461,12 @@ Only a later element in `<html>` (or
 screen) or `<html>` itself with opacity, filters, transforms
 or clipping can paint above it. A layer with `pointer-events: none` lets the click through to the frame
 and `elementFromPoint` doesn't see it; that is why the rule is about structure, not about
-what is under the pointer. The frame counts as seen if:
+what is under the pointer. Klav has two such hosts in a top frame: the main
+*content script*'s (menu, card, palette, save bar, notice) and the passkey
+bridge's (§13), which goes after it. The main one never puts itself after
+the bridge's, and makes way while the passkey frame is open (§13), so Klav
+never counts as covering its own frame; a node the page names `klav-ui`
+still counts like any other. The frame counts as seen if:
 
 - it has been open for 400 ms;
 - the host is still the last visible child of `<html>`, with no
@@ -1400,11 +1405,18 @@ since it is what draws the frame):
   master password is typed in Klav's frame, never in the page.
   Inside the verification window (§7, Settings) it asks for neither of
   the two: the click is enough.
-- **The sign-in card** ("Sign in as…") takes up the same corner
-  and another *script* draws it. When the frame opens, the *background* closes it,
+- **The sign-in card** ("Sign in as…") and **the save bar** take up the same corner
+  and another *script* draws them. When the frame opens (also for the presence gate's
+  master password), the *background* closes the card,
   without dismissing it for the site, and doesn't offer it again in that
-  tab while the frame is open. Otherwise, the card could cover the
-  frame, and the frame ignored clicks as covered (T62).
+  tab while the frame is open. The main *content script* hears `passkey_show` too:
+  its surfaces and the field's glyph go, and its host leaves `<html>`; the
+  save bar and the palette come back when the frame closes, and any card, save bar or
+  palette asked for meanwhile waits for it. A save bar asked for by a page that
+  loaded after the frame opened (a sign-in, then its security key on the next
+  page) waits in the *background* and shows when the frame closes, if the tab
+  is still on that site. Otherwise these could cover the frame, and the frame
+  ignored clicks as covered (T62).
 - **Always:** "Use another device", which hands the call back to the
   browser (its passkeys, a phone or a key).
 - **Closing the frame:** the page gets `NotAllowedError`.

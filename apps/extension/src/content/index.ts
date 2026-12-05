@@ -601,6 +601,17 @@ ext.runtime.onMessage.addListener(
       case "agent_notice":
         if (window.top === window) ui.show("notice", message.noticeId);
         return false;
+      case "passkey_show":
+        // The passkey bridge (`webauthn.ts`) draws Klav's passkey frame in
+        // this frame, top right: what this script shows makes way (T62).
+        if (window.top === window) ui.pause(message.id);
+        return false;
+      case "passkey_hide":
+        // What waited shows again. A save bar this script asked for while
+        // the frame was open (also before this script heard of it) comes
+        // from the background once it closed (`save_pending`).
+        if (window.top === window) ui.resume(message.id);
+        return false;
       case "agent_fill": {
         if (window.top !== window || message.doc !== DOC) return false;
         const { filled, scope, passwordFilled } = agentFill(document, message.kind, message.values, message.selectors);

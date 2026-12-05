@@ -142,6 +142,68 @@ test("a wrong master password does not sign, and closing the frame is NotAllowed
   await page.close();
 });
 
+test("the save bar for a password just sent makes way for Klav's passkey frame, which takes the click, and comes back (npmjs.com)", async () => {
+  // A sign-in sends the password, and its next step asks for the passkey:
+  // the bar and the frame share the top right corner. With the bar still
+  // there, the frame said «The page is covering part of this box».
+  const page = await browser.context.newPage();
+  try {
+    await page.goto(rp.url("/passkeys"));
+    const before = rp.signedIn.length;
+    await page.locator("#username").fill("ana");
+    await page.locator("#password").fill("a password from step one");
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    await frameOf(page, "/save.html");
+    await page.getByRole("button", { name: "Entrar con passkey" }).click();
+    const frame = await passkeyFrame(page);
+    // Alone in its corner: the bar went, and with it the main content script's host.
+    await expect.poll(() => page.frames().some((f) => f.url().includes("/save.html"))).toBe(false);
+    await expect.poll(() => page.locator("klav-ui").count()).toBe(1);
+    await unlockIfLocked(frame);
+    await waitArmed(page);
+    await clickIn(frame.getByRole("button", { name: /Sitio RP/ }));
+    // Signing asks the page side first (`clear`): covered, nothing would be signed.
+    await confirmWithPassword(frame);
+    await expect(page.locator("#out")).toHaveText("dentro como ana");
+    expect(rp.failures).toEqual([]);
+    expect(rp.signedIn).toHaveLength(before + 1);
+    // The frame closed with the call: the bar is back, the same save.
+    await frameGone(page);
+    await frameOf(page, "/save.html");
+  } finally {
+    await page.close();
+  }
+});
+
+test("a save bar asked for while Klav's passkey frame is open waits for it, and the frame takes the click", async () => {
+  // The other order: the bar came after the frame (its host after the
+  // frame's), and the frame refused the click as covered.
+  const page = await browser.context.newPage();
+  try {
+    await page.goto(rp.url("/passkeys"));
+    const before = rp.signedIn.length;
+    await page.getByRole("button", { name: "Entrar con passkey" }).click();
+    const frame = await passkeyFrame(page);
+    await page.locator("#username").fill("ana");
+    await page.locator("#password").fill("a password from step one");
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    // The bar is asked for 1.5 s after the form went: it waits.
+    await page.waitForTimeout(2000);
+    expect(page.frames().some((f) => f.url().includes("/save.html"))).toBe(false);
+    expect(await page.locator("klav-ui").count()).toBe(1);
+    await unlockIfLocked(frame);
+    await waitArmed(page);
+    await clickIn(frame.getByRole("button", { name: /Sitio RP/ }));
+    await confirmWithPassword(frame);
+    await expect(page.locator("#out")).toHaveText("dentro como ana");
+    expect(rp.signedIn).toHaveLength(before + 1);
+    await frameGone(page);
+    await frameOf(page, "/save.html");
+  } finally {
+    await page.close();
+  }
+});
+
 test("what Klav does not take goes to the browser's own authenticator", async () => {
   const page = await browser.context.newPage();
   await page.goto(rp.url("/passkeys"));

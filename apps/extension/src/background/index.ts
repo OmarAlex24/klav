@@ -57,9 +57,15 @@ import { GUARDED_IN_MENU, mayCall, pageOf } from "./surfaces";
 const bridge = new NativeBridge();
 startAgents(bridge);
 startClipboard();
-startPasskeys(bridge, (tabId) => {
-  closeCardsOf(tabId, false);
-});
+startPasskeys(
+  bridge,
+  (tabId) => {
+    closeCardsOf(tabId, false);
+  },
+  (tabId) => {
+    void saveAfterPasskey(tabId).catch(() => undefined);
+  },
+);
 startPresence(showFrameFor, hideFrameFor);
 
 /**
@@ -451,6 +457,29 @@ async function popupFill(item: string, fromParent = false): Promise<{ filled: nu
   return { filled: result.filled.length };
 }
 
+/**
+ * Tabs whose top document asked for its save bar while Klav's passkey
+ * frame was open there (`save_pending`): a sign-in, then its security key
+ * or passkey on the next page. The bar and the frame share a corner, and
+ * the bar drawn over the frame would make it ignore every click (T62), so
+ * the bar shows once the frame closes.
+ */
+const savesWaiting = new Set<number>();
+
+/** Klav's passkey frame closed in `tabId`: the save bar that waited for it shows, if the tab is still on that site. */
+async function saveAfterPasskey(tabId: number): Promise<void> {
+  if (!savesWaiting.delete(tabId)) return;
+  const here = await whereIs(tabId);
+  const id = await pendingFor(tabId, here.url);
+  if (id === undefined) return;
+  // Another frame opened meanwhile: wait for that one.
+  if (passkeyFrameIn(tabId)) {
+    savesWaiting.add(tabId);
+    return;
+  }
+  await toFrame({ tabId, frameId: 0, documentId: here.documentId }, { type: "show", surface: "save", id });
+}
+
 /** Opens the palette in the top frame, to fill `target`'s frame. */
 async function openFind(target: Target): Promise<void> {
   for (const [id, f] of finds) if (f.tabId === target.tabId || Date.now() - f.opened > TTL_MS) finds.delete(id);
@@ -810,7 +839,16 @@ function handleContent(message: ContentMessage, sender: chrome.runtime.MessageSe
       return null;
     case "save_pending":
       // Only the top document of the same site the login was sent from.
-      return sender.frameId === 0 ? pendingFor(tabId, frame.url).then((id) => id ?? null) : null;
+      if (sender.frameId !== 0) return null;
+      return pendingFor(tabId, frame.url).then((id) => {
+        if (id === undefined) return null;
+        // Klav's passkey frame is open in that corner: the bar waits for it.
+        if (passkeyFrameIn(tabId)) {
+          savesWaiting.add(tabId);
+          return null;
+        }
+        return id;
+      });
     case "here":
       onHere(message.nonce, message.doc, sender);
       return null;
@@ -860,6 +898,7 @@ ext.tabs.onRemoved.addListener((tabId) => {
   }
   for (const key of dismissed) if (key.startsWith(`${String(tabId)}|`)) dismissed.delete(key);
   recent.delete(tabId);
+  savesWaiting.delete(tabId);
   endFlow(tabId);
   presenceTabGone(tabId);
   // A login waiting to be saved goes with its tab.
