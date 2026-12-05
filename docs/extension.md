@@ -135,7 +135,10 @@ order with the length, followed by UTF-8 JSON.
    `klavd`, doesn't connect to it and reads only the `id` from the request. Without that
    response, the browser would only see that the port closed. The extension
    treats it as a missing *host* (`host_missing`): the *popup* and the
-   import page say which command to run.
+   import page say how to connect the browser, first from the Mac app
+   (This Mac › Browsers › "Connect the browsers", plus "Development
+   extension" for the development build) and then, on Linux or from a
+   terminal, which command to run.
 3. `klavd` checks the peer's UID on its socket (T32).
 
 ### Allowed operations

@@ -287,8 +287,19 @@
   "unavailable_title": {
     "message": "Klav no responde"
   },
-  "unavailable_install": {
-    "message": "Instala Klav en este equipo y, en una terminal, ejecuta:"
+  "unavailable_mac": {
+    "message": "En Mac: abre la app de Klav → Este Mac → Navegadores, marca este navegador y pulsa «Conectar los navegadores»."
+  },
+  "unavailable_mac_dev": {
+    "message": "En Mac: abre la app de Klav → Este Mac → Navegadores, activa «Extensión de desarrollo» en «Opciones avanzadas», marca este navegador y pulsa «Conectar los navegadores».",
+    "description": "For the development build, loaded unpacked. The names are the Mac app's."
+  },
+  "unavailable_get_klav": {
+    "message": "¿Aún no tienes Klav? Instálalo primero desde $1.",
+    "description": "$1: a link that reads klav.dev."
+  },
+  "unavailable_terminal": {
+    "message": "En Linux o desde la terminal:"
   },
   "unavailable_restart": {
     "message": "Después cierra y vuelve a abrir el navegador."

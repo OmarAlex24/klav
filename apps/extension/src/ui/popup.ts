@@ -5,7 +5,7 @@
  * they are on screen.
  */
 import { animate, band, ditherCanvas, keyhole, mask } from "../shared/dither";
-import { ext, installCommand } from "../shared/ext";
+import { ext } from "../shared/ext";
 import { formatNumber, locale, localizePage, type MessageKey, plural, t } from "../shared/i18n";
 import { ask, daemon, type PageMessage } from "../shared/messages";
 import {
@@ -28,7 +28,7 @@ import { gated, passwordDialog, presence } from "./presence";
 import { decodeValue, environmentSections, environmentSub, newEnvironmentEdit, newEnvironmentForm } from "./environments";
 import { watchApprovals } from "./approvals";
 import { clear, h } from "./dom";
-import { blocks, glyph, icon, iconButton, kindIcon, spaced } from "./kit";
+import { blocks, glyph, hostSetup, icon, iconButton, kindIcon, spaced } from "./kit";
 import { settingChanged, siteTile } from "./siteicon";
 import { errorText, fieldName, kindName } from "./strings";
 import { filterLabel, ofKind, tabs, type VaultFilter } from "./filters";
@@ -99,13 +99,7 @@ function showUnavailable(error: DaemonError): void {
       h("h1", { class: "title" }, t("unavailable_title")),
       h("p", { class: "lede" }, errorText(error.code, error.message)),
       error.code === "host_missing"
-        ? h(
-            "div",
-            { class: "steps" },
-            h("p", {}, t("unavailable_install")),
-            h("code", { class: "command" }, installCommand()),
-            h("p", { class: "sub" }, t("unavailable_restart")),
-          )
+        ? hostSetup()
         : h("button", { class: "btn", type: "button", onclick: () => void start() }, t("retry")),
     ),
   );

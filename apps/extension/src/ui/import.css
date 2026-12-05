@@ -81,11 +81,8 @@ body { min-height: 100vh; }
 }
 
 /* Klav can't be reached from this build: the command to run (as in the popup). */
-.imp-install { display: flex; flex-direction: column; gap: 10px; max-width: 62ch; font-size: 14px; }
-.imp-command {
-  display: block; padding: 12px 14px; border: 1px solid var(--linea); background: var(--niebla);
-  font: 400 13px/1.5 var(--mono); color: var(--tinta); user-select: all; overflow-wrap: anywhere;
-}
+.imp .host-setup { gap: 10px; max-width: 62ch; font-size: 14px; }
+.imp .command { padding: 12px 14px; font-size: 13px; line-height: 1.5; }
 
 .imp-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .imp-actions .btn-primary { height: 40px; padding: 0 18px; }
