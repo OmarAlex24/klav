@@ -287,8 +287,9 @@ export interface Suggestions {
   parent?: Suggestion[];
   /**
    * One-time codes saved on their own (kind `totp`) whose issuer, title or
-   * URLs name the page: the top of the popup's «Codes», to copy, never to
-   * fill. An older klavd leaves it out: none.
+   * URLs name the page: the top of the popup's «Codes». `autofill` fills the
+   * live code where that evidence matches, or where the person explicitly
+   * picks it. An older klavd leaves it out: none.
    */
   codes?: Suggestion[];
   cards: Suggestion[];
@@ -828,7 +829,7 @@ export type Request =
   /** `password`: the presence gate's (ADR 0041), after a `presence_required`; ignored without the gate. */
   | { op: "view"; query: string; reveal: boolean; password?: string }
   | { op: "suggest"; url: string }
-  /** `chosen`: the person picked a login of the `parent` group (ADR 0025 §2). */
+  /** `chosen`: the person picked a login of the `parent` group (ADR 0025 §2), or a standalone code this page's evidence does not name. */
   | { op: "autofill"; item: string; url: string; part?: "all" | "totp" | "pending"; chosen?: boolean; password?: string }
   | { op: "totp"; query: string; field?: string; password?: string }
   /**

@@ -10,8 +10,9 @@
 //! ([`Unlocked::autofill`] with `chosen`). Cards and identities have no
 //! URL: they are offered on any fillable page and only filled when the
 //! person picks them. One-time codes saved on their own (kind `totp`) are
-//! listed in [`Suggestions::codes`] when they name the page, for the
-//! person to copy: they never fill.
+//! listed in [`Suggestions::codes`] when they name the page, and fill a
+//! code field after that evidence matches or the person explicitly picks
+//! one there.
 
 use klav_core::model::item::{FieldKind, FieldValue, ItemKind};
 use klav_core::model::{Item, SecretValue};
@@ -75,8 +76,8 @@ pub struct Suggestions {
     /// from Google Authenticator) that name the page: their issuer or
     /// title names its site ([`code_names_page`]), or one of their
     /// confirmed URLs matches it. The popup shows them, with the codes of
-    /// `logins`, at the top of «Codes». Metadata only; never filled.
-    /// Absent from an older klavd: none.
+    /// `logins`, at the top of «Codes». Metadata only; `autofill` computes
+    /// a code when the person picks one. Absent from an older klavd: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codes: Vec<Suggestion>,
     /// Payment cards.
@@ -149,8 +150,10 @@ fn expiry(value: &str) -> String {
 /// labels, since the page chooses the rest), or one of the URLs the person
 /// confirmed matches the page, by the rule of logins (a site an agent
 /// added waits for the person, ADR 0030 §7). The issuer is read only when
-/// the title and URLs say no, since it takes opening the item. A hint for
-/// the person, who copies the code: it never fills anything.
+/// the title and URLs say no, since it takes opening the item. For a code
+/// with no confirmed URLs this is also the evidence [`Unlocked::autofill`]
+/// uses before filling it; the person's explicit pick (`chosen`) is the
+/// other path.
 fn code_names_page(
     url: &str,
     host: &str,
@@ -294,7 +297,11 @@ impl Unlocked {
     /// cards and identities only need a fillable page. A login saved for a
     /// subdomain of the page ([`HostRelation::Parent`]) is filled only when
     /// `chosen`: the person picked it in the menu or the popup, in its own
-    /// group (ADR 0025 §2). Nothing filled without the person sets it.
+    /// group (ADR 0025 §2). A standalone one-time code with confirmed URLs
+    /// follows that same rule; without confirmed URLs it fills where its
+    /// title or issuer names the page, or where the person explicitly picked
+    /// it (`chosen`). It always yields the live code, never the seed. A
+    /// caller sets `chosen` only for a pick the person made.
     pub fn autofill(
         &self,
         id: &str,
@@ -310,17 +317,19 @@ impl Unlocked {
                 "autofill takes an item ID, not a title".into(),
             ));
         }
+        let confirmed_allows =
+            |confirmed_urls: &[String]| match site::url_relation(url, confirmed_urls) {
+                Some(HostRelation::Parent) => chosen,
+                Some(_) => true,
+                None => false,
+            };
+        let mut opened = None;
         match summary.kind {
             ItemKind::Login => {
                 // Only the sites the person confirmed (ADR 0030 §7), on the
                 // port an item URL names, and a parent only when they picked
                 // it (ADR 0025 §2).
-                let allowed = match site::url_relation(url, &summary.confirmed_urls) {
-                    Some(HostRelation::Parent) => chosen,
-                    Some(_) => true,
-                    None => false,
-                };
-                if !allowed {
+                if !confirmed_allows(&summary.confirmed_urls) {
                     if site::url_matches(url, &summary.pending_urls) {
                         return Err(ClientError::Denied(format!(
                             "{host} was added to {} by an agent and you have not confirmed it: confirm it on the item first",
@@ -333,6 +342,49 @@ impl Unlocked {
                     )));
                 }
             }
+            ItemKind::Totp => {
+                // With pinned sites, they govern exactly as a login's do.
+                // Without them (the common Authenticator import), the title
+                // or issuer must name the page, unless the person explicitly
+                // picked the code there (`chosen`). Opening it once here both
+                // reads the issuer when the lazy check needs it and supplies
+                // the values below.
+                let allowed = if summary.confirmed_urls.is_empty() {
+                    chosen || {
+                        let item = self.open_item(loc)?;
+                        let matches = code_names_page(
+                            url,
+                            &host,
+                            &summary.title,
+                            &summary.confirmed_urls,
+                            || code_issuer(&item),
+                        );
+                        opened = Some(item);
+                        matches
+                    }
+                } else {
+                    confirmed_allows(&summary.confirmed_urls)
+                };
+                if !allowed {
+                    if site::url_matches(url, &summary.pending_urls) {
+                        return Err(ClientError::Denied(format!(
+                            "{host} was added to {} by an agent and you have not confirmed it: confirm it on the item first",
+                            summary.title
+                        )));
+                    }
+                    return Err(ClientError::Denied(if summary.confirmed_urls.is_empty() {
+                        format!(
+                            "{host} does not match the one-time code {}: Klav does not fill it (phishing protection)",
+                            summary.title
+                        )
+                    } else {
+                        format!(
+                            "{} is not one of the addresses of {}: Klav does not fill it (phishing protection)",
+                            host, summary.title
+                        )
+                    }));
+                }
+            }
             ItemKind::Card | ItemKind::Identity => {}
             other => {
                 return Err(ClientError::Invalid(format!(
@@ -340,7 +392,10 @@ impl Unlocked {
                 )));
             }
         }
-        let item = self.open_item(loc)?;
+        let item = match opened {
+            Some(item) => item,
+            None => self.open_item(loc)?,
+        };
         let pending = match part {
             FillPart::Pending => Some(self.pending_of(loc, &item).ok_or_else(|| {
                 ClientError::NotFound(format!("a pending password in {}", summary.title))
@@ -361,6 +416,10 @@ impl Unlocked {
                         )
                     }
                     ItemKind::Card => ["cardholder", "number", "expiry", "cvv"].contains(&f.name()),
+                    ItemKind::Totp => {
+                        f.kind() == FieldKind::Totp
+                            || (!matches!(f.kind(), FieldKind::File) && !f.kind().is_secret())
+                    }
                     _ => !matches!(f.kind(), FieldKind::File) && !f.kind().is_secret(),
                 },
                 FillPart::Totp => f.kind() == FieldKind::Totp,
@@ -386,7 +445,9 @@ impl Unlocked {
                 value: SecretText::from(&value),
             });
         }
-        if part == FillPart::Totp && fields.is_empty() {
+        if (part == FillPart::Totp || summary.kind == ItemKind::Totp)
+            && !fields.iter().any(|f| f.kind == FieldKind::Totp)
+        {
             return Err(ClientError::NotFound(format!(
                 "a one-time password in {}",
                 summary.title

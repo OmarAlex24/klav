@@ -46,6 +46,37 @@ async fn account(server: &ServerProcess, home: &Home) {
     unlocked.add_item(vault, project, &item).await.expect("add");
 }
 
+/// An account with one standalone one-time code, «Northflank»; returns its
+/// item ID (what `autofill` requires).
+async fn totp_account(server: &ServerProcess, home: &Home) -> String {
+    let (mut unlocked, _kit) = signup(
+        home,
+        SignupRequest {
+            server: server.url.clone(),
+            email: "ana@example.com".into(),
+            password: MasterPassword::new(PASSWORD),
+            device_name: "laptop".into(),
+            device_kind: klav_proto::auth::DeviceKind::Cli,
+            invite: None,
+        },
+    )
+    .await
+    .expect("sign-up");
+    let vault = unlocked.vaults()[0].id;
+    let project = unlocked.projects(Some(vault))[0].id;
+    let mut item = Item::from_template(ItemKind::Totp, "Northflank").expect("template");
+    item.field_mut("totp")
+        .expect("totp")
+        .set_value("JBSWY3DPEHPK3PXP")
+        .expect("set");
+    unlocked
+        .add_item(vault, project, &item)
+        .await
+        .expect("add")
+        .item
+        .to_string()
+}
+
 struct Daemon {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<Result<(), String>>,
@@ -406,4 +437,57 @@ async fn a_socket_renamed_and_replaced_stops_klavd() {
     // It leaves the other socket alone.
     assert!(socket.exists());
     drop(relay);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofill_of_a_standalone_code_stays_behind_the_presence_window() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = Home::at(dir.path().join("home"));
+    let item = totp_account(&server, &home).await;
+    let _klavd = daemon(&home).await;
+    let c = conn(&home).await;
+    unlock(&c).await;
+    presence_window(&c, Some(Window::Always), None).await;
+
+    let request = |password: Option<&str>| Request::Autofill {
+        item: item.clone(),
+        url: "https://app.northflank.com/login".into(),
+        part: klav_client::fill::FillPart::All,
+        chosen: false,
+        password: password.map(SecretText::new),
+    };
+    let err = call::<Value>(&c, request(None))
+        .await
+        .expect_err("the value asks first");
+    assert_eq!(err.code, ErrorCode::PresenceRequired);
+    assert_eq!(
+        err.presence.expect("payload").value,
+        Some(AskValue {
+            kind: AskValueKind::Fill,
+            title: Some("Northflank".into()),
+            count: None,
+        })
+    );
+
+    let (filled, _) = call::<Value>(&c, request(Some(PASSWORD)))
+        .await
+        .expect("the verified request fills");
+    assert_eq!(filled["kind"], "totp");
+    assert_eq!(filled["fields"][0]["kind"], "totp");
+    let code = filled["fields"][0]["value"].as_str().expect("code");
+    assert!(
+        code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+        "not a six-digit code"
+    );
+    let wire = serde_json::to_string(&filled).expect("serialize");
+    assert!(!wire.contains("JBSWY3DPEHPK3PXP"));
+    assert!(!wire.contains("otpauth"));
+
+    // Always means every fill asks again, exactly as any other value of the
+    // window row; the new item kind did not open a side path.
+    let err = call::<Value>(&c, request(None))
+        .await
+        .expect_err("the next fill asks again");
+    assert_eq!(err.code, ErrorCode::PresenceRequired);
 }

@@ -155,7 +155,7 @@ The *host* only lets these `klavd` operations through; the others answer
 | `status`, `unlock`, `lock`, `sync` | State and unlocking (Touch ID, or `password`) |
 | `vaults`, `projects`, `list`, `view` | *Popup*: search and view items |
 | `suggest` | What to offer on a page (metadata only): `logins` in `relation` order and, separately, `parent` with its `site` (§4), and `codes`, the codes on their own that name the page's domain (§7, "Codes") |
-| `autofill` | An item's values for a page; `klavd` checks the site. A `parent` login only with `chosen: true` (§4) |
+| `autofill` | An item's values for a page; `klavd` checks the site. A `parent` login only with `chosen: true` (§4). A standalone code with confirmed URLs follows the login rule; without them, its title or issuer must name the page unless the person explicitly picks it there |
 | `totp` | Copy the code from the *popup* |
 | `create`, `edit` | Save or update a login from the save bar, and create an item by hand from the *popup* ("New item", §7); never with `allow_duplicate` |
 | `generator_record`, `generator_history`, `generated_value`, `generator_delete` | The generator: save each password before filling it, and its history (ADR 0022 §2) |
@@ -693,8 +693,9 @@ Klav's button in the browser's toolbar opens the *popup*:
   hides the name: "Amazon" doesn't show on `www.amazon.co.uk`. It fails toward
   not showing. It is different from the iPhone's rule
   (`site::issuer_names_site`, ADR 0035 §3), which compares with the sites the
-  person saved and accepts any label. It is a hint for copying
-  the code, never a fill.
+  person saved and accepts any label. For a standalone code with no
+  confirmed URLs, the same match is also the evidence `autofill` checks
+  before filling the live code; it never fills by itself.
   What shows at the top isn't repeated below, as in "All"; if everything is
   at the top, the list below isn't drawn. Logins saved for a
   subdomain (`parent`, ADR 0025) don't move up: as in "All", their code
