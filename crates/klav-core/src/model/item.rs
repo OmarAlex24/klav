@@ -323,7 +323,7 @@ impl Field {
         Self::with_id(FieldId::generate(), name, label, kind, value)
     }
 
-    fn with_id(
+    pub(crate) fn with_id(
         id: FieldId,
         name: &str,
         label: &str,
@@ -449,6 +449,9 @@ pub struct Overview {
     pub kind: ItemKind,
     /// Title (also the item name in `klav://` references).
     pub title: String,
+    /// Expiry of a temporary item (Unix milliseconds); absent when permanent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
     /// First `username` field, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
@@ -473,6 +476,7 @@ pub struct Item {
     id: ItemId,
     kind: ItemKind,
     title: String,
+    expires_at_ms: Option<i64>,
     tags: Vec<String>,
     urls: Vec<String>,
     fields: Vec<Field>,
@@ -582,6 +586,8 @@ struct RawGenerated {
 struct RawDetails {
     v: u32,
     kind: ItemKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at_ms: Option<i64>,
     #[serde(default)]
     fields: Vec<RawField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -675,6 +681,7 @@ impl Item {
             id: ItemId::generate(),
             kind,
             title: title.to_string(),
+            expires_at_ms: None,
             tags: Vec::new(),
             urls: Vec::new(),
             fields: Vec::new(),
@@ -723,6 +730,24 @@ impl Item {
         }
         self.title = title.to_string();
         Ok(())
+    }
+
+    /// Authenticated expiry of a temporary item (Unix milliseconds); `None`
+    /// when the item is permanent.
+    pub fn expires_at_ms(&self) -> Option<i64> {
+        self.expires_at_ms
+    }
+
+    /// Sets or clears the item expiry. Validate a new value with
+    /// [`crate::model::validate_item_expiry`] first; an already expired value
+    /// is representable so stored expired items still decode and can be purged.
+    pub fn set_expires_at_ms(&mut self, expires_at_ms: Option<i64>) {
+        self.expires_at_ms = expires_at_ms;
+    }
+
+    /// Whether the item is expired at `now_ms` (inclusive boundary).
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        crate::model::expiry::is_expired(self.expires_at_ms, now_ms)
     }
 
     /// Tags.
@@ -988,6 +1013,7 @@ impl Item {
             v: SCHEMA_VERSION,
             kind: self.kind,
             title: self.title.clone(),
+            expires_at_ms: self.expires_at_ms,
             username: self
                 .fields
                 .iter()
@@ -1006,6 +1032,7 @@ impl Item {
         let details = RawDetails {
             v: SCHEMA_VERSION,
             kind: self.kind,
+            expires_at_ms: self.expires_at_ms,
             fields: self
                 .fields
                 .iter()
@@ -1066,11 +1093,12 @@ impl Item {
         if details.v != SCHEMA_VERSION {
             return Err(ModelError::UnsupportedSchema(details.v));
         }
-        if details.kind != overview.kind {
+        if details.kind != overview.kind || details.expires_at_ms != overview.expires_at_ms {
             return Err(ModelError::SectionMismatch);
         }
         let mut item = Self::new(overview.kind, &overview.title)?;
         item.id = id;
+        item.expires_at_ms = overview.expires_at_ms;
         for tag in &overview.tags {
             item.add_tag(tag)?;
         }
@@ -1313,6 +1341,66 @@ mod tests {
     }
 
     #[test]
+    fn expiry_is_authenticated_and_omitted_when_permanent() {
+        let mut item = login();
+        let (permanent_overview, permanent_details) = item.encode_sections();
+        for section in [&permanent_overview, permanent_details.as_slice()] {
+            let json: serde_json::Value = serde_json::from_slice(section).unwrap();
+            assert!(json.get("expires_at_ms").is_none());
+        }
+
+        let expires_at_ms = 1_800_003_600_000;
+        item.set_expires_at_ms(Some(expires_at_ms));
+        assert_eq!(item.expires_at_ms(), Some(expires_at_ms));
+        let (overview, details) = item.encode_sections();
+        for section in [&overview, details.as_slice()] {
+            let json: serde_json::Value = serde_json::from_slice(section).unwrap();
+            assert_eq!(json["expires_at_ms"], expires_at_ms);
+        }
+        assert!(Item::decode_sections(item.id(), &overview, &details).unwrap() == item);
+
+        let key = ItemKey::generate();
+        let ctx = ctx(&item);
+        let sealed = seal_item(&key, &ctx, 7, &item);
+        assert!(open_item(&key, &ctx, 7, &sealed).unwrap() == item);
+    }
+
+    #[test]
+    fn expiry_section_mismatch_is_rejected() {
+        let mut item = login();
+        item.set_expires_at_ms(Some(1_800_003_600_000));
+        let (overview, details) = item.encode_sections();
+        let mut changed: serde_json::Value = serde_json::from_slice(&details).unwrap();
+        changed["expires_at_ms"] = serde_json::json!(1_800_003_600_001_i64);
+        assert!(
+            Item::decode_sections(
+                item.id(),
+                &overview,
+                &zeroize::Zeroizing::new(serde_json::to_vec(&changed).unwrap()),
+            ) == Err(ModelError::SectionMismatch)
+        );
+
+        let mut stripped: serde_json::Value = serde_json::from_slice(&overview).unwrap();
+        stripped.as_object_mut().unwrap().remove("expires_at_ms");
+        assert!(
+            Item::decode_sections(item.id(), &serde_json::to_vec(&stripped).unwrap(), &details,)
+                == Err(ModelError::SectionMismatch)
+        );
+    }
+
+    #[test]
+    fn item_expiry_boundary_is_inclusive() {
+        let mut item = login();
+        let expires_at_ms = 1_800_003_600_000;
+        item.set_expires_at_ms(Some(expires_at_ms));
+        assert!(!item.is_expired(expires_at_ms - 1));
+        assert!(item.is_expired(expires_at_ms));
+        assert!(item.is_expired(expires_at_ms + 1));
+        item.set_expires_at_ms(None);
+        assert!(!item.is_expired(i64::MAX));
+    }
+
+    #[test]
     fn overview_has_no_secrets() {
         let item = login();
         let overview = item.overview();
@@ -1367,6 +1455,7 @@ mod tests {
             v: SCHEMA_VERSION,
             kind: ItemKind::Login,
             title: "x".into(),
+            expires_at_ms: None,
             username: None,
             urls: vec![],
             tags: vec![],

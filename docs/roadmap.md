@@ -637,6 +637,15 @@ Omar lo decidió el 2026-12-03: la bóveda (de extremo a extremo, en los disposi
 - [x] Pulido de la capa 1 tras probar `v0.15.0` (enmienda del 2026-12-04): Sentinel en cinco pestañas (Sandboxes, Credenciales, Servidores MCP, Configuración y Mapa), «Permitir credencial…» en lugar de «Compartir una credencial…» y «Usar en Sentinel…» desde la ficha de una llave de API o una base de datos, el prompt para configurar Sentinel con un agente mientras no hay ninguno, y «Enlazar repo…» en todas las pestañas de «Llaves y entornos», en la ficha de un entorno o de un elemento, con «Elegir repo local…» y «Nuevo proyecto…»; sin cambios en `crates/`
 - [ ] Capa 6: configurar Sentinel desde la app de Mac (antes, su ADR o enmienda)
 
+### Credenciales temporales (aceptado, ADR [0056](decisiones/0056-temporary-credentials.md))
+
+Omar lo decidió el 2026-12-04: los secretos de corta vida son elementos ordinarios de la bóveda con una caducidad autenticada, para que funcionen con `klav run`, `klav.toml`, agentes, Sentinel y la sincronización sin criptografía especial; al caducar se niegan todas las lecturas aunque el dispositivo esté sin conexión, y el texto cifrado se purga duro en cliente y servidor.
+
+- [x] Capa 1 (`klav-core`, especificación y vectores): `expires_at_ms` opcional autenticado en *overview* y *details*, omitido byte a byte en elementos permanentes; igualdad exacta entre secciones; validación de creación (futuro, 1 minuto a 365 días), TTL (`30m`, `1h`, `8h`, `24h`, `7d`), límite inclusivo `now >= expires_at`, comparación exacta servidor/autenticado; `docs/vectores/temporales.json`, especificación criptográfica, T318–T322 y riesgos 133–136
+- [ ] Capa 2 (servidor, sincronización y purga): columna `expires_at` en claro solo para elementos temporales, borrado duro de texto cifrado y adjuntos, barridos en servidor/cliente/`klavd`, señal de compatibilidad y cumplimiento de caducidad en agentes y Sentinel, incluidos grants y llaves compartidas viejos
+- [ ] Capa 3 (`klav-client`, `klavd`, CLI, SDK y FFI): crear/editar/expirar elementos, `klav item add ... --expires`, `klav env set ... --ttl`, negar lectura/relleno/inyección/proxy/TOTP/reveal de elementos caducados y exponer la caducidad por FFI
+- [ ] Capa 4 (Mac e iOS): selector de caducidad al crear/editar, insignias de cuenta regresiva, aviso de caducado, extender o hacer permanente, y aviso cuando dispositivos viejos no entenderían elementos temporales
+
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.
 - [ ] ADR que conecte a los agentes personales en la nube (Muse, Grok Bot, Dots) con Klav sin que vean los valores

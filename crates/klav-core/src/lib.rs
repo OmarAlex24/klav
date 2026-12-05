@@ -13,6 +13,7 @@
 //! `docs/especificacion-cripto.md`; test vectors live in `docs/vectores/`.
 
 pub mod crypto;
+mod duration;
 pub mod generator;
 pub mod health;
 pub mod ids;

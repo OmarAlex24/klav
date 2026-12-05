@@ -375,6 +375,7 @@ Ambas secciones son objetos JSON UTF-8 que **rechazan claves desconocidas**. `v`
 | `v` | entero | sí | `1` |
 | `kind` | texto | sí | `login`, `card`, `identity`, `ssh_key`, `file`, `totp`, `note`, `api_key`, `database` (ADR 0054), `generator_history` (ADR 0022), `preferences` (ADR 0032 §7, ADR 0036 §3), `agent_labels` (ADR 0047), `environment` (ADR 0032 §1) |
 | `title` | texto | sí | 1–256 caracteres, sin caracteres de control; es el nombre del elemento en `klav://`. Con `kind = environment`, además `[a-z0-9][a-z0-9_-]{0,63}` y sin forma de UUID: es el nombre del entorno |
+| `expires_at_ms` | entero | no | ADR 0056: caducidad Unix en milisegundos de un elemento temporal; ausente en un elemento permanente. Si está, tiene que ser exactamente igual en *details* |
 | `username` | texto | no | valor del primer campo de tipo `username` no vacío |
 | `urls` | lista de texto | no | URLs para autocompletar (hasta 2048 bytes cada una); prohibida no vacía con `kind = database` (ADR 0054, T313) |
 | `tags` | lista de texto | no | etiquetas (1–256 caracteres) |
@@ -387,6 +388,7 @@ Ambas secciones son objetos JSON UTF-8 que **rechazan claves desconocidas**. `v`
 |---|---|---|---|
 | `v` | entero | sí | `1` |
 | `kind` | texto | sí | igual al del *overview* |
+| `expires_at_ms` | entero | no | ADR 0056: exactamente igual que en el *overview*; ausente en un elemento permanente |
 | `fields` | lista | no | campos, en orden de presentación |
 | `fields[].id` | UUID (texto) | sí | único dentro del elemento |
 | `fields[].name` | texto | sí | `[a-z0-9][a-z0-9_-]{0,63}`, único, sin forma de UUID; es el nombre del campo en `klav://` |
@@ -401,7 +403,7 @@ Ambas secciones son objetos JSON UTF-8 que **rechazan claves desconocidas**. `v`
 | `preferences` | objeto | no | ADR 0032 §7 y ADR 0036 §3: solo con `kind = preferences`; `{developer?, proxy?}`, que rechaza claves desconocidas. Ver «Preferencias de la cuenta» en §7.3 |
 | `variables` | lista | no | ADR 0032 §1: obligatoria con `kind = environment` (puede estar vacía) y prohibida en los demás tipos. Cada variable es `{name, value}` o `{name, ref}`, nunca las dos ni ninguna, y rechaza claves desconocidas. `name`: `[A-Za-z_][A-Za-z0-9_]{0,127}`, único y **distingue mayúsculas**; `value`: secreto, como un campo `concealed`; `ref`: una referencia `klav://` con los cuatro segmentos como UUID (bóveda, proyecto, elemento y campo), a un elemento que no es un entorno. Hasta 512 variables |
 
-Los tipos `password`, `totp` y `concealed` son secretos: el núcleo los guarda en memoria como `SecretValue` y nunca los incluye en el *overview*. Al reconstruir un elemento, el cliente comprueba que `kind` y `username` del *overview* coincidan con lo que se deriva de *details*; si no, lo rechaza (`SectionMismatch`). La misma comprobación vale para el resumen `passkey` del *overview* frente a la `passkey` de *details* (ADR 0020).
+Los tipos `password`, `totp` y `concealed` son secretos: el núcleo los guarda en memoria como `SecretValue` y nunca los incluye en el *overview*. Al reconstruir un elemento, el cliente comprueba que `kind` y `username` del *overview* coincidan con lo que se deriva de *details*; si no, lo rechaza (`SectionMismatch`). La misma comprobación vale para el resumen `passkey` del *overview* frente a la `passkey` de *details* (ADR 0020) y para `expires_at_ms`, que tiene que ser idéntico en las dos secciones o estar ausente en las dos (ADR 0056).
 
 **Entornos** (`kind = environment`, ADR [0032](decisiones/0032-entornos-por-repositorio.md) §1). Un elemento por proyecto y entorno (`development`, `staging`, `production`):
 
@@ -480,6 +482,28 @@ Los vectores están en `registro.json`: `password-record` (versión 1), `passwor
 - **Leer falla cerrado.** Solo cuentan los elementos de las bóvedas de la propia cuenta. Si el proyecto de sistema de una de ellas tiene un elemento que este dispositivo no abre, o un elemento `preferences` escrito por un agente, leer las preferencias es un error, nunca «sin preferencias» (que se leería como «sin proxy»). De un elemento escrito por un agente no se usa nada: la lista de sandboxes lo marca (`security`, [klavd.md](klavd.md) `sandbox_list_flagged`) en vez de fallar, y solo `klav proxy use`, tras la presencia, lo reescribe con un cuerpo nuevo que lleva solo `proxy` (sin `developer`), sin usar ni conservar nada del contenido del agente. Reescribirlo sí descifra la versión actual, como toda actualización de un elemento, y la sincronización descifra su *overview*; nada de eso pasa al cuerpo nuevo. Dos dispositivos que lo crearon a la vez dejan dos: se leen los dos y, si no coinciden en `proxy`, es un error hasta que se vuelva a escribir el ajuste, que se escribe igual en todos; cada uno conserva sus demás claves.
 - Un cliente anterior a esta versión no conoce el tipo y se salta el elemento con un aviso de que no se descifra (como un tipo desconocido cualquiera). No usa el ajuste, y por defecto no hay proxy.
 - Ningún formato binario cambia, así que no hay vector: es una clave más del JSON de *details* (§7.1), como `generated`.
+
+### 7.4 Elementos temporales (`expires_at_ms`, ADR 0056)
+
+> ADR [0056](decisiones/0056-temporary-credentials.md). La capa 1 está implementada en `klav-core` (`model::expiry` y `model::item`), con vectores en [`docs/vectores/temporales.json`](vectores/temporales.json). Las capas de servidor, sincronización, clientes e interfaz están pendientes.
+
+Un elemento temporal lleva `expires_at_ms` (Unix en milisegundos, entero con signo como los demás tiempos del modelo) en el JSON cifrado del *overview* y en el de *details*. Un elemento permanente **omite** la clave en las dos: `expires_at_ms` nunca se escribe como `null`. Con esa omisión, todos los elementos y vectores anteriores quedan byte a byte iguales; no cambian el encabezado, el `kind`, las etiquetas, el AAD ni la envoltura de llaves.
+
+La clave está en las dos secciones por dos motivos distintos: el *overview* permite listar y contar el tiempo sin abrir secretos, y *details* liga la caducidad al valor que se va a usar. Las dos copias son autenticadas por el AEAD de su sección y deben ser exactamente iguales; una diferencia es `SectionMismatch`. Como el esquema rechaza claves desconocidas, un cliente anterior a este ADR no convierte por accidente un elemento temporal en permanente: lo rechaza o lo salta como un elemento que no entiende. Los elementos permanentes anteriores sí se leen sin cambio.
+
+La caducidad se cumple con el reloj del dispositivo y sin conexión:
+
+```
+expirado(now_ms, expires_at_ms) <=> now_ms >= expires_at_ms
+```
+
+El límite es inclusivo: en el mismo milisegundo ya no se lee, rellena, inyecta, resuelve ni usa por proxy. Los ayudantes de `klav-core` son puros y reciben `now_ms`; ninguno acepta una hora del servidor como sustituto del reloj local.
+
+Al crear o cambiar una caducidad, `validate_item_expiry(expires_at_ms, now_ms)` exige que sea futura y que la vida quede entre 1 minuto y 365 días, ambos incluidos. `parse_ttl_ms` acepta uno o más componentes `<número><unidad>` con unidades `s`, `m`, `h` y `d` (`30m`, `1h`, `8h`, `24h`, `7d`, `1d12h`) y aplica ese mismo rango. Un elemento ya guardado puede quedar caducado con el paso del tiempo: esa validación es de creación/edición, no una condición para descifrar y poder purgarlo.
+
+La capa 2 añadirá una columna `expires_at` en claro en la fila del elemento para que el servidor pueda purgar aunque ningún dispositivo esté conectado. Esa columna no es evidencia de seguridad: el cliente compara su valor exactamente con el `expires_at_ms` autenticado (`NULL` frente a ausente). Una caducidad quitada, cambiada o alargada por el servidor, o una caducidad inventada para un elemento permanente, es una inconsistencia y el elemento queda fuera de uso para secretos. El servidor solo ve esta metadata en elementos temporales; en permanentes la columna es `NULL`. Servir una versión vieja del elemento con otra caducidad (o sin ella) es el *rollback* ya cubierto por las versiones monótonas y las marcas de agua; la caducidad no sustituye esa defensa ni la columna en claro puede mandar sobre ella.
+
+Los vectores de `temporales.json` fijan los TTL aceptados y rechazados, los límites de validación, el límite inclusivo de caducidad, la comparación servidor/autenticado y dos cifrados completos del mismo elemento API key (temporal y permanente). El permanente demuestra que la clave se omite limpiamente; el temporal demuestra que queda autenticada en el cifrado de las dos secciones.
 
 ## 8. Compartir llaves con HPKE (`kind = 0x20, 0x21, 0x23`)
 
@@ -567,6 +591,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `identidad.json` | identidad, huella y llaves privadas selladas (§6) |
 | `envoltura.json` | llaves de proyecto, elemento y adjunto envueltas (§5.2) |
 | `elemento.json` | secciones *overview* y *details* (§7) |
+| `temporales.json` | elementos temporales (ADR 0056): TTL, validación y límites de caducidad, consistencia servidor/autenticado y cifrado autenticado de *overview* y *details*, con la clave omitida en el elemento permanente (§7.4) |
 | `entorno.json` | entornos (ADR 0032): *overview* y *details* de un entorno con un valor y una referencia, documentos que hay que rechazar (variable repetida, valor y referencia a la vez, referencia a otro entorno, referencia por nombre, listas que no coinciden) y el conjunto protegido a partir de versiones de la persona y de agentes (§7.1) |
 | `compartir.json` | llaves de bóveda y de proyecto con HPKE (§8) |
 | `dispositivo.json` | ofertas de enlace de dispositivo A/B y su texto `KD1-…`, `link_id` y `server_hash`, las 6 palabras, la firma `device-link` y paquetes HPKE aceptados; también un paquete con otro `link_id` y uno vencido que hay que rechazar (§16) |
@@ -1763,3 +1788,4 @@ Los vectores están en [`docs/vectores/dispositivo.json`](vectores/dispositivo.j
 | 2026-11-29 | **ADR 0053 en código, capa 7** (`klav-proxy`, `klav-sdk`): §13.18: el proxy pone `proposal.sandbox_id` del sandbox atado y solo mira el tope por hora; los de pendientes son del servidor. La lectura verifica la decisión contra la identidad de la cuenta y el `proposal_digest` sellado, y responde también `v`, `request_id`, `expires_at` y `profile`. Ritmo propio de las rutas y cuota de la cuenta en Klav Cloud. Ningún formato ni vector cambia. |
 | 2026-11-29 | **ADR 0052 en código, capas 9 y 10.** §1: `pbkdf2` 0.13 y `stringprep` 0.1.5 detrás de la *feature* `pg-scram`. §2.3: etiquetas `klav/v1/proxy/pg-sql` y `klav/v1/proxy/pg-statement-seal`. §3: tipo `0x29` (`pg-statement`). §13.4: el perfil de Postgres, `Scope.sql_classes`, `Request.sql_class` y las afirmaciones `pg_*` en el grant `v: 5`, rechazados por el servidor hasta el interruptor `pg_guard`; `header` y `upstream` se leen con valor por defecto vacío solo para los perfiles de Postgres. §13.17 nueva: SCRAM-SHA-256 y `-PLUS`, el resumen `pg_sql` y la sentencia sellada. Vector nuevo `pg-proxy.json`; ningún formato ni vector existente cambia. |
 | 2026-11-29 | **ADR 0044 en código, capa 4** (la salida firmada): §2.3 y §13.13 nuevos o completados: la etiqueta `klav/v1/sig/agent-egress`, las entradas IPv4 e IPv6 y su forma canónica, y `agent.egress_pinned` en la bitácora con `networks` en el evento. Vector nuevo `agent-egress.json`; los demás no cambian. Ningún formato existente cambia. |
+| 2026-12-05 | **ADR 0056 en código, capa 1** (credenciales temporales): §7.1 y §7.4 nuevas: `expires_at_ms` opcional e idéntico en *overview* y *details*, omitido byte a byte en elementos permanentes; validación futura de 1 minuto a 365 días, TTL con `s`/`m`/`h`/`d`, límite inclusivo de caducidad y comparación exacta de la columna del servidor contra el valor autenticado. Vector nuevo `temporales.json`; ningún formato binario, etiqueta, AAD ni vector existente cambia. |

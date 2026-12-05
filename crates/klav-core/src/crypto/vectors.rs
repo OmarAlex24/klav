@@ -749,6 +749,235 @@ fn device_check(case: &Value) {
     }
 }
 
+// --------------------------------------------------------------- temporal --
+
+const TEMPORAL_EXPIRES_AT_MS: i64 = 1_800_003_600_000;
+
+fn temporal_inputs() -> Vec<Value> {
+    let crypto = |name: &str, temporary: bool| {
+        let mut case = json!({
+            "name": name,
+            "account_id": hx(&det::<16>("temporal account")),
+            "vault_id": hx(&det::<16>("temporal vault")),
+            "project_id": hx(&det::<16>("temporal project")),
+            "item_id": hx(&det::<16>("temporal item")),
+            "item_key": hx(&det::<32>("temporal item key")),
+            "version": 3,
+            "overview_nonce": hx(&det::<24>(&format!("{name} overview nonce"))),
+            "details_nonce": hx(&det::<24>(&format!("{name} details nonce"))),
+            "title": "Deploy token",
+            "tag": "deploy",
+            "field_id": hx(&det::<16>("temporal api key field")),
+            "field_value": "vck_test_vector",
+        });
+        if temporary {
+            case["expires_at_ms"] = json!(TEMPORAL_EXPIRES_AT_MS);
+        }
+        case
+    };
+    vec![
+        json!({
+            "name": "ttl-valid",
+            "texts": ["30m", "1h", "8h", "24h", "7d", "1d12h", "90s"],
+        }),
+        json!({
+            "name": "ttl-invalid",
+            "texts": ["", "0", "1", "h", "1w", "1.5h", "1h30", "30s", "59s", "366d"],
+        }),
+        json!({
+            "name": "expiry-validation",
+            "entries": [
+                {"expires_at_ms": TEMPORAL_EXPIRES_AT_MS, "now_ms": TEMPORAL_EXPIRES_AT_MS - 60_000},
+                {"expires_at_ms": TEMPORAL_EXPIRES_AT_MS, "now_ms": TEMPORAL_EXPIRES_AT_MS - crate::model::MAX_ITEM_TTL_MS},
+                {"expires_at_ms": TEMPORAL_EXPIRES_AT_MS, "now_ms": TEMPORAL_EXPIRES_AT_MS},
+                {"expires_at_ms": TEMPORAL_EXPIRES_AT_MS - 1, "now_ms": TEMPORAL_EXPIRES_AT_MS},
+                {"expires_at_ms": TEMPORAL_EXPIRES_AT_MS, "now_ms": TEMPORAL_EXPIRES_AT_MS - 59_999},
+                {"expires_at_ms": TEMPORAL_EXPIRES_AT_MS, "now_ms": TEMPORAL_EXPIRES_AT_MS - crate::model::MAX_ITEM_TTL_MS - 1},
+            ],
+        }),
+        json!({
+            "name": "expiry-boundary",
+            "expires_at_ms": TEMPORAL_EXPIRES_AT_MS,
+        }),
+        json!({
+            "name": "server-consistency",
+            "pairs": [
+                {"authenticated": TEMPORAL_EXPIRES_AT_MS, "server_reported": TEMPORAL_EXPIRES_AT_MS},
+                {"authenticated": null, "server_reported": null},
+                {"authenticated": TEMPORAL_EXPIRES_AT_MS, "server_reported": null},
+                {"authenticated": TEMPORAL_EXPIRES_AT_MS, "server_reported": TEMPORAL_EXPIRES_AT_MS + 1},
+                {"authenticated": null, "server_reported": TEMPORAL_EXPIRES_AT_MS},
+            ],
+        }),
+        crypto("api-key-temporary-v3", true),
+        crypto("api-key-permanent-v3", false),
+    ]
+}
+
+fn temporal_error(error: crate::model::ItemExpiryError) -> &'static str {
+    match error {
+        crate::model::ItemExpiryError::Ttl(_) => "ttl",
+        crate::model::ItemExpiryError::TtlRange => "ttl_range",
+        crate::model::ItemExpiryError::NotInFuture => "not_in_future",
+        crate::model::ItemExpiryError::ServerMismatch { .. } => "server_mismatch",
+    }
+}
+
+fn temporal_item(case: &Value) -> crate::model::Item {
+    use crate::model::item::{Field, FieldKind, Item, ItemKind};
+
+    let mut item = Item::new(ItemKind::ApiKey, text(case, "title")).expect("valid item");
+    item.set_expires_at_ms(case.get("expires_at_ms").and_then(Value::as_i64));
+    item.add_tag(text(case, "tag")).expect("valid tag");
+    item.add_field(
+        Field::with_id(
+            crate::ids::FieldId::from_bytes(array(case, "field_id")),
+            "api_key",
+            "API key",
+            FieldKind::Concealed,
+            text(case, "field_value"),
+        )
+        .expect("valid field"),
+    )
+    .expect("field fits");
+    item
+}
+
+fn temporal_crypto_compute(case: &Value) -> Value {
+    let item = temporal_item(case);
+    let (overview, details) = item.encode_sections();
+    let key = ItemKey::from_bytes(array(case, "item_key"));
+    let ctx = item_ctx(case);
+    let version = number(case, "version");
+    let encrypt = |section, nonce_key: &str, plaintext: &[u8]| {
+        item::encrypt_item_section_with_nonce(
+            &key,
+            &ctx,
+            version,
+            section,
+            &array(case, nonce_key),
+            plaintext,
+        )
+    };
+    let overview_blob = encrypt(Section::Overview, "overview_nonce", &overview);
+    let details_blob = encrypt(Section::Details, "details_nonce", &details);
+    let overview_tuple = item::item_tuple(Section::Overview, &ctx, version);
+    let details_tuple = item::item_tuple(Section::Details, &ctx, version);
+    json!({
+        "overview_plaintext": String::from_utf8(overview).expect("utf8"),
+        "details_plaintext": String::from_utf8(details.to_vec()).expect("utf8"),
+        "overview_aad": hx(&aad(&Kind::ItemOverview.header(), &overview_tuple)),
+        "details_aad": hx(&aad(&Kind::ItemDetails.header(), &details_tuple)),
+        "overview_ciphertext": hx(&overview_blob),
+        "details_ciphertext": hx(&details_blob),
+    })
+}
+
+fn temporal_compute(case: &Value) -> Value {
+    match text(case, "name") {
+        "ttl-valid" => json!({
+            "milliseconds": case["texts"].as_array().expect("texts").iter().map(|text| {
+                crate::model::parse_ttl_ms(text.as_str().expect("text")).expect("valid ttl")
+            }).collect::<Vec<_>>(),
+        }),
+        "ttl-invalid" => json!({
+            "errors": case["texts"].as_array().expect("texts").iter().map(|text| {
+                temporal_error(
+                    crate::model::parse_ttl_ms(text.as_str().expect("text")).expect_err("invalid ttl"),
+                )
+            }).collect::<Vec<_>>(),
+        }),
+        "expiry-validation" => json!({
+            "results": case["entries"].as_array().expect("entries").iter().map(|entry| {
+                match crate::model::validate_item_expiry(
+                    entry["expires_at_ms"].as_i64().expect("expires"),
+                    entry["now_ms"].as_i64().expect("now"),
+                ) {
+                    Ok(()) => "ok",
+                    Err(error) => temporal_error(error),
+                }
+            }).collect::<Vec<_>>(),
+        }),
+        "expiry-boundary" => {
+            let expires = case["expires_at_ms"].as_i64().expect("expires");
+            json!({
+                "before": crate::model::is_expired(Some(expires), expires - 1),
+                "at": crate::model::is_expired(Some(expires), expires),
+                "after": crate::model::is_expired(Some(expires), expires + 1),
+                "permanent": crate::model::is_expired(None, i64::MAX),
+            })
+        }
+        "server-consistency" => json!({
+            "results": case["pairs"].as_array().expect("pairs").iter().map(|pair| {
+                let authenticated = pair["authenticated"].as_i64();
+                let server_reported = pair["server_reported"].as_i64();
+                match crate::model::check_server_expiry(authenticated, server_reported) {
+                    Ok(()) => "ok",
+                    Err(error) => temporal_error(error),
+                }
+            }).collect::<Vec<_>>(),
+        }),
+        _ => temporal_crypto_compute(case),
+    }
+}
+
+fn temporal_check(case: &Value) {
+    if !text(case, "name").starts_with("api-key-") {
+        return;
+    }
+    let key = ItemKey::from_bytes(array(case, "item_key"));
+    let ctx = item_ctx(case);
+    let version = number(case, "version");
+    let overview = item::decrypt_item_section(
+        &key,
+        &ctx,
+        version,
+        Section::Overview,
+        &bytes(case, "overview_ciphertext"),
+    )
+    .expect("overview decrypts");
+    let details = item::decrypt_item_section(
+        &key,
+        &ctx,
+        version,
+        Section::Details,
+        &bytes(case, "details_ciphertext"),
+    )
+    .expect("details decrypts");
+    assert_eq!(&**overview, text(case, "overview_plaintext").as_bytes());
+    assert_eq!(&**details, text(case, "details_plaintext").as_bytes());
+    let decoded = crate::model::Item::decode_sections(ctx.item, &overview, &details)
+        .expect("sections decode");
+    let (roundtrip_overview, roundtrip_details) = decoded.encode_sections();
+    assert_eq!(
+        roundtrip_overview,
+        text(case, "overview_plaintext").as_bytes()
+    );
+    assert_eq!(
+        roundtrip_details.as_slice(),
+        text(case, "details_plaintext").as_bytes()
+    );
+    let temporary = text(case, "name") == "api-key-temporary-v3";
+    assert_eq!(decoded.expires_at_ms().is_some(), temporary);
+    let overview_text = text(case, "overview_plaintext");
+    assert_eq!(overview_text.contains("expires_at_ms"), temporary);
+    if temporary {
+        assert!(!decoded.is_expired(TEMPORAL_EXPIRES_AT_MS - 1));
+        assert!(decoded.is_expired(TEMPORAL_EXPIRES_AT_MS));
+        assert!(decoded.is_expired(TEMPORAL_EXPIRES_AT_MS + 1));
+    }
+    assert!(
+        item::decrypt_item_section(
+            &key,
+            &ctx,
+            version + 1,
+            Section::Details,
+            &bytes(case, "details_ciphertext"),
+        )
+        .is_err()
+    );
+}
+
 // ------------------------------------------------------------------- share --
 
 fn share_inputs() -> Vec<Value> {
@@ -3182,6 +3411,14 @@ fn files() -> Vec<VectorFile> {
             inputs: device_inputs,
             compute: device_compute,
             check: device_check,
+        },
+        VectorFile {
+            name: "temporales",
+            description: "Temporary items (ADR 0056): TTL parsing, expiry validation and boundaries, server/authenticated expiry consistency, and authenticated overview/details encryption with the field omitted on permanent items",
+            spec: "§7.4",
+            inputs: temporal_inputs,
+            compute: temporal_compute,
+            check: temporal_check,
         },
         VectorFile {
             name: "compartir",
