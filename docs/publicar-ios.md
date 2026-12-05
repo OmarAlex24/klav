@@ -58,7 +58,7 @@ The public TestFlight beta comes before the App Store (Omar's decision of
 | B5 | **The screenshots** | Eight per language, at 1320 × 2868 and at 1206 × 2622 (`ficha.md` §8) | Omar, or an agent with the Simulator |
 | B6 | **The version and the build** | 0.9.0 (6) has neither B1 nor B3, so another build is submitted. `CFBundleVersion` 7 or higher in `apps/ios/Klav/Info.plist` and `apps/ios/Credentials/Info.plist`, and `CFBundleShortVersionString` `1.0.0` in both (D6). Those `Info.plist` files are what counts, because they set the values by hand: the `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `apps/ios/project.yml` belong to the Mac target (`KlavMac`) and aren't used by the iOS targets | Omar, or the B1 PR; then `archive.sh upload` |
 | B7 | **The repository, public** | The description, the notes and the policy say "open source" and link to `github.com/OmarAlex24/klav`, which is private today (`gh repo view`, 2026-11-07). Apple asks for *fully functional URLs* (guideline 2.1(a)). It is the same condition as in [publicar-extension.md](publicar-extension.md) §1 | Omar ([ADR 0031](decisiones/0031-repositorio-en-ingles-y-open-source.md)) |
-| B8 | **A support URL with contact information** | Apple: *This URL must lead to actual contact information*. `klav.dev` only serves the home page and the waitlist. Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4) | An `apps/web` PR; Omar publishes it |
+| B8 | **A support URL with contact information** | Apple: *This URL must lead to actual contact information*. Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4). The page is `apps/web/public/support/index.html`, served at `/support` and `/support/`, in English and Spanish. What's left: deploy it, and check that `https://klav.dev/support` answers `200` | Omar publishes it |
 | B9 | **France and the encryption declaration** | Omar decided to leave France out of the first version's availability (D5), so no French declaration is filed (§4). It only has to be unchecked in *Availability* | Omar, when filling in App Store Connect (§2) |
 | B10 | **The privacy manifest** [CHECK] | The app uses the App Group's `UserDefaults` (`apps/ios/Shared/KlavHome.swift:14-15`), one of the *required reason APIs*, and has no `PrivacyInfo.xcprivacy`. Check whether the App Store Connect email after the build 6 upload warned with `ITMS-91053` (*Missing API declaration*) and which APIs it names. If it did, or to be safe, add the manifest to both targets, with the APIs from the warning (including those `KlavFFI` uses) and the data types in `ficha.md` §6.2 | A code PR |
 
@@ -247,7 +247,8 @@ Omar took the recommended option on every one.
   published together with `/privacy`. Rejected:
   `github.com/OmarAlex24/klav/issues` once the repository is public (it isn't
   "contact information"); or the home page with the email in the footer.
-  Still to do: B8.
+  The page is in `apps/web/public/support/index.html`; still to do: deploy
+  it (B8).
 - **D5. France.** Out of availability for the first version, matching the
   stored export compliance answer. Rejected for now: filing the French
   declaration with ANSSI, uploading it and adding France (§4, B9).

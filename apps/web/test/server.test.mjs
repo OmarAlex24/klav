@@ -956,10 +956,123 @@ describe("the security page and setup.md", () => {
 
   test("the pages keep to Klav's palette: no accent outside ink, paper, cobalt and red", () => {
     const html = readFileSync(join(WEB, "public", "index.html"), "utf8");
-    for (const [name, page] of [["index.html", html], ["security/index.html", security]]) {
+    const support = readFileSync(join(WEB, "public", "support", "index.html"), "utf8");
+    for (const [name, page] of [["index.html", html], ["security/index.html", security], ["support/index.html", support]]) {
       for (const banned of ["#34d399", "#38bdf8", "#fbbf24", "#f87171", "#94a3b8", "#10b981", "#f59e0b", "#f3f6ff", "#eff6f3", "#edf2f9", "#eef2fb", "radial-gradient", "border-radius: 9", "font-style: italic"]) {
         assert.equal(page.toLowerCase().includes(banned), false, `${name}: ${banned}`);
       }
+    }
+  });
+});
+
+describe("the support page (the App Store's Support URL, publicar-ios.md B8 and D4)", () => {
+  const TF = "https://testflight.apple.com/join/AbCd1234";
+  const silent = { warn: () => {} };
+  const support = readFileSync(join(WEB, "public", "support", "index.html"), "utf8");
+  const sha = (s) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
+  /** The text of every <p>, <li>, <dl> and <ul> that carries lang="<lang>". */
+  const inLang = (html, lang) =>
+    [...html.matchAll(new RegExp(`<(p|li|dl|ul|span)\\b[^>]*\\slang="${lang}"[^>]*>([\\s\\S]*?)</\\1>`, "g"))].map((m) => m[2]).join("\n");
+  let s;
+  before(async () => { s = await start(silent); });
+  after(() => s.stop());
+
+  test("serves /support and /support/ with its own CSP that hashes its inline script and style", async () => {
+    const script = support.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const style = support.match(/<style>([\s\S]*?)<\/style>/)[1];
+    for (const path of ["/support", "/support/"]) {
+      const res = await fetch(`${s.base}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
+      assert.equal(res.headers.get("cache-control"), "no-cache");
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("x-frame-options"), "DENY");
+      const csp = res.headers.get("content-security-policy");
+      assert.notEqual(csp, s.csp, "the support page has its own CSP");
+      assert.ok(csp.includes(`script-src ${sha(script)};`), csp);
+      assert.ok(csp.includes(`style-src ${sha(style)};`), csp);
+      assert.match(csp, /default-src 'none'/);
+      assert.match(csp, /frame-ancestors 'none'/);
+      assert.equal(csp.includes("unsafe-inline"), false);
+      assert.equal(csp.includes("challenges.cloudflare.com"), false);
+      const body = await res.text();
+      assert.ok(body.includes('href="mailto:support@klav.dev"'), path);
+    }
+    const head = await fetch(`${s.base}/support`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal((await fetch(`${s.base}/support`, { method: "POST" })).status, 405);
+    for (const path of ["/support/index.html", "/support.html", "/support//"]) {
+      assert.equal((await fetch(`${s.base}${path}`)).status, 404, path);
+    }
+  });
+
+  test("the support page has one script and one style, nothing the CSP would block, and both languages", () => {
+    assert.equal((support.match(/<script/g) ?? []).length, 1);
+    assert.equal((support.match(/<style/g) ?? []).length, 1);
+    assert.equal(/\son[a-z]+=/i.test(support), false);
+    assert.equal(/\sstyle="/i.test(support), false);
+    assert.equal(/javascript:/i.test(support), false);
+    assert.doesNotThrow(() => new vm.Script(support.match(/<script>([\s\S]*?)<\/script>/)[1]));
+    assert.match(support, /<h1><span lang="en">[^<]+<\/span><span lang="es">[^<]+<\/span><\/h1>/);
+    assert.match(support, /<link rel="canonical" href="https:\/\/klav\.dev\/support">/);
+    // The address is visible whatever the language, and each language names it in its own words too.
+    assert.match(support, /<a class="address" href="mailto:support@klav\.dev">support@klav\.dev<\/a>/);
+    for (const lang of ["en", "es"]) {
+      const text = inLang(support, lang);
+      assert.ok(text.includes('href="mailto:support@klav.dev"'), `${lang}: mailto:support@klav.dev`);
+      assert.ok(text.includes('href="mailto:security@klav.dev"'), `${lang}: mailto:security@klav.dev`);
+    }
+    assert.match(inLang(support, "en"), /Never send/);
+    assert.match(inLang(support, "es"), /Nunca mandes/);
+  });
+
+  test("the support page links to setup, security and privacy, and covers the common help topics", () => {
+    for (const href of ["/setup.md", "/security", "/security#report", "/privacy"]) {
+      assert.ok(support.includes(`href="${href}"`), href);
+    }
+    assert.ok(support.includes("Read https://klav.dev/setup.md and help me install and set up Klav"));
+    assert.ok(support.includes("Lee https://klav.dev/setup.md y ayúdame a instalar y configurar Klav"));
+    for (const id of ["start", "mac", "iphone", "extension", "self-hosting", "account", "master-password"]) {
+      assert.ok(support.includes(`id="${id}"`), id);
+    }
+    for (const fact of ["klavd", "Touch ID", "Login Items &amp; Extensions", "Ítems de inicio y extensiones", "AutoFill &amp; Passwords", "Autorrelleno y contraseñas", "passkey", "Use my own server", "Usar mi propio servidor", "klav account delete"]) {
+      assert.ok(support.includes(fact), fact);
+    }
+  });
+
+  test("the support page keeps only the blocks for what is open, links only to klav.dev while closed, and its CSP doesn't move", async () => {
+    const links = (html) => [...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+    const self = (href) => href.startsWith("#") || href.startsWith("/") || ["https://klav.dev/support", "mailto:support@klav.dev", "mailto:security@klav.dev"].includes(href) || href.startsWith("data:image/svg+xml,");
+    const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    try {
+      const closedRes = await fetch(`${s.base}/support`);
+      const openRes = await fetch(`${opened.base}/support`);
+      const off = await closedRes.text();
+      const on = await openRes.text();
+      for (const html of [off, on]) assert.equal(/<!--\/?(open|closed):/.test(html), false);
+      assert.deepEqual(links(off).filter((href) => !self(href)), []);
+      for (const href of links(on).filter((h) => !self(h))) {
+        assert.ok(href.startsWith("https://docs.klav.dev/") || href === "https://github.com/OmarAlex24/klav/blob/main/SECURITY.md", href);
+      }
+      assert.ok(links(on).includes("https://github.com/OmarAlex24/klav/blob/main/SECURITY.md"));
+      assert.ok(links(on).includes("https://docs.klav.dev/get-started/install/"));
+      assert.equal(closedRes.headers.get("content-security-policy"), openRes.headers.get("content-security-policy"));
+    } finally {
+      await opened.stop();
+    }
+  });
+
+  test("the support page's colors are only Klav's tokens, in light and dark", () => {
+    const style = support.match(/<style>([\s\S]*?)<\/style>/)[1].toLowerCase();
+    const tokens = new Set([
+      "#09090b", "#ffffff", "#f4f4f5", "#e4e4e7", "#a1a1aa", "#71717a", "#2337ff", "#e5484d",
+      "#fafafa", "#18181b", "#27272a", "#52525b", "#4555ff", "#f2555a",
+    ]);
+    const used = [...style.matchAll(/#[0-9a-f]{3,8}\b/g)].map((m) => m[0]);
+    assert.ok(used.length > 0);
+    assert.deepEqual([...new Set(used)].filter((hex) => !tokens.has(hex)), []);
+    for (const banned of ["rgb(", "rgba(", "hsl(", "gradient(to", "radial-gradient", "border-radius: 9", "font-style: italic", "box-shadow"]) {
+      assert.equal(style.includes(banned), false, banned);
     }
   });
 });
