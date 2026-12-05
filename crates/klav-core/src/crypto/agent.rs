@@ -82,13 +82,16 @@ pub const SECRET_REQUEST_BLOB_OVERHEAD: usize = 2 + ENC_LEN + 16;
 /// the length of the list itself (`wordlist().len()`, 7776 and pinned by a
 /// test in `generator`), so the two cannot drift apart.
 pub fn pairing_words(public: &PublicIdentity) -> [&'static str; PAIRING_WORDS] {
-    let fingerprint = public.fingerprint();
+    words_from_digest(&public.fingerprint())
+}
+
+/// Six EFF words for a 32-byte digest (spec §13.1), shared by agent pairing
+/// and device linking.
+pub(crate) fn words_from_digest(digest: &[u8; 32]) -> [&'static str; PAIRING_WORDS] {
     let words = wordlist();
     let len = u32::try_from(words.len()).expect("wordlist fits in u32");
     std::array::from_fn(|i| {
-        let chunk: [u8; 4] = fingerprint[4 * i..4 * i + 4]
-            .try_into()
-            .expect("4-byte chunk");
+        let chunk: [u8; 4] = digest[4 * i..4 * i + 4].try_into().expect("4-byte chunk");
         words[usize::try_from(u32::from_be_bytes(chunk) % len).expect("index fits")]
     })
 }
@@ -105,12 +108,17 @@ pub fn pairing_code(public: &PublicIdentity) -> String {
 /// carry a hyphen (`drop-down`, `felt-tip`, `t-shirt`, `yo-yo`): comparing
 /// them whole against a typed code split on hyphens would never match.
 pub fn pairing_code_matches(public: &PublicIdentity, typed: &str) -> bool {
+    words_match(&pairing_words(public), typed)
+}
+
+/// Whether `typed` (words separated by spaces, hyphens or commas, any case)
+/// is `expected`. Shared by agent pairing and device linking.
+pub(crate) fn words_match(expected: &[&'static str; PAIRING_WORDS], typed: &str) -> bool {
     fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
         text.split(|c: char| c.is_whitespace() || c == '-' || c == ',')
             .filter(|w| !w.is_empty())
             .map(str::to_lowercase)
     }
-    let expected = pairing_words(public);
     tokens(typed).eq(expected.iter().flat_map(|w| tokens(w)))
 }
 

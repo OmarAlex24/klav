@@ -48,6 +48,12 @@ pub enum CryptoError {
     /// A signature did not verify.
     #[error("invalid signature")]
     Signature,
+    /// A device-link package does not belong to this offer, key or server.
+    #[error("device link payload mismatch: {0}")]
+    DeviceLinkMismatch(&'static str),
+    /// A device-link package is past its expiry.
+    #[error("device link payload expired")]
+    DeviceLinkExpired,
     /// An OPAQUE protocol step failed (wrong password, tampered message or
     /// malformed input). Deliberately opaque, like [`CryptoError::Decryption`].
     #[error("OPAQUE authentication failed")]
