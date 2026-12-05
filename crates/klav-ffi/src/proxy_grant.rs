@@ -601,6 +601,29 @@ mod engine {
             view.as_ref().map(preview_info).ok_or_else(update_klavd)
         }
 
+        /// Stops sharing `item_id` with the account's proxy: `klavd` asks
+        /// for Touch ID, signs the grant without it, changes the item's
+        /// key and re-issues the grants of the agents that still hold it.
+        pub fn proxy_revoke(&self, item_id: String) -> KlavResult<ProxyGrantReportInfo> {
+            self.proxy_revoke_with_password(item_id, None)
+        }
+
+        /// `proxy_revoke` with the master password instead of Touch ID.
+        /// Removing only takes access away; running it again finishes a
+        /// half-done one.
+        pub fn proxy_revoke_with_password(
+            &self,
+            item_id: String,
+            password: Option<String>,
+        ) -> KlavResult<ProxyGrantReportInfo> {
+            let id = self::item_id(&item_id)?;
+            let report: Option<ItemGrantReport> = self.call_new(Request::ProxyRevoke {
+                item: id.to_string(),
+                password: password.map(SecretText::new),
+            })?;
+            report.as_ref().map(report_info).ok_or_else(update_klavd)
+        }
+
         /// Shares `item_id` with the account's proxy, as the preview showed:
         /// `klavd` builds it again and refuses if the proxy's grant version,
         /// the item or a pending proxy's words changed, refuses the first

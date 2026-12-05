@@ -2,9 +2,12 @@
 //! serialisable inputs and outputs, so the same requests can travel over
 //! the daemon socket.
 
+use klav_core::crypto::context::VaultContext;
 use klav_core::ids::{FieldId, ItemId, ProjectId, VaultId, looks_like_id};
 use klav_core::model::database::parse_connection_url;
-use klav_core::model::item::{Field, FieldKind, FieldValue, ItemKind, template};
+use klav_core::model::item::{AttachmentMeta, Field, FieldKind, FieldValue, ItemKind, template};
+use klav_core::model::passkey::{Passkey, PasskeyAccount};
+use klav_core::model::record::PasswordRecord;
 use klav_core::model::reference::{Reference, resolve_field};
 use klav_core::model::{Catalog, Item, Named, SecretValue};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -688,6 +691,193 @@ impl Unlocked {
             code: SecretText::from(&code),
             remaining,
         })
+    }
+
+    /// Moves the item `query` to another project, perhaps of another vault.
+    ///
+    /// An item's encryption context includes its project, so the server
+    /// cannot rewrite the row. This creates a copy in the destination with
+    /// a fresh item key (every new item gets one), copies its attachments
+    /// there, and only then moves the source to the trash. The copy has a
+    /// new item ID: the source keeps its own while it spends its retention
+    /// period in the trash.
+    pub async fn move_item(
+        &mut self,
+        query: &str,
+        vault: Option<&str>,
+        project: Option<&str>,
+        allow_duplicate: bool,
+    ) -> ClientResult<ItemSummary> {
+        let source = match self.find_item(query) {
+            Ok(loc) => loc,
+            Err(error) => {
+                if self.find_trashed_item(query).is_ok() {
+                    return Err(ClientError::Invalid(
+                        "the item is in the trash; restore it before moving it".into(),
+                    ));
+                }
+                return Err(error);
+            }
+        };
+        let (source_ctx, _, source_wire) = self.item_parts(source)?;
+        if source_wire.trashed_at.is_some() {
+            return Err(ClientError::Invalid("the item is in the trash".into()));
+        }
+        let source_item = self.open_item(source)?;
+        if source_item.kind() == ItemKind::Environment {
+            return Err(ClientError::Invalid(
+                "environments belong to their project and cannot be moved; create the environment in the destination instead".into(),
+            ));
+        }
+        if source_item.kind().is_system()
+            || klav_core::model::history::is_system_project(source.vault, source.project)
+        {
+            return Err(ClientError::Invalid(
+                "this item belongs to Klav and cannot be moved".into(),
+            ));
+        }
+        let (vault, project) = self.destination(vault, project)?;
+        if vault == source.vault && project == source.project {
+            return Err(ClientError::Invalid(
+                "the item is already in that project".into(),
+            ));
+        }
+        if klav_core::model::history::is_system_project(vault, project) {
+            return Err(ClientError::Invalid(
+                "items cannot be moved into Klav's system project".into(),
+            ));
+        }
+        if !allow_duplicate
+            && let Some(existing) = self.titled(vault, project, source_item.title()).first()
+        {
+            return Err(duplicate_title(existing));
+        }
+
+        // Copy the item under a fresh ID and re-seal the two blobs bound
+        // to the vault and item ID: the password record and a passkey. Do
+        // all of this before the first write, so a corrupt source fails
+        // without leaving a partial copy.
+        let new_id = ItemId::generate();
+        let (overview, details) = source_item.encode_sections();
+        let mut copy = Item::decode_sections(new_id, &overview, &details)?;
+        let (source_vault_key, source_owner) = self.vault_key(source.vault)?;
+        let source_vault_ctx = VaultContext {
+            account: source_owner,
+            vault: source.vault,
+        };
+        let (destination_vault_key, destination_owner) = self.vault_key(vault)?;
+        let destination_vault_ctx = VaultContext {
+            account: destination_owner,
+            vault,
+        };
+        if let Some(blob) = source_item.password_record() {
+            let record =
+                PasswordRecord::open(source_vault_key, &source_vault_ctx, source_ctx.item, blob)?;
+            copy.set_password_record(Some(record.seal(
+                destination_vault_key,
+                &destination_vault_ctx,
+                new_id,
+            )))?;
+        }
+        if let Some(passkey) = source_item.passkey() {
+            let key = passkey.open_key(source_vault_key, &source_vault_ctx, source_ctx.item)?;
+            let account = PasskeyAccount {
+                rp_id: passkey.rp_id(),
+                rp_name: passkey.rp_name(),
+                user_handle: passkey.user_handle(),
+                user_name: passkey.user_name(),
+                user_display_name: passkey.user_display_name(),
+                created_at: passkey.created_at(),
+            };
+            let copied = Passkey::import(
+                destination_vault_key,
+                &destination_vault_ctx,
+                new_id,
+                passkey.credential_id(),
+                &account,
+                &key,
+            )?;
+            drop(key);
+            let urls = copy.urls().to_vec();
+            copy.remove_passkey();
+            copy.set_passkey(copied)?;
+            // `set_passkey` makes sure the login is offered on the rpId;
+            // a move copies the URLs exactly, so undo that addition when
+            // the source did not have it.
+            let added = format!("https://{}", passkey.rp_id());
+            if !urls.iter().any(|u| u == &added) {
+                copy.remove_url(&added);
+            }
+        }
+
+        // Copy every attachment's plaintext before writing anything. The
+        // copy first carries the source attachment IDs; once its own
+        // uploads finish, the next version replaces them with the new IDs.
+        let mut attachments = Vec::with_capacity(source_item.attachments().len());
+        for meta in source_item.attachments() {
+            let bytes = self.download_attachment(source, meta.id).await?;
+            attachments.push((meta.clone(), bytes));
+        }
+
+        let destination = self.add_item(vault, project, &copy).await?;
+        let mut uploaded: Vec<(AttachmentMeta, klav_core::ids::AttachmentId)> = Vec::new();
+        for (meta, bytes) in attachments {
+            match self.upload_attachment(destination, &bytes).await {
+                Ok(id) => uploaded.push((meta, id)),
+                Err(error) => {
+                    self.abandon_move_copy(destination, &uploaded).await;
+                    return Err(error);
+                }
+            }
+        }
+        if !uploaded.is_empty() {
+            for (old, new) in &uploaded {
+                copy.add_attachment(AttachmentMeta {
+                    id: *new,
+                    file_name: old.file_name.clone(),
+                    size: old.size,
+                    media_type: old.media_type.clone(),
+                })?;
+                let fields: Vec<String> = copy
+                    .fields()
+                    .iter()
+                    .filter(|f| matches!(f.value(), FieldValue::File(id) if *id == old.id))
+                    .map(|f| f.name().to_owned())
+                    .collect();
+                for name in fields {
+                    copy.field_mut(&name)
+                        .ok_or_else(|| ClientError::Corrupt(format!("field {name:?}")))?
+                        .set_value(&new.to_string())?;
+                }
+                copy.remove_attachment(old.id);
+            }
+            if let Err(error) = self.update_item(destination, &copy).await {
+                self.abandon_move_copy(destination, &uploaded).await;
+                return Err(error);
+            }
+        }
+
+        // The destination is complete. Only now does the source leave the
+        // live project.
+        self.trash_item(source).await?;
+        self.item_summary(destination)
+    }
+
+    /// Best-effort cleanup of a copy whose attachments could not be
+    /// finished: the source was never trashed, so no copy should keep its
+    /// title or look like the moved item. The copy itself was created by
+    /// this operation, so removing it is safe.
+    async fn abandon_move_copy(
+        &mut self,
+        copy: ItemLocation,
+        uploaded: &[(AttachmentMeta, klav_core::ids::AttachmentId)],
+    ) {
+        for (_, id) in uploaded {
+            let _ = self.delete_attachment(copy, *id).await;
+        }
+        if self.trash_item(copy).await.is_ok() {
+            let _ = self.purge_item(copy).await;
+        }
     }
 
     /// Moves the item `query` to the trash.

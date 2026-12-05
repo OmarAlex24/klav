@@ -2364,6 +2364,23 @@ pub(crate) enum ItemCommand {
         #[command(flatten)]
         json: JsonFlag,
     },
+    /// Move an item to another project, perhaps of another vault.
+    Move {
+        /// Item reference, ID or title.
+        item: String,
+        /// Destination vault (default: the vault of the project).
+        #[arg(long)]
+        vault: Option<String>,
+        /// Destination project (default: General).
+        #[arg(long)]
+        project: Option<String>,
+        /// Move it even if the project already has an item with this title
+        /// (references by title become ambiguous).
+        #[arg(long)]
+        allow_duplicate: bool,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
     /// Move an item to the trash.
     Rm {
         /// Item reference, ID or title.

@@ -589,6 +589,30 @@ impl Backend {
         }
     }
 
+    pub(crate) async fn move_item(
+        &mut self,
+        query: &str,
+        vault: Option<&str>,
+        project: Option<&str>,
+        allow_duplicate: bool,
+    ) -> CliResult<ItemSummary> {
+        match self {
+            Backend::Direct(u) => Ok(u.move_item(query, vault, project, allow_duplicate).await?),
+            Backend::Daemon(d) => {
+                call(
+                    d,
+                    Request::MoveItem {
+                        query: query.to_owned(),
+                        vault: vault.map(str::to_owned),
+                        project: project.map(str::to_owned),
+                        allow_duplicate,
+                    },
+                )
+                .await
+            }
+        }
+    }
+
     pub(crate) async fn trash(&mut self, query: &str) -> CliResult<ItemSummary> {
         match self {
             Backend::Direct(u) => Ok(u.trash(query).await?),

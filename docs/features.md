@@ -33,7 +33,7 @@ Most linked pages are still in Spanish. They move to English in waves ([ADR 0031
 
 Item kinds: login, card, identity, SSH key, file, one-time code, secure note, API key and database. Items live in projects, and projects in vaults. Every item has a `klav://Vault/Project/Item` reference. Titles are unique in a project.
 
-- **CLI:** `klav item add|attach|get|edit|sites|rm|restore|purge|ls|search|history`, `klav vault ls|create` and `klav project ls|create`. Values stay hidden unless you pass `--reveal`. `klav item ls --kind` filters by kind. [cli.md §4](cli.md#4-elementos)
+- **CLI:** `klav item add|attach|get|edit|move|sites|rm|restore|purge|ls|search|history`, `klav vault ls|create` and `klav project ls|create`. Values stay hidden unless you pass `--reveal`. `klav item ls --kind` filters by kind. [cli.md §4](cli.md#4-elementos)
 - **Extension:** browse and search, with tabs by kind. Create a login, secure note, card or code by hand ("New item"). Update a login from the save bar. There is no form to edit any field of an existing item. [extension.md §7](extension.md#7-the-popup)
 - **iOS app:** view, search, create, edit and move to the trash, with tabs by kind. [ios.md §1](ios.md#1-architecture)
 - **Mac app:** view, search, create, edit and move to the trash ("New item", ⌘N), show and copy values, open sites and copy references. [macos.md §2](macos.md#2-barra-de-menús-y-ventana)

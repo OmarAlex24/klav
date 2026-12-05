@@ -206,6 +206,24 @@ pub enum Request {
         /// Changes.
         patch: ItemPatch,
     },
+    /// Move an item to another project, perhaps of another vault. The
+    /// destination copy keeps the title, fields, notes, URLs and
+    /// attachments; the source goes to the trash only once the copy is
+    /// complete.
+    MoveItem {
+        /// Reference, ID or title.
+        query: String,
+        /// Destination vault name or ID (default vault when absent).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault: Option<String>,
+        /// Destination project name or ID (default: "General").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        /// Move it even if the destination project already has a live item
+        /// with the same title.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_duplicate: bool,
+    },
     /// Move an item to the trash.
     Trash {
         /// Reference, ID or title.

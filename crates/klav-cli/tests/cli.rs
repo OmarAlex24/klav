@@ -104,6 +104,55 @@ fn items_round_trip_through_the_cli() {
         )
         .ok();
 
+    // Move between projects: the same title is found in its new place,
+    // the secret survives re-encryption, and moving to the project it is
+    // already in is refused.
+    laptop
+        .unlocked(&["project", "create", "--vault", "Personal", "Archive"], "")
+        .ok();
+    let same = laptop.unlocked(
+        &[
+            "item",
+            "move",
+            "Stripe",
+            "--vault",
+            "Personal",
+            "--project",
+            "Backend",
+        ],
+        "",
+    );
+    assert_ne!(same.code, 0);
+    let moved = laptop
+        .unlocked(
+            &[
+                "item",
+                "move",
+                "Stripe",
+                "--vault",
+                "Personal",
+                "--project",
+                "Archive",
+                "--json",
+            ],
+            "",
+        )
+        .ok();
+    let moved_json: serde_json::Value = serde_json::from_str(&moved.stdout).expect("move json");
+    assert_eq!(moved_json["reference"], "klav://Personal/Archive/Stripe");
+    let moved_secret = laptop
+        .unlocked(
+            &[
+                "item",
+                "get",
+                "klav://Personal/Archive/Stripe/api_key",
+                "--reveal",
+            ],
+            "",
+        )
+        .ok();
+    assert_eq!(moved_secret.stdout.trim(), API_KEY);
+
     // Hidden unless --reveal.
     let shown = laptop.unlocked(&["item", "get", "GitHub"], "").ok();
     assert!(!shown.stdout.contains(GH_PASSWORD));
@@ -270,7 +319,7 @@ fn items_round_trip_through_the_cli() {
             &[
                 "item",
                 "get",
-                "klav://Personal/Backend/Stripe/api_key",
+                "klav://Personal/Archive/Stripe/api_key",
                 "--reveal",
             ],
             "",
