@@ -223,6 +223,7 @@ impl TestServer {
             project_version,
             overview: Blob::new(upload.sealed.overview),
             details: Blob::new(upload.sealed.details),
+            expires_at: item.expires_at_ms(),
         };
         (key, body)
     }
@@ -268,6 +269,7 @@ impl TestServer {
             project_version,
             overview: Blob::new(upload.sealed.overview),
             details: Blob::new(upload.sealed.details),
+            expires_at: item.expires_at_ms(),
             attachment_keys: None,
         }
     }

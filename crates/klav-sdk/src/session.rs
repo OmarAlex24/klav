@@ -22,8 +22,8 @@ use klav_core::crypto::wrap::{unwrap_attachment_key, unwrap_item_key};
 use klav_core::ids::{ApprovalId, AttachmentId, ItemId, ProjectId, TaskId, VaultId};
 use klav_core::model::item::{FieldKind, FieldValue, ItemKind, Overview};
 use klav_core::model::{
-    Catalog, Item, Named, Reference, SealedItem, SecretValue, open_item, open_overview,
-    open_project_meta, resolve_field,
+    Catalog, Item, Named, Reference, SealedItem, SecretValue, check_server_expiry, is_expired,
+    open_item, open_overview, open_project_meta, resolve_field,
 };
 use klav_core::policy::{self, Decision, Effect, Permission, Target};
 use klav_core::totp::Totp;
@@ -1012,7 +1012,13 @@ impl Session {
                 entry.version, wire.version
             )));
         }
-        Ok(open_item(&key, &ctx, wire.version, &sealed)?)
+        let opened = open_item(&key, &ctx, wire.version, &sealed)?;
+        check_server_expiry(opened.expires_at_ms(), wire.expires_at)
+            .map_err(|e| ClientError::Security(e.to_string()))?;
+        if is_expired(opened.expires_at_ms(), now_ms()) {
+            return Err(ClientError::NotFound(format!("item {item}")));
+        }
+        Ok(opened)
     }
 
     async fn approval_info(

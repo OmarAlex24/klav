@@ -245,6 +245,7 @@ async fn history_keeps_previous_versions_that_still_decrypt() {
         wrapped_key: Some(old.wrapped_key),
         overview: Some(old.overview),
         details: Some(old.details),
+        expires_at: None,
         created_at: 0,
         updated_at: 0,
         trashed_at: None,
@@ -687,6 +688,7 @@ async fn item_bodies_are_stored_exactly_as_received() {
             project_version: 1,
             overview: Blob::new(upload.sealed.overview.clone()),
             details: Blob::new(upload.sealed.details.clone()),
+            expires_at: item.expires_at_ms(),
         })
         .send()
         .await

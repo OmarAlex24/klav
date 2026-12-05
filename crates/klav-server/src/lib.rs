@@ -108,9 +108,10 @@ impl Server {
     }
 
     /// Runs one retention pass as if the time were `now_ms` (Unix ms):
-    /// deletes the accounts whose deletion is due (ADR 0037), purges items
-    /// trashed and vaults deleted more than `retention.trash_days` ago, and
-    /// drops dead sessions.
+    /// deletes the accounts whose deletion is due (ADR 0037), hard-purges
+    /// temporary items at their expiry (ADR 0056), purges items trashed
+    /// and vaults deleted more than `retention.trash_days` ago, and drops
+    /// dead sessions.
     pub async fn purge_expired(&self, now_ms: i64) -> Result<PurgeReport, PurgeError> {
         purge::purge_expired(&self.state, now_ms)
             .await

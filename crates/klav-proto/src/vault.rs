@@ -253,6 +253,11 @@ pub struct CreateItem {
     pub overview: Blob,
     /// Details section (kind `0x11`).
     pub details: Blob,
+    /// Plaintext copy of the authenticated expiry of a temporary item
+    /// (Unix milliseconds, ADR 0056). Absent (`NULL` on the server) for a
+    /// permanent item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 /// `PUT /v1/vaults/{vault_id}/items/{item_id}`.
@@ -271,6 +276,12 @@ pub struct UpdateItem {
     pub overview: Blob,
     /// Details section (kind `0x11`).
     pub details: Blob,
+    /// Plaintext copy of the authenticated expiry of a temporary item
+    /// (Unix milliseconds, ADR 0056). Absent (`NULL` on the server) makes
+    /// the item permanent again; the encrypted sections are still the
+    /// source of truth clients verify.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
     /// Present when the write gives the item a new key (ADR 0036 §18):
     /// every completed attachment of the item that is not deleted, with its
     /// key wrapped again with the new item key (kind `0x04`), possibly
@@ -315,6 +326,11 @@ pub struct Item {
     /// Details section (kind `0x11`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Blob>,
+    /// Plaintext expiry of a temporary item (Unix milliseconds, ADR 0056);
+    /// absent for a permanent item and in a tombstone. Clients compare it
+    /// exactly with the authenticated `expires_at_ms` inside the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
     /// Creation time (Unix milliseconds).
     pub created_at: i64,
     /// Last change of the content (Unix milliseconds).

@@ -123,7 +123,12 @@ async fn changes(
         .bind(current)
         .fetch_all(pool)
         .await?;
-    let items = sqlx::query(sqlx::AssertSqlSafe(window("items", ITEM_COLUMNS)))
+    let items_window = format!(
+        "{} AND (expires_at IS NULL OR expires_at > {})",
+        window("items", ITEM_COLUMNS),
+        now_ms()
+    );
+    let items = sqlx::query(sqlx::AssertSqlSafe(items_window))
         .bind(&id)
         .bind(since)
         .bind(current)

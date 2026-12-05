@@ -1796,6 +1796,22 @@ pub(crate) struct Asked<'a> {
     pub(crate) target: Target<'a>,
 }
 
+/// The instant at which a temporary item's value must stop working, or
+/// `Err` when that boundary has already passed on this machine's wall
+/// clock (ADR 0056). `None` is a permanent item.
+fn temporary_item_deadline(
+    expires_at_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<Option<tokio::time::Instant>, ()> {
+    if klav_core::model::is_expired(expires_at_ms, now_ms) {
+        return Err(());
+    }
+    Ok(expires_at_ms.map(|expires_at| {
+        let left = expires_at.saturating_sub(now_ms);
+        tokio::time::Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0))
+    }))
+}
+
 /// The server asked for the item (never cached), and the sandbox checked
 /// again: a call's or a tunnel handshake's authorization, before anything
 /// goes upstream. `cut` was registered before the server was asked.
@@ -1842,6 +1858,14 @@ pub(crate) async fn authorize(
     }
     if let Some(reason) = cut.reason() {
         return Err(cut_error(reason));
+    }
+    // A temporary item expires on this machine's wall clock, online or
+    // not (ADR 0056). Its value may not be put into a header at the
+    // boundary, and no answer already in flight may outlive it.
+    let item_deadline = temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms())
+        .map_err(|()| ProxyError::NotAllowed(NotAllowed::Policy))?;
+    if let Some(item_deadline) = item_deadline {
+        expiry = Some(expiry.map_or(item_deadline, |sandbox| sandbox.min(item_deadline)));
     }
     // From here the value is in memory: the deadlines count from now.
     let started = tokio::time::Instant::now();
@@ -3781,5 +3805,14 @@ pub(crate) mod tests {
         assert!(line.contains(" WARN "), "{line}");
         assert!(line.contains("the server could not be reached"), "{line}");
         assert!(line.ends_with(" error=\"network\""), "{line}");
+    }
+
+    #[test]
+    fn temporary_item_deadline_is_inclusive_and_permanent_items_have_none() {
+        let expires = klav_core_now_ms() + 60_000;
+        assert!(temporary_item_deadline(None, klav_core_now_ms()).is_ok_and(|d| d.is_none()));
+        assert!(temporary_item_deadline(Some(expires), expires - 1).is_ok_and(|d| d.is_some()));
+        assert!(temporary_item_deadline(Some(expires), expires).is_err());
+        assert!(temporary_item_deadline(Some(expires), expires + 1).is_err());
     }
 }

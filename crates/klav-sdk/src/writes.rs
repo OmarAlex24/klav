@@ -322,6 +322,7 @@ impl Session {
             project_version,
             overview: Blob::new(sealed.overview),
             details: Blob::new(sealed.details),
+            expires_at: item.expires_at_ms(),
         };
         let reason = reason.trim().to_owned();
         let first = (decision.effect == Effect::Ask).then(|| AskFirst {
@@ -435,6 +436,7 @@ impl Session {
             project_version: self.project_version(entry.project)?,
             overview: Blob::new(sealed.overview),
             details: Blob::new(sealed.details),
+            expires_at: current.expires_at_ms(),
             attachment_keys: None,
         };
         let tags = current.tags().to_vec();

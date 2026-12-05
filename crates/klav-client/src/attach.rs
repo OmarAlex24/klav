@@ -204,6 +204,9 @@ impl Unlocked {
         loc: ItemLocation,
         id: AttachmentId,
     ) -> ClientResult<Zeroizing<Vec<u8>>> {
+        // The attachment is part of the item: expiry and server/authenticated
+        // expiry consistency are enforced before its key or ciphertext is used.
+        self.open_item(loc)?;
         let wire = self
             .cached_attachment(loc.vault, id)
             .filter(|a| a.item_id == loc.item)

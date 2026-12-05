@@ -375,6 +375,7 @@ mod tests {
             wrapped_key: Some(Blob::new(vec![4])),
             overview: Some(Blob::new(vec![5])),
             details: Some(Blob::new(vec![6])),
+            expires_at: None,
             created_at: 0,
             updated_at: 0,
             trashed_at: None,

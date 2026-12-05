@@ -19,9 +19,9 @@ use klav_core::model::history::is_system_project;
 use klav_core::model::item::{FieldKind, FieldValue, ItemKind, Overview};
 use klav_core::model::record::{PasswordRecord, is_recorded};
 use klav_core::model::{
-    Catalog, Item, Meta, ModelError, Named, Reference, SealedItem, SecretValue, open_item,
-    open_overview, open_project_meta, open_vault_meta, resolve_field, seal_item, seal_project_meta,
-    seal_vault_meta,
+    Catalog, Item, Meta, ModelError, Named, Reference, SealedItem, SecretValue,
+    check_server_expiry, is_expired, open_item, open_overview, open_project_meta, open_vault_meta,
+    resolve_field, seal_item, seal_project_meta, seal_vault_meta,
 };
 use klav_core::totp::Totp;
 use klav_proto::Blob;
@@ -155,6 +155,24 @@ fn split_sites(
     urls.iter().cloned().partition(|u| {
         klav_core::site::item_host(u).is_some_and(|h| klav_core::site::host_matches(&h, person))
     })
+}
+
+/// The integrity and local-clock checks every use of a cached item must
+/// pass (ADR 0056): the server's plaintext copy is evidence only when it is
+/// exactly the authenticated expiry, and the boundary is inclusive on this
+/// device's wall clock, online or offline.
+fn check_item_expiry(
+    authenticated: Option<i64>,
+    server_reported: Option<i64>,
+    now: i64,
+    item: ItemId,
+) -> ClientResult<()> {
+    check_server_expiry(authenticated, server_reported)
+        .map_err(|e| ClientError::Security(e.to_string()))?;
+    if is_expired(authenticated, now) {
+        return Err(ClientError::NotFound(format!("item {item}")));
+    }
+    Ok(())
 }
 
 /// The warning for an item whose overview does not open. A kind this build
@@ -309,14 +327,16 @@ fn open_vault(
                 .overview
                 .as_ref()
                 .ok_or_else(|| ClientError::Corrupt("item without overview".into()))?;
-            Ok(open_overview(
-                &ikey,
-                &ictx,
-                item.version,
-                overview.as_bytes(),
-            )?)
+            let overview = open_overview(&ikey, &ictx, item.version, overview.as_bytes())?;
+            check_server_expiry(overview.expires_at_ms, item.expires_at)
+                .map_err(|e| ClientError::Security(e.to_string()))?;
+            Ok(overview)
         })();
         match opened {
+            Ok(overview) if is_expired(overview.expires_at_ms, now_ms()) => {
+                // Expiry is immediate and offline (ADR 0056): an expired
+                // item is not listed, resolved or opened from this cache.
+            }
             Ok(overview) => {
                 let person = item.author_agent_id.and_then(|_| {
                     person_urls(
@@ -2037,7 +2057,9 @@ impl Unlocked {
                 .as_bytes()
                 .to_vec(),
         };
-        Ok(open_item(&key, &ctx, wire.version, &sealed)?)
+        let item = open_item(&key, &ctx, wire.version, &sealed)?;
+        check_item_expiry(item.expires_at_ms(), wire.expires_at, now_ms(), loc.item)?;
+        Ok(item)
     }
 
     /// The key of `vault` and the account that owns it.
@@ -2046,6 +2068,26 @@ impl Unlocked {
             .get(&vault)
             .map(|v| (&v.key, v.owner))
             .ok_or_else(|| ClientError::NotFound(format!("vault {vault}")))
+    }
+
+    /// Fails before writing a temporary item to a server that does not
+    /// advertise ADR 0056 layer 2: without the column it could not enforce
+    /// expiry or purge the ciphertext. Permanent items need no capability.
+    async fn check_temporary_item_support(&self, item: &Item) -> ClientResult<()> {
+        if item.expires_at_ms().is_none() {
+            return Ok(());
+        }
+        let res = self
+            .api
+            .send::<()>(Method::GET, "/v1/health", None, None)
+            .await?;
+        let health: klav_proto::HealthResponse = api::json(res).await?;
+        if health.temporary_items == Some(true) {
+            return Ok(());
+        }
+        Err(ClientError::Invalid(
+            "this server does not support temporary items; update it before using an expiry".into(),
+        ))
     }
 
     /// Encrypts and uploads a new item (version 1), then syncs.
@@ -2070,6 +2112,7 @@ impl Unlocked {
         item: &Item,
     ) -> ClientResult<ItemLocation> {
         self.writable(vault)?;
+        self.check_temporary_item_support(item).await?;
         let key = ItemKey::generate();
         let mut retried = false;
         loop {
@@ -2098,6 +2141,7 @@ impl Unlocked {
                 project_version,
                 overview: Blob::new(sealed.overview),
                 details: Blob::new(sealed.details),
+                expires_at: item.expires_at_ms(),
             };
             let res: ClientResult<WireItem> = self
                 .send_json(Method::POST, &format!("/v1/vaults/{vault}/items"), &body)
@@ -2170,6 +2214,7 @@ impl Unlocked {
             return Err(ClientError::Invalid("the item is in the trash".into()));
         }
         let item = &self.with_password_record(loc, item, extra, edit).await?;
+        self.check_temporary_item_support(item).await?;
         let mut retried = false;
         loop {
             let (ctx, key, wire) = self.item_parts(loc)?;
@@ -2189,6 +2234,7 @@ impl Unlocked {
                 project_version,
                 overview: Blob::new(sealed.overview),
                 details: Blob::new(sealed.details),
+                expires_at: item.expires_at_ms(),
                 attachment_keys: None,
             };
             let res: ClientResult<WireItem> = self
@@ -2460,6 +2506,9 @@ impl Unlocked {
             project: wire.project_id,
             item: loc.item,
         };
+        // A previous version is still a secret read of this item: the
+        // current expiry must not be bypassed by reading history.
+        self.open_item(loc)?;
         let key = unwrap_item_key(&project.key, &ctx, wire.wrapped_key.as_bytes())?;
         let sealed = SealedItem {
             overview: wire.overview.as_bytes().to_vec(),
@@ -2824,5 +2873,27 @@ mod tests {
         let warning = item_open_warning(id, &broken);
         assert!(warning.contains("does not decrypt"), "{warning}");
         assert!(!warning.contains("update Klav"), "{warning}");
+    }
+
+    #[test]
+    fn cached_item_expiry_is_exact_and_inclusive_offline() {
+        let id = ItemId::generate();
+        let expires = 1_800_000_000_000;
+        assert!(check_item_expiry(Some(expires), Some(expires), expires - 1, id).is_ok());
+        assert!(check_item_expiry(None, None, i64::MAX, id).is_ok());
+        assert!(matches!(
+            check_item_expiry(Some(expires), Some(expires), expires, id),
+            Err(ClientError::NotFound(_))
+        ));
+        for server in [None, Some(expires + 1)] {
+            assert!(matches!(
+                check_item_expiry(Some(expires), server, expires - 1, id),
+                Err(ClientError::Security(_))
+            ));
+        }
+        assert!(matches!(
+            check_item_expiry(None, Some(expires), expires - 1, id),
+            Err(ClientError::Security(_))
+        ));
     }
 }

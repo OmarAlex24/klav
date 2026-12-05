@@ -1635,7 +1635,9 @@ async fn list_items(State(state): State<AppState>, auth: AgentAuth) -> ApiResult
         let project_meta: Option<Vec<u8>> = row.try_get("meta")?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {ITEM_COLUMNS} FROM items WHERE vault_id = $1 AND project_id = $2 \
-             AND purged_at IS NULL AND trashed_at IS NULL ORDER BY created_at, id"
+             AND purged_at IS NULL AND trashed_at IS NULL \
+             AND (expires_at IS NULL OR expires_at > {}) ORDER BY created_at, id",
+            now_ms()
         )))
         .bind(vault.to_string())
         .bind(project.to_string())
@@ -1645,8 +1647,10 @@ async fn list_items(State(state): State<AppState>, auth: AgentAuth) -> ApiResult
             "SELECT {} FROM attachments a WHERE a.vault_id = $1 \
              AND a.completed_at IS NOT NULL AND a.deleted_at IS NULL \
              AND a.item_id IN (SELECT id FROM items WHERE vault_id = $1 AND project_id = $2 \
-             AND purged_at IS NULL AND trashed_at IS NULL) ORDER BY a.created_at, a.id",
-            prefixed_attachment_columns()
+             AND purged_at IS NULL AND trashed_at IS NULL \
+             AND (expires_at IS NULL OR expires_at > {})) ORDER BY a.created_at, a.id",
+            prefixed_attachment_columns(),
+            now_ms()
         )))
         .bind(vault.to_string())
         .bind(project.to_string())
@@ -1750,7 +1754,9 @@ pub(crate) async fn granted_item(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ITEM_COLUMNS} FROM items WHERE id = $1 AND purged_at IS NULL \
          AND trashed_at IS NULL \
-         AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)"
+         AND (expires_at IS NULL OR expires_at > {}) \
+         AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)",
+        now_ms()
     )))
     .bind(item_id.to_string())
     .fetch_optional(&state.db().pool)
@@ -1777,7 +1783,9 @@ async fn granted_proxy_item(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ITEM_COLUMNS} FROM items WHERE id = $1 AND vault_id = $2 AND project_id = $3 \
          AND purged_at IS NULL AND trashed_at IS NULL \
-         AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)"
+         AND (expires_at IS NULL OR expires_at > {}) \
+         AND vault_id IN (SELECT id FROM vaults WHERE deleted_at IS NULL)",
+        now_ms()
     )))
     .bind(item_id.to_string())
     .bind(vault.to_string())
