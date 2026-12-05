@@ -8,14 +8,17 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
+use klav_core::crypto::device::{self, LABEL_DEVICE_LINK_SIGNATURE};
 use klav_core::crypto::encoding::Kind;
 use klav_core::crypto::identity::{PUBLIC_IDENTITY_LEN, PublicIdentity};
 use klav_core::crypto::invite::{self, InviteCode};
 use klav_core::crypto::kdf::{self, KdfParams};
+use klav_core::crypto::sign;
 use klav_core::crypto::{aead, opaque};
 use klav_core::ids::{AccountId, DeviceId};
 use klav_proto::Blob;
 use klav_proto::RegistrationMode;
+use klav_proto::audit::{ActorKind, AuditEvent};
 use klav_proto::auth::{
     AccountKeyset, DeviceInfo, InviteCheckRequest, LoginFinishRequest, LoginFinishResponse,
     LoginStartRequest, LoginStartResponse, PreloginRequest, PreloginResponse, RefreshRequest,
@@ -463,15 +466,37 @@ async fn login_finish(
         (true, Some(id)) => id,
         _ => return Err(ApiError::Unauthorized),
     };
-    let device_id = upsert_device(&state, account_id, &req.device, &name).await?;
-    let tokens = session::create(&state, account_id, device_id).await?;
+    let (device_id, tokens, linked) = match req.link_id {
+        None => {
+            let mut tx = state.db().pool.begin().await?;
+            let (device_id, _) = upsert_device(&mut tx, account_id, &req.device, &name).await?;
+            tx.commit().await?;
+            let tokens = session::create(&state, account_id, device_id).await?;
+            (device_id, tokens, false)
+        }
+        Some(link_id) => {
+            let (device_id, tokens) =
+                finish_linked_login(&state, account_id, link_id, &req.device, &name).await?;
+            (device_id, tokens, true)
+        }
+    };
     let row = sqlx::query(
         "SELECT id, email, kdf_params, public_identity, sealed_identity FROM accounts WHERE id = $1",
     )
     .bind(account_id.to_string())
     .fetch_one(&state.db().pool)
     .await?;
-    tracing::info!(account = %account_id, device = %device_id, "login");
+    if linked {
+        // Only the account's other devices are told; only the new device's ID
+        // crosses APNs.
+        state.push_except(
+            account_id,
+            crate::push::PushKind::Device,
+            device_id.to_string(),
+            device_id,
+        );
+    }
+    tracing::info!(account = %account_id, device = %device_id, linked, "login");
     Ok(Json(LoginFinishResponse {
         account: keyset(&row)?,
         device_id,
@@ -479,16 +504,112 @@ async fn login_finish(
     }))
 }
 
+/// Completes the device upsert, session, provenance consumption and
+/// `device.linked` audit event in one transaction (ADR 0029 §7).
+async fn finish_linked_login(
+    state: &AppState,
+    account_id: AccountId,
+    link_id: klav_core::crypto::device::LinkId,
+    info: &DeviceInfo,
+    name: &str,
+) -> ApiResult<(DeviceId, SessionTokens)> {
+    let Some(link) = super::links::completed_link(state, link_id).await? else {
+        return Err(ApiError::NotFound);
+    };
+    if link.account_id != account_id.to_string() {
+        return Err(ApiError::NotFound);
+    }
+    let approved_by: DeviceId = super::links::device_id(&link.approved_by_device_id)?;
+    if link.signature.len() != klav_core::crypto::sign::SIGNATURE_LEN
+        || link.pk_n.len() != device::EPHEMERAL_PUBLIC_KEY_LEN
+    {
+        return Err(ApiError::Internal("corrupt device link".into()));
+    }
+    let mut pk_n = [0u8; device::EPHEMERAL_PUBLIC_KEY_LEN];
+    pk_n.copy_from_slice(&link.pk_n);
+    let mut signature = [0u8; klav_core::crypto::sign::SIGNATURE_LEN];
+    signature.copy_from_slice(&link.signature);
+    let issued_at_ms = u64::try_from(link.issued_at_ms)
+        .map_err(|_| ApiError::Internal("corrupt device link time".into()))?;
+    // Defence in depth: the row was verified before the payload was accepted,
+    // and the audit event never stores a signature this account did not make.
+    let identity = super::agents::account_identity(state, account_id).await?;
+    device::verify_device_link(
+        &identity,
+        account_id,
+        link_id,
+        &pk_n,
+        approved_by,
+        &link.server,
+        issued_at_ms,
+        &klav_core::crypto::sign::Signature::from_bytes(signature),
+    )
+    .map_err(|_| ApiError::Internal("corrupt device-link signature".into()))?;
+    let issued = issued_at_ms.to_be_bytes();
+    let signed = sign::signed_message(
+        LABEL_DEVICE_LINK_SIGNATURE,
+        &[
+            account_id.as_bytes(),
+            link_id.as_bytes(),
+            &pk_n,
+            approved_by.as_bytes(),
+            link.server.as_bytes(),
+            &issued,
+        ],
+    )
+    .map_err(|_| ApiError::Internal("device-link audit message".into()))?;
+
+    let now = now_ms();
+    let mut tx = state.db().pool.begin().await?;
+    // The account lock first, like every write whose transaction appends to
+    // the audit chain.
+    sqlx::query("UPDATE accounts SET updated_at = updated_at WHERE id = $1")
+        .bind(account_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let (device_id, _) = upsert_device(&mut tx, account_id, info, name).await?;
+    if !super::links::consume_completed_link(&mut tx, link_id, &device_id.to_string(), now).await? {
+        return Err(ApiError::conflict("this device link was already used"));
+    }
+    let approved_name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM devices WHERE id = $1 AND account_id = $2")
+            .bind(approved_by.to_string())
+            .bind(account_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(approved_name) = approved_name else {
+        return Err(ApiError::Internal("device-link approver missing".into()));
+    };
+    sqlx::query(
+        "UPDATE devices SET added_from_device_id = $1, added_from_device_name = $2 WHERE id = $3",
+    )
+    .bind(approved_by.to_string())
+    .bind(&approved_name)
+    .bind(device_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    let mut event = AuditEvent::new(ActorKind::Person, "device.linked");
+    event.device_id = Some(device_id);
+    event.approved_by_device_id = Some(approved_by);
+    event.new_device_id = Some(device_id);
+    event.link_id = Some(link_id);
+    event.signed = Some(Blob::new(signed));
+    event.account_signature = Some(Blob::new(link.signature));
+    crate::audit::append_in(&mut tx, account_id, &mut event, now).await?;
+    let tokens = session::create_in(state, &mut *tx, account_id, device_id).await?;
+    tx.commit().await?;
+    Ok((device_id, tokens))
+}
+
 /// Reuses the device the client already has, or registers a new one if the
 /// client has none, or if it is unknown, revoked or from another account.
 async fn upsert_device(
-    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
     account_id: AccountId,
     info: &DeviceInfo,
     name: &str,
-) -> ApiResult<DeviceId> {
+) -> ApiResult<(DeviceId, bool)> {
     let now = now_ms();
-    let pool = &state.db().pool;
     if let Some(id) = info.id {
         let updated = sqlx::query(
             "UPDATE devices SET name = $1, kind = $2, last_seen_at = $3 \
@@ -499,10 +620,10 @@ async fn upsert_device(
         .bind(now)
         .bind(id.to_string())
         .bind(account_id.to_string())
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
         if updated.rows_affected() == 1 {
-            return Ok(id);
+            return Ok((id, false));
         }
     }
     let id = DeviceId::generate();
@@ -516,9 +637,9 @@ async fn upsert_device(
     .bind(info.kind.as_str())
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
-    Ok(id)
+    Ok((id, true))
 }
 
 async fn refresh(

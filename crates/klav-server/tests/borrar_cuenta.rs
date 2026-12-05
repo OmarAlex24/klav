@@ -121,6 +121,7 @@ async fn login_finish(server: &TestServer, handle: &str, ke3: &[u8]) -> StatusCo
                     name: "tablet".into(),
                     kind: DeviceKind::Other,
                 },
+                link_id: None,
             },
         )
         .await
@@ -1197,6 +1198,19 @@ async fn fill(server: &TestServer, creds: &Credentials) -> (Session, TestVault) 
     .bind(vec![0_u8; 32])
     .bind(now)
     .bind(now + 60_000)
+    .execute(&db)
+    .await
+    .expect("database");
+    // A completed or still-open device-link slot belongs to the account as
+    // soon as an existing device approves it (ADR 0029).
+    sqlx::query(
+        "INSERT INTO device_links (link_id, mode, account_id, expires_at, failed_claims, created_at) \
+         VALUES ($1, 'b', $2, $3, 0, $4)",
+    )
+    .bind(klav_core::crypto::device::LinkId::generate().to_string())
+    .bind(creds.account_id.to_string())
+    .bind(now + 300_000)
+    .bind(now)
     .execute(&db)
     .await
     .expect("database");

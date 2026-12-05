@@ -259,7 +259,7 @@ Omar lo aceptó el 2026-11-05. `klav.dev` está en Cloudflare Registrar; el domi
 Omar lo aceptó el 2026-11-05. Depende del ADR 0028 para el servidor del modo A y, en el Mac, del ADR 0027.
 - [ ] ADR 0029 aceptado; el modelo de amenazas (§5.13) y la especificación (tipos `0x08` y `0x22`, etiquetas `klav/v1/link/*` y `klav/v1/sig/device-link`) marcados «aceptado, pendiente de implementar»
 - [x] `klav-core`: oferta, paquete HPKE, palabras y firma, con los vectores en `docs/vectores/dispositivo.json`
-- [ ] Servidor: huecos de un solo uso con caducidad, las rutas `/v1/links`, `device.linked` en la bitácora y el aviso `device`
+- [x] Servidor: huecos de un solo uso con caducidad, las rutas `/v1/links`, `device.linked` en la bitácora y el aviso `device`
 - [ ] CLI: `klav login --qr`, `klav login --code` y `klav device add` (con `qrcode`, aprobada)
 - [ ] iOS: mostrar y escanear en «Inicia sesión» y en Ajustes › Dispositivos, con la aprobación ligada a la llave de Klav
 - [ ] **Prueba de punta a punta:** iPhone → CLI (modo A) y CLI → CLI (modo B en texto) contra el servidor real, con una oferta cambiada por el servidor que no pasa las palabras, un QR fotografiado que no recoge el paquete y un paquete repetido que se rechaza

@@ -15,6 +15,7 @@ mod auto_invites;
 mod devices;
 mod health;
 mod items;
+pub(crate) mod links;
 mod rotate;
 mod rotation;
 mod sandboxes;
@@ -36,6 +37,7 @@ pub(crate) fn router(max_attachment_chunk: usize) -> Router<AppState> {
         .merge(devices::router())
         .merge(vaults::router())
         .merge(items::router())
+        .merge(links::router())
         .merge(rotation::router())
         .merge(rotate::router())
         .merge(sandboxes::router())

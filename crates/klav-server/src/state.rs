@@ -1,6 +1,7 @@
 //! Shared application state.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use klav_core::ids::{AccountId, ApprovalId, SecretRequestId, TaskId, VaultId};
 use klav_proto::secret_request::SecretRequestState;
@@ -34,6 +35,10 @@ struct Inner {
     secret_requests: broadcast::Sender<SecretRequestChange>,
     /// Accounts just deleted (closes their event streams, ADR 0037 §5.2).
     deleted_accounts: broadcast::Sender<AccountId>,
+    /// Device-link slots whose package just arrived (wakes claim long-polls).
+    link_payloads: broadcast::Sender<String>,
+    /// Live claim long-polls, by slot ID.
+    link_waiters: Mutex<HashMap<String, usize>>,
     deletion_limits: DeletionLimits,
     attachments: AttachmentStore,
     pusher: Pusher,
@@ -69,6 +74,8 @@ impl AppState {
             tasks: broadcast::channel(256).0,
             secret_requests: broadcast::channel(256).0,
             deleted_accounts: broadcast::channel(64).0,
+            link_payloads: broadcast::channel(256).0,
+            link_waiters: Mutex::new(HashMap::new()),
             deletion_limits: DeletionLimits::default(),
             pusher,
         }))
@@ -130,10 +137,59 @@ impl AppState {
         self.0.secret_requests.subscribe()
     }
 
+    /// Announces that a device-link package is ready (this instance only;
+    /// waiters also re-read the database).
+    pub(crate) fn link_payload_ready(&self, link_id: &str) {
+        let _ = self.0.link_payloads.send(link_id.to_owned());
+    }
+
+    /// Subscribes to device-link package arrivals.
+    pub(crate) fn subscribe_link_payloads(&self) -> broadcast::Receiver<String> {
+        self.0.link_payloads.subscribe()
+    }
+
+    /// Marks a claim long-poll as waiting until the returned guard drops.
+    pub(crate) fn link_waiting(&self, link_id: &str) -> LinkWaiter {
+        self.0
+            .link_waiters
+            .lock()
+            .expect("link waiters poisoned")
+            .entry(link_id.to_owned())
+            .and_modify(|n| *n += 1)
+            .or_insert(1);
+        LinkWaiter {
+            inner: Arc::clone(&self.0),
+            link_id: link_id.to_owned(),
+        }
+    }
+
+    /// Whether a claim long-poll is open for this slot right now.
+    pub(crate) fn link_is_waiting(&self, link_id: &str) -> bool {
+        self.0
+            .link_waiters
+            .lock()
+            .expect("link waiters poisoned")
+            .get(link_id)
+            .is_some_and(|n| *n > 0)
+    }
+
     /// Tells the account's phones (APNs), in the background. No-op when
     /// pushes are not configured.
     pub(crate) fn push(&self, account: AccountId, kind: PushKind, id: String) {
         self.0.pusher.notify(&self.0.db, account, kind, id);
+    }
+
+    /// Tells the account's other phones (APNs), in the background.
+    pub(crate) fn push_except(
+        &self,
+        account: AccountId,
+        kind: PushKind,
+        id: String,
+        except_device: klav_core::ids::DeviceId,
+    ) {
+        self.0
+            .pusher
+            .notify_except(&self.0.db, account, kind, id, except_device.to_string());
     }
 
     /// Tells `phones`, read before they were deleted, in the background.
@@ -178,5 +234,27 @@ impl AppState {
 
     pub(crate) fn limiter(&self) -> &RateLimiter {
         &self.0.limiter
+    }
+}
+
+/// Keeps one live claim long-poll counted in [`AppState::link_is_waiting`].
+pub(crate) struct LinkWaiter {
+    inner: Arc<Inner>,
+    link_id: String,
+}
+
+impl Drop for LinkWaiter {
+    fn drop(&mut self) {
+        let mut waiters = self
+            .inner
+            .link_waiters
+            .lock()
+            .expect("link waiters poisoned");
+        if let Some(n) = waiters.get_mut(&self.link_id) {
+            *n -= 1;
+            if *n == 0 {
+                waiters.remove(&self.link_id);
+            }
+        }
     }
 }

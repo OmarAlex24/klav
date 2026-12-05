@@ -208,6 +208,17 @@ impl TestServer {
         password: &str,
         device: DeviceInfo,
     ) -> (Response, Option<klav_core::crypto::keys::Kek>) {
+        self.login_raw_link(creds, password, device, None).await
+    }
+
+    /// [`login_raw`] with an optional device-link slot (ADR 0029).
+    pub async fn login_raw_link(
+        &self,
+        creds: &Credentials,
+        password: &str,
+        device: DeviceInfo,
+        link_id: Option<klav_core::crypto::device::LinkId>,
+    ) -> (Response, Option<klav_core::crypto::keys::Kek>) {
         let prelogin: PreloginResponse = self
             .post_ok(
                 "/v1/auth/prelogin",
@@ -245,6 +256,7 @@ impl TestServer {
                     login_id: start.login_id,
                     credential_finalization: Blob::new(ke3),
                     device,
+                    link_id,
                 },
             )
             .await;

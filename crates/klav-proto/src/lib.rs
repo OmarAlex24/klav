@@ -16,6 +16,7 @@ pub mod auth;
 mod blob;
 mod common;
 pub mod hosted;
+pub mod link;
 pub mod rotate;
 pub mod sandbox;
 pub mod secret_request;
