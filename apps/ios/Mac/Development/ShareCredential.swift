@@ -279,8 +279,8 @@ extension MacModel {
 
 /// Sentinel › Credentials: which Sentinel it is with «Allow credential…»,
 /// then what it holds, each with its profile and host, its WebSocket
-/// tunnel hosts, the issuers whose sandboxes may use it, «Open» and
-/// «Revoke…».
+/// tunnel hosts, the issuers whose sandboxes may use it, a temporary one's
+/// countdown (ADR 0056), «Open» and «Revoke…».
 struct AllowedCredentialsBlock: View {
     @EnvironmentObject private var model: MacModel
     let proxy: CredentialProxyInfo
@@ -331,6 +331,12 @@ struct AllowedCredentialsBlock: View {
                 Text(verbatim: row.title.isEmpty ? String(localized: "An item this Mac no longer sees") : row.title)
                     .font(.ui(13, .medium)).foregroundStyle(row.title.isEmpty ? Palette.gris : Palette.tinta)
                     .lineLimit(1)
+                // A temporary credential (ADR 0056): Sentinel's access ends
+                // with it, on its own.
+                if let expiresAt = model.itemExpiries[row.itemId] {
+                    ExpiryTag(expiresAtMs: expiresAt)
+                        .help(ExpiryFormatting.sentinelNote)
+                }
                 Spacer(minLength: 8)
                 Text(verbatim: ShareWords.detail(row))
                     .font(.mono(11)).foregroundStyle(Palette.gris)

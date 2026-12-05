@@ -910,6 +910,40 @@
         }
       }
     },
+    "%lld d": {
+      "comment": "A span in days, short: «6 d»",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld d"
+          }
+        }
+      }
+    },
+    "%lld d left": {
+      "comment": "A temporary item's countdown tag; plural",
+      "localizations": {
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Queda %lld d"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Quedan %lld d"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld digits": {
       "comment": "The kind of a one-time code: how many digits",
       "localizations": {
@@ -1111,6 +1145,29 @@
         }
       }
     },
+    "%lld h left": {
+      "comment": "A temporary item's countdown tag; plural",
+      "localizations": {
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Queda %lld h"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Quedan %lld h"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld issuers": {
       "localizations": {
         "en": {
@@ -1280,6 +1337,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "hace %lld min"
+          }
+        }
+      }
+    },
+    "%lld min left": {
+      "comment": "A temporary item's countdown tag; plural",
+      "localizations": {
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Queda %lld min"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Quedan %lld min"
+                }
+              }
+            }
           }
         }
       }
@@ -1915,6 +1995,50 @@
         }
       }
     },
+    "+1 hour": {
+      "comment": "Extend a temporary item's expiry by this much",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+1 hora"
+          }
+        }
+      }
+    },
+    "+24 hours": {
+      "comment": "Extend a temporary item's expiry by this much",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+24 horas"
+          }
+        }
+      }
+    },
+    "+7 days": {
+      "comment": "Extend a temporary item's expiry by this much",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+7 días"
+          }
+        }
+      }
+    },
+    "+8 hours": {
+      "comment": "Extend a temporary item's expiry by this much",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+8 horas"
+          }
+        }
+      }
+    },
     "09:00": {
       "comment": "Placeholder: a start time, 24 h",
       "localizations": {
@@ -2061,6 +2185,16 @@
         }
       }
     },
+    "24 hours": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "24 horas"
+          }
+        }
+      }
+    },
     "2FA stops being a second factor for this agent": {
       "localizations": {
         "es": {
@@ -2087,6 +2221,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "7 días"
+          }
+        }
+      }
+    },
+    "8 hours": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "8 horas"
           }
         }
       }
@@ -4885,6 +5029,26 @@
         }
       }
     },
+    "Choose a time at least 1 minute from now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige un momento que esté al menos a 1 minuto de ahora."
+          }
+        }
+      }
+    },
+    "Choose a time no more than 365 days from now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige un momento que no pase de 365 días a partir de ahora."
+          }
+        }
+      }
+    },
     "Choose an agent": {
       "localizations": {
         "es": {
@@ -6208,6 +6372,17 @@
         }
       }
     },
+    "Custom date…": {
+      "comment": "Expiry: pick the date and time",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otra fecha…"
+          }
+        }
+      }
+    },
     "DDL": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
       "localizations": {
@@ -7250,12 +7425,35 @@
         }
       }
     },
+    "Expires: %@": {
+      "comment": "Under the expiry picker: when the item will expire",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caduca: %@"
+          }
+        }
+      }
+    },
     "Expires: %@ → %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Caduca: %1$@ → %2$@"
+          }
+        }
+      }
+    },
+    "Expiry": {
+      "comment": "The New/Edit item editor's expiry section (ADR 0056)",
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caducidad"
           }
         }
       }
@@ -7271,12 +7469,65 @@
         }
       }
     },
+    "Expiry date and time": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fecha y hora de caducidad"
+          }
+        }
+      }
+    },
+    "Expiry updated.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caducidad actualizada."
+          }
+        }
+      }
+    },
     "Export a CSV file from the other app.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Exporta un archivo CSV desde la otra app."
+          }
+        }
+      }
+    },
+    "Extend": {
+      "comment": "Extend a temporary item's expiry to the date chosen",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ampliar"
+          }
+        }
+      }
+    },
+    "Extend until": {
+      "comment": "Extend a temporary item's expiry to a date of one's own",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ampliar hasta"
+          }
+        }
+      }
+    },
+    "Extend…": {
+      "comment": "Extend a temporary item's expiry: opens the choices",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ampliar…"
           }
         }
       }
@@ -9052,6 +9303,16 @@
         }
       }
     },
+    "Item is now permanent.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento ya es permanente."
+          }
+        }
+      }
+    },
     "Item: %@": {
       "localizations": {
         "es": {
@@ -9151,6 +9412,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se conoce la dirección de su proxy; gestiónalo primero desde la página del agente."
+          }
+        }
+      }
+    },
+    "Its secrets can’t be read or used anymore, and Klav deletes it for good soon. Until then, you can extend it or make it permanent.": {
+      "comment": "An expired temporary credential, before its purge (ADR 0056)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya no se pueden leer ni usar sus secretos, y Klav la borrará para siempre en breve. Hasta entonces, puedes ampliar su plazo o hacerla permanente."
           }
         }
       }
@@ -9452,6 +9724,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav MCP"
+          }
+        }
+      }
+    },
+    "Klav apps older than this version need an update to read temporary items.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las apps de Klav anteriores a esta versión tienen que actualizarse para leer elementos temporales."
           }
         }
       }
@@ -11229,6 +11511,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Equipo: %@"
+          }
+        }
+      }
+    },
+    "Make permanent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hacer permanente"
           }
         }
       }
@@ -14307,6 +14599,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Periodo"
+          }
+        }
+      }
+    },
+    "Permanent": {
+      "comment": "An item that never expires (ADR 0056)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanente"
           }
         }
       }
@@ -18353,6 +18656,37 @@
         }
       }
     },
+    "Temporary credential": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credencial temporal"
+          }
+        }
+      }
+    },
+    "Temporary items aren’t available: the server doesn’t support them yet, or it can’t be reached right now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los elementos temporales no están disponibles: el servidor todavía no los admite o ahora mismo no responde."
+          }
+        }
+      }
+    },
+    "Temporary: Sentinel’s access ends when it expires, and Klav deletes it.": {
+      "comment": "Sentinel › Credentials: a temporary credential (feminine in Spanish)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temporal: Sentinel deja de tener acceso cuando caduca, y Klav la borra."
+          }
+        }
+      }
+    },
     "That looks like an ID. Choose a name.": {
       "localizations": {
         "es": {
@@ -19814,6 +20148,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esta copia de Klav no la firmó Klav, así que no configura nada. Baja Klav de klav.dev."
+          }
+        }
+      }
+    },
+    "This credential expired": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta credencial caducó"
           }
         }
       }
@@ -21889,6 +22233,16 @@
         }
       }
     },
+    "When it expires, Klav deletes it for good; it doesn’t go to the trash.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuando caduca, se borra para siempre: no pasa por la papelera."
+          }
+        }
+      }
+    },
     "When verified, runs in the attested AWS Nitro Enclave and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.": {
       "comment": "Development › Map trust inspector (docs/macos.md §13)",
       "localizations": {
@@ -23717,6 +24071,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "caduca en 1 hora"
+          }
+        }
+      }
+    },
+    "expiry.expired": {
+      "comment": "A temporary item past its expiry (ADR 0056)",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expired"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caducado"
+          }
+        }
+      }
+    },
+    "expiry.in": {
+      "comment": "A temporary item's countdown: «Expires in 7 h», «Expires in 42 min»",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expires in %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caduca en %@"
           }
         }
       }

@@ -82,6 +82,12 @@ The list is on the left, with search and live one-time codes, and the open item 
 
 "Edit" on the item, or ⌘E, opens the same editor. Secret fields are never filled in: an empty secret field says "Unchanged" and keeps the value the item has. Titles are unique in a project, and the editor says so before you save.
 
+### Temporary items
+
+An item can expire: a deploy token for one incident, a key for a contractor. In the editor, "Expiry" is "Permanent" unless you choose "1 hour", "8 hours", "24 hours", "7 days" or "Custom date…" (from a couple of minutes to 365 days ahead). The time counts from when you save, and the editor shows when it will expire. When it expires, Klav deletes the item for good on every device and on the server; it doesn't go to the trash. Klav apps older than this version can't read temporary items, so update your other devices first. "Expiry" shows only when your server supports temporary items.
+
+A temporary item's row shows how long it has left ("7 h left"), in red in its last hour. The item opens on a "Temporary credential" strip with the exact time, "Extend…" (+1 hour, +8 hours, +24 hours, +7 days or a date) and "Make permanent". Once it expires, its secrets can't be shown, copied, filled or used by agents, even offline; until Klav purges it, "Extend…" and "Make permanent" can still bring it back. In Sentinel › Credentials, a temporary credential shows when Sentinel's access ends.
+
 ### Move to the trash
 
 "Move to the trash…", at the end of the item, asks you to confirm. The item stops showing on all your devices. Trashed items live under **More › Trash**, where you can **Restore** an item or **Delete forever…** (after confirming).

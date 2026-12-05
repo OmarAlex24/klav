@@ -3,7 +3,8 @@ import SwiftUI
 /// Creates an item (⌘N) or edits one (⌘E), as the iPhone's editor does:
 /// the same kinds and fields (`ItemDraft`), the generator for a login's
 /// password, a one-time code from a key or an `otpauth://` link, and a
-/// title the project doesn't have yet. Secret values are never pre-filled:
+/// title the project doesn't have yet, and an expiry when the item is
+/// temporary (ADR 0056). Secret values are never pre-filled:
 /// an empty secret field keeps what the item has. Whatever the person typed
 /// lives only in this sheet, and goes with it: on Cancel, on save, and when
 /// Klav locks (`MacModel.editor` is cleared).
@@ -33,6 +34,8 @@ struct ItemEditorSheet: View {
     /// «New project…» and «New vault…» from «Where» (ADR 0055, layer 2).
     @State private var newProject = false
     @State private var newVault = false
+    /// «Expiry» (ADR 0056): permanent, a quick lifetime or a date.
+    @State private var expiry = ExpiryDraft(original: nil)
     @FocusState private var focus: String?
 
     private var editing: Bool { if case .edit = request { return true }; return false }
@@ -65,6 +68,13 @@ struct ItemEditorSheet: View {
 
     private var canSave: Bool {
         !busy && !title.trimmingCharacters(in: .whitespaces).isEmpty && !taken && (!editing || detail != nil)
+            && expiry.problem(now: ExpiryFormatting.now()) == nil
+    }
+
+    /// «Expiry» is offered where the server takes temporary items, and on
+    /// an item that already is one (to change it or make it permanent).
+    private var offersExpiry: Bool {
+        model.temporaryItemsSupported || detail?.info.expiresAtMs != nil
     }
 
     var body: some View {
@@ -115,6 +125,16 @@ struct ItemEditorSheet: View {
                                 .textFieldStyle(.plain)
                                 .focused($focus, equals: "url")
                                 .inputBox(focused: focus == "url", font: .ui(14))
+                        }
+                    }
+                    if offersExpiry {
+                        labelled("Expiry") { ExpiryPicker(draft: $expiry, compact: true) }
+                    } else if !editing {
+                        // Never offered where the server would refuse it.
+                        labelled("Expiry") {
+                            Text(verbatim: ExpiryFormatting.unsupportedNote)
+                                .font(.ui(12)).foregroundStyle(Palette.gris)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     labelled("Notes") { notesInput }
@@ -314,6 +334,7 @@ struct ItemEditorSheet: View {
                 detail = loaded
                 title = loaded.info.title
                 values = ItemDraft.plainValues(loaded)
+                expiry = ExpiryDraft(original: loaded.info.expiresAtMs)
                 await loadSiblings()
             case .create(let chosen):
                 kind = chosen
@@ -323,6 +344,9 @@ struct ItemEditorSheet: View {
                 focus = "title"
                 #if DEBUG
                 if Snapshot.takeGenerator() { generatingFor = "password" }
+                if Snapshot.takeTemporaryPreset(), model.temporaryItemsSupported {
+                    expiry.choose(.eightHours, now: ExpiryFormatting.now())
+                }
                 #endif
             }
         } catch KlavError.Locked {
@@ -366,12 +390,20 @@ struct ItemEditorSheet: View {
 
     private func save() {
         guard canSave else { return }
+        // The expiry counts from now, the moment the person saves.
+        let now = ExpiryFormatting.now()
+        if let tooSoon = expiry.problem(now: now) {
+            problem = tooSoon
+            return
+        }
         focus = nil
         busy = true
         problem = nil
         let specs = fields, typed = values, titleNow = title, siteNow = url, notesNow = notes
         let notesBefore = originalNotes, project = projects.first { $0.id == projectId }, kindNow = kind
         let current = detail
+        let expiresAt = offersExpiry ? expiry.expiresAtMs(now: now) : nil
+        let expiryChanged = offersExpiry && expiry.changes(now: now)
         Task {
             do {
                 let info: ItemInfo
@@ -379,10 +411,15 @@ struct ItemEditorSheet: View {
                     let edit = ItemDraft.edit(of: current, title: titleNow, specs: specs, typed: typed,
                                               site: siteNow, notes: notesNow, notesBefore: notesBefore)
                     let id = current.info.id
-                    info = try await model.run { try $0.editItem(id: id, edit: edit) }
+                    // `ItemEdit` has no expiry: its own version first, so a
+                    // refused expiry changes nothing.
+                    info = try await model.run { engine in
+                        if expiryChanged { _ = try engine.setItemExpiry(id: id, expiresAtMs: expiresAt) }
+                        return try engine.editItem(id: id, edit: edit)
+                    }
                 } else {
                     let input = ItemDraft.newItem(kind: kindNow, title: titleNow, project: project, specs: specs,
-                                                  typed: typed, site: siteNow, notes: notesNow)
+                                                  typed: typed, site: siteNow, notes: notesNow, expiresAtMs: expiresAt)
                     info = try await model.run { try $0.createItem(input: input) }
                 }
                 forget()

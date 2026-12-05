@@ -2,7 +2,8 @@ import SwiftUI
 
 /// One item: its fields in a block with cross corners, secrets as noise
 /// until shown, the live one-time code, its sites, the `klav://` reference
-/// for agents, notes and editing.
+/// for agents, notes and editing. A temporary item has its strip on top
+/// (ADR 0056); once it expires, only that strip and what isn't secret stay.
 struct ItemView: View {
     let id: String
 
@@ -24,6 +25,11 @@ struct ItemView: View {
     @State private var pending: PasswordHistoryInfo?
     /// Confirming or removing the sites an agent added.
     @State private var settlingSites = false
+    /// «Extend…» or «Make permanent» is being written.
+    @State private var settingExpiry = false
+    /// Its expiry passed while open: nothing of it is readable any more,
+    /// until it is extended or purged.
+    @State private var expired = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,6 +45,7 @@ struct ItemView: View {
         .background(Palette.papel)
         .toolbar(.hidden, for: .navigationBar)
         .task(id: model.generation) { await load() }
+        .task(id: detail?.info.expiresAtMs) { await watchExpiry() }
         .onChange(of: model.inForeground) { _, foreground in
             // Hidden again whenever the app leaves the screen.
             if !foreground { hideAll() }
@@ -77,8 +84,9 @@ struct ItemView: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            // Read-only after the deletion (ADR 0037 D-C).
-            if !model.readOnly {
+            // Read-only after the deletion (ADR 0037 D-C); an expired item
+            // can only be extended or made permanent.
+            if !model.readOnly, !expired {
                 Button("Edit") { editing = true }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
                     .disabled(detail == nil)
@@ -102,6 +110,14 @@ struct ItemView: View {
                 .foregroundStyle(Palette.gris)
                 .padding(.top, 6)
 
+            // A temporary item (ADR 0056): when Klav deletes it, and the
+            // ways to keep it longer.
+            if let expiresAt = info.expiresAtMs {
+                TemporaryStrip(expiresAtMs: expiresAt, busy: settingExpiry,
+                               onSet: model.readOnly ? nil : { setExpiry($0) })
+                    .padding(.top, 14)
+            }
+
             // Protected by a reference from a protected environment (ADR
             // 0032 §3.1): every Show and Copy asks for Face ID.
             if !info.protectedBy.isEmpty {
@@ -112,6 +128,33 @@ struct ItemView: View {
                 Notice(text: problem).padding(.top, 14)
             }
 
+            if !expired { readable(detail) }
+
+            WhoUsedIt(itemId: info.id).id(info.id)
+
+            let updated = Date(timeIntervalSince1970: TimeInterval(info.updatedAt) / 1000).formatted(.relative(presentation: .named))
+            Text("Version \(info.version) · updated \(updated)")
+                .font(.ui(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.gris)
+                .padding(.top, 32)
+
+            if !model.readOnly {
+                Button("Move to the trash") { confirmTrash = true }
+                    .buttonStyle(SecondaryButtonStyle(compact: true, danger: true))
+                    .padding(.top, 12)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 22)
+        .padding(.bottom, 48)
+    }
+
+    /// What reading the item shows: a pending change, its fields, sites,
+    /// reference, notes, previous passwords and tags. Never once it expired.
+    @ViewBuilder
+    private func readable(_ detail: ItemDetail) -> some View {
+        let info = detail.info
+        VStack(alignment: .leading, spacing: 0) {
             if let pending, pending.pending, !model.readOnly {
                 PendingChangeCard(id: id, since: pending.pendingSince) {
                     hideAll()
@@ -175,24 +218,7 @@ struct ItemView: View {
                     .font(.ui(15))
                     .foregroundStyle(Palette.tinta)
             }
-
-            WhoUsedIt(itemId: info.id).id(info.id)
-
-            let updated = Date(timeIntervalSince1970: TimeInterval(info.updatedAt) / 1000).formatted(.relative(presentation: .named))
-            Text("Version \(info.version) · updated \(updated)")
-                .font(.ui(13, relativeTo: .footnote))
-                .foregroundStyle(Palette.gris)
-                .padding(.top, 32)
-
-            if !model.readOnly {
-                Button("Move to the trash") { confirmTrash = true }
-                    .buttonStyle(SecondaryButtonStyle(compact: true, danger: true))
-                    .padding(.top, 12)
-            }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 22)
-        .padding(.bottom, 48)
     }
 
     // MARK: Rows
@@ -354,8 +380,52 @@ struct ItemView: View {
             problem = nil
         } catch KlavError.Locked {
             model.lock()
+        } catch KlavError.NotFound where ExpiryFormatting.isExpired(detail?.info.expiresAtMs, now: ExpiryFormatting.now()) {
+            // klav-core reads nothing of an expired item (ADR 0056 §2), yet
+            // it waits for its purge: what was shown stays, with the strip.
+            expired = true
+            hideAll()
+            problem = nil
         } catch {
             problem = describe(error)
+        }
+    }
+
+    /// Flips to the expired state at the expiry itself, without waiting for
+    /// the next read: whatever was shown goes with it.
+    private func watchExpiry() async {
+        guard let expiresAt = detail?.info.expiresAtMs else {
+            expired = false
+            return
+        }
+        let left = expiresAt - ExpiryFormatting.now()
+        if left > 0 {
+            expired = false
+            try? await Task.sleep(for: .milliseconds(left))
+            if Task.isCancelled { return }
+        }
+        expired = true
+        hideAll()
+    }
+
+    /// «Extend…» or «Make permanent» (nil): a new version with only the
+    /// expiry changed, then the vault is read again.
+    private func setExpiry(_ expiresAtMs: Int64?) {
+        guard let service = model.service else { return }
+        let id = id
+        settingExpiry = true
+        problem = nil
+        Task {
+            defer { settingExpiry = false }
+            do {
+                _ = try await service.run { core, _ in try core.setItemExpiry(id: id, expiresAtMs: expiresAtMs) }
+                model.show(Toast(text: ExpiryFormatting.toast(expiresAtMs)))
+                model.changed()
+            } catch KlavError.Locked {
+                model.lock()
+            } catch {
+                problem = describe(error)
+            }
         }
     }
 

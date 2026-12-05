@@ -146,6 +146,9 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | política | policy | code `Policy` |
 | alcance | scope | |
 | caducidad / caduca | expiry / expires | UI "Expiry date", "Expires" |
+| credencial temporal / elemento temporal | temporary credential / temporary item | ADR 0056: an item with an authenticated `expires_at_ms`. Once it expires every read refuses it, offline too, and Klav deletes it for good, never to the trash. UI "Temporary credential", "Expiry"; CLI `klav item add --expires` |
+| permanente (elemento) | permanent (item) | ADR 0056: an item without an expiry, the default. UI "Permanent", "Make permanent"; CLI `klav item edit --permanent` |
+| ampliar (la caducidad) | extend (the expiry) | ADR 0056 §3: UI "Extend…", from the current expiry or from now once it passed |
 | horario | schedule | ADR 0014 |
 | *grant* | grant | code `Grant` |
 | petición (de un agente) | request | |
