@@ -36,7 +36,16 @@ import AppKit
 ///                                 («Open Klav at login», «Uninstall…»)
 ///   -KlavSheet deleteAccount      the deletion's sheet, in Settings › Account
 ///   -KlavSheet newItem            the editor on a new login
-///   -KlavSheet editItem           the editor on `-KlavItem`
+///   -KlavSheet newItemTemp        the editor on a new API key with «8 hours»
+///                                 chosen in «Expiry» (ADR 0056)
+///   -KlavSheet editItem           the editor on `-KlavItem` (i-nf, Northflank,
+///                                 is temporary: «Expiry» on its own date)
+///   -KlavItem i-nf                the temporary item's strip, «Extend…» and
+///                                 «Make permanent»; with
+///   -KlavSampleExpiresIn <s>      the seconds it has left (1800: red; 20:
+///                                 expired while the window is open)
+///   -KlavSampleNoTemporary YES    a server without temporary items: the
+///                                 editor's quiet note instead of «Expiry»
 ///   -KlavSheet trash              «Move to the trash» for `-KlavItem`
 ///   -KlavSheet moveItem           «Move…» for `-KlavItem` (a live item that isn't
 ///                                 an environment), once the snapshot lands
@@ -169,6 +178,7 @@ enum Snapshot {
                 model.addingMcpServer = true
             }
         case "newItem": model.editor = .create(.login)
+        case "newItemTemp": model.editor = .create(.apiKey)
         case "import": model.importing = true
         case "newVault": model.creatingVault = true
         case "newProject": model.creatingProject = true
@@ -268,6 +278,13 @@ enum Snapshot {
         return true
     }
 
+    /// `-KlavSheet newItemTemp`: the editor chooses «8 hours» once.
+    @MainActor static func takeTemporaryPreset() -> Bool {
+        guard !temporaryTaken, UserDefaults.standard.string(forKey: "KlavSheet") == "newItemTemp" else { return false }
+        temporaryTaken = true
+        return true
+    }
+
     /// `-KlavSheet fixReused`: the health pane opens the offer once.
     @MainActor static func takeFixOffer() -> Bool {
         guard !fixTaken, UserDefaults.standard.string(forKey: "KlavSheet") == "fixReused" else { return false }
@@ -279,6 +296,7 @@ enum Snapshot {
     @MainActor private static var fixTaken = false
     @MainActor private static var trashTaken = false
     @MainActor private static var generatorTaken = false
+    @MainActor private static var temporaryTaken = false
     @MainActor private static var attachTaken = false
     @MainActor private static var importFed = false
 }

@@ -479,6 +479,10 @@ final class MacModel: ObservableObject, RequestsModel {
     /// How many of `vaultItems` are of each kind and in each project.
     @Published private(set) var kindCounts: [Kind: Int] = [:]
     @Published private(set) var projectCounts: [String: Int] = [:]
+    /// The expiry of each temporary item among them (ADR 0056), by ID:
+    /// Sentinel › Credentials shows when a shared one ends without looking
+    /// through the whole list on every redraw.
+    @Published private(set) var itemExpiries: [String: Int64] = [:]
     /// Which of them have a one-time code, read after the list.
     @Published private(set) var quickCodes: Set<String> = []
     /// Why the first read failed, while there is no list to show.
@@ -842,6 +846,8 @@ final class MacModel: ObservableObject, RequestsModel {
             vaultItems = items
             kindCounts = Dictionary(grouping: items, by: \.kind).mapValues(\.count)
             projectCounts = Dictionary(grouping: items, by: \.projectId).mapValues(\.count)
+            itemExpiries = Dictionary(items.compactMap { item in item.expiresAtMs.map { (item.id, $0) } },
+                                      uniquingKeysWith: { first, _ in first })
             if let vaults { self.vaults = vaults }
             if let projects { self.projects = projects }
             if let trash { trashItems = trash }
@@ -876,6 +882,7 @@ final class MacModel: ObservableObject, RequestsModel {
         projects = []
         kindCounts = [:]
         projectCounts = [:]
+        itemExpiries = [:]
         quickCodes = []
         vaultProblem = nil
         forgetPresenceWindow()
@@ -1697,6 +1704,24 @@ final class MacModel: ObservableObject, RequestsModel {
         show(Toast(text: remove ? String(localized: "Removed the sites the agent added.")
                                 : String(localized: "Confirmed. Klav fills on those sites now.")))
         changed()
+    }
+
+    /// A new item may be temporary: `klavd` says the account's server
+    /// accepts, enforces and purges temporary items (ADR 0056). False from
+    /// an older `klavd` or server, and offline, so the editor never offers
+    /// what the server would refuse.
+    var temporaryItemsSupported: Bool { info?.temporaryItemsSupported == true }
+
+    /// «Extend…» and «Make permanent» on a temporary item (ADR 0056 §3): a
+    /// new version with only its expiry changed (nil: permanent), also for
+    /// one that expired and waits for its purge. The vault is read again,
+    /// and the open item with it.
+    @discardableResult
+    func setItemExpiry(_ id: String, expiresAtMs: Int64?) async throws -> ItemInfo {
+        let info = try await run { try $0.setItemExpiry(id: id, expiresAtMs: expiresAtMs) }
+        show(Toast(text: ExpiryFormatting.toast(expiresAtMs)))
+        changed()
+        return info
     }
 
     // MARK: The CLI's operations in the app (ADR 0055, layer 2)

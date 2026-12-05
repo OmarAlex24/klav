@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Creates an item, or edits one. Secret values are never pre-filled: an
-/// empty secret field keeps what the item has.
+/// Creates an item, or edits one, with an expiry when it is temporary (ADR
+/// 0056). Secret values are never pre-filled: an empty secret field keeps
+/// what the item has.
 struct ItemEditor: View {
     enum Mode {
         case create
@@ -31,6 +32,8 @@ struct ItemEditor: View {
     @State private var generatingFor: String?
     /// What the last pasted connection URL filled (ADR 0054 §2).
     @State private var autofilled: [String: String] = [:]
+    /// «Expiry» (ADR 0056): permanent, a quick lifetime or a date.
+    @State private var expiry = ExpiryDraft(original: nil)
     @FocusState private var focus: String?
 
     private var editing: ItemDetail? {
@@ -52,6 +55,12 @@ struct ItemEditor: View {
 
     /// The kind being made, or the kind of the item being edited.
     private var shownKind: Kind { editing?.info.kind ?? kind }
+
+    /// «Expiry» is offered where the server takes temporary items, and on
+    /// an item that already is one (to change it or make it permanent).
+    private var offersExpiry: Bool {
+        model.status?.temporaryItemsSupported == true || editing?.info.expiresAtMs != nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,6 +104,16 @@ struct ItemEditor: View {
                                 .inputBox(focused: focus == "url")
                         }
                     }
+                    if offersExpiry {
+                        labelled("Expiry") { ExpiryPicker(draft: $expiry) }
+                    } else if editing == nil {
+                        // Never offered where the server would refuse it.
+                        labelled("Expiry") {
+                            Text(verbatim: ExpiryFormatting.unsupportedNote)
+                                .font(.ui(14, relativeTo: .footnote)).foregroundStyle(Palette.gris)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     labelled("Notes") { notesInput }
 
                     if let pending = editing?.info.pendingUrls, !pending.isEmpty {
@@ -110,7 +129,8 @@ struct ItemEditor: View {
                         Text(busy ? "Saving…" : (editing == nil ? "Save to the vault" : "Save the changes"))
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(busy || title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(busy || title.trimmingCharacters(in: .whitespaces).isEmpty
+                              || expiry.problem(now: ExpiryFormatting.now()) != nil)
                     .padding(.top, 6)
                 }
                 .textInputAutocapitalization(.never)
@@ -286,6 +306,7 @@ struct ItemEditor: View {
         if let detail = editing {
             title = detail.info.title
             values = ItemDraft.plainValues(detail)
+            expiry = ExpiryDraft(original: detail.info.expiresAtMs)
             return
         }
         do {
@@ -312,6 +333,12 @@ struct ItemEditor: View {
 
     private func save() {
         guard let service = model.service else { return }
+        // The expiry counts from now, the moment the person saves.
+        let now = ExpiryFormatting.now()
+        if let tooSoon = expiry.problem(now: now) {
+            problem = tooSoon
+            return
+        }
         focus = nil
         busy = true
         problem = nil
@@ -324,6 +351,8 @@ struct ItemEditor: View {
         let notesBefore = originalNotes
         let project = projects.first { $0.id == projectId }
         let kindNow = kind
+        let expiresAt = offersExpiry ? expiry.expiresAtMs(now: now) : nil
+        let expiryChanged = offersExpiry && expiry.changes(now: now)
 
         Task {
             do {
@@ -332,10 +361,15 @@ struct ItemEditor: View {
                     let edit = ItemDraft.edit(of: detail, title: titleNow, specs: specs, typed: typed,
                                               site: siteNow, notes: notesNow, notesBefore: notesBefore)
                     let id = detail.info.id
-                    info = try await service.run { core, _ in try core.editItem(id: id, edit: edit) }
+                    // `ItemEdit` has no expiry: its own version first, so a
+                    // refused expiry changes nothing.
+                    info = try await service.run { core, _ in
+                        if expiryChanged { _ = try core.setItemExpiry(id: id, expiresAtMs: expiresAt) }
+                        return try core.editItem(id: id, edit: edit)
+                    }
                 } else {
                     let input = ItemDraft.newItem(kind: kindNow, title: titleNow, project: project, specs: specs,
-                                                  typed: typed, site: siteNow, notes: notesNow)
+                                                  typed: typed, site: siteNow, notes: notesNow, expiresAtMs: expiresAt)
                     info = try await service.run { core, _ in try core.createItem(input: input) }
                 }
                 model.show(Toast(text: detail == nil ? String(localized: "Saved to the vault.") : String(localized: "Changes saved.")))

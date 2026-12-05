@@ -257,6 +257,43 @@ lists.
   seconds. AutoFill doesn't change (ADR 0032 §3.1, residual risk 45).
 - Importing a `.env` stays the CLI's.
 
+### Temporary credentials (ADR 0056, layer 4)
+
+- **New and Edit item** have "Expiry": "Permanent" (the default), "1 hour",
+  "8 hours", "24 hours", "7 days" and "Custom date…", in two rows of three
+  square segments. "Custom date…" opens a date and time picker from 2
+  minutes to 365 days ahead (klav-core allows 1 minute to 365 days; the
+  minute of slack keeps the write from being refused on the way). A preset
+  counts from the moment of saving, and the line under it says when the
+  item will expire. Once an expiry is chosen, a note says the item is
+  deleted for good when it expires, never sent to the trash, and that
+  older Klav apps need an update to read temporary items (ADR 0056 §1).
+  Editing a temporary item opens on its own date and doesn't write it
+  again unless it changes. `ItemEdit` carries no expiry, so the editor
+  calls `set_item_expiry` first and then `edit_item`: a refused expiry
+  changes nothing.
+- **Only where the server takes them:** "Expiry" shows when
+  `CoreStatus.temporary_items_supported` is true, or on an item that
+  already is temporary. On a new item with an older or unreachable server,
+  a grey line says temporary items aren't available instead.
+- **In the list**, a temporary row ends with its countdown in Geist Mono
+  ("7 h left", "42 min left"), red under an hour and once expired, in
+  place of the kind; with a live code at the end, the countdown goes under
+  the title. Each countdown has its own 30-second `TimelineView`.
+- **On the item page**, the "Temporary credential" strip comes first: the
+  countdown, the exact moment ("Expires in 7 h · Today at 11:30 PM"), the
+  deletion note, "Extend…" (+1 hour, +8 hours, +24 hours, +7 days or
+  "Custom date…", added to the current expiry, or to now once it passed,
+  never past 365 days) and "Make permanent" (`set_item_expiry` with
+  `nil`). At the expiry itself the page turns into "This credential
+  expired": fields, notes, previous passwords and tags hide, whatever was
+  shown is dropped, and "Extend…" and "Make permanent" stay while the item
+  waits for its purge. A toast says "Expiry updated." or "Item is now
+  permanent.".
+- **The words and pieces** are shared with the Mac:
+  `Shared/App/ExpiryFormatting.swift` and `Shared/App/ExpiryViews.swift`
+  (`ExpiryTag`, `ExpiryPicker`, `TemporaryStrip`).
+
 ## 2. Unlocking
 
 > The steps for people who use Klav are on the public page [`iphone.mdx`](../apps/docs/src/content/docs/apps/iphone.mdx) (in `apps/docs/src/content/docs/apps/`); a change to those steps goes there first.

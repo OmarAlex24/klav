@@ -705,8 +705,9 @@ struct LinkedRepoLine: View {
     }
 }
 
-/// A row: the site's tile, the title, the user name, and the live code of
-/// an item with one (docs/diseno-visual §4.1).
+/// A row: the site's tile, the title, the user name, the live code of an
+/// item with one (docs/diseno-visual §4.1), and a temporary item's
+/// countdown (ADR 0056).
 private struct ItemRow: View {
     let item: ItemInfo
     let repoBadge: String?
@@ -731,6 +732,10 @@ private struct ItemRow: View {
                     .font(.ui(12)).foregroundStyle(Palette.gris).lineLimit(1)
             }
             Spacer(minLength: 6)
+            // Its own timeline: only the rows that carry one redraw.
+            if let expiresAt = item.expiresAtMs {
+                ExpiryTag(expiresAtMs: expiresAt)
+            }
             if !item.protectedBy.isEmpty {
                 IconView(icon: .lock, size: 13).foregroundStyle(Palette.tinta)
                     .help(EnvironmentWords.protectedBy(item.protectedBy))
@@ -777,7 +782,8 @@ private struct ItemRow: View {
 
 /// One item: its fields in a block with cross corners, secrets as noise
 /// until shown, the live code, its sites, the `klav://` reference and the
-/// notes.
+/// notes. A temporary item has its strip on top (ADR 0056); once it
+/// expires, only that strip and what isn't secret stay.
 struct ItemDetailView: View {
     @EnvironmentObject private var model: MacModel
     let id: String
@@ -791,6 +797,11 @@ struct ItemDetailView: View {
     @State private var settlingSites = false
     /// A file picked with «Attach file…», waiting for its field's name.
     @State private var attaching: PickedFile?
+    /// «Extend…» or «Make permanent» is being written.
+    @State private var settingExpiry = false
+    /// Its expiry passed while open, or before it could be read: nothing
+    /// of it is readable any more, until it is extended or purged.
+    @State private var expired = false
 
     var body: some View {
         ScrollView {
@@ -805,6 +816,7 @@ struct ItemDetailView: View {
             }
         }
         .task(id: model.generation) { await load() }
+        .task(id: detail?.info.expiresAtMs) { await watchExpiry() }
         .onChange(of: model.phase) { _, phase in if phase != .unlocked { hideAll() } }
         .onDisappear { hideAll() }
         // Opening the editor, or coming back from it, hides what was shown.
@@ -830,8 +842,9 @@ struct ItemDetailView: View {
                     }
                 }
                 Spacer(minLength: 12)
-                // Read-only after the deletion (ADR 0037 D-C).
-                if model.canChangeItems {
+                // Read-only after the deletion (ADR 0037 D-C); an expired
+                // item can only be extended or made permanent.
+                if model.canChangeItems, !expired {
                     HStack(spacing: 8) {
                         if MoveWords.canMove(info) {
                             Button("Move…") { model.moveItem(info) }
@@ -846,12 +859,52 @@ struct ItemDetailView: View {
                 }
             }
             if let problem { Notice(text: problem).padding(.top, 14) }
+            // A temporary item (ADR 0056): when Klav deletes it, and the
+            // ways to keep it longer.
+            if let expiresAt = info.expiresAtMs {
+                TemporaryStrip(expiresAtMs: expiresAt, compact: true, busy: settingExpiry,
+                               onSet: model.canChangeItems ? { setExpiry($0) } : nil)
+                    .padding(.top, 14)
+            }
             // Protected by a reference from a protected environment (ADR
             // 0032 §3.1): klavd asks for Touch ID on every Show and Copy.
             if !info.protectedBy.isEmpty {
                 ProtectedNotice(text: EnvironmentWords.protectedBy(info.protectedBy)).padding(.top, 14)
             }
 
+            if !expired { readable(detail) }
+
+            // After the deletion the log is gone with the account (D-C).
+            if !model.accountDeleted { WhoUsedIt(itemId: id) }
+
+            Text(verbatim: "Updated \(Date(timeIntervalSince1970: Double(info.updatedAt) / 1000).formatted(date: .abbreviated, time: .shortened)) · version \(info.version)")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .padding(.top, 24)
+
+            if model.canChangeItems {
+                Button("Move to the trash…") { model.trashing = info }
+                    .buttonStyle(SecondaryButtonStyle(compact: true, danger: true, block: false))
+                    .padding(.top, 12)
+            }
+        }
+        .background {
+            // Copy shortcuts of the open item.
+            Group {
+                Button("") { Task { await copyField(named: "password") } }
+                    .keyboardShortcut("c", modifiers: .command)
+                Button("") { Task { await copyField(named: "username") } }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+            }
+            .opacity(0)
+        }
+    }
+
+    /// What reading the item shows: its fields, sites, reference, notes,
+    /// previous passwords and files. Never once it expired.
+    @ViewBuilder
+    private func readable(_ detail: ItemDetail) -> some View {
+        let info = detail.info
+        VStack(alignment: .leading, spacing: 0) {
             // Sites get their own rows below, with «Open».
             let shown = detail.fields.filter { $0.filled && $0.kind != .totp && $0.kind != .file && $0.kind != .url }
             VStack(spacing: 0) {
@@ -941,29 +994,6 @@ struct ItemDetailView: View {
             }
 
             attachments(detail)
-
-            // After the deletion the log is gone with the account (D-C).
-            if !model.accountDeleted { WhoUsedIt(itemId: id) }
-
-            Text(verbatim: "Updated \(Date(timeIntervalSince1970: Double(info.updatedAt) / 1000).formatted(date: .abbreviated, time: .shortened)) · version \(info.version)")
-                .font(.ui(12)).foregroundStyle(Palette.gris)
-                .padding(.top, 24)
-
-            if model.canChangeItems {
-                Button("Move to the trash…") { model.trashing = info }
-                    .buttonStyle(SecondaryButtonStyle(compact: true, danger: true, block: false))
-                    .padding(.top, 12)
-            }
-        }
-        .background {
-            // Copy shortcuts of the open item.
-            Group {
-                Button("") { Task { await copyField(named: "password") } }
-                    .keyboardShortcut("c", modifiers: .command)
-                Button("") { Task { await copyField(named: "username") } }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
-            }
-            .opacity(0)
         }
     }
 
@@ -1175,8 +1205,57 @@ struct ItemDetailView: View {
             }
         } catch KlavError.Locked {
             model.refresh()
+        } catch KlavError.NotFound where expiredInfo != nil {
+            // klavd reads nothing of an expired item (ADR 0056 §2), yet it
+            // waits for its purge: what the list knew stays, with the strip.
+            if let info = expiredInfo, detail == nil {
+                detail = ItemDetail(info: info, fields: [], hasNotes: false, hasTotp: false, attachments: [])
+            }
+            expired = true
+            hideAll()
+            problem = nil
         } catch {
             problem = describe(error)
+        }
+    }
+
+    /// The item as last seen, if it is temporary and its time is up.
+    private var expiredInfo: ItemInfo? {
+        let info = detail?.info ?? model.vaultItems?.first { $0.id == id }
+        guard let info, ExpiryFormatting.isExpired(info.expiresAtMs, now: ExpiryFormatting.now()) else { return nil }
+        return info
+    }
+
+    /// Flips to the expired state at the expiry itself, without waiting for
+    /// the next read: whatever was shown goes with it.
+    private func watchExpiry() async {
+        guard let expiresAt = detail?.info.expiresAtMs else {
+            expired = false
+            return
+        }
+        let left = expiresAt - ExpiryFormatting.now()
+        if left > 0 {
+            expired = false
+            try? await Task.sleep(for: .milliseconds(left))
+            if Task.isCancelled { return }
+        }
+        expired = true
+        hideAll()
+    }
+
+    /// «Extend…» or «Make permanent» (nil).
+    private func setExpiry(_ expiresAtMs: Int64?) {
+        settingExpiry = true
+        problem = nil
+        Task {
+            defer { settingExpiry = false }
+            do {
+                try await model.setItemExpiry(id, expiresAtMs: expiresAtMs)
+            } catch KlavError.Locked {
+                model.refresh()
+            } catch {
+                problem = describe(error)
+            }
         }
     }
 

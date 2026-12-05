@@ -148,7 +148,8 @@ struct SentinelAgentPromptCard: View {
 
 /// Sentinel › Credentials (ADR 0055 §3.2): why a credential is allowed
 /// here one by one, what Sentinel holds (each with its profile, its host,
-/// its tunnel hosts and the issuers whose sandboxes may use it) and «Allow
+/// its tunnel hosts, the issuers whose sandboxes may use it and, for a
+/// temporary credential, when Sentinel's access ends) and «Allow
 /// credential…». Without Sentinel, the way to set it up. Names and hosts
 /// only, never a value.
 struct SentinelCredentialsPane: View {

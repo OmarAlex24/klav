@@ -33,6 +33,10 @@ import Foundation
 /// `-KlavSampleStopped YES` has no `klavd` answering, as when macOS
 /// enabled its LaunchAgent and never started it (with `-KlavSampleAgent
 /// YES`, «Set up, but not running yet»).
+/// Northflank (`i-nf`) is a temporary API key Sentinel holds (ADR 0056):
+/// `-KlavSampleExpiresIn <seconds>` sets how long it has left (about 7 h
+/// by default; `1800` is red, `20` expires while the window is open), and
+/// `-KlavSampleNoTemporary YES` is a server without temporary items.
 final class SampleEngine: MacEngine, @unchecked Sendable {
     private let mutex = NSLock()
     /// Whether `klavd` answers (`status().running`); tests start and stop it.
@@ -82,6 +86,14 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         firstOnAccount: UserDefaults.standard.bool(forKey: "KlavSampleFirstShare"))
     /// A share that uploads the grant but can't re-issue another agent's.
     var shareLeavesUnfinished = false
+    /// The account's server takes temporary items (ADR 0056); off with
+    /// `-KlavSampleNoTemporary YES`, as an older server or offline.
+    var temporaryItems = !UserDefaults.standard.bool(forKey: "KlavSampleNoTemporary")
+    /// How long the sample's temporary item has left when it starts.
+    static var temporaryLifetimeMs: Int64 {
+        let seconds = UserDefaults.standard.integer(forKey: "KlavSampleExpiresIn")
+        return seconds > 0 ? Int64(seconds) * 1000 : 7 * 3_600_000 + 12 * 60_000
+    }
     /// The items shared, in order.
     private(set) var proxyGrantCalls: [String] = []
     /// The items revoked from the proxy, in order.
@@ -442,7 +454,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                           },
                           revocationsUnreadable: unlocked && recordUnreadable,
                           revocationsNewer: unlocked && recordUnreadable && recordNewer,
-                          presenceGate: presenceGate)
+                          presenceGate: presenceGate, temporaryItemsSupported: temporaryItems)
     }
 
     func unlockQuestion() throws -> UnlockQuestionInfo {
@@ -622,10 +634,13 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func items(query: ItemQuery) throws -> [ItemInfo] {
         try locked {
             if !query.codes && !query.trash { itemListReads += 1 }
-            // Like klavd: `codes` keeps the items with a one-time code, and
-            // `trash` lists the trash instead of the live items.
+            // Like klavd: `codes` keeps the items with a one-time code,
+            // `trash` lists the trash instead of the live items, and an
+            // expired item is in neither (ADR 0056 §2).
+            let now = Self.now
             return (query.trash ? trashedSamples : samples).filter { !query.codes || $0.totp }.map(\.info).filter { info in
-                (query.kind == nil || info.kind == query.kind)
+                !ExpiryFormatting.isExpired(info.expiresAtMs, now: now)
+                    && (query.kind == nil || info.kind == query.kind)
                     && (query.vaultId == nil || info.vaultId == query.vaultId)
                     && (query.text.map { t in
                         info.title.localizedCaseInsensitiveContains(t)
@@ -638,8 +653,13 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         }
     }
 
+    /// Every read of an item. As klavd, an expired one is not found, before
+    /// any purge and without the network (ADR 0056 §2).
     private func sample(_ id: String) throws -> Sample {
-        guard let s = samples.first(where: { $0.info.id == id }) else { throw KlavError.NotFound(message: id) }
+        guard let s = samples.first(where: { $0.info.id == id }),
+              !ExpiryFormatting.isExpired(s.info.expiresAtMs, now: Self.now) else {
+            throw KlavError.NotFound(message: "item \(id)")
+        }
         return s
     }
 
@@ -709,13 +729,14 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             if titleTaken(title, in: project.id, items: samples.map(\.info)) {
                 throw KlavError.Invalid(message: "klav://\(project.vault)/\(project.name)/\(title) already exists")
             }
+            if let expiresAt = input.expiresAtMs { try checkExpiry(expiresAt) }
             let id = "i-new-\(samples.count)"
             let user = input.fields.first { $0.name == "username" || $0.name == "cardholder" }?.value
             let info = ItemInfo(id: id, reference: "klav://\(project.vault)/\(project.name)/\(title)",
                                 vaultId: project.vaultId, vault: project.vault, projectId: project.id,
                                 project: project.name, kind: input.kind, title: title, username: user,
                                 urls: input.urls, tags: [], version: 1, updatedAt: Self.now, trashed: false,
-                                confirmedUrls: input.urls)
+                                expiresAtMs: input.expiresAtMs, confirmedUrls: input.urls)
             let fields = input.fields.map { Self.field(for: $0) }
             samples.append(Sample(info: info, fields: fields, notes: input.notes,
                                   totp: input.fields.contains { $0.name == "totp" }))
@@ -756,6 +777,40 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             s.info.updatedAt = Self.now
             samples[index] = s
             return s.info
+        }
+    }
+
+    /// As klav-client: a new version with only the expiry changed, also for
+    /// an item that already expired and isn't purged yet (the way back);
+    /// a new expiry within klav-core's bounds, on a server that takes them.
+    func setItemExpiry(id: String, expiresAtMs: Int64?) throws -> ItemInfo {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            guard let index = samples.firstIndex(where: { $0.info.id == id }) else { throw KlavError.NotFound(message: "item \(id)") }
+            if let expiresAtMs { try checkExpiry(expiresAtMs) }
+            samples[index].info.expiresAtMs = expiresAtMs
+            samples[index].info.version += 1
+            samples[index].info.updatedAt = Self.now
+            samples[index].info.authorAgentId = nil
+            return samples[index].info
+        }
+    }
+
+    /// Tests: the item's time is up (it expired a moment ago), and it waits
+    /// for its purge.
+    func expireNow(_ id: String) {
+        mutex.lock(); defer { mutex.unlock() }
+        if let index = samples.firstIndex(where: { $0.info.id == id }) { samples[index].info.expiresAtMs = Self.now - 1 }
+    }
+
+    /// klav-core's `validate_item_expiry`, and the server's support for it.
+    /// Called with the lock held.
+    private func checkExpiry(_ expiresAtMs: Int64) throws {
+        guard temporaryItems else {
+            throw KlavError.Invalid(message: "the server doesn't support temporary items; update it first")
+        }
+        if ExpiryFormatting.problem(expiresAtMs, now: Self.now) != nil {
+            throw KlavError.Invalid(message: "an expiry must be between 1 minute and 365 days from now")
         }
     }
 
@@ -2123,6 +2178,16 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                                     notes: nil, totp: false)
                 stripe.info.protectedBy = ["production"]
                 return stripe
+            }(),
+            {
+                // A temporary deploy token (ADR 0056) that Sentinel holds:
+                // Klav deletes it in about 7 h (`-KlavSampleExpiresIn`).
+                var northflank = Sample(info: info("i-nf", work, backend, .apiKey, "Northflank", nil, [], 0),
+                                        fields: [field("api_key", "API key", .concealed, secret: true)],
+                                        notes: nil, totp: false)
+                northflank.info.updatedAt = now - 48 * 60_000
+                northflank.info.expiresAtMs = now + SampleEngine.temporaryLifetimeMs
+                return northflank
             }(),
             // A database (ADR 0054): no site, the user name in the list.
             Sample(info: info("i-db", work, backend, .database, "Postgres (staging)", "app_user", [], 9),

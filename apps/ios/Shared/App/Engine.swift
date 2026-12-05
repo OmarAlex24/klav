@@ -26,6 +26,10 @@ protocol VaultEngine: AnyObject, Sendable {
     // Changing it.
     func createItem(input: NewItemInput) throws -> ItemInfo
     func editItem(id: String, edit: ItemEdit) throws -> ItemInfo
+    /// Sets a temporary item's expiry (ADR 0056), or clears it with nil;
+    /// a new version, nothing else changed. Also before the purge of an
+    /// item that already expired: the only way back for it.
+    func setItemExpiry(id: String, expiresAtMs: Int64?) throws -> ItemInfo
     func trashItem(id: String) throws
 
     // Password histories (ADR 0022).

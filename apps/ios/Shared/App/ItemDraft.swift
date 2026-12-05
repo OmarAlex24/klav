@@ -100,9 +100,10 @@ enum ItemDraft {
     }
 
     /// A new item: the fields the person filled, its site if it is a
-    /// login, and its notes.
+    /// login, its notes, and its expiry if it is temporary (ADR 0056).
     static func newItem(kind: Kind, title: String, project: ProjectInfo?, specs: [FieldSpec],
-                        typed: [String: String], site: String, notes: String) -> NewItemInput {
+                        typed: [String: String], site: String, notes: String,
+                        expiresAtMs: Int64? = nil) -> NewItemInput {
         let url = normalizedSite(site)
         return NewItemInput(
             kind: kind, title: title.trimmingCharacters(in: .whitespaces),
@@ -112,7 +113,8 @@ enum ItemDraft {
                 return value.isEmpty ? nil : FieldEdit(name: spec.name, value: value)
             },
             urls: kind == .login ? (url.map { [$0] } ?? []) : [],
-            notes: notes.isEmpty ? nil : notes)
+            notes: notes.isEmpty ? nil : notes,
+            expiresAtMs: expiresAtMs)
     }
 
     /// What changed on an item: a secret only if the person typed one, a

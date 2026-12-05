@@ -318,7 +318,8 @@ struct HomeView: View {
 }
 
 /// One item in the list: its site's logo or initial, title and user, and at the end its
-/// live one-time code (tap to copy) or its kind in Geist Mono.
+/// live one-time code (tap to copy), a temporary item's countdown (ADR 0056)
+/// or its kind in Geist Mono.
 struct ItemRow: View {
     let item: ItemInfo
     @EnvironmentObject private var model: AppModel
@@ -348,6 +349,10 @@ struct ItemRow: View {
                             .foregroundStyle(Palette.gris)
                             .lineLimit(1)
                     }
+                    // The code holds the end of the row: the countdown goes here.
+                    if showsCode, let expiresAt = item.expiresAtMs {
+                        ExpiryTag(expiresAtMs: expiresAt, size: 12)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -362,6 +367,10 @@ struct ItemRow: View {
                          onError: { error in if case KlavError.Locked = error { model.lock() } },
                          onCopy: { model.copy($0) })
                     // Under the title, past the tile, when the row stacks.
+                    .padding(.leading, typeSize.isAccessibilitySize ? 46 : 0)
+            } else if let expiresAt = item.expiresAtMs {
+                // When Klav deletes it says more than its kind; it counts down on its own.
+                ExpiryTag(expiresAtMs: expiresAt, size: 12)
                     .padding(.leading, typeSize.isAccessibilitySize ? 46 : 0)
             } else if !typeSize.isAccessibilitySize {
                 // The kind is a hint; with large text it would read as another row.
