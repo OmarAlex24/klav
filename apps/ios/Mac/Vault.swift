@@ -18,6 +18,8 @@ struct VaultPane: View {
     @State private var environmentCounts: [String: Int] = [:]
     /// An item opened from the menu bar, to scroll to once it is listed.
     @State private var scrollPending: String?
+    /// «Show live codes» is waiting for Touch ID or the master password.
+    @State private var confirmingLiveCodes = false
     @FocusState private var searching: Bool
     @FocusState private var listFocused: Bool
 
@@ -81,6 +83,7 @@ struct VaultPane: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 10)
                 }
+                if let id = liveCodesItem { liveCodesBar(first: id) }
                 if showsDeveloperTabs {
                     // Their own hairline closes them.
                     PaneTabs(tabs: developerTabs, selected: filter, inset: 14) { model.section = .vault($0) }
@@ -247,10 +250,48 @@ struct VaultPane: View {
         }
     }
 
+    /// On «One-time codes» with the presence gate on and the window
+    /// closed, the first code one confirmation would show (ADR 0041). Not
+    /// under «Ask every time», where no code stays live, nor while `klavd`
+    /// may still cover the last window without asking.
+    private var liveCodesItem: String? {
+        guard filter == .kind(.totp), model.info?.presenceGate == true, model.presenceWindowSetting != .always,
+              !model.canShowLiveCodes(), model.presenceWindowSettled() else { return nil }
+        return items.first { $0.protectedBy.isEmpty && !$0.trashed && !CodeMemo.none.contains($0.id) }?.id
+    }
+
+    private func liveCodesBar(first id: String) -> some View {
+        HStack(spacing: 10) {
+            Text("Confirm once to show live codes.")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            SmallAction(title: "Show live codes", filled: true, disabled: confirmingLiveCodes) {
+                Task { await showLiveCodes(first: id) }
+            }
+            .accessibilityIdentifier("show-live-codes")
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+    }
+
+    private func showLiveCodes(first id: String) async {
+        confirmingLiveCodes = true
+        defer { confirmingLiveCodes = false }
+        do {
+            try await model.unlockLiveCodes(firstItemId: id)
+        } catch is CancellationError {
+        } catch KlavError.Locked {
+            model.refresh()
+        } catch {
+            model.show(Toast(text: describe(error)))
+        }
+    }
+
     private var list: some View {
         // Once per redraw, not once per row.
         let projectsById = projectsById
-        let liveCodes = model.info?.presenceGate != true
+        let liveCodes = model.canShowLiveCodes()
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -267,7 +308,7 @@ struct VaultPane: View {
                                 repoBadge: rowBadge(for: item, projectsById),
                                 variables: environmentCounts[item.id],
                                 selected: model.selectedItem == item.id,
-                                engine: model.engine,
+                                model: model,
                                 liveCodes: liveCodes)
                             .id(item.id)
                             .onTapGesture { model.selectedItem = item.id }
@@ -666,10 +707,12 @@ private struct ItemRow: View {
     let repoBadge: String?
     var variables: Int?
     let selected: Bool
-    /// Plain inputs rather than the model itself: a row draws again only
-    /// when what it shows changes, not on every change of the model.
-    let engine: MacEngine
-    /// Rows fetch their own codes: not with the presence gate on.
+    /// Plain inputs rather than the observed model: a row draws again only
+    /// when what it shows changes, not on every change of the model. The
+    /// model only fetches its code (`liveCode`), never observed here.
+    let model: MacModel
+    /// Rows fetch their own codes: with the presence gate on, only while
+    /// the app's window is open (`MacModel.canShowLiveCodes`).
     let liveCodes: Bool
     @State private var noCode = false
 
@@ -688,10 +731,12 @@ private struct ItemRow: View {
                     .help(EnvironmentWords.protectedBy(item.protectedBy))
                     .accessibilityLabel(Text("Protected"))
             }
-            // With the presence gate on, a code may ask for Touch ID: rows
-            // fetch none on their own (ADR 0041), the item shows it on demand.
-            // Nor does a trashed one: it hands nothing out until restored.
-            if (item.kind == .totp || item.kind == .login) && !noCode && liveCodes && !item.trashed {
+            // With the presence gate on, a code past the window would ask for
+            // Touch ID: rows fetch only while it is open (ADR 0041), never a
+            // protected item's, which asks every time (ADR 0032 §3.1). Nor a
+            // trashed one: it hands nothing out until restored.
+            if (item.kind == .totp || item.kind == .login) && !noCode && item.protectedBy.isEmpty
+                && !item.trashed && liveCodes {
                 LiveCode(id: item.id, title: item.title, style: .row,
                          fetch: fetchCode, onNone: { noCode = true })
                     .scaleEffect(0.82, anchor: .trailing)
@@ -719,9 +764,9 @@ private struct ItemRow: View {
         return item.kind.shortName
     }
 
-    private var fetchCode: @Sendable (String) async throws -> TotpInfo {
-        let engine = engine
-        return { id in try await Task.detached { try engine.totp(id: id) }.value }
+    private var fetchCode: @MainActor (String) async throws -> TotpInfo {
+        let model = model
+        return { try await model.liveCode(id: $0) }
     }
 }
 
@@ -739,9 +784,6 @@ struct ItemDetailView: View {
     @State private var problem: String?
     /// Confirming or removing the sites an agent added.
     @State private var settlingSites = false
-    /// The presence setting, with the gate on: how long a shown code may
-    /// keep itself current.
-    @State private var presence: PresenceSetting?
     /// A file picked with «Attach file…», waiting for its field's name.
     @State private var attaching: PickedFile?
 
@@ -806,18 +848,20 @@ struct ItemDetailView: View {
                 }
                 if detail.hasTotp {
                     if !shown.isEmpty { Rule() }
-                    // With the presence gate on, or a protected item, the
-                    // code waits for «Show» (ADR 0041, ADR 0032 §3.1).
-                    let onDemand = model.info?.presenceGate == true || !info.protectedBy.isEmpty
-                    LiveCode(id: id, title: info.title, style: .field, fetch: fetchCode,
+                    // A protected item's code, or any while the presence
+                    // window is closed, waits for «Show» (ADR 0032 §3.1, ADR
+                    // 0041); otherwise it is live, from item to item.
+                    let onDemand = model.codeOnDemand(protectedBy: info.protectedBy)
+                    LiveCode(id: id, title: info.title, style: .field,
+                             fetch: onDemand ? askCode(opensWindow: info.protectedBy.isEmpty) : liveCode,
                              onError: { error in
                                  if !(error is CancellationError) { problem = describe(error) }
                              },
                              onCopy: { model.copy($0) },
-                             onDemand: onDemand,
-                             liveFor: info.protectedBy.isEmpty ? CodeLife.liveFor(presence) : nil,
-                             refetch: refetchCode)
-                        .id(id)
+                             onDemand: onDemand)
+                        // Anew when the window opens or closes: live, or
+                        // hidden behind «Show».
+                        .id("\(id)#\(onDemand)")
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1069,29 +1113,28 @@ struct ItemDetailView: View {
         .padding(.vertical, 12)
     }
 
-    private var fetchCode: @Sendable (String) async throws -> TotpInfo {
+    /// «Show»: the code through the gate (Touch ID or the master password).
+    /// An unprotected item's opens the window, and every code goes live.
+    private func askCode(opensWindow: Bool) -> @MainActor (String) async throws -> TotpInfo {
         let model = model
         return { id in
-            try await model.value({ try $0.totp(id: id) },
-                                  withPassword: { try $0.totpWithPassword(id: id, password: $1) })
+            let code = try await model.value({ try $0.totp(id: id) },
+                                             withPassword: { try $0.totpWithPassword(id: id, password: $1) })
+            if opensWindow { model.notePresenceConfirmed() }
+            return code
         }
     }
 
-    /// The next codes after «Show»: never a question of its own. The
-    /// setting is read again first, so a move to «Ask every time» since
-    /// stops it before `klavd` would show Touch ID; without Touch ID a
-    /// refused one takes `klavd`'s ask off the held connection.
-    private var refetchCode: @Sendable (String) async throws -> TotpInfo {
-        let model = model, engine = model.engine
-        return { id in
-            guard try await model.presenceSetting() != .always else { throw CancellationError() }
-            do {
-                return try await model.run { try $0.totp(id: id) }
-            } catch KlavError.PresenceRequired {
-                await Task.detached { engine.presenceCancel() }.value
-                throw CancellationError()
-            }
-        }
+    /// While the window is open: never a question of its own.
+    private var liveCode: @MainActor (String) async throws -> TotpInfo {
+        let model = model
+        return { try await model.liveCode(id: $0) }
+    }
+
+    /// A value of this item came through the gate: unless it is protected
+    /// (every time, ADR 0032 §3.1), the window is open now.
+    private func confirmed() {
+        if detail?.info.protectedBy.isEmpty == true { model.notePresenceConfirmed() }
     }
 
     private func previousLabel(_ entry: PreviousPasswordInfo) -> String {
@@ -1112,11 +1155,6 @@ struct ItemDetailView: View {
             if Snapshot.takeAttachSheet() { attaching = Snapshot.sampleAttachment }
             #endif
             previous = (try? await model.run { try $0.passwordHistory(id: id) })?.entries ?? []
-            if model.info?.presenceGate == true {
-                presence = try? await model.presenceSetting()
-            } else {
-                presence = nil
-            }
             problem = nil
             // Its «Sentinel» row reads the account's proxy once, not per item.
             if let detail, SentinelItemState.considers(detail.info.kind) {
@@ -1132,8 +1170,10 @@ struct ItemDetailView: View {
     private func value(_ name: String) async -> String? {
         let id = id
         do {
-            return try await model.value({ try $0.fieldValue(id: id, field: name) },
-                                         withPassword: { try $0.fieldValueWithPassword(id: id, field: name, password: $1) })
+            let value = try await model.value({ try $0.fieldValue(id: id, field: name) },
+                                              withPassword: { try $0.fieldValueWithPassword(id: id, field: name, password: $1) })
+            confirmed()
+            return value
         } catch is CancellationError {
             return nil
         } catch {
@@ -1169,6 +1209,7 @@ struct ItemDetailView: View {
         do {
             notes = try await model.value({ try $0.notes(id: id) },
                                           withPassword: { try $0.notesWithPassword(id: id, password: $1) }) ?? ""
+            confirmed()
         } catch is CancellationError {
         } catch {
             problem = describe(error)
@@ -1181,6 +1222,7 @@ struct ItemDetailView: View {
             let value = try await model.value(
                 { try $0.previousPassword(id: id, index: index) },
                 withPassword: { try $0.previousPasswordWithPassword(id: id, index: index, password: $1) })
+            confirmed()
             model.copy(value)
         } catch is CancellationError {
         } catch {

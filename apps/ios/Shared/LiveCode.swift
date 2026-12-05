@@ -35,18 +35,11 @@ struct LiveCode: View {
     var onError: (Error) -> Void = { _ in }
     /// Tapping the code (copy). Nil: not tappable.
     var onCopy: ((String) -> Void)?
-    /// Asked for only when the person asks (the Mac app with the presence
-    /// gate on, ADR 0041: each fetch may ask for Touch ID, so nothing
-    /// fetches on its own until then).
+    /// Asked for only when the person asks (a protected item, or the Mac
+    /// app with its presence window closed, ADR 0041: each fetch may ask
+    /// for Touch ID, so nothing fetches on its own until then). Shown until
+    /// it changes, then hidden again.
     var onDemand = false
-    /// On demand, once shown: how long after «Show» the code may keep
-    /// itself current, in seconds (the presence window, inside which a
-    /// fetch asks nothing). Nil: shown until it changes, then hidden again.
-    var liveFor: TimeInterval?
-    /// On demand: the next codes after the first, asked for without any
-    /// question (no Touch ID of the app's own, no password sheet). Any
-    /// refusal hides the code again. Nil: `fetch`.
-    var refetch: (@MainActor (String) async throws -> TotpInfo)?
 
     @State private var info: TotpInfo?
     @State private var validUntil = Date.distantPast
@@ -69,7 +62,7 @@ struct LiveCode: View {
         }
         .task(id: "\(id)#\(asked)") {
             if onDemand {
-                if wanted { await showLive() }
+                if wanted { await showOnce() }
             } else {
                 await refresh()
             }
@@ -145,7 +138,7 @@ struct LiveCode: View {
         }
     }
 
-    /// On demand: asks for the code, and keeps it current while it may.
+    /// On demand: asks for the code.
     private func show() {
         wanted = true
         asked += 1
@@ -179,55 +172,33 @@ struct LiveCode: View {
         }
     }
 
-    /// Whether a code shown on demand at `started` may still ask for the
-    /// next one without a question: only inside `liveFor`.
-    nonisolated static func staysLive(since started: Date, now: Date = Date(), liveFor: TimeInterval?) -> Bool {
-        guard let liveFor else { return false }
-        return now.timeIntervalSince(started) < liveFor
-    }
-
-    /// On demand: the first code with `fetch` (it may ask for Touch ID or
-    /// the master password), then the next ones with `refetch` while
-    /// `liveFor` lasts. Past it, or once a next one is refused (the window
-    /// closed, Klav locked), the code is hidden again, with «Show»: never
-    /// an error for a question nobody asked.
-    private func showLive() async {
-        let started = Date()
-        var first = true
+    /// On demand: the code with `fetch` (it may ask for Touch ID or the
+    /// master password), until it changes; then hidden again, with «Show».
+    private func showOnce() async {
         revealing = true
-        while !Task.isCancelled {
-            do {
-                let fresh = try await (first ? fetch : (refetch ?? fetch))(id)
-                // «Hide», or another item: what this task asked for is
-                // no longer wanted.
-                if Task.isCancelled { return }
-                if first { revealing = false }
-                first = false
-                info = fresh
-                validUntil = Date().addingTimeInterval(TimeInterval(fresh.remaining))
-                try await Task.sleep(for: .seconds(Double(max(fresh.remaining, 1)) + 0.15))
-                guard Self.staysLive(since: started, liveFor: liveFor) else {
-                    conceal()
-                    return
-                }
-            } catch is CancellationError {
-                // The password sheet went without an answer (the task
-                // itself was not cancelled): back to «Show».
-                if !Task.isCancelled { conceal() }
-                return
-            } catch KlavError.NotFound, KlavError.Invalid {
-                if Task.isCancelled { return }
-                conceal()
-                CodeMemo.none.insert(id)
-                onNone()
-                return
-            } catch {
-                if Task.isCancelled { return }
-                conceal()
-                // The person asked for the first one: say why it failed.
-                if first { onError(error) }
-                return
-            }
+        do {
+            let fresh = try await fetch(id)
+            // «Hide», or another item: what this task asked for is no
+            // longer wanted.
+            if Task.isCancelled { return }
+            revealing = false
+            info = fresh
+            validUntil = Date().addingTimeInterval(TimeInterval(fresh.remaining))
+            try await Task.sleep(for: .seconds(Double(max(fresh.remaining, 1)) + 0.15))
+            conceal()
+        } catch is CancellationError {
+            // The password sheet went without an answer (the task itself
+            // was not cancelled): back to «Show».
+            if !Task.isCancelled { conceal() }
+        } catch KlavError.NotFound, KlavError.Invalid {
+            if Task.isCancelled { return }
+            conceal()
+            CodeMemo.none.insert(id)
+            onNone()
+        } catch {
+            if Task.isCancelled { return }
+            conceal()
+            onError(error)
         }
     }
 

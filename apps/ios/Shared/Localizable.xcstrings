@@ -24776,6 +24776,26 @@
         }
       }
     },
+    "Show live codes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar códigos en vivo"
+          }
+        }
+      }
+    },
+    "Confirm once to show live codes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirma una vez para ver los códigos en vivo."
+          }
+        }
+      }
+    },
     "Load more": {
       "localizations": {
         "es": {
