@@ -279,7 +279,8 @@ extension MacModel {
 
 /// Sentinel › Credentials: which Sentinel it is with «Allow credential…»,
 /// then what it holds, each with its profile and host, its WebSocket
-/// tunnel hosts, the issuers whose sandboxes may use it, and «Open».
+/// tunnel hosts, the issuers whose sandboxes may use it, «Open» and
+/// «Revoke…».
 struct AllowedCredentialsBlock: View {
     @EnvironmentObject private var model: MacModel
     let proxy: CredentialProxyInfo
@@ -337,6 +338,15 @@ struct AllowedCredentialsBlock: View {
                 if !row.title.isEmpty {
                     SmallAction(title: "Open", label: String(localized: "Open \(row.title)")) {
                         model.openItem(row.itemId)
+                    }
+                    .fixedSize()
+                }
+                // By ID too: klavd finds an item this Mac no longer sees
+                // in the grant's own list.
+                if model.canChangeItems {
+                    SmallAction(title: "Revoke…",
+                                label: String(localized: "Revoke “\(RevokeCredentialWords.name(row))” from Sentinel")) {
+                        model.revokeFromSentinel(row)
                     }
                     .fixedSize()
                 }

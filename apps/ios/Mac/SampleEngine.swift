@@ -84,6 +84,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var shareLeavesUnfinished = false
     /// The items shared, in order.
     private(set) var proxyGrantCalls: [String] = []
+    /// The items revoked from the proxy, in order.
+    private(set) var proxyRevokeCalls: [String] = []
     /// How many times the whole list (`codes` and `trash` off) was read:
     /// the tests check the app reads it once per generation.
     private(set) var itemListReads = 0
@@ -765,6 +767,70 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             gone.info.trashed = true
             gone.info.updatedAt = Self.now
             trashedSamples.insert(gone, at: 0)
+        }
+    }
+
+    /// As klav-client's `move_item`: a copy in the destination project
+    /// with a new ID (its file fields point at new attachments), then the
+    /// item goes to the trash. `vaultId` and `projectId` by ID or name;
+    /// nil: the first vault, its General. Refuses what klavd refuses: a
+    /// trashed item, an environment, the project the item is in and a
+    /// title the destination already has.
+    func moveItem(id: String, vaultId: String?, projectId: String?) throws -> ItemInfo {
+        try locked {
+            if deleted { throw KlavError.AccountDeleted(deleteAt: deletion?.deleteAt, message: "deleted") }
+            guard let index = samples.firstIndex(where: { $0.info.id == id }) else {
+                if trashedSamples.contains(where: { $0.info.id == id }) {
+                    throw KlavError.Invalid(message: "the item is in the trash; restore it before moving it")
+                }
+                throw KlavError.NotFound(message: id)
+            }
+            let source = samples[index]
+            if source.info.kind == .environment {
+                throw KlavError.Invalid(message: "environments belong to their project and cannot be moved; create the environment in the destination instead")
+            }
+            let vaultWanted = vaultId ?? sampleVaults[0].id
+            guard let vault = sampleVaults.first(where: { $0.id == vaultWanted || $0.name.lowercased() == vaultWanted.lowercased() }) else {
+                throw KlavError.NotFound(message: "vault \(vaultWanted)")
+            }
+            let projectWanted = projectId ?? "General"
+            guard let project = sampleProjects.first(where: {
+                $0.vaultId == vault.id && ($0.id == projectWanted || $0.name.lowercased() == projectWanted.lowercased())
+            }) else {
+                throw KlavError.NotFound(message: "project \(projectWanted)")
+            }
+            if project.id == source.info.projectId {
+                throw KlavError.Invalid(message: "the item is already in that project")
+            }
+            if let existing = samples.first(where: { titleTaken(source.info.title, in: project.id, items: [$0.info]) }) {
+                throw KlavError.Invalid(message: "\(existing.info.reference) already exists (item \(existing.info.id)): change it with `klav item edit`, choose another title, or pass --allow-duplicate")
+            }
+            let newId = "i-moved-\(UUID().uuidString.prefix(8).lowercased())"
+            var copy = source
+            copy.info.id = newId
+            copy.info.reference = "klav://\(project.vault)/\(project.name)/\(source.info.title)"
+            copy.info.vaultId = project.vaultId
+            copy.info.vault = project.vault
+            copy.info.projectId = project.id
+            copy.info.project = project.name
+            copy.info.version = 1
+            copy.info.updatedAt = Self.now
+            // Protection follows an environment's references, which name
+            // the old item's ID.
+            copy.info.protectedBy = []
+            for (n, attachment) in source.attachments.enumerated() {
+                let moved = "att-\(newId)-\(n + 1)"
+                copy.attachments[n].info.id = moved
+                if let field = copy.fields.firstIndex(where: { $0.name == attachment.field }) {
+                    copy.fields[field].value = moved
+                }
+            }
+            var gone = samples.remove(at: index)
+            gone.info.trashed = true
+            gone.info.updatedAt = Self.now
+            trashedSamples.insert(gone, at: 0)
+            samples.append(copy)
+            return copy.info
         }
     }
 
@@ -3017,6 +3083,37 @@ extension SampleEngine {
             return ProxyGrantReportInfo(granted: true, complete: !shareLeavesUnfinished, grantVersion: version,
                                         failed: shareLeavesUnfinished ? "re-issuing the grants that hold its old key stopped" : nil,
                                         notRegranted: shareLeavesUnfinished ? ["deploy-bot: the server did not answer"] : [])
+        }
+    }
+
+    func proxyRevoke(itemId: String) throws -> ProxyGrantReportInfo {
+        try proxyRevokeWithPassword(itemId: itemId, password: nil)
+    }
+
+    /// As klavd: only an item the account's proxy holds, Touch ID (or the
+    /// master password) before anything changes, then the item leaves the
+    /// grant and the grant's version moves on.
+    func proxyRevokeWithPassword(itemId: String, password: String?) throws -> ProxyGrantReportInfo {
+        let proxy = try locked { proxyNow() }
+        guard proxy.mode != .none else { throw KlavError.Invalid(message: "this account has no credential proxy") }
+        guard proxy.credentials.contains(where: { $0.itemId == itemId }) else {
+            throw KlavError.NotFound(message: "\"\(itemId)\" among the credentials of the proxy \"\(proxy.agentName ?? "")\", and no other agent holds it")
+        }
+        try presence(true, password)
+        return try locked {
+            let version: UInt64
+            if cloudProxyInfo.state == .notUsed {
+                sampleProxy.own.removeAll { $0.itemId == itemId }
+                sampleProxy.ownVersion += 1
+                version = sampleProxy.ownVersion
+            } else {
+                sampleProxy.cloud.removeAll { $0.itemId == itemId }
+                sampleProxy.cloudVersion += 1
+                cloudProxyInfo.credentials = UInt32(sampleProxy.cloud.count)
+                version = sampleProxy.cloudVersion
+            }
+            proxyRevokeCalls.append(itemId)
+            return ProxyGrantReportInfo(granted: true, complete: true, grantVersion: version, failed: nil, notRegranted: [])
         }
     }
 

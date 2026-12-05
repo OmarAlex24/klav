@@ -71,12 +71,12 @@ struct RevokeSheet: View {
 
         SectionLabel("What revoking does").padding(.top, 22).padding(.bottom, 8)
         VStack(alignment: .leading, spacing: 8) {
-            point("It cuts the agent off at its next request, denies its requests waiting for you and ends its tasks.")
-            point("It doesn’t undo what it already decrypted or started.")
-            point("The keys of the items in its projects don’t change: what it saw there, it still has.")
+            PointLine("It cuts the agent off at its next request, denies its requests waiting for you and ends its tasks.")
+            PointLine("It doesn’t undo what it already decrypted or started.")
+            PointLine("The keys of the items in its projects don’t change: what it saw there, it still has.")
             if proxy {
-                point("It cuts off its sandboxes and services at their next call.")
-                point("Changing the projects’ keys doesn’t change its items’ keys: run klav proxy revoke ITEM for each one, and rotate the token at the provider too.")
+                PointLine("It cuts off its sandboxes and services at their next call.")
+                PointLine("Changing the projects’ keys doesn’t change its items’ keys: run klav proxy revoke ITEM for each one, and rotate the token at the provider too.")
             }
         }
     }
@@ -127,14 +127,6 @@ struct RevokeSheet: View {
             if seen.denied > 0 {
                 Text("Klav denied \(Int64(seen.denied)) of its attempts.").font(.ui(13)).foregroundStyle(Palette.gris)
             }
-        }
-    }
-
-    private func point(_ text: LocalizedStringKey) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Rectangle().fill(Palette.tinta).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
-            Text(text).font(.ui(13)).foregroundStyle(Palette.tinta)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -244,6 +236,23 @@ struct RevokeSheet: View {
             locked = true
         } catch {
             problem = describe(error)
+        }
+    }
+}
+
+/// A line of «What revoking does»: a small square in ink, then the words.
+/// A literal is a key of the string catalog; a `String` is shown as is.
+struct PointLine: View {
+    let text: Text
+    init(_ key: LocalizedStringKey) { text = Text(key) }
+    @_disfavoredOverload
+    init<S: StringProtocol>(_ string: S) { text = Text(string) }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Rectangle().fill(Palette.tinta).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
+            text.font(.ui(13)).foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

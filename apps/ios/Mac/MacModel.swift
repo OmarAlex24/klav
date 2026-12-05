@@ -273,6 +273,8 @@ enum PromptHost: Equatable {
     case addMcpServerSheet
     /// «Manage sandbox profiles…» (ADR 0036 §4).
     case issuerSheet
+    /// «Revoke…» on one of Sentinel's credentials.
+    case revokeCredentialSheet
 }
 
 /// Resumes a value's caller once, whether the password window answers or
@@ -330,6 +332,8 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var editor: EditorRequest?
     /// The item waiting for «Move to the trash» to be confirmed.
     @Published var trashing: ItemInfo?
+    /// The item «Move…» is open for: its sheet chooses another project.
+    @Published var moving: ItemInfo?
     /// «New environment» (ADR 0032 §6): its sheet is open.
     @Published var creatingEnvironment = false
     /// File › Import… (⇧⌘I): the import's sheet is open (ADR 0055, layer 2).
@@ -397,6 +401,8 @@ final class MacModel: ObservableObject, RequestsModel {
     /// chosen when an item's page opened it (`allowInSentinel`).
     @Published var sharingCredential = false
     @Published var sharingItemId: String?
+    /// «Revoke…» on one of Sentinel's credentials: its sheet is open.
+    @Published var revokingCredential: ProxyCredentialRowInfo?
     /// «Link repo…» is open over the window (`linkRepo`).
     @Published var linkingRepo: LinkRepoRequest?
     /// «Manage sandbox profiles…» open on this issuer (ADR 0036 §4).
@@ -767,6 +773,7 @@ final class MacModel: ObservableObject, RequestsModel {
     private func closeSheets() {
         if editor != nil { editor = nil }
         if trashing != nil { trashing = nil }
+        if moving != nil { moving = nil }
         if purging != nil { purging = nil }
         if importing { importing = false }
         if creatingVault { creatingVault = false }
@@ -775,6 +782,7 @@ final class MacModel: ObservableObject, RequestsModel {
         if changingGrant != nil { changingGrant = nil }
         if revokingAllSandboxes { revokingAllSandboxes = false }
         if sharingCredential { sharingCredential = false }
+        if revokingCredential != nil { revokingCredential = nil }
         if linkingRepo != nil { linkingRepo = nil }
         if managingIssuer != nil { managingIssuer = nil }
         if turningOnMcpGateway { turningOnMcpGateway = false }
@@ -1566,14 +1574,14 @@ final class MacModel: ObservableObject, RequestsModel {
     var canChangeItems: Bool { phase == .unlocked && !accountDeleted && !showsSetup }
 
     /// A sheet of the window's is open: the editor (and the generator in
-    /// it), the trash's confirmations, the master password, «Uninstall»,
-    /// the import, or a new vault or project. ⌘N and ⌘E wait for it to
-    /// close: a new editor would replace the sheet and throw away what the
-    /// person typed in it.
+    /// it), the trash's confirmations, «Move…», the master password,
+    /// «Uninstall», the import, a new vault or project, or one of
+    /// Sentinel's. ⌘N and ⌘E wait for it to close: a new editor would
+    /// replace the sheet and throw away what the person typed in it.
     var sheetOpen: Bool {
-        editor != nil || trashing != nil || purging != nil || passwordPrompt != nil || uninstalling
+        editor != nil || trashing != nil || moving != nil || purging != nil || passwordPrompt != nil || uninstalling
             || creatingEnvironment || importing || creatingVault || creatingProject
-            || sharingCredential || linkingRepo != nil
+            || sharingCredential || revokingCredential != nil || linkingRepo != nil
     }
 
     /// «New item» (⌘N): of the kind the list shows, if the editor makes
@@ -1625,6 +1633,14 @@ final class MacModel: ObservableObject, RequestsModel {
     func linkRepo(projectId: String?) {
         guard canChangeItems, !sheetOpen else { return }
         linkingRepo = LinkRepoRequest(projectId: projectId)
+    }
+
+    /// «Move…» from an item or its row in the list: one sheet over the
+    /// window. Never for a trashed item or an environment, which klavd
+    /// refuses to move, and nothing while another sheet is open.
+    func moveItem(_ item: ItemInfo) {
+        guard canChangeItems, !sheetOpen, MoveWords.canMove(item) else { return }
+        moving = item
     }
 
     /// «Allow credential…» from Sentinel, the map, an agent or an item's
@@ -1701,6 +1717,20 @@ final class MacModel: ObservableObject, RequestsModel {
         if selectedItem == id { selectedItem = nil }
         show(Toast(text: String(localized: "Deleted for good.")))
         changed()
+    }
+
+    /// «Move», once the person chose where: `klavd` makes the copy in
+    /// `project`, then trashes the item. The copy has its own ID, so it
+    /// opens in the list (all items if the list would hide it).
+    func move(_ item: ItemInfo, to project: ProjectInfo) async throws -> ItemInfo {
+        let id = item.id, vaultId = project.vaultId, projectId = project.id
+        let moved = try await run { try $0.moveItem(id: id, vaultId: vaultId, projectId: projectId) }
+        moving = nil
+        if case .vault(let filter) = section, !filter.includes(moved) { section = .vault(.all) }
+        selectedItem = moved.id
+        show(Toast(text: String(localized: "Moved to \(moved.vault) / \(moved.project).")))
+        changed()
+        return moved
     }
 
     /// A new vault; `klavd` makes its «General» project with it.
