@@ -394,6 +394,10 @@ pub struct EnvironmentEdit {
     pub set: Vec<NewVariable>,
     /// Variables to remove.
     pub remove: Vec<String>,
+    /// Expiry edit: absent keeps it, `Some(Some(ms))` sets a new expiry,
+    /// `Some(None)` makes the environment permanent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<Option<i64>>,
 }
 
 /// What a prepared edit would do.
@@ -1325,7 +1329,7 @@ impl Unlocked {
             Some(entry) => {
                 if let Some(agent) = entry.author {
                     let person = self.person_environment(entry).await.ok().and_then(|p| p.0);
-                    let current = self.open_item(entry.loc)?;
+                    let current = self.open_item_for_edit(entry.loc)?;
                     let changed = changed_variables(person.as_ref().map(|(i, _)| i), &current);
                     if !changed.is_empty() {
                         warnings.push(format!(
@@ -1335,7 +1339,7 @@ impl Unlocked {
                         ));
                     }
                 }
-                (entry.loc, self.open_item(entry.loc)?, true)
+                (entry.loc, self.open_item_for_edit(entry.loc)?, true)
             }
             None if edit.create => {
                 let item = Item::new(ItemKind::Environment, name)?;
@@ -1354,6 +1358,13 @@ impl Unlocked {
             .get(&loc.item)
             .cloned()
             .unwrap_or_default();
+        if let Some(expiry) = edit.expires_at_ms {
+            if let Some(expires_at_ms) = expiry {
+                klav_core::model::validate_item_expiry(expires_at_ms, crate::session::now_ms())
+                    .map_err(|e| ClientError::Invalid(e.to_string()))?;
+            }
+            item.set_expires_at_ms(expiry);
+        }
         let env = item
             .environment_mut()
             .ok_or_else(|| ClientError::Corrupt("environment without variables".into()))?;

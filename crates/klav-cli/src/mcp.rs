@@ -859,6 +859,9 @@ impl Server {
                     urls: string_list(args, "urls"),
                     tags: string_list(args, "tags"),
                     notes: arg(args, "notes").map(SecretText::new),
+                    expires_at_ms: args
+                        .get("expires_at_ms")
+                        .and_then(serde_json::Value::as_i64),
                     // Agents never create a second item with the same title.
                     allow_duplicate: false,
                 };
@@ -961,6 +964,10 @@ impl Server {
                     remove_urls: Vec::new(),
                     add_tags: string_list(&patch_value, "add_tags"),
                     notes: arg(&patch_value, "notes").map(SecretText::new),
+                    expires_at_ms: patch_value
+                        .as_object()
+                        .and_then(|patch| patch.get("expires_at_ms"))
+                        .map(|value| value.as_i64()),
                     // Agents never rename onto another item's title.
                     allow_duplicate: false,
                 };

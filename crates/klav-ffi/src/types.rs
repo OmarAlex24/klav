@@ -148,6 +148,10 @@ pub struct CoreStatus {
     pub device_name: Option<String>,
     /// The account's six pairing words (agents compare them), when unlocked.
     pub account_words: Option<String>,
+    /// Whether the account's server accepts, enforces and purges temporary
+    /// items (ADR 0056). False when the server is older, offline or unknown.
+    #[uniffi(default = false)]
+    pub temporary_items_supported: bool,
 }
 
 /// Face ID state.
@@ -258,6 +262,9 @@ pub struct ItemInfo {
     pub updated_at: i64,
     /// In the trash.
     pub trashed: bool,
+    /// Expiry of a temporary item (Unix milliseconds); `None` when permanent.
+    #[uniffi(default = None)]
+    pub expires_at_ms: Option<i64>,
     /// The URLs whose site the person confirmed (ADR 0030 §7): the only
     /// ones autofill and suggestions use.
     #[uniffi(default = [])]
@@ -293,6 +300,7 @@ impl From<ItemSummary> for ItemInfo {
             version: s.version,
             updated_at: s.updated_at,
             trashed: s.trashed,
+            expires_at_ms: s.expires_at_ms,
             confirmed_urls: s.confirmed_urls,
             pending_urls: s.pending_urls,
             author_agent_id: s.author_agent_id.map(|a| a.to_string()),
@@ -455,6 +463,9 @@ pub struct NewItemInput {
     /// Notes.
     #[uniffi(default = None)]
     pub notes: Option<String>,
+    /// Expiry of a temporary item (Unix milliseconds); `None` when permanent.
+    #[uniffi(default = None)]
+    pub expires_at_ms: Option<i64>,
 }
 
 /// The structured parts of a database connection URL (ADR 0054 §3), as

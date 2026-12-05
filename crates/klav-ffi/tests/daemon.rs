@@ -191,6 +191,7 @@ fn the_mac_app_works_through_klavd() {
     let status = engine.status();
     assert!(status.unlocked);
     assert_eq!(status.unlocked_with.as_deref(), Some("password"));
+    assert!(status.temporary_items_supported);
 
     let vaults = engine.vaults().expect("vaults");
     assert_eq!(vaults.len(), 1);
@@ -209,6 +210,7 @@ fn the_mac_app_works_through_klavd() {
         urls: vec!["https://github.com".into()],
         tags: Vec::new(),
         notes: Some("recovery codes in the safe".into()),
+        expires_at_ms: None,
     };
     let field = |name: &str, value: &str, kind: FieldType| FieldEdit {
         name: name.into(),
@@ -297,6 +299,48 @@ fn the_mac_app_works_through_klavd() {
             .previous_password(created.id.clone(), history.entries[0].index)
             .expect("previous"),
         SECRET
+    );
+
+    // Temporary items: creation carries `expires_at_ms`, detail and list
+    // expose it, and the dedicated expiry edit extends it or clears it
+    // without disturbing the other fields (ADR 0056 layer 3).
+    let mut temporary_input = login(
+        "Temporary",
+        vec![field("password", "temporary-secret", FieldType::Password)],
+    );
+    temporary_input.expires_at_ms = Some(now_ms() + 3_600_000);
+    let temporary = engine.create_item(temporary_input).expect("temporary");
+    assert!(
+        temporary
+            .expires_at_ms
+            .is_some_and(|at| at > now_ms() + 3_590_000 && at <= now_ms() + 3_600_000),
+        "creation expiry: {:?}",
+        temporary.expires_at_ms
+    );
+    let detail = engine.item(temporary.id.clone()).expect("temporary detail");
+    assert_eq!(detail.info.expires_at_ms, temporary.expires_at_ms);
+    let listed = engine.items(all_items()).expect("items");
+    assert_eq!(
+        listed
+            .iter()
+            .find(|item| item.id == temporary.id)
+            .and_then(|item| item.expires_at_ms),
+        temporary.expires_at_ms
+    );
+    let extended_at = now_ms() + 7 * 24 * 3_600_000;
+    let extended = engine
+        .set_item_expiry(temporary.id.clone(), Some(extended_at))
+        .expect("extend expiry");
+    assert_eq!(extended.expires_at_ms, Some(extended_at));
+    let permanent = engine
+        .set_item_expiry(temporary.id.clone(), None)
+        .expect("make permanent");
+    assert_eq!(permanent.expires_at_ms, None);
+    assert_eq!(
+        engine
+            .field_value_with_password(temporary.id.clone(), "password".into(), PASSWORD.into())
+            .expect("value after expiry edits"),
+        "temporary-secret"
     );
 
     // The generator history goes through klavd too.
@@ -440,6 +484,7 @@ fn the_mac_app_works_through_klavd() {
         .create_item(NewItemInput {
             urls: vec!["https://gitea.example.com".into()],
             notes: None,
+            expires_at_ms: None,
             ..login(
                 "Gitea",
                 vec![field(
@@ -501,6 +546,9 @@ fn the_mac_app_works_through_klavd() {
     engine.end_task(task.id).expect("end task");
 
     engine.trash_item(twin.id).expect("trash twin");
+    engine
+        .trash_item(temporary.id.clone())
+        .expect("trash temporary");
 
     changes_and_revokes_the_agent(&engine, &agent.to_string());
 
@@ -1658,6 +1706,7 @@ fn a_quota_through_klavd_keeps_the_servers_message() {
         urls: vec!["https://example.com".into()],
         tags: vec![],
         notes: None,
+        expires_at_ms: None,
     };
     engine.create_item(login("First")).expect("one item fits");
     match engine.create_item(login("Second")) {

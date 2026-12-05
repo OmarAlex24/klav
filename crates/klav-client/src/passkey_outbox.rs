@@ -88,6 +88,8 @@ pub(crate) struct QueuedPasskey {
     wrapped_key: Blob,
     overview: Blob,
     details: Blob,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<i64>,
     created_at: i64,
 }
 
@@ -107,6 +109,7 @@ impl QueuedPasskey {
             wrapped_key: Some(self.wrapped_key.clone()),
             overview: Some(self.overview.clone()),
             details: Some(self.details.clone()),
+            expires_at: self.expires_at,
             created_at: self.created_at,
             updated_at: self.created_at,
             trashed_at: None,
@@ -540,6 +543,7 @@ impl Unlocked {
             wrapped_key: wrapped,
             overview: Blob::new(sealed.overview),
             details: Blob::new(sealed.details),
+            expires_at: item.expires_at_ms(),
             created_at: now_ms(),
         })
     }

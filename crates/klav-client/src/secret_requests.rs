@@ -1017,6 +1017,7 @@ impl Unlocked {
                     urls,
                     tags: Vec::new(),
                     notes,
+                    expires_at_ms: None,
                     allow_duplicate: input.allow_duplicate,
                 };
                 self.create(&new_item).await?
@@ -1431,6 +1432,7 @@ mod tests {
             version: 1,
             updated_at: 0,
             trashed: false,
+            expires_at_ms: None,
             passkey: None,
             author_agent_id: None,
             protected_by: Vec::new(),
@@ -1778,6 +1780,7 @@ mod tests {
             version: 1,
             updated_at: 0,
             trashed: false,
+            expires_at_ms: None,
             passkey: None,
             author_agent_id: None,
             protected_by: Vec::new(),

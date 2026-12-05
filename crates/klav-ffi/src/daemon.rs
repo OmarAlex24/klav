@@ -23,7 +23,7 @@ use klav_client::proxy_admin::ProxyStatus;
 use crate::mcp::McpServersInfo;
 use klav_client::audit::{ChainStatus, LogLine, VerifyReport};
 use klav_client::history::{GeneratedSelection, GeneratedView, PasswordHistoryView};
-use klav_client::ops::{ItemView, ResolvedValue, SecretBytes, SecretText, TotpCode};
+use klav_client::ops::{ItemPatch, ItemView, ResolvedValue, SecretBytes, SecretText, TotpCode};
 use klav_client::secret_requests::{FulfillSecretResult, SecretRequestCard};
 use klav_client::tasks::TaskCard;
 use klav_client::{ItemSummary, ProjectSummary, SyncReport, VaultSummary};
@@ -145,6 +145,10 @@ pub struct DaemonInfo {
     /// `presence`). False from an older `klavd` and with the gate off.
     #[uniffi(default = false)]
     pub presence_gate: bool,
+    /// Whether the account's server accepts, enforces and purges temporary
+    /// items (ADR 0056). False from an older `klavd`, server or when offline.
+    #[uniffi(default = false)]
+    pub temporary_items_supported: bool,
 }
 
 /// A browser whose extension attached to `klavd`.
@@ -722,6 +726,7 @@ impl DaemonEngine {
                 commit: s.commit,
                 commit_time: s.commit_time,
                 presence_gate: s.presence.is_some(),
+                temporary_items_supported: s.temporary_items_supported,
             },
             Err(_) => DaemonInfo {
                 running: false,
@@ -748,6 +753,7 @@ impl DaemonEngine {
                 commit: None,
                 commit_time: None,
                 presence_gate: false,
+                temporary_items_supported: false,
             },
         }
     }
@@ -1353,6 +1359,19 @@ impl DaemonEngine {
         let summary: ItemSummary = self.call(Request::Edit {
             query: crate::item_id(&id)?.to_string(),
             patch: item_patch(edit),
+        })?;
+        Ok(summary.into())
+    }
+
+    /// Sets or clears an item's expiry without changing anything else.
+    /// `Some(ms)` must be a valid future expiry; `None` makes it permanent.
+    pub fn set_item_expiry(&self, id: String, expires_at_ms: Option<i64>) -> KlavResult<ItemInfo> {
+        let summary: ItemSummary = self.call(Request::Edit {
+            query: crate::item_id(&id)?.to_string(),
+            patch: ItemPatch {
+                expires_at_ms: Some(expires_at_ms),
+                ..ItemPatch::default()
+            },
         })?;
         Ok(summary.into())
     }

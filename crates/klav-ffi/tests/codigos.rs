@@ -72,6 +72,7 @@ fn login(core: &KlavCore, title: &str, user: &str, url: &str) -> String {
         urls: vec![url.into()],
         tags: Vec::new(),
         notes: None,
+        expires_at_ms: None,
     })
     .expect("test setup")
     .id
@@ -216,6 +217,7 @@ fn a_code_link_goes_where_the_person_chooses_and_replaces_only_when_asked() {
             urls: Vec::new(),
             tags: Vec::new(),
             notes: Some("text".into()),
+            expires_at_ms: None,
         })
         .unwrap();
     assert!(
@@ -330,6 +332,7 @@ fn only_the_code_autofill_uses_counts_and_replace_changes_nothing_else() {
             ],
             tags: Vec::new(),
             notes: None,
+            expires_at_ms: None,
         })
         .unwrap();
     let before = |field: &str| core.field_value(twin.id.clone(), field.into()).unwrap();

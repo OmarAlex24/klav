@@ -83,7 +83,10 @@ pub(crate) fn attachment_from_row(row: &AnyRow) -> ApiResult<Attachment> {
 async fn fetch(state: &AppState, vault_id: VaultId, id: AttachmentId) -> ApiResult<Attachment> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ATTACHMENT_COLUMNS} FROM attachments \
-         WHERE id = $1 AND vault_id = $2 AND deleted_at IS NULL"
+         WHERE id = $1 AND vault_id = $2 AND deleted_at IS NULL \
+         AND item_id IN (SELECT id FROM items WHERE id = item_id \
+         AND (expires_at IS NULL OR expires_at > {}))",
+        now_ms()
     )))
     .bind(id.to_string())
     .bind(vault_id.to_string())
@@ -171,10 +174,12 @@ async fn create(
             .await?;
     }
     let item: Option<(Option<i64>, i64)> = sqlx::query_as(
-        "SELECT trashed_at, version FROM items WHERE id = $1 AND vault_id = $2 AND purged_at IS NULL",
+        "SELECT trashed_at, version FROM items WHERE id = $1 AND vault_id = $2 AND purged_at IS NULL \
+         AND (expires_at IS NULL OR expires_at > $3)",
     )
     .bind(item_id.to_string())
     .bind(vault_id.to_string())
+    .bind(now_ms())
     .fetch_optional(&mut *tx)
     .await?;
     match item {

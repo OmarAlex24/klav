@@ -839,6 +839,7 @@ async fn the_agent_fills_the_login_it_created_and_nobody_touched() {
                 urls: vec!["https://signup.example".into()],
                 tags: Vec::new(),
                 notes: None,
+                expires_at_ms: None,
                 allow_duplicate: false,
             },
             &klav_sdk::GenerateSpec::default(),
@@ -1004,6 +1005,7 @@ async fn an_agent_over_a_quota_is_refused_with_the_servers_words() {
         urls: Vec::new(),
         tags: Vec::new(),
         notes: None,
+        expires_at_ms: None,
         allow_duplicate: false,
     };
     session

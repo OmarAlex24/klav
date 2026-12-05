@@ -276,6 +276,7 @@ async fn create_sign_in_and_a_second_device() {
             urls: vec![],
             tags: vec![],
             notes: None,
+            expires_at_ms: None,
             allow_duplicate: false,
         })
         .await

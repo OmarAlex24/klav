@@ -9,7 +9,7 @@ use klav_core::model::item::{AttachmentMeta, Field, FieldKind, FieldValue, ItemK
 use klav_core::model::passkey::{Passkey, PasskeyAccount};
 use klav_core::model::record::PasswordRecord;
 use klav_core::model::reference::{Reference, resolve_field};
-use klav_core::model::{Catalog, Item, Named, SecretValue};
+use klav_core::model::{Catalog, Item, Named, SecretValue, validate_item_expiry};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
@@ -129,10 +129,25 @@ pub struct NewItem {
     /// Notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<SecretText>,
+    /// Expiry of a temporary item (Unix milliseconds); absent when permanent.
+    /// Validated against this device's clock when the item is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
     /// Create it even if an item with the same title already exists in the
     /// project (references by title become ambiguous).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_duplicate: bool,
+}
+
+fn deserialize_expiry_edit<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // The field's presence is the outer Option: present-null means "make
+    // permanent", while an absent field means "keep". Plain serde cannot
+    // represent that distinction in `Option<Option<T>>` (both become
+    // `None`), so the daemon would silently ignore `--permanent`.
+    Option::<i64>::deserialize(deserializer).map(Some)
 }
 
 /// Changes to an item.
@@ -161,6 +176,14 @@ pub struct ItemPatch {
     /// New notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<SecretText>,
+    /// Expiry edit: absent keeps the current expiry, `Some(Some(ms))` sets
+    /// a new expiry, and `Some(None)` clears it to make the item permanent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_expiry_edit"
+    )]
+    pub expires_at_ms: Option<Option<i64>>,
     /// Rename even if another live item of the project already has the
     /// new title (references by title become ambiguous).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -404,6 +427,11 @@ pub fn build_item(new: &NewItem) -> ClientResult<Item> {
     if let Some(notes) = &new.notes {
         item.set_notes(Some(notes.expose()));
     }
+    if let Some(expires_at_ms) = new.expires_at_ms {
+        validate_item_expiry(expires_at_ms, crate::session::now_ms())
+            .map_err(|e| ClientError::Invalid(e.to_string()))?;
+        item.set_expires_at_ms(Some(expires_at_ms));
+    }
     apply_database_url_fields(&mut item, false)?;
     Ok(item)
 }
@@ -443,6 +471,13 @@ pub fn patch_item(item: &mut Item, patch: &ItemPatch) -> ClientResult<()> {
     if let Some(notes) = &patch.notes {
         let text = notes.expose();
         item.set_notes((!text.is_empty()).then_some(text));
+    }
+    if let Some(expiry) = patch.expires_at_ms {
+        if let Some(expires_at_ms) = expiry {
+            validate_item_expiry(expires_at_ms, crate::session::now_ms())
+                .map_err(|e| ClientError::Invalid(e.to_string()))?;
+        }
+        item.set_expires_at_ms(expiry);
     }
     if patch.set.iter().any(|f| f.name == "url") {
         apply_database_url_fields(item, true)?;
@@ -570,7 +605,7 @@ impl Unlocked {
         {
             return Err(duplicate_title(&existing));
         }
-        let mut item = self.open_item(loc)?;
+        let mut item = self.open_item_for_edit(loc)?;
         let dropped: Vec<_> = patch
             .remove
             .iter()
@@ -1020,6 +1055,7 @@ mod tests {
             urls: vec![],
             tags: vec![],
             notes: None,
+            expires_at_ms: None,
             allow_duplicate: false,
         };
         assert!(matches!(build_item(&new), Err(ClientError::Invalid(_))));
@@ -1110,6 +1146,7 @@ mod tests {
             urls: vec![],
             tags: vec![],
             notes: None,
+            expires_at_ms: None,
             allow_duplicate: false,
         };
         let mut item = build_item(&new).unwrap();
@@ -1162,6 +1199,7 @@ mod tests {
             version: 1,
             updated_at: 0,
             trashed: false,
+            expires_at_ms: None,
             passkey: None,
             confirmed_urls: vec![],
             pending_urls: vec![],

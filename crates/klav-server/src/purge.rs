@@ -32,6 +32,8 @@ pub struct PurgeReport {
     pub accounts: u64,
     /// Items purged from the trash (tombstones remain for sync).
     pub items: u64,
+    /// Temporary items hard-purged at their expiry (tombstones remain for sync).
+    pub temporary_items: u64,
     /// Deleted vaults removed with everything inside.
     pub vaults: u64,
     /// Expired or revoked sessions removed.
@@ -73,7 +75,7 @@ pub(crate) async fn purge_item(
         .execute(&mut *w.tx)
         .await?;
     sqlx::query(
-        "UPDATE items SET wrapped_key = NULL, overview = NULL, details = NULL, purged_at = $1, \
+        "UPDATE items SET wrapped_key = NULL, overview = NULL, details = NULL, expires_at = NULL, purged_at = $1, \
          revision = $2 WHERE id = $3",
     )
     .bind(w.now)
@@ -104,6 +106,45 @@ pub(crate) async fn purge_expired(state: &AppState, now: i64) -> ApiResult<Purge
         accounts: crate::deletion::purge_due(state, now).await?,
         ..PurgeReport::default()
     };
+
+    let temporary: Vec<(String, String)> = sqlx::query_as(
+        "SELECT i.id, i.vault_id FROM items i JOIN vaults v ON v.id = i.vault_id \
+         WHERE i.expires_at IS NOT NULL AND i.expires_at <= $1 AND i.purged_at IS NULL \
+         AND v.deleted_at IS NULL ORDER BY i.expires_at LIMIT $2",
+    )
+    .bind(now)
+    .bind(BATCH)
+    .fetch_all(pool)
+    .await?;
+    for (item_id, vault_id) in temporary {
+        let vault_id: VaultId = parse_id(&vault_id)?;
+        let item_id: ItemId = parse_id(&item_id)?;
+        let mut w = match VaultWrite::begin(state, vault_id).await {
+            Ok(w) => w,
+            Err(crate::error::ApiError::NotFound) => continue,
+            Err(e) => return Err(e),
+        };
+        // Still expired and not purged, under the same vault lock a write
+        // or restore takes: an edit that commits first is seen here, and
+        // one that comes later finds the tombstone.
+        let due: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM items WHERE id = $1 AND vault_id = $2 \
+             AND expires_at IS NOT NULL AND expires_at <= $3 AND purged_at IS NULL",
+        )
+        .bind(item_id.to_string())
+        .bind(vault_id.to_string())
+        .bind(now)
+        .fetch_optional(&mut *w.tx)
+        .await?;
+        if due.is_none() {
+            continue;
+        }
+        let files = purge_item(&mut w, item_id).await?;
+        let revision = w.commit().await?;
+        state.notify(vault_id, revision);
+        remove_files(state, vault_id, &files).await;
+        report.temporary_items += 1;
+    }
 
     let expired: Vec<(String, String)> = sqlx::query_as(
         "SELECT i.id, i.vault_id FROM items i JOIN vaults v ON v.id = i.vault_id \
@@ -204,6 +245,7 @@ pub(crate) async fn purge_expired(state: &AppState, now: i64) -> ApiResult<Purge
         tracing::info!(
             accounts = report.accounts,
             items = report.items,
+            temporary_items = report.temporary_items,
             vaults = report.vaults,
             sessions = report.sessions,
             uploads = report.uploads,

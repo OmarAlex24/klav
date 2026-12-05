@@ -28,5 +28,6 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<HealthResponse>
         // Any server with this version lets the person delete the account,
         // with no setting to turn it off (ADR 0037 §4).
         account_deletion: Some(true),
+        temporary_items: Some(true),
     }))
 }

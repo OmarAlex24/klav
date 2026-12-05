@@ -123,10 +123,15 @@ async fn changes(
         .bind(current)
         .fetch_all(pool)
         .await?;
-    let items = sqlx::query(sqlx::AssertSqlSafe(window("items", ITEM_COLUMNS)))
+    let items_window = format!(
+        "SELECT {ITEM_COLUMNS} FROM items WHERE vault_id = $1 AND revision > $2 \
+         AND revision <= $3 AND (expires_at IS NULL OR expires_at > $4) ORDER BY revision"
+    );
+    let items = sqlx::query(sqlx::AssertSqlSafe(items_window))
         .bind(&id)
         .bind(since)
         .bind(current)
+        .bind(now_ms())
         .fetch_all(pool)
         .await?;
     let attachments = sqlx::query(sqlx::AssertSqlSafe(window(

@@ -531,6 +531,7 @@ async fn rekeyed(
         project_version: w.server.project_version(&w.ana, &w.vault, &w.project).await,
         overview: Blob::new(upload.sealed.overview),
         details: Blob::new(upload.sealed.details),
+        expires_at: w.railway_item.expires_at_ms(),
         attachment_keys,
     }
 }

@@ -11,6 +11,7 @@ use axum::{Json, Router};
 use klav_core::crypto::encoding::Kind;
 use klav_core::crypto::{aead, wrap};
 use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, VaultId};
+use klav_core::model::validate_item_expiry;
 use klav_proto::Blob;
 use klav_proto::audit::{ActorKind, AuditEvent};
 use klav_proto::vault::{
@@ -58,7 +59,7 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 pub(crate) const ITEM_COLUMNS: &str = "id, vault_id, project_id, version, revision, wrapped_key, \
-     overview, details, created_at, updated_at, trashed_at, purged_at, author_agent_id";
+     overview, details, expires_at, created_at, updated_at, trashed_at, purged_at, author_agent_id";
 
 /// Builds an [`Item`]; `with_details = false` leaves the details out.
 pub(crate) fn item_from_row(row: &AnyRow, with_details: bool) -> ApiResult<Item> {
@@ -74,6 +75,7 @@ pub(crate) fn item_from_row(row: &AnyRow, with_details: bool) -> ApiResult<Item>
         wrapped_key: blob("wrapped_key")?,
         overview: blob("overview")?,
         details: if with_details { blob("details")? } else { None },
+        expires_at: row.try_get("expires_at")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         trashed_at: row.try_get("trashed_at")?,
@@ -95,7 +97,9 @@ pub(crate) async fn fetch_item(
     item_id: ItemId,
 ) -> ApiResult<Item> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ITEM_COLUMNS} FROM items WHERE id = $1 AND vault_id = $2 AND purged_at IS NULL"
+        "SELECT {ITEM_COLUMNS} FROM items WHERE id = $1 AND vault_id = $2 AND purged_at IS NULL \
+         AND (expires_at IS NULL OR expires_at > {})",
+        now_ms()
     )))
     .bind(item_id.to_string())
     .bind(vault_id.to_string())
@@ -154,8 +158,9 @@ async fn list_items(
         ""
     };
     let mut q = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ITEM_COLUMNS} FROM items WHERE vault_id = $1 AND purged_at IS NULL\
-         {project}{trash} ORDER BY created_at, id"
+        "SELECT {ITEM_COLUMNS} FROM items WHERE vault_id = $1 AND purged_at IS NULL \
+         AND (expires_at IS NULL OR expires_at > {}){project}{trash} ORDER BY created_at, id",
+        now_ms()
     )))
     .bind(vault_id.to_string());
     if let Some(project_id) = query.project_id {
@@ -264,6 +269,10 @@ pub(crate) async fn insert_item(
     }
     check_blobs(&state, &req.wrapped_key, &req.overview, &req.details)?;
     let mut w = writer.begin(&state, vault_id).await?;
+    if let Some(expires_at) = req.expires_at {
+        validate_item_expiry(expires_at, w.now)
+            .map_err(|e| ApiError::bad_request(format!("expires_at: {e}")))?;
+    }
     let project: Option<i64> = sqlx::query_scalar(
         "SELECT version FROM projects WHERE id = $1 AND vault_id = $2 AND deleted_at IS NULL",
     )
@@ -296,8 +305,8 @@ pub(crate) async fn insert_item(
     .await?;
     let inserted = sqlx::query(
         "INSERT INTO items (id, vault_id, project_id, version, wrapped_key, overview, details, \
-         revision, created_at, updated_at, author_agent_id) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING",
+         expires_at, revision, created_at, updated_at, author_agent_id) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING",
     )
     .bind(req.id.to_string())
     .bind(vault_id.to_string())
@@ -305,6 +314,7 @@ pub(crate) async fn insert_item(
     .bind(req.wrapped_key.into_bytes())
     .bind(req.overview.into_bytes())
     .bind(req.details.into_bytes())
+    .bind(req.expires_at)
     .bind(w.revision)
     .bind(w.now)
     .bind(w.now)
@@ -407,6 +417,10 @@ pub(crate) async fn write_version(
     check_blobs(&state, &req.wrapped_key, &req.overview, &req.details)?;
     let new_version = to_i64(req.version)?;
     let mut w = writer.begin(&state, vault_id).await?;
+    if let Some(expires_at) = req.expires_at {
+        validate_item_expiry(expires_at, w.now)
+            .map_err(|e| ApiError::bad_request(format!("expires_at: {e}")))?;
+    }
     let cur = current(&mut w, vault_id, item_id).await?;
     // A new item key (ADR 0036 §18) is also written to an item in the
     // trash, which stays there: revoking a holder must not leave an item it
@@ -448,12 +462,13 @@ pub(crate) async fn write_version(
     .await?;
     sqlx::query(
         "UPDATE items SET version = $1, wrapped_key = $2, overview = $3, details = $4, \
-         revision = $5, updated_at = $6, author_agent_id = $7 WHERE id = $8",
+         expires_at = $5, revision = $6, updated_at = $7, author_agent_id = $8 WHERE id = $9",
     )
     .bind(new_version)
     .bind(req.wrapped_key.into_bytes())
     .bind(req.overview.into_bytes())
     .bind(req.details.into_bytes())
+    .bind(req.expires_at)
     .bind(w.revision)
     .bind(w.now)
     .bind(writer.author().map(|a| a.to_string()))

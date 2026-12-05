@@ -1647,7 +1647,18 @@ async fn watch(state: Arc<State>) {
             state.lock_now();
             continue;
         }
+        tokio::spawn(sweep_expired(Arc::clone(&slot)));
         tokio::spawn(flush_outbox(Arc::clone(&state), slot, now_mono));
+    }
+}
+
+/// Purges expired temporary items from the local cache while unlocked,
+/// so they disappear promptly even with no network (ADR 0056 layer 3).
+/// Best effort and never blocking a request: a session in use is swept by
+/// a later tick.
+async fn sweep_expired(slot: Arc<Slot>) {
+    if let Ok(mut session) = slot.session.try_lock() {
+        session.unlocked.sweep_expired_items();
     }
 }
 
@@ -2348,6 +2359,7 @@ fn status(state: &State, session: Option<&Slot>, caller: Option<&Caller>) -> Dae
         presence: caller.map(|c| presence::status_presence(&state.presence, c)),
         revocations_unreadable: record.0,
         revocations_newer: record.1,
+        temporary_items_supported: false,
         already_unlocked: false,
     }
 }
@@ -3687,7 +3699,17 @@ async fn handle(
             return pause_agents(state, agent, until, source).await;
         }
         Request::Status => {
-            let status = status(state, state.current().as_deref(), caller);
+            let mut status = status(state, state.current().as_deref(), caller);
+            if let Ok(account) = klav_client::account(&state.config.home) {
+                status.temporary_items_supported = tokio::time::timeout(
+                    Duration::from_millis(750),
+                    klav_client::server::temporary_items_supported(&account.server),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(false);
+            }
             return ok(for_source(status, source), Vec::new());
         }
         Request::ConfirmPresence { purpose } => return confirm_presence(state, purpose, source),

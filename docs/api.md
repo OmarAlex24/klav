@@ -78,8 +78,14 @@ Todas las respuestas llevan `Strict-Transport-Security`,
 
 ### 1.3 Salud
 
-`GET /v1/health` → `200 {"status":"ok","version":"…","registration_open":true,"account_deletion":true,"registration_mode":"open"}`.
+`GET /v1/health` → `200 {"status":"ok","version":"…","registration_open":true,"account_deletion":true,"registration_mode":"open","temporary_items":true}`.
 Si la base no responde, devuelve `503`. No requiere sesión.
+
+`temporary_items` (ADR [0056](decisiones/0056-temporary-credentials.md), capa 2)
+es `true` cuando el servidor acepta la columna `expires_at` de los elementos,
+la hace cumplir y purga su texto cifrado. Los clientes que saben crear
+elementos temporales deben negarse a hacerlo contra un servidor que omite el
+campo: ese servidor no puede purgarlos.
 
 `registration_mode` (ADR [0048](decisiones/0048-invite-beta-and-distribution.md)
 §1.2) dice cómo acepta cuentas nuevas el servidor: `open` (cualquiera),
@@ -577,9 +583,9 @@ no puede sondear IDs fuera de sus bóvedas.
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /v1/vaults/{v}/items?project_id=&trash=` | — | `{ "items": [Item] }` **sin `details`** |
-| `POST /v1/vaults/{v}/items` | `{ "id", "project_id", "version": 1, "wrapped_key", "project_version", "overview", "details" }` | `201 Item` |
+| `POST /v1/vaults/{v}/items` | `{ "id", "project_id", "version": 1, "wrapped_key", "project_version", "overview", "details", "expires_at"? }` | `201 Item` |
 | `GET /v1/vaults/{v}/items/{i}` | — | `Item` con `details` |
-| `PUT /v1/vaults/{v}/items/{i}` | `{ "version", "wrapped_key", "project_version", "overview", "details", "attachment_keys"? }` | `Item` |
+| `PUT /v1/vaults/{v}/items/{i}` | `{ "version", "wrapped_key", "project_version", "overview", "details", "expires_at"?, "attachment_keys"? }` | `Item` |
 | `DELETE /v1/vaults/{v}/items/{i}` | — | `204`: a la papelera |
 | `POST /v1/vaults/{v}/items/{i}/restore` | — | `Item`: sale de la papelera |
 | `POST /v1/vaults/{v}/items/{i}/purge` | — | `204`: borrado definitivo (solo desde la papelera) |
@@ -590,6 +596,21 @@ no puede sondear IDs fuera de sus bóvedas.
 `trash` ∈ `exclude` (por defecto), `only`, `include`. La lista lleva `overview`
 para mostrar títulos sin bajar los secretos. `details` se pide elemento por
 elemento o llega por sincronización.
+
+**Elementos temporales** (ADR [0056](decisiones/0056-temporary-credentials.md),
+capa 2). `expires_at` es opcional en `Item`, en la creación y en cada
+escritura: milisegundos Unix en claro, copia exacta del `expires_at_ms`
+autenticado dentro de `overview` y `details`. `NULL`/ausente es un elemento
+permanente; escribir la versión siguiente sin el campo vuelve permanente un
+elemento temporal, con las reglas monótonas de versión de siempre. El servidor
+valida la creación y la edición (`400` si ya caducó o si la vida sale del
+rango de 1 minuto a 365 días), pero esa copia no es evidencia de seguridad:
+el cliente la compara exactamente con el valor autenticado y falla cerrado
+si falta, cambia o aparece en un elemento permanente. En `expires_at <= now`
+(el límite es inclusivo) el elemento deja de existir para lecturas humanas,
+de agentes y del proxy, y sus adjuntos responden `404`; la sincronización lo
+omite hasta que la purga confirma su *tombstone*. Una edición posterior en
+tiempo puede escribir una versión nueva antes de la purga.
 
 **Autoría** (ADR [0030](decisiones/0030-ronda-de-seguridad-2026-11.md) §7). `Item`, cada entrada de
 `versions` e `ItemVersion` llevan `author_agent_id` cuando esa versión la
@@ -672,6 +693,15 @@ manda (`400` en `PUT /v1/agent/items/{id}`).
   purga automática los convierte en *tombstones*: sin blobs, con `purged_at`,
   para que la sincronización propague el borrado. También borra su historial
   y sus adjuntos.
+- Un elemento temporal se purga duro en cuanto `expires_at <= now`, esté o
+  no en la papelera y sin esperar `trash_days`: la misma operación borra
+  `wrapped_key`, `overview`, `details`, el historial y las llaves de sus
+  adjuntos, marca los adjuntos como borrados y elimina sus archivos. No deja
+  texto cifrado recuperable en la papelera; solo queda el *tombstone* que
+  sincroniza el borrado. Las llaves compartidas dentro de grants firmados no
+  pueden editarse sin romper su firma: dejan de servir porque el servidor
+  niega el acceso al elemento y los clientes/Sentinel aplican la caducidad
+  autenticada aunque estén sin conexión.
 
 ## 5. Sincronización
 
@@ -711,8 +741,10 @@ se serializan, así que las revisiones se asignan en orden de confirmación.
 Trae todo lo que cambió con `since < revisión ≤ revision`: los elementos
 completos (con `details`), los proyectos borrados como *tombstone*
 (`deleted_at`, sin blobs), los elementos purgados (`purged_at`) y los
-adjuntos completados o borrados. `vault` solo aparece si cambiaron sus
-metadatos o su estado. Con `since=0` se baja la bóveda entera.
+adjuntos completados o borrados. Un elemento temporal ya caducado pero aún
+no purgado se omite de esta respuesta; cuando su purga confirma la revisión
+aparece como *tombstone*. `vault` solo aparece si cambiaron sus metadatos o
+su estado. Con `since=0` se baja la bóveda entera.
 
 El servidor lee la revisión actual **antes** que las filas. Así, todo lo que
 tiene revisión `≤ revision` ya está a la vista y no se pierde nada: lo que se

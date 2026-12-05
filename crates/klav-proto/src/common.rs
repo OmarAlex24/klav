@@ -137,6 +137,12 @@ pub struct HealthResponse {
     /// older clients stop before writing an emergency kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_mode: Option<RegistrationMode>,
+    /// Whether the server accepts, enforces and purges temporary items
+    /// (`expires_at`, ADR 0056 layer 2). Absent on older servers, which
+    /// cannot purge them; updated clients must not create temporary items
+    /// there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporary_items: Option<bool>,
 }
 
 /// How a server takes new accounts (`registration_mode`, ADR 0048 §1.1).

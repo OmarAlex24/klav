@@ -360,6 +360,7 @@ impl KlavCore {
                     .collect(),
                 tags: Vec::new(),
                 notes: None,
+                expires_at_ms: None,
                 allow_duplicate: false,
             };
             Ok(self.runtime.block_on(u.create(&new))?.into())

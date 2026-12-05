@@ -134,6 +134,7 @@ fn login(title: &str) -> NewItemInput {
         urls: vec!["https://github.com".into()],
         tags: Vec::new(),
         notes: None,
+        expires_at_ms: None,
     }
 }
 

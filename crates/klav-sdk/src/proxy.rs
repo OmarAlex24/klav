@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use klav_client::{ClientError, ClientResult};
 use klav_core::ids::{ApprovalId, ItemId};
-use klav_core::model::{Item, SealedItem, open_item};
+use klav_core::model::{Item, SealedItem, check_server_expiry, is_expired, open_item};
 use klav_core::policy::{self, Decision, Effect, Permission, Target};
 use klav_proto::agent::{AccessGranted, AccessRequest, ApprovalStatus, Claims, PendingApproval};
 use reqwest::{Method, StatusCode};
@@ -281,6 +281,11 @@ impl Session {
                         .to_vec(),
                 };
                 let item = open_item(&granted_key.key, &granted_key.ctx, wire.version, &sealed)?;
+                check_server_expiry(item.expires_at_ms(), wire.expires_at)
+                    .map_err(|e| ClientError::Security(e.to_string()))?;
+                if is_expired(item.expires_at_ms(), crate::agent::now_ms()) {
+                    return Err(ClientError::NotFound(format!("item {}", call.item)));
+                }
                 // The policy again, with the tags of the version delivered.
                 let real = self.evaluate_proxy(call, item.tags());
                 if real.effect == Effect::Deny {

@@ -756,6 +756,7 @@ async fn agents_write_within_the_policy() {
         project_version,
         overview: klav_proto::Blob::new(upload.sealed.overview.clone()),
         details: klav_proto::Blob::new(upload.sealed.details.clone()),
+        expires_at: fresh.expires_at_ms(),
     };
     let post = |body: klav_proto::vault::CreateItem| {
         w.server

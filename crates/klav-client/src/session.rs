@@ -19,9 +19,9 @@ use klav_core::model::history::is_system_project;
 use klav_core::model::item::{FieldKind, FieldValue, ItemKind, Overview};
 use klav_core::model::record::{PasswordRecord, is_recorded};
 use klav_core::model::{
-    Catalog, Item, Meta, ModelError, Named, Reference, SealedItem, SecretValue, open_item,
-    open_overview, open_project_meta, open_vault_meta, resolve_field, seal_item, seal_project_meta,
-    seal_vault_meta,
+    Catalog, Item, Meta, ModelError, Named, Reference, SealedItem, SecretValue,
+    check_server_expiry, is_expired, open_item, open_overview, open_project_meta, open_vault_meta,
+    resolve_field, seal_item, seal_project_meta, seal_vault_meta,
 };
 use klav_core::totp::Totp;
 use klav_proto::Blob;
@@ -155,6 +155,24 @@ fn split_sites(
     urls.iter().cloned().partition(|u| {
         klav_core::site::item_host(u).is_some_and(|h| klav_core::site::host_matches(&h, person))
     })
+}
+
+/// The integrity and local-clock checks every use of a cached item must
+/// pass (ADR 0056): the server's plaintext copy is evidence only when it is
+/// exactly the authenticated expiry, and the boundary is inclusive on this
+/// device's wall clock, online or offline.
+fn check_item_expiry(
+    authenticated: Option<i64>,
+    server_reported: Option<i64>,
+    now: i64,
+    item: ItemId,
+) -> ClientResult<()> {
+    check_server_expiry(authenticated, server_reported)
+        .map_err(|e| ClientError::Security(e.to_string()))?;
+    if is_expired(authenticated, now) {
+        return Err(ClientError::NotFound(format!("item {item}")));
+    }
+    Ok(())
 }
 
 /// The warning for an item whose overview does not open. A kind this build
@@ -309,12 +327,10 @@ fn open_vault(
                 .overview
                 .as_ref()
                 .ok_or_else(|| ClientError::Corrupt("item without overview".into()))?;
-            Ok(open_overview(
-                &ikey,
-                &ictx,
-                item.version,
-                overview.as_bytes(),
-            )?)
+            let overview = open_overview(&ikey, &ictx, item.version, overview.as_bytes())?;
+            check_server_expiry(overview.expires_at_ms, item.expires_at)
+                .map_err(|e| ClientError::Security(e.to_string()))?;
+            Ok(overview)
         })();
         match opened {
             Ok(overview) => {
@@ -507,6 +523,9 @@ pub struct ItemSummary {
     /// The agent that wrote the current version, if one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_agent_id: Option<AgentId>,
+    /// Expiry of a temporary item (Unix milliseconds); absent when permanent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
     /// The environments whose references protect this item, or that it is
     /// itself (a protected environment), by name (ADR 0032 §3.1): copying
     /// or showing it asks for presence every time. Empty: not protected.
@@ -1713,6 +1732,7 @@ impl Unlocked {
             version: e.version,
             updated_at: e.updated_at,
             trashed: e.trashed,
+            expires_at_ms: e.overview.expires_at_ms,
             passkey: e.overview.passkey.clone(),
             confirmed_urls: e.confirmed_urls.clone(),
             pending_urls: e.pending_urls.clone(),
@@ -1838,6 +1858,7 @@ impl Unlocked {
         let mut out: Vec<ItemSummary> = self
             .items
             .iter()
+            .filter(|(_, e)| !is_expired(e.overview.expires_at_ms, now_ms()))
             .filter(|(_, e)| e.trashed == filter.trash && !e.is_system())
             .filter(|(_, e)| vault.is_none_or(|v| e.vault == v))
             .filter(|(_, e)| project.is_none_or(|p| e.project == p))
@@ -1864,6 +1885,86 @@ impl Unlocked {
             )
         });
         Ok(out)
+    }
+
+    /// The authenticated overview of a cached ciphertext, with the
+    /// server's plaintext expiry checked against it. Used only to find an
+    /// expired item again for an owner edit; secret use still goes through
+    /// [`Self::open_item`].
+    fn cached_overview(&self, vault_id: VaultId, wire: &WireItem) -> ClientResult<Overview> {
+        let vault = self
+            .vaults
+            .get(&vault_id)
+            .ok_or_else(|| ClientError::NotFound(format!("vault {vault_id}")))?;
+        let project = self
+            .projects
+            .get(&wire.project_id)
+            .filter(|p| p.vault == vault_id)
+            .ok_or_else(|| ClientError::NotFound(format!("project {}", wire.project_id)))?;
+        let ctx = ItemContext {
+            account: vault.owner,
+            vault: vault_id,
+            project: wire.project_id,
+            item: wire.id,
+        };
+        let wrapped = wire
+            .wrapped_key
+            .as_ref()
+            .ok_or_else(|| ClientError::Corrupt("item without key".into()))?;
+        let key = unwrap_item_key(&project.key, &ctx, wrapped.as_bytes())?;
+        let overview_blob = wire
+            .overview
+            .as_ref()
+            .ok_or_else(|| ClientError::Corrupt("item without overview".into()))?;
+        let overview = open_overview(&key, &ctx, wire.version, overview_blob.as_bytes())?;
+        check_server_expiry(overview.expires_at_ms, wire.expires_at)
+            .map_err(|e| ClientError::Security(e.to_string()))?;
+        Ok(overview)
+    }
+
+    /// The location of an expired item whose decrypted memory entry was
+    /// swept. Its ciphertext stays until the server's purge so the owner can
+    /// still write a new version that extends or clears the expiry.
+    fn expired_cache_location(&self, item: ItemId) -> Option<ItemLocation> {
+        for (vault, cached) in &self.cache.vaults {
+            if let Some(wire) = cached.items.get(&item)
+                && self
+                    .cached_overview(*vault, wire)
+                    .is_ok_and(|overview| is_expired(overview.expires_at_ms, now_ms()))
+            {
+                return Some(ItemLocation {
+                    vault: *vault,
+                    project: wire.project_id,
+                    item,
+                });
+            }
+        }
+        None
+    }
+
+    /// Expired cached items with this title, used when their memory entries
+    /// were swept. Only exact title matches are recovered; references by
+    /// name resolve while the entry is in memory or by item ID.
+    fn expired_cache_titled(&self, title: &str) -> Vec<ItemLocation> {
+        let mut out = Vec::new();
+        for (vault, cached) in &self.cache.vaults {
+            for (id, wire) in &cached.items {
+                if wire.trashed_at.is_some() || is_system_project(*vault, wire.project_id) {
+                    continue;
+                }
+                if let Ok(overview) = self.cached_overview(*vault, wire)
+                    && is_expired(overview.expires_at_ms, now_ms())
+                    && overview.title.eq_ignore_ascii_case(title)
+                {
+                    out.push(ItemLocation {
+                        vault: *vault,
+                        project: wire.project_id,
+                        item: *id,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Finds an item: a `klav://vault/project/item[/field]` reference, a
@@ -1898,14 +1999,15 @@ impl Unlocked {
             let id: ItemId = wanted
                 .parse()
                 .map_err(|_| ClientError::Invalid("invalid item ID".into()))?;
-            return self
-                .items
-                .get(&id)
-                .map(|e| ItemLocation {
+            if let Some(e) = self.items.get(&id) {
+                return Ok(ItemLocation {
                     vault: e.vault,
                     project: e.project,
                     item: id,
-                })
+                });
+            }
+            return self
+                .expired_cache_location(id)
                 .ok_or_else(|| ClientError::NotFound(format!("item {id}")));
         }
         let matches: Vec<ItemLocation> = self
@@ -1920,6 +2022,11 @@ impl Unlocked {
                 item: *id,
             })
             .collect();
+        let matches = if matches.is_empty() {
+            self.expired_cache_titled(wanted)
+        } else {
+            matches
+        };
         match matches.as_slice() {
             [one] => Ok(*one),
             [] => Err(ClientError::NotFound(format!("item {wanted:?}"))),
@@ -1927,7 +2034,11 @@ impl Unlocked {
                 "{} items are called {wanted:?}; use one of: {}",
                 many.len(),
                 many.iter()
-                    .filter_map(|l| self.summary(l.item, &self.items[&l.item]))
+                    .filter_map(|l| {
+                        self.items
+                            .get(&l.item)
+                            .and_then(|entry| self.summary(l.item, entry))
+                    })
                     .map(|s| format!("{} (ID {})", s.reference, s.id))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -1957,6 +2068,26 @@ impl Unlocked {
     /// have it (purged, or never synced).
     pub(crate) fn item_trashed(&self, id: ItemId) -> Option<bool> {
         self.items.get(&id).map(|e| e.trashed)
+    }
+
+    /// Sweeps expired temporary items from the decrypted in-memory index.
+    /// Their ciphertext stays in `cache.bin` until the server's hard purge:
+    /// before that purge the owner can still write a new version that
+    /// extends or clears the expiry, while every secret-use path keeps
+    /// refusing it from the inclusive wall-clock boundary (ADR 0056).
+    /// Returns how many decrypted entries were purged.
+    pub fn sweep_expired_items(&mut self) -> usize {
+        let now = now_ms();
+        let expired: Vec<ItemId> = self
+            .items
+            .iter()
+            .filter(|(_, e)| is_expired(e.overview.expires_at_ms, now))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &expired {
+            self.items.remove(id);
+        }
+        expired.len()
     }
 
     /// Metadata of one item.
@@ -2022,6 +2153,19 @@ impl Unlocked {
 
     /// Decrypts a full item, secrets included.
     pub fn open_item(&self, loc: ItemLocation) -> ClientResult<Item> {
+        self.open_item_impl(loc, true)
+    }
+
+    /// Decrypts a full item for an owner edit. The server/authenticated
+    /// expiry consistency check still fails closed, but the inclusive
+    /// wall-clock boundary is not enforced: extending or clearing the
+    /// expiry is the supported recovery before the server's purge, and is
+    /// not a secret use (ADR 0056).
+    pub(crate) fn open_item_for_edit(&self, loc: ItemLocation) -> ClientResult<Item> {
+        self.open_item_impl(loc, false)
+    }
+
+    fn open_item_impl(&self, loc: ItemLocation, enforce_expiry: bool) -> ClientResult<Item> {
         let (ctx, key, wire) = self.item_parts(loc)?;
         let sealed = SealedItem {
             overview: wire
@@ -2037,7 +2181,14 @@ impl Unlocked {
                 .as_bytes()
                 .to_vec(),
         };
-        Ok(open_item(&key, &ctx, wire.version, &sealed)?)
+        let item = open_item(&key, &ctx, wire.version, &sealed)?;
+        if enforce_expiry {
+            check_item_expiry(item.expires_at_ms(), wire.expires_at, now_ms(), loc.item)?;
+        } else {
+            check_server_expiry(item.expires_at_ms(), wire.expires_at)
+                .map_err(|e| ClientError::Security(e.to_string()))?;
+        }
+        Ok(item)
     }
 
     /// The key of `vault` and the account that owns it.
@@ -2046,6 +2197,26 @@ impl Unlocked {
             .get(&vault)
             .map(|v| (&v.key, v.owner))
             .ok_or_else(|| ClientError::NotFound(format!("vault {vault}")))
+    }
+
+    /// Fails before writing a temporary item to a server that does not
+    /// advertise ADR 0056 layer 2: without the column it could not enforce
+    /// expiry or purge the ciphertext. Permanent items need no capability.
+    async fn check_temporary_item_support(&self, item: &Item) -> ClientResult<()> {
+        if item.expires_at_ms().is_none() {
+            return Ok(());
+        }
+        let res = self
+            .api
+            .send::<()>(Method::GET, "/v1/health", None, None)
+            .await?;
+        let health: klav_proto::HealthResponse = api::json(res).await?;
+        if health.temporary_items == Some(true) {
+            return Ok(());
+        }
+        Err(ClientError::Invalid(
+            "this server does not support temporary items; update it before using an expiry".into(),
+        ))
     }
 
     /// Encrypts and uploads a new item (version 1), then syncs.
@@ -2070,6 +2241,7 @@ impl Unlocked {
         item: &Item,
     ) -> ClientResult<ItemLocation> {
         self.writable(vault)?;
+        self.check_temporary_item_support(item).await?;
         let key = ItemKey::generate();
         let mut retried = false;
         loop {
@@ -2098,6 +2270,7 @@ impl Unlocked {
                 project_version,
                 overview: Blob::new(sealed.overview),
                 details: Blob::new(sealed.details),
+                expires_at: item.expires_at_ms(),
             };
             let res: ClientResult<WireItem> = self
                 .send_json(Method::POST, &format!("/v1/vaults/{vault}/items"), &body)
@@ -2170,6 +2343,7 @@ impl Unlocked {
             return Err(ClientError::Invalid("the item is in the trash".into()));
         }
         let item = &self.with_password_record(loc, item, extra, edit).await?;
+        self.check_temporary_item_support(item).await?;
         let mut retried = false;
         loop {
             let (ctx, key, wire) = self.item_parts(loc)?;
@@ -2189,6 +2363,7 @@ impl Unlocked {
                 project_version,
                 overview: Blob::new(sealed.overview),
                 details: Blob::new(sealed.details),
+                expires_at: item.expires_at_ms(),
                 attachment_keys: None,
             };
             let res: ClientResult<WireItem> = self
@@ -2235,7 +2410,7 @@ impl Unlocked {
         edit: Option<RecordEdit>,
     ) -> ClientResult<Item> {
         let mut new = item.clone();
-        let before = match self.open_item(loc) {
+        let before = match self.open_item_for_edit(loc) {
             Ok(before) => before,
             Err(e) if edit.is_some() => return Err(e),
             Err(_) => return Ok(new),
@@ -2460,6 +2635,9 @@ impl Unlocked {
             project: wire.project_id,
             item: loc.item,
         };
+        // A previous version is still a secret read of this item: the
+        // current expiry must not be bypassed by reading history.
+        self.open_item(loc)?;
         let key = unwrap_item_key(&project.key, &ctx, wire.wrapped_key.as_bytes())?;
         let sealed = SealedItem {
             overview: wire.overview.as_bytes().to_vec(),
@@ -2824,5 +3002,27 @@ mod tests {
         let warning = item_open_warning(id, &broken);
         assert!(warning.contains("does not decrypt"), "{warning}");
         assert!(!warning.contains("update Klav"), "{warning}");
+    }
+
+    #[test]
+    fn cached_item_expiry_is_exact_and_inclusive_offline() {
+        let id = ItemId::generate();
+        let expires = 1_800_000_000_000;
+        assert!(check_item_expiry(Some(expires), Some(expires), expires - 1, id).is_ok());
+        assert!(check_item_expiry(None, None, i64::MAX, id).is_ok());
+        assert!(matches!(
+            check_item_expiry(Some(expires), Some(expires), expires, id),
+            Err(ClientError::NotFound(_))
+        ));
+        for server in [None, Some(expires + 1)] {
+            assert!(matches!(
+                check_item_expiry(Some(expires), server, expires - 1, id),
+                Err(ClientError::Security(_))
+            ));
+        }
+        assert!(matches!(
+            check_item_expiry(None, Some(expires), expires - 1, id),
+            Err(ClientError::Security(_))
+        ));
     }
 }

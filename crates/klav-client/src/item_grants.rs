@@ -671,6 +671,7 @@ impl Unlocked {
             project_version,
             overview: Blob::new(sealed.overview),
             details: Blob::new(sealed.details),
+            expires_at: item.expires_at_ms(),
             attachment_keys: Some(attachment_keys),
         })
     }
