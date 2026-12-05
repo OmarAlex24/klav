@@ -10,7 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use klav_daemon::native::{
-    Caller, DEV_CHROMIUM_ID, HOST_NAME, caller_allowed, default_allowed, install_hint,
+    Caller, DEV_CHROMIUM_ID, HOST_NAME, STORE_CHROMIUM_IDS, caller_allowed, default_allowed,
+    install_hint,
 };
 use serde::Serialize;
 
@@ -287,15 +288,16 @@ struct ManifestState {
     points_to: Option<String>,
     /// What that runs: the host a wrapper `exec`s, or `points_to` itself.
     runs: Option<String>,
-    /// Points to this home's wrapper, the wrapper runs `host`, and that
-    /// host lets in every extension the manifest lists.
+    /// Points to this home's wrapper, the wrapper runs `host`, that host
+    /// lets in every extension the manifest lists, and a Chromium manifest
+    /// lets in every published store build.
     current: bool,
     /// Extensions the manifest lists that its host would refuse: the
     /// wrapper's `--allow` list and the host's defaults leave them out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     refused: Vec<String>,
-    /// Why it is not current when its host would refuse one, with the
-    /// command that fixes it.
+    /// Why it is not current: its host would refuse one, or a published
+    /// store origin is missing. Includes the command that fixes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     /// Points to this home's wrapper, which runs `host` (`current` but
@@ -383,6 +385,52 @@ fn host_command(points_to: &Path) -> Option<(PathBuf, Vec<String>)> {
     Some((PathBuf::from(program), allowed))
 }
 
+/// The published Chromium origins missing from `manifest`'s
+/// `allowed_origins`. Chromium checks that list before starting the host,
+/// so a manifest written before a store build was published does not let
+/// that build in even when the host would accept it.
+fn missing_store_origins(manifest: &serde_json::Value) -> Vec<String> {
+    let listed: Vec<&str> = manifest
+        .get("allowed_origins")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    STORE_CHROMIUM_IDS
+        .iter()
+        .map(|id| format!("chrome-extension://{id}/"))
+        .filter(|origin| !listed.contains(&origin.as_str()))
+        .collect()
+}
+
+/// Why a Chromium manifest missing published store origins is not current,
+/// with the command that writes it again. A manifest that lists the
+/// development build needs `--dev` to keep letting it in.
+fn missing_store_reason(missing: &[String], dev_listed: bool) -> String {
+    let ids = missing
+        .iter()
+        .map(|origin| {
+            origin
+                .strip_prefix("chrome-extension://")
+                .and_then(|rest| rest.strip_suffix('/'))
+                .unwrap_or(origin)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let what = if missing.len() == 1 {
+        format!("the published Chrome Web Store extension ID {ids}")
+    } else {
+        format!("published browser store extension IDs {ids}")
+    };
+    let install = if dev_listed {
+        "`klav extension install-host --dev`"
+    } else {
+        "`klav extension install-host`"
+    };
+    format!("the manifest is missing {what}; {install} writes it again")
+}
+
 /// The extensions `manifest` lists (`allowed_origins`, `allowed_extensions`)
 /// that the host it points to would refuse. Empty when that cannot be told:
 /// a program other than `klav-native-host`, or a wrapper it cannot read.
@@ -434,7 +482,13 @@ fn host_status(ctx: &Ctx, args: &HostArgs) -> CliResult<()> {
         host,
         manifests: Vec::new(),
     };
-    for Target { browser, path, .. } in targets(args)? {
+    let dev_origin = format!("chrome-extension://{DEV_CHROMIUM_ID}/");
+    for Target {
+        browser,
+        path,
+        firefox,
+    } in targets(args)?
+    {
         let manifest = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
@@ -445,16 +499,33 @@ fn host_status(ctx: &Ctx, args: &HostArgs) -> CliResult<()> {
             (Some(manifest), Some(points_to)) => refused_by_host(manifest, Path::new(points_to)),
             _ => Vec::new(),
         };
-        let reason = (!refused.is_empty()).then(|| {
+        let missing_store = match (&manifest, firefox) {
+            (Some(manifest), false) => missing_store_origins(manifest),
+            _ => Vec::new(),
+        };
+        let dev_listed = manifest
+            .as_ref()
+            .and_then(|m| m.get("allowed_origins"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .any(|origin| origin == dev_origin);
+        let mut reasons = Vec::new();
+        if !refused.is_empty() {
             let each: Vec<String> = refused
                 .iter()
                 .map(|caller| format!("{} (`{}`)", caller.id(), install_hint(caller)))
                 .collect();
-            format!(
+            reasons.push(format!(
                 "its host would refuse what this manifest lets in: {}",
                 each.join(", ")
-            )
-        });
+            ));
+        }
+        if !missing_store.is_empty() {
+            reasons.push(missing_store_reason(&missing_store, dev_listed));
+        }
+        let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
         let ours = ours && points_to.as_deref().map(Path::new) == Some(wrapper.as_path());
         report.manifests.push(ManifestState {
             browser: browser_name(browser),
@@ -462,7 +533,7 @@ fn host_status(ctx: &Ctx, args: &HostArgs) -> CliResult<()> {
             exists: path.is_file(),
             runs: points_to.as_deref().map(Path::new).and_then(runs),
             points_to,
-            current: ours && refused.is_empty(),
+            current: ours && refused.is_empty() && missing_store.is_empty(),
             refused: refused.iter().map(|c| c.id().to_owned()).collect(),
             reason,
             ours,
@@ -690,6 +761,54 @@ mod tests {
         assert_eq!(allowed(&[], false).unwrap().0.len(), stores);
         assert!(allowed(&["not an id".into()], false).is_err());
         assert!(allowed(&["x'@y".into()], false).is_err());
+    }
+
+    #[test]
+    fn chromium_manifests_must_include_every_store_origin() {
+        let stores: Vec<String> = STORE_CHROMIUM_IDS
+            .iter()
+            .map(|id| format!("chrome-extension://{id}/"))
+            .collect();
+        assert!(!stores.is_empty(), "a store ID is published");
+        let dev = format!("chrome-extension://{DEV_CHROMIUM_ID}/");
+
+        let dev_only = serde_json::json!({"allowed_origins": [dev.clone()]});
+        assert_eq!(missing_store_origins(&dev_only), stores);
+        let missing_key = serde_json::json!({"name": HOST_NAME});
+        assert_eq!(missing_store_origins(&missing_key), stores);
+
+        let store_only = serde_json::json!({"allowed_origins": stores.clone()});
+        assert!(missing_store_origins(&store_only).is_empty());
+        let mut both = vec![dev];
+        both.extend(stores);
+        let dev_and_store = serde_json::json!({"allowed_origins": both});
+        assert!(missing_store_origins(&dev_and_store).is_empty());
+    }
+
+    #[test]
+    fn the_missing_store_reason_says_how_to_write_the_manifest_again() {
+        let store = format!("chrome-extension://{}/", STORE_CHROMIUM_IDS[0]);
+        let dev = missing_store_reason(std::slice::from_ref(&store), true);
+        assert!(dev.contains("Chrome Web Store extension ID"), "{dev}");
+        assert!(dev.contains("`klav extension install-host --dev`"), "{dev}");
+        let store_only = missing_store_reason(std::slice::from_ref(&store), false);
+        assert!(
+            store_only.contains("`klav extension install-host`"),
+            "{store_only}"
+        );
+        assert!(!store_only.contains("--dev"), "{store_only}");
+
+        let many = missing_store_reason(
+            &[
+                store,
+                "chrome-extension://abcdefghijklmnopabcdefghijklmnop/".into(),
+            ],
+            false,
+        );
+        assert!(
+            many.contains("published browser store extension IDs"),
+            "{many}"
+        );
     }
 
     #[test]

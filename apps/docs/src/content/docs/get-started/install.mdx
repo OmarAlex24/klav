@@ -187,7 +187,7 @@ The Firefox build is an add-on file (`.xpi`) that Mozilla signs without listing 
 
 On Linux, `install-host` writes only to the browsers' standard folders: `~/.config/google-chrome`, `~/.config/chromium`, `~/.config/BraveSoftware/Brave-Browser`, `~/.config/microsoft-edge`, `~/.config/ardia` and `~/.mozilla`. Klav hasn't been tested with a browser installed as a Snap or a Flatpak, which keeps its files in its own folder; Ubuntu installs Firefox as a Snap by default.
 
-`klav extension host-status` shows which file each browser has and whether it points to this `klav`. It changes nothing.
+`klav extension host-status` shows which file each browser has, whether it points to this `klav`, and whether it is current for the extensions Klav publishes (a Chromium file must include the Chrome Web Store origin). It changes nothing.
 
 ### Updating the extension
 

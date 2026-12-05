@@ -1303,3 +1303,150 @@ fn host_status_tells_when_the_host_would_refuse_a_listed_extension() {
     install();
     assert!(status().iter().all(|m| m["current"] == true));
 }
+
+/// A Chromium manifest written before Klav was in the Chrome Web Store
+/// lets only the development build in. The host may accept that build, but
+/// the store build can never start it: the manifest is not current.
+#[test]
+fn host_status_marks_a_chromium_manifest_missing_the_store_build_outdated() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let device = Device::new(root.path(), "home");
+    let fake_home = root.path().join("user");
+    let host = root.path().join("bin/klav-native-host");
+    std::fs::create_dir_all(host.parent().expect("parent")).expect("dir");
+    std::fs::write(&host, "#!/bin/sh\n").expect("host");
+    let host_arg = host.to_str().expect("utf-8");
+    let run = |args: &[&str]| {
+        let mut cmd = device.command();
+        cmd.env("HOME", &fake_home).args(args);
+        let out = cmd.output().expect("run klav");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    let status = || -> Vec<Value> {
+        let out = run(&["extension", "host-status", "--host", host_arg, "--json"]);
+        let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+        report["manifests"].as_array().expect("list").clone()
+    };
+    let install = |dev: bool| {
+        let mut args = vec![
+            "extension",
+            "install-host",
+            "--host",
+            host_arg,
+            "--browser",
+            "chrome",
+            "--browser",
+            "firefox",
+        ];
+        if dev {
+            args.push("--dev");
+        }
+        args.push("--json");
+        run(&args);
+    };
+    let support = fake_home.join(if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".config"
+    });
+    let chrome_manifest = support.join(if cfg!(target_os = "macos") {
+        "Google/Chrome/NativeMessagingHosts/dev.klav.host.json"
+    } else {
+        "google-chrome/NativeMessagingHosts/dev.klav.host.json"
+    });
+    let firefox_manifest = fake_home.join(if cfg!(target_os = "macos") {
+        "Library/Application Support/Mozilla/NativeMessagingHosts/dev.klav.host.json"
+    } else {
+        ".mozilla/native-messaging-hosts/dev.klav.host.json"
+    });
+    let dev_origin = format!(
+        "chrome-extension://{}/",
+        klav_daemon::native::DEV_CHROMIUM_ID
+    );
+    let store_origins: Vec<String> = klav_daemon::native::STORE_CHROMIUM_IDS
+        .iter()
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect();
+
+    // A new `--dev` install lists the development build and every store
+    // build, so it is current.
+    install(true);
+    assert!(status().iter().all(|m| m["current"] == true));
+
+    // The same wrapper and host, with Chrome's manifest as an install
+    // before the Chrome Web Store build wrote it: only the development
+    // build is allowed in. Nothing is `refused`: the wrapper lets that
+    // build in. The missing store origin is what makes it outdated.
+    let mut old: Value =
+        serde_json::from_str(&std::fs::read_to_string(&chrome_manifest).expect("chrome manifest"))
+            .expect("chrome json");
+    old["allowed_origins"] = serde_json::json!([dev_origin.clone()]);
+    std::fs::write(
+        &chrome_manifest,
+        serde_json::to_string_pretty(&old).expect("json"),
+    )
+    .expect("old chrome manifest");
+    let manifests = status();
+    let chrome = manifests
+        .iter()
+        .find(|m| m["browser"] == "chrome")
+        .expect("chrome");
+    assert_eq!(chrome["current"], false, "{chrome}");
+    assert!(chrome.get("refused").is_none(), "{chrome}");
+    let reason = chrome["reason"].as_str().expect("reason");
+    assert!(reason.contains("Chrome Web Store extension ID"), "{reason}");
+    assert!(
+        reason.contains("`klav extension install-host --dev`"),
+        "{reason}"
+    );
+    let firefox = manifests
+        .iter()
+        .find(|m| m["browser"] == "firefox")
+        .expect("firefox");
+    assert_eq!(firefox["current"], true, "{firefox}");
+    assert!(firefox.get("reason").is_none(), "{firefox}");
+
+    // Without --json, the reason is on the browser's line.
+    let out = run(&["extension", "host-status", "--host", host_arg]);
+    let text = String::from_utf8_lossy(&out.stderr);
+    let chrome_line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("chrome"))
+        .expect("chrome line");
+    assert!(
+        chrome_line.contains("the manifest is missing the published Chrome Web Store extension ID"),
+        "{text}"
+    );
+    assert!(chrome_line.contains("install-host --dev"), "{text}");
+
+    // install-host writes the store origins back. Without `--dev` the
+    // development build leaves the manifest too, and it is still current.
+    install(false);
+    let fixed: Value =
+        serde_json::from_str(&std::fs::read_to_string(&chrome_manifest).expect("chrome manifest"))
+            .expect("fixed chrome json");
+    let origins: Vec<&str> = fixed["allowed_origins"]
+        .as_array()
+        .expect("origins")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for origin in &store_origins {
+        assert!(origins.contains(&origin.as_str()), "{origins:?}");
+    }
+    assert!(!origins.contains(&dev_origin.as_str()), "{origins:?}");
+    assert!(status().iter().all(|m| m["current"] == true));
+
+    // Firefox's format has no Chromium store origins to check.
+    let firefox: Value = serde_json::from_str(
+        &std::fs::read_to_string(&firefox_manifest).expect("firefox manifest"),
+    )
+    .expect("firefox json");
+    assert_eq!(firefox["allowed_extensions"][0], "klav@klav.dev");
+    assert!(firefox.get("allowed_origins").is_none());
+}

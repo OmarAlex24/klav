@@ -23,8 +23,8 @@ final class Installer: ObservableObject {
         /// (`chrome-extension://<id>/` or a Firefox add-on ID).
         let refused: [String]?
         /// This app's: `current`, or it points to this app's wrapper, which
-        /// runs this app's host, and only `refused` keeps it from being
-        /// current. Set by `hostStatus`, which has the wrapper and the host.
+        /// runs this app's host; what it lists can be out of date (`refused`,
+        /// or a store origin added after it was written). Set by `hostStatus`.
         fileprivate(set) var ours = false
         /// A Chromium manifest whose `allowed_origins` lists the development
         /// build (`Installer.developmentOrigin`). Set by `hostStatus`.
@@ -288,8 +288,10 @@ final class Installer: ObservableObject {
     var cliDevBrowsers: [String] {
         guard !devExtension else { return [] }
         var seen = Set<String>()
-        return activeManifests.filter { $0.chromium && $0.current && $0.listsDevelopmentBuild }
-            .map(\.browser).filter { seen.insert($0).inserted }
+        return activeManifests.filter {
+            $0.chromium && $0.ours && $0.listsDevelopmentBuild
+                && !($0.refused ?? []).contains(Self.developmentOrigin)
+        }.map(\.browser).filter { seen.insert($0).inserted }
     }
     /// The browsers whose manifest, of another install, has a host that lets
     /// the development build in (`klav extension install-host --dev` from
@@ -480,10 +482,10 @@ final class Installer: ObservableObject {
         return report.manifests.map { manifest in
             var manifest = manifest
             // The CLI's own test: this home's wrapper, running this host.
-            // A host that would refuse an extension the manifest lists is
-            // the only thing that keeps such a manifest from being current.
+            // Anything that makes such a manifest not current (`refused`, or
+            // a store origin added after it was written) leaves it this app's.
             manifest.ours = manifest.current
-                || (!(manifest.refused ?? []).isEmpty && manifest.pointsTo == report.wrapper
+                || (manifest.pointsTo == report.wrapper
                     && report.host != nil && manifest.runs == report.host)
             if manifest.chromium, let data = FileManager.default.contents(atPath: manifest.path),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

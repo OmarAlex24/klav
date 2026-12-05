@@ -81,13 +81,17 @@ Dia started (`ps`) and the Mozilla manifest: a stale manifest there wins.
 
 If the manifest lets the extension through but the *wrapper* doesn't allow it,
 the *host* rejects it (§3, "Who can call"). That happens, for example, to
-a *wrapper* written before the development extension needed `--dev`.
+a *wrapper* written before the development extension needed `--dev`. The
+other way around also happens: a manifest written before Klav was in the
+Chrome Web Store lets only the development build through, so Chromium never
+starts the *host* for the store build even though the *host* would accept it.
 `klav extension host-status` compares each manifest with the *host* it
-runs: if the *host* would reject an extension the manifest allows,
-that manifest comes out with `current: false`, the list in `refused` and the
-command in `reason` ([cli.md](cli.md) §8). In Dia, the row that shows it
-is the `Dia/User Data` one: the Mozilla one only names the Firefox
-add-on.
+runs: if the *host* would reject an extension the manifest allows, or a
+Chromium manifest leaves out a published store origin, that manifest comes
+out with `current: false`. The rejected ones are in `refused`, and `reason`
+says what is missing and the command that fixes it ([cli.md](cli.md) §8). In
+Dia, the row that shows it is the `Dia/User Data` one: the Mozilla one only
+names the Firefox add-on.
 With `--user-data-dir`, Chromium looks for the *hosts* inside that profile: the
 tests use throwaway profiles and never touch the user's.
 

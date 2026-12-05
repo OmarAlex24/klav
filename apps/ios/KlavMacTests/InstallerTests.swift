@@ -676,6 +676,83 @@ final class InstallerTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: wrapper, encoding: .utf8).contains(devID))
     }
 
+    /// A Chromium manifest written before Klav was in the Chrome Web Store
+    /// lets only the development build in. Nothing is `refused` when the
+    /// wrapper lets that build in, but the missing store origin still makes
+    /// this app's manifest outdated, never another install's.
+    func testThisAppsManifestMissingTheStoreBuildIsConnectedAgainWithoutAsking() async throws {
+        let installer = try installer()
+        _ = try mkdir("\(support)/Google/Chrome")
+        _ = try mkdir("\(support)/Mozilla")
+        await installer.setDevExtension(true)
+        await installer.installHosts()
+        XCTAssertTrue(installer.hostsReady, "\(installer.manifests)")
+
+        let data = try Data(contentsOf: chromeManifest)
+        var old = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old["allowed_origins"] = ["chrome-extension://\(devID)/"]
+        let rewritten = try JSONSerialization.data(withJSONObject: old, options: [.prettyPrinted])
+        try rewritten.write(to: chromeManifest, options: .atomic)
+
+        await installer.refresh(info: nil)
+        let chrome = try XCTUnwrap(installer.manifests.first { $0.path == chromeManifest.path })
+        XCTAssertFalse(chrome.current)
+        XCTAssertNil(chrome.refused, "the wrapper lets the development build in: nothing is refused")
+        XCTAssertEqual(chrome.pointsTo, wrapper.path)
+        XCTAssertTrue(chrome.ours)
+        XCTAssertTrue(chrome.outdated)
+        XCTAssertFalse(chrome.foreign)
+        XCTAssertTrue(installer.foreignManifests.isEmpty, "this app's own: nothing to ask")
+        XCTAssertTrue(installer.hostsToConnect)
+        XCTAssertFalse(installer.hostsReady)
+        let firefox = try XCTUnwrap(installer.manifests.first { $0.path == firefoxManifest.path })
+        XCTAssertTrue(firefox.current, "Firefox's manifest has no Chromium store origins")
+
+        let question = await installer.connectBrowsers(info: nil, replacingForeign: false)
+        XCTAssertEqual(question, .none, "neither a foreign install nor a current development connection")
+        XCTAssertNil(installer.problems[.hosts])
+        XCTAssertTrue(installer.hostsReady, "\(installer.manifests)")
+        let fixed = try String(contentsOf: chromeManifest, encoding: .utf8)
+        XCTAssertTrue(fixed.contains(storeID), fixed)
+        XCTAssertTrue(fixed.contains(devID), "development extension is on: both stay listed")
+    }
+
+    /// The same old manifest with «Development extension» off still lets the
+    /// command line's development build in. It is not foreign, but connecting
+    /// asks before dropping that way in; keeping it writes the store origin too.
+    func testThisAppsManifestMissingTheStoreBuildKeepsTheDevelopmentQuestion() async throws {
+        _ = try mkdir("\(support)/Google/Chrome")
+        _ = try mkdir("\(support)/Mozilla")
+        try installHostFromTheCommandLine()
+        let data = try Data(contentsOf: chromeManifest)
+        var old = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old["allowed_origins"] = ["chrome-extension://\(devID)/"]
+        let rewritten = try JSONSerialization.data(withJSONObject: old, options: [.prettyPrinted])
+        try rewritten.write(to: chromeManifest, options: .atomic)
+        let script = try String(contentsOf: wrapper, encoding: .utf8)
+
+        let installer = try installer()
+        await installer.refresh(info: nil)
+        let chrome = try XCTUnwrap(installer.manifests.first { $0.path == chromeManifest.path })
+        XCTAssertFalse(chrome.current)
+        XCTAssertTrue(chrome.ours)
+        XCTAssertTrue(chrome.outdated)
+        XCTAssertFalse(chrome.foreign)
+        XCTAssertEqual(installer.cliDevBrowsers, ["chrome"], "the development build still gets in")
+
+        let question = await installer.connectBrowsers(info: nil, replacingForeign: false)
+        XCTAssertEqual(question, .development, "not foreign, but never dropped without asking")
+        XCTAssertEqual(try String(contentsOf: wrapper, encoding: .utf8), script, "nothing written before the answer")
+        XCTAssertTrue(try String(contentsOf: chromeManifest, encoding: .utf8).contains(devID))
+
+        await installer.connectHosts(keepingDevelopment: true)
+        XCTAssertNil(installer.problems[.hosts])
+        XCTAssertTrue(installer.hostsReady, "\(installer.manifests)")
+        let fixed = try String(contentsOf: chromeManifest, encoding: .utf8)
+        XCTAssertTrue(fixed.contains(storeID), fixed)
+        XCTAssertTrue(fixed.contains(devID), fixed)
+    }
+
     func testTurningTheDevelopmentExtensionOffTakesAnOutdatedManifestToo() async throws {
         let installer = try installer()
         _ = try mkdir("\(support)/Google/Chrome")
