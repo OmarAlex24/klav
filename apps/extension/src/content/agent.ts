@@ -8,18 +8,21 @@ import type { FillValue, ItemKind } from "../shared/protocol";
 import { candidates, type Field, fieldsOf, groupOf, isCandidate, type Role, scopeOf } from "./detect";
 import { fillFields, isVisible, type Visible } from "./fill";
 
-const WANTED: Record<ItemKind, string> = {
-  login: "login",
-  card: "card",
-  identity: "identity",
-  ssh_key: "",
-  file: "",
-  totp: "login",
-  note: "",
-  api_key: "",
+const never = (): boolean => false;
+
+/** The fields an item of each kind fills: its group; for a code saved on its own, only the code box. */
+const WANTED: Record<ItemKind, (role: Role) => boolean> = {
+  login: (role) => groupOf(role) === "login",
+  card: (role) => groupOf(role) === "card",
+  identity: (role) => groupOf(role) === "identity",
+  ssh_key: never,
+  file: never,
+  totp: (role) => role === "otp",
+  note: never,
+  api_key: never,
   // Never into a web form (ADR 0054 T313).
-  database: "",
-  environment: "",
+  database: never,
+  environment: never,
 };
 
 /** The role a value takes when the agent gives its field a selector. */
@@ -57,7 +60,7 @@ export function bestScope(doc: Document, kind: ItemKind, visible: Visible = isVi
   const scopes = new Set<Element | Document>(candidates(doc).map((el) => scopeOf(el)));
   let best: { scope: Element | Document; score: number } | undefined;
   for (const scope of scopes) {
-    const fields = fieldsOf(scope).filter((f) => groupOf(f.role) === WANTED[kind] && visible(f.el));
+    const fields = fieldsOf(scope).filter((f) => WANTED[kind](f.role) && visible(f.el));
     const score = fields.reduce((n, f) => n + (f.role === "current-password" ? 3 : f.role === "username" ? 2 : 1), 0);
     if (score > 0 && (!best || score > best.score)) best = { scope, score };
   }
@@ -116,7 +119,7 @@ export function agentFill(
     }
   }
   // An agent may sign up with a login it created (`create_item` with `generate`).
-  const filled = fillFields(kind === "totp" ? "login" : kind, values, fields, visible, { signUp: true });
+  const filled = fillFields(kind, values, fields, visible, { signUp: true });
   const passwordFilled = values.some((v) => v.kind === "password" && filled.includes(v.name));
   return { filled, scope, passwordFilled };
 }

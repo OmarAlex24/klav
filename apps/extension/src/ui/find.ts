@@ -46,7 +46,8 @@ function siteOf(url: string): string {
 
 function fromSuggestion(s: Suggestion, host?: string, page?: string): Entry {
   const sub = s.username ?? s.hint ?? s.location;
-  return { id: s.id, title: s.title, sub, ...(host && s.kind === "login" ? { site: host, ...(page ? { page } : {}) } : {}), words: `${s.title} ${sub} ${s.location}`.toLowerCase() };
+  const ofPage = s.kind === "login" || s.kind === "totp";
+  return { id: s.id, title: s.title, sub, ...(host && ofPage ? { site: host, ...(page ? { page } : {}) } : {}), words: `${s.title} ${sub} ${s.location}`.toLowerCase() };
 }
 
 /** A login saved for a subdomain of this page: the host it was saved for in view. */
@@ -128,7 +129,8 @@ function confirm(state: FindState, entry: Entry, back: () => void): void {
 
 function showList(state: FindState): void {
   const s = state.suggestions;
-  const here = [...(s?.logins ?? [])].map((l) => fromSuggestion(l, state.host, state.page));
+  // The page's logins, then the codes saved on their own that name it.
+  const here = [...(s?.logins ?? []), ...(s?.codes ?? [])].map((l) => fromSuggestion(l, state.host, state.page));
   const parent = (s?.parent ?? []).map((l) => fromParent(l, state.host, state.page));
   const cards = (s?.cards ?? []).map((c) => fromSuggestion(c));
   const identities = (s?.identities ?? []).map((i) => fromSuggestion(i));

@@ -190,17 +190,18 @@ export function fillFields(kind: ItemKind, values: FillValue[], fields: Field[],
       if (v !== undefined && setValue(f.el, v)) filled.add(current);
     }
   };
+  const putCode = (code: string): void => {
+    const boxes = byRole("otp");
+    const oneEach = boxes.length > 1 && boxes.length === code.length && boxes.every((f) => f.el instanceof HTMLInputElement && f.el.maxLength === 1);
+    // A code in one box per digit: each digit in its box.
+    if (oneEach) boxes.forEach((f, i) => { put([f], code[i] ?? ""); });
+    else put(boxes, code);
+  };
   if (kind === "login") {
     for (const v of values) {
       current = v.name;
       if (v.kind === "username") put(byRole("username"), v.value);
-      if (v.kind === "totp") {
-        const boxes = byRole("otp");
-        const oneEach = boxes.length > 1 && boxes.length === v.value.length && boxes.every((f) => f.el instanceof HTMLInputElement && f.el.maxLength === 1);
-        // A code in one box per digit: each digit in its box.
-        if (oneEach) boxes.forEach((f, i) => { put([f], v.value[i] ?? ""); });
-        else put(boxes, v.value);
-      }
+      if (v.kind === "totp") putCode(v.value);
       if (v.kind === "password") {
         // Only into real password boxes: a field the page marks
         // `current-password` but shows as text (a search box) is not one.
@@ -210,6 +211,12 @@ export function fillFields(kind: ItemKind, values: FillValue[], fields: Field[],
         // box marked "new" by mistake still is the login's.
         put(current.length > 0 ? current : options.signUp || fresh.length === 1 ? fresh : [], v.value);
       }
+    }
+  } else if (kind === "totp") {
+    // A one-time code saved on its own: only its live code, in the code box or boxes.
+    for (const v of values) {
+      current = v.name;
+      if (v.kind === "totp") putCode(v.value);
     }
   } else if (kind === "card") {
     for (const v of values) {

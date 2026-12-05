@@ -170,10 +170,14 @@ async function offerPasskeys(found: Active): Promise<void> {
   }
 }
 
-/** On a code field right after Klav filled a login with a code: open the menu (never fill by itself). */
+/**
+ * On a code field, when Klav has a code for it (the login it just filled,
+ * or a code of this page: a login's, or one saved on its own): open the
+ * menu, which waits for a click (never fills by itself).
+ */
 async function offerCode(found: Active): Promise<void> {
   try {
-    if ((await send<boolean>({ type: "recent_login" })) && active === found && !ui.menuOpen) await openMenu(false);
+    if ((await send<boolean>({ type: "code_here" })) && active === found && !ui.menuOpen) await openMenu(false);
   } catch {
     // nothing to offer
   }
@@ -667,7 +671,7 @@ ext.runtime.onMessage.addListener(
     ui.showIcon(found.field.el);
   }
   // A sign-in in steps going on in this tab: watch for its next field; else
-  // a code field may offer the login just filled.
+  // a code field may offer a code (the login just filled, or the page's).
   void send<{ until: number } | null>({ type: "flow_ask" })
     .catch(() => null)
     .then((flow) => {

@@ -183,11 +183,11 @@ function hostOf(url: string): string | undefined {
 }
 
 /**
- * What matches a frame. A login goes to a frame inside another page only
- * if it also matches the page on top (the address bar the person sees):
- * a framed sign-in of the same site (`idmsa.apple.com` inside
- * `appleid.apple.com`, for an item of `apple.com`), never a login of the
- * framed site inside someone else's page.
+ * What matches a frame. A login, or a one-time code saved on its own, goes
+ * to a frame inside another page only if it also matches the page on top
+ * (the address bar the person sees): a framed sign-in of the same site
+ * (`idmsa.apple.com` inside `appleid.apple.com`, for an item of
+ * `apple.com`), never an item of the framed site inside someone else's page.
  */
 async function suggestionsFor(f: Frame): Promise<Suggestions> {
   const s = await bridge.call<Suggestions>({ op: "suggest", url: f.url });
@@ -195,12 +195,14 @@ async function suggestionsFor(f: Frame): Promise<Suggestions> {
   // Logins saved for a subdomain (ADR 0025) only for the page on top, where
   // the person sees the address.
   const framed = { ...s, parent: [] };
-  if (s.logins.length === 0) return framed;
+  const codes = s.codes ?? [];
+  if (s.logins.length === 0 && codes.length === 0) return framed;
   const top = await whereIs(f.tabId).catch(() => undefined);
-  if (!top) return { ...framed, logins: [] };
+  if (!top) return { ...framed, logins: [], codes: [] };
   const onTop = await bridge.call<Suggestions>({ op: "suggest", url: top.url });
-  const ids = new Set(onTop.logins.map((l) => l.id));
-  return { ...framed, logins: s.logins.filter((l) => ids.has(l.id)) };
+  const logins = new Set(onTop.logins.map((l) => l.id));
+  const topCodes = new Set((onTop.codes ?? []).map((c) => c.id));
+  return { ...framed, logins: s.logins.filter((l) => logins.has(l.id)), codes: codes.filter((c) => topCodes.has(c.id)) };
 }
 
 /**
@@ -268,7 +270,7 @@ async function fillItem(
 ): Promise<Filled> {
   let values: AutofillValues;
   const offered = await suggestionsFor(target);
-  const matching = offered.logins.some((l) => l.id === item);
+  const matching = offered.logins.some((l) => l.id === item) || (offered.codes ?? []).some((c) => c.id === item);
   // The person picked a login saved for a subdomain of this page: klavd
   // fills it only with `chosen`, and never its code alone or a pending one.
   const parent = options.parent && !matching ? await parentLogin(target.url, item, offered) : undefined;
@@ -280,9 +282,10 @@ async function fillItem(
       ...(options.part && !parent ? { part: options.part } : {}),
       ...(parent ? { chosen: true } : {}),
     });
-    if (values.kind === "login" && !matching && !parent) {
+    // A framed page gets a login or a code saved on its own only if the page on top has it too.
+    if ((values.kind === "login" || values.kind === "totp") && !matching && !parent) {
       values.fields.length = 0;
-      throw new DaemonError("denied", "this login is not of the page on top");
+      throw new DaemonError("denied", `this ${values.kind === "login" ? "login" : "one-time code"} is not of the page on top`);
     }
   } catch (e) {
     // A login of another site: only after the person confirmed it, and only
@@ -822,9 +825,14 @@ function handleContent(message: ContentMessage, sender: chrome.runtime.MessageSe
       }
       return null;
     }
-    case "recent_login":
-      // A code field: was a login with a code just filled in this tab?
-      return recentFor(tabId) !== undefined;
+    case "code_here":
+      // A code field: a login with a code was just filled in this tab, or
+      // this frame's page has a code (a login's, or one saved on its own).
+      if (recentFor(tabId)) return true;
+      return suggestionsFor(frame).then(
+        (s) => s.logins.some((l) => l.totp) || (s.codes ?? []).length > 0,
+        () => false,
+      );
     case "passkey_waiting":
       return passkeyWaiting(frame);
     case "submit_seen":

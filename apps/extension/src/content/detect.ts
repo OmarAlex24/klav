@@ -83,7 +83,7 @@ const HINTS: [RegExp, Role][] = [
   [/((exp|venc|caduc).*(year|a[nñ]o|\byy)|cc.?year|exp.?y\b)/, "cc-exp-year"],
   [/(expir|expiry|exp.?date|cc.?exp|vencimiento|caducidad|mm.?\/.?yy)/, "cc-exp"],
   [
-    /(\botp\b|one.?time|\b2fa\b|\bmfa\b|totp|verification.?code|auth(entication|enticator)?.?code|two.?factor|security.?code|c[oó]digo.?de.?(verificaci[oó]n|acceso|un.?solo.?uso|seguridad))/,
+    /(\botp\b|one.?time|\b2fa\b|\bmfa\b|totp|verification.?code|auth(entication|enticator)?.?code|(log|sign).?in.?code|two.?factor|security.?code|c[oó]digo.?de.?(verificaci[oó]n|acceso|un.?solo.?uso|seguridad))/,
     "otp",
   ],
   [/(user.?name|user.?id|\buser\b|\blogin\b|log.?in.?id|usuario|identifier|account.?name|nombre.?de.?usuario)/, "username"],
@@ -102,11 +102,101 @@ const HINTS: [RegExp, Role][] = [
 const NEW_PASSWORD = /(new|confirm|repeat|again|retype|create|sign.?up|register|nueva|confirma|repite|rep[ií]te|crear|registr)/;
 
 /** Words only a one-time code uses (not «security code», which a card's CVV also is). */
-const ONE_TIME_CODE = /(\botp\b|one.?time|\b2fa\b|\bmfa\b|totp|verification.?code|auth(entication|enticator)?.?code|two.?factor|c[oó]digo.?de.?(verificaci[oó]n|acceso|un.?solo.?uso))/;
+const ONE_TIME_CODE = /(\botp\b|one.?time|\b2fa\b|\bmfa\b|totp|verification.?code|auth(entication|enticator)?.?code|(log|sign).?in.?code|two.?factor|c[oó]digo.?de.?(verificaci[oó]n|acceso|un.?solo.?uso))/;
 
 /** Whether `el` says by itself that it takes a one-time code. */
 function saysOneTimeCode(el: FieldElement): boolean {
   return fromAutocomplete(el) === "otp" || ONE_TIME_CODE.test(hintText(el));
+}
+
+/** Words of a box for a short code: with 4 to 8 characters (or digits only) it takes a one-time code. */
+const CODE_WORD = /(code|c[oó]digo|\bpin\b|pin.?code|token|passcode|\bdigits?\b|d[ií]gitos?)/;
+
+/** Short codes that are never a one-time code: postal, promo, invitation, country and card codes, searches. */
+const NOT_OTP =
+  /(zip|postal|post.?code|promo|coupon|cup[oó]n|discount|descuento|voucher|gift|regalo|referral|referido|invit|country|pa[ií]s|currency|moneda|area.?code|\bstate\b|\bcvv|\bcvc|\bcsc\b|card|tarjeta|search|buscar|b[uú]squeda)/;
+
+/**
+ * A page that asks for a code from an authenticator, a text or an e-mail,
+ * in the words around a box that says nothing itself (`<p>`, `<h2>`, its
+ * button): two-factor, verification, «6-digit».
+ */
+const ASKS_FOR_CODE =
+  /(two.?factor|two.?step|2.?step|\b2fa\b|\bmfa\b|multi.?factor|authenticat|autenticaci[oó]n|autenticador|verif|one.?time|un solo uso|dos pasos|dos factores|doble factor|\b[4-8].?digit|\b(four|six|eight).?digit|\b[4-8] d[ií]gitos|(cuatro|seis|ocho) d[ií]gitos)/;
+
+/** Text around a box that makes it something else than a one-time code. */
+const NOT_OTP_TEXT = /(promo|coupon|cup[oó]n|discount|descuento|voucher|gift.?card|tarjeta regalo|referral|invit|zip|postal|\bcvv|\bcvc|card.?number|n[uú]mero de (la )?tarjeta)/;
+
+/** Input types a code is typed into (a `tel` or `number` box gives a digit keyboard). */
+const CODE_TYPES = new Set(["", "text", "tel", "number"]);
+
+/** `\d{6}`, `[0-9]{4,8}`, `[0-9]*`: a pattern that takes only digits, 4 to 8 when it counts them. */
+const DIGITS_PATTERN = /^\^?(\\d|\[0-9\])(\{[4-8](,[4-8])?\}|\*|\+)?\$?$/;
+
+/** A short box (4 to 8 characters, or digits only) whose own words say it takes a code. */
+function codeBox(el: FieldElement, type: string, hints: string): boolean {
+  if (!(el instanceof HTMLInputElement) || !CODE_TYPES.has(type)) return false;
+  const short = (el.maxLength >= 4 && el.maxLength <= 8) || DIGITS_PATTERN.test(el.pattern);
+  return short && !NOT_OTP.test(hints) && (ONE_TIME_CODE.test(hints) || CODE_WORD.test(hints));
+}
+
+/** Levels Klav climbs from a box to read the words that ask for it, and the most text that still is a prompt. */
+const PROMPT_LEVELS = 5;
+const PROMPT_MAX = 1_200;
+
+/**
+ * The words around `own` (one box, or the boxes of a split code): the
+ * text of its nearest containers that hold no other field, up to a few
+ * levels and a short paragraph's length, plus the boxes' own labels.
+ */
+function promptAround(start: Element, own: FieldElement[]): string {
+  let text = "";
+  let node: Element | null = start;
+  for (let level = 0; node && level < PROMPT_LEVELS; level++, node = node.parentElement) {
+    if (candidates(node).some((el) => !own.includes(el))) break;
+    const words = node.textContent;
+    if (words.length > PROMPT_MAX) break;
+    text = words;
+    if (node instanceof HTMLFormElement) break;
+  }
+  return `${text} ${own.map(hintText).join(" ")}`.toLowerCase();
+}
+
+/**
+ * 4 to 8 boxes of one character with nothing numeric about them (React
+ * OTP inputs, `type="text" maxlength="1"`): a split code only when the
+ * smallest element holding them holds no other field and its words ask
+ * for a code.
+ */
+function splitCodeBoxes(boxes: FieldElement[]): FieldElement[] {
+  const first = boxes[0];
+  const last = boxes[boxes.length - 1];
+  if (boxes.length < 4 || boxes.length > 8 || !first || !last) return [];
+  let holder = first.parentElement;
+  while (holder && !holder.contains(last)) holder = holder.parentElement;
+  if (!holder) return [];
+  const text = promptAround(holder, boxes);
+  return (CODE_WORD.test(text) || ASKS_FOR_CODE.test(text)) && !NOT_OTP_TEXT.test(text) ? boxes : [];
+}
+
+/** Phone words: a `tel` box that has them is a phone number, never a code. */
+const PHONE_WORD = /(phone|\btel\b|tel[eé]fono|mobile|m[oó]vil|celular|number|n[uú]mero)/;
+
+/**
+ * A box that says nothing (`type="text"`, no label, a React form), alone
+ * in a container whose words ask for a two-factor or verification code
+ * (app.northflank.com's sign-in code). Never a search box, nor a phone
+ * box that says it is one.
+ */
+function asksForCode(f: { el: FieldElement; role: Role | undefined }): boolean {
+  const el = f.el;
+  if (!(el instanceof HTMLInputElement) || !CODE_TYPES.has(el.type.toLowerCase())) return false;
+  if (el.hasAttribute("list") || el.getAttribute("role") === "combobox") return false;
+  const hints = hintText(el);
+  if (f.role === "tel" ? PHONE_WORD.test(hints) : f.role !== undefined) return false;
+  if (NOT_OTP.test(hints) || (el.maxLength >= 0 && (el.maxLength < 4 || el.maxLength > 12))) return false;
+  const text = promptAround(el.parentElement ?? el, [el]);
+  return CODE_WORD.test(text) && ASKS_FOR_CODE.test(text) && !NOT_OTP_TEXT.test(text);
 }
 
 /** Whether `el` could take a typed value at all. */
@@ -155,15 +245,15 @@ export function classify(el: FieldElement): Role | undefined {
   }
   if (auto) return auto;
   if (type === "email") return "email";
-  if (type === "tel") return "tel";
+  // A short code box with a digit keyboard (`type="tel" maxlength="6"`).
+  const code = codeBox(el, type, hints);
+  if (type === "tel") return code ? "otp" : "tel";
   for (const [pattern, role] of HINTS) {
-    if (pattern.test(hints)) return role;
+    if (!pattern.test(hints)) continue;
+    // «The code we e-mailed you»: a short box for a code, not the address.
+    return code && groupOf(role) === "identity" ? "otp" : role;
   }
-  if (el instanceof HTMLInputElement && (el.getAttribute("inputmode") === "numeric" || type === "number")) {
-    const max = el.maxLength;
-    if (max >= 4 && max <= 8 && /(code|c[oó]digo|pin|token)/.test(hints)) return "otp";
-  }
-  return undefined;
+  return code ? "otp" : undefined;
 }
 
 /** The form a field belongs to, across open shadow roots; else its document. */
@@ -219,18 +309,26 @@ export function fieldsOf(scope: ParentNode): Field[] {
     if (role === "email" && firstPassword >= 0 && !hasUsername && out.every((o) => o.role !== "username")) role = "username";
     if (role) out.push({ el: f.el, role });
   });
-  // A one-time code split in one box per digit (4 to 8 boxes of one character).
-  const digitBoxes = fields.filter(
-    (f) =>
-      (f.role === undefined || f.role === "otp") &&
-      f.el instanceof HTMLInputElement &&
-      f.el.maxLength === 1 &&
-      (f.el.inputMode === "numeric" || f.el.type === "tel" || f.el.type === "number" || /\d/.test(f.el.pattern) || f.el.autocomplete === "one-time-code"),
-  );
-  if (digitBoxes.length >= 4 && digitBoxes.length <= 8) {
-    for (const f of digitBoxes) if (!out.some((o) => o.el === f.el)) out.push({ el: f.el, role: "otp" });
-    out.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  // A one-time code split in one box per digit (4 to 8 boxes of one
+  // character): numeric boxes, or text boxes alone in a container that asks
+  // for a code. A `tel` box of one character is never a phone number.
+  const oneChar = fields
+    .filter((f) => (f.role === undefined || f.role === "otp" || f.role === "tel") && f.el instanceof HTMLInputElement && f.el.maxLength === 1 && CODE_TYPES.has(f.el.type))
+    .map((f) => f.el as HTMLInputElement);
+  const numeric = oneChar.filter((el) => el.inputMode === "numeric" || el.type === "tel" || el.type === "number" || /\d/.test(el.pattern) || el.autocomplete === "one-time-code");
+  const digitBoxes: FieldElement[] = numeric.length >= 4 && numeric.length <= 8 ? numeric : splitCodeBoxes(oneChar);
+  // A lone box that says nothing, under words that ask for a two-factor code.
+  const lone = firstPassword < 0 && !out.some((f) => groupOf(f.role) === "card") ? fields.filter((f) => !digitBoxes.includes(f.el) && asksForCode(f)).map((f) => f.el) : [];
+  let added = false;
+  for (const el of [...digitBoxes, ...lone]) {
+    const known = out.find((o) => o.el === el);
+    if (known) known.role = "otp";
+    else {
+      out.push({ el, role: "otp" });
+      added = true;
+    }
   }
+  if (added) out.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   // Next to card fields, a "security code" is the card's: only an ambiguous
   // one, in the card number's own form. A box that says it is a one-time
   // code (`one-time-code`, «verification code», one box per digit) keeps
@@ -238,7 +336,7 @@ export function fieldsOf(scope: ParentNode): Field[] {
   const number = out.find((f) => f.role === "cc-number");
   if (number) {
     for (const f of out) {
-      if (f.role === "otp" && f.el.form === number.el.form && !digitBoxes.some((d) => d.el === f.el) && !saysOneTimeCode(f.el)) f.role = "cc-csc";
+      if (f.role === "otp" && f.el.form === number.el.form && !digitBoxes.includes(f.el) && !saysOneTimeCode(f.el)) f.role = "cc-csc";
     }
   }
   // A sign-in step that asks only for the account ("username first").
