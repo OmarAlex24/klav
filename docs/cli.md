@@ -1121,15 +1121,18 @@ klav extension host-status [--json]               # qué manifiesto hay en cada 
 - `host-status` no cambia nada: por navegador, si hay manifiesto, a qué
   apunta (`points_to`) y qué `klav-native-host` ejecuta al final (`runs`,
   leído del *wrapper*). También dice si el manifiesto es de este
-  `KLAV_HOME` y este `klav`, y si su *host* deja pasar todas las extensiones
-  que el manifiesto permite (`current`). Para saberlo, compara la lista del
-  manifiesto (`allowed_origins` o `allowed_extensions`) con los `--allow`
-  del *wrapper* y lo que el *host* permite por defecto. Las que rechazaría
-  van en `refused`, y `reason` da el comando que las añade, por ejemplo
-  `klav extension install-host --dev` para un *wrapper* escrito antes de
-  que la de desarrollo necesitara `--dev`. Si `points_to` no ejecuta
-  `klav-native-host`, o el *wrapper* no se puede leer, no lo comprueba. La
-  app de Mac lo usa para mostrar otra instalación antes de reemplazarla
+  `KLAV_HOME` y este `klav`, si su *host* deja pasar todas las extensiones
+  que el manifiesto permite y si, en Chromium, el manifiesto incluye todos
+  los orígenes de tienda publicados (`current`). Para lo del *host*,
+  compara la lista del manifiesto (`allowed_origins` o
+  `allowed_extensions`) con los `--allow` del *wrapper* y lo que el *host*
+  permite por defecto. Las que rechazaría van en `refused`, y `reason` da
+  el comando que las añade o que escribe de nuevo un manifiesto al que
+  falte un origen de tienda. Uno escrito antes de que la de desarrollo
+  necesitara `--dev` se arregla con `klav extension install-host --dev`.
+  Si `points_to` no ejecuta `klav-native-host`, o el *wrapper* no
+  se puede leer, no comprueba lo que el *host* rechazaría. La app de Mac lo
+  usa para mostrar otra instalación antes de reemplazarla
   ([macos.md](macos.md) §3).
 
 ## 9. Agentes

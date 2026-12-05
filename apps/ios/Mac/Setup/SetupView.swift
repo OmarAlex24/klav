@@ -369,8 +369,8 @@ struct SetupView: View {
                         } else if hostReady {
                             Status(text: String(localized: "Browser host ready · install the extension"), tone: .plain)
                         } else if foreign.isEmpty, mine.contains(where: \.outdated) {
-                            // This app's, but its host turns away an extension the
-                            // manifest lists: connecting rewrites it without asking.
+                            // This app's, but out of date: connecting rewrites it
+                            // without asking.
                             Status(text: String(localized: "Needs connecting again"), tone: .plain)
                         } else if foreign.isEmpty {
                             Status(text: String(localized: "Not connected yet"), tone: .plain)
