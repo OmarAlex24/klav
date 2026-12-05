@@ -38,6 +38,8 @@ import AppKit
 ///   -KlavSheet newItem            the editor on a new login
 ///   -KlavSheet editItem           the editor on `-KlavItem`
 ///   -KlavSheet trash              «Move to the trash» for `-KlavItem`
+///   -KlavSheet moveItem           «Move…» for `-KlavItem` (a live item that isn't
+///                                 an environment), once the snapshot lands
 ///   -KlavSheet purge              «Delete forever» for `-KlavItem`, a trashed
 ///                                 item (with `-KlavSection trash`; the sample's
 ///                                 trash has t-dropbox, t-heroku and t-wifi)
@@ -66,6 +68,8 @@ import AppKit
 ///                                 state and a revocation the log didn't show
 ///   -KlavSheet revokeAllSandboxes «Revoke all» in Sentinel › Sandboxes
 ///   -KlavSheet shareCredential    «Allow credential…» there, with an item chosen
+///   -KlavSheet revokeCredential   «Revoke…» on Sentinel › Credentials' first
+///                                 credential (or `-KlavItem`'s)
 ///   -KlavSheet reviewShare        its review, for that item and Northflank
 ///   -KlavShareCustom YES          with either, «Custom» filled in instead
 ///   -KlavShareTunnels YES         with either, WebSocket tunnels on with an
@@ -177,6 +181,22 @@ enum Snapshot {
                 }
             }
         case "editItem": if let item = defaults.string(forKey: "KlavItem") { model.editor = .edit(item) }
+        case "moveItem":
+            // The item and the projects come with the snapshot: once it lands.
+            if let item = defaults.string(forKey: "KlavItem") {
+                Task {
+                    for _ in 0..<100 where model.vaultItems == nil { try? await Task.sleep(for: .milliseconds(50)) }
+                    model.moving = model.vaultItems?.first { $0.id == item }
+                }
+            }
+        case "revokeCredential":
+            model.section = .sentinelCredentials
+            let item = defaults.string(forKey: "KlavItem")
+            Task {
+                await model.loadCloudProxy()
+                let rows = model.credentialProxy?.credentials ?? []
+                model.revokingCredential = rows.first { $0.itemId == item } ?? rows.first
+            }
         case "presenceValue":
             if let item = defaults.string(forKey: "KlavItem") {
                 Task {

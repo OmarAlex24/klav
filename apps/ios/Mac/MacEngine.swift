@@ -83,6 +83,12 @@ protocol MacEngine: VaultEngine {
     func proxyGrantPreview(itemId: String, spec: ProxyGrantSpecInput) throws -> ProxyGrantPreviewInfo
     func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,
                                 everyDeviceUpdated: Bool, password: String?) throws -> ProxyGrantReportInfo
+    // «Revoke…» in Sentinel › Credentials: `klav proxy revoke ITEM`. klavd
+    // takes the item out of the proxy's grant, changes the item's key and
+    // re-issues the grants of the agents that still hold it, with Touch ID
+    // in klavd or the master password.
+    func proxyRevoke(itemId: String) throws -> ProxyGrantReportInfo
+    func proxyRevokeWithPassword(itemId: String, password: String?) throws -> ProxyGrantReportInfo
     // Sandbox issuers of the account's proxy (ADR 0036 §4, E6.2): the
     // same preview/sign/remove operations as `klav proxy issuer add|remove`,
     // with Touch ID in klavd or the master password.
@@ -144,6 +150,10 @@ protocol MacEngine: VaultEngine {
     func createProject(vaultId: String, name: String) throws -> ProjectInfo
     func restoreItem(id: String) throws
     func purgeItem(id: String) throws
+    /// «Move…»: `klav item move`. A copy in the destination project, under
+    /// a fresh item key and a new ID; the item itself goes to the trash.
+    /// `vaultId` and `projectId` by name or ID.
+    func moveItem(id: String, vaultId: String?, projectId: String?) throws -> ItemInfo
     /// Adds a file (or a QR code's text) to the import this engine feeds,
     /// starting it when there is none; `klavd` tells the format.
     func importAdd(name: String, data: Data) throws -> ImportAddedInfo

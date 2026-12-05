@@ -312,6 +312,11 @@ struct VaultPane: View {
                                 liveCodes: liveCodes)
                             .id(item.id)
                             .onTapGesture { model.selectedItem = item.id }
+                            .contextMenu {
+                                if model.canChangeItems, MoveWords.canMove(item) {
+                                    Button("Move…") { model.moveItem(item) }
+                                }
+                            }
                         Rule().padding(.leading, 58)
                     }
                 }
@@ -827,9 +832,17 @@ struct ItemDetailView: View {
                 Spacer(minLength: 12)
                 // Read-only after the deletion (ADR 0037 D-C).
                 if model.canChangeItems {
-                    Button("Edit") { model.editor = .edit(info.id) }
-                        .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
-                        .help("Edit (⌘E)")
+                    HStack(spacing: 8) {
+                        if MoveWords.canMove(info) {
+                            Button("Move…") { model.moveItem(info) }
+                                .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                                .help("Move to another project")
+                        }
+                        Button("Edit") { model.editor = .edit(info.id) }
+                            .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                            .help("Edit (⌘E)")
+                    }
+                    .fixedSize()
                 }
             }
             if let problem { Notice(text: problem).padding(.top, 14) }

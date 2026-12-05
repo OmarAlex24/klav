@@ -86,6 +86,10 @@ The list is on the left, with search and live one-time codes, and the open item 
 
 "Move to the trash…", at the end of the item, asks you to confirm. The item stops showing on all your devices. Trashed items live under **More › Trash**, where you can **Restore** an item or **Delete forever…** (after confirming).
 
+### Move to another project
+
+"Move…", next to "Edit" on the item or in its row's context menu, moves an item to another project, in the same vault or another one, like `klav item move`. Klav creates a fresh copy with a new encryption key in the destination project and moves the original to the trash, so the item gets a new ID and a new reference for agents. The sheet never opens on the item's own project, and says before you move when the destination already has an item with the same title. Trashed items and environments can't be moved.
+
 ### Import, vaults, projects and attachments
 
 - **Import (`⇧⌘I` or File › Import…):** bring in Bitwarden (`.json`, `.csv`), 1Password (`.1pux`, `.csv`), Chrome/Brave/Edge/Firefox/Safari CSVs, or Google Authenticator QR photos. Preview counts and skipped rows before importing into your chosen vault and project.
@@ -134,7 +138,7 @@ The Mac app is where you decide what your agents may do:
 - **Agents** (⌘3) has two tabs, "Agents" and "Connect apps". Sentinel is the only part of Klav outside your devices that uses a credential for you: Klav Cloud Sentinel or your own `klav-proxy`, with only the credentials you allow in it.
 - **Sentinel** (⌘7) has five tabs:
   - **Sandboxes:** what runs. Active sandboxes with "Revoke" and "Revoke all…", theft signals, the pause, and those that ended in the last 24 hours. A red line with "Open setup" shows only when Setup needs you: the server held your proxy's heartbeat back, or Klav Cloud Sentinel failed its check.
-  - **Credentials:** what Sentinel may use, one credential at a time. Each one shows its profile and host, its WebSocket tunnel hosts, the sandbox issuers whose profiles include it, and "Open". "Allow credential…" opens "Allow a credential in Sentinel": pick the item and how it's used, review what Klav signs, and choose "Allow in Sentinel". See [Sandboxes with a credential proxy](/on-the-way/sandboxes/#allow-a-credential-from-the-mac).
+  - **Credentials:** what Sentinel may use, one credential at a time. Each one shows its profile and host, its WebSocket tunnel hosts, the sandbox issuers whose profiles include it, "Open", and "Revoke…": after Touch ID (or your master password), Sentinel loses access to it at once, Klav rotates its encryption key, and agents that still hold it get a new grant. "Allow credential…" opens "Allow a credential in Sentinel": pick the item and how it's used, review what Klav signs, and choose "Allow in Sentinel". See [Sandboxes with a credential proxy](/on-the-way/sandboxes/#allow-a-credential-from-the-mac).
   - **MCP servers** (⌘8): the remote MCP servers Sentinel serves.
   - **Setup:** two steps. "1. Where Sentinel runs" shows the account's proxy and its heartbeat, Klav Cloud Sentinel's row, and this Mac's `klav-proxy` with Start and Stop. While your account has no Sentinel, it offers one of two instead: Klav Cloud Sentinel ("Use Klav Cloud Sentinel" if your account has access, or the invite-only beta with a link to request access at klav.dev), or a self-hosted `klav-proxy`, best on an always-on mini PC or server on your home network, with its two commands. "2. Sandbox issuers" says that issuers always run on your own infrastructure (an always-on mini PC on your home network acting as orchestrator, or a CI runner) and lists each one with its profiles and limits, or says none is configured yet.
   - **Map** (⌘9), below.

@@ -71,6 +71,11 @@ struct MainWindow: View {
         .sheet(item: $model.trashing) { item in
             TrashSheet(item: item)
         }
+        // «Move…» from an item or its row: another project, maybe of
+        // another vault.
+        .sheet(item: $model.moving) { item in
+            MoveItemSheet(item: item)
+        }
         .sheet(isPresented: $model.creatingEnvironment) {
             NewEnvironmentSheet()
         }
@@ -97,6 +102,10 @@ struct MainWindow: View {
         .sheet(isPresented: $model.sharingCredential) {
             ShareCredentialSheet(initialItemId: model.sharingItemId)
                 .frame(width: 560, height: 660)
+        }
+        // «Revoke…» on one of Sentinel's credentials.
+        .sheet(item: $model.revokingCredential) { row in
+            RevokeProxyCredentialSheet(row: row)
         }
         .modifier(DockWhileOpen())
         // Signed in from «Set up this Mac»: its «Agents» step comes next,
