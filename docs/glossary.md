@@ -41,6 +41,9 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | las 6 palabras / palabras de emparejamiento | the six words / pairing words | code `pairing_words`, `pairing_code` |
 | dispositivo | device | UI |
 | añadir un dispositivo (con un QR) | add a device (with a QR code) | ADR 0029 |
+| Iniciar sesión con otro dispositivo | Sign in with another device | UI, ADR 0029 §9: the new device's side (mode A shows its code, "Scan a code" or "Paste a code" is mode B) |
+| No soy yo | Not me | UI, ADR 0029 §2: on the new device, drops the received package and its Secret Key |
+| Añadido con un código desde … | Added with a code from … | UI, ADR 0029 §7: a device's provenance in the device list |
 | alta (de un dispositivo, de biometría) | enrolment (code), enroll (prose verb) | code uses British `enrolment`. Quote it verbatim when citing code; in prose prefer "add a device" or "set up Touch ID" |
 | iniciar sesión / cerrar sesión | sign in / sign out | UI "Sign in", "Sign out on this iPhone" |
 | borrar la cuenta / Borrar mi cuenta | delete the account / Delete my account | ADR 0037; UI "Delete my account" (iOS and Mac, Settings › Account), CLI `klav account delete`. Not "remove" or "close" the account |

@@ -10,6 +10,9 @@ enum PushRoute: Equatable {
     case task(String)
     /// A secret request from an agent (ADR 0046).
     case secretRequest(String)
+    /// A device added with a QR code (ADR 0029 §7): the new device's ID.
+    /// Opening it shows the device list, so a «Wasn't me» is one tap away.
+    case device(String)
 
     init?(userInfo: [AnyHashable: Any]) {
         guard let klav = userInfo["klav"] as? [String: Any],
@@ -21,6 +24,7 @@ enum PushRoute: Equatable {
         case "agent": self = .agent(id)
         case "task": self = .task(id)
         case "secret_request": self = .secretRequest(id)
+        case "device": self = .device(id)
         default: return nil
         }
     }

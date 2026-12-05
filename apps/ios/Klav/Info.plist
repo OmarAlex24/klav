@@ -43,7 +43,7 @@
 	<key>KlavAppGroup</key>
 	<string>$(KLAV_APP_GROUP)</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Klav uses the camera only to read Google Authenticator’s QR codes when you import them.</string>
+	<string>Klav uses the camera only to read QR codes: Google Authenticator’s when you import them, and another device’s when you add it to your account.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Klav uses Face ID to open your vault and confirm your agents’ approvals.</string>
 	<key>UIAppFonts</key>

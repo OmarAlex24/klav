@@ -16,6 +16,8 @@ struct AccountSettingsView: View {
     @State private var problem: String?
     /// Canceled from here: said under the button until Settings closes.
     @State private var said: String?
+    /// «Add a device…» is open (ADR 0029).
+    @State private var addingDevice = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -36,11 +38,18 @@ struct AccountSettingsView: View {
         .onDisappear { said = nil }
         #if DEBUG
         .onAppear {
-            if UserDefaults.standard.string(forKey: "KlavSheet") == "deleteAccount" { asking = true }
+            switch UserDefaults.standard.string(forKey: "KlavSheet") {
+            case "deleteAccount": asking = true
+            case "addDevice": addingDevice = true
+            default: break
+            }
         }
         #endif
         .sheet(isPresented: $asking) {
             MacDeleteAccountSheet().environmentObject(model)
+        }
+        .sheet(isPresented: $addingDevice) {
+            AddDeviceSheet(model: model).environmentObject(model)
         }
     }
 
@@ -52,6 +61,10 @@ struct AccountSettingsView: View {
                 .textSelection(.enabled)
         }
         Rule()
+        if !model.accountDeleted {
+            MacDevicesBlock(adding: $addingDevice)
+            Rule()
+        }
         if model.accountDeleted {
             DeletedAccountContent()
         } else if let deletion = model.accountDeletion {

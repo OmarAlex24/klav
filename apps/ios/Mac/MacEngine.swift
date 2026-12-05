@@ -103,6 +103,12 @@ protocol MacEngine: VaultEngine {
     func localProxy() -> LocalProxyState
     func localProxyRevoke(sandboxId: String?) throws -> LocalRevokeInfo
 
+    // Adding a device with a QR code (ADR 0029 §7, §9): klavd checks the
+    // words again and asks for Touch ID; where it can't, the master
+    // password. The list and the codes are `VaultEngine`'s.
+    func approveDeviceLink(qrText: String, words: String) throws
+    func approveDeviceLinkWithPassword(qrText: String, words: String, password: String?) throws
+
     // Deleting the account (ADR 0037): Touch ID through klavd where it is
     // set up, the master password in this process. Canceling asks what
     // resuming the agents asks (A2): Touch ID, or the master password.

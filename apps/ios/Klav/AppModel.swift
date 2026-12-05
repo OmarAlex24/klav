@@ -974,6 +974,8 @@ final class AppModel: ObservableObject {
         case .agent(let id): found = registrations.contains { $0.id == id }
         case .task(let id): found = tasks.contains { $0.id == id }
         case .secretRequest(let id): found = secretRequests.contains { $0.id == id }
+        // Not a request: the device list shows it, whatever the requests say.
+        case .device: found = true
         }
         if !found {
             self.route = nil
@@ -1266,6 +1268,66 @@ final class AppModel: ObservableObject {
         keep(left)
         show(Toast(text: String(localized: "Agents can use Klav again.")))
         await loadRequests()
+    }
+
+    // MARK: Adding a device with a QR code (ADR 0029)
+
+    /// The new device finishes with the master password: the usual login
+    /// with the received Secret Key, which never reaches Swift, and the
+    /// check of the account's signature (§5.3). The pending link is used
+    /// up either way. Face ID is set up as after the usual sign-in.
+    func finishDeviceLink(_ link: any DeviceLinkLoginProtocol, server: String, password: String,
+                          deviceName: String) async throws {
+        guard let service, let link = link as? DeviceLinkLogin else { throw KlavError.NotLoggedIn }
+        let keystore = preferences.faceID ? service.keystore : nil
+        authenticating = true
+        defer { authenticating = false }
+        _ = try await service.run { core, _ in
+            try core.finishDeviceLinkLogin(link: link, password: password, deviceName: deviceName, keystore: keystore)
+        }
+        preferences.lastServer = server
+        unlocked()
+    }
+
+    /// What approving a device got from the person.
+    enum DeviceLinkOutcome: Equatable {
+        case approved
+        /// Face ID isn't set up for Klav or can't be used now: ask for the
+        /// master password.
+        case needsPassword
+    }
+
+    /// Approves with Face ID that opens Klav's Secure Enclave key (ADR
+    /// 0029 §7, Q4; `biometryCurrentSet`), never a bare `LAContext` and
+    /// never the iPhone's passcode: someone who knows the passcode can
+    /// enroll a face, but Klav's key stops opening. Without that key, the
+    /// master password. The words are the ones the person compared;
+    /// `klav-ffi` refuses if they changed.
+    func approveDeviceLink(_ review: DeviceLinkReview) async throws -> DeviceLinkOutcome {
+        guard let service, let words = review.words else { throw KlavError.NotLoggedIn }
+        guard biometrics?.available == true, biometrics?.enrolled == true else { return .needsPassword }
+        let qr = review.qrText
+        let reason = String(localized: "Add a device to your account")
+        authenticating = true
+        defer { authenticating = false }
+        do {
+            try await service.run { core, keystore in
+                try core.approveDeviceLink(qrText: qr, words: words, keystore: keystore, reason: reason)
+            }
+        } catch KlavError.BiometryUnavailable {
+            refreshBiometrics()
+            return .needsPassword
+        }
+        return .approved
+    }
+
+    /// Approves with the master password; a wrong one approves nothing.
+    func approveDeviceLink(_ review: DeviceLinkReview, password: String) async throws {
+        guard let service, let words = review.words else { throw KlavError.NotLoggedIn }
+        let qr = review.qrText
+        try await service.run { core, _ in
+            try core.approveDeviceLinkWithPassword(qrText: qr, words: words, password: password)
+        }
     }
 
     // MARK: Notifications

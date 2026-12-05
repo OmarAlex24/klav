@@ -19,6 +19,8 @@ struct SignInView: View {
     @State private var deviceName = UIDevice.current.name
     @State private var busy = false
     @State private var problem: String?
+    /// «Sign in with another device» is open (ADR 0029).
+    @State private var withDevice = false
     @FocusState private var focus: Field?
 
     /// The server to sign in to: the default one, or what the person
@@ -55,11 +57,19 @@ struct SignInView: View {
                     .padding(.top, 26)
                 Title("Sign in on this iPhone")
                     .padding(.top, 18)
-                Text("With the details in your emergency kit.")
-                    .font(.ui(15, relativeTo: .subheadline))
+                // ADR 0029 §9: the easiest way, without the Secret Key.
+                Button("Sign in with another device") { withDevice = true }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(model.service == nil)
+                    .padding(.top, 20)
+                    .accessibilityIdentifier("signin-with-device")
+                Text("Approve this iPhone from a device where you’re already signed in, and skip the Secret Key.")
+                    .font(.ui(13, relativeTo: .footnote))
                     .foregroundStyle(Palette.gris)
-                    .padding(.top, 6)
+                    .padding(.top, 8)
                     .fixedSize(horizontal: false, vertical: true)
+                SectionLabel("Or with your emergency kit")
+                    .padding(.top, 26)
 
                 VStack(alignment: .leading, spacing: 16) {
                     labelled("Email") {
@@ -118,7 +128,7 @@ struct SignInView: View {
                 }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .padding(.top, 26)
+                .padding(.top, 14)
                 .onSubmit(next)
 
                 if let problem {
@@ -146,6 +156,13 @@ struct SignInView: View {
         .background(Palette.papel)
         .scrollDismissesKeyboard(.interactively)
         .animation(.easeOut(duration: 0.2), value: focus == nil)
+        .sheet(isPresented: $withDevice) {
+            if let service = model.service {
+                SignInWithDeviceView(service: service, server: server, ownServer: ownServer, deviceName: deviceName)
+                    .environmentObject(model)
+                    .toastHost(model)
+            }
+        }
         .onAppear {
             // The last one used, when it was not klav.dev.
             let last = preferences.lastServer

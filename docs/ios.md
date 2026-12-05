@@ -369,6 +369,64 @@ lists.
   `KLAV_NO_DEFAULT_SERVER=1`, so no test has a default
   server. A `KlavTests` test checks it.
 
+### Sign in with another device and Settings › Devices (ADR 0029)
+
+- **"Sign in with another device"** sits above the emergency-kit form
+  ("Or with your emergency kit"). Its sheet (`SignInWithDeviceView`,
+  `Klav/DeviceLink.swift`) shows this iPhone's code right away (mode A):
+  the QR code, the `KD1-…` text with "Copy", the expiry, and the six words.
+  It waits for the package on a thread of its own (`blockingCall`, a
+  long-poll of up to 5 minutes kept off Swift's cooperative pool); closing
+  the sheet cancels the pending link and drops whatever arrives late.
+- **"Use my own server"** before the code: mode A's QR code carries only a
+  digest of the server, so the new iPhone must know it. What the sign-in
+  form already had (its own server open, a server typed) carries over.
+- **"Scan a code"** (mode B) opens Klav's own scanner (`DeviceCodeReader`,
+  the same camera as the importer, with "Paste a code"). Only `KD1-…`
+  codes go on; then only the words show.
+- **When the package arrives:** the email, the server and who approved it,
+  read-only, with "Not me" (cancels the link and its Secret Key), the master
+  password and this iPhone's name. The Secret Key never reaches Swift: it
+  stays in the Rust `DeviceLinkLogin` until `finishDeviceLinkLogin`, which
+  uses the link up either way, so a wrong password asks for a new code. If the
+  §5.3 signature doesn't verify, `klav-ffi` signs out and deregisters the
+  device, and the sheet says so.
+- **Settings › Devices** has "Add a device" and "Your devices"
+  (`DevicesView`): this iPhone first, each device's kind and when it was added
+  and, when a code added it, "Added with a code from <E>"; revoked ones last.
+- **"Add a device"** (`AddDeviceView`) opens the scanner (mode A, the
+  iPhone's default) with "Paste a code", or "Show a code instead" (mode B:
+  the QR code, polled every 2 s until the new device's offer arrives, then its
+  name and kind "According to the new device"). The review shows the §7
+  warning, "The new device is on another network" when `same_network` is
+  false, "The new device isn't waiting yet" in mode A, and the six words. A
+  code the server has no slot for (`404`: never waited on, expired or used)
+  says nobody is waiting on it.
+- **Approving** is "They match: approve": Face ID that opens Klav's Secure
+  Enclave key (`approveDeviceLink` with the keystore, `biometryCurrentSet`),
+  never a bare `LAContext` and never the iPhone's passcode (ADR 0029 Q4).
+  Without that key (Face ID off for Klav, not enrolled, changed) or with "Use
+  the master password instead", the master password
+  (`approveDeviceLinkWithPassword`). `klav-ffi` compares the words again, so
+  words that changed approve nothing. "They don't match" approves nothing.
+- **The `device` notification** (`PushRoute.device`, `PUSH_DEVICE_TITLE`/
+  `BODY`) opens the device list with the new device marked and what it means
+  if it wasn't you. Revoking a device from the app needs a `klav-ffi` method
+  that doesn't exist yet, and the server's push has no category for a
+  "Wasn't me" action button, so the tap itself is the way in.
+- **The QR code** (`Shared/App/QRCode.swift`, shared with the Mac) is drawn by
+  Core Image (`CIQRCodeGenerator`, correction M): one pixel per module, pure
+  black on pure white with a 4-module quiet zone, scaled by nearest neighbour
+  to a whole number of pixels per module, so it is never blurred, in light or
+  dark mode.
+- **The camera's purpose string** now names both uses: Google
+  Authenticator's QR codes and another device's code.
+- **Tests:** `KlavTests/DeviceLinkTests.swift` draws a real mode-A code from
+  `klav-ffi` and reads it back with Core Image's detector, checks the other
+  direction and junk are refused before the network, the `device` route and
+  the Spanish strings. The shared flows run on the Mac's sample engine
+  (`KlavMacTests/DeviceLinkTests.swift`).
+
 ## 3. AutoFill
 
 > The steps for people who use Klav are on the public page [`iphone.mdx`](../apps/docs/src/content/docs/apps/iphone.mdx) (in `apps/docs/src/content/docs/apps/`); a change to those steps goes there first.
@@ -686,10 +744,12 @@ iPhone's camera, Safari (long-pressing a QR code) and
   (`sandbox` or `production`) comes from the build: `KLAV_APS_ENVIRONMENT`
   is `development` in Debug and `production` in Release. On signing out, the
   app removes the *token*.
-- **What a notification carries:** only the type (`approval`, `agent` or `task`) and an
-  ID. The text comes from the catalog, in English or in Spanish
-  (`PUSH_APPROVAL_TITLE`/`BODY`, `PUSH_AGENT_TITLE`/`BODY`,
-  `PUSH_TASK_TITLE`/`BODY` in `Shared/Localizable.xcstrings`). On opening it, the
+- **What a notification carries:** only the type (`approval`, `agent`, `task`,
+  `secret_request` or `device`) and an ID. The text comes from the catalog, in
+  English or in Spanish (`PUSH_APPROVAL_TITLE`/`BODY`, `PUSH_AGENT_TITLE`/`BODY`,
+  `PUSH_TASK_TITLE`/`BODY`, `PUSH_DEVICE_TITLE`/`BODY` in
+  `Shared/Localizable.xcstrings`). A `device` notification opens the device list
+  (§2). On opening it, the
   app asks the server for the details and goes to the card, after
   unlocking if needed. A task's notification expires with the deadline for
   deciding it (10 min).

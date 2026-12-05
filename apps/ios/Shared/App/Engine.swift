@@ -61,6 +61,15 @@ protocol VaultEngine: AnyObject, Sendable {
     func vaultHealth() throws -> VaultHealthInfo
     func healthSettings() throws -> HealthSettingsInfo
     func setBreachCheck(on: Bool) throws -> HealthSettingsInfo
+
+    // The account's devices and adding one with a QR code (ADR 0029): the
+    // list with where each came from, a new device's code (mode A) read
+    // here, and this device's own code (mode B) with the new device's offer.
+    // Approving asks for presence, which differs between the two engines.
+    func devices() throws -> [DeviceInfo]
+    func inspectDeviceLink(qrText: String) throws -> DeviceLinkPreviewInfo
+    func openDeviceLink() throws -> DeviceLinkSlotInfo
+    func pollDeviceLink(qrText: String) throws -> DeviceLinkOfferStateInfo
 }
 
 extension ProjectInfo {

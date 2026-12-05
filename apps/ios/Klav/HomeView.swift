@@ -40,6 +40,8 @@ struct HomeView: View {
     @State private var importing = false
     @State private var reviewing: AgentItem?
     @State private var agents = false
+    /// The device list a «device» notification opened (ADR 0029 §7).
+    @State private var devices: DevicesRequest?
     @State private var highlighted: String?
     @FocusState private var searching: Bool
 
@@ -168,6 +170,9 @@ struct HomeView: View {
         .sheet(isPresented: $settings) {
             SettingsView().environmentObject(model).environmentObject(model.preferences)
         }
+        .sheet(item: $devices) { request in
+            DevicesView(highlight: request.highlight).environmentObject(model)
+        }
     }
 
     private var bar: some View {
@@ -288,6 +293,11 @@ struct HomeView: View {
             model.route = nil
             highlighted = id
             withAnimation { scroller.scrollTo(id, anchor: .top) }
+        case .device(let id):
+            model.route = nil
+            // Over whatever sheet is open: Settings closes first.
+            settings = false
+            devices = DevicesRequest(highlight: id)
         }
     }
 

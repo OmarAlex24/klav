@@ -608,7 +608,7 @@ struct SetupView: View {
 
     private var accountStep: some View {
         StepRow(title: "Account",
-                touches: "Sign in with your emergency kit, or create an account. The master password and the Secret Key stay on this Mac.",
+                touches: "Sign in with another device or your emergency kit, or create an account. The master password and the Secret Key stay on this Mac.",
                 done: model.info?.loggedIn == true,
                 problem: nil) {
             if model.info?.loggedIn == true {
@@ -616,13 +616,24 @@ struct SetupView: View {
             } else if model.info?.running != true {
                 Status(text: String(localized: "Set up the background service first."), tone: .plain)
             } else {
-                HStack(spacing: 8) {
-                    action("Sign in") { account = .signIn }
-                    Button("Create an account") { account = .signUp }
-                        .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                // ADR 0029 §9: with the iPhone, without the Secret Key.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { accountActions }
+                    VStack(alignment: .leading, spacing: 8) { accountActions }
                 }
             }
         }
+    }
+
+    @ViewBuilder private var accountActions: some View {
+        action("Sign in") { account = .signIn }
+        Button("Sign in with another device") { account = .signInQr }
+            .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+            .fixedSize()
+            .accessibilityIdentifier("setup-sign-in-with-device")
+        Button("Create an account") { account = .signUp }
+            .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+            .fixedSize()
     }
 
     private func action(_ title: LocalizedStringKey, _ run: @escaping () -> Void) -> some View {

@@ -86,64 +86,32 @@ final class QRCameraController: UIViewController, AVCaptureMetadataOutputObjects
     }
 }
 
-/// The camera sheet: the picture, a square to aim, how many QR codes are
-/// in and which are missing. Closes by hand: an export can have several.
-struct QRScanSheet: View {
-    let added: Int
-    let missing: [ImportMissingInfo]
-    let problem: String?
+/// The camera with its states: asking for access, denied (with a way to
+/// Settings) and missing, each in its own words.
+struct QRCameraBox: View {
+    /// What to say when Klav may not use the camera.
+    let denied: String
+    /// What to say when the iPhone has no camera.
+    let missing: String
     let onCode: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var access: CameraAccess?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Title("Scan the QR codes", size: 22)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
+        Group {
+            switch access {
+            case .ready:
+                QRCameraView(onCode: onCode)
+                    .overlay(Rectangle().strokeBorder(Palette.papel.opacity(0.9), lineWidth: 2).padding(40))
+                    .accessibilityLabel("Camera")
+            case .denied:
+                unavailable(denied, settings: true)
+            case .missing:
+                unavailable(missing, settings: false)
+            case nil:
+                Palette.niebla
             }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 64)
-            .overlay(alignment: .bottom) { Rule() }
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Point the camera at each QR code on the other phone’s Transfer accounts screen. Klav adds every one it reads.")
-                    .font(.ui(15)).foregroundStyle(Palette.gris)
-                    .fixedSize(horizontal: false, vertical: true)
-                camera
-                    .aspectRatio(1, contentMode: .fit)
-                    .crossCorners()
-                    .frame(maxWidth: .infinity)
-                Text(added == 0 ? String(localized: "No QR code read yet.") : String(localized: "\(added) QR codes added"))
-                    .font(.ui(16, .medium)).foregroundStyle(Palette.tinta)
-                    .accessibilityIdentifier("scan-count")
-                ForEach(missing, id: \.size) { batch in
-                    Notice(text: missingText(batch), tone: .info)
-                }
-                if let problem { Notice(text: problem) }
-            }
-            .padding(20)
-            Spacer(minLength: 0)
         }
-        .background(Palette.papel)
         .task { access = await CameraAccess.check() }
-    }
-
-    @ViewBuilder private var camera: some View {
-        switch access {
-        case .ready:
-            QRCameraView(onCode: onCode)
-                .overlay(Rectangle().strokeBorder(Palette.papel.opacity(0.9), lineWidth: 2).padding(40))
-                .accessibilityLabel("Camera")
-        case .denied:
-            unavailable(String(localized: "Klav can’t use the camera. Turn it on in the iPhone’s Settings › Klav, or choose screenshots instead."),
-                        settings: true)
-        case .missing:
-            unavailable(String(localized: "This iPhone has no camera available. Choose screenshots of the QR codes, or paste their links."),
-                        settings: false)
-        case nil:
-            Palette.niebla
-        }
     }
 
     private func unavailable(_ text: String, settings: Bool) -> some View {
@@ -160,5 +128,49 @@ struct QRScanSheet: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Palette.niebla)
+    }
+}
+
+/// The camera sheet: the picture, a square to aim, how many QR codes are
+/// in and which are missing. Closes by hand: an export can have several.
+struct QRScanSheet: View {
+    let added: Int
+    let missing: [ImportMissingInfo]
+    let problem: String?
+    let onCode: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Title("Scan the QR codes", size: 22)
+                Spacer()
+                Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
+            }
+            .padding(.horizontal, 20)
+            .frame(minHeight: 64)
+            .overlay(alignment: .bottom) { Rule() }
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Point the camera at each QR code on the other phone’s Transfer accounts screen. Klav adds every one it reads.")
+                    .font(.ui(15)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+                QRCameraBox(denied: String(localized: "Klav can’t use the camera. Turn it on in the iPhone’s Settings › Klav, or choose screenshots instead."),
+                            missing: String(localized: "This iPhone has no camera available. Choose screenshots of the QR codes, or paste their links."),
+                            onCode: onCode)
+                    .aspectRatio(1, contentMode: .fit)
+                    .crossCorners()
+                    .frame(maxWidth: .infinity)
+                Text(added == 0 ? String(localized: "No QR code read yet.") : String(localized: "\(added) QR codes added"))
+                    .font(.ui(16, .medium)).foregroundStyle(Palette.tinta)
+                    .accessibilityIdentifier("scan-count")
+                ForEach(missing, id: \.size) { batch in
+                    Notice(text: missingText(batch), tone: .info)
+                }
+                if let problem { Notice(text: problem) }
+            }
+            .padding(20)
+            Spacer(minLength: 0)
+        }
+        .background(Palette.papel)
     }
 }

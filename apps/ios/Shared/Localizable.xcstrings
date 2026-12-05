@@ -342,6 +342,16 @@
         }
       }
     },
+    "%@ now asks for your master password to finish signing in.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora %@ te pide la contraseña maestra para terminar de iniciar sesión."
+          }
+        }
+      }
+    },
     "%@ now has a code. Check it before you replace it.": {
       "comment": "The login's title",
       "localizations": {
@@ -385,6 +395,26 @@
         }
       }
     },
+    "%@ was added to your account. If it wasn’t you, someone signed in with your master password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ se añadió a tu cuenta. Si no fuiste tú, alguien inició sesión con tu contraseña maestra."
+          }
+        }
+      }
+    },
+    "%@ was added with a code from %@. If it wasn’t you, someone approved it there and signed in with your master password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ se añadió con un código desde %2$@. Si no fuiste tú, alguien lo aprobó allí e inició sesión con tu contraseña maestra."
+          }
+        }
+      }
+    },
     "%@ · %@": {
       "localizations": {
         "es": {
@@ -401,6 +431,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ · %2$lld bits"
+          }
+        }
+      }
+    },
+    "%@ · added %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · añadido el %2$@"
           }
         }
       }
@@ -432,6 +472,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ · protegido"
+          }
+        }
+      }
+    },
+    "%@ · revoked %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · revocado el %2$@"
           }
         }
       }
@@ -2486,6 +2536,16 @@
         }
       }
     },
+    "According to the new device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Según el dispositivo nuevo"
+          }
+        }
+      }
+    },
     "Account": {
       "localizations": {
         "es": {
@@ -2583,6 +2643,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Añadir servidor MCP…"
+          }
+        }
+      }
+    },
+    "Add a device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un dispositivo"
+          }
+        }
+      }
+    },
+    "Add a device to your account": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un dispositivo a tu cuenta"
+          }
+        }
+      }
+    },
+    "Add a device…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un dispositivo…"
           }
         }
       }
@@ -2729,6 +2819,17 @@
         }
       }
     },
+    "Add the device": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir el dispositivo"
+          }
+        }
+      }
+    },
     "Add the endpoint’s path after the host, such as /mcp.": {
       "localizations": {
         "es": {
@@ -2836,6 +2937,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Añadido a la tarea «%@»."
+          }
+        }
+      }
+    },
+    "Added with a code from %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadido con un código desde %@"
           }
         }
       }
@@ -3593,6 +3704,16 @@
         }
       }
     },
+    "Android": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android"
+          }
+        }
+      }
+    },
     "Another agent “%@” is waiting too (ID %@). Approve only the one whose words you saw where you started it.": {
       "localizations": {
         "es": {
@@ -3890,6 +4011,49 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aprobar al agente %@"
+          }
+        }
+      }
+    },
+    "Approve this Mac from a device where you’re already signed in, and you won’t type the Secret Key. You still need your master password.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprueba este Mac desde un dispositivo con la sesión ya iniciada y no tendrás que escribir la Secret Key. La contraseña maestra sigue haciendo falta."
+          }
+        }
+      }
+    },
+    "Approve this iPhone from a device where you’re already signed in, and skip the Secret Key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprueba este iPhone desde un dispositivo con la sesión ya iniciada, sin escribir la Secret Key."
+          }
+        }
+      }
+    },
+    "Approve this iPhone from a device where you’re already signed in, and you won’t type the Secret Key. You still need your master password.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprueba este iPhone desde un dispositivo con la sesión ya iniciada y no tendrás que escribir la Secret Key. La contraseña maestra sigue haciendo falta."
+          }
+        }
+      }
+    },
+    "Approved by": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobado desde"
           }
         }
       }
@@ -4387,6 +4551,16 @@
         }
       }
     },
+    "Browser extension": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensión del navegador"
+          }
+        }
+      }
+    },
     "Browser host ready · install the extension": {
       "localizations": {
         "es": {
@@ -4786,6 +4960,27 @@
         }
       }
     },
+    "Check the code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobar el código"
+          }
+        }
+      }
+    },
+    "Check the email and the server. If they aren’t yours, choose Not me.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprueba el correo y el servidor. Si no son tuyos, elige «No soy yo»."
+          }
+        }
+      }
+    },
     "Check what changes": {
       "localizations": {
         "es": {
@@ -4943,6 +5138,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Revisé %1$lld contraseñas en %2$lld elementos. Klav lo hace en este iPhone; nada sale de él."
+          }
+        }
+      }
+    },
+    "Checking the code…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobando el código…"
           }
         }
       }
@@ -5393,6 +5598,16 @@
         }
       }
     },
+    "Code copied": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Código copiado"
+          }
+        }
+      }
+    },
     "Code for %@": {
       "localizations": {
         "es": {
@@ -5450,6 +5665,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Commit"
+          }
+        }
+      }
+    },
+    "Compare the words": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compara las palabras"
           }
         }
       }
@@ -6747,6 +6973,28 @@
         }
       }
     },
+    "Device added": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dispositivo añadido"
+          }
+        }
+      }
+    },
+    "Devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dispositivos"
+          }
+        }
+      }
+    },
     "Devices and klav-proxy with a Klav older than the MCP gateway then fail to load approvals and to check the log, and a klav-proxy that old stops serving until it’s updated. Devices don’t report their version, so Klav can’t check them for you.": {
       "localizations": {
         "es": {
@@ -7183,6 +7431,17 @@
         }
       }
     },
+    "Enter your master password to add the new device to your account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe tu contraseña maestra para añadir el dispositivo nuevo a tu cuenta."
+          }
+        }
+      }
+    },
     "Enter your master password to cancel the deletion and let your agents use Klav again.": {
       "localizations": {
         "es": {
@@ -7608,6 +7867,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Face ID no se completó."
+          }
+        }
+      }
+    },
+    "Face ID didn’t finish. Try again, or use the master password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Face ID no terminó. Vuelve a intentarlo o usa la contraseña maestra."
           }
         }
       }
@@ -8982,6 +9251,17 @@
         }
       }
     },
+    "Is this your account?": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Es tu cuenta?"
+          }
+        }
+      }
+    },
     "Issuer %@": {
       "localizations": {
         "es": {
@@ -9855,6 +10135,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav no puede usar la cámara. Actívala en Ajustes del iPhone › Klav, o elige capturas."
+          }
+        }
+      }
+    },
+    "Klav can’t use the camera. Turn it on in the iPhone’s Settings › Klav, or paste the code instead.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no puede usar la cámara. Actívala en Ajustes del iPhone › Klav, o pega el código."
           }
         }
       }
@@ -11485,6 +11775,16 @@
         }
       }
     },
+    "Mac": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac"
+          }
+        }
+      }
+    },
     "Machine": {
       "localizations": {
         "es": {
@@ -11521,6 +11821,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hacer permanente"
+          }
+        }
+      }
+    },
+    "Making a code…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creando un código…"
           }
         }
       }
@@ -12400,6 +12710,16 @@
         }
       }
     },
+    "No name": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin nombre"
+          }
+        }
+      }
+    },
     "No node matches": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -12630,6 +12950,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nadie lo ha reclamado todavía: puede que el sandbox no haya arrancado."
+          }
+        }
+      }
+    },
+    "Nobody is waiting on this code: it may be old, photographed or already used. Show a new code on the new device.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nadie está esperando con este código: puede que sea viejo, una foto o que ya se haya usado. Muestra un código nuevo en el dispositivo nuevo."
           }
         }
       }
@@ -12865,6 +13195,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No la instaló Klav"
+          }
+        }
+      }
+    },
+    "Not me": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No soy yo"
           }
         }
       }
@@ -13170,6 +13510,26 @@
         }
       }
     },
+    "Nothing was approved.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se aprobó nada."
+          }
+        }
+      }
+    },
+    "Nothing was signed in. If you didn’t expect that account, the code may have been scanned by someone else’s device.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se inició ninguna sesión. Si no esperabas esa cuenta, puede que otra persona escaneara el código con su dispositivo."
+          }
+        }
+      }
+    },
     "Notifications carry no names or reasons: Klav asks the server for them when you open one.": {
       "localizations": {
         "es": {
@@ -13344,6 +13704,17 @@
         }
       }
     },
+    "On a device that’s already signed in, choose Add a device and scan this code. On a computer, you can paste its text instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En un dispositivo con la sesión ya iniciada, elige «Añadir un dispositivo» y escanea este código. En una computadora también puedes pegar su texto."
+          }
+        }
+      }
+    },
     "On earlier versions, in Safari choose File → Export → Passwords.": {
       "localizations": {
         "es": {
@@ -13374,12 +13745,67 @@
         }
       }
     },
+    "On the device that’s already signed in, choose Add a device › Show a code, then scan it here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el dispositivo con la sesión ya iniciada, elige «Añadir un dispositivo» › «Mostrar un código» y escanéalo aquí."
+          }
+        }
+      }
+    },
+    "On the new device, choose Sign in with another device › Scan a code, and scan this one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el dispositivo nuevo, elige «Iniciar sesión con otro dispositivo» › «Escanear un código» y escanea este."
+          }
+        }
+      }
+    },
+    "On the new device, choose Sign in with another device, then scan the code it shows.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el dispositivo nuevo, elige «Iniciar sesión con otro dispositivo» y escanea el código que muestra."
+          }
+        }
+      }
+    },
+    "On the new iPhone, choose Sign in with another device › Scan a code. In a terminal, run klav login --code with its text.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el iPhone nuevo, elige «Iniciar sesión con otro dispositivo» › «Escanear un código». En una terminal, ejecuta klav login --code con su texto."
+          }
+        }
+      }
+    },
     "On this Mac": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "En este Mac"
+          }
+        }
+      }
+    },
+    "On your iPhone, open Klav › Settings › Add a device and scan this code. In a terminal that’s signed in, run klav device add with its text.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En tu iPhone, abre Klav › Ajustes › «Añadir un dispositivo» y escanea este código. En una terminal con la sesión iniciada, ejecuta klav device add con su texto."
           }
         }
       }
@@ -13964,12 +14390,33 @@
         }
       }
     },
+    "Or with your emergency kit": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O con tu kit de emergencia"
+          }
+        }
+      }
+    },
     "Other browser folders found (%lld)": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Se encontraron otras carpetas de navegadores (%lld)"
+          }
+        }
+      }
+    },
+    "Other device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro dispositivo"
           }
         }
       }
@@ -14205,6 +14652,42 @@
         }
       }
     },
+    "PUSH_DEVICE_BODY": {
+      "comment": "Device added with a QR code push (ADR 0029 §7): the server sends only this key",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Klav to see which one. If it wasn’t you, check it in Devices."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Klav para ver cuál. Si no fuiste tú, revísalo en Dispositivos."
+          }
+        }
+      }
+    },
+    "PUSH_DEVICE_TITLE": {
+      "comment": "Device added with a QR code push (ADR 0029 §7): the server sends only this key",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A device was added to your Klav account"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se añadió un dispositivo a tu cuenta de Klav"
+          }
+        }
+      }
+    },
     "PUSH_SECRET_REQUEST_BODY": {
       "comment": "Secret request push (ADR 0046)",
       "extractionState": "manual",
@@ -14386,6 +14869,37 @@
           "stringUnit": {
             "state": "translated",
             "value": "Contraseñas"
+          }
+        }
+      }
+    },
+    "Paste a code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pegar un código"
+          }
+        }
+      }
+    },
+    "Paste a code instead": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejor pegar un código"
+          }
+        }
+      }
+    },
+    "Paste the KD1-… code the new device shows. In a terminal, klav login --qr prints it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pega el código KD1-… que muestra el dispositivo nuevo. En una terminal, klav login --qr lo imprime."
           }
         }
       }
@@ -15013,6 +15527,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Volver a poner la de Klav"
+          }
+        }
+      }
+    },
+    "QR code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Código QR"
           }
         }
       }
@@ -16964,6 +17488,36 @@
         }
       }
     },
+    "Scan a code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear un código"
+          }
+        }
+      }
+    },
+    "Scan a code instead": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejor escanear un código"
+          }
+        }
+      }
+    },
+    "Scan it instead": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejor escanearlo"
+          }
+        }
+      }
+    },
     "Scan the QR codes": {
       "localizations": {
         "es": {
@@ -17662,6 +18216,57 @@
         }
       }
     },
+    "Show a code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar un código"
+          }
+        }
+      }
+    },
+    "Show a code here for the new device to scan. On a new iPhone, it’s under Sign in with another device › Scan a code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muestra aquí un código para que lo escanee el dispositivo nuevo. En un iPhone nuevo está en «Iniciar sesión con otro dispositivo» › «Escanear un código»."
+          }
+        }
+      }
+    },
+    "Show a code instead": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejor mostrar un código"
+          }
+        }
+      }
+    },
+    "Show a new code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar un código nuevo"
+          }
+        }
+      }
+    },
+    "Show a new code for this server": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar un código nuevo para este servidor"
+          }
+        }
+      }
+    },
     "Show a value of “%@”": {
       "comment": "Face ID prompt: the environment",
       "localizations": {
@@ -17916,22 +18521,33 @@
         }
       }
     },
+    "Sign in with another device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciar sesión con otro dispositivo"
+          }
+        }
+      }
+    },
+    "Sign in with another device or your emergency kit, or create an account. The master password and the Secret Key stay on this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia sesión con otro dispositivo o con tu kit de emergencia, o crea una cuenta. La contraseña maestra y la Secret Key se quedan en este Mac."
+          }
+        }
+      }
+    },
     "Sign in with the passkey for %@, %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Iniciar sesión con la passkey de %1$@, %2$@"
-          }
-        }
-      }
-    },
-    "Sign in with your emergency kit, or create an account. The master password and the Secret Key stay on this Mac.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inicia sesión con tu kit de emergencia o crea una cuenta. La contraseña maestra y la Secret Key se quedan en este Mac."
           }
         }
       }
@@ -18265,6 +18881,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Arrancar"
+          }
+        }
+      }
+    },
+    "Start again": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empezar de nuevo"
           }
         }
       }
@@ -18687,6 +19313,16 @@
         }
       }
     },
+    "That isn’t a Klav device code. It starts with KD1-.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eso no es un código de dispositivo de Klav. Empieza por KD1-."
+          }
+        }
+      }
+    },
     "That looks like an ID. Choose a name.": {
       "localizations": {
         "es": {
@@ -18786,6 +19422,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "El SQL es la palabra del agente, a través de tu proxy, comprobada contra lo que firmas."
+          }
+        }
+      }
+    },
+    "The Secret Key came from the other device, sealed for this Mac. Klav keeps it here and never shows it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La Secret Key llegó del otro dispositivo, sellada para este Mac. Klav la guarda aquí y nunca la muestra."
+          }
+        }
+      }
+    },
+    "The Secret Key came from the other device, sealed for this iPhone. Klav keeps it here and never shows it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La Secret Key llegó del otro dispositivo, sellada para este iPhone. Klav la guarda aquí y nunca la muestra."
           }
         }
       }
@@ -18991,6 +19647,16 @@
         }
       }
     },
+    "The code expired or was already used. Start again with a new code.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El código venció o ya se usó. Empieza de nuevo con otro código."
+          }
+        }
+      }
+    },
     "The current one stays; the new one is in Previous passwords": {
       "localizations": {
         "es": {
@@ -19037,6 +19703,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se canceló el borrado. Tus agentes vuelven a funcionar."
+          }
+        }
+      }
+    },
+    "The device that showed the code now shows six words. Approve there only if they’re these, in the same order.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El dispositivo que mostró el código ahora muestra seis palabras. Aprueba allí solo si son estas, en el mismo orden."
           }
         }
       }
@@ -19289,6 +19966,16 @@
         }
       }
     },
+    "The master password isn’t right. Klav dropped the code: show a new one and approve it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La contraseña maestra no es correcta. Klav descartó el código: muestra uno nuevo y vuelve a aprobarlo."
+          }
+        }
+      }
+    },
     "The master password or the Secret Key isn’t right.": {
       "localizations": {
         "es": {
@@ -19299,12 +19986,95 @@
         }
       }
     },
+    "The new device hasn’t read the code yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El dispositivo nuevo todavía no leyó el código."
+          }
+        }
+      }
+    },
+    "The new device is on another network. That’s expected if one of them uses mobile data; if it isn’t in front of you, cancel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El dispositivo nuevo está en otra red. Es normal si uno de los dos usa datos móviles; si no lo tienes delante, cancela."
+          }
+        }
+      }
+    },
+    "The new device isn’t waiting yet. This code may be old or photographed.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El dispositivo nuevo todavía no está esperando. Puede que este código sea viejo o una foto."
+          }
+        }
+      }
+    },
+    "The new device now asks for your master password to finish signing in.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora el dispositivo nuevo te pide la contraseña maestra para terminar de iniciar sesión."
+          }
+        }
+      }
+    },
+    "The new device shows six words too. Approve only if they’re the same, in the same order.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El dispositivo nuevo también muestra seis palabras. Aprueba solo si son las mismas, en el mismo orden."
+          }
+        }
+      }
+    },
+    "The new device shows these six words too. Check they’re the same before you approve.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El dispositivo nuevo también muestra estas seis palabras. Comprueba que son las mismas antes de aprobar."
+          }
+        }
+      }
+    },
     "The new password is now current; the old one is in Previous passwords": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Ahora vale la contraseña nueva; la anterior está en Contraseñas anteriores"
+          }
+        }
+      }
+    },
+    "The other device shows these six words too. Check they’re the same before it approves.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El otro dispositivo también muestra estas seis palabras. Comprueba que son las mismas antes de que apruebe."
+          }
+        }
+      }
+    },
+    "The package didn’t match this code, so Klav dropped it. Start again with a new code.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El paquete no coincidía con este código, así que Klav lo descartó. Empieza de nuevo con otro código."
           }
         }
       }
@@ -19656,6 +20426,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "El valor no cambia en el proveedor. Rótalo allí también si pudo filtrarse."
+          }
+        }
+      }
+    },
+    "The words changed, so nothing was approved. Start again with a new code.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las palabras cambiaron, así que no se aprobó nada. Empieza de nuevo con otro código."
           }
         }
       }
@@ -20132,6 +20912,16 @@
         }
       }
     },
+    "This code is shown by a device that’s already signed in. Scan or paste it on the new device instead.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este código lo muestra un dispositivo con la sesión ya iniciada. Escanéalo o pégalo en el dispositivo nuevo."
+          }
+        }
+      }
+    },
     "This copy of Klav has no klav, klavd or klav-native-host inside: it was built without them. Install from the disk image.": {
       "localizations": {
         "es": {
@@ -20162,12 +20952,32 @@
         }
       }
     },
+    "This device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo"
+          }
+        }
+      }
+    },
     "This device hadn’t verified the log before: the events until now are trusted as the server sent them, checked only against heads your other devices signed.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Este dispositivo no había verificado la bitácora: los eventos hasta ahora se aceptan como los mandó el servidor, comprobados solo con las cabezas que firmaron tus otros dispositivos."
+          }
+        }
+      }
+    },
+    "This device is waiting on another server; your account is on %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo espera en otro servidor; tu cuenta está en %@."
           }
         }
       }
@@ -20260,6 +21070,16 @@
         }
       }
     },
+    "This iPhone has no camera available. Paste the code instead.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este iPhone no tiene una cámara disponible. Pega el código."
+          }
+        }
+      }
+    },
     "This iPhone hasn’t verified the log yet": {
       "localizations": {
         "es": {
@@ -20286,6 +21106,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este código no sirve para este correo."
+          }
+        }
+      }
+    },
+    "This is a code a new device shows. Scan or paste the code shown by the device that’s already signed in.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este es el código que muestra un dispositivo nuevo. Escanea o pega el que muestra el dispositivo con la sesión ya iniciada."
           }
         }
       }
@@ -20673,6 +21503,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Para detener a todos los agentes de una vez:"
+          }
+        }
+      }
+    },
+    "To stop using Klav on a device, sign out on it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para dejar de usar Klav en un dispositivo, cierra sesión en él."
           }
         }
       }
@@ -21142,6 +21982,16 @@
         }
       }
     },
+    "Unlock Klav to see your devices.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloquea Klav para ver tus dispositivos."
+          }
+        }
+      }
+    },
     "Unlock to fill": {
       "extractionState": "manual",
       "localizations": {
@@ -21535,6 +22385,16 @@
         }
       }
     },
+    "Use the master password instead": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejor usar la contraseña maestra"
+          }
+        }
+      }
+    },
     "Use the new one": {
       "localizations": {
         "es": {
@@ -21581,6 +22441,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Usar el de esta app…"
+          }
+        }
+      }
+    },
+    "Use this code": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar este código"
           }
         }
       }
@@ -21896,6 +22766,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Espera su primera credencial. Cuando le permitas una, compararás sus 6 palabras."
+          }
+        }
+      }
+    },
+    "Waiting for the new device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando al dispositivo nuevo"
+          }
+        }
+      }
+    },
+    "Waiting for the other device": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando al otro dispositivo"
           }
         }
       }
@@ -23063,6 +23953,16 @@
         }
       }
     },
+    "Your account didn’t make this package, so this device signed out and removed itself. Nothing was saved. Start again from a device you trust.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este paquete no lo hizo tu cuenta, así que este dispositivo cerró sesión y se dio de baja. No se guardó nada. Empieza de nuevo desde un dispositivo de confianza."
+          }
+        }
+      }
+    },
     "Your account isn’t entitled to Klav Cloud Sentinel any more, so it serves nothing for you.": {
       "localizations": {
         "es": {
@@ -23133,6 +24033,16 @@
         }
       }
     },
+    "Your devices": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tus dispositivos"
+          }
+        }
+      }
+    },
     "Your devices check the enclave’s attestation before anything is shared. Klav can’t see your credentials: only an enclave running an image Klav published holds them.": {
       "localizations": {
         "es": {
@@ -23179,6 +24089,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu organización gestiona los MCP de este cliente"
+          }
+        }
+      }
+    },
+    "Your other devices get a notice that it was added.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tus otros dispositivos reciben un aviso de que se añadió."
           }
         }
       }
@@ -23332,6 +24253,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lo encuentras de nuevo en los ajustes de Klav › Autollenado."
+          }
+        }
+      }
+    },
+    "You’re about to add a device to your account. Only do this with a device that is in front of you. If someone asked you to paste this code, cancel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estás a punto de añadir un dispositivo a tu cuenta. Hazlo solo con un dispositivo que tengas delante. Si alguien te pidió que pegaras este código, cancela."
+          }
+        }
+      }
+    },
+    "You’re about to add a device to your account. Only do this with a device that is in front of you. If someone asked you to scan this code, cancel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estás a punto de añadir un dispositivo a tu cuenta. Hazlo solo con un dispositivo que tengas delante. Si alguien te pidió que escanearas este código, cancela."
           }
         }
       }
@@ -24437,6 +25378,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "https://klav.tu-dominio.com"
+          }
+        }
+      }
+    },
+    "iPhone": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone"
           }
         }
       }

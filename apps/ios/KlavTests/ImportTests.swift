@@ -112,6 +112,6 @@ final class ImportTests: XCTestCase {
         let camera = Bundle.main.path(forResource: "es", ofType: "lproj")
             .flatMap(Bundle.init(path:))?
             .localizedString(forKey: "NSCameraUsageDescription", value: "MISSING", table: "InfoPlist")
-        XCTAssertEqual(camera, "Klav usa la cámara solo para leer los QR de Google Authenticator cuando los importas.")
+        XCTAssertEqual(camera, "Klav usa la cámara solo para leer códigos QR: los de Google Authenticator cuando los importas y el de otro dispositivo cuando lo añades a tu cuenta.")
     }
 }
