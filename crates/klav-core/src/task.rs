@@ -183,30 +183,7 @@ pub fn parse_duration(text: &str) -> Result<u64, TaskError> {
     if trimmed.is_empty() {
         return Err(err());
     }
-    let mut total: u64 = 0;
-    let mut number = String::new();
-    for c in trimmed.chars() {
-        if c.is_ascii_digit() {
-            number.push(c);
-            continue;
-        }
-        let unit = match c {
-            's' => 1,
-            'm' => 60,
-            'h' => 3600,
-            _ => return Err(err()),
-        };
-        let n: u64 = number.parse().map_err(|_| err())?;
-        number.clear();
-        total = n
-            .checked_mul(unit)
-            .and_then(|s| total.checked_add(s))
-            .ok_or_else(err)?;
-    }
-    if !number.is_empty() || total == 0 {
-        return Err(err());
-    }
-    Ok(total)
+    crate::duration::parse_seconds(trimmed, &[('s', 1), ('m', 60), ('h', 3600)]).ok_or_else(err)
 }
 
 // ------------------------------------------------------------ the spec ----

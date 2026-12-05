@@ -1,0 +1,176 @@
+{
+  "cases": [
+    {
+      "milliseconds": [
+        1800000,
+        3600000,
+        28800000,
+        86400000,
+        604800000,
+        129600000,
+        90000
+      ],
+      "name": "ttl-valid",
+      "texts": [
+        "30m",
+        "1h",
+        "8h",
+        "24h",
+        "7d",
+        "1d12h",
+        "90s"
+      ]
+    },
+    {
+      "errors": [
+        "ttl",
+        "ttl",
+        "ttl",
+        "ttl",
+        "ttl",
+        "ttl",
+        "ttl",
+        "ttl_range",
+        "ttl_range",
+        "ttl_range"
+      ],
+      "name": "ttl-invalid",
+      "texts": [
+        "",
+        "0",
+        "1",
+        "h",
+        "1w",
+        "1.5h",
+        "1h30",
+        "30s",
+        "59s",
+        "366d"
+      ]
+    },
+    {
+      "entries": [
+        {
+          "expires_at_ms": 1800003600000,
+          "now_ms": 1800003540000
+        },
+        {
+          "expires_at_ms": 1800003600000,
+          "now_ms": 1768467600000
+        },
+        {
+          "expires_at_ms": 1800003600000,
+          "now_ms": 1800003600000
+        },
+        {
+          "expires_at_ms": 1800003599999,
+          "now_ms": 1800003600000
+        },
+        {
+          "expires_at_ms": 1800003600000,
+          "now_ms": 1800003540001
+        },
+        {
+          "expires_at_ms": 1800003600000,
+          "now_ms": 1768467599999
+        }
+      ],
+      "name": "expiry-validation",
+      "results": [
+        "ok",
+        "ok",
+        "not_in_future",
+        "not_in_future",
+        "ttl_range",
+        "ttl_range"
+      ]
+    },
+    {
+      "after": true,
+      "at": true,
+      "before": false,
+      "expires_at_ms": 1800003600000,
+      "name": "expiry-boundary",
+      "permanent": false
+    },
+    {
+      "name": "server-consistency",
+      "pairs": [
+        {
+          "authenticated": 1800003600000,
+          "server_reported": 1800003600000
+        },
+        {
+          "authenticated": null,
+          "server_reported": null
+        },
+        {
+          "authenticated": 1800003600000,
+          "server_reported": null
+        },
+        {
+          "authenticated": 1800003600000,
+          "server_reported": 1800003600001
+        },
+        {
+          "authenticated": null,
+          "server_reported": 1800003600000
+        }
+      ],
+      "results": [
+        "ok",
+        "ok",
+        "server_mismatch",
+        "server_mismatch",
+        "server_mismatch"
+      ]
+    },
+    {
+      "account_id": "355c77e0ef9d128cf3d6f24f942e7878",
+      "details_aad": "0111000000146b6c61762f76312f6974656d2f64657461696c7300000010355c77e0ef9d128cf3d6f24f942e787800000010ec03435aba1e97385e4aa9cfb349c88f00000010781eb4b032c6be274631cd9bc36c42b900000010c57d89e14d2fd165dab246f5a7cc4b8f000000080000000000000003",
+      "details_ciphertext": "0111270fe41949ebd198ba009088e17c8c6dbf221c1b5287c5d819d044c1899c5353195e325bd9a7f3797d3abbbf992da6d460d6073eae1bf0fb7666061048f21518e0fde8a60ba32eb17953d25af7233a23abbab239a78c8026a8070eeb59f131a6f41b399e6f75afb760ccc6bd3c064349a084277c2c1a60bc51982ac63d55908815e06eb15365d38254aaa5d25d03315e99a923d1a2354bb07a20d7d366f5b1e326aa226830130ba7aae1b26a0db9d45f1555f5b7bcfb0148db1256e58de204434fec5a620d84b76cf9eeed129b85560732fa6c50a5fa598cd1b1f301319488c15c7e2f9191adee",
+      "details_nonce": "270fe41949ebd198ba009088e17c8c6dbf221c1b5287c5d8",
+      "details_plaintext": "{\"v\":1,\"kind\":\"api_key\",\"expires_at_ms\":1800003600000,\"fields\":[{\"id\":\"16967700-96d9-fb3b-c67a-d0c98840ee08\",\"name\":\"api_key\",\"label\":\"API key\",\"type\":\"concealed\",\"value\":\"vck_test_vector\"}]}",
+      "expires_at_ms": 1800003600000,
+      "field_id": "1696770096d9fb3bc67ad0c98840ee08",
+      "field_value": "vck_test_vector",
+      "item_id": "c57d89e14d2fd165dab246f5a7cc4b8f",
+      "item_key": "dc7707820f8bf6e5a6fd988bdd3406ba3e3486f7e7491e8150d13bfaff122d1c",
+      "name": "api-key-temporary-v3",
+      "overview_aad": "0110000000156b6c61762f76312f6974656d2f6f7665727669657700000010355c77e0ef9d128cf3d6f24f942e787800000010ec03435aba1e97385e4aa9cfb349c88f00000010781eb4b032c6be274631cd9bc36c42b900000010c57d89e14d2fd165dab246f5a7cc4b8f000000080000000000000003",
+      "overview_ciphertext": "01107ca4e9bcdde4f2c40224390a3c48c2615ab19cc254e2ce80300cece7562554eb1b14e6ec524d091c4c219dac310ffadfa96d0d8cbac73956fe2da58375315f9a94c351fe0490ed8fc2c16b7e45922f25da9918900054e1508ad2f38f2c128683e3cd69a56dab70f65baa4cae8560357e4406c3a1762e584f46a53995d49c959c3247a605db58a6",
+      "overview_nonce": "7ca4e9bcdde4f2c40224390a3c48c2615ab19cc254e2ce80",
+      "overview_plaintext": "{\"v\":1,\"kind\":\"api_key\",\"title\":\"Deploy token\",\"expires_at_ms\":1800003600000,\"tags\":[\"deploy\"]}",
+      "project_id": "781eb4b032c6be274631cd9bc36c42b9",
+      "tag": "deploy",
+      "title": "Deploy token",
+      "vault_id": "ec03435aba1e97385e4aa9cfb349c88f",
+      "version": 3
+    },
+    {
+      "account_id": "355c77e0ef9d128cf3d6f24f942e7878",
+      "details_aad": "0111000000146b6c61762f76312f6974656d2f64657461696c7300000010355c77e0ef9d128cf3d6f24f942e787800000010ec03435aba1e97385e4aa9cfb349c88f00000010781eb4b032c6be274631cd9bc36c42b900000010c57d89e14d2fd165dab246f5a7cc4b8f000000080000000000000003",
+      "details_ciphertext": "0111ad55c882cf53676d6ca475ac653ba4eb2f5eece2ebc27d2ac77d348abc8f2a2717a44b63f8ce1cf287dbcb9b0b7872a0622d8a0d5593d9c412ff690d5d912054ea0f2c0bd96b8de7e7096ad5fb73e150c37061688974cac9c1ef2bef94c67a1f19612c9e82364021739767fb14620a0647a1b8432c770f330b7444338ee31d5cba3fe3d96d50ca8a21e907cabc18e31b38e43abea357df29879e82b2768eefe27cc97171043aa0fc51fc1d9ed8d1d4523d7646d17bcf4b2115bcf5bb462093c20cbf5357df3a88cb73",
+      "details_nonce": "ad55c882cf53676d6ca475ac653ba4eb2f5eece2ebc27d2a",
+      "details_plaintext": "{\"v\":1,\"kind\":\"api_key\",\"fields\":[{\"id\":\"16967700-96d9-fb3b-c67a-d0c98840ee08\",\"name\":\"api_key\",\"label\":\"API key\",\"type\":\"concealed\",\"value\":\"vck_test_vector\"}]}",
+      "field_id": "1696770096d9fb3bc67ad0c98840ee08",
+      "field_value": "vck_test_vector",
+      "item_id": "c57d89e14d2fd165dab246f5a7cc4b8f",
+      "item_key": "dc7707820f8bf6e5a6fd988bdd3406ba3e3486f7e7491e8150d13bfaff122d1c",
+      "name": "api-key-permanent-v3",
+      "overview_aad": "0110000000156b6c61762f76312f6974656d2f6f7665727669657700000010355c77e0ef9d128cf3d6f24f942e787800000010ec03435aba1e97385e4aa9cfb349c88f00000010781eb4b032c6be274631cd9bc36c42b900000010c57d89e14d2fd165dab246f5a7cc4b8f000000080000000000000003",
+      "overview_ciphertext": "0110c70ea301cf2b477af08f98e53c91d8f51011f2b54cba61149cef8f8d63c2489a679728e187ba68295874dc3efe798259a22520679e1836157a906b77072b80b3de38eb7b5317745db337933e3bfdc6c2d7e5837c99ab34aade81ba1c3e37acdc8a0de49bee6b2eeae1",
+      "overview_nonce": "c70ea301cf2b477af08f98e53c91d8f51011f2b54cba6114",
+      "overview_plaintext": "{\"v\":1,\"kind\":\"api_key\",\"title\":\"Deploy token\",\"tags\":[\"deploy\"]}",
+      "project_id": "781eb4b032c6be274631cd9bc36c42b9",
+      "tag": "deploy",
+      "title": "Deploy token",
+      "vault_id": "ec03435aba1e97385e4aa9cfb349c88f",
+      "version": 3
+    }
+  ],
+  "description": "Temporary items (ADR 0056): TTL parsing, expiry validation and boundaries, server/authenticated expiry consistency, and authenticated overview/details encryption with the field omitted on permanent items",
+  "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
+  "format_version": 1,
+  "spec": "docs/especificacion-cripto.md §7.4"
+}

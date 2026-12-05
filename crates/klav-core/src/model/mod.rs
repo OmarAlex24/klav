@@ -3,6 +3,7 @@
 pub mod agent_labels;
 pub mod database;
 pub mod environment;
+pub mod expiry;
 pub mod history;
 pub mod item;
 pub mod meta;
@@ -14,6 +15,10 @@ pub mod reference;
 pub use environment::{
     Author, Environment, EnvironmentSummary, EnvironmentVersion, Variable, VariableSource,
     effective_protected, protected_environments, protected_set,
+};
+pub use expiry::{
+    ItemExpiryError, MAX_ITEM_TTL_MS, MIN_ITEM_TTL_MS, check_server_expiry, expiry_from_ttl,
+    is_expired, parse_ttl_ms, validate_item_expiry,
 };
 pub use item::{
     AttachmentMeta, Field, FieldKind, FieldValue, Item, ItemKind, ModelError, Overview, SealedItem,
