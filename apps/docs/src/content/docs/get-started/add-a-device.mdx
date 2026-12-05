@@ -1,16 +1,16 @@
 ---
 title: "Add a device"
-description: "Use Klav on another Mac, computer or iPhone: sign in there with your email, master password and the Secret Key from your emergency kit."
+description: "Use Klav on another Mac, computer or iPhone: sign in there with your master password, either with a device-link QR code or with the Secret Key from your emergency kit."
 sidebar:
   order: 4
 ---
 
-This page explains how to start using Klav on another device: another Mac, a Linux computer or your iPhone. You sign in there with your email, your master password and the Secret Key from your [emergency kit](/get-started/create-an-account/#the-emergency-kit). The new device downloads your vaults and works like the first one.
+This page explains how to start using Klav on another device: another Mac, a Linux computer or your iPhone. You sign in there with your master password. The easiest way is a device-link QR code approved on a device that is already signed in; you can also use your email and the Secret Key from your [emergency kit](/get-started/create-an-account/#the-emergency-kit). The new device downloads your vaults and works like the first one.
 
 ## What you need
 
-- **Your emergency kit.** It has your Secret Key, and the server your account lives on (its `Server:` line). If you can't find it, see it again on a device that is already signed in: `klav account kit` in the CLI, or Settings › Account › "Print the emergency kit" on the iPhone.
-- **Your master password.**
+- **A device already signed in**, if you use a device-link QR code. Otherwise, **your emergency kit**: it has your Secret Key, and the server your account lives on (its `Server:` line). If you can't find it, see it again on a device that is already signed in: `klav account kit` in the CLI, or Settings › Account › "Print the emergency kit" on the iPhone.
+- **Your master password.** It is always required, also with a QR code.
 - **Klav on the new device.** See [Install Klav](/get-started/install/).
 
 If your account lives on your own server, give its address on the new device too: "Use my own server" in the apps, `--server` in the CLI. The default is klav.dev.
@@ -72,6 +72,35 @@ daemon:    not running
 
 Then `klav unlock` starts `klavd`, so commands stop asking for the password. On a Mac, after the first unlock with your password, `klavd` asks for Touch ID instead.
 
+## With a device-link QR code in the CLI
+
+The QR code avoids typing the Secret Key; it never skips the master password. There are two directions. In both, compare the six words on both devices and approve only if they match. Approval asks for Touch ID when `klavd` uses it, or the master password.
+
+**The new device shows the code** (mode A):
+
+```sh
+# on the new device
+klav login --qr
+
+# on a device already signed in, paste the printed
+# KD1-… text
+klav device add KD1-…
+```
+
+**The signed-in device shows the code** (mode B), useful when that device has no camera:
+
+```sh
+# on the device already signed in
+klav device add --show
+
+# on the new device, with the printed KD1-… text
+klav login --code KD1-…
+```
+
+After the package arrives, the new device shows the account email and server it received. Check that they are yours before typing the master password. Klav then signs in with the link and verifies the account signature of the package; if that signature does not verify, the new device signs out and deregisters itself.
+
+`klav device ls` lists your devices. A device added this way is marked "added with a code from" the device that approved it.
+
 ## Removing a device
 
-No app lists or removes your devices yet. To stop using Klav on a device, sign out on it: `klav logout` closes its session on the server and deletes its copy of the account. Your account stays on the server.
+`klav device ls` lists the devices of your account. To stop using Klav on a device, sign out on it: `klav logout` closes its session on the server and deletes its copy of the account. Your account stays on the server.

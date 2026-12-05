@@ -82,6 +82,33 @@ pub enum Request {
     },
     /// Forget the unlocked state now.
     Lock,
+    /// Devices of the account. Answer: `klav_proto::auth::DeviceList`.
+    Devices,
+    /// Inspect a mode-A `KD1-…` device-link offer (ADR 0029). Answer:
+    /// [`DeviceLinkPreviewInfo`]. Read-only except for the server state lookup.
+    DeviceLinkInspect {
+        /// Exact QR text or grouped copyable text.
+        qr_text: String,
+    },
+    /// Open a mode-B device-link slot. Answer: [`DeviceLinkSlotInfo`].
+    DeviceLinkOpen,
+    /// Poll a mode-B device-link slot. Answer: [`DeviceLinkOfferStateInfo`].
+    DeviceLinkPoll {
+        /// Exact QR text or grouped copyable text of the slot.
+        qr_text: String,
+    },
+    /// Approve a device link after the person confirmed the words. Always
+    /// asks for Touch ID or the master password immediately before sealing.
+    /// Answer: `{ "ok": true }`.
+    DeviceLinkApprove {
+        /// Exact QR text or grouped copyable text.
+        qr_text: String,
+        /// The six words shown to the person; a mismatch seals nothing.
+        words: String,
+        /// Master password when Touch ID is unavailable or fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
     /// Pull changes from the server.
     Sync,
     /// Forget the cached vaults and the rollback marks (keeping revoked
@@ -1595,6 +1622,53 @@ pub enum ErrorCode {
     BrowserAmbiguous,
     /// Anything else.
     Internal,
+}
+
+/// Mode-A device-link inspection returned by `device_link_inspect`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceLinkPreviewInfo {
+    /// Slot ID, base64url.
+    pub link_id: String,
+    /// Six verification words.
+    pub words: String,
+    /// Whether the new device is waiting now.
+    pub waiting: bool,
+    /// Network hint.
+    pub same_network: Option<bool>,
+    /// Slot expiry (Unix ms).
+    pub expires_at: i64,
+}
+
+/// Mode-B slot returned by `device_link_open`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceLinkSlotInfo {
+    /// Slot ID, base64url.
+    pub link_id: String,
+    /// Exact text inside the QR.
+    pub qr_text: String,
+    /// Copyable grouped text.
+    pub text: String,
+    /// Slot expiry (Unix ms).
+    pub expires_at: i64,
+}
+
+/// Mode-B offer state returned by `device_link_poll`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceLinkOfferStateInfo {
+    /// Whether the new device submitted its key.
+    pub ready: bool,
+    /// Unauthenticated name claimed by the new device.
+    pub device_name: Option<String>,
+    /// Unauthenticated kind claimed by the new device.
+    pub device_kind: Option<klav_proto::auth::DeviceKind>,
+    /// Six verification words, once ready.
+    pub words: Option<String>,
+    /// Network hint.
+    pub same_network: Option<bool>,
+    /// Whether the new device is waiting now.
+    pub waiting: bool,
+    /// Slot expiry (Unix ms).
+    pub expires_at: i64,
 }
 
 /// `import_add` result.

@@ -193,6 +193,11 @@ impl Hub {
         });
     }
 
+    /// Whether this connection is an attached extension.
+    pub(crate) fn is_attached(&self, conn: u64) -> bool {
+        self.inner().extensions.iter().any(|e| e.conn == conn)
+    }
+
     /// How many extension connections are attached.
     pub(crate) fn attached(&self) -> usize {
         self.inner().extensions.len()

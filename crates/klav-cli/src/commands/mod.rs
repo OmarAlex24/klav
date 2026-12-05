@@ -8,6 +8,7 @@ pub(crate) mod client;
 pub(crate) mod client_mcp;
 pub(crate) mod client_rules;
 pub(crate) mod deletion;
+pub(crate) mod device;
 pub(crate) mod env;
 pub(crate) mod extension;
 pub(crate) mod generate;

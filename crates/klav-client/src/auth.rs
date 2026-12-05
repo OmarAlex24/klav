@@ -70,7 +70,7 @@ fn normalise_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-fn refuse_existing(home: &Home) -> ClientResult<()> {
+pub(crate) fn refuse_existing(home: &Home) -> ClientResult<()> {
     match AccountFile::load(home) {
         Ok(a) => Err(ClientError::AlreadyLoggedIn(a.email)),
         Err(ClientError::NotLoggedIn) => Ok(()),
@@ -194,6 +194,7 @@ pub async fn signup_with(
         &params,
         &req.device_name,
         req.device_kind,
+        None,
     )
     .await?;
     if let Err(e) = unlocked.create_vault(crate::DEFAULT_VAULT).await {
@@ -253,6 +254,7 @@ pub async fn login(home: &Home, req: LoginRequest) -> ClientResult<Unlocked> {
         &params,
         &req.device_name,
         req.device_kind,
+        None,
     )
     .await?;
     unlocked.sync().await?;
@@ -261,7 +263,7 @@ pub async fn login(home: &Home, req: LoginRequest) -> ClientResult<Unlocked> {
 
 /// OPAQUE login with already derived keys, then persist everything.
 #[allow(clippy::too_many_arguments)]
-async fn finish_login(
+pub(crate) async fn finish_login(
     home: &Home,
     api: Api,
     email: &str,
@@ -270,6 +272,10 @@ async fn finish_login(
     params: &KdfParams,
     device_name: &str,
     device_kind: DeviceKind,
+    device_link: Option<(
+        &klav_core::crypto::device::DeviceLinkPayload,
+        &[u8; klav_core::crypto::device::EPHEMERAL_PUBLIC_KEY_LEN],
+    )>,
 ) -> ClientResult<Unlocked> {
     let (kek, input) = keys.into_parts();
     let (client, ke1) = opaque::client_start_login(&input)?;
@@ -300,8 +306,7 @@ async fn finish_login(
                     name: device_name.to_owned(),
                     kind: device_kind,
                 },
-                // Layer 3 does not implement QR device linking yet.
-                link_id: None,
+                link_id: device_link.map(|(payload, _)| payload.link_id()),
             }),
         )
         .await?;
@@ -330,6 +335,33 @@ async fn finish_login(
         &public,
         keyset.sealed_identity.as_bytes(),
     )?;
+    if let Some((payload, pk_n)) = device_link
+        && klav_core::crypto::device::verify_device_link_payload(payload, &public, pk_n).is_err()
+    {
+        // The package was not made by this account (ADR 0029 §5.3). The
+        // login already registered the device server-side, so deregister it
+        // and end the session before anything is written locally.
+        let _ = api
+            .send::<()>(
+                Method::DELETE,
+                &format!("/v1/devices/{}", body.device_id),
+                Some(&body.session.access_token),
+                None,
+            )
+            .await;
+        let _ = api
+            .send::<()>(
+                Method::POST,
+                "/v1/auth/logout",
+                Some(&body.session.access_token),
+                None,
+            )
+            .await;
+        crate::auth::forget_account(home);
+        return Err(ClientError::Security(
+            "the device-link package is not signed by this account; this device was signed out and deregistered".into(),
+        ));
+    }
 
     let ctx = LocalContext {
         account: keyset.account_id,

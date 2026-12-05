@@ -23,7 +23,8 @@ use crate::imports::Imports;
 use crate::presence::{self, Caller, Gate, OnePassword, Presence, PromptKind, Purpose, Untitled};
 use crate::prompt::{ItemShown, Lang, Prompt, Source, Widening};
 use crate::protocol::{
-    AskLasts, AskValue, AskValueKind, BrowserAsk, BrowserCause, DaemonStatus, ErrorBody, ErrorCode,
+    AskLasts, AskValue, AskValueKind, BrowserAsk, BrowserCause, DaemonStatus,
+    DeviceLinkOfferStateInfo, DeviceLinkPreviewInfo, DeviceLinkSlotInfo, ErrorBody, ErrorCode,
     MAX_LINE, PROTOCOL_VERSION, PasskeyArmed, PauseInEffect, PresenceAsk, PresenceKey,
     PresencePurpose, Request, RequestEnvelope, ResponseEnvelope, RevocationProgress,
 };
@@ -2376,6 +2377,8 @@ fn reads_without_syncing(request: &Request) -> bool {
             | Request::SecretRequests { .. }
             | Request::Vaults
             | Request::Projects { .. }
+        | Request::DeviceLinkInspect { .. }
+        | Request::DeviceLinkPoll { .. }
             | Request::List { .. }
             | Request::View { .. }
             | Request::Suggest { .. }
@@ -2424,6 +2427,8 @@ fn person_write(request: &Request) -> bool {
             | Request::ResetCache
             | Request::ApproveAgent { .. }
             | Request::GrantChangeApply { .. }
+            | Request::DeviceLinkOpen
+            | Request::DeviceLinkApprove { .. }
             | Request::DecideApproval { .. }
             | Request::DecideTask { .. }
             | Request::AddToTask { .. }
@@ -2467,8 +2472,11 @@ fn counts_as_use(request: &Request) -> bool {
         // it as it always did: bookkeeping of the read, not a change the
         // person asked for.
         Request::Status
+        | Request::Devices
         | Request::Vaults
         | Request::Projects { .. }
+        | Request::DeviceLinkInspect { .. }
+        | Request::DeviceLinkPoll { .. }
         | Request::Environments { .. }
         | Request::Environment { .. }
         | Request::List { .. }
@@ -2527,6 +2535,8 @@ fn counts_as_use(request: &Request) -> bool {
         // `agent_rotate_pending` (it uses up the agent's signed request).
         Request::Unlock { .. }
         | Request::Lock
+        | Request::DeviceLinkOpen
+        | Request::DeviceLinkApprove { .. }
         | Request::Shutdown
         | Request::Sync
         | Request::ResetCache
@@ -3311,6 +3321,24 @@ async fn route(
     shown: Option<uv::Window>,
     mut request: Request,
 ) -> Reply {
+    // ADR 0029 §7: device-link operations are never for the browser
+    // extension's native host. They are person-only account operations.
+    if (source == Some(Source::Browser) || state.browsers.is_attached(conn))
+        && matches!(
+            request,
+            Request::DeviceLinkInspect { .. }
+                | Request::DeviceLinkOpen
+                | Request::DeviceLinkPoll { .. }
+                | Request::DeviceLinkApprove { .. }
+        )
+    {
+        return Err(ErrorBody {
+            code: ErrorCode::Denied,
+            message: "the browser extension cannot manage device links".into(),
+            paused: None,
+            presence: None,
+        });
+    }
     // The master password for the gate never reaches the operation.
     let password = presence::take_password(&mut request);
     let checked = match presence::gate(&request) {
@@ -3811,6 +3839,7 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         Request::FulfillSecretRequest {
             input, password, ..
         } if secret_fulfillment_needs_presence(input, password) => true,
+        Request::DeviceLinkApprove { password, .. } => password.is_none(),
         Request::ApproveAgent { password, .. }
         | Request::DecideApproval {
             approve: true,
@@ -3847,6 +3876,9 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
             password.is_none()
                 && caller.is_some_and(|c| state.presence.passkey_needs(c, Instant::now()))
         }
+        Request::DeviceLinkInspect { .. }
+        | Request::DeviceLinkOpen
+        | Request::DeviceLinkPoll { .. } => false,
         _ => false,
     }
 }
@@ -4451,6 +4483,7 @@ fn concurrent_read(request: &Request) -> bool {
             | Request::Agents
             | Request::AgentLabels
             | Request::Approvals { .. }
+            | Request::Devices
             | Request::Tasks { .. }
             | Request::SecretRequests { .. }
             | Request::ProxyStatus
@@ -4549,6 +4582,7 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
         }
         Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
         Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
+        Request::Devices => ok(u.devices().await.map_err(e)?, warnings),
         Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
         Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
         Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
@@ -4612,6 +4646,8 @@ async fn dispatch(
     };
     let e = |e: ClientError| error_body(&e);
     match request {
+        // Concurrent reads are answered in `dispatch_read` above.
+        Request::Devices => unreachable!("concurrent_read and dispatch disagree"),
         // `klav sync` reports every failure, a rollback included (exit 3).
         Request::Sync => match u.sync().await {
             Ok(report) => {
@@ -4954,6 +4990,90 @@ async fn dispatch(
             let mut warnings = warnings;
             warnings.extend(prepared.warnings().iter().cloned());
             ok(u.grant_prepared(prepared).await.map_err(e)?, warnings)
+        }
+        Request::DeviceLinkInspect { qr_text } => {
+            let preview = u.inspect_device_link(&qr_text).await.map_err(e)?;
+            ok(
+                DeviceLinkPreviewInfo {
+                    link_id: preview.link_id.to_string(),
+                    words: preview.words,
+                    waiting: preview.waiting,
+                    same_network: preview.same_network,
+                    expires_at: preview.expires_at,
+                },
+                warnings,
+            )
+        }
+        Request::DeviceLinkOpen => {
+            let slot = u.open_device_link().await.map_err(e)?;
+            ok(
+                DeviceLinkSlotInfo {
+                    link_id: slot.link_id.to_string(),
+                    qr_text: slot.qr_text,
+                    text: slot.text,
+                    expires_at: slot.expires_at,
+                },
+                warnings,
+            )
+        }
+        Request::DeviceLinkPoll { qr_text } => {
+            let slot = u.device_link_slot(&qr_text).map_err(e)?;
+            let state = u.poll_device_link(&slot).await.map_err(e)?;
+            ok(
+                DeviceLinkOfferStateInfo {
+                    ready: state.ready,
+                    device_name: state.device_name,
+                    device_kind: state.device_kind,
+                    words: state.words,
+                    same_network: state.same_network,
+                    waiting: state.waiting,
+                    expires_at: state.expires_at,
+                },
+                warnings,
+            )
+        }
+        Request::DeviceLinkApprove {
+            qr_text,
+            words,
+            password,
+        } => {
+            let parsed = klav_core::crypto::device::DeviceLinkOffer::parse(&qr_text)
+                .map_err(|err| e(err.into()))?;
+            match parsed {
+                klav_core::crypto::device::DeviceLinkOffer::A(_) => {
+                    let preview = u.inspect_device_link(&qr_text).await.map_err(e)?;
+                    if !klav_core::crypto::device::verification_code_matches(
+                        &parsed,
+                        &preview.pk_n,
+                        &words,
+                    ) || preview.words != words
+                    {
+                        return Err(ErrorBody {
+                            code: ErrorCode::Security,
+                            message: "the device-link words changed; nothing was approved".into(),
+                            paused: None,
+                            presence: None,
+                        });
+                    }
+                    confirm(Prompt::DeviceLink, password)?;
+                    u.approve_device_link_a(&preview).await.map_err(e)?;
+                }
+                klav_core::crypto::device::DeviceLinkOffer::B(_) => {
+                    let slot = u.device_link_slot(&qr_text).map_err(e)?;
+                    let state = u.poll_device_link(&slot).await.map_err(e)?;
+                    if state.words.as_deref() != Some(words.as_str()) {
+                        return Err(ErrorBody {
+                            code: ErrorCode::Security,
+                            message: "the device-link words changed; nothing was approved".into(),
+                            paused: None,
+                            presence: None,
+                        });
+                    }
+                    confirm(Prompt::DeviceLink, password)?;
+                    u.approve_device_link_b(&slot, &state).await.map_err(e)?;
+                }
+            }
+            ok(serde_json::json!({ "ok": true }), warnings)
         }
         Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
         Request::ApprovalStatement { approval } => {

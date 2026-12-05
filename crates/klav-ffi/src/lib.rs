@@ -46,6 +46,7 @@ mod biometric;
 mod codes;
 #[cfg(feature = "daemon")]
 mod daemon;
+mod device_link;
 mod environments;
 mod error;
 mod grants;
@@ -71,6 +72,7 @@ pub use biometric::{KeystoreError, KeystoreKey, KeystoreWrap, PlatformKeystore};
 pub use codes::{CodeLink, CodeLinkInfo, CodeSaveOutcome, CodeState, CodeTarget, NewCodeLogin};
 #[cfg(feature = "daemon")]
 pub use daemon::{BrowserLink, DaemonEngine, DaemonInfo};
+pub use device_link::DeviceLinkLogin;
 pub use environments::{
     AgentChangesInfo, EnvironmentDetailInfo, EnvironmentEditInput, EnvironmentInfo,
     EnvironmentSavedInfo, VariableInfo, VariableInput,

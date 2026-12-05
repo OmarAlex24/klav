@@ -247,6 +247,8 @@ pub(crate) enum Prompt<'a> {
     },
     /// Unlock the account of `email`.
     Unlock { email: &'a str },
+    /// Approve adding a new device with a QR code (ADR 0029).
+    DeviceLink,
     /// Approve an agent's request (`decide_approval`). `target` is the
     /// item's title, or `vault/project` without an item; `None` when this
     /// device does not have the item.
@@ -636,6 +638,8 @@ impl Prompt<'_> {
                     None => format!("{what} ({email})"),
                 };
             }
+            (Prompt::DeviceLink, Lang::En) => "add a new device to your account".into(),
+            (Prompt::DeviceLink, Lang::Es) => "añadir un dispositivo nuevo a tu cuenta".into(),
             (
                 Prompt::Request {
                     agent,
