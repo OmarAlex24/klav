@@ -144,6 +144,7 @@ struct AccountSheet: View {
         switch mode {
         case .signIn: return !secretKey.isEmpty
         case .signUp: return password == confirm && askingMode == nil && asksPassword
+        case .signInQr: return false
         }
     }
 
