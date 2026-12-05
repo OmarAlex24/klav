@@ -271,6 +271,13 @@ final class Installer: ObservableObject {
         !devExtension && waitingForStore.contains(browser) && !cliDevBrowsers.contains(browser)
             && !foreignDevManifests.contains { $0.browser == browser }
     }
+    /// A Chromium browser that gets Klav from the Chrome Web Store
+    /// (`BrowserNames.chromeWebStore`), with nothing to download or load
+    /// unpacked: the default. Not with «Development extension» on, which is
+    /// for the build loaded unpacked, nor while it waits for the store.
+    func installsFromStore(_ browser: String) -> Bool {
+        !BrowserNames.isFirefox(browser) && !devExtension && !waits(browser)
+    }
     /// Chromium browsers whose manifest lets in the development build
     /// through this app's host while «Development extension» is off:
     /// `klav extension install-host --dev` connected it from the command

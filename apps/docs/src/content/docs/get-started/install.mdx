@@ -12,7 +12,7 @@ This page says where to get each part of Klav, what each one needs, and how to s
 |---|---|---|
 | Mac app | macOS 15 or later, Apple silicon | A disk image: `https://klav.dev/download/mac` |
 | CLI (`klav`, with `klavd`) | macOS; Linux x86_64 with glibc 2.36 or later | On a Mac, with the Mac app. On Linux: `https://klav.dev/download/linux` |
-| Browser extension | Ardia, Dia, Chrome, Brave, Edge and Arc (Chromium 120 or later); Firefox 140 or later | For Chromium browsers, a zip you load by hand; for Firefox, an add-on file Mozilla signed. It isn't in the browser stores yet |
+| Browser extension | Ardia, Dia, Chrome, Brave, Edge and Arc (Chromium 120 or later); Firefox 140 or later | For Chromium browsers, the Chrome Web Store: `https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph`. For Firefox, an add-on file Mozilla signed; it isn't on addons.mozilla.org yet |
 | iPhone app | iOS 18 or later | A beta on TestFlight. It isn't in the App Store yet |
 
 <Aside type="note" title="Which downloads are out">
@@ -33,7 +33,7 @@ Open the disk image and drag Klav to the Applications folder, then open it from 
 
 1. **Background service.** Adds Klav to System Settings › General › Login Items & Extensions, so `klavd` starts when you log in. If macOS asks you to allow Klav there, the app opens that pane. macOS sometimes allows the service without starting it until you log in again: the app then starts `klavd` itself. If it still isn't running, the step says "Set up, but not running yet", with "Start now".
 2. **Command line.** Creates `/usr/local/bin/klav`, a link to the `klav` inside the app, so updates update it too. macOS asks for an administrator's password once. "Copy the command instead" gives you the command to run yourself. If there's another `klav` your terminal may run instead of the app's, the step names it and compares its build with the app's, read from its file without running it. For an older one installed with `cargo install`, it shows the `cargo uninstall` command to remove it (so the app's `klav` runs instead) and the command to update it in Terminal; the app never runs either.
-3. **Browsers.** Lists the supported browsers installed on this Mac (Ardia, Dia, Chrome, Brave, Arc, Edge, Chromium and Firefox) with checkboxes so you choose which ones to connect and install Klav's extension from the same card; leftover folders from browsers you uninstalled are kept out of the way. "Connect the browsers" writes one small file in each selected browser's folder so the extension can reach `klavd`. Firefox can connect now and install its signed add-on. Chromium browsers are connected for Klav's Chrome Web Store build; until that build is published, turn on "Development extension" below and download/load the unpacked folder (see [Browser extension](#browser-extension)).
+3. **Browsers.** Lists the supported browsers installed on this Mac (Ardia, Dia, Chrome, Brave, Arc, Edge, Chromium and Firefox) with checkboxes so you choose which ones to connect and install Klav's extension from the same card; leftover folders from browsers you uninstalled are kept out of the way. "Connect the browsers" writes one small file in each selected browser's folder so the extension can reach `klavd`. Chromium browsers are connected for Klav's Chrome Web Store build: each one not connected yet has "Install from Chrome Web Store", which opens Klav's listing in that browser, with nothing to download or load unpacked. Firefox has "Download add-on" for its signed add-on. "Development extension", under "Advanced options", is only for the build you load unpacked (see [The development extension](#the-development-extension)): with it on, the step offers "Download extension" and the Developer mode steps instead.
 4. **Account.** "Sign in" with your emergency kit, or "Create an account". See [Create an account](/get-started/create-an-account/).
 5. **Agents.** Installs Klav's skill in your agent clients' folders, so their agents know how to use Klav. It writes no MCP settings and registers no agent. "Not now" skips it.
 
@@ -122,11 +122,33 @@ It prints the file's name and `OK`. Put the name of your download in place of `k
 
 ## Browser extension
 
-The extension isn't in the Chrome Web Store or on addons.mozilla.org yet, so you install it by hand. Install the Mac app first or, on Linux, the [CLI download](#on-linux): the extension asks `klavd` for everything and holds no keys itself.
+In Chromium browsers, Klav comes from the Chrome Web Store and updates itself. In Firefox, you install an add-on file Mozilla signed. Install the Mac app first or, on Linux, the [CLI download](#on-linux): the extension asks `klavd` for everything and holds no keys itself.
 
 ### Ardia, Dia, Chrome, Brave, Edge and Arc
 
-1. Download `klav-extension-chromium.zip` from `https://klav.dev/download/extension/chromium` and unzip it into a folder of its own, such as `unzip klav-extension-chromium.zip -d ~/klav-extension` (on a Mac, "Download extension" in Settings › This Mac › Extension does this for you and reveals the folder). Keep the folder: the browser runs Klav from it.
+1. Open Klav in the Chrome Web Store, `https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph`, and choose "Add to Chrome" (each browser names its own). On a Mac, "Install from Chrome Web Store" in the Browsers step of "Set up this Mac" opens this page in the browser you chose. In Edge, allow extensions from other stores when it asks.
+2. Let the extension reach `klavd`. With the Mac app, select the browsers in the Browsers step of "Set up this Mac" (or Settings › This Mac) and choose "Connect the browsers". With the CLI:
+
+   ```sh
+   klav extension install-host
+   ```
+
+   The Chrome Web Store build's ID is built into `klav`, so it needs no `--dev` and no `--extension-id`.
+3. Restart the browser if Klav was already open.
+
+`klav extension install-host` prints the files it wrote, one line per browser. On a Mac, with only Chrome installed:
+
+```text
+Native messaging host: /Users/you/Library/Application Support/klav/native-host/klav-native-host (for KLAV_HOME /Users/you/Library/Application Support/klav)
+  chrome    /Users/you/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.klav.host.json
+Restart the browser if the extension was already open.
+```
+
+### The development extension
+
+The build you load unpacked is for working on Klav's extension, or for a browser that can't install from the Chrome Web Store. Most people don't need it.
+
+1. Download `klav-extension-chromium.zip` from `https://klav.dev/download/extension/chromium` and unzip it into a folder of its own, such as `unzip klav-extension-chromium.zip -d ~/klav-extension`. On a Mac, with "Development extension" on, "Download extension" in the Browsers step does this for you and reveals the folder. Keep the folder: the browser runs Klav from it.
 2. Open the browser's extensions page (`chrome://extensions`; in Edge, `edge://extensions`) and turn on Developer mode.
 3. Choose "Load unpacked" and pick the folder.
 4. Let the extension you loaded reach `klavd`:
@@ -135,22 +157,14 @@ The extension isn't in the Chrome Web Store or on addons.mozilla.org yet, so you
    klav extension install-host --dev
    ```
 
-   With the Mac app, turn on "Development extension" in the Browsers step of "Set up this Mac" (or Settings › This Mac) instead, select the browsers you want, and choose "Connect the browsers".
+   With the Mac app, turn on "Development extension" under "Advanced options" in the Browsers step of "Set up this Mac" (or Settings › This Mac) instead, select the browsers you want, and choose "Connect the browsers".
 
    If you ran the command and then open the Mac app, the Browsers step says which browsers let the development extension in. Before it connects the browsers again, it asks whether to keep it: "Keep it" turns on "Development extension", and "Remove it" shuts it out: it removes the app's manifests that let it into Chromium browsers and the host wrapper in Klav's folder, and any wrapper Klav writes again no longer lists the development extension's ID.
 5. Restart the browser.
 
 <Aside type="caution" title="What --dev allows">
-This build's ID comes from a public key in Klav's source code. With `--dev`, any unpacked extension that carries that key could talk to `klavd` too, not only Klav's. Klav allows it only when you ask, and it stays this way until Klav is [in the Chrome Web Store](/on-the-way/stores-and-hosted-server/#the-browser-extension-in-the-stores).
+This build's ID comes from a public key in Klav's source code. With `--dev`, any unpacked extension that carries that key could talk to `klavd` too, not only Klav's. Klav allows it only when you ask. The Chrome Web Store build doesn't need it.
 </Aside>
-
-`klav extension install-host --dev` prints the files it wrote, one line per browser. On a Mac, with only Chrome installed:
-
-```text
-Native messaging host: /Users/you/Library/Application Support/klav/native-host/klav-native-host (for KLAV_HOME /Users/you/Library/Application Support/klav)
-  chrome    /Users/you/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.klav.host.json
-Restart the browser if the extension was already open.
-```
 
 ### Firefox
 
@@ -164,11 +178,11 @@ The Firefox build is an add-on file (`.xpi`) that Mozilla signs without listing 
    klav extension install-host --browser firefox
    ```
 
-   If you also loaded the extension in a Chromium browser, run `klav extension install-host --dev` instead: it connects Firefox too. Each run rewrites the host, and a run without `--dev` shuts out the Chromium build; `klav extension host-status` then says that Chrome's host would refuse it.
+   Without `--browser`, `klav extension install-host` connects Firefox and your Chromium browsers together. If you also loaded [the development extension](#the-development-extension), run `klav extension install-host --dev` instead: each run rewrites the host, and a run without `--dev` shuts out the development build; `klav extension host-status` then says that Chrome's host would refuse it.
 
-   On Linux, if Firefox is a Snap, also name it: `klav extension install-host --dev --browser firefox --browser chrome` (list the browsers you use). Without `--browser`, `install-host` writes only for browsers whose folder exists, and a Snap Firefox doesn't create `~/.mozilla`.
+   On Linux, if Firefox is a Snap, also name it: `klav extension install-host --browser firefox --browser chrome` (list the browsers you use). Without `--browser`, `install-host` writes only for browsers whose folder exists, and a Snap Firefox doesn't create `~/.mozilla`.
 
-   With the Mac app, "Connect the browsers" does this. It passes `--dev` only while "Development extension" is on (the Browsers step of "Set up this Mac", "Advanced options"). If you connected the Chromium build with `--dev` from the CLI, the Browsers step says so and asks before it connects the browsers again: "Keep it" turns on "Development extension", and "Remove it" shuts that build out: afterwards the host Klav installed no longer lists its ID.
+   With the Mac app, "Connect the browsers" does this. It passes `--dev` only while "Development extension" is on (the Browsers step of "Set up this Mac", "Advanced options"). If you connected the development build with `--dev` from the CLI, the Browsers step says so and asks before it connects the browsers again: "Keep it" turns on "Development extension", and "Remove it" shuts that build out: afterwards the host Klav installed no longer lists its ID.
 4. Restart Firefox.
 
 On Linux, `install-host` writes only to the browsers' standard folders: `~/.config/google-chrome`, `~/.config/chromium`, `~/.config/BraveSoftware/Brave-Browser`, `~/.config/microsoft-edge`, `~/.config/ardia` and `~/.mozilla`. Klav hasn't been tested with a browser installed as a Snap or a Flatpak, which keeps its files in its own folder; Ubuntu installs Firefox as a Snap by default.
@@ -177,10 +191,9 @@ On Linux, `install-host` writes only to the browsers' standard folders: `~/.conf
 
 ### Updating the extension
 
-An extension installed by hand doesn't update itself. When a new release is out, download it again:
-
-- **Chromium browsers:** unzip it into the same folder (`unzip -o klav-extension-chromium.zip -d ~/klav-extension`), then choose Reload on Klav's card in the extensions page. The build's key keeps its ID, so `klavd` still lets it in.
-- **Firefox:** install the new `.xpi` the same way, with "Install Add-on From File…". It replaces the one you have, and keeps its ID.
+- **Chromium browsers:** the Chrome Web Store updates Klav for you.
+- **Firefox:** the add-on doesn't update itself. When a new release is out, install the new `.xpi` the same way, with "Install Add-on From File…". It replaces the one you have, and keeps its ID.
+- **The development extension:** download it again, unzip it into the same folder (`unzip -o klav-extension-chromium.zip -d ~/klav-extension`), then choose Reload on Klav's card in the extensions page. The build's key keeps its ID, so `klavd` still lets it in.
 
 ## iPhone app
 
@@ -227,7 +240,7 @@ pnpm install
 pnpm build
 ```
 
-`pnpm build` writes `apps/extension/dist/chromium` and `apps/extension/dist/firefox`. In Chromium browsers, load `apps/extension/dist/chromium` with "Load unpacked", as in [Browser extension](#browser-extension). Release Firefox installs only add-ons Mozilla signed, so a build of your own loads as a temporary add-on: open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on…" and pick `apps/extension/dist/firefox/manifest.json`. Firefox removes it when it closes.
+`pnpm build` writes `apps/extension/dist/chromium` and `apps/extension/dist/firefox`. In Chromium browsers, load `apps/extension/dist/chromium` with "Load unpacked", as in [The development extension](#the-development-extension). Release Firefox installs only add-ons Mozilla signed, so a build of your own loads as a temporary add-on: open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on…" and pick `apps/extension/dist/firefox/manifest.json`. Firefox removes it when it closes.
 
 ## Next
 

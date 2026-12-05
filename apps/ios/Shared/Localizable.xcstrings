@@ -8637,26 +8637,6 @@
         }
       }
     },
-    "Install Klav’s extension in each browser you chose. Until Klav is in the browser stores, download the folder here and load it in your browser.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instala la extensión de Klav en cada navegador que elegiste. Hasta que Klav esté en las tiendas, descarga la carpeta aquí y cárgala en tu navegador."
-          }
-        }
-      }
-    },
-    "Install Klav’s extension in each browser. Until it is in the stores, load it by hand: the page says how.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instala la extensión de Klav en cada navegador. Hasta que esté en las tiendas, cárgala a mano: la página explica cómo."
-          }
-        }
-      }
-    },
     "Install Klav’s skill in %@": {
       "localizations": {
         "es": {
@@ -8690,6 +8670,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Instalarla otra vez"
+          }
+        }
+      }
+    },
+    "Install from Chrome Web Store": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar desde Chrome Web Store"
           }
         }
       }

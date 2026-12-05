@@ -15,6 +15,8 @@ import { ASSETS } from "../../../scripts/release/kit.mjs";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "test-token-not-a-secret";
+/** Klav's listing in the Chrome Web Store (`STORE_CHROMIUM_IDS` in crates/klav-daemon/src/native.rs). */
+const CHROME_WEB_STORE = "https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph";
 
 // Every database lives here; removed after the suite, also when it fails.
 const dir = mkdtempSync(join(tmpdir(), "klav-web-test-"));
@@ -750,13 +752,14 @@ describe("downloads", () => {
     }
   });
 
-  test("switched off, the page links only to itself: no GitHub, no docs, no download", async () => {
+  test("switched off, the page links only to itself and Klav's Chrome Web Store listing: no GitHub, no docs, no download", async () => {
     // Links outside <script>, plus the ES catalog's inline links, which are escaped (href=\"…\").
     const links = (html) => [
       ...[...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]),
       ...[...html.matchAll(/href=\\"([^"\\]*)\\"/g)].map((m) => m[1]),
     ];
-    const self = (href) => href.startsWith("#") || ["/privacy", "/security", "/setup.md", "https://klav.dev/", "fonts/geist.woff2"].includes(href) || href.startsWith("data:image/svg+xml,");
+    // The Chrome Web Store listing is live, so it needs no switch.
+    const self = (href) => href.startsWith("#") || ["/privacy", "/security", "/setup.md", "https://klav.dev/", "fonts/geist.woff2", CHROME_WEB_STORE].includes(href) || href.startsWith("data:image/svg+xml,");
     const closed = await start(silent);
     const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
     try {
@@ -775,12 +778,35 @@ describe("downloads", () => {
           href,
         );
       }
-      for (const path of ["/download/mac", "/download/linux", "/download/extension/chromium", "/download/extension/firefox", "/download/iphone"]) {
+      for (const path of ["/download/mac", "/download/linux", "/download/extension/firefox", "/download/iphone"]) {
         assert.ok(on.includes(path), path);
       }
+      // Chromium browsers install from the store; the unpacked zip is for developers (the docs).
+      assert.equal(on.includes("/download/extension/chromium"), false);
     } finally {
       await closed.stop();
       await opened.stop();
+    }
+  });
+
+  test("Chromium browsers get Klav from the Chrome Web Store, whatever is open, never unpacked", async () => {
+    const html = readFileSync(join(WEB, "public", "index.html"), "utf8");
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const ES = new Function(`${script.slice(script.indexOf("const ES = {"), script.indexOf("const META"))}; return ES;`)();
+    const card = html.match(/<div class="dl-browser">[\s\S]*?<\/div>\s*<\/div>/)[0];
+    assert.match(card, /<h4 data-i18n="dl\.chrName">Chrome, Brave, Edge, Arc and Dia<\/h4>/);
+    assert.ok(card.includes(`<a class="btn" href="${CHROME_WEB_STORE}" data-i18n="dl.chrBtn">Install from Chrome Web Store</a>`), card);
+    assert.equal(ES["dl.chrBtn"], "Instalar desde Chrome Web Store");
+    assert.equal(/<!--\/?(open|closed):/.test(card), false, "no switch: the listing is live");
+    const spanish = Object.entries(ES).filter(([key]) => key.startsWith("dl.")).map(([, value]) => value).join("\n");
+    for (const stale of ["Load unpacked", "Developer mode", "chrome://extensions", "--dev", "Development extension", "isn’t in the browser stores", "Download for Chromium"]) {
+      assert.equal(html.includes(stale), false, stale);
+    }
+    for (const stale of ["Cargar descomprimida", "modo de desarrollador", "chrome://extensions", "--dev", "Extensión de desarrollo", "Todavía no está en las tiendas", "Descargar para Chromium"]) {
+      assert.equal(spanish.includes(stale), false, stale);
+    }
+    for (const open of [new Set(), new Set(OPENABLE)]) {
+      assert.ok(renderPage(html, open).includes(`href="${CHROME_WEB_STORE}"`), [...open].join(","));
     }
   });
 
@@ -899,18 +925,25 @@ describe("the security page and setup.md", () => {
       "klav proxy use klav",
       "https://klav.dev/download/mac",
       "https://klav.dev/download/linux",
+      CHROME_WEB_STORE,
     ]) {
       assert.ok(setup.includes(step), step);
+    }
+    for (const stale of ["Load unpacked", "Developer mode", "--dev", "klav-extension-chromium.zip", "/download/extension/chromium"]) {
+      assert.equal(setup.includes(stale), false, stale);
     }
     for (const source of ["1Password", "Bitwarden", "Chrome", "Brave", "Edge", "Firefox", "Safari", "Google Authenticator"]) {
       assert.ok(setup.includes(source), source);
     }
     assert.match(setup, /Never ask for a secret in the chat, and never accept one/);
     assert.match(setup, /Never open, read, print, upload or paste a password export file/);
-    // Every link stays on klav.dev, whatever is open; klav.example.com only names "your own server".
+    // Every link stays on klav.dev, whatever is open, or is Klav's live Chrome Web Store
+    // listing; klav.example.com only names "your own server".
     const urls = [...setup.matchAll(/https?:\/\/[^\s)>`]+/g)].map((m) => m[0]);
     assert.ok(urls.length > 0);
-    for (const url of urls) assert.match(url, /^https:\/\/(klav\.dev\/|klav\.example\.com$)/, url);
+    for (const url of urls) {
+      if (url !== CHROME_WEB_STORE) assert.match(url, /^https:\/\/(klav\.dev\/|klav\.example\.com$)/, url);
+    }
   });
 
   test("the landing page offers the setup prompt and links to both pages", () => {

@@ -333,7 +333,9 @@ struct SetupView: View {
                     connectHosts(replacingForeign: false)
                 }
             }
-            if needsChromiumInstall || (!chromiumChosen.isEmpty && installer.unpackedExtensionURL != nil) {
+            // The build loaded unpacked, only with «Development extension»
+            // on: by default each Chromium row installs from the Chrome Web Store.
+            if installer.devExtension && (needsChromiumInstall || (!chromiumChosen.isEmpty && installer.unpackedExtensionURL != nil)) {
                 Rule().padding(.vertical, 4)
                 chromiumExtensionBlock(chromiumChosen)
             }
@@ -401,7 +403,10 @@ struct SetupView: View {
                     }
                     .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
                 }
-            } else {
+            } else if installer.installsFromStore(id) {
+                Button("Install from Chrome Web Store") { openChromeWebStore(in: id) }
+                    .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+            } else if installer.devExtension {
                 let page = BrowserNames.extensionsPage(for: id)
                 Button(String(localized: "Copy \(page)")) {
                     model.copy(page, what: String(localized: "Copied \(page)"))
@@ -578,6 +583,17 @@ struct SetupView: View {
         }
     }
 
+    /// Klav's Chrome Web Store listing, in the browser of that row, or in
+    /// the default browser when macOS doesn't find that one.
+    private func openChromeWebStore(in id: String) {
+        guard let appURL = BrowserNames.appURL(for: id) else {
+            NSWorkspace.shared.open(BrowserNames.chromeWebStore)
+            return
+        }
+        NSWorkspace.shared.open([BrowserNames.chromeWebStore], withApplicationAt: appURL,
+                                configuration: NSWorkspace.OpenConfiguration())
+    }
+
     private func openBrowserForExtension(id: String, appURL: URL) {
         let page = BrowserNames.extensionsPage(for: id)
         model.copy(page, what: String(localized: "Copied \(page) — paste it in \(BrowserNames.name(id))"))
@@ -696,10 +712,14 @@ struct Status: View {
 /// The CLI's browser names, as people know them, and how the extension
 /// names itself to `klavd` (`navigator.userAgentData` brands).
 enum BrowserNames {
-    /// The public install guide's «Browser extension» section
+    /// The public install guide's «The development extension» section
     /// (`apps/docs/src/content/docs/get-started/install.mdx`).
-    static let extensionPage = URL(string: "https://docs.klav.dev/get-started/install/#browser-extension")!
-    /// The Chromium extension zip published with each release.
+    static let extensionPage = URL(string: "https://docs.klav.dev/get-started/install/#the-development-extension")!
+    /// Klav's listing in the Chrome Web Store: the build whose ID is in
+    /// `STORE_CHROMIUM_IDS`, for every Chromium browser.
+    static let chromeWebStore = URL(string: "https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph")!
+    /// The Chromium development build's zip (loaded unpacked) published
+    /// with each release.
     static let chromiumExtensionDownload = URL(string: "https://klav.dev/download/extension/chromium")!
     /// The signed Firefox add-on (`.xpi`).
     static let firefoxExtensionDownload = URL(string: "https://klav.dev/download/extension/firefox")!

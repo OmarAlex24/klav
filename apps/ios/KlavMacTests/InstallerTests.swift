@@ -180,6 +180,40 @@ final class InstallerTests: XCTestCase {
         XCTAssertFalse(again.hostsToConnect)
     }
 
+    /// Klav is in the Chrome Web Store: by default a Chromium browser connects
+    /// the store build and installs Klav from its listing, with nothing to
+    /// download or load unpacked. «Development extension» brings back the
+    /// unpacked build's steps, and Firefox keeps its signed add-on.
+    func testByDefaultChromiumInstallsFromTheChromeWebStore() async throws {
+        XCTAssertEqual(BrowserNames.chromeWebStore.absoluteString,
+                       "https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph")
+        XCTAssertEqual(BrowserNames.chromeWebStore.lastPathComponent, storeID, "the listing is the build klavd lets in")
+        let installer = try installer()
+        _ = try mkdir("\(support)/Google/Chrome")
+        _ = try mkdir("\(support)/Mozilla")
+
+        await installer.installHosts()
+        XCTAssertNil(installer.problems[.hosts])
+        XCTAssertTrue(installer.hostsReady, "\(installer.manifests)")
+        XCTAssertNil(installer.unpackedExtensionURL, "nothing downloaded")
+        XCTAssertTrue(installer.installsFromStore("chrome"))
+        XCTAssertTrue(installer.installsFromStore("edge"))
+        XCTAssertFalse(installer.installsFromStore("firefox"), "Firefox keeps its signed add-on")
+
+        await installer.setDevExtension(true)
+        XCTAssertFalse(installer.installsFromStore("chrome"), "the development extension is loaded unpacked")
+    }
+
+    /// A Chromium browser an older `klav` left waiting for the store keeps
+    /// its own way: «Development extension», not the store's button.
+    func testABrowserWaitingForTheStoreDoesNotOfferIt() throws {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        defaults.set([build: ["chrome"]], forKey: "browsersWaitingForStore")
+        let installer = try installer()
+        XCTAssertTrue(installer.waits("chrome"))
+        XCTAssertFalse(installer.installsFromStore("chrome"))
+    }
+
     func testOnlyChromiumBrowsersConnectTheStoreBuild() async throws {
         let installer = try installer()
         _ = try mkdir("\(support)/Google/Chrome")

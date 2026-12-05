@@ -514,7 +514,7 @@ la página no se mezcla antes.
 | Un agente que además controla la página con scripts o DevTools puede leer el campo ya relleno | [modelo-de-amenazas.md](modelo-de-amenazas.md) T102; [extension.md](extension.md) §8 («Lo que Klav no puede evitar») |
 | Descargas: la app de Mac pide macOS 15 y Apple silicon, se actualiza sola y «Configurar este Mac» instala la CLI y `klavd` y conecta los navegadores | [macos.md](macos.md) §3 y §6 (Sparkle); [releasing.md](releasing.md) §1 |
 | Descargas: la CLI de Linux trae `klav`, `klavd` y `klav-native-host`, x86_64, y pide glibc 2.36 o posterior (Debian 12, Ubuntu 23.04 y posteriores; no Ubuntu 22.04); `ldd --version` dice cuál hay. En Linux no hay app: `klav unlock` arranca `klavd` y pide la contraseña maestra | [releasing.md](releasing.md) §1, §6 y §8 (decisión de Omar del 2026-11-13); [klavd.md](klavd.md) (Touch ID es solo de macOS); la imagen `rust:1.98.1-slim-bookworm` del `Dockerfile` (Debian 12, glibc 2.36) |
-| Descargas: la extensión se instala a mano; en Chromium, como versión preliminar, con la compilación con llave y `--dev` (o «Extensión de desarrollo»), con su riesgo: cualquier extensión sin empaquetar que lleve la llave pública del repositorio llega a `klavd` (`default_allowed` en `crates/klav-daemon/src/native.rs` no la incluye, y `--dev` la añade); en Firefox, el `.xpi` que firmó Mozilla, desde «Instalar complemento desde archivo…», que se queda instalado pero no se actualiza solo. Mientras Mozilla no lo firme, Firefox dice «Próximamente» | [releasing.md](releasing.md) §3 y §8; [extension.md](extension.md) §3; [modelo-de-amenazas.md](modelo-de-amenazas.md) T64 y T122; las páginas de Mozilla citadas en releasing.md §3 |
+| Descargas: en Chromium, la extensión se instala desde la Chrome Web Store («Install from Chrome Web Store», un enlace directo a `https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph`, sin interruptor porque ya está publicada) y se conecta con `klav extension install-host` sin `--dev`, porque su ID está en `STORE_CHROMIUM_IDS`; la página ya no ofrece el zip sin empaquetar ni la «Extensión de desarrollo», que siguen en los docs para quien desarrolla; en Firefox, el `.xpi` que firmó Mozilla, desde «Instalar complemento desde archivo…», que se queda instalado pero no se actualiza solo. Mientras Mozilla no lo firme, Firefox dice «Próximamente» | [releasing.md](releasing.md) §3 y §8; [extension.md](extension.md) §3; [modelo-de-amenazas.md](modelo-de-amenazas.md) T64 y T122; las páginas de Mozilla citadas en releasing.md §3 |
 | Descargas: la extensión necesita la app de Mac o, en Linux, la línea de comandos | `klavd` y `klav-native-host` vienen en los dos ([releasing.md](releasing.md) §1) |
 | Descargas: el iPhone pide iOS 18, entra a una cuenta creada en la Mac o con la CLI, y sale por una beta pública de TestFlight | [ios.md](ios.md); [publicar-ios.md](publicar-ios.md) |
 | Descargas: el servidor propio con `docker compose up`, SQLite o Postgres, detrás de tu TLS; el nuestro, gratis durante su beta con invitación | [self-hosting.md](self-hosting.md); la beta, [ADR 0048](decisiones/0048-invite-beta-and-distribution.md) §4 y Q1 |
@@ -561,8 +561,8 @@ siendo la de los docs.
 - **Servicios desplegados** (ADR [0038](decisiones/0038-deployed-services.md)):
   la app guarda un ID de servicio y no sus secretos, y Klav detecta una
   instancia clonada.
-- **Las tiendas:** la extensión en la Chrome Web Store y en
-  addons.mozilla.org, y la app de iPhone en la App Store.
+- **Las tiendas:** la extensión de Firefox en addons.mozilla.org y la app
+  de iPhone en la App Store. La de Chromium ya está en la Chrome Web Store.
 - **El servidor de Klav abierto a todos:** el registro en `api.klav.dev` sin
   invitación y el plan de 20 USD al año, cuando termine la beta (ADR
   [0010](decisiones/0010-decisiones-fase-3-y-plan-alojado.md); el precio,
