@@ -17,6 +17,20 @@ If your account lives on your own server, give its address on the new device too
 
 ## On a Mac, with the Mac app
 
+With a device that is already signed in, such as your iPhone:
+
+<Steps>
+
+1. In "Set up this Mac", go to the Account step and choose "Sign in with another device". The Mac shows a QR code, its `KD1-…` text and six words. For your own server, choose "Use my own server" first and type its address.
+2. On the iPhone, open Klav, then Settings, and choose "Add a device". Scan the Mac's code, check that the six words match, and choose "They match: approve". The iPhone asks for Face ID or your master password.
+3. On the Mac, check that the email and the server are yours ("Not me" if they aren't), type your master password and choose "Sign in".
+
+</Steps>
+
+If the device that is already signed in can't scan, choose "Paste a code" on the Mac and paste the text that device shows under "Add a device" › "Show a code" (or `klav device add --show` in the CLI).
+
+With your emergency kit instead:
+
 <Steps>
 
 1. In "Set up this Mac", go to the Account step and choose "Sign in".
@@ -29,14 +43,29 @@ The master password and the Secret Key stay on this Mac. The extension and the C
 
 ## On the iPhone
 
+With a device that is already signed in:
+
 <Steps>
 
-1. Open Klav. "Sign in on this iPhone" asks for your email, your master password, your Secret Key and a name for this iPhone.
+1. Open Klav and choose "Sign in with another device". The iPhone shows a QR code and six words. For your own server, choose "Use my own server" first.
+2. On the other device, choose "Add a device" and scan the code: Settings in the iPhone app, Settings › Account › "Add a device…" › "Paste a code" on the Mac (with the iPhone's `KD1-…` text), or `klav device add KD1-…` in the CLI. Check that the six words match and approve.
+3. If the other device is a Mac, it can show the code instead: there, choose "Add a device…" › "Show a code", and on the iPhone choose "Scan a code".
+4. On the iPhone, check the email and the server, type your master password and choose "Sign in".
+
+</Steps>
+
+With your emergency kit instead:
+
+<Steps>
+
+1. Open Klav. Under "Or with your emergency kit", type your email, your master password, your Secret Key and a name for this iPhone.
 2. For your own server, choose "Use my own server" and type its address.
 3. Choose "Sign in".
 4. Turn on AutoFill when the app shows you how: in the iPhone's Settings, open General, then AutoFill & Passwords, and turn on Klav.
 
 </Steps>
+
+Before approving a device, the device that is already signed in says whether the new one is on another network and whether it is waiting for the code. Only approve a device that is in front of you: if someone asked you to scan or paste a code, cancel.
 
 ## With the CLI
 
@@ -99,7 +128,7 @@ klav login --code KD1-…
 
 After the package arrives, the new device shows the account email and server it received. Check that they are yours before typing the master password. Klav then signs in with the link and verifies the account signature of the package; if that signature does not verify, the new device signs out and deregisters itself.
 
-`klav device ls` lists your devices. A device added this way is marked "added with a code from" the device that approved it.
+`klav device ls` lists your devices, and so do Settings › Devices on the iPhone and Settings › Account on the Mac. A device added this way is marked "added with a code from" the device that approved it.
 
 ## Removing a device
 

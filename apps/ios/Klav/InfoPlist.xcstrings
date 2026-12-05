@@ -34,13 +34,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Klav uses the camera only to read Google Authenticator’s QR codes when you import them."
+            "value" : "Klav uses the camera only to read QR codes: Google Authenticator’s when you import them, and another device’s when you add it to your account."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Klav usa la cámara solo para leer los QR de Google Authenticator cuando los importas."
+            "value" : "Klav usa la cámara solo para leer códigos QR: los de Google Authenticator cuando los importas y el de otro dispositivo cuando lo añades a tu cuenta."
           }
         }
       }

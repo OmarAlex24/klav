@@ -664,44 +664,8 @@ struct AgentReviewView<Model: RequestsModel>: View {
         .task { await loadProjects() }
     }
 
-    /// The six words, numbered: two columns, three rows, a line between
-    /// them and the cross corners.
     private var words: some View {
-        let list = agent.pairingWords.split(separator: " ").map(String.init)
-        let rows = stride(from: 0, to: list.count, by: 2).map { Array(list.enumerated())[$0..<min($0 + 2, list.count)] }
-        return VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
-                if r > 0 { Rule() }
-                HStack(spacing: 0) {
-                    ForEach(Array(row), id: \.offset) { index, word in
-                        if index % 2 == 1 { Rectangle().fill(Palette.linea).frame(width: 1) }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: "\(index + 1)")
-                                .font(.ui(11, relativeTo: .caption2))
-                                .foregroundStyle(Palette.gris)
-                            Text(word)
-                                .font(.pixel(21, relativeTo: .title2))
-                                .foregroundStyle(Palette.tinta)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
-        .crossCorners()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(String(localized: "Words: \(spoken(list))"))
-    }
-
-    /// "1, alfa; 2, bravo; …" for VoiceOver.
-    private func spoken(_ list: [String]) -> String {
-        list.enumerated().map { "\($0.offset + 1), \($0.element)" }.joined(separator: "; ")
+        WordsCard(words: agent.pairingWords)
     }
 
     @ViewBuilder

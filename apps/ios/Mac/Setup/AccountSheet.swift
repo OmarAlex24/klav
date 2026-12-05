@@ -5,8 +5,12 @@ import SwiftUI
 /// account is made in this process with `KlavCore`, which then locks; the
 /// app asks `klavd` to unlock with the same password, so `klavd` is the
 /// only one that keeps the vault open.
-protocol AccountMaker: Sendable {
+protocol AccountMaker: DeviceLinkJoiner {
     func signIn(server: String, email: String, password: String, secretKey: String, deviceName: String) throws
+    /// Signs in with a device link's package and the master password (ADR
+    /// 0029 §2): the received Secret Key never leaves `link`, which is used
+    /// up either way. Blocks.
+    func finishDeviceLink(_ link: any DeviceLinkLoginProtocol, password: String, deviceName: String) throws
     /// Returns the emergency kit as text (it holds the Secret Key). `invite`
     /// goes only to a server in `invite` mode (ADR 0048 §2).
     func signUp(server: String, email: String, password: String, deviceName: String, invite: String?) throws -> String
@@ -38,6 +42,23 @@ struct LiveAccounts: AccountMaker {
                                invite: invite)
     }
 
+    func startDeviceLink(server: String) throws -> any DeviceLinkLoginProtocol {
+        try KlavCore(homeDir: homeDir).startDeviceLinkLogin(server: server)
+    }
+
+    func submitDeviceLink(code: String, deviceName: String) throws -> any DeviceLinkLoginProtocol {
+        try KlavCore(homeDir: homeDir).submitDeviceLinkCode(qrText: code, deviceName: deviceName)
+    }
+
+    func finishDeviceLink(_ link: any DeviceLinkLoginProtocol, password: String, deviceName: String) throws {
+        guard let link = link as? DeviceLinkLogin else {
+            throw KlavError.Invalid(message: "this device link did not start here")
+        }
+        let core = try KlavCore(homeDir: homeDir)
+        defer { core.lock() }
+        _ = try core.finishDeviceLinkLogin(link: link, password: password, deviceName: deviceName, keystore: nil)
+    }
+
     func mode(of server: String) throws -> RegistrationMode {
         try registrationMode(server: server)
     }
@@ -53,7 +74,9 @@ struct LiveAccounts: AccountMaker {
 
 struct AccountSheet: View {
     enum Mode: String, Identifiable {
-        case signIn, signUp
+        /// `signInQr`: «Sign in with another device» (ADR 0029 §9), this
+        /// Mac's code first (mode A).
+        case signIn, signUp, signInQr
         var id: String { rawValue }
     }
 
@@ -130,7 +153,10 @@ struct AccountSheet: View {
 
     var body: some View {
         Group {
-            if let kit {
+            if mode == .signInQr {
+                MacSignInWithDevice(accounts: model.accounts, initialServer: server, ownServer: ownServer,
+                                    deviceName: deviceName)
+            } else if let kit {
                 KitView(text: kit) { self.kit = nil; dismiss() }
             } else {
                 form

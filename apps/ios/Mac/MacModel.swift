@@ -275,6 +275,8 @@ enum PromptHost: Equatable {
     case issuerSheet
     /// «Revoke…» on one of Sentinel's credentials.
     case revokeCredentialSheet
+    /// «Add a device…» in Settings › Account (ADR 0029 §9).
+    case addDeviceSheet
 }
 
 /// Resumes a value's caller once, whether the password window answers or
@@ -605,10 +607,48 @@ final class MacModel: ObservableObject, RequestsModel {
             _ = try engine.unlock(password: password, shown: nil)
             return kit
         }.value
+        signedInHere(server: server, stepDecided: stepDecided)
+        return kit
+    }
+
+    /// Signs in with a device link's package (ADR 0029 §2) in this process,
+    /// as `makeAccount` does with the emergency kit, then has `klavd` open
+    /// the vault. The link is used up either way.
+    func finishDeviceLink(_ link: any DeviceLinkLoginProtocol, server: String, password: String,
+                          deviceName: String, stepDecided: Bool? = nil) async throws {
+        let stepDecided = stepDecided ?? AgentsStep.decided
+        let accounts = accounts, engine = engine
+        try await Task.detached(priority: .userInitiated) {
+            try accounts.finishDeviceLink(link, password: password, deviceName: deviceName)
+            _ = try engine.unlock(password: password, shown: nil)
+        }.value
+        signedInHere(server: server, stepDecided: stepDecided)
+    }
+
+    /// Signed in from this app: the «Agents» step comes next unless the
+    /// person already decided it (E2.3).
+    private func signedInHere(server: String, stepDecided: Bool) {
         serverUrl = server
         if !stepDecided { agentsStepPending = true }
         refresh()
-        return kit
+    }
+
+    /// Approves a new device after the person compared the words (ADR 0029
+    /// §7): `klavd` checks them again and asks for Touch ID; where it
+    /// can't, the master password shows over «Add a device…». `done` runs
+    /// once it is approved.
+    func approveDeviceLink(_ review: DeviceLinkReview, done: @escaping @MainActor () -> Void) async throws {
+        guard let words = review.words else { return }
+        let qr = review.qrText
+        try await withPresence(String(localized: "Add a device to your account"), host: .addDeviceSheet) { engine, password in
+            if let password {
+                try engine.approveDeviceLinkWithPassword(qrText: qr, words: words, password: password)
+            } else {
+                try engine.approveDeviceLink(qrText: qr, words: words)
+            }
+        } done: {
+            done()
+        }
     }
 
     /// How `server` takes new accounts (ADR 0048 §1.2), off the main
@@ -1311,14 +1351,14 @@ final class MacModel: ObservableObject, RequestsModel {
     /// action runs from the sheet. Once the prompt is withdrawn (Klav
     /// locked, the account was deleted, another prompt took its place),
     /// its action throws `CancellationError` instead of running.
-    func withPresence(_ reason: String,
+    func withPresence(_ reason: String, host: PromptHost? = nil,
                       _ action: @escaping @Sendable (MacEngine, String?) throws -> Void,
                       done: @escaping @MainActor () -> Void) async throws {
         do {
             try await run { try action($0, nil) }
         } catch let error as KlavError where error.wantsPassword {
             let id = UUID()
-            passwordPrompt = PasswordPrompt(id: id, reason: reason) { [weak self] password in
+            passwordPrompt = PasswordPrompt(id: id, reason: reason, host: host) { [weak self] password in
                 guard let self else { return }
                 guard self.passwordPrompt?.id == id else { throw CancellationError() }
                 try await self.run { try action($0, password) }
@@ -1879,3 +1919,13 @@ extension MacModel: FixOffering {
     }
 }
 
+
+// MARK: - Adding a device with a QR code (ADR 0029)
+
+extension MacModel: DeviceLinkHost {
+    func deviceLink<T: Sendable>(_ body: @escaping @Sendable (any VaultEngine) throws -> T) async throws -> T {
+        try await run { try body($0) }
+    }
+
+    func deviceLinkProblem(_ error: Error) -> String { describe(error) }
+}

@@ -261,7 +261,10 @@ Omar lo aceptó el 2026-11-05. Depende del ADR 0028 para el servidor del modo A 
 - [x] `klav-core`: oferta, paquete HPKE, palabras y firma, con los vectores en `docs/vectores/dispositivo.json`
 - [x] Servidor: huecos de un solo uso con caducidad, las rutas `/v1/links`, `device.linked` en la bitácora y el aviso `device`
 - [x] CLI: `klav login --qr`, `klav login --code` y `klav device add` (con `qrcode`, aprobada)
-- [ ] iOS: mostrar y escanear en «Inicia sesión» y en Ajustes › Dispositivos, con la aprobación ligada a la llave de Klav
+- [x] iOS: mostrar y escanear en «Inicia sesión» y en Ajustes › Dispositivos, con la aprobación ligada a la llave de Klav (Face ID que abre la llave del Secure Enclave, o la contraseña maestra), la procedencia «Añadido con un código desde…» y el aviso `device` que abre la lista ([ios.md](ios.md) §2)
+- [x] Mac: «Iniciar sesión con otro dispositivo» en «Configurar este Mac» (modo A por defecto, «Pegar un código») y «Añadir un dispositivo…» en Ajustes › Cuenta (mostrar o pegar), con Touch ID por `klavd` o la contraseña maestra ([macos.md](macos.md) §3). La compilación, `KlavTests`, `KlavMacTests` y las capturas se corren en el Mac de Omar antes de marcar el PR como listo
+- [ ] Revocar un dispositivo desde las apps (el «No fui yo» del §7): hace falta un método en `klav-ffi` y `klavd`; hoy el aviso abre la lista con el dispositivo nuevo marcado
+- [ ] Mac: el aviso local de un dispositivo nuevo (§7)
 - [x] **Prueba de punta a punta:** los flujos completos de los modos A y B contra el servidor real, con provenance en `device ls`, una `pk_N` cambiada por el servidor que no pasa las palabras, un QR fotografiado que no recoge el paquete, un paquete repetido que se rechaza y una firma §5.3 inválida que cierra y da de baja el dispositivo nuevo (`crates/klav-client/tests/device_link.rs`)
 
 ### Entornos por repositorio (aceptado, ADR [0032](decisiones/0032-entornos-por-repositorio.md))

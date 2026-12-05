@@ -230,6 +230,33 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// Tests: every value of an environment handed out, by reference.
     private(set) var variableReads: [String] = []
 
+    /// The account's devices (ADR 0029): approving a code adds one.
+    private var sampleDevices: [DeviceInfo] = SampleDeviceLinks.devices(now: SampleEngine.now)
+    /// Reads of this Mac's code (mode B) until the new device offers its
+    /// key: `-KlavSampleDeviceOffer YES` at once, `NO` never; without it,
+    /// the third read, and never under `-KlavSheet addDevice` (its
+    /// screenshot is the code). Tests set it.
+    var deviceOfferAfterPolls: Int = {
+        switch UserDefaults.standard.string(forKey: "KlavSampleDeviceOffer") {
+        case "YES": return 1
+        case "NO": return .max
+        default: return UserDefaults.standard.string(forKey: "KlavSheet") == "addDevice" ? .max : 3
+        }
+    }()
+    private var deviceOfferPolls = 0
+    /// The new device of a mode-B code is on another network (tests).
+    var deviceOfferOtherNetwork = false
+    /// Seconds until the sample approves this Mac's own code on the welcome
+    /// screen (mode A) or the words of a code it read (mode B): 6, or 1
+    /// with `-KlavSampleDeviceOffer YES`; never under `-KlavSheet
+    /// signInQr`, whose screenshot is the code. Tests set it.
+    var deviceLinkApprovedAfter: TimeInterval? = {
+        if UserDefaults.standard.string(forKey: "KlavSampleDeviceOffer") == "YES" { return 1 }
+        return UserDefaults.standard.string(forKey: "KlavSheet") == "signInQr" ? nil : 6
+    }()
+    /// Tests: every code approved, normalized, in order.
+    private(set) var deviceLinkApprovals: [String] = []
+
     /// Without arguments, from the launch arguments.
     init(locked: Bool? = nil, touchID: Bool? = nil, signedOut: Bool? = nil, deletion: String? = nil,
          keysLeft: Bool? = nil) {
@@ -2480,6 +2507,37 @@ struct SampleAccounts: AccountMaker {
     /// The sample renders the hosted architecture: Klav Cloud Sync.
     func currentServer() -> String? { "https://api.klav.dev" }
 
+    /// «Sign in with another device» (ADR 0029): this Mac's made-up code.
+    func startDeviceLink(server: String) throws -> any DeviceLinkLoginProtocol {
+        SampleDeviceLink(code: SampleDeviceLinks.modeA, read: false, approvedAfter: engine.deviceLinkApprovedAfter)
+    }
+
+    /// The other device's code (mode B). A new device's code is the other
+    /// direction, as in `klav-client`.
+    func submitDeviceLink(code: String, deviceName: String) throws -> any DeviceLinkLoginProtocol {
+        let normalized = SampleDeviceLinks.normalized(code)
+        guard normalized.hasPrefix("KD1"), normalized.count > 20 else {
+            throw KlavError.Invalid(message: "malformed data: device link offer is not base32")
+        }
+        if [SampleDeviceLinks.modeA, SampleDeviceLinks.otherNetwork, SampleDeviceLinks.stale]
+            .map(SampleDeviceLinks.normalized).contains(normalized) {
+            throw KlavError.Invalid(message: "this code is for the other direction: scan or paste the code shown by the signed-in device")
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        return SampleDeviceLink(code: code, read: true, approvedAfter: engine.deviceLinkApprovedAfter)
+    }
+
+    /// The package is used up first, as in `klav-ffi`; then the sample's
+    /// password, `sample`.
+    func finishDeviceLink(_ link: any DeviceLinkLoginProtocol, password: String, deviceName: String) throws {
+        guard let link = link as? SampleDeviceLink, link.consume() else {
+            throw KlavError.Invalid(message: "the device-link package has not arrived")
+        }
+        Thread.sleep(forTimeInterval: 0.4)
+        guard password == "sample" else { throw KlavError.WrongCredentials }
+        engine.signedIn()
+    }
+
     func signIn(server: String, email: String, password: String, secretKey: String, deviceName: String) throws {
         guard password == "sample" else { throw KlavError.WrongCredentials }
         engine.signedIn()
@@ -3406,6 +3464,184 @@ enum DatabaseRequestSamples {
                                                 exists: true, protected: true),
                  now: now),
         ]
+    }
+}
+// MARK: - Adding a device with a QR code (ADR 0029)
+
+extension SampleEngine {
+    func devices() throws -> [DeviceInfo] { try locked { sampleDevices } }
+
+    /// A new device's code: `SampleDeviceLinks.otherNetwork` says it is on
+    /// another network and `.stale` that nobody waits on it; this Mac's
+    /// own code is the other direction.
+    func inspectDeviceLink(qrText: String) throws -> DeviceLinkPreviewInfo {
+        try locked {
+            let code = SampleDeviceLinks.normalized(qrText)
+            guard code.hasPrefix("KD1"), code.count > 20 else {
+                throw KlavError.Invalid(message: "malformed data: device link offer is not base32")
+            }
+            if code == SampleDeviceLinks.normalized(SampleDeviceLinks.slot) {
+                throw KlavError.Invalid(message: "this code is shown by a signed-in device; scan it on the new device instead")
+            }
+            return DeviceLinkPreviewInfo(linkId: "sample-a", words: SampleDeviceLinks.wordsA,
+                                         waiting: code != SampleDeviceLinks.normalized(SampleDeviceLinks.stale),
+                                         sameNetwork: code != SampleDeviceLinks.normalized(SampleDeviceLinks.otherNetwork),
+                                         expiresAtMs: Self.now + 4 * 60_000 + 30_000)
+        }
+    }
+
+    func openDeviceLink() throws -> DeviceLinkSlotInfo {
+        try locked {
+            deviceOfferPolls = 0
+            return DeviceLinkSlotInfo(linkId: "sample-b", qrText: SampleDeviceLinks.slot,
+                                      text: SampleDeviceLinks.grouped(SampleDeviceLinks.slot),
+                                      expiresAtMs: Self.now + 5 * 60_000)
+        }
+    }
+
+    func pollDeviceLink(qrText: String) throws -> DeviceLinkOfferStateInfo {
+        try locked {
+            deviceOfferPolls += 1
+            let ready = deviceOfferPolls >= deviceOfferAfterPolls
+            return DeviceLinkOfferStateInfo(ready: ready, deviceName: ready ? "iPhone de Ana" : nil,
+                                            deviceKind: ready ? "ios" : nil,
+                                            words: ready ? SampleDeviceLinks.wordsB : nil,
+                                            sameNetwork: ready ? !deviceOfferOtherNetwork : nil, waiting: ready,
+                                            expiresAtMs: Self.now + 4 * 60_000)
+        }
+    }
+
+    /// As klavd: the words again first, then Touch ID, or the sample's
+    /// password (`sample`) where there is none.
+    func approveDeviceLink(qrText: String, words: String) throws {
+        try approveDeviceLinkWithPassword(qrText: qrText, words: words, password: nil)
+    }
+
+    func approveDeviceLinkWithPassword(qrText: String, words: String, password: String?) throws {
+        let code = SampleDeviceLinks.normalized(qrText)
+        let shown = code == SampleDeviceLinks.normalized(SampleDeviceLinks.slot)
+        try locked {
+            guard words == (shown ? SampleDeviceLinks.wordsB : SampleDeviceLinks.wordsA) else {
+                throw KlavError.Security(message: "the device-link words changed; nothing was approved")
+            }
+        }
+        try presence(true, password)
+        try locked {
+            deviceLinkApprovals.append(code)
+            let now = Self.now
+            sampleDevices.append(DeviceInfo(id: "d-new-\(deviceLinkApprovals.count)",
+                                            name: shown ? "iPhone de Ana" : "klav on build-02",
+                                            kind: shown ? "ios" : "cli", createdAt: now, lastSeenAt: now,
+                                            revokedAt: nil, thisDevice: false, addedFromDeviceId: "d-mac",
+                                            addedFromDeviceName: SampleDeviceLinks.thisMac))
+        }
+    }
+}
+
+/// The sample's codes, words and devices (ADR 0029). Made-up `KD1-…` text
+/// in the real shape: nothing here opens anything.
+enum SampleDeviceLinks {
+    static let thisMac = "Ana’s MacBook Air"
+    /// A new device's code (mode A), waiting on the same network.
+    static let modeA = "KD1-AEEEDDATLCM5RG2JC2BO2WDENICPSCA23BY2MOONLEK7672U5KNYU26WXIZXF6RLHBX4Q2FMZKXZBBRSROWGYTCHQPADRUI"
+    /// One on another network.
+    static let otherNetwork = "KD1-AEEEC2PVZF4IIJGAJ3AUZFVVUV4GLUU63HDOKGN36DRV5WZDIMTLAV6NCGGWKKLKUCTW252I56PKQJ2SX3P5RMXZ66RLXOY"
+    /// One nobody waits on: old, or photographed.
+    static let stale = "KD1-AEEED55MGSVUOA7YYECWN3DK5GGCE3ZGJLVAF5O73YGLSCWCUVHB4APQUCCOCDXSBGB4GARGFS3XEXR3CAD3WMKBP4CSAMI"
+    /// The code this Mac shows (mode B).
+    static let slot = "KD1-AEEEEHF5FLMARJOIMDOTSMZUULPOBCB66FKTVYOTYMAJ6HOLWSJEAUB3V5VMR6AO4RJGSS4T4IUUS2FMDVXQ2YDJP7E6KBVIKM"
+    static let wordsA = "anchor gravel tundra mosaic pelican sprout"
+    static let wordsB = "lantern quarry velvet orbit thimble cascade"
+
+    /// Hyphens, spaces and case don't matter (ADR 0029 §6).
+    static func normalized(_ text: String) -> String {
+        text.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+    }
+
+    /// `KD1-` and the rest in groups of four, as the copyable text.
+    static func grouped(_ qrText: String) -> String {
+        let body = Array(normalized(qrText).dropFirst(3))
+        let groups = stride(from: 0, to: body.count, by: 4).map { String(body[$0..<min($0 + 4, body.count)]) }
+        return "KD1-" + groups.joined(separator: "-")
+    }
+
+    static func devices(now: Int64) -> [DeviceInfo] {
+        let day: Int64 = 86_400_000
+        return [
+            DeviceInfo(id: "d-mac", name: thisMac, kind: "macos", createdAt: now - 41 * day, lastSeenAt: now,
+                       revokedAt: nil, thisDevice: true, addedFromDeviceId: nil, addedFromDeviceName: nil),
+            DeviceInfo(id: "d-iphone", name: "iPhone de Ana", kind: "ios", createdAt: now - 12 * day,
+                       lastSeenAt: now - 3_600_000, revokedAt: nil, thisDevice: false,
+                       addedFromDeviceId: "d-mac", addedFromDeviceName: thisMac),
+            DeviceInfo(id: "d-build", name: "klav on build-01", kind: "cli", createdAt: now - 5 * day,
+                       lastSeenAt: now - day, revokedAt: nil, thisDevice: false,
+                       addedFromDeviceId: "d-iphone", addedFromDeviceName: "iPhone de Ana"),
+            DeviceInfo(id: "d-old", name: "Old laptop", kind: "cli", createdAt: now - 300 * day,
+                       lastSeenAt: now - 90 * day, revokedAt: now - 60 * day, thisDevice: false,
+                       addedFromDeviceId: nil, addedFromDeviceName: nil),
+        ]
+    }
+
+    /// The package the sample's iPhone approves: the made-up account.
+    static func received(now: Int64) -> DeviceLinkReceivedInfo {
+        DeviceLinkReceivedInfo(server: "https://api.klav.dev", email: "ana@example.com",
+                               accountId: "00000000-0000-0000-0000-000000000000",
+                               approvedByDeviceId: "d-iphone", approvedByName: "iPhone de Ana",
+                               linkId: "sample", issuedAtMs: UInt64(max(0, now)))
+    }
+}
+
+/// A new device's pending link on the sample: no key, no server. `claim`
+/// waits until the sample's other device «approves» it, or it is cancelled.
+final class SampleDeviceLink: DeviceLinkLoginProtocol, @unchecked Sendable {
+    private enum State { case waiting, received, done }
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var state = State.waiting
+    private let code: String
+    /// Mode B: the other device's code was read here.
+    let read: Bool
+    private let approvedAfter: TimeInterval?
+    private let expires = Int64(Date().timeIntervalSince1970 * 1000) + 5 * 60_000
+
+    init(code: String, read: Bool, approvedAfter: TimeInterval?) {
+        self.code = code
+        self.read = read
+        self.approvedAfter = approvedAfter
+    }
+
+    private func whileWaiting<T>(_ value: T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .waiting else { throw KlavError.Invalid(message: "this device link is not waiting") }
+        return value
+    }
+
+    func qrText() throws -> String { try whileWaiting("KD1-" + SampleDeviceLinks.normalized(code).dropFirst(3)) }
+    func text() throws -> String { try whileWaiting(SampleDeviceLinks.grouped(code)) }
+    func words() throws -> String { try whileWaiting(read ? SampleDeviceLinks.wordsB : SampleDeviceLinks.wordsA) }
+    func linkId() throws -> String { try whileWaiting("sample") }
+    func expiresAtMs() throws -> UInt64 { try whileWaiting(UInt64(expires)) }
+
+    func claim() throws -> DeviceLinkReceivedInfo {
+        _ = gate.wait(timeout: approvedAfter.map { DispatchTime.now() + $0 } ?? DispatchTime.distantFuture)
+        lock.lock(); defer { lock.unlock() }
+        guard state == .waiting else { throw KlavError.Invalid(message: "this device link is not waiting") }
+        state = .received
+        return SampleDeviceLinks.received(now: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    func cancel() {
+        lock.lock(); state = .done; lock.unlock()
+        gate.signal()
+    }
+
+    /// Finishing uses it up, as `finishDeviceLinkLogin` does: whether the
+    /// package had arrived.
+    func consume() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let arrived = state == .received
+        state = .done
+        return arrived
     }
 }
 #endif

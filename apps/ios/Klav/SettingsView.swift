@@ -23,6 +23,8 @@ struct SettingsView: View {
     @State private var health = false
     @State private var kit = false
     @State private var moving = false
+    @State private var addingDevice = false
+    @State private var devices: DevicesRequest?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -77,6 +79,21 @@ struct SettingsView: View {
                     // something to say about it.
                     if !model.readOnly {
                         CloudProxySection()
+                    }
+
+                    // ADR 0029 §9: «Add a device», and where each came from.
+                    section("Devices") {
+                        VStack(spacing: 8) {
+                            if !model.readOnly {
+                                Button("Add a device") { addingDevice = true }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .accessibilityIdentifier("settings-add-device")
+                            }
+                            Button("Your devices") { devices = DevicesRequest() }
+                                .buttonStyle(SecondaryButtonStyle())
+                                .accessibilityIdentifier("settings-devices")
+                        }
+                        .padding(.top, 8)
                     }
 
                     section("Lock Klav") {
@@ -238,6 +255,12 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $moving) {
             MoveServerSheet(current: model.status?.server ?? "").environmentObject(model)
+        }
+        .sheet(isPresented: $addingDevice) {
+            AddDeviceView(model: model).environmentObject(model).toastHost(model)
+        }
+        .sheet(item: $devices) { request in
+            DevicesView(highlight: request.highlight).environmentObject(model)
         }
         .onAppear { model.refreshBiometrics() }
         .task { await model.readAccountDeletion() }

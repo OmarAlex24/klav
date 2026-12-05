@@ -18,6 +18,9 @@ import AppKit
 ///   -KlavMcpView map              Sentinel › MCP servers on its map
 ///   -KlavItem <id>                the item open in the vault
 ///   -KlavSheet uninstall|signIn|signUp   a sheet open in the window
+///   -KlavSheet signInQr           «Sign in with another device» (ADR 0029) in
+///                                 «Set up this Mac», this Mac's code (mode A)
+///                                 shown (with `-KlavSampleSignedOut YES`)
 ///   -KlavSampleRegistration invite|closed   how the sample's server takes
 ///                                 accounts in «Create your account» (ADR 0048);
 ///                                 its only good invite is KLAV-SAMPLE
@@ -35,6 +38,11 @@ import AppKit
 ///   -KlavSettingsBottom YES       Settings › This Mac scrolled to the end
 ///                                 («Open Klav at login», «Uninstall…»)
 ///   -KlavSheet deleteAccount      the deletion's sheet, in Settings › Account
+///   -KlavSheet addDevice          «Add a device…» in Settings › Account, its
+///                                 code shown for a new iPhone (mode B)
+///   -KlavSampleDeviceOffer YES|NO with addDevice, the new device's offer comes
+///                                 at the first read (the review) or never; with
+///                                 signInQr, the sample approves after 1 s
 ///   -KlavSheet newItem            the editor on a new login
 ///   -KlavSheet newItemTemp        the editor on a new API key with «8 hours»
 ///                                 chosen in «Expiry» (ADR 0056)
