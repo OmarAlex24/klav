@@ -12,6 +12,7 @@
 //!    (`POST /v1/account/delete/start` + `…/finish`) and schedules the
 //!    deletion 7 days later (ADR 0037).
 
+use klav_core::crypto::device::LinkId;
 use klav_core::crypto::invite::InviteCode;
 use klav_core::ids::{AccountId, DeviceId};
 use serde::{Deserialize, Serialize};
@@ -189,6 +190,10 @@ pub struct LoginFinishRequest {
     pub credential_finalization: Blob,
     /// Device being logged in.
     pub device: DeviceInfo,
+    /// Device-link slot this login completes (ADR 0029 §7). Absent in an
+    /// ordinary login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<LinkId>,
 }
 
 /// Session credentials. Access tokens go in `Authorization: Bearer …`.
@@ -331,6 +336,12 @@ pub struct Device {
     pub revoked_at: Option<i64>,
     /// `true` for the device making the request.
     pub current: bool,
+    /// Existing device this device was added from with a QR code (ADR 0029 §7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_from_device_id: Option<DeviceId>,
+    /// Name of that device when this device was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_from_device_name: Option<String>,
 }
 
 /// `GET /v1/devices`.

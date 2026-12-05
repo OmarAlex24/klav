@@ -180,6 +180,11 @@ pub(crate) async fn purge_expired(state: &AppState, now: i64) -> ApiResult<Purge
     if sealed > 0 {
         tracing::info!(sealed, "sealed approval blobs swept");
     }
+    // Device-link slots are single-use relay state (ADR 0029 §3).
+    let links = crate::routes::links::sweep(state, now).await?;
+    if links > 0 {
+        tracing::info!(links, "device-link slots swept");
+    }
     // Secret requests past their expiry lose their proposal blobs (ADR 0046 §1).
     let secret_requests = crate::routes::secret_requests::sweep(
         state,

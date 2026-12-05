@@ -121,12 +121,17 @@ fn random_id() -> String {
         .collect()
 }
 
-/// Opens a new session for `device_id`.
-pub(crate) async fn create(
+/// Opens a new session for `device_id` inside `exec` (usually the pool;
+/// a transaction when it is part of a device link).
+pub(crate) async fn create_in<'e, E>(
     state: &AppState,
+    exec: E,
     account_id: AccountId,
     device_id: DeviceId,
-) -> ApiResult<SessionTokens> {
+) -> ApiResult<SessionTokens>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
     let now = now_ms();
     let issued = issue(state, now);
     sqlx::query(
@@ -141,9 +146,18 @@ pub(crate) async fn create(
     .bind(issued.refresh_digest)
     .bind(issued.tokens.refresh_expires_at)
     .bind(now)
-    .execute(&state.db().pool)
+    .execute(exec)
     .await?;
     Ok(issued.tokens)
+}
+
+/// Opens a new session for `device_id`.
+pub(crate) async fn create(
+    state: &AppState,
+    account_id: AccountId,
+    device_id: DeviceId,
+) -> ApiResult<SessionTokens> {
+    create_in(state, &state.db().pool, account_id, device_id).await
 }
 
 /// Rotates a refresh token. Presenting a refresh token that was already

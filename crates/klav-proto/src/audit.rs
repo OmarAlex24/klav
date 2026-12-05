@@ -6,6 +6,7 @@
 //! the person carry the account's signature. Events about the person's own
 //! item changes are attested by the server only (ADR 0014 §6).
 
+use klav_core::crypto::device::LinkId;
 use klav_core::ids::{
     AgentId, ApprovalId, AttachmentId, DeviceId, ItemId, ProjectId, RotationId, SandboxId,
     SecretRequestId, TaskId, VaultId,
@@ -69,6 +70,15 @@ pub struct AuditEvent {
     /// Device of the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<DeviceId>,
+    /// In `device.linked`: the existing device that approved the link (ADR 0029 §7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by_device_id: Option<DeviceId>,
+    /// In `device.linked`: the device that was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_device_id: Option<DeviceId>,
+    /// In `device.linked`: the single-use relay slot the login consumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<LinkId>,
     /// The agent (actor, or subject of a person's decision).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
@@ -78,7 +88,8 @@ pub struct AuditEvent {
     /// `task.ended`, `item.created`, `item.updated`, `item.trashed`,
     /// `item.restored`, `item.purged`, `project.rotated`, `passkey.used`,
     /// `agents.paused`, `agents.resumed`, `agent.egress_pinned`, `sandbox.issued`,
-    /// `sandbox.claimed`, `sandbox.revoked`, `sandbox.revoke_requested`.
+    /// `sandbox.claimed`, `sandbox.revoked`, `sandbox.revoke_requested`,
+    /// `device.linked`.
     pub action: String,
     /// Vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +198,9 @@ impl AuditEvent {
             at: 0,
             actor,
             device_id: None,
+            approved_by_device_id: None,
+            new_device_id: None,
+            link_id: None,
             agent_id: None,
             action: action.to_owned(),
             vault_id: None,

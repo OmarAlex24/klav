@@ -52,6 +52,8 @@ const APPROVAL_PUSHES_PER_HOUR: usize = 60;
 const TASK_PUSHES_PER_HOUR: usize = 30;
 /// At most this many secret-request pushes per account and hour (ADR 0046).
 const SECRET_REQUEST_PUSHES_PER_HOUR: usize = 30;
+/// At most this many new-device pushes per account and hour (ADR 0029 §7).
+const DEVICE_PUSHES_PER_HOUR: usize = 10;
 /// At most this many pushes of each account-deletion kind per account and
 /// hour (asking is already limited to 3 a week; canceling is not).
 const ACCOUNT_PUSHES_PER_HOUR: usize = 10;
@@ -71,6 +73,9 @@ pub(crate) enum PushKind {
     /// An agent asks the person to add or update a secret (ADR 0046; the ID is
     /// the request's).
     SecretRequest,
+    /// A device was added with a QR code (ADR 0029 §7; the ID is the new
+    /// device's).
+    Device,
     /// The person asked to delete the account (ADR 0037 §5.4; no ID).
     AccountDeletion,
     /// The deletion was canceled (no ID).
@@ -87,6 +92,7 @@ impl PushKind {
             Self::Agent => "agent",
             Self::Task => "task",
             Self::SecretRequest => "secret_request",
+            Self::Device => "device",
             Self::AccountDeletion | Self::AccountCanceled | Self::AccountDeleted => "account",
         }
     }
@@ -106,6 +112,7 @@ impl PushKind {
             Self::Agent => REGISTRATION_PUSHES_PER_HOUR,
             Self::Task => TASK_PUSHES_PER_HOUR,
             Self::SecretRequest => SECRET_REQUEST_PUSHES_PER_HOUR,
+            Self::Device => DEVICE_PUSHES_PER_HOUR,
             Self::AccountDeletion | Self::AccountCanceled | Self::AccountDeleted => {
                 ACCOUNT_PUSHES_PER_HOUR
             }
@@ -118,6 +125,7 @@ impl PushKind {
             Self::Agent => ("PUSH_AGENT_TITLE", "PUSH_AGENT_BODY"),
             Self::Task => ("PUSH_TASK_TITLE", "PUSH_TASK_BODY"),
             Self::SecretRequest => ("PUSH_SECRET_REQUEST_TITLE", "PUSH_SECRET_REQUEST_BODY"),
+            Self::Device => ("PUSH_DEVICE_TITLE", "PUSH_DEVICE_BODY"),
             Self::AccountDeletion => ("PUSH_ACCOUNT_DELETION_TITLE", "PUSH_ACCOUNT_DELETION_BODY"),
             Self::AccountCanceled => ("PUSH_ACCOUNT_CANCELED_TITLE", "PUSH_ACCOUNT_CANCELED_BODY"),
             Self::AccountDeleted => ("PUSH_ACCOUNT_DELETED_TITLE", "PUSH_ACCOUNT_DELETED_BODY"),
@@ -348,6 +356,39 @@ impl Pusher {
         });
     }
 
+    /// Tells the account's phones except `except_device` about `kind`/`id`,
+    /// in the background.
+    pub(crate) fn notify_except(
+        &self,
+        db: &Db,
+        account: AccountId,
+        kind: PushKind,
+        id: String,
+        except_device: String,
+    ) {
+        let Some(apns) = self.apns.clone() else {
+            return;
+        };
+        if !self.allow_push(account, kind, now_ms()) {
+            tracing::info!(%account, kind = kind.name(), "push skipped (hourly limit)");
+            return;
+        }
+        let db = db.clone();
+        tokio::spawn(async move {
+            let phones = match phones(&db.pool, account).await {
+                Ok(phones) => phones
+                    .into_iter()
+                    .filter(|phone| phone.device != except_device)
+                    .collect(),
+                Err(e) => {
+                    tracing::warn!(%account, error = %format!("database: {e}"), "push notification failed");
+                    return;
+                }
+            };
+            send_all(&apns, &db, account, kind, &id, phones).await;
+        });
+    }
+
     /// Tells `phones` (read earlier) about `kind`, in the background: the
     /// final notice of a deletion, whose tokens are already gone.
     pub(crate) fn notify_phones(
@@ -464,6 +505,7 @@ async fn send_one(
                     PushKind::Approval => APPROVAL_TTL_MS / 1000,
                     PushKind::Task => TASK_DECIDE_TTL_MS / 1000,
                     PushKind::SecretRequest => SECRET_REQUEST_TTL_MS / 1000,
+                    PushKind::Device => PENDING_TTL_MS / 1000,
                     PushKind::Agent => PENDING_TTL_MS / 1000,
                     PushKind::AccountDeletion
                     | PushKind::AccountCanceled

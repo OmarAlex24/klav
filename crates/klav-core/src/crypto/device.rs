@@ -13,6 +13,7 @@ use hpke::rand_core::CryptoRng;
 use secrecy::{ExposeSecret, SecretBox};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::encoding::{Kind, Tuple, strip_header};
@@ -101,6 +102,32 @@ impl LinkId {
         )?))
     }
 }
+impl Serialize for LinkId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_base64url())
+    }
+}
+
+impl<'de> Deserialize<'de> for LinkId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = Cow::<'de, str>::deserialize(deserializer)?;
+        Self::from_base64url(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+impl std::str::FromStr for LinkId {
+    type Err = CryptoError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::from_base64url(text)
+    }
+}
+
+impl std::fmt::Display for LinkId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_base64url())
+    }
+}
 
 /// The one-time key that collects a package. It stays on the new device
 /// until the claim request; treat it as a secret until then.
@@ -114,8 +141,9 @@ impl FetchKey {
         }))
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_bytes(bytes: [u8; FETCH_KEY_LEN]) -> Self {
+    /// Builds a fetch key from the bytes presented in a claim request.
+    /// Treat them as secret until the single use they are for.
+    pub fn from_bytes(bytes: [u8; FETCH_KEY_LEN]) -> Self {
         Self(SecretBox::new(Box::new(bytes)))
     }
 
@@ -135,6 +163,26 @@ pub fn link_id_from_fetch_key(fetch_key: &FetchKey) -> LinkId {
     let mut out = [0u8; LINK_ID_LEN];
     out.copy_from_slice(&digest[..LINK_ID_LEN]);
     LinkId(out)
+}
+
+/// Whether `fetch_key` is the key whose digest is `link_id` (mode A), in
+/// constant time.
+pub fn fetch_key_matches_link_id(fetch_key: &FetchKey, link_id: &LinkId) -> bool {
+    bool::from(
+        link_id_from_fetch_key(fetch_key)
+            .as_bytes()
+            .ct_eq(link_id.as_bytes()),
+    )
+}
+
+/// Whether `fetch_key` is the key whose digest is `claim_hash` (mode B),
+/// in constant time.
+pub fn fetch_key_matches_claim_hash(fetch_key: &FetchKey, claim_hash: &[u8; LINK_ID_LEN]) -> bool {
+    bool::from(
+        link_id_from_fetch_key(fetch_key)
+            .as_bytes()
+            .ct_eq(claim_hash),
+    )
 }
 
 /// Validates and canonicalizes a server base URL.

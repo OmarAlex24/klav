@@ -224,7 +224,8 @@ para los clientes):
 {
   "login_id": "…",
   "credential_finalization": "…",
-  "device": { "id": null, "name": "MacBook de Ana", "kind": "cli" }
+  "device": { "id": null, "name": "MacBook de Ana", "kind": "cli" },
+  "link_id": null
 }
 ```
 
@@ -234,6 +235,15 @@ para los clientes):
 es un dispositivo vigente de la cuenta, se reutiliza; si no, se registra uno
 nuevo. Una contraseña equivocada y una cuenta inexistente fallan igual, con
 `401`.
+
+`link_id` es opcional (ausente o `null` en un login normal). Cuando nombra un
+enlace de dispositivo ya recogido (§3.1), el servidor comprueba que pertenece
+a esta cuenta, gasta su procedencia una sola vez en la misma transacción que
+registra el dispositivo y la sesión, escribe `device.linked` en la bitácora
+(§9) y avisa a los demás dispositivos con un *push* `device`. Un `link_id`
+desconocido, de otra cuenta, sin recoger o ya gastado responde `404`; si dos
+logins concurrentes alcanzan el mismo enlace, solo uno lo gasta y el otro
+recibe `409`.
 
 `AccountKeyset` trae `kdf_params`, `public_identity` y `sealed_identity`: el
 cliente abre `sealed_identity` con su KEK y comprueba que las llaves públicas
@@ -352,7 +362,7 @@ abierto, se puede crear con él otra cuenta, sin nada de la anterior.
 
 Dispositivos:
 
-- `GET /v1/devices` → `{ "devices": [ { "id", "name", "kind", "created_at", "last_seen_at", "revoked_at"?, "current" } ] }`
+- `GET /v1/devices` → `{ "devices": [ { "id", "name", "kind", "created_at", "last_seen_at", "revoked_at"?, "current", "added_from_device_id"?, "added_from_device_name"? } ] }`. Los dos campos `added_from_*` solo aparecen en un dispositivo añadido con un QR (§3.1) y nombran al dispositivo que lo aprobó; el nombre es una copia de entonces, no se reescribe si después se renombra.
 - `DELETE /v1/devices/{device_id}` → `204`. Revoca el dispositivo y todas sus
   sesiones. Sus flujos SSE se cierran en menos de 30 s. También borra su token
   de *push*.
@@ -383,11 +393,14 @@ Dispositivos:
   ```
 
   `type` es `approval` (el ID es el de la aprobación), `agent` (el del
-  agente) o `task` (el de la tarea, con `PUSH_TASK_TITLE`/`PUSH_TASK_BODY`).
-  La app pide los detalles con `GET /v1/approvals/{id}`, `GET /v1/agents` o
-  `GET /v1/tasks`. El aviso caduca en APNs (`apns-expiration`) cuando
-  caduca lo que anuncia: 10 minutos para aprobaciones y tareas, una hora
-  para registros. Un `410` o un `BadDeviceToken` de Apple borra el token.
+  agente), `task` (el de la tarea, con `PUSH_TASK_TITLE`/`PUSH_TASK_BODY`) o
+  `device` (el ID del dispositivo nuevo, con `PUSH_DEVICE_TITLE`/`PUSH_DEVICE_BODY`,
+  cuando otro dispositivo se añade con un QR; como mucho 10 por cuenta y hora).
+  La app pide los detalles con `GET /v1/approvals/{id}`, `GET /v1/agents`,
+  `GET /v1/tasks` o `GET /v1/devices`. El aviso caduca en APNs
+  (`apns-expiration`) cuando caduca lo que anuncia: 10 minutos para
+  aprobaciones y tareas, una hora para registros y dispositivos. Un `410` o un
+  `BadDeviceToken` de Apple borra el token.
 - El borrado de la cuenta (§2.4) avisa tres veces: al pedirlo
   (`PUSH_ACCOUNT_DELETION_TITLE`/`_BODY`), al cancelarlo
   (`PUSH_ACCOUNT_CANCELED_…`) y al terminar (`PUSH_ACCOUNT_DELETED_…`). Van
@@ -395,6 +408,76 @@ Dispositivos:
   aviso no tapa al otro) y caducan a los 7 días. El aviso final se manda a
   los *tokens* leídos antes del borrado, que se los lleva, y solo si el
   borrado se confirmó. Como mucho 10 de cada uno por cuenta y hora.
+
+### 3.1 Añadir un dispositivo con un QR (ADR 0029)
+
+El servidor es solo un relevo ciego: guarda el paquete `0x22` sellado sin
+poder abrirlo, lo entrega una sola vez y lo borra en la entrega. Los blobs van
+en base64url sin relleno, como en el resto de la API. `link_id` es la forma
+base64url de 16 bytes; `fetch_key` son 32 bytes, nunca se guarda ni se
+registra. Cada hueco vive 5 minutos desde que se abre, hay como mucho 3
+huecos abiertos por cuenta (`409` al superarlo) y las rutas sin sesión usan el
+mismo límite por IP de autenticación que `POST /v1/agents/register` (`429`).
+
+| Método y ruta | Quién | Cuerpo | Respuesta |
+|---|---|---|---|
+| `POST /v1/links` | E, con sesión (modo B) | `{ "link_id" }` | `201 LinkState` · `409` si el hueco ya existe o la cuenta ya tiene 3 abiertos |
+| `POST /v1/links/{id}/offer` | N, sin sesión (modo B) | `{ "pk_n", "claim_hash", "device_name", "device_kind" }` | `201` · `409` si ya había oferta · `404` si no existe, venció o no es modo B |
+| `GET /v1/links/{id}` | E, con sesión | — | `200 LinkState` · `404` si no existe, venció, se gastó o es de otra cuenta |
+| `PUT /v1/links/{id}/payload` | E, con sesión | `{ "blob", "signature", "pk_n", "issued_at_ms", "approved_by_device_id", "server" }` | `201` · `400` firma o formato inválidos · `409` si ya había paquete (o aún no hay oferta en modo B) · `404` si no existe, venció o es de otra cuenta |
+| `POST /v1/links/claim` | N, sin sesión | `{ "link_id", "fetch_key", "wait_secs"? }` | `200 { "blob" }` una sola vez · `204` si la espera termina sin paquete · `404` si la llave es incorrecta, el hueco no existe, venció o ya se recogió |
+
+En la oferta, `pk_n` son 32 bytes, `claim_hash` son los 16 bytes de
+`SHA-256(tuple("klav/v1/link/id", fetch_key))[0..16]`, y el nombre y tipo del
+dispositivo son solo declaraciones de N (el nombre sigue la validación normal
+de 1 a 64 caracteres). En modo B el paquete solo se acepta si su `pk_n`
+coincide con el de la oferta.
+
+`LinkState` es:
+
+```json
+{
+  "link_id": "…",
+  "mode": "a",
+  "expires_at": 1767225600000,
+  "waiting": true,
+  "same_network": true,
+  "offer": {
+    "pk_n": "…",
+    "device_name": "iPad de Ana",
+    "device_kind": "ios",
+    "created_at": 1767225500000
+  },
+  "payload_ready": false
+}
+```
+
+`waiting` es verdadero solo mientras N tiene abierto un *long-poll* de
+`claim`; en modo A, `false` significa que N todavía no empezó a esperar.
+`same_network` falta cuando N no ha ofrecido o esperado (o falta una
+dirección). Si está presente, compara la IP pública de esta petición de E con
+la última IP de N que el servidor conoce: IPv4 es igualdad exacta; IPv6 cuenta
+toda la `/64`, como el límite por IP. Nunca devuelve la IP de N.
+
+En modo A no hay `POST /v1/links`: el primer `claim` cuya
+`link_id` coincide exactamente (en tiempo constante) con el resumen de su
+`fetch_key` abre el hueco y espera. En modo B, `claim` comprueba la llave
+contra `claim_hash` en tiempo constante. Cinco intentos con una llave
+incorrecta cierran el hueco. `wait_secs` vale como mucho 60 (por defecto 60);
+un paquete que llegue durante la espera despierta la petición al momento.
+
+Antes de guardar `blob`, el servidor verifica `signature` (64 bytes Ed25519)
+contra la `public_identity` de la cuenta con el mensaje de ADR 0029 §5.3:
+`account_id`, `link_id`, `pk_n`, `approved_by_device_id`, `server` canonical
+e `issued_at_ms`. `approved_by_device_id` debe ser el dispositivo de la sesión.
+En modo A esta escritura liga el hueco a la cuenta y gasta uno de sus tres
+huecos abiertos.
+
+Cuando N recoge el paquete, el servidor pone `payload_blob` a vacío y marca el
+hueco como consumido en una sola transición atómica: una segunda recogida
+responde `404`. Conserva solo la firma y los metadatos de procedencia durante
+15 minutos más para que `login/finish` pueda gastarlos una vez; la purga
+periódica borra los huecos vencidos.
 
 ## 4. Bóvedas, proyectos y elementos
 
@@ -1795,7 +1878,7 @@ registrado.
     `item.restored`, `item.purged`, `project.rotated`, `passkey.used`,
     `agents.paused`, `agents.resumed`, `sandbox.issued`, `sandbox.claimed`,
     `sandbox.revoked`, `sandbox.revoke_requested`, `sandbox.store_reset`,
-    `secret_request.created` o `secret_request.decided`;
+    `secret_request.created`, `secret_request.decided` o `device.linked`;
   - `vault_id?`, `project_id?`, `item_id?`, `permission?`;
   - `outcome?`: `allow`, `ask` o `deny` (la política), o `approve`/`deny`
     (una decisión);
@@ -1819,7 +1902,12 @@ registrado.
   - `signed?` y `account_signature?`: los bytes que firmó la cuenta (grant,
     solicitud decidida, decisión de una tarea o revocación) y la firma. La
     revocación y la pausa no llevan `signed`: su mensaje se rehace con los
-    campos del evento (especificación §13.6 y §13.9);
+    campos del evento (especificación §13.6 y §13.9). En `device.linked`,
+    `device_id` es el dispositivo nuevo, `signed` son los bytes exactos de la
+    tupla `klav/v1/sig/device-link` y `account_signature` la firma verificada
+    al subir el paquete. Además el evento nombra por separado
+    `approved_by_device_id`, `new_device_id` y `link_id`, los mismos tres
+    datos que van firmados en la tupla;
     `task_request?`, en `task.decided`, la solicitud de la tarea, para
     comprobar la firma con ese evento solo (vacía en una tarea ofrecida). El fin de una tarea por la
     persona lleva su firma (`task-end`); el vencimiento lo atestigua solo el

@@ -95,7 +95,8 @@ pub(crate) async fn forget_push(state: &AppState, device_id: &str) -> ApiResult<
 
 async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<DeviceList>> {
     let rows = sqlx::query(
-        "SELECT id, name, kind, created_at, last_seen_at, revoked_at FROM devices \
+        "SELECT id, name, kind, created_at, last_seen_at, revoked_at, added_from_device_id, \
+         added_from_device_name FROM devices \
          WHERE account_id = $1 ORDER BY created_at DESC, id",
     )
     .bind(auth.account_id.to_string())
@@ -114,6 +115,11 @@ async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Devic
                 last_seen_at: row.try_get("last_seen_at")?,
                 revoked_at: row.try_get("revoked_at")?,
                 current: id == auth.device_id,
+                added_from_device_id: row
+                    .try_get::<Option<String>, _>("added_from_device_id")?
+                    .map(|text| parse_id(&text))
+                    .transpose()?,
+                added_from_device_name: row.try_get("added_from_device_name")?,
             })
         })
         .collect::<ApiResult<Vec<_>>>()?;

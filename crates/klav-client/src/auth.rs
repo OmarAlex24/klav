@@ -300,6 +300,8 @@ async fn finish_login(
                     name: device_name.to_owned(),
                     kind: device_kind,
                 },
+                // Layer 3 does not implement QR device linking yet.
+                link_id: None,
             }),
         )
         .await?;
@@ -644,6 +646,8 @@ pub async fn set_server(
                     name: account.device_name.clone(),
                     kind: device_kind,
                 },
+                // Layer 3 does not implement QR device linking yet.
+                link_id: None,
             }),
         )
         .await?;
