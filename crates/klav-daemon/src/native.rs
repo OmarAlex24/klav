@@ -687,6 +687,9 @@ mod tests {
             // permanently.
             r#"{"op":"restore","id":"00000000-0000-0000-0000-000000000000"}"#,
             r#"{"op":"purge","id":"00000000-0000-0000-0000-000000000000"}"#,
+            // Moving rewrites the vault and puts the source in the trash:
+            // the person's CLI or app, never the page side.
+            r#"{"op":"move_item","query":"A","project":"General"}"#,
             r#"{"op":"agents"}"#,
             // The presence gate (ADR 0041): never `hold` (decision on Q3),
             // nor the presence setting, which is the CLI's and the app's.

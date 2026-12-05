@@ -13,8 +13,12 @@ mod common;
 use std::time::Duration;
 
 use common::ServerProcess;
+use klav_client::proxy_admin::{PairingCheck, ProxyCredentialSpec};
+use klav_client::{SignupRequest, signup};
 use klav_core::crypto::identity::IdentityKeyPair;
+use klav_core::crypto::kdf::MasterPassword;
 use klav_core::ids::AgentId;
+use klav_core::model::item::{Item, ItemKind};
 use klav_ffi::{
     ChangeKind, DaemonEngine, FieldEdit, FieldType, GrantChangeInput, GrantEditorInfo, ItemEdit,
     ItemQuery, Kind, KlavCore, KlavError, LogFilterInput, NewItemInput, OfferInput,
@@ -513,6 +517,60 @@ fn the_mac_app_works_through_klavd() {
         .expect("create project");
     assert_eq!(project.vault_id, vault.id);
 
+    // Moving goes through klavd too: the copy is a new item in the
+    // destination project, its attachment is uploaded again there, and
+    // the source waits in the trash.
+    let movable = engine
+        .create_item(login(
+            "Movable",
+            vec![field("password", "movable-secret", FieldType::Password)],
+        ))
+        .expect("create movable");
+    engine
+        .attach_file(
+            movable.id.clone(),
+            "receipt".into(),
+            "receipt.txt".into(),
+            b"moving attachment bytes".to_vec(),
+        )
+        .expect("attach movable");
+    let moved = engine
+        .move_item(
+            movable.id.clone(),
+            Some(vault.id.clone()),
+            Some(project.id.clone()),
+        )
+        .expect("move item");
+    assert_ne!(moved.id, movable.id);
+    assert_eq!(moved.vault_id, vault.id);
+    assert_eq!(moved.project_id, project.id);
+    assert!(!moved.trashed);
+    assert_eq!(
+        engine
+            .attachment_bytes_with_password(moved.id.clone(), "receipt".into(), PASSWORD.into())
+            .expect("moved attachment"),
+        b"moving attachment bytes"
+    );
+    assert!(
+        engine
+            .items(ItemQuery {
+                trash: true,
+                ..all_items()
+            })
+            .expect("trash after move")
+            .iter()
+            .any(|i| i.id == movable.id)
+    );
+    assert!(matches!(
+        engine.move_item(
+            moved.id.clone(),
+            Some(vault.id.clone()),
+            Some(project.id.clone())
+        ),
+        Err(KlavError::Invalid { .. })
+    ));
+    engine.trash_item(moved.id).expect("trash moved copy");
+
     let trashable = engine
         .create_item(login(
             "Trash roundtrip",
@@ -619,6 +677,137 @@ fn the_mac_app_works_through_klavd() {
     daemon.join();
     let status = engine.status();
     assert!(!status.running && status.logged_in);
+}
+
+/// `proxy_revoke` through `DaemonEngine` (ADR 0036 §18): the grant made
+/// on the account loses the item, the report says the revocation finished,
+/// and the password variant answers klavd's presence check.
+#[test]
+fn proxy_revoke_works_through_klavd() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("klav");
+    let home_str = home.display().to_string();
+    // Set the account's proxy up directly, as `klav proxy use` and
+    // `klav proxy grant` would, before klavd takes the home over.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("test setup");
+    let (mut u, _kit) = rt
+        .block_on(signup(
+            &klav_client::Home::at(&home),
+            SignupRequest {
+                server: server.url.clone(),
+                email: "proxy-ffi@example.com".into(),
+                password: MasterPassword::new(PASSWORD),
+                device_name: "laptop".into(),
+                device_kind: klav_proto::auth::DeviceKind::Cli,
+                invite: None,
+            },
+        ))
+        .expect("sign up");
+    let (proxy, words) = register_agent(&server.url, "proxy-ffi@example.com");
+    assert!(!proxy.to_string().is_empty() && !words.is_empty());
+    let item_id = rt.block_on(async {
+        let prepared = u
+            .prepare_proxy_use(Some("mac-agent"))
+            .await
+            .expect("prepare proxy use");
+        u.commit_proxy_use(prepared).await.expect("use proxy");
+        let vault = u.find_vault("Personal").expect("vault");
+        let project = u.find_project(vault, "General").expect("project");
+        let mut item = Item::from_template(ItemKind::Login, "Proxy credential").expect("item");
+        item.field_mut("password")
+            .expect("password")
+            .set_value("proxy-credential-secret")
+            .expect("password");
+        let loc = u.add_item(vault, project, &item).await.expect("add item");
+        let spec = ProxyCredentialSpec {
+            profile: "example".into(),
+            upstream: "https://api.example.com".into(),
+            header: "Authorization".into(),
+            prefix: "Bearer ".into(),
+            field: Some("password".into()),
+            methods: vec!["POST".into()],
+            path_prefixes: vec!["/".into()],
+            ..ProxyCredentialSpec::default()
+        };
+        let prepared = u
+            .prepare_proxy_grant(
+                &loc.item.to_string(),
+                &spec,
+                PairingCheck::Typed(Some(&words)),
+            )
+            .await
+            .expect("prepare proxy grant");
+        let report = u.commit_proxy_change(prepared).await.expect("grant");
+        assert!(report.complete(), "{report:?}");
+
+        // The proxy must keep one credential: taking away its last one is
+        // deliberately refused in favor of revoking the proxy itself.
+        let mut second = Item::from_template(ItemKind::Login, "Other credential").expect("item");
+        second
+            .field_mut("password")
+            .expect("password")
+            .set_value("other-credential-secret")
+            .expect("password");
+        let second_loc = u
+            .add_item(vault, project, &second)
+            .await
+            .expect("add second");
+        let second_spec = ProxyCredentialSpec {
+            profile: "example-two".into(),
+            ..spec.clone()
+        };
+        let prepared = u
+            .prepare_proxy_grant(
+                &second_loc.item.to_string(),
+                &second_spec,
+                PairingCheck::Typed(None),
+            )
+            .await
+            .expect("prepare second grant");
+        let report = u.commit_proxy_change(prepared).await.expect("second grant");
+        assert!(report.complete(), "{report:?}");
+        loc.item
+    });
+
+    let engine = DaemonEngine::new(home_str.clone()).expect("engine");
+    let daemon = Daemon::start(&home);
+    wait_until("klavd", || engine.status().running);
+    engine.unlock(Some(PASSWORD.into()), None).expect("unlock");
+    let proxy_info = engine.credential_proxy().expect("credential proxy");
+    assert_eq!(proxy_info.credentials.len(), 2);
+    assert!(
+        proxy_info
+            .credentials
+            .iter()
+            .any(|c| c.item_id == item_id.to_string())
+    );
+
+    // Without a password this klavd has no biometric prompt (Touch ID is
+    // off in the test daemon), so the request is refused before signing.
+    match engine.proxy_revoke(item_id.to_string()) {
+        Err(KlavError::BiometryUnavailable { .. } | KlavError::PresenceRequired { .. }) => {}
+        other => panic!("proxy_revoke without presence succeeded or failed otherwise: {other:?}"),
+    }
+    let report = engine
+        .proxy_revoke_with_password(item_id.to_string(), Some(PASSWORD.into()))
+        .expect("revoke through klavd");
+    assert!(report.granted && report.complete, "{report:?}");
+    assert!(report.failed.is_none() && report.not_regranted.is_empty());
+    let proxy_info = engine.credential_proxy().expect("credential proxy after");
+    assert_eq!(proxy_info.credentials.len(), 1, "{proxy_info:?}");
+    assert!(
+        proxy_info
+            .credentials
+            .iter()
+            .all(|c| c.item_id != item_id.to_string())
+    );
+    engine.shutdown().expect("shutdown");
+    daemon.join();
 }
 
 /// The editor's change that leaves `editor` as it is.

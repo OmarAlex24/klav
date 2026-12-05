@@ -530,6 +530,26 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
                 output::line("(no sites)");
             }
         }
+        ItemCommand::Move {
+            item,
+            vault,
+            project,
+            allow_duplicate,
+            json,
+        } => {
+            let summary = ctx
+                .backend()
+                .await?
+                .move_item(&item, vault.as_deref(), project.as_deref(), allow_duplicate)
+                .await?;
+            if json.json {
+                return output::json(&summary);
+            }
+            output::info(&format!(
+                "Moved {} to {} (the old item is in the trash).",
+                summary.title, summary.reference
+            ));
+        }
         ItemCommand::Rm { item } => {
             let summary = ctx.backend().await?.trash(&item).await?;
             output::info(&format!(

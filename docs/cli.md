@@ -345,6 +345,7 @@ klav item get GitHub                                   # secretos enmascarados
 klav item get klav://Personal/General/GitHub/password --reveal
 klav item edit GitHub --title "GitHub trabajo" -g password --rm-field totp
 klav item attach APNs key ./AuthKey_ABC123.p8          # adjunto cifrado (campo file)
+klav item move GitHub --project Backend [--vault V]     # copia al destino y el origen queda en la papelera
 klav item ls [--vault V] [--project P] [--kind login,card] [--codes] [--tag dev] [--trash] [--json]
 klav item search git
 klav item rm GitHub                                    # a la papelera (30 días)
@@ -418,6 +419,14 @@ del elemento. Una lista sin `--codes` sigue sin abrir ningún detalle.
   de una referencia (`klav://Personal/General/<ID>/password`).
 - **`item attach`** sube un archivo cifrado (hasta 64 MiB). Su contenido solo
   sale con `klav inject -r` o con los `[files]` de `klav run`.
+- **`item move`** copia el elemento en otro proyecto, o en un proyecto de otra
+  bóveda con `--vault`, y solo entonces manda el origen a la papelera. Campos,
+  notas, sitios, etiquetas, contraseñas anteriores y adjuntos pasan con él. La
+  copia es un elemento nuevo, cifrado con una llave nueva para el proyecto de
+  destino, así el origen puede cumplir su retención en la papelera sin compartir
+  ID ni llave con la copia. Se niega a mover al mismo proyecto, un elemento de
+  la papelera, un entorno o un título que ya existe en el destino salvo
+  `--allow-duplicate`.
 - **Sitios que añadió un agente** (ADR 0030 §7). Si un agente con `update`
   añade una URL a un elemento, ese sitio queda **pendiente**: ni el
   autollenado, ni las sugerencias, ni el Credential Provider, ni los

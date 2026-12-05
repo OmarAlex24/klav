@@ -2411,6 +2411,7 @@ fn person_write(request: &Request) -> bool {
             | Request::SetAgentLabel { .. }
             | Request::Create { .. }
             | Request::Edit { .. }
+            | Request::MoveItem { .. }
             | Request::Trash { .. }
             | Request::Restore { .. }
             | Request::Purge { .. }
@@ -2534,6 +2535,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::View { .. }
         | Request::Create { .. }
         | Request::Edit { .. }
+        | Request::MoveItem { .. }
         | Request::Trash { .. }
         | Request::Restore { .. }
         | Request::Purge { .. }
@@ -4731,6 +4733,22 @@ async fn dispatch(
         }
         Request::Create { item } => ok(u.create(&item).await.map_err(e)?, warnings),
         Request::Edit { query, patch } => ok(u.edit(&query, &patch).await.map_err(e)?, warnings),
+        Request::MoveItem {
+            query,
+            vault,
+            project,
+            allow_duplicate,
+        } => ok(
+            u.move_item(
+                &query,
+                vault.as_deref(),
+                project.as_deref(),
+                allow_duplicate,
+            )
+            .await
+            .map_err(e)?,
+            warnings,
+        ),
         Request::Trash { query } => ok(u.trash(&query).await.map_err(e)?, warnings),
         Request::Restore { id } => ok(u.restore(&id).await.map_err(e)?, warnings),
         Request::Purge { id } => ok(u.purge(&id).await.map_err(e)?, warnings),

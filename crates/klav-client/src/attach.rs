@@ -50,7 +50,7 @@ impl Unlocked {
 
     /// Encrypts and uploads `plaintext` as a new attachment of `loc`
     /// (create, chunked upload, complete). Does not change the item.
-    async fn upload_attachment(
+    pub(crate) async fn upload_attachment(
         &mut self,
         loc: ItemLocation,
         plaintext: &[u8],

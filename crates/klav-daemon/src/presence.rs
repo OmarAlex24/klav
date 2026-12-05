@@ -160,6 +160,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::View { reveal: false, .. }
         | Request::Create { .. }
         | Request::Edit { .. }
+        | Request::MoveItem { .. }
         | Request::Trash { .. }
         | Request::Restore { .. }
         | Request::Purge { .. }

@@ -1357,6 +1357,26 @@ impl DaemonEngine {
         Ok(summary.into())
     }
 
+    /// Moves an item to another project, perhaps of another vault, and
+    /// leaves the old item in the trash once the copy is complete. The
+    /// destination gets a fresh item key under its project key.
+    pub fn move_item(
+        &self,
+        id: String,
+        vault_id: Option<String>,
+        project_id: Option<String>,
+    ) -> KlavResult<ItemInfo> {
+        let summary: Option<ItemSummary> = self.call_new(Request::MoveItem {
+            query: crate::item_id(&id)?.to_string(),
+            vault: vault_id,
+            project: project_id,
+            allow_duplicate: false,
+        })?;
+        summary.map(ItemInfo::from).ok_or_else(|| KlavError::NotSupported {
+            message: "The klavd running is older than moving items from the app. Update Klav, or use `klav item move` in the terminal.".into(),
+        })
+    }
+
     /// Moves an item to the trash.
     pub fn trash_item(&self, id: String) -> KlavResult<()> {
         self.call::<serde::de::IgnoredAny>(Request::Trash {

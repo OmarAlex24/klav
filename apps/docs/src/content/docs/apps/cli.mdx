@@ -118,6 +118,14 @@ klav item edit GitHub --secret-stdin totp
 
 `klav item attach` stores a file, such as a certificate or a key, as an encrypted attachment.
 
+### Move between projects
+
+```sh
+klav item move Stripe --project Backend
+```
+
+`klav item move` copies the item into another project, or into a project of another vault with `--vault`, and then moves the old item to the trash. Fields, notes, sites, tags, previous passwords and attachments cross with it. The copy is a new item encrypted with a fresh key for the destination project, so the old item can stay in the trash for its retention period without sharing the new item's ID or key. Moving to the project the item is already in, a trashed item, an environment, or a title that already exists in the destination is refused unless you pass `--allow-duplicate` for the title.
+
 ### Previous passwords
 
 When a password changes, the old one is kept:
