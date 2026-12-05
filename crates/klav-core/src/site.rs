@@ -366,7 +366,8 @@ fn last_two_labels(host: &str) -> Option<String> {
 ///   `accounts.google.com`.
 ///
 /// A host name is compared with its dots, so `anydeskcom.example` doesn't
-/// pass for `anydesk.com`. Only a hint for the person: it never fills.
+/// pass for `anydesk.com`. This is weaker evidence than a saved URL: for a
+/// standalone code it only fills after the person's pick, never by itself.
 pub fn issuer_names_page(issuer: &str, host: &str) -> bool {
     let Some(page) = last_two_labels(host) else {
         return false;
