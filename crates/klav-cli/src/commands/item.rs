@@ -6,6 +6,7 @@ use klav_client::ItemFilter;
 use klav_client::ops::{FieldInput, ItemPatch, ItemView, NewItem, SecretText};
 use klav_core::model::database::{DatabaseParts, compose_connection_url};
 use klav_core::model::item::ItemKind;
+use klav_core::model::{expiry_from_ttl, validate_item_expiry};
 use secrecy::ExposeSecret;
 use zeroize::Zeroizing;
 
@@ -183,6 +184,101 @@ fn compose_database_url_input(inputs: &mut Vec<FieldInput>) -> CliResult<()> {
     Ok(())
 }
 
+fn leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn month_days(year: i64, month: i64) -> Option<i64> {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 if leap_year(year) => Some(29),
+        2 => Some(28),
+        _ => None,
+    }
+}
+
+fn number(text: &str, min: i64, max: i64) -> Option<i64> {
+    let n: i64 = text.parse().ok()?;
+    (min..=max).contains(&n).then_some(n)
+}
+
+/// A bare `YYYY-MM-DD` (midnight UTC) or a UTC date-time
+/// `YYYY-MM-DDTHH:MM[:SS[.fff]]Z` (a trailing `Z` is optional in the CLI).
+/// Other RFC 3339 offsets are rejected: the flag is explicitly UTC.
+fn parse_expiry_date(text: &str) -> Option<i64> {
+    let text = text.trim().trim_end_matches(['Z', 'z']);
+    let (date, time) = match text.split_once(['T', 't', ' ']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (text, None),
+    };
+    let mut date_parts = date.split('-');
+    let (Some(y), Some(m), Some(d), None) = (
+        date_parts.next(),
+        date_parts.next(),
+        date_parts.next(),
+        date_parts.next(),
+    ) else {
+        return None;
+    };
+    let year = number(y, 1970, 9999)?;
+    let month = number(m, 1, 12)?;
+    let day = number(d, 1, month_days(year, month)?)?;
+    let (hour, minute, second, fraction_ms) = match time {
+        None => (0, 0, 0, 0),
+        Some(time) => {
+            let mut parts = time.split(':');
+            let hour = parts.next().and_then(|v| number(v, 0, 23))?;
+            let minute = parts.next().and_then(|v| number(v, 0, 59))?;
+            let second_text = parts.next().unwrap_or("0");
+            if parts.next().is_some() {
+                return None;
+            }
+            let (second_text, fraction) = match second_text.split_once('.') {
+                Some((s, f))
+                    if !f.is_empty() && f.len() <= 9 && f.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    (s, f)
+                }
+                Some(_) => return None,
+                None => (second_text, ""),
+            };
+            let second = number(second_text, 0, 59)?;
+            let mut ms = fraction
+                .as_bytes()
+                .iter()
+                .take(3)
+                .fold(0_i64, |n, b| n * 10 + i64::from(b - b'0'));
+            for _ in fraction.len()..3 {
+                ms *= 10;
+            }
+            (hour, minute, second, ms)
+        }
+    };
+    let canonical = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
+    crate::time::parse_when(&canonical, false)
+        .ok()?
+        .checked_add(fraction_ms)
+}
+
+fn parse_expiry(text: &str) -> CliResult<i64> {
+    let now = crate::time::now_ms();
+    if let Ok(expires) = expiry_from_ttl(now, text) {
+        return Ok(expires);
+    }
+    let expires = parse_expiry_date(text).ok_or_else(|| {
+        usage(format!(
+            "invalid expiry {text:?}: use a TTL like 1h, 8h, 24h or 7d, or a UTC date-time like 2027-01-02T03:04:05Z"
+        ))
+    })?;
+    validate_item_expiry(expires, now).map_err(|e| usage(e.to_string()))?;
+    Ok(expires)
+}
+
+fn expiry_text(expires_at_ms: Option<i64>) -> String {
+    expires_at_ms.map_or_else(String::new, crate::time::format_utc_minutes)
+}
+
 /// The name of the agent that wrote an item's current version, for its
 /// pending sites (the ID if the agents cannot be listed).
 async fn agent_name(ctx: &mut Ctx, agent: Option<klav_core::ids::AgentId>) -> Option<String> {
@@ -218,6 +314,12 @@ fn print_view(view: &ItemView, added_by: Option<&str>) {
     output::line(&s.reference);
     output::line(&format!("id:        {}", s.id));
     output::line(&format!("version:   {}", s.version));
+    if let Some(expires) = s.expires_at_ms {
+        output::line(&format!(
+            "expires:   {} UTC",
+            crate::time::format_utc_minutes(expires)
+        ));
+    }
     if s.trashed {
         output::line("state:     in the trash");
     }
@@ -274,6 +376,7 @@ fn protected_names(names: &[String]) -> String {
 
 fn print_list(items: &[klav_client::ItemSummary]) {
     let any_protected = items.iter().any(|i| !i.protected_by.is_empty());
+    let any_expiry = items.iter().any(|i| i.expires_at_ms.is_some());
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|i| {
@@ -289,14 +392,20 @@ fn print_list(items: &[klav_client::ItemSummary]) {
                     format!("protected by {}", protected_names(&i.protected_by))
                 });
             }
+            if any_expiry {
+                row.push(expiry_text(i.expires_at_ms));
+            }
             row
         })
         .collect();
+    let mut headers = vec!["ITEM", "TYPE", "USERNAME"];
     if any_protected {
-        output::table(&["ITEM", "TYPE", "USERNAME", ""], &rows);
-    } else {
-        output::table(&["ITEM", "TYPE", "USERNAME"], &rows);
+        headers.push("");
     }
+    if any_expiry {
+        headers.push("EXPIRES UTC");
+    }
+    output::table(&headers, &rows);
 }
 
 /// Splits `klav://v/p/i/field` into the item part and the field.
@@ -327,6 +436,7 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
             from_url_stdin,
             build_url,
             allow_duplicate,
+            expires,
             fields,
             json,
         } => {
@@ -383,6 +493,7 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
                 urls: fields.urls,
                 tags: fields.tags,
                 notes,
+                expires_at_ms: expires.as_deref().map(parse_expiry).transpose()?,
                 allow_duplicate,
             };
             // Validate locally before asking for the password.
@@ -441,6 +552,8 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
             item,
             title,
             allow_duplicate,
+            expires,
+            permanent,
             remove,
             fields,
             json,
@@ -454,6 +567,11 @@ pub(crate) async fn item_cmd(ctx: &mut Ctx, cmd: ItemCommand) -> CliResult<()> {
                 remove_urls: Vec::new(),
                 add_tags: fields.tags,
                 notes,
+                expires_at_ms: if permanent {
+                    Some(None)
+                } else {
+                    expires.as_deref().map(parse_expiry).transpose()?.map(Some)
+                },
                 allow_duplicate,
             };
             let summary = ctx.backend().await?.edit(&item, &patch).await?;

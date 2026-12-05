@@ -1708,6 +1708,11 @@ pub struct DaemonStatus {
     /// Q-N1). Without `password` this unlock granted the caller nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub already_unlocked: bool,
+    /// Whether the account's server accepts, enforces and purges temporary
+    /// items (ADR 0056 layer 2). False on an older server, offline, or when
+    /// the answer is not known yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporary_items_supported: bool,
     /// Only with the presence gate on, and about the caller's key (ADR 0041
     /// §2.4): what a master password the caller gives to `unlock` would
     /// open, and whether another key unlocked `klavd`. Its presence is how

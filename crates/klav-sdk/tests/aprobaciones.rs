@@ -138,6 +138,7 @@ fn new_item(title: &str) -> NewItem {
         urls: Vec::new(),
         tags: Vec::new(),
         notes: None,
+        expires_at_ms: None,
         allow_duplicate: false,
     }
 }

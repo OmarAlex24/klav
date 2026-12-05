@@ -240,8 +240,8 @@ padding.
 | `environment_trash` | `project?`, `name`, `password?` | `EnvironmentSaved`. A protected environment asks first and is saved unprotected before it goes to the trash, so the release is proven | no |
 | `list` | `filter` (`vault?`, `project?`, `kind?`, `kinds?`, `codes?`, `tag?`, `query?`, `trash`). `kinds` is several kinds added to `kind`; `codes` keeps only the items with a one-time code, of any kind (it opens their details once per version) | `[ItemSummary]` | no |
 | `view` | `query`, `reveal`, `password?` | `ItemView` (secrets only with `reveal`). No presence, also with `reveal` | no |
-| `create` | `item` (`NewItem`: `kind`, `title`, `vault?`, `project?`, `fields`, `urls`, `tags`, `notes?`, `allow_duplicate?`) | `ItemSummary` | no |
-| `edit` | `query`, `patch` (`ItemPatch`; `allow_duplicate` to rename to a title that already exists) | `ItemSummary` | no |
+| `create` | `item` (`NewItem`: `kind`, `title`, `vault?`, `project?`, `fields`, `urls`, `tags`, `notes?`, `expires_at_ms?`, `allow_duplicate?`) | `ItemSummary` | no |
+| `edit` | `query`, `patch` (`ItemPatch`; `expires_at_ms` is tri-state—missing keeps it, `null` clears it, a number sets it; `allow_duplicate` to rename to a title that already exists) | `ItemSummary` | no |
 | `trash` | `query` | `ItemSummary` | no |
 | `restore` | `id` (item ID; a reference or unique title also works) | `ItemSummary`, no longer in the trash | no |
 | `purge` | `id` (item ID; a reference or unique title also works) | `ItemSummary` as it was in the trash; permanent, and only for an item already in the trash | no |
@@ -1343,7 +1343,14 @@ one connection, that one.
   unlock` words its question from it and sends `shown` to match.
 
 `status` doesn't start syncs and doesn't count as use. `klav status --json`
-includes it under `klavd`.
+includes it under `klavd`. Its `temporary_items_supported` says whether the
+account's server accepts, enforces and purges ADR 0056 temporary items;
+offline or against an older server it is false. `klavd` enforces the
+inclusive expiry locally in every read, fill, injection, TOTP, reveal,
+attachment and proxy path, drops expired plaintext metadata from memory in
+a periodic sweep, and keeps the ciphertext only until the server's hard
+purge so the owner can still write a new version that extends or clears
+the expiry.
 
 ## 6. Touch ID (macOS)
 

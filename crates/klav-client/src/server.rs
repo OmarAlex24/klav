@@ -105,6 +105,18 @@ pub fn display_name(server: &str) -> String {
 /// Whether `server` accepts new accounts (`registration_open` in
 /// `GET /v1/health`). `None` when the server does not say (older
 /// servers): sign-up is tried and the server decides.
+/// Whether `server` accepts, enforces and purges temporary items
+/// (`temporary_items` in `GET /v1/health`, ADR 0056 layer 2). Older servers
+/// do not say it and count as unsupported.
+pub async fn temporary_items_supported(server: &str) -> ClientResult<bool> {
+    let api = Api::new(ServerUrl::parse(server)?)?;
+    let res = api
+        .send::<()>(Method::GET, "/v1/health", None, None)
+        .await?;
+    let health: klav_proto::HealthResponse = api::json(res).await?;
+    Ok(health.temporary_items == Some(true))
+}
+
 pub async fn registration_open(server: &str) -> ClientResult<Option<bool>> {
     let api = Api::new(ServerUrl::parse(server)?)?;
     let res = api

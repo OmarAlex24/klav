@@ -878,6 +878,7 @@ fn new_item(input: NewItemInput) -> NewItem {
         urls: input.urls,
         tags: input.tags,
         notes: input.notes.map(SecretText::new),
+        expires_at_ms: input.expires_at_ms,
         allow_duplicate: false,
     }
 }
@@ -891,6 +892,7 @@ fn item_patch(edit: ItemEdit) -> ItemPatch {
         remove_urls: edit.remove_urls,
         add_tags: edit.add_tags,
         notes: edit.notes.map(SecretText::new),
+        expires_at_ms: None,
         allow_duplicate: false,
     }
 }
@@ -1046,6 +1048,23 @@ impl KlavCore {
     pub fn status(&self) -> CoreStatus {
         let account = klav_client::account(&self.home).ok();
         let unlocked = self.is_unlocked.load(Ordering::SeqCst);
+        // A status call must never hang on the network: the capability is
+        // useful for deciding whether to show an expiry control, not for
+        // enforcement (which is local and server-side). Offline answers
+        // false after a short bound.
+        let temporary_items_supported = account.as_ref().is_some_and(|a| {
+            self.runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_millis(750),
+                        klav_client::server::temporary_items_supported(&a.server),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                })
+                .unwrap_or(false)
+        });
         CoreStatus {
             has_account: account.is_some(),
             unlocked,
@@ -1053,6 +1072,7 @@ impl KlavCore {
             server: account.as_ref().map(|a| a.server.clone()),
             device_name: account.as_ref().map(|a| a.device_name.clone()),
             account_words: guard(&self.words).clone().filter(|_| unlocked),
+            temporary_items_supported,
         }
     }
 
@@ -1527,6 +1547,19 @@ impl KlavCore {
     pub fn edit_item(&self, id: String, edit: ItemEdit) -> KlavResult<ItemInfo> {
         self.writing(|u| {
             let patch = item_patch(edit);
+            let id = item_id(&id)?.to_string();
+            Ok(self.runtime.block_on(u.edit(&id, &patch))?.into())
+        })
+    }
+
+    /// Sets or clears an item's expiry without changing anything else.
+    /// `Some(ms)` must be a valid future expiry; `None` makes it permanent.
+    pub fn set_item_expiry(&self, id: String, expires_at_ms: Option<i64>) -> KlavResult<ItemInfo> {
+        self.writing(|u| {
+            let patch = ItemPatch {
+                expires_at_ms: Some(expires_at_ms),
+                ..ItemPatch::default()
+            };
             let id = item_id(&id)?.to_string();
             Ok(self.runtime.block_on(u.edit(&id, &patch))?.into())
         })

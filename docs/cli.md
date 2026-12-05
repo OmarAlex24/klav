@@ -341,6 +341,9 @@ klav item add login --title GitHub --username ana --url https://github.com -s pa
 klav item add api-key --title Stripe --project Backend --secret-stdin api_key < key.txt
 klav item add database --title "Postgres app" --from-url-stdin < db-url.txt
 klav item add login --title Gmail -g password          # contraseña generada
+klav item add api-key --title Deploy --expires 24h -s api_key   # temporal
+klav item edit Deploy --expires 7d                   # cambia la caducidad
+klav item edit Deploy --permanent                    # la quita
 klav item get GitHub                                   # secretos enmascarados
 klav item get klav://Personal/General/GitHub/password --reveal
 klav item edit GitHub --title "GitHub trabajo" -g password --rm-field totp
@@ -365,6 +368,21 @@ klav project ls [--vault V] | create --vault V <nombre>
 
 Tipos de elemento: `login`, `card`, `identity`, `ssh-key`, `totp`, `note`,
 `api-key` y `database`.
+
+**Elementos temporales (ADR 0056).** `item add --expires` acepta un TTL
+(`30m`, `1h`, `8h`, `24h`, `7d`) o una fecha UTC (`2027-01-02`, o
+`2027-01-02T03:04:05Z`). La caducidad queda cifrada y autenticada con el
+elemento y el servidor la repite en claro solo para purgarla: si las dos no
+coinciden, el cliente falla cerrado. `item edit --expires` la cambia y
+`--permanent` la quita; las dos opciones se excluyen. El límite es
+inclusivo (`now >= expires_at`) y se cumple sin conexión: listas,
+sugerencias, resolución, autollenado, TOTP, adjuntos, `run`/`inject`,
+`reveal` y el proxy lo tratan como no encontrado, mientras que `item get` y
+`item ls` muestran la fecha en UTC sin enseñar valores. Antes de la purga
+del servidor, su dueño aún puede editar la caducidad para alargarla o
+quitarla; eso no revela el secreto. Un servidor que no anuncia
+`temporary_items` en `/v1/health` rechaza la creación localmente antes de
+escribir nada.
 
 **Filtrar la lista.** `item ls --kind` acepta varios tipos, con comas o
 repitiendo la opción (`--kind login,card` o `--kind ssh --kind note`).
@@ -459,6 +477,7 @@ klav env show production                            # nombres y origen; valores 
 klav env create staging                             # production y prod nacen protegidos
 klav env set staging -s STRIPE_KEY                  # valor por pregunta oculta
 klav env set staging --ref DATABASE_URL=Postgres/url
+klav env set staging --ttl 8h -s TOKEN               # entorno temporal
 klav env set production --protected false           # bajar la protección pide presencia
 klav env rm staging OLD_VAR                         # sin variables: el entorno a la papelera
 klav env import .env --env development              # revisa, nunca imprime un valor

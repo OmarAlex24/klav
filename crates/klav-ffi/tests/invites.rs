@@ -27,6 +27,7 @@ fn login(title: &str) -> NewItemInput {
         urls: vec!["https://example.com".into()],
         tags: vec![],
         notes: None,
+        expires_at_ms: None,
     }
 }
 

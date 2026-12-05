@@ -1944,6 +1944,11 @@ pub(crate) enum EnvCommand {
         /// Turn `protected` on or off with the same change.
         #[arg(long)]
         protected: Option<bool>,
+        /// Make the environment temporary (`30m`, `1h`, `8h`, `24h`, `7d`).
+        /// Inline values expire with it; references can no longer resolve
+        /// through it after the boundary.
+        #[arg(long, value_name = "TTL")]
+        ttl: Option<String>,
     },
     /// Remove variables, or with none the whole environment (to the trash,
     /// after a confirmation).
@@ -2298,6 +2303,10 @@ pub(crate) enum ItemCommand {
         /// (references by title become ambiguous).
         #[arg(long)]
         allow_duplicate: bool,
+        /// Make the item temporary: a TTL (`1h`, `8h`, `24h`, `7d`) or a
+        /// UTC date-time (`2027-01-02T03:04:05Z`).
+        #[arg(long, value_name = "TTL|DATE")]
+        expires: Option<String>,
         #[command(flatten)]
         fields: FieldArgs,
         #[command(flatten)]
@@ -2341,6 +2350,13 @@ pub(crate) enum ItemCommand {
         /// title (references by title become ambiguous).
         #[arg(long, requires = "title")]
         allow_duplicate: bool,
+        /// Set or change the item expiry: a TTL (`1h`, `8h`, `24h`, `7d`)
+        /// or a UTC date-time (`2027-01-02T03:04:05Z`).
+        #[arg(long, value_name = "TTL|DATE", conflicts_with = "permanent")]
+        expires: Option<String>,
+        /// Remove the item expiry and make it permanent.
+        #[arg(long)]
+        permanent: bool,
         /// Remove a field (repeatable).
         #[arg(long = "rm-field", value_name = "NAME")]
         remove: Vec<String>,

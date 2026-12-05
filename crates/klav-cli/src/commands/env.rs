@@ -10,6 +10,7 @@ use klav_client::environments::{
     EnvironmentEdit, EnvironmentSaved, ImportReview, ImportStatus, NewVariable, VariableOrigin,
 };
 use klav_client::ops::SecretText;
+use klav_core::model::expiry_from_ttl;
 use zeroize::Zeroizing;
 
 use crate::cli::EnvCommand;
@@ -107,6 +108,7 @@ pub(crate) async fn env_cmd(ctx: &mut Ctx, cmd: EnvCommand) -> CliResult<()> {
             secret_stdin,
             refs,
             protected,
+            ttl,
         } => {
             let project = project.or_else(toml_project);
             let mut set = Vec::new();
@@ -139,16 +141,23 @@ pub(crate) async fn env_cmd(ctx: &mut Ctx, cmd: EnvCommand) -> CliResult<()> {
                     reference: Some(reference),
                 });
             }
-            if set.is_empty() && protected.is_none() {
+            if set.is_empty() && protected.is_none() && ttl.is_none() {
                 return Err(usage(
-                    "nothing to set: use -s VAR, --secret-stdin VAR or --ref VAR=REF",
+                    "nothing to set: use -s VAR, --secret-stdin VAR, --ref VAR=REF or --ttl TTL",
                 ));
             }
+            let expires_at_ms = ttl
+                .as_deref()
+                .map(|ttl| {
+                    expiry_from_ttl(crate::time::now_ms(), ttl).map_err(|e| usage(e.to_string()))
+                })
+                .transpose()?;
             let names: Vec<String> = set.iter().map(|v| v.name.clone()).collect();
             let edit = EnvironmentEdit {
                 create: true,
                 protected,
                 set,
+                expires_at_ms: expires_at_ms.map(Some),
                 ..EnvironmentEdit::default()
             };
             let saved = save(ctx, project, &name, &edit).await?;

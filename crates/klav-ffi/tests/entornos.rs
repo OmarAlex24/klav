@@ -141,6 +141,7 @@ fn edit(create: bool, protected: Option<bool>, set: Vec<VariableInput>) -> Envir
         protected,
         set,
         remove: Vec::new(),
+        expires_at_ms: None,
     }
 }
 
@@ -167,6 +168,7 @@ fn the_phone_shows_environments_and_asks_for_the_protected_ones() {
             urls: vec!["https://github.com".into()],
             tags: Vec::new(),
             notes: None,
+            expires_at_ms: None,
         })
         .expect("login");
     let project = github.project_id.clone();

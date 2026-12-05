@@ -177,6 +177,10 @@ pub struct EnvironmentEditInput {
     pub set: Vec<VariableInput>,
     /// Variables to remove.
     pub remove: Vec<String>,
+    /// Expiry edit: absent keeps it, `Some(ms)` sets one. Use
+    /// `clear_item_expiry` through item editing to make it permanent.
+    #[uniffi(default = None)]
+    pub expires_at_ms: Option<i64>,
 }
 
 impl From<EnvironmentEditInput> for EnvironmentEdit {
@@ -195,6 +199,7 @@ impl From<EnvironmentEditInput> for EnvironmentEdit {
                 })
                 .collect(),
             remove: e.remove,
+            expires_at_ms: e.expires_at_ms.map(Some),
         }
     }
 }

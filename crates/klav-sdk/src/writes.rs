@@ -734,6 +734,7 @@ mod tests {
             urls: urls.iter().map(|u| (*u).to_owned()).collect(),
             tags: Vec::new(),
             notes: None,
+            expires_at_ms: None,
             allow_duplicate: false,
         }
     }

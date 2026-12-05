@@ -1448,6 +1448,10 @@ impl Unlocked {
             ));
         }
         let summary = self.item_summary(loc)?;
+        // Granting is a future secret use: an expired credential is
+        // expired/not found here even though its metadata remains available
+        // for an owner edit that extends or clears the expiry (ADR 0056).
+        self.open_item(loc)?;
         let (place, site) = place_and_site(&summary);
         let title = summary.title;
         // The proxy only knows a main secret for these two (spec §13.4):

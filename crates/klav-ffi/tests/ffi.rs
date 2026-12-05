@@ -371,6 +371,7 @@ fn a_phone_signs_in_unlocks_with_face_id_and_fills_only_on_the_right_site() {
                 urls: vec![url.into()],
                 tags: vec![],
                 notes: None,
+                expires_at_ms: None,
             })
             .unwrap();
         created.push(info.id);
@@ -436,6 +437,7 @@ fn a_phone_signs_in_unlocks_with_face_id_and_fills_only_on_the_right_site() {
             urls: vec!["https://mail.example.com".into()],
             tags: vec![],
             notes: Some("recovery codes in the safe".into()),
+            expires_at_ms: None,
         })
         .unwrap();
     assert!(
@@ -448,6 +450,7 @@ fn a_phone_signs_in_unlocks_with_face_id_and_fills_only_on_the_right_site() {
             urls: vec![],
             tags: vec![],
             notes: None,
+            expires_at_ms: None,
         })
         .is_err()
     );

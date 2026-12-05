@@ -112,6 +112,10 @@ Added klav://Personal/General/GitHub
 
 `klav item edit` takes the same field options (`-g`, `-s`, `--secret-stdin`, `-f`, `--url`, `--tag`, `--notes-stdin`), plus `--title` to rename and `--rm-field` to remove a field. A one-time code is a secret field: paste the setup key or the `otpauth://` link the site gives you.
 
+### Temporary items
+
+An item can expire with `--expires` on `klav item add` or `klav item edit`. Use a TTL such as `30m`, `1h`, `8h`, `24h` or `7d`, or a UTC date such as `2027-01-02T03:04:05Z`. `klav item edit --permanent` removes the expiry, and `klav item ls` / `klav item get` show it without showing secret values. Expiry is inclusive and enforced offline: at `expires_at`, reads, autofill, TOTP, injection, `klav run`, reveal, attachments and credential-proxy use refuse the item as not found. Before the server purges its ciphertext, you can still edit the item to extend or clear the expiry. `klav env set --ttl <ttl>` makes the environment item itself temporary, so its inline values and resolution through it stop at the same boundary.
+
 ```sh
 klav item edit GitHub --secret-stdin totp
 ```
