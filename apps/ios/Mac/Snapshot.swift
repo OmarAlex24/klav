@@ -193,7 +193,7 @@ enum Snapshot {
             model.section = .sentinelCredentials
             let item = defaults.string(forKey: "KlavItem")
             Task {
-                await model.loadCloudProxy()
+                for _ in 0..<100 where model.credentialProxy == nil { try? await Task.sleep(for: .milliseconds(50)) }
                 let rows = model.credentialProxy?.credentials ?? []
                 model.revokingCredential = rows.first { $0.itemId == item } ?? rows.first
             }

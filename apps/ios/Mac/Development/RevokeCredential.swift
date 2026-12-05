@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension ProxyCredentialRowInfo: Identifiable {
-    var id: String { itemId }
+    public var id: String { itemId }
 }
 
 /// What «Revoke…» in Sentinel › Credentials says (`klav proxy revoke`).
