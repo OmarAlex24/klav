@@ -44,6 +44,9 @@ pub(crate) enum Command {
     Logout(LogoutArgs),
     /// Account, device and daemon status (no password needed).
     Status(JsonFlag),
+    /// Devices of the account, and adding one with a QR code (ADR 0029).
+    #[command(subcommand)]
+    Device(DeviceCommand),
     /// Pull changes from the server.
     Sync(SyncArgs),
     /// The account on this device: its server and its emergency kit.
@@ -2070,15 +2073,41 @@ pub(crate) struct LoginArgs {
     /// https://api.klav.dev (klav.dev).
     #[arg(long, env = "KLAV_SERVER")]
     pub(crate) server: Option<String>,
-    /// Account e-mail.
+    /// Account e-mail (not needed with `--qr` or `--code`).
     #[arg(long)]
-    pub(crate) email: String,
+    pub(crate) email: Option<String>,
+    /// Add this device by showing a QR code to a signed-in device (mode A).
+    #[arg(long, conflicts_with_all = ["code", "email", "emergency_kit"])]
+    pub(crate) qr: bool,
+    /// Add this device with the `KD1-…` code a signed-in device shows (mode B).
+    #[arg(long, value_name = "KD1-CODE", conflicts_with_all = ["qr", "email", "emergency_kit"])]
+    pub(crate) code: Option<String>,
     /// Name of this device (default: the host name).
     #[arg(long)]
     pub(crate) device_name: Option<String>,
     /// Read the Secret Key from an emergency kit file (else it is asked).
     #[arg(long)]
     pub(crate) emergency_kit: Option<PathBuf>,
+}
+
+/// `klav device …` (ADR 0029).
+#[derive(Debug, Subcommand)]
+pub(crate) enum DeviceCommand {
+    /// List the account's devices, including how each one was added.
+    #[command(alias = "ls")]
+    List(JsonFlag),
+    /// Approve a new device: paste its `KD1-…` code (mode A), or `--show`
+    /// to show a code for the new device to scan (mode B).
+    Add(DeviceAddArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DeviceAddArgs {
+    /// The `KD1-…` code the new device shows (mode A).
+    pub(crate) code: Option<String>,
+    /// Show a QR/code on this device instead (mode B).
+    #[arg(long, conflicts_with = "code")]
+    pub(crate) show: bool,
 }
 
 #[derive(Debug, Subcommand)]

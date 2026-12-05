@@ -1511,3 +1511,93 @@ mod tests {
         std::fmt::Display
     );
 }
+
+/// A device of the account as the apps list it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceInfo {
+    /// Device ID.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Installation kind (`ios`, `macos`, `cli`, …).
+    pub kind: String,
+    /// Registration time (Unix ms).
+    pub created_at: i64,
+    /// Last authenticated request (Unix ms).
+    pub last_seen_at: i64,
+    /// Revocation time, if revoked.
+    pub revoked_at: Option<i64>,
+    /// Whether this is the device answering.
+    pub this_device: bool,
+    /// Existing device this one was added from with a QR code.
+    pub added_from_device_id: Option<String>,
+    /// That device's name when this one was added.
+    pub added_from_device_name: Option<String>,
+}
+
+/// Mode-A device-link inspection shown on the signed-in device.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceLinkPreviewInfo {
+    /// Slot ID.
+    pub link_id: String,
+    /// Six verification words.
+    pub words: String,
+    /// Whether the new device is waiting.
+    pub waiting: bool,
+    /// Network hint.
+    pub same_network: Option<bool>,
+    /// Slot expiry (Unix ms).
+    pub expires_at_ms: i64,
+}
+
+/// Mode-B slot opened on the signed-in device.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceLinkSlotInfo {
+    /// Slot ID.
+    pub link_id: String,
+    /// Exact QR contents.
+    pub qr_text: String,
+    /// Copyable grouped text.
+    pub text: String,
+    /// Slot expiry (Unix ms).
+    pub expires_at_ms: i64,
+}
+
+/// Mode-B offer state while polling.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceLinkOfferStateInfo {
+    /// Whether the new device submitted its key.
+    pub ready: bool,
+    /// Name claimed by the new device (unauthenticated).
+    pub device_name: Option<String>,
+    /// Kind claimed by the new device (unauthenticated).
+    pub device_kind: Option<String>,
+    /// Six verification words, once ready.
+    pub words: Option<String>,
+    /// Network hint.
+    pub same_network: Option<bool>,
+    /// Whether the new device is waiting.
+    pub waiting: bool,
+    /// Slot expiry (Unix ms).
+    pub expires_at_ms: i64,
+}
+
+/// Metadata of a received device-link package. It deliberately has no
+/// Secret Key: that stays inside the Rust pending-login object.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceLinkReceivedInfo {
+    /// Canonical server URL.
+    pub server: String,
+    /// Account e-mail.
+    pub email: String,
+    /// Account ID.
+    pub account_id: String,
+    /// Approving device ID.
+    pub approved_by_device_id: String,
+    /// Approving device name.
+    pub approved_by_name: String,
+    /// Slot ID.
+    pub link_id: String,
+    /// Issuance time (Unix ms).
+    pub issued_at_ms: u64,
+}

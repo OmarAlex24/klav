@@ -124,6 +124,11 @@ respuesta del servidor la borra, tampoco la de una cuenta borrada (T165).
 klav signup --email ana@example.com --emergency-kit ~/Desktop/klav-kit.txt
 klav login  --email ana@example.com \
   --emergency-kit ~/Desktop/klav-kit.txt      # en otro dispositivo
+klav login --qr                                # nuevo dispositivo: muestra un QR (modo A)
+klav login --code KD1-…                        # nuevo dispositivo: pega el código del que ya entra (modo B)
+klav device ls                                 # dispositivos de la cuenta y su procedencia
+klav device add KD1-…                          # aprobar el código de un dispositivo nuevo (modo A)
+klav device add --show                         # mostrar un código para el dispositivo nuevo (modo B)
 klav signup --server https://klav.example.com --email ana@example.com …  # servidor propio
 klav signup --email ana@example.com --invite KLAV-XXXXX-…   # servidor por invitación (mejor sin --invite: lo pregunta)
 klav status            # sin contraseña: cuenta, servidor, dispositivo, daemon
@@ -165,6 +170,24 @@ klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia 
   queda **solo lectura**, con un aviso (T14). `sync --reset-cache` la quita.
 - **`login`** lee la Secret Key del kit (`--emergency-kit`) o te la pide sin
   eco.
+- **Añadir un dispositivo con un QR** ([ADR 0029](decisiones/0029-anadir-dispositivo-con-qr.md)):
+  - `klav login --qr` es el dispositivo nuevo en modo A: dibuja el QR en la
+    terminal, imprime el texto `KD1-…` y las seis palabras, y espera. En el
+    dispositivo que ya entra, escanea el QR o pega el texto con
+    `klav device add KD1-…`.
+  - `klav device add --show` es el dispositivo que ya entra en modo B: muestra
+    el QR y el texto. En el nuevo, `klav login --code KD1-…` pega ese texto.
+  - En los dos sentidos compara las **seis palabras** en ambas pantallas y
+    escribe `They match` solo si coinciden. Aprobar pide Touch ID cuando
+    `klavd` lo tiene configurado, o la contraseña maestra. El aviso de red
+    (`same_network`) es solo una pista: no bloquea.
+  - Cuando el paquete llega, el dispositivo nuevo muestra el correo y el
+    servidor recibidos y pide confirmación; la contraseña maestra sigue
+    siendo obligatoria. El `link_id` va en `login/finish` y la firma de la
+    cuenta (ADR 0029 §5.3) se verifica después de entrar: si no verifica,
+    el dispositivo nuevo se cierra y se da de baja.
+  - `klav device ls` marca `added with a code from <dispositivo>` en los
+    añadidos así.
 - **El servidor** ([ADR 0028](decisiones/0028-servidor-por-defecto-klav-dev.md)):
   - Sin `--server` ni `KLAV_SERVER`, `signup` y `login` usan
     `https://api.klav.dev` (klav.dev). Está fijado en el binario: ninguna

@@ -3,6 +3,7 @@
 use std::io::IsTerminal;
 use std::path::Path;
 
+use klav_client::device_link::{DeviceLinkNew, login_with_device_link};
 use klav_client::server::Registration;
 use klav_client::{ClientError, LoginRequest, SignupRequest, kit, login, server, signup_with};
 use klav_core::crypto::invite::InviteCode;
@@ -212,8 +213,69 @@ fn secret_key_from_kit(path: &Path) -> CliResult<SecretKey> {
     Ok(SecretKey::parse(line.trim()).map_err(klav_client::ClientError::from)?)
 }
 
+async fn linked_login(
+    ctx: &mut Ctx,
+    pending: DeviceLinkNew,
+    device_name: Option<String>,
+) -> CliResult<()> {
+    output::info(&format!("Verification words: {}", pending.words()));
+    output::info("Waiting for a signed-in device to approve this device…");
+    let received = pending.claim().await?;
+    output::info(&format!(
+        "Received access for {} on {} (approved by {}).",
+        received.email(),
+        received.server(),
+        received.approved_by_name()
+    ));
+    let answer = ctx
+        .input
+        .question("Log in to this account? Type `yes` to continue: ")?
+        .ok_or_else(|| usage("no terminal to confirm the device-link login"))?;
+    if answer != "yes" {
+        return Err(usage("device-link login cancelled"));
+    }
+    let password = ctx.input.password("Master password: ")?;
+    output::info("Deriving keys (Argon2id, 256 MiB)…");
+    let unlocked = login_with_device_link(
+        &ctx.home,
+        &received,
+        &MasterPassword::new(password.as_str()),
+        &device_name.unwrap_or_else(hostname),
+        DeviceKind::Cli,
+    )
+    .await?;
+    drop(password);
+    let account = unlocked.account();
+    output::info(&format!(
+        "Logged in as {} on device {} ({}). {} vault(s) synced.",
+        account.email,
+        account.device_name,
+        account.device_id,
+        unlocked.vaults().len()
+    ));
+    Ok(())
+}
+
 pub(crate) async fn login_cmd(ctx: &mut Ctx, args: LoginArgs) -> CliResult<()> {
+    if args.qr {
+        let server = choose_server(args.server)?;
+        let pending = DeviceLinkNew::mode_a(&server)?;
+        crate::qr::print(&pending.qr_text())?;
+        output::info(&format!("Code: {}", pending.text()));
+        output::info(
+            "Show this QR to a signed-in device, or paste the code there with `klav device add`.",
+        );
+        return linked_login(ctx, pending, args.device_name).await;
+    }
+    if let Some(code) = args.code {
+        let device = args.device_name.unwrap_or_else(hostname);
+        let pending = DeviceLinkNew::mode_b(&code, &device, DeviceKind::Cli).await?;
+        return linked_login(ctx, pending, Some(device)).await;
+    }
     let server = choose_server(args.server)?;
+    let email = args
+        .email
+        .ok_or_else(|| usage("`--email` is required unless `--qr` or `--code` is used"))?;
     let secret_key = match &args.emergency_kit {
         Some(path) => secret_key_from_kit(path)?,
         None => {
@@ -227,7 +289,7 @@ pub(crate) async fn login_cmd(ctx: &mut Ctx, args: LoginArgs) -> CliResult<()> {
         &ctx.home,
         LoginRequest {
             server,
-            email: args.email,
+            email,
             password: MasterPassword::new(password.as_str()),
             secret_key,
             device_name: args.device_name.unwrap_or_else(hostname),

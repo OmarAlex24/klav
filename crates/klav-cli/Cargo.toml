@@ -10,6 +10,11 @@ publish.workspace = true
 # The build's identity for `--version`, the same script as klavd's.
 build = "../klav-daemon/build.rs"
 
+[features]
+default = ["qr"]
+# Terminal QR rendering for device linking (ADR 0029 Q6).
+qr = ["dep:qrcode"]
+
 [dependencies]
 klav-client = { workspace = true, features = ["health", "hosted-proxy"] }
 klav-daemon.workspace = true
@@ -37,6 +42,7 @@ toml_edit = { version = "=0.25.17", default-features = false, features = ["parse
 jsonc-parser = { version = "=0.34.0", default-features = false, features = ["cst"] }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
 zeroize = "1.9"
+qrcode = { version = "0.14", optional = true }
 
 [dev-dependencies]
 # The end-to-end test of preferences an agent wrote edits the test

@@ -210,7 +210,7 @@ pub(crate) async fn unlock_daemon(
 /// an environment's protection): sent without a password; if `klavd` has no
 /// Touch ID to show, the master password from the terminal (or stdin with
 /// `--password-stdin`, as every operation that already asks), once.
-async fn confirmed_call<R: serde::de::DeserializeOwned>(
+pub(crate) async fn confirmed_call<R: serde::de::DeserializeOwned>(
     client: &mut DaemonClient,
     home: &Home,
     input: &mut Input,

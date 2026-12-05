@@ -95,6 +95,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         Request::ExtensionAttach { .. } => Gate::ExtensionConnection,
         Request::PasskeyGet { .. } | Request::PasskeyCreate { .. } => Gate::PasskeyWindow,
         Request::ApproveAgent { .. }
+        | Request::DeviceLinkApprove { .. }
         | Request::DecideApproval { approve: true, .. }
         | Request::DecideTask { approve: true, .. }
         | Request::AddToTask { .. }
@@ -144,7 +145,11 @@ pub(crate) fn gate(request: &Request) -> Gate {
         Request::BrowserTab | Request::ExtensionReply { .. } | Request::ExtensionPresence { .. } => {
             Gate::BrowserChannel
         }
-        Request::Status
+        Request::Devices
+        | Request::DeviceLinkInspect { .. }
+        | Request::DeviceLinkOpen
+        | Request::DeviceLinkPoll { .. }
+        | Request::Status
         | Request::Unlock { .. }
         | Request::Lock
         | Request::Sync
