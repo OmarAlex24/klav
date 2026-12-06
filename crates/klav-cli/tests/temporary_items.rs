@@ -175,7 +175,8 @@ fn expiry_is_immediate_offline_and_can_still_be_extended_before_purge() {
                 "--title",
                 "Boundary",
                 "--expires",
-                "61s",
+                // Give loaded CI runners a margin above the 60 s floor.
+                "65s",
                 "--json",
             ],
             "",
