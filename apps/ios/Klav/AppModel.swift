@@ -226,27 +226,58 @@ final class AppModel: ObservableObject {
     private var pushTokenValue: String?
     private var registeredToken: String?
 
+    /// What `refresh()` reads: the status and the Face ID state.
+    typealias DeviceState = (status: CoreStatus, biometrics: BiometricState)
+    /// Moves with every read of the device state and every change of
+    /// screen: a read that comes back after a newer one started, or after
+    /// the vault locked, opened or signed out, is dropped.
+    private var refreshGeneration = 0
+    /// Reads the device state for `refresh()`; nil reads it from the core.
+    /// Tests replace it (the model has no core there).
+    var readState: (@MainActor () async -> DeviceState?)?
+
     func start() {
         guard service == nil else { return }
         do {
             service = try CoreService()
-            refresh()
+            // `.starting` until the first read picks the screen.
+            Task { await refresh() }
         } catch {
             phase = .broken(describe(error))
         }
     }
 
     /// Re-reads the device state and picks the screen.
-    func refresh() {
-        guard let service else { return }
-        let status = service.core.status()
-        self.status = status
-        biometrics = service.core.biometricState(keystore: service.keystore)
-        if !status.hasAccount {
+    func refresh() async {
+        refreshGeneration += 1
+        let token = refreshGeneration
+        let read: DeviceState?
+        if let readState { read = await readState() } else { read = await readCore() }
+        guard let read, token == refreshGeneration else { return }
+        status = read.status
+        biometrics = read.biometrics
+        if !read.status.hasAccount {
             phase = .signedOut
         } else {
-            phase = status.unlocked ? .unlocked : .locked
+            phase = read.status.unlocked ? .unlocked : .locked
         }
+    }
+
+    /// `status()` can wait for the server (750 ms in `klav-ffi`), so it is
+    /// read on `CoreService`'s background task, never on the main thread.
+    private func readCore() async -> DeviceState? {
+        guard let service else { return nil }
+        return try? await service.run { core, keystore in
+            (status: core.status(), biometrics: core.biometricState(keystore: keystore))
+        }
+    }
+
+    /// A change of screen that can't wait for `status()`: shown now, a
+    /// read already running is dropped, and the state is read again.
+    private func transition(to phase: Phase) {
+        refreshGeneration += 1
+        self.phase = phase
+        Task { await refresh() }
     }
 
     /// Re-reads only the Face ID state (it changes in the iPhone's settings).
@@ -313,7 +344,9 @@ final class AppModel: ObservableObject {
         appLog.info("unlocked")
         lockedByHand = false
         lockNote = nil
-        refresh()
+        // The vault opens now, without waiting for the server; its words
+        // and temporary items follow from the read.
+        transition(to: .unlocked)
         generation += 1
         showIncoming()
         Task {
@@ -520,7 +553,11 @@ final class AppModel: ObservableObject {
         // The sheet of a link from iOS goes away; the link waits in memory
         // and its sheet comes back after unlocking (ADR 0035 §4).
         IncomingPresenter.shared.dismiss(animated: false)
-        refresh()
+        // The vault leaves the screen now, not when `status()` answers; so
+        // do the account's words, which show only while it is unlocked.
+        status?.unlocked = false
+        status?.accountWords = nil
+        transition(to: .locked)
     }
 
     /// Drops the agents' requests, the tasks and what the person changed
@@ -725,7 +762,8 @@ final class AppModel: ObservableObject {
         autofillWelcome = .hidden
         autofillEnabled = nil
         autofillWelcomeDeferred = false
-        refresh()
+        status = nil
+        transition(to: .signedOut)
         return .signedOut
     }
 
@@ -1374,12 +1412,15 @@ final class AppModel: ObservableObject {
             try core.setServer(password: password, server: server)
         }
         preferences.lastServer = saved
-        refresh()
+        await refresh()
     }
 
     func enableFaceID(password: String) async throws {
         preferences.faceID = true
         try await unlock(password: password)
+        // The unlock reads the state in the background: this needs the
+        // enrolment the unlock just made.
+        refreshBiometrics()
         if biometrics?.enrolled != true {
             throw KlavError.BiometryUnavailable(message: "this iPhone has no Face ID set up")
         }
@@ -1397,7 +1438,7 @@ final class AppModel: ObservableObject {
         defer { authenticating = false }
         try await service.run { core, keystore in try core.forgetBiometrics(keystore: keystore, reason: reason) }
         preferences.faceID = false
-        refresh()
+        await refresh()
     }
 
     // MARK: Leaving and coming back

@@ -171,7 +171,7 @@ struct LockView: View {
                 problem = describe(error)
                 busy = false
                 usePassword = true
-                model.refresh()
+                await model.refresh()
             }
         }
     }
