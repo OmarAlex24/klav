@@ -1050,23 +1050,25 @@ impl KlavCore {
     pub fn status(&self) -> CoreStatus {
         let account = klav_client::account(&self.home).ok();
         let unlocked = self.is_unlocked.load(Ordering::SeqCst);
-        // A status call must never hang on the network: the capability is
-        // useful for deciding whether to show an expiry control, not for
-        // enforcement (which is local and server-side). Offline answers
-        // false after a short bound.
-        let temporary_items_supported = account.as_ref().is_some_and(|a| {
-            self.runtime
-                .block_on(async {
-                    tokio::time::timeout(
-                        std::time::Duration::from_millis(750),
-                        klav_client::server::temporary_items_supported(&a.server),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                })
-                .unwrap_or(false)
-        });
+        // The expiry control is only reachable unlocked, so a locked status
+        // does not probe at all. Unlocked, a status call must never hang on
+        // the network: the capability is useful for deciding whether to show
+        // that control, not for enforcement (which is local and server-side).
+        // Offline answers false after a short bound.
+        let temporary_items_supported = unlocked
+            && account.as_ref().is_some_and(|a| {
+                self.runtime
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_millis(750),
+                            klav_client::server::temporary_items_supported(&a.server),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                    })
+                    .unwrap_or(false)
+            });
         CoreStatus {
             has_account: account.is_some(),
             unlocked,
@@ -2526,6 +2528,52 @@ mod tests {
 
         let composed = compose_database_url(parts).expect("compose");
         assert_eq!(composed, raw);
+    }
+
+    #[test]
+    fn locked_status_does_not_probe_temporary_items_support() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let server = format!(
+            "http://{}",
+            listener.local_addr().expect("listener address")
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).expect("home");
+        let account = klav_client::AccountFile {
+            v: 1,
+            server,
+            email: "ana@example.com".into(),
+            account_id: klav_core::ids::AccountId::generate(),
+            device_id: klav_core::ids::DeviceId::generate(),
+            device_name: "iPhone".into(),
+            kdf_params: klav_proto::Blob::new(vec![0x06]),
+            public_identity: klav_proto::Blob::new(vec![0x05]),
+            sealed_identity: klav_proto::Blob::new(vec![0x01]),
+            local_identity: klav_proto::Blob::new(vec![0x40]),
+        };
+        std::fs::write(
+            home.join("account.json"),
+            serde_json::to_vec_pretty(&account).expect("account json"),
+        )
+        .expect("account file");
+
+        let core = KlavCore::new(home.display().to_string()).expect("core");
+        let status = core.status();
+        assert!(status.has_account && !status.unlocked);
+        assert!(!status.temporary_items_supported);
+
+        // A probe would connect here before waiting out its 750 ms timeout.
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        assert!(
+            matches!(
+                listener.accept(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+            ),
+            "locked status probed the server"
+        );
     }
 
     #[test]
