@@ -28,13 +28,11 @@ clear them in order.
 The public TestFlight beta comes before the App Store (Omar's decision of
 2026-11-13) and needs fewer of these: §9.
 
-1. Make the repository public (B7). It comes before the policy, because the
-   policy and the listing link to it.
-2. Publish the privacy policy and the support page on `klav.dev` (B2 and B8,
-   D4). Before that, check that Railway's proxy logs keep no IPs (D10, part
-   of B2).
-3. Merge into the app the account deletion (B1, ADR 0037), the link to the
-   policy (B3) and, if needed, the privacy manifest (B10). Set the version to
+1. ~~Make the repository public (B7).~~ Done.
+2. ~~Publish the privacy policy and the support page on `klav.dev` (B2 and
+   B8, D4).~~ Done; the D10 check on Railway's logs is still Omar's (B2).
+3. ~~Merge into the app the account deletion (B1, ADR 0037), the link to the
+   policy (B3) and the privacy manifest (B10).~~ Done. Set the version to
    `1.0.0` (D6), raise the build, and upload it to App Store Connect (B6).
 4. Prepare the demo account (B4, §3).
 5. Take the screenshots (B5, `ficha.md` §8) and record the short video of an
@@ -49,18 +47,21 @@ The public TestFlight beta comes before the App Store (Omar's decision of
 
 ## 1. Blockers
 
+Status on 2026-12-06: B1, B2, B3, B7, B8 and B10 are done; B4, B5, B6 and B9
+are left, and none of them is code.
+
 | # | Blocker | What's missing | Who |
 |---|---|---|---|
-| B1 | **Deleting the account from the app** | Apple: *If your app supports account creation, you must also offer account deletion within the app* (guideline 5.1.1(v)). The iPhone app doesn't create accounts, but Klav does (the CLI and the Mac app), and today an account is only deleted by hand, with an email to `support@klav.dev` ([publicar-extension.md](publicar-extension.md) §1). ADR 0037, accepted on 2026-11-07 in another PR, designs deleting it from the app | Code PRs implement it (the ADR's layers). The path in the app goes in the notes (`ficha.md` §7, "DELETING THE ACCOUNT") |
-| B2 | **The privacy policy, served at `https://klav.dev/privacy`** | Resolve the **[REVISAR]** markers in [privacidad.md](privacidad.md) and on the page, and serve it: [publicar-extension.md](publicar-extension.md) §5, steps 1 to 6. One of them (privacidad.md:101-104) is the D10 check: confirm that Railway's proxy logs keep no IPs. Before serving it, add what it doesn't say today: that offering "Fix my reused passwords" from the iPhone sends those logins' sites in plain text, for the agent (`ficha.md` §6.2, *Other User Content*). App Store Connect asks for the URL for every app (*A privacy policy URL is required for all apps*) | Omar (the **[REVISAR]** markers and the Railway check); an `apps/web` PR |
-| B3 | **The link to the policy inside the app** | Apple: *All apps must include a link to their privacy policy in the App Store Connect metadata field and within the app in an easily accessible manner* (guideline 5.1.1(i)). Settings (`apps/ios/Klav/SettingsView.swift`) has none | A code PR: a row in Settings that opens `klav.dev/privacy` in Safari, with its text in English and Spanish |
+| B1 | **Deleting the account from the app** | **Done.** Settings › Account › "Delete my account" (`apps/ios/Klav/DeleteAccount.swift`, ADR 0037), on `main` since the 0.9.0 public release. Apple: *If your app supports account creation, you must also offer account deletion within the app* (guideline 5.1.1(v)). The path in the app goes in the notes (`ficha.md` §7, "DELETING THE ACCOUNT") | — |
+| B2 | **The privacy policy, served at `https://klav.dev/privacy`** | **Done.** `https://klav.dev/privacy` answers `200` (checked on 2026-12-06), [privacidad.md](privacidad.md) and the page have no **[REVISAR]** markers left, and they say that offering "Fix my reused passwords" sends the task's sites to the server (privacidad.md, "the sites of the items in each task you approve"). On D10, the policy now says Railway's edge proxy logs may record IP addresses under Railway's retention policy; whether that changes `ficha.md` §6.2's *Location* row is still Omar's call | Omar (D10) |
+| B3 | **The link to the policy inside the app** | **Done.** Settings › About has "Privacy policy" and "Support", which open `klav.dev/privacy` and `klav.dev/support` in Safari (`apps/ios/Klav/SettingsView.swift`, `KlavPages`), and the sign-in screen has "Privacy policy" under the form, before any email is typed. In English and Spanish. Apple: *All apps must include a link to their privacy policy in the App Store Connect metadata field and within the app in an easily accessible manner* (guideline 5.1.1(i)) | — |
 | B4 | **The demo account on `api.klav.dev`** | It is the same database as the Railway URL, so it already answers on `api.klav.dev` without migrating anything (ADR [0028](decisiones/0028-servidor-por-defecto-klav-dev.md) §4). What's left: check that a clean install of the build being submitted signs in with the default server, load the `ficha.md` §7 data into the account and bring the notes up to date. It is the [roadmap](roadmap.md) checkbox «La cuenta de Omar y la de App Review migradas solas, y las notas de App Review al día» | Omar (§3) |
 | B5 | **The screenshots** | Eight per language, at 1320 × 2868 and at 1206 × 2622 (`ficha.md` §8) | Omar, or an agent with the Simulator |
 | B6 | **The version and the build** | 0.9.0 (6) has neither B1 nor B3, so another build is submitted. `CFBundleVersion` 7 or higher in `apps/ios/Klav/Info.plist` and `apps/ios/Credentials/Info.plist`, and `CFBundleShortVersionString` `1.0.0` in both (D6). Those `Info.plist` files are what counts, because they set the values by hand: the `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `apps/ios/project.yml` belong to the Mac target (`KlavMac`) and aren't used by the iOS targets | Omar, or the B1 PR; then `archive.sh upload` |
-| B7 | **The repository, public** | The description, the notes and the policy say "open source" and link to `github.com/OmarAlex24/klav`, which is private today (`gh repo view`, 2026-11-07). Apple asks for *fully functional URLs* (guideline 2.1(a)). It is the same condition as in [publicar-extension.md](publicar-extension.md) §1 | Omar ([ADR 0031](decisiones/0031-repositorio-en-ingles-y-open-source.md)) |
-| B8 | **A support URL with contact information** | Apple: *This URL must lead to actual contact information*. Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4). The page is `apps/web/public/support/index.html`, served at `/support` and `/support/`, in English and Spanish. What's left: deploy it, and check that `https://klav.dev/support` answers `200` | Omar publishes it |
+| B7 | **The repository, public** | **Done.** `github.com/OmarAlex24/klav` is public (`gh repo view`, 2026-12-06). Apple asks for *fully functional URLs* (guideline 2.1(a)) | — |
+| B8 | **A support URL with contact information** | **Done.** `https://klav.dev/support` answers `200` (checked on 2026-12-06), with `support@klav.dev`, in English and Spanish (`apps/web/public/support/index.html`, D4). Apple: *This URL must lead to actual contact information* | — |
 | B9 | **France and the encryption declaration** | Omar decided to leave France out of the first version's availability (D5), so no French declaration is filed (§4). It only has to be unchecked in *Availability* | Omar, when filling in App Store Connect (§2) |
-| B10 | **The privacy manifest** [CHECK] | The app uses the App Group's `UserDefaults` (`apps/ios/Shared/KlavHome.swift:14-15`), one of the *required reason APIs*, and has no `PrivacyInfo.xcprivacy`. Check whether the App Store Connect email after the build 6 upload warned with `ITMS-91053` (*Missing API declaration*) and which APIs it names. If it did, or to be safe, add the manifest to both targets, with the APIs from the warning (including those `KlavFFI` uses) and the data types in `ficha.md` §6.2 | A code PR |
+| B10 | **The privacy manifest** | **Done.** `apps/ios/Klav/PrivacyInfo.xcprivacy` and `apps/ios/Credentials/PrivacyInfo.xcprivacy`, the same in both targets (XcodeGen copies each one as its target's resource). `NSPrivacyTracking` is `false`, with no tracking domains, and `NSPrivacyCollectedDataTypes` lists `ficha.md` §6.2's five types. The *required reason APIs*: *User defaults* `CA92.1` and `1C8F.1` (the app's own defaults and the App Group's, `apps/ios/Shared/KlavHome.swift:14-15`); *File timestamp* `C617.1` (`KlavFFI` reads the vault's files in the App Group container with Rust's `std::fs::read`, which calls `fstat`); *System boot time* `35F9.1` (`aws-lc`'s jitter entropy, in `KlavFFI` through `rustls`, times itself with `mach_absolute_time()`). No *Disk space* or *Active keyboard* API is called. [CHECK on the Mac, on the archived build: `nm -u Klav.app/Klav \| grep -E '_(mach_absolute_time\|f?stat\|lstat\|fstatat\|f?statv?fs\|f?getattrlist)$'`; drop `35F9.1` if `_mach_absolute_time` isn't there, and add what App Store Connect's `ITMS-91053` email names, if it sends one] | Omar (the [CHECK]) |
 
 ## 2. App Store Connect, step by step
 
@@ -247,8 +248,8 @@ Omar took the recommended option on every one.
   published together with `/privacy`. Rejected:
   `github.com/OmarAlex24/klav/issues` once the repository is public (it isn't
   "contact information"); or the home page with the email in the footer.
-  The page is in `apps/web/public/support/index.html`; still to do: deploy
-  it (B8).
+  The page is in `apps/web/public/support/index.html`, served at
+  `https://klav.dev/support` (B8).
 - **D5. France.** Out of availability for the first version, matching the
   stored export compliance answer. Rejected for now: filing the French
   declaration with ANSSI, uploading it and adding France (§4, B9).
@@ -316,12 +317,12 @@ From §1, for a beta:
 | # | For the beta | Why |
 |---|---|---|
 | B1 | **Yes, already done in the code** | Account deletion (`apps/ios/Klav/DeleteAccount.swift`, Settings › Account › "Delete my account"). Guideline 5.1.1(v) applies to apps that create accounts, which this one doesn't (it only signs in), though App Review may still ask. The build sent has to carry it: 0.9.0 (6) doesn't (B6) |
-| B2 | **Probably yes** | The *Privacy Policy URL* of the test information, if Apple asks for it ([CHECK] above), and guideline 5.1.1(i) in any case. `klav.dev/privacy` isn't published, and the policy still has its **[REVISAR]** markers |
-| B3 | **Probably yes** | The link to the policy inside the app, a guideline the beta review checks too. [CHECK: whether a beta review rejects without it] |
+| B2 | **Probably yes, and done** | The *Privacy Policy URL* of the test information, if Apple asks for it ([CHECK] above), and guideline 5.1.1(i) in any case. `https://klav.dev/privacy` is published (§1) |
+| B3 | **Probably yes, and done in the code** | The link to the policy inside the app (Settings › About, and the sign-in screen), a guideline the beta review checks too. The build sent has to carry it |
 | B4 | **Yes, and it exists** | The demo account (§3). It works on `api.klav.dev`, whose registration stays closed |
 | B6 | **Yes** | A build with B1 and B3. `CFBundleVersion` is 8 in `apps/ios/Klav/Info.plist` on `main` (2026-11-13), and each upload needs a higher one. The version stays `0.9.x` during the beta, and `1.0.0` is for the App Store (D14) |
 | B5, B8 | No | Screenshots and the support URL belong to the App Store version. With *App Information* checked, the invitation shows screenshots only *from the latest approved version in the Ready for Distribution state*, and there is none yet |
-| B7 | No, with §9.4's notes | The beta's texts don't link to GitHub, so Beta App Review doesn't need it. Testers do: until the repository is public there is no download and no self-hosting guide, so the public link waits for it (§9.5, step 7). The App Store notes in `ficha.md` §7 link to GitHub. |
+| B7 | No, and done | The beta's texts don't link to GitHub, so Beta App Review doesn't need it. Testers do, for the download and the self-hosting guide (§9.5, step 7); the repository is public now. The App Store notes in `ficha.md` §7 link to GitHub. |
 | B9 | [CHECK] | The beta includes France (D15). Apple's TestFlight pages say nothing about countries, and the French declaration footnote speaks of *distributing your app on the App Store in France*. [CHECK: Apple's *Overview of export compliance* says *The main items of control for France are Secure Storage, Secure Communications*, and a vault is secure storage. Whether that applies to a TestFlight beta, and not only to the App Store, isn't confirmed; the sentence was read in other developers' quotes of that page, not on the page itself] A public link reaches France too. The export compliance answer on file ("not in France") is the one the build is tested with. **If Beta App Review asks** about encryption or France: answer that Klav uses industry-standard algorithms that aren't Apple's (RustCrypto, HPKE and OPAQUE; §4's second row), none proprietary, and that this is a TestFlight beta, not the App Store. If Apple still asks for the French declaration, file it with ANSSI and upload it as §4 says for "If France is added later", answer the questionnaire again, and submit the build again; the beta waits until then |
 
 ### 9.3 Test information

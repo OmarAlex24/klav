@@ -147,6 +147,11 @@ struct SignInView: View {
                     .foregroundStyle(Palette.gris)
                     .padding(.top, 14)
                     .fixedSize(horizontal: false, vertical: true)
+                // Before the email is typed, the policy is a tap away too.
+                Link("Privacy policy", destination: KlavPages.privacy)
+                    .buttonStyle(LinkButtonStyle())
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("signin-privacy-policy")
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 32)

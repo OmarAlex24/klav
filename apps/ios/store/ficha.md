@@ -214,7 +214,7 @@ passkey,llaves de acceso,2fa,autenticador,totp,autorrelleno,bóveda,secretos,cif
 
 | App Store Connect field | Value | Note |
 |---|---|---|
-| *Support URL* (required, per language) | `https://klav.dev/support` (D4) | Apple asks for it to lead to real contact information ("must lead to actual contact information"). `github.com/OmarAlex24/klav/issues` doesn't open while the repository is private, so Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4). Served from `apps/web/public/support/index.html`, in English and Spanish. **Still to do:** deploy it (publicar-ios.md, blocker B8) |
+| *Support URL* (required, per language) | `https://klav.dev/support` (D4) | Apple asks for it to lead to real contact information ("must lead to actual contact information"). `github.com/OmarAlex24/klav/issues` doesn't open while the repository is private, so Omar decided on a `klav.dev/support` page with `support@klav.dev`, published together with `/privacy` (D4). Served from `apps/web/public/support/index.html`, in English and Spanish; live since B8 (publicar-ios.md §1) |
 | *Marketing URL* (optional) | `https://klav.dev` | |
 | *Privacy Policy URL* (required) | `https://klav.dev/privacy` | Served from `apps/web/public/privacy/index.html` (source: [privacidad.md](../../../docs/privacidad.md)). Links to `SECURITY.md` in the repository, which opens when the repo goes public |
 | *User Privacy Choices URL* (optional) | empty | Klav offers no privacy settings on a website |
@@ -374,9 +374,12 @@ third-party code inside the app and it passes nothing to Klav.
 *Identifiers*, *User Content* and *Usage Data*, all for *App Functionality*.
 *Data Used to Track You* and *Data Not Linked to You*: nothing.
 
-**If a `PrivacyInfo.xcprivacy` is added** (publicar-ios.md §1, blocker B10),
-its `NSPrivacyCollectedDataTypes` has to say the same as this table, with
-`NSPrivacyTracking` set to `false`.
+**The privacy manifests** (`apps/ios/Klav/PrivacyInfo.xcprivacy` and
+`apps/ios/Credentials/PrivacyInfo.xcprivacy`, publicar-ios.md §1, blocker
+B10) say the same as this table: the five types marked "Yes", each linked,
+not tracking, for App Functionality, with `NSPrivacyTracking` set to
+`false`. A change to this table changes both files, and
+`apps/ios/KlavTests/PrivacyTests.swift` checks them.
 
 ## 7. App Review notes
 
