@@ -2526,6 +2526,16 @@
         }
       }
     },
+    "About": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acerca de Klav"
+          }
+        }
+      }
+    },
     "According to the agent": {
       "localizations": {
         "es": {
@@ -15313,6 +15323,16 @@
         }
       }
     },
+    "Privacy policy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Política de privacidad"
+          }
+        }
+      }
+    },
     "Private key": {
       "comment": "Field name",
       "localizations": {
@@ -19142,6 +19162,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Las sugerencias muestran el usuario y el sitio; la contraseña solo sale tras Face ID."
+          }
+        }
+      }
+    },
+    "Support": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soporte"
           }
         }
       }

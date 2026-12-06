@@ -1,6 +1,13 @@
 import SwiftUI
 import UserNotifications
 
+/// Klav's pages on the web, the same for every server: the App Store
+/// listing links them too (`apps/ios/store/ficha.md` §4).
+enum KlavPages {
+    static let privacy = URL(string: "https://klav.dev/privacy")!
+    static let support = URL(string: "https://klav.dev/support")!
+}
+
 /// This iPhone's settings: the account, locking, Face ID, signing out.
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
@@ -228,6 +235,15 @@ struct SettingsView: View {
                     }
                     hint("Notifications carry no names or reasons: Klav asks the server for them when you open one.")
 
+                    // Guideline 5.1.1(i): the policy, a tap away (publicar-ios.md B3).
+                    section("About") {
+                        linkRow("Privacy policy", to: KlavPages.privacy)
+                            .accessibilityIdentifier("settings-privacy-policy")
+                        Rule()
+                        linkRow("Support", to: KlavPages.support)
+                            .accessibilityIdentifier("settings-support")
+                    }
+
                     Text(verbatim: "Klav \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · klav-core \(coreVersion())")
                         .font(.mono(11.5))
                         .foregroundStyle(Palette.gris)
@@ -378,6 +394,20 @@ struct SettingsView: View {
             VStack(spacing: 0) { content() }
         }
         .padding(.top, 30)
+    }
+
+    /// A page on klav.dev, opened in the browser.
+    private func linkRow(_ title: LocalizedStringKey, to page: URL) -> some View {
+        Link(destination: page) {
+            HStack(spacing: 12) {
+                Text(title).font(.ui(16)).foregroundStyle(Palette.tinta)
+                Spacer(minLength: 8)
+                IconView(icon: .back).rotationEffect(.degrees(180)).foregroundStyle(Palette.gris)
+            }
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
     }
 
     private func row(_ label: LocalizedStringKey, _ text: String, pixel: Bool = false) -> some View {
