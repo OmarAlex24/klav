@@ -35,6 +35,8 @@ zeroize = "1.9"
 
 # HTTP/2 + TLS client for APNs (rustls with aws-lc-rs, as the clients, ADR 0011).
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
+# Direct so the APNs TLS client also prefers the hybrid group (ADR 0057 §1).
+rustls.workspace = true
 
 [dev-dependencies]
 bytes = "1"

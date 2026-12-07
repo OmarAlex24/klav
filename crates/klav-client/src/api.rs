@@ -379,6 +379,11 @@ pub async fn error(res: Response) -> ClientError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
@@ -419,6 +424,84 @@ mod tests {
         assert!(!msg.contains("()"), "{msg}");
         assert!(!msg.contains(ID), "{msg}");
         assert!(!msg.contains("/v1/"), "{msg}");
+    }
+
+    /// A TLS 1.3 server with the shared test fixture certificate (also used
+    /// by klav-proxy's end-to-end tests; never a production key). It reports
+    /// the negotiated key-exchange group and answers one minimal HTTP response.
+    fn serve_tls13_fixture() -> (u16, mpsc::Receiver<Option<rustls::NamedGroup>>) {
+        let cert = rustls::pki_types::CertificateDer::from(
+            include_bytes!("../../klav-proxy/tests/fixtures/leaf.der").to_vec(),
+        );
+        let key =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                include_bytes!("../../klav-proxy/tests/fixtures/leaf.key.der").to_vec(),
+            ));
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("tls versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("fixture cert");
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut conn = rustls::ServerConnection::new(Arc::new(config)).expect("server conn");
+            while conn.is_handshaking() {
+                conn.complete_io(&mut stream).expect("handshake");
+            }
+            tx.send(
+                conn.negotiated_key_exchange_group()
+                    .map(|group| group.name()),
+            )
+            .expect("send group");
+            let mut tls = rustls::Stream::new(&mut conn, &mut stream);
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = tls.read(&mut buf).expect("read request");
+                assert!(n > 0, "client closed before its request");
+                request.extend_from_slice(&buf[..n]);
+                assert!(request.len() <= 16 * 1024, "request head too large");
+            }
+            tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .expect("write response");
+            tls.flush().expect("flush response");
+        });
+        (port, rx)
+    }
+
+    /// The production builder, with only the test root and DNS override a
+    /// local fixture needs, negotiates the hybrid group with a TLS 1.3 server.
+    #[tokio::test]
+    async fn the_production_http_client_negotiates_the_hybrid_post_quantum_group() {
+        let (port, group) = serve_tls13_fixture();
+        let ca = reqwest::Certificate::from_der(include_bytes!(
+            "../../klav-proxy/tests/fixtures/ca.der"
+        ))
+        .expect("fixture CA");
+        let client = builder()
+            .tls_certs_only([ca])
+            .resolve(
+                "upstream.test",
+                SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+            )
+            .build()
+            .expect("client");
+        let response = client
+            .get(format!("https://upstream.test:{port}/"))
+            .send()
+            .await
+            .expect("response");
+        assert!(response.status().is_success());
+        assert_eq!(
+            group.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(Some(rustls::NamedGroup::X25519MLKEM768))
+        );
     }
 
     #[tokio::test]

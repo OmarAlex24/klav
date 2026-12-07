@@ -654,7 +654,7 @@ Omar lo decidió el 2026-12-04: los secretos de corta vida son elementos ordinar
 Omar lo aceptó el 2026-12-07: primero TLS híbrido `X25519MLKEM768` preferido en todos los extremos que Klav controla; después una envoltura simétrica `0x09` para la llave de bóveda del dueño, que quita el objetivo HNDL de mayor valor sin depender de X-Wing; y HPKE híbrido X-Wing v2 para compartir, agentes, QR, solicitudes de secreto, Postgres y los enclaves, con un corte por etapas solo cuando todos los dispositivos activos entiendan v2. La migración no borra lo que un adversario ya haya copiado: las contraseñas y llaves de proveedor que sigan importando se rotan en el proveedor.
 
 - [x] Capa 00 (`pqc/00-adr`, documentos): ADR 0057, índice de decisiones, glosario, roadmap y la aprobación de dependencias en `AGENTS.md`/`CLAUDE.md`; sin cambios de Cargo ni de código
-- [ ] Capa 01 (`pqc/01-tls-hybrid`): `prefer-post-quantum` de rustls en todos los crates con TLS, pruebas de grupo negociado, documentación de proxies inversos y filas del modelo de amenazas
+- [x] Capa 01 (`pqc/01-tls-hybrid`): `prefer-post-quantum` de rustls en todos los crates con TLS, pruebas de grupo negociado, documentación de proxies inversos y filas del modelo de amenazas
 - [ ] Capa 02 (`pqc/02-channel-hybrid`): decisión de exigir el grupo híbrido en el canal fijado de sandboxes tras la ventana de compatibilidad, con pruebas de versiones mezcladas
 - [ ] Capa 03 (`pqc/03-spec-v2-vectors`): byte a byte de los formatos v2, etiquetas, `UnsupportedVersion`, tupla de la firma cruzada y vectores deterministas, sin corte de producción
 - [ ] Capa 04 (`pqc/04-owner-wrap-09`): envoltura simétrica de la llave de bóveda del dueño (`0x09`) en `klav-core`, vectores y lectura

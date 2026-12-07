@@ -799,7 +799,80 @@ pub(crate) fn config_with(
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+
     use super::*;
+
+    /// A TLS 1.3-only Postgres shim with the shared test fixture certificate:
+    /// it answers `SSLRequest`, completes TLS and reports the negotiated group.
+    async fn serve_tls13_fixture() -> (u16, oneshot::Receiver<Option<rustls::NamedGroup>>) {
+        let cert = rustls::pki_types::CertificateDer::from(
+            include_bytes!("../../tests/fixtures/leaf.der").to_vec(),
+        );
+        let key =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                include_bytes!("../../tests/fixtures/leaf.key.der").to_vec(),
+            ));
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("tls versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("fixture cert");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.expect("accept");
+            let mut ssl_request = [0u8; 8];
+            tcp.read_exact(&mut ssl_request).await.expect("SSLRequest");
+            assert_eq!(
+                ssl_request.as_slice(),
+                wire::startup_packet(wire::SSL_REQUEST, &[]).as_slice()
+            );
+            tcp.write_all(b"S").await.expect("SSLAnswer");
+            let tls = acceptor.accept(tcp).await.expect("tls handshake");
+            let group = tls
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|group| group.name());
+            tx.send(group).expect("send group");
+        });
+        (port, rx)
+    }
+
+    /// `upgrade_tls` and the production `config_with` constructor negotiate
+    /// the hybrid group when the database speaks TLS 1.3. Only the trust root
+    /// is the test fixture's; the TLS provider and versions are production's.
+    #[tokio::test]
+    async fn postgres_tls_negotiates_the_hybrid_post_quantum_group() {
+        let (port, group) = serve_tls13_fixture().await;
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(
+                include_bytes!("../../tests/fixtures/ca.der").to_vec(),
+            ))
+            .expect("fixture CA");
+        let upstream = Upstream {
+            dialer: Dialer::Egress(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)),
+            tls: config_with(roots).expect("tls config"),
+        };
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .expect("connect");
+        let (_io, end_point) = upgrade_tls(&upstream, Box::new(tcp), "upstream.test")
+            .await
+            .expect("upgrade TLS");
+        assert!(end_point.is_some());
+        assert_eq!(group.await, Ok(Some(rustls::NamedGroup::X25519MLKEM768)));
+    }
 
     #[test]
     fn the_session_options_pin_what_the_adr_says() {

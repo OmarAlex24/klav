@@ -488,6 +488,20 @@ the query string also breaks the signature. In addition, that request stays
 open for up to 30 s: the proxy's read timeout must be longer. Pass paths
 unchanged, as in the examples below.
 
+Klav clients prefer the hybrid post-quantum TLS 1.3 key-exchange group
+`X25519MLKEM768` (ADR [0057](decisiones/0057-post-quantum-cryptography.md) §1).
+That is a preference, not a guarantee: check the proxy you operate as described
+on the public page [`tls-and-reverse-proxy.mdx`](../apps/docs/src/content/docs/self-hosting/tls-and-reverse-proxy.mdx).
+Tailscale Serve terminates TLS in `tailscaled`, so verify the group it
+negotiates with the OpenSSL check on that page; separately, Tailscale's
+WireGuard tunnel negotiates hybrid ML-KEM-768 only when both peers run
+v1.106.3 or newer (`tailscale status --verbose` reports `hybrid-pq` from
+v1.106.4). Caddy needs a current release built with Go 1.24 or newer. The
+residual exception is Postgres: `klav-proxy` still accepts TLS 1.2 for managed
+databases that require it, and TLS 1.2 has no hybrid group in this design, so
+prefer database TLS 1.3 or a verified private tunnel when that traffic needs
+the same protection.
+
 ### 3.0 One command: Tailscale Serve or Caddy
 
 Both keep the server on `127.0.0.1:8080` and pass paths and query strings
