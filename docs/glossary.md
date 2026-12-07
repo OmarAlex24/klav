@@ -318,6 +318,10 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | KEK | KEK (key-encryption key) | |
 | derivación | derivation | |
 | envoltura / envolver | wrapping / wrap | code `crypto::wrap` |
+| envoltura de llave de bóveda (`0x09`) | vault-key wrap (`0x09`) | ADR 0057 §2: the symmetric owner self-wrap of a personal vault key, replacing HPKE `0x20` for that path |
+| intercambio híbrido post-cuántico | hybrid post-quantum key exchange | ADR 0057: a construction whose security survives if either its classical or post-quantum half remains sound; `X25519MLKEM768` in TLS and X-Wing in HPKE |
+| cosechar ahora, descifrar después (HNDL) | harvest now, decrypt later (HNDL) | ADR 0057: recording ciphertext today to decrypt it when a cryptographically relevant quantum computer exists |
+| X-Wing | X-Wing | Never translated. ADR 0057 §3: the hybrid ML-KEM-768 + X25519 KEM used by v2 HPKE |
 | sellar / sellado | seal / sealed | code `Sealed` |
 | compartir (llaves) | share | code `crypto::share` |
 | almacén de llaves / llavero (de la plataforma) | keystore; Keychain when it is Apple's | code `KeyStore` |

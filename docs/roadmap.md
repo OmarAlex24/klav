@@ -649,6 +649,24 @@ Omar lo decidió el 2026-12-04: los secretos de corta vida son elementos ordinar
 - [x] Capa 3 (`klav-client`, `klavd`, CLI, SDK y FFI): crear/editar/expirar elementos, `klav item add ... --expires`, `klav env set ... --ttl`, negar lectura/relleno/inyección/proxy/TOTP/reveal de elementos caducados y exponer la caducidad por FFI
 - [x] Capa 4 (Mac e iOS): selector de caducidad al crear/editar («Permanente», 1 h, 8 h, 24 h, 7 d u otra fecha, solo si el servidor los acepta), cuenta regresiva en las filas y en Sentinel › Credenciales, franja «Credencial temporal» con «Ampliar…» y «Hacer permanente», estado de caducado antes de la purga, y aviso de que las apps viejas no leen elementos temporales; `ExpiryFormatting` compartido en `Shared/App`, sin cambios en `crates/`
 
+### Migración post-cuántica (aceptado, ADR [0057](decisiones/0057-post-quantum-cryptography.md))
+
+Omar lo aceptó el 2026-12-07: primero TLS híbrido `X25519MLKEM768` preferido en todos los extremos que Klav controla; después una envoltura simétrica `0x09` para la llave de bóveda del dueño, que quita el objetivo HNDL de mayor valor sin depender de X-Wing; y HPKE híbrido X-Wing v2 para compartir, agentes, QR, solicitudes de secreto, Postgres y los enclaves, con un corte por etapas solo cuando todos los dispositivos activos entiendan v2. La migración no borra lo que un adversario ya haya copiado: las contraseñas y llaves de proveedor que sigan importando se rotan en el proveedor.
+
+- [x] Capa 00 (`pqc/00-adr`, documentos): ADR 0057, índice de decisiones, glosario, roadmap y la aprobación de dependencias en `AGENTS.md`/`CLAUDE.md`; sin cambios de Cargo ni de código
+- [ ] Capa 01 (`pqc/01-tls-hybrid`): `prefer-post-quantum` de rustls en todos los crates con TLS, pruebas de grupo negociado, documentación de proxies inversos y filas del modelo de amenazas
+- [ ] Capa 02 (`pqc/02-channel-hybrid`): decisión de exigir el grupo híbrido en el canal fijado de sandboxes tras la ventana de compatibilidad, con pruebas de versiones mezcladas
+- [ ] Capa 03 (`pqc/03-spec-v2-vectors`): byte a byte de los formatos v2, etiquetas, `UnsupportedVersion`, tupla de la firma cruzada y vectores deterministas, sin corte de producción
+- [ ] Capa 04 (`pqc/04-owner-wrap-09`): envoltura simétrica de la llave de bóveda del dueño (`0x09`) en `klav-core`, vectores y lectura
+- [ ] Capa 05 (`pqc/05-xwing-core`): `hpke = "=0.15.2"` con `mlkem`, suelo de `ml-kem` en `deny.toml`, derivación determinista de la identidad X-Wing y primitivas HPKE v2 del núcleo
+- [ ] Capa 06 (`pqc/06-compat-stage-a`): doble lectura/escritura, seguimiento de la versión de cada dispositivo y avisos de actualización antes del corte
+- [ ] Capa 07 (`pqc/07-sharing-v2`): compartir llaves de proyecto/elemento y reotorgar agentes y Sentinel en v2
+- [ ] Capa 08 (`pqc/08-requests-postgres-v2`): propuestas de solicitud de secreto y sentencias selladas de Postgres en v2
+- [ ] Capa 09 (`pqc/09-device-link-v2`): enlaces de dispositivo `KD2-` con compromiso en modo A y v2 en modo B
+- [ ] Capa 10 (`pqc/10-enclave-v2`): compromisos de la llave de hand-off de Nitro, despliegue y rotación `seed_epoch + 1` durante la beta
+- [ ] Capa 11 (`pqc/11-cutover-stage-b`): corte iniciado por la persona: `VaultKey` solo en `0x09`, borrado del `0x20` del dueño, rotaciones, piso de versión `2` e inventario de rotaciones en proveedores
+- [ ] Capa 12 (`pqc/12-keystore`): investigación condicional de la envoltura local `0x42` en iOS/macOS y preparación del ADR propio de la fase 3 antes de cambiar comportamiento
+
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.
 - [ ] ADR que conecte a los agentes personales en la nube (Muse, Grok Bot, Dots) con Klav sin que vean los valores
