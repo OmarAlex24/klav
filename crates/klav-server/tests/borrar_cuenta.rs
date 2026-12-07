@@ -1425,3 +1425,55 @@ async fn the_schema_check_catches_a_table_without_its_foreign_key() {
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_schema(&tables)));
     assert!(caught.is_err(), "a table without its foreign key passed");
 }
+
+/// Every cascading foreign key on `rotations` (`account_id`, `agent_id`,
+/// `task_id`) has a non-partial index whose leading column matches it, so
+/// account deletion and vault task purges do not scan `rotations`.
+#[tokio::test]
+async fn rotations_foreign_keys_have_covering_indexes() {
+    let server = TestServer::start().await;
+    let postgres = server.database_url.starts_with("postgres");
+    let db = server.raw_db().await;
+    let leading_columns: BTreeSet<String> = if postgres {
+        sqlx::query_scalar(
+            "SELECT CAST(a.attname AS TEXT) \
+             FROM pg_index ix \
+             JOIN pg_class t ON t.oid = ix.indrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[0] \
+             WHERE n.nspname = current_schema() \
+               AND t.relname = 'rotations' \
+               AND ix.indpred IS NULL",
+        )
+        .fetch_all(&db)
+        .await
+        .expect("database")
+        .into_iter()
+        .collect()
+    } else {
+        let indexes: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_index_list('rotations') WHERE partial = 0")
+                .fetch_all(&db)
+                .await
+                .expect("database");
+        let mut cols = BTreeSet::new();
+        for index in indexes {
+            let col: Option<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_index_info($1) WHERE seqno = 0")
+                    .bind(&index)
+                    .fetch_optional(&db)
+                    .await
+                    .expect("database");
+            if let Some(col) = col {
+                cols.insert(col);
+            }
+        }
+        cols
+    };
+    for fk in ["account_id", "agent_id", "task_id"] {
+        assert!(
+            leading_columns.contains(fk),
+            "rotations({fk}) is missing a non-partial covering index (found: {leading_columns:?})"
+        );
+    }
+}
