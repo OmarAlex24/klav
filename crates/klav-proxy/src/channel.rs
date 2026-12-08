@@ -886,6 +886,20 @@ struct ClaimBody {
     relay_idle_secs: Option<u64>,
 }
 
+/// The idle limits a forwarder may claim with, in seconds (ADR 0058 §4):
+/// below a minute every call of its sandbox would be cut within seconds
+/// ([`crate::proxy::relay_cap`]); a day is far past any forwarder's.
+const RELAY_IDLE_SECS: std::ops::RangeInclusive<u64> = 60..=86_400;
+
+/// A claim's `relay_idle_secs`, when it says one, within
+/// [`RELAY_IDLE_SECS`]: else `400 klav_bad_request`.
+fn check_relay_idle(relay_idle_secs: Option<u64>) -> Result<(), ChannelError> {
+    match relay_idle_secs {
+        Some(secs) if !RELAY_IDLE_SECS.contains(&secs) => Err(ChannelError::BadRequest),
+        _ => Ok(()),
+    }
+}
+
 /// No browser check here, unlike `status` and `release`: a claim needs
 /// the one-time secret, which a web page cannot read (no route answers
 /// with it), and without it a claim has no effect. A wrong secret, from the key the forwarder bound
@@ -908,6 +922,7 @@ async fn claim(
         .map_err(|_| ChannelError::TooLarge)?;
         let asked: ClaimBody =
             serde_json::from_slice(&body).map_err(|_| ChannelError::BadRequest)?;
+        check_relay_idle(asked.relay_idle_secs)?;
         let secret_text = Zeroizing::new(asked.secret);
         let bytes = Zeroizing::new(
             Blob::from_text(&secret_text)
@@ -1172,6 +1187,28 @@ mod claim_tests {
         ] {
             assert!(serde_json::from_str::<ClaimBody>(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// Review of layer 4, A6: an idle limit under a minute (every call of
+    /// the sandbox cut within seconds) or past a day is refused with `400
+    /// klav_bad_request`; a minute, the current forwarder's 660 s, and none
+    /// at all are taken.
+    #[test]
+    fn a_claim_with_an_absurd_idle_limit_is_refused() {
+        for secs in [0, 1, 59, 86_401, u64::MAX] {
+            let refused = check_relay_idle(Some(secs)).expect_err("refused");
+            assert_eq!(refused, ChannelError::BadRequest, "{secs}");
+            let res = refusal(refused);
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{secs}");
+            assert_eq!(
+                res.headers().get(KLAV_ERROR).and_then(|v| v.to_str().ok()),
+                Some("klav_bad_request")
+            );
+        }
+        for secs in [Some(60), Some(660), Some(86_400), None] {
+            assert_eq!(check_relay_idle(secs), Ok(()), "{secs:?}");
+        }
+        assert!(RELAY_IDLE_SECS.contains(&klav_forward::forward::CLAIM_RELAY_IDLE_SECS));
     }
 }
 

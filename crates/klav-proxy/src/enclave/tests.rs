@@ -2673,6 +2673,8 @@ async fn the_account_caps_trip_deterministically_and_release() {
         queue_wait: 2 * SECOND,
         buffer_bytes: 1000,
         max_body: 512,
+        // Not the state's own one hour: the account's proxy takes it.
+        sse_max: 42 * 60 * SECOND,
         ..QuotaLimits::default()
     };
     let enclave = world.enclave_with(&img, &server.url, limits);
@@ -2698,6 +2700,8 @@ async fn the_account_caps_trip_deterministically_and_release() {
     fwd.claim(&h.package).await.expect("claim");
     let state = enclave.state_of(h.account_id).await.expect("state");
     assert_eq!((state.free_slots(), state.free_buffer()), (2, 1000));
+    // A stream lives as long as the account's quota says (ADR 0058 §4).
+    assert_eq!(state.stream_limits().0, limits.sse_max);
 
     // Calls at once: both of the account's slots held, as by two calls in
     // flight. A third waits its turn, then gets `503` with `retry_after`.
@@ -2732,7 +2736,7 @@ async fn the_account_caps_trip_deterministically_and_release() {
 
     // Bodies held at once: 900 of the 1000 bytes held; a 200-byte body
     // doesn't fit, and fits once they are given back.
-    let budget = Arc::clone(state.body_budget().expect("budget"));
+    let budget = Arc::clone(state.body_budget());
     let held = Arc::clone(&budget)
         .try_acquire_many_owned(900)
         .expect("held");

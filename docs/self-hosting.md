@@ -1660,7 +1660,14 @@ In all of them:
   proxy then lets a sandbox's call wait for its provider at most 30 s less
   (630 s), whatever `--timeout` or a profile's signed `request_timeout_secs`
   says. A forwarder from before says nothing and cuts a connection silent for
-  240 s: its calls wait at most 200 s.
+  240 s: its calls wait at most 200 s. A claim whose `relay_idle_secs` is under
+  60 s or over a day gets `400 klav_bad_request`.
+- **Rolling the proxy back to a version from before ADR 0058:** the proxy
+  keeps each forwarder's `relay_idle_secs` in its channels file
+  (`<home>/agents/<name>.sandbox-channels`), and an older proxy does not start
+  with a file that has it. Stop the sandboxes claimed by current forwarders
+  first (`klav sandbox stop`): a key is removed once its sandbox ended and the
+  server has the end. Older forwarders keep working with either version.
 - **A channel port open to the internet can be tied up by anyone.** Nobody gets
   in without a sandbox's key, but anyone who can reach the port can consume
   handshakes and non-sandbox connections, delaying or blocking claims and new
@@ -1729,14 +1736,25 @@ In all of them:
   §7): `--timeout` covers only the headers; the stream may then stay open
   for up to 60 minutes from when the proxy took the value, and is cut after
   5 minutes without a chunk from the provider (up to 10 minutes for a
-  profile that signs a longer `request_timeout_secs`). While the provider is
-  silent, the proxy sends a comment line (`: `, which clients ignore) every
-  30 s, only between two events, so the hops on the way see bytes; it never
-  counts as the provider's chunk (ADR 0058 §4). Each event goes out with the
+  profile that signs a longer `request_timeout_secs`). When the caller has
+  received nothing for 30 s (the provider is silent, or a line is still
+  arriving and the redactor holds it), the proxy sends a comment line (`: `,
+  which clients ignore), only between two events, so the hops on the way see
+  bytes; it never counts as the provider's chunk, so it never stretches those
+  5 minutes (ADR 0058 §4). Each event goes out with the
   chunk that ends its line, redacted; a line over 1 MiB cuts the response. An open stream
   holds its request slot, and is cut with an error when its sandbox ends for
   any reason or the person pauses the agents ([api.md](api.md) §8.7 and
   §8.10). The redactor's copy of the value lives as long as the stream.
+  Through an MCP profile, a request the proxy forwarded still waits at most
+  15 minutes for its response (`PENDING_TTL`), even in a stream that stays
+  open for 60: a later response is dropped.
+- **A caller that goes away before the provider's headers** does not free its
+  call at once: the call holds its slot (one of the 32, and of its sandbox's
+  12) until the provider answers or the call's timeout passes (`--timeout`,
+  or the profile's `request_timeout_secs`, at most 600 s, and for a sandbox
+  never longer than its forwarder's limit). Once the answer starts, the proxy
+  notices at the next write and frees it.
 - **Mode (a), base URL:** a tool calls
   `http://127.0.0.1:8790/<profile>/<path>` and the proxy sends
   `https://<profile's upstream>/<path>` with the credential in the profile's
@@ -1833,8 +1851,10 @@ Errors carry the `Klav-Error` header and JSON with `error`, `message` and
   without blocking the others, until the server is upgraded.
 - **The request body is read in full** before sending it (32 MiB by default,
   `--max-body`), and the bodies of all calls in flight together take at most
-  128 MiB: a body that would go over it gets `503 klav_proxy_backlog`. The
-  response body is streamed.
+  128 MiB, or `--max-body` when that is larger, so one body of that size
+  always fits: a body that would go over it gets `503 klav_proxy_backlog`. A
+  body counts only until the provider's answer headers arrive, so a stream
+  that stays open never holds it. The response body is streamed.
 - **An API that puts the credential in the path** is not supported: the path is
   stored unredacted in the audit log and in approvals.
 - **Redaction replaces only the whole value** (ADR 0036 E9): that way an

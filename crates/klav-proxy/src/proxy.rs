@@ -46,9 +46,11 @@ use crate::rate::RateLimits;
 pub const DEFAULT_MAX_BODY: usize = 32 * 1024 * 1024;
 /// Bytes of request bodies a self-hosted proxy holds in memory at once,
 /// over all its calls (ADR 0058 §4): [`MAX_IN_FLIGHT`] bodies of
-/// [`DEFAULT_MAX_BODY`] would be 1 GiB. Each piece of a body takes its
-/// bytes as it arrives and gives them back when its answer ends; a body
-/// that does not fit gets `503 klav_proxy_backlog`. Klav Cloud's proxy has
+/// [`DEFAULT_MAX_BODY`] would be 1 GiB. Never less than `--max-body`, so
+/// one body of that size always fits an idle proxy
+/// ([`ProxyState::with_max_body`]). Each piece of a body takes its bytes
+/// as it arrives and gives them back once the provider's answer headers
+/// come; a body that does not fit gets `503 klav_proxy_backlog`. Klav Cloud's proxy has
 /// the account's own budget instead ([`ProxyState::with_account_budget`]).
 pub const DEFAULT_BODY_BUFFER_BUDGET: usize = 128 * 1024 * 1024;
 /// Longest a call to the provider may take, answer included. For a stream
@@ -335,8 +337,9 @@ pub struct ProxyState {
 ///   klav_proxy_backlog`.
 ///
 /// Both are taken only once the call is known to come from a sandbox bound
-/// to its key, and are given back when the call's answer ends, or when the
-/// caller goes away first.
+/// to its key. A call's slot is given back when its answer ends, or when
+/// the caller goes away first; its body's bytes once the provider's answer
+/// headers come (or the call fails first).
 struct AccountBudget {
     queue_wait: Duration,
 }
@@ -734,26 +737,25 @@ impl ProxyState {
         }
     }
 
-    /// Whether a call to `path` (mode (a): `/<profile>/…`) goes to a
-    /// profile signed to wait longer than [`DEFAULT_REQUEST_TIMEOUT`] for
-    /// its provider (an LLM's or a bridge's, ADR 0058 §4): its answer is
-    /// most likely a long stream.
+    /// Whether a call to the profile `name` (mode (a) names it in the
+    /// path, mode (b) by the connection's `CONNECT`) goes to a profile
+    /// signed to wait longer than [`DEFAULT_REQUEST_TIMEOUT`] for its
+    /// provider (an LLM's or a bridge's, ADR 0058 §4): its answer is most
+    /// likely a long stream.
     #[cfg_attr(not(feature = "enclave"), allow(dead_code))]
-    pub(crate) fn waits_long(&self, path: &str) -> bool {
-        split_profile(path).is_some_and(|(name, _)| {
-            self.profiles
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(name)
-                .and_then(|p| p.request_timeout)
-                .is_some_and(|t| t > DEFAULT_REQUEST_TIMEOUT)
-        })
+    pub(crate) fn waits_long(&self, name: &str) -> bool {
+        self.profiles
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .and_then(|p| p.request_timeout)
+            .is_some_and(|t| t > DEFAULT_REQUEST_TIMEOUT)
     }
 
     /// How long a stream of `profile` waits for its provider's next piece:
     /// [`STREAM_IDLE`], or the profile's signed `request_timeout_secs` when
     /// that is longer, up to [`MAX_STREAM_IDLE`] (ADR 0058 §4).
-    fn stream_idle_for(&self, profile: &Profile) -> Duration {
+    pub(crate) fn stream_idle_for(&self, profile: &Profile) -> Duration {
         let idle = self.stream_limits().1;
         match profile.request_timeout {
             Some(signed) if signed > STREAM_IDLE => idle.max(signed.min(MAX_STREAM_IDLE)),
@@ -1102,8 +1104,8 @@ impl ProxyState {
     }
 
     /// The budget for request bodies held at once.
-    pub(crate) fn body_budget(&self) -> Option<&Arc<tokio::sync::Semaphore>> {
-        Some(&self.body_buffer)
+    pub(crate) fn body_budget(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.body_buffer
     }
 
     /// Bytes of the body budget not held now (tests).
@@ -1131,9 +1133,16 @@ impl ProxyState {
         }
     }
 
-    /// Sets the request body limit.
+    /// Sets the request body limit. A self-hosted proxy's body budget
+    /// ([`DEFAULT_BODY_BUFFER_BUDGET`]) grows to it when it is larger, so a
+    /// body of `--max-body` always fits an idle proxy; Klav Cloud's keeps
+    /// the account's ([`ProxyState::with_account_budget`]).
     pub fn with_max_body(mut self, max_body: usize) -> Self {
         self.max_body = max_body;
+        let wanted = max_body.min(tokio::sync::Semaphore::MAX_PERMITS);
+        if self.account_budget.is_none() && self.body_buffer.available_permits() < wanted {
+            self.body_buffer = Arc::new(tokio::sync::Semaphore::new(wanted));
+        }
         self
     }
 
@@ -1883,8 +1892,9 @@ pub(crate) async fn forward_to(
     {
         return Err(ProxyError::NotAllowed(NotAllowed::Malformed));
     }
-    // Held until the answer ends: they bound the bodies in memory and the
-    // redactors holding the value. Taken, and the body read, before the
+    // The slots are held until the answer ends (they bound the redactors
+    // holding the value), the body's bytes until the provider's headers
+    // come ([`send_upstream`]). Taken, and the body read, before the
     // rates: a call refused for a slot, or for a body that stalls, never
     // spends a rate (review of #306, N3).
     let mut permit = state.take_slots(caller.sandbox()).await?;
@@ -2065,7 +2075,7 @@ pub(crate) async fn send_upstream(
     profile: &Profile,
     caller: &Caller,
     out: Outgoing<'_>,
-    permit: Slots,
+    mut permit: Slots,
     cut: crate::cuts::CutHandle,
 ) -> Result<Sent, ProxyError> {
     let Outgoing {
@@ -2117,6 +2127,9 @@ pub(crate) async fn send_upstream(
         () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
         answer = tokio::time::timeout_at(started + timeout, request) => answer,
     };
+    // The body went with the request: its share of the budget goes back
+    // now, not when the answer ends (a stream may last an hour).
+    permit.release_body();
     let res = match answer {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
@@ -2236,19 +2249,30 @@ pub(crate) fn is_event_stream(headers: &HeaderMap) -> bool {
         .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
-/// What a request holds until its answer ends.
+/// What a request holds until its answer ends; its body's share of the
+/// body budget only until the provider's answer headers come (or the call
+/// fails first).
 pub(crate) struct Slots {
     _all: tokio::sync::OwnedSemaphorePermit,
     _own: Option<tokio::sync::OwnedSemaphorePermit>,
-    /// The bytes of the account's body budget the request's body holds.
+    /// The bytes of the body budget the request's body holds while it is
+    /// in memory.
     _buffer: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Slots {
-    /// Keeps the body's share of the account's budget until the answer
-    /// ends.
+    /// Keeps the body's share of the body budget (the self-hosted proxy's,
+    /// or the account's on Klav Cloud's) while the body is in memory:
+    /// until [`Slots::release_body`].
     pub(crate) fn hold(&mut self, buffer: Option<tokio::sync::OwnedSemaphorePermit>) {
         self._buffer = buffer;
+    }
+
+    /// Gives the body's share of the budget back: the provider answered
+    /// (its headers came) or the call failed, so the body is no longer in
+    /// memory. A stream's answer never holds it (ADR 0058 §4).
+    pub(crate) fn release_body(&mut self) {
+        self._buffer = None;
     }
 
     /// A slot of its own (tests).
@@ -2266,16 +2290,16 @@ impl Slots {
 
 /// The caller's body, at most `max` bytes, each piece within `idle` and the
 /// whole within `total`. A caller that stops in the middle of a body never
-/// holds its slots for long. With `budget` (Klav Cloud's proxy), each piece
-/// takes its bytes from it as it arrives; the permit returned holds them
-/// until it is dropped, and a body that stops on the way gives them back
-/// at once.
+/// holds its slots for long. Each piece takes its bytes from `budget` (the
+/// self-hosted proxy's, or the account's on Klav Cloud's) as it arrives;
+/// the permit returned holds them until it is dropped, and a body that
+/// stops on the way gives them back at once.
 pub(crate) async fn read_body(
     body: Body,
     max: usize,
     idle: Duration,
     total: Duration,
-    budget: Option<&Arc<tokio::sync::Semaphore>>,
+    budget: &Arc<tokio::sync::Semaphore>,
 ) -> Result<(Bytes, Option<tokio::sync::OwnedSemaphorePermit>), BodyError> {
     use futures_util::StreamExt;
     let read = async {
@@ -2290,9 +2314,7 @@ pub(crate) async fn read_body(
                     if out.len().saturating_add(piece.len()) > max {
                         return Err(BodyError::TooLarge);
                     }
-                    if let Some(budget) = budget
-                        && !piece.is_empty()
-                    {
+                    if !piece.is_empty() {
                         let n = u32::try_from(piece.len()).map_err(|_| BodyError::Budget)?;
                         let taken = Arc::clone(budget)
                             .try_acquire_many_owned(n)
@@ -2947,7 +2969,7 @@ fn redacted_body(
                         // A caller that has not taken the last piece yet
                         // has bytes to read: no keepalive then.
                         match tx.try_send(Ok(Bytes::from_static(crate::sse_keepalive::KEEPALIVE))) {
-                            Ok(()) => events.push(crate::sse_keepalive::KEEPALIVE),
+                            Ok(()) => events.keepalive(),
                             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
                             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break None,
                         }
@@ -2980,6 +3002,9 @@ fn redacted_body(
                         held.extend_from_slice(&end);
                         last = held;
                     }
+                    if let Some((events, _)) = events.as_mut() {
+                        last = events.finish(last);
+                    }
                     let sent = tokio::select! {
                         biased;
                         _ = cut_or_never(&mut cut_handle) => false,
@@ -2997,10 +3022,19 @@ fn redacted_body(
                 // Nothing to emit yet (a line not ended, a held tail).
                 Ok(bytes) if bytes.is_empty() => continue,
                 Ok(bytes) => {
-                    if let Some((events, every)) = events.as_mut() {
-                        events.push(&bytes);
-                        next_keepalive = Some(tokio::time::Instant::now() + *every);
-                    }
+                    let bytes = match events.as_mut() {
+                        Some((events, every)) => {
+                            // After an early keepalive, without a leading
+                            // BOM ([`crate::sse_keepalive`]).
+                            let out = events.outgoing(bytes);
+                            if out.is_empty() {
+                                continue;
+                            }
+                            next_keepalive = Some(tokio::time::Instant::now() + *every);
+                            out
+                        }
+                        None => bytes,
+                    };
                     (Ok(bytes), false)
                 }
                 Err(Some(e)) => (Err(e), true),
@@ -3585,6 +3619,8 @@ pub(crate) mod tests {
     /// `(type, data)` for each, comments left out. Line ends are CR LF, LF
     /// or CR; an event ends at an empty line.
     pub(crate) fn sse_events(bytes: &[u8]) -> Vec<(String, String)> {
+        // A BOM is dropped only as the stream's very first bytes.
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         let mut lines = Vec::new();
         let mut line = Vec::new();
         let mut i = 0;
@@ -3786,6 +3822,33 @@ pub(crate) mod tests {
         assert!(rest.is_empty() && n >= 1, "{got:?}");
     }
 
+    /// Review of layer 4, A7: keepalives that go out before the provider's
+    /// first byte never strand its BOM mid-stream: the caller reads the
+    /// keepalives and the stream without it, which parses as the stream
+    /// alone, also with the BOM a byte a chunk.
+    #[tokio::test]
+    async fn a_bom_after_early_keepalives_is_dropped() {
+        const STREAM: &[u8] = b"\xEF\xBB\xBFevent: message_start\ndata: {\"n\":1}\n\ndata: two\n\n";
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let (early, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(&early);
+        assert!(rest.is_empty() && n >= 2, "{early:?}");
+        for piece in [&STREAM[..1], &STREAM[1..2], &STREAM[2..3], &STREAM[3..]] {
+            feed.send(piece).expect("feed");
+        }
+        drop(feed);
+        let (got, broken) = sent_during(&mut body, Duration::from_secs(5)).await;
+        assert!(!broken);
+        let (rest, _) = after_keepalives(&got);
+        assert_eq!(rest, &STREAM[3..]);
+        let mut all = early;
+        all.extend_from_slice(&got);
+        assert_eq!(sse_events(&all), sse_events(STREAM));
+        assert_eq!(sse_events(STREAM).len(), 2);
+    }
+
     /// A keepalive never moves the wait for the provider: a provider silent
     /// for good is cut at the idle limit, with an error, after the
     /// keepalives that went out meanwhile.
@@ -3852,7 +3915,7 @@ pub(crate) mod tests {
                 (0..pieces).map(move |_| Ok::<_, std::io::Error>(piece.clone())),
             ))
         };
-        let read = |b: Body| read_body(b, 4096, SHORT, Duration::from_secs(5), Some(&budget));
+        let read = |b: Body| read_body(b, 4096, SHORT, Duration::from_secs(5), &budget);
         let (first, held) = read(body(600, 3)).await.expect("within the budget");
         assert_eq!(first.len(), 600);
         assert_eq!(budget.available_permits(), 400);

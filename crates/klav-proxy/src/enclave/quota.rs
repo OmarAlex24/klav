@@ -31,8 +31,9 @@
 //! ([`crate::sandbox_requests`]). The last two rows are taken
 //! only once the call is known to come from a sandbox bound to its channel
 //! key, so a connection that only knows the account's channel name and pin
-//! (which are no secret) can't hold them; they are given back when the
-//! call's answer ends or the caller goes away.
+//! (which are no secret) can't hold them. A call's slot is given back when
+//! its answer ends or the caller goes away; its body's bytes as soon as the
+//! provider's answer headers come, so a stream never holds them.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -178,7 +179,7 @@ impl Quotas {
 
     /// A stream slot, held until the permit is dropped; `None` when every
     /// slot is taken. An open stream is never closed to make room.
-    fn take_stream(&self) -> Option<OwnedSemaphorePermit> {
+    pub(crate) fn take_stream(&self) -> Option<OwnedSemaphorePermit> {
         Arc::clone(&self.streams).try_acquire_owned().ok()
     }
 
@@ -218,12 +219,21 @@ impl Gate {
 
     /// Whether a call may become a stream: its `Accept` names
     /// `text/event-stream`, or its profile waits long for its provider.
-    fn may_stream(&self, headers: &HeaderMap, path: &str) -> bool {
-        accepts_event_stream(headers)
-            || self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.waits_long(path))
+    fn may_stream(&self, req: &Request) -> bool {
+        accepts_event_stream(req.headers())
+            || self.state.as_ref().is_some_and(|state| {
+                called_profile(req).is_some_and(|profile| state.waits_long(profile))
+            })
+    }
+}
+
+/// The profile a call goes to: mode (b) chose it by the connection's
+/// `CONNECT` (its router sees `/`), mode (a) names it in the path's first
+/// segment.
+fn called_profile(req: &Request) -> Option<&str> {
+    match req.extensions().get::<crate::tunnel::ModeB>() {
+        Some(mode_b) => Some(mode_b.opened.profile.as_str()),
+        None => crate::proxy::split_profile(req.uri().path()).map(|(name, _)| name),
     }
 }
 
@@ -341,7 +351,7 @@ pub async fn enforce(State(gate): State<Gate>, req: Request, next: Next) -> Resp
         // no open stream is closed for it (ADR 0058 §4, audit A16). Taken
         // before the rate, so a refusal here never spends it; given back
         // if the rate refuses.
-        if gate.may_stream(req.headers(), req.uri().path()) {
+        if gate.may_stream(&req) {
             match quotas.take_stream() {
                 Some(slot) => reserved = Some(slot),
                 None => return streams_full(),

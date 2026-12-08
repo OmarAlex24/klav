@@ -250,7 +250,11 @@ impl Proxy {
         let connect = async {
             let tcp = TcpStream::connect(&self.address).await?;
             tcp.set_nodelay(true)?;
-            crate::keepalive::set(&tcp)?;
+            // Best effort, as on `klav-nitro-parent`: a sandbox kernel that
+            // refuses the keepalive options still connects.
+            if let Err(e) = crate::keepalive::set(&tcp) {
+                keepalive_refused(&e);
+            }
             // The pin names the proxy; the name is what SNI carries, which
             // the hosted proxy routes on (ADR 0051 §3.4).
             TlsConnector::from(Arc::clone(&self.config))
@@ -778,6 +782,18 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or_default()
+}
+
+/// Says once per process that the kernel refused TCP keepalive on the
+/// channel's connections (a restricted sandbox): they go on without it.
+fn keepalive_refused(e: &std::io::Error) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing_line(&format!(
+            "warning: TCP keepalive is not available here ({}); the channel connects without it",
+            e.kind()
+        ));
+    }
 }
 
 /// One line on the forwarder's log (stderr, or its log file as a daemon).

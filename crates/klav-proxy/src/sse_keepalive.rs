@@ -15,10 +15,21 @@
 //! Line ends are those of the WHATWG event stream format: CR LF, LF or CR
 //! alone, with a CR LF split across two chunks still one line end. An event
 //! ends at an empty line.
+//!
+//! A parser drops a UTF-8 byte order mark only as the stream's very first
+//! bytes. When a keepalive went out before the stream's own first byte, a
+//! BOM the provider starts with would land mid-stream and spoil the first
+//! field line, so [`Tracker::outgoing`] drops it then (also split across
+//! chunks).
+
+use bytes::Bytes;
 
 /// What a keepalive sends: an empty comment line and the empty line that
 /// closes it, which dispatches nothing.
 pub(crate) const KEEPALIVE: &[u8] = b": \n\n";
+
+/// The UTF-8 byte order mark.
+const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Where the bytes sent so far stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +49,19 @@ pub(crate) struct Tracker {
     at: At,
     /// The last byte was a CR: an LF right after it is the same line end.
     after_cr: bool,
+    lead: Lead,
+}
+
+/// Whether the stream's own bytes started, for its BOM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lead {
+    /// Nothing sent yet: a BOM would still be the first bytes.
+    Nothing,
+    /// Only keepalives sent: the stream's first bytes so far, held while
+    /// they may still be a BOM.
+    AfterKeepalive(Vec<u8>),
+    /// The stream's own bytes went out.
+    Started,
 }
 
 /// Where in a line the bytes stand.
@@ -65,7 +89,56 @@ impl Tracker {
         Self {
             at: At::Boundary,
             after_cr: false,
+            lead: Lead::Nothing,
         }
+    }
+
+    /// A keepalive went out.
+    pub(crate) fn keepalive(&mut self) {
+        self.push(KEEPALIVE);
+        if self.lead == Lead::Nothing {
+            self.lead = Lead::AfterKeepalive(Vec::new());
+        }
+    }
+
+    /// The stream's next bytes, as they go out: after a keepalive that went
+    /// first, without the BOM they start with. Empty while what came may
+    /// still be a BOM (held until it is known).
+    pub(crate) fn outgoing(&mut self, bytes: Bytes) -> Bytes {
+        let out = match &mut self.lead {
+            Lead::Started => bytes,
+            Lead::Nothing => {
+                if !bytes.is_empty() {
+                    self.lead = Lead::Started;
+                }
+                bytes
+            }
+            Lead::AfterKeepalive(held) => {
+                held.extend_from_slice(&bytes);
+                if held.len() < BOM.len() && BOM.starts_with(held) {
+                    return Bytes::new();
+                }
+                let mut held = std::mem::take(held);
+                if held.starts_with(BOM) {
+                    held.drain(..BOM.len());
+                }
+                self.lead = Lead::Started;
+                Bytes::from(held)
+            }
+        };
+        self.push(&out);
+        out
+    }
+
+    /// The stream's last bytes: [`Tracker::outgoing`], and any it still
+    /// held because they might have been a BOM.
+    pub(crate) fn finish(&mut self, last: Vec<u8>) -> Vec<u8> {
+        let mut out = Vec::from(self.outgoing(Bytes::from(last)));
+        if let Lead::AfterKeepalive(held) = std::mem::replace(&mut self.lead, Lead::Started) {
+            self.push(&held);
+            out.extend_from_slice(&held);
+        }
+        out
     }
 
     /// Takes the next bytes sent.
@@ -185,6 +258,56 @@ mod tests {
                 assert_eq!(chunked.after_cr, whole.after_cr, "{cut} {cut2}");
             }
         }
+    }
+
+    /// What the caller reads: `pieces` from the provider, after a keepalive
+    /// when `early`.
+    fn read(early: bool, pieces: &[&[u8]]) -> Vec<u8> {
+        let mut t = Tracker::new();
+        let mut out = Vec::new();
+        if early {
+            t.keepalive();
+            out.extend_from_slice(KEEPALIVE);
+        }
+        let (last, rest) = pieces.split_last().expect("pieces");
+        for p in rest {
+            out.extend_from_slice(&t.outgoing(Bytes::copy_from_slice(p)));
+        }
+        out.extend_from_slice(&t.finish(last.to_vec()));
+        out
+    }
+
+    /// Review of layer 4, A7: a stream that starts with a BOM, after a
+    /// keepalive that went out before its first byte, parses as it does
+    /// with no keepalive, whether the BOM comes whole or a byte a chunk.
+    #[test]
+    fn a_bom_after_an_early_keepalive_parses_as_without_it() {
+        let stream: &[u8] = b"\xEF\xBB\xBFevent: message_start\ndata: {\"n\":1}\n\ndata: two\n\n";
+        let events = crate::proxy::tests::sse_events;
+        let plain = events(&read(false, &[stream]));
+        assert_eq!(
+            plain,
+            vec![
+                ("message_start".to_owned(), r#"{"n":1}"#.to_owned()),
+                (String::new(), "two".to_owned()),
+            ]
+        );
+        assert_eq!(read(false, &[stream]), stream, "no keepalive: untouched");
+        let whole = read(true, &[stream]);
+        assert_eq!(whole.strip_prefix(KEEPALIVE), Some(&stream[3..]));
+        assert_eq!(events(&whole), plain);
+        let bytewise: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(read(true, &bytewise), whole);
+        let split = [&stream[..2], &stream[2..4], &stream[4..]];
+        assert_eq!(read(true, &split), whole);
+        // Only one BOM goes, and nothing that merely starts like one.
+        assert_eq!(
+            read(true, &[b"\xEF\xBB\xBF\xEF\xBB\xBFdata: x\n\n"]),
+            b": \n\n\xEF\xBB\xBFdata: x\n\n"
+        );
+        assert_eq!(read(true, &[b"\xEF\xBB", b"x\n\n"]), b": \n\n\xEF\xBBx\n\n");
+        // A stream that ends inside what might have been a BOM keeps it.
+        assert_eq!(read(true, &[b"\xEF", b""]), b": \n\n\xEF");
     }
 
     /// A keepalive at a boundary leaves the stream at a boundary, also

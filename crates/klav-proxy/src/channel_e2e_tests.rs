@@ -3110,6 +3110,123 @@ async fn a_self_hosted_proxy_holds_bodies_within_its_budget() {
     assert_eq!(c.state.free_buffer(), BUDGET, "every byte came back");
 }
 
+/// Review of layer 4, A2: a request body's share of the budget comes back
+/// once its provider's answer headers come, not when the answer ends. A
+/// 40 KiB POST answered by a stream that stays open leaves the whole 64
+/// KiB free, so a 30 KiB POST next to it gets `200`, never `503
+/// klav_proxy_backlog`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_never_holds_its_request_bodys_budget() {
+    const BUDGET: usize = 64 * 1024;
+    let c = calls_configured(ChannelLimits::default(), 1000, |s| {
+        s.with_body_buffer_budget(BUDGET)
+    })
+    .await;
+    let base = format!("http://127.0.0.1:{}/northflank", c.port);
+    let mut stream = reqwest::Client::new()
+        .post(format!("{base}/v1/sse"))
+        .body(vec![b'a'; 40 * 1024])
+        .send()
+        .await
+        .expect("headers");
+    assert_eq!(stream.status(), 200);
+    assert!(stream.chunk().await.expect("open").is_some());
+    let begun = std::time::Instant::now();
+    while c.state.free_buffer() < BUDGET && begun.elapsed() < 3 * SECOND {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(c.state.free_buffer(), BUDGET, "the body's budget came back");
+    let res = reqwest::Client::new()
+        .post(format!("{base}/v1/upload"))
+        .body(vec![b'b'; 30 * 1024])
+        .send()
+        .await
+        .expect("an answer");
+    assert_eq!(res.status(), 200, "{:?}", res.headers().get("klav-error"));
+    // The stream is still open.
+    assert!(
+        tokio::time::timeout(2 * SECOND, stream.chunk())
+            .await
+            .expect("in time")
+            .expect("not cut")
+            .is_some()
+    );
+    drop(stream);
+    slots_back(&c).await;
+    assert_eq!(c.state.free_buffer(), BUDGET);
+}
+
+/// Review of layer 4, A3: a self-hosted proxy's body budget is never less
+/// than its `--max-body`, so an idle proxy takes a body that large (here
+/// scaled down: a 64 KiB budget, then a 96 KiB `--max-body`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_up_to_max_body_fits_an_idle_proxy() {
+    const MAX: usize = 96 * 1024;
+    let c = calls_configured(ChannelLimits::default(), 1000, |s| {
+        s.with_body_buffer_budget(64 * 1024).with_max_body(MAX)
+    })
+    .await;
+    assert_eq!(c.state.free_buffer(), MAX);
+    let res = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/northflank/v1/upload", c.port))
+        .body(vec![b'x'; MAX])
+        .send()
+        .await
+        .expect("an answer");
+    assert_eq!(res.status(), 200, "{:?}", res.headers().get("klav-error"));
+    slots_back(&c).await;
+    assert_eq!(c.state.free_buffer(), MAX);
+}
+
+/// ADR 0058 §4, review of layer 4: what a profile's signed
+/// `request_timeout_secs` gives a call. A profile that waits longer than
+/// 120 s is admitted as a possible stream; a stream waits for its
+/// provider's next piece as long as the profile signed (450 s, 600 s), up
+/// to 10 minutes, never under 5; and a sandbox's call waits at most what
+/// its forwarder keeps open, 200 s for one from before ADR 0058, through
+/// the same path a release build takes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_timeout_sets_admission_stream_idle_and_the_relay_cap() {
+    let c = calls(ChannelLimits::default()).await;
+    let s = &c.state;
+    let secs = std::time::Duration::from_secs;
+    let profile = || s.profiles().get("northflank").cloned().expect("profile");
+    assert!(!s.waits_long("northflank"));
+    assert!(!s.waits_long("nobody"));
+    assert_eq!(s.stream_idle_for(&profile()), secs(300));
+    for (signed, long, idle) in [
+        (120, false, 300),
+        (121, true, 300),
+        (300, true, 300),
+        (450, true, 450),
+        (600, true, 600),
+        (900, true, 600),
+    ] {
+        s.set_profile_request_timeout("northflank", Some(secs(signed)));
+        assert_eq!(s.waits_long("northflank"), long, "{signed}");
+        assert_eq!(s.stream_idle_for(&profile()), secs(idle), "{signed}");
+    }
+    s.set_profile_request_timeout("northflank", Some(secs(600)));
+    let sandbox = |relay_idle_secs| crate::proxy::Caller::Sandbox {
+        bound: crate::claims::Bound {
+            sandbox_id: c.package.sandbox_id,
+            label: "chat-1".into(),
+            profiles: vec!["northflank".into()],
+            expires_at: i64::MAX,
+            hosts: Vec::new(),
+            pg: Vec::new(),
+            attached: Vec::new(),
+            relay_idle_secs,
+        },
+        key: [0; 32],
+    };
+    let wait = |caller| s.request_timeout_for(&profile(), &caller);
+    assert_eq!(wait(crate::proxy::Caller::Local), secs(600));
+    assert_eq!(wait(sandbox(None)), secs(200), "a forwarder from before");
+    assert_eq!(wait(sandbox(Some(660))), secs(600));
+    assert_eq!(wait(sandbox(Some(240))), secs(210));
+}
+
 /// ADR 0058 §4 (audit A16): Klav Cloud's quota admits a stream before its
 /// provider is called. With both slots taken, a third call that accepts a
 /// stream is refused with `429 klav_rate_limited` without reaching the

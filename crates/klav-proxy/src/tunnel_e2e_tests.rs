@@ -594,10 +594,12 @@ pub(crate) async fn world(setup: Setup) -> World {
                 _ => s,
             }
         },
-        move |routes, _| match layered {
+        // With the state, as the enclave's engine wires it: a call to a
+        // profile signed to wait long is admitted as a stream.
+        move |routes, _state| match layered {
             #[cfg(feature = "enclave")]
             Some(q) => routes.layer(axum::middleware::from_fn_with_state(
-                crate::enclave::quota::Gate::new(q),
+                crate::enclave::quota::Gate::new(q).with_state(Arc::clone(_state)),
                 crate::enclave::quota::enforce,
             )),
             _ => routes,
@@ -1262,6 +1264,78 @@ async fn in_klav_cloud_tunnels_count_egress_and_hold_the_account_cap() {
         (429, "klav_rate_limited"),
         "{body}"
     );
+}
+
+/// Review of layer 4, A1: Klav Cloud admits a call to a profile signed to
+/// wait long (300 s) as a stream before its provider is called, in mode
+/// (a) and in mode (b) alike (mode (b)'s router sees `/`, so the profile
+/// is the one its `CONNECT` chose), with no `Accept` asking for a stream.
+/// With the account's one stream slot taken, both are refused with `429
+/// klav_rate_limited` and the provider sees neither; with the slot free,
+/// the same calls go through.
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn in_klav_cloud_a_long_profile_is_admitted_before_its_provider_in_both_modes() {
+    let quotas = Arc::new(crate::enclave::quota::Quotas::new(
+        crate::enclave::quota::QuotaLimits {
+            sse_streams: 1,
+            ..crate::enclave::quota::QuotaLimits::default()
+        },
+    ));
+    let w = world(Setup {
+        cloud: Some(Arc::clone(&quotas)),
+        ..Setup::default()
+    })
+    .await;
+    w.state
+        .set_profile_request_timeout("northflank", Some(Duration::from_secs(300)));
+    assert!(w.state.waits_long("northflank"));
+    let mode_a = || async {
+        let mut raw = Raw::with(&w.key, w.addr).await;
+        raw.send(
+            b"GET /northflank/v1/echo HTTP/1.1\r\nhost: 127.0.0.1:8790\r\nauthorization: Bearer klav-placeholder\r\n\r\n",
+        )
+        .await
+        .expect("send");
+        let (status, head, body) = raw.whole(10 * SECOND).await.expect("an answer");
+        (status, format!("{head}{body}"))
+    };
+    let mode_b = || async {
+        let mut io = w.open(&w.api()).await.expect("connect");
+        io.write_all(
+            format!(
+                "GET /v1/echo HTTP/1.1\r\nhost: {}\r\nauthorization: Bearer klav-placeholder\r\n\r\n",
+                w.api()
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("write");
+        let (status, head, body) = answer(&mut io).await;
+        (status, format!("{head}{body}"))
+    };
+
+    // The account's one slot, taken as by a stream open elsewhere.
+    let held = quotas.take_stream().expect("the slot");
+    let before = w.provider.requests().len();
+    for (mode, (status, answer)) in [("a", mode_a().await), ("b", mode_b().await)] {
+        assert_eq!(status, 429, "mode ({mode}): {answer}");
+        assert!(
+            answer.contains("klav-error: klav_rate_limited"),
+            "mode ({mode}): {answer}"
+        );
+    }
+    assert_eq!(w.provider.requests().len(), before, "no provider call");
+    assert_eq!(quotas.open_streams(), 1);
+
+    // The slot free: both reach the provider, and give it back at their
+    // headers (not a stream).
+    drop(held);
+    for (mode, (status, answer)) in [("a", mode_a().await), ("b", mode_b().await)] {
+        assert_eq!(status, 200, "mode ({mode}): {answer}");
+    }
+    assert_eq!(w.provider.requests().len(), before + 2);
+    assert_eq!(quotas.open_streams(), 0);
 }
 
 /// A resolver for the parent that names the tunnel host on loopback.
