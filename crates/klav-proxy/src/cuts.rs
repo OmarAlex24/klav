@@ -8,13 +8,18 @@
 //! or a pause that comes after that is never missed: one that came before
 //! is the server's refusal, or the proxy's check of the sandbox after the
 //! access.
+//!
+//! A call through a private bridge (ADR 0058 §2.3) registers with that
+//! bridge too: when the bridge is revoked, paused, removed from the grant,
+//! cloned or found dead, every call, stream, tunnel and Postgres session
+//! through it is cut at once ([`Cuts::cut_bridges`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use klav_core::ids::SandboxId;
+use klav_core::ids::{AgentId, SandboxId};
 use tokio::sync::watch;
 
 /// Why a call in flight was cut.
@@ -24,11 +29,18 @@ pub(crate) enum CutReason {
     SandboxEnded,
     /// The person paused the agents.
     Paused,
+    /// The private bridge it goes through is gone: revoked, paused, out of
+    /// the grant, cloned or dead (ADR 0058 §2.3).
+    BridgeGone,
 }
 
-/// One registered call: its sandbox (`None`: this machine) and where its
-/// cut is said.
-type Entry = (Option<SandboxId>, watch::Sender<Option<CutReason>>);
+/// One registered call: its sandbox (`None`: this machine), the private
+/// bridge it goes through, if any, and where its cut is said.
+struct Entry {
+    sandbox: Option<SandboxId>,
+    bridge: Option<AgentId>,
+    tx: watch::Sender<Option<CutReason>>,
+}
 
 /// The calls in flight, by registration.
 #[derive(Default)]
@@ -41,9 +53,26 @@ impl Cuts {
     /// Registers a call from `sandbox` (`None`: a program on this
     /// machine). It stays registered until the handle drops.
     pub(crate) fn register(self: &Arc<Self>, sandbox: Option<SandboxId>) -> CutHandle {
+        self.register_on(sandbox, None)
+    }
+
+    /// [`Cuts::register`] for a call through the private bridge `bridge`
+    /// (`None`: one that goes through none).
+    pub(crate) fn register_on(
+        self: &Arc<Self>,
+        sandbox: Option<SandboxId>,
+        bridge: Option<AgentId>,
+    ) -> CutHandle {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = watch::channel(None);
-        self.lock().insert(id, (sandbox, tx));
+        self.lock().insert(
+            id,
+            Entry {
+                sandbox,
+                bridge,
+                tx,
+            },
+        );
         CutHandle {
             id,
             cuts: Arc::clone(self),
@@ -68,15 +97,21 @@ impl Cuts {
         if sandboxes.is_empty() {
             return;
         }
-        for (sandbox, tx) in self.lock().values() {
-            if sandbox.is_some_and(|s| sandboxes.contains(&s)) {
-                tx.send_if_modified(|was| {
-                    if was.is_some() {
-                        return false;
-                    }
-                    *was = Some(reason);
-                    true
-                });
+        for e in self.lock().values() {
+            if e.sandbox.is_some_and(|s| sandboxes.contains(&s)) {
+                say(&e.tx, reason);
+            }
+        }
+    }
+
+    /// Cuts every call through these private bridges: they are gone.
+    pub(crate) fn cut_bridges(&self, bridges: &[AgentId]) {
+        if bridges.is_empty() {
+            return;
+        }
+        for e in self.lock().values() {
+            if e.bridge.is_some_and(|b| bridges.contains(&b)) {
+                say(&e.tx, CutReason::BridgeGone);
             }
         }
     }
@@ -84,14 +119,8 @@ impl Cuts {
     /// Cuts every call, a sandbox's or this machine's: the person paused
     /// the agents.
     pub(crate) fn cut_all_paused(&self) {
-        for (_, tx) in self.lock().values() {
-            tx.send_if_modified(|reason| {
-                if reason.is_some() {
-                    return false;
-                }
-                *reason = Some(CutReason::Paused);
-                true
-            });
+        for e in self.lock().values() {
+            say(&e.tx, CutReason::Paused);
         }
     }
 
@@ -104,6 +133,17 @@ impl Cuts {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Entry>> {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Says `reason` to a call, keeping the reason of a call cut before.
+fn say(tx: &watch::Sender<Option<CutReason>>, reason: CutReason) {
+    tx.send_if_modified(|was| {
+        if was.is_some() {
+            return false;
+        }
+        *was = Some(reason);
+        true
+    });
 }
 
 /// One call's registration: says when the call is cut, and takes it out
@@ -169,6 +209,24 @@ mod tests {
         assert_eq!(of_paused.reason(), Some(CutReason::Paused));
         drop((of_a, of_b, local, of_paused));
         assert_eq!(cuts.open(), 0);
+    }
+
+    /// A call through a bridge is cut with it, and only with it.
+    #[tokio::test]
+    async fn a_call_through_a_bridge_is_cut_with_it() {
+        let cuts = Arc::new(Cuts::default());
+        let (one, two) = (AgentId::generate(), AgentId::generate());
+        let a = SandboxId::generate();
+        let mut through_one = cuts.register_on(Some(a), Some(one));
+        let through_two = cuts.register_on(Some(a), Some(two));
+        let direct = cuts.register(Some(a));
+        cuts.cut_bridges(&[one]);
+        assert_eq!(through_one.cut().await, CutReason::BridgeGone);
+        assert_eq!(through_two.reason(), None);
+        assert_eq!(direct.reason(), None);
+        cuts.cut_sandboxes(&[a]);
+        assert_eq!(through_one.reason(), Some(CutReason::BridgeGone));
+        assert_eq!(through_two.reason(), Some(CutReason::SandboxEnded));
     }
 
     /// A handle registered after a cut is not cut by it.

@@ -38,7 +38,7 @@ use tokio::sync::RwLock;
 
 use crate::errors::{Blocked, NotAllowed, ProxyError};
 use crate::net::RefusedAddress;
-use crate::profiles::{self, Profile, Profiles};
+use crate::profiles::{self, Profile, ProfileResource, Profiles};
 use crate::rate::RateLimits;
 
 /// Largest request body the proxy forwards (it is read whole first): large
@@ -200,7 +200,9 @@ pub struct ProxyState {
     profiles: std::sync::RwLock<Profiles>,
     client: reqwest::Client,
     limits: RateLimits,
-    seen: Mutex<HashMap<ItemId, Seen>>,
+    /// What it remembers of each profile's resource between calls (ADR
+    /// 0058 §3.3, audit B2): only items have versions and tags.
+    seen: Mutex<HashMap<ProfileResource, Seen>>,
     /// Approvals asked for and not yet used, by request (query included),
     /// with when they expire: a retry of the same request checks it instead
     /// of asking the person again.
@@ -325,6 +327,8 @@ pub struct ProxyState {
     /// uses 443.
     #[cfg(test)]
     tunnel_port: Mutex<Option<u16>>,
+    /// The private bridges attached to its channel (ADR 0058 §2.3).
+    bridges: crate::bridge::Bridges,
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -419,7 +423,51 @@ impl ProxyState {
             tunnel_bytes: None,
             #[cfg(test)]
             tunnel_port: Mutex::new(None),
+            bridges: crate::bridge::Bridges::default(),
         }
+    }
+
+    /// The private bridges attached to its channel.
+    pub(crate) fn bridges(&self) -> &crate::bridge::Bridges {
+        &self.bridges
+    }
+
+    /// Klav Cloud's quota (ADR 0058 §4): at most `cap` distinct private
+    /// bridges of the account attached at once; a reconnect of one of them
+    /// always fits.
+    pub fn with_bridge_cap(self, cap: usize) -> Self {
+        self.bridges.set_cap(cap);
+        self
+    }
+
+    /// Counts every byte through a private bridge's streams with `count`:
+    /// Klav Cloud's egress of the day (ADR 0058 §4).
+    pub fn with_bridge_bytes(self, count: Arc<dyn Fn(usize) + Send + Sync>) -> Self {
+        self.bridges.set_bytes(count);
+        self
+    }
+
+    /// The private bridge `agent` as the proxy's current grant lists it.
+    pub(crate) async fn bridge_grant(
+        &self,
+        agent: klav_core::ids::AgentId,
+    ) -> Option<klav_proto::agent::BridgeGrant> {
+        self.session
+            .read()
+            .await
+            .grant()
+            .payload
+            .bridges
+            .iter()
+            .find(|b| b.agent_id == agent)
+            .cloned()
+    }
+
+    /// The proxy's account and agent IDs.
+    pub(crate) async fn ids(&self) -> Option<(klav_core::ids::AccountId, klav_core::ids::AgentId)> {
+        let session = self.session.read().await;
+        let payload = &session.grant().payload;
+        Some((payload.account_id, payload.agent_id))
     }
 
     /// Opens WebSocket tunnels through `client` (HTTP/1.1 only:
@@ -435,6 +483,12 @@ impl ProxyState {
         self.tunnel_client
             .as_ref()
             .filter(|_| self.proxy_tunnels.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Whether the account's `proxy_tunnels` switch was on at the last
+    /// refresh (ADR 0052 §10).
+    pub(crate) fn proxy_tunnels_on(&self) -> bool {
+        self.proxy_tunnels.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Sets what the last refresh said of the `proxy_tunnels` switch
@@ -557,7 +611,7 @@ impl ProxyState {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&item)
+            .get(&ProfileResource::Item(item))
             .map(|s| (s.version, s.tags.clone()))
             .unwrap_or_default()
     }
@@ -567,7 +621,7 @@ impl ProxyState {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(item, Seen { version, tags });
+            .insert(ProfileResource::Item(item), Seen { version, tags });
     }
 
     /// The tags of `item` as last delivered (empty before the first call).
@@ -575,7 +629,7 @@ impl ProxyState {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&item)
+            .get(&ProfileResource::Item(item))
             .map(|s| s.tags.clone())
             .unwrap_or_default()
     }
@@ -625,8 +679,10 @@ impl ProxyState {
             .store(paused, std::sync::atomic::Ordering::SeqCst);
         // Every call in flight, a stream above all, ends with the pause
         // (ADR 0036 §7, note of 2026-11-19): a new one is refused anyway.
+        // So does every private bridge (ADR 0058 §2.3).
         if paused {
             self.cuts.cut_all_paused();
+            self.bridges.end_all(self, crate::bridge::Gone::Paused);
         }
     }
 
@@ -642,6 +698,16 @@ impl ProxyState {
         sandbox: Option<klav_core::ids::SandboxId>,
     ) -> crate::cuts::CutHandle {
         self.cuts.register(sandbox)
+    }
+
+    /// [`Self::register_cut`] for a call through the private bridge
+    /// `bridge` (`None`: one through none): cut with the bridge too.
+    pub(crate) fn register_cut_on(
+        &self,
+        sandbox: Option<klav_core::ids::SandboxId>,
+        bridge: Option<klav_core::ids::AgentId>,
+    ) -> crate::cuts::CutHandle {
+        self.cuts.register_on(sandbox, bridge)
     }
 
     /// Shortens [`STREAM_MAX`] and [`STREAM_IDLE`] (tests).
@@ -771,6 +837,39 @@ impl ProxyState {
         let Some(sandbox) = sandbox else {
             return;
         };
+        self.cut_sandboxes_for(sandbox, e).await;
+    }
+
+    /// [`Self::cut_for`], and the private bridge the call went through when
+    /// the server says it is revoked or paused (ADR 0058 §2.3): it is
+    /// closed at once, every call through it cut, without waiting for the
+    /// next refresh.
+    pub(crate) async fn cut_for_call(
+        &self,
+        sandbox: Option<klav_core::ids::SandboxId>,
+        bridge: Option<klav_core::ids::AgentId>,
+        e: &ProxyError,
+    ) {
+        if let Some(bridge) = bridge {
+            match e {
+                ProxyError::BridgeRevoked => {
+                    self.bridges.end(self, bridge, crate::bridge::Gone::Revoked);
+                    return;
+                }
+                // The pause may be the bridge's alone: only it is closed.
+                // A pause of the proxy or of the issuer is seen at the
+                // next refresh, or on the next call of a public profile.
+                ProxyError::AgentsPaused => {
+                    self.bridges.end(self, bridge, crate::bridge::Gone::Paused);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.cut_for(sandbox, e).await;
+    }
+
+    async fn cut_sandboxes_for(&self, sandbox: klav_core::ids::SandboxId, e: &ProxyError) {
         match e {
             ProxyError::SandboxRevoked => self.cuts.cut_sandboxes(&[sandbox]),
             ProxyError::AgentsPaused => {
@@ -1353,11 +1452,16 @@ impl ProxyState {
         method: &str,
         path: &str,
     ) -> NotAllowed {
+        // A credential-less profile's rules name its bridge target, never
+        // an item: the server's wide reason stays.
+        let Some(item) = profile.item() else {
+            return NotAllowed::ServerDenied;
+        };
         let session = self.session.read().await;
         let now = u64::try_from(klav_core_now_ms() / 1000).unwrap_or(0);
         outside_rules(
             &session.grant().payload.policy,
-            profile.item,
+            item,
             host,
             method,
             path,
@@ -1407,33 +1511,39 @@ impl ProxyState {
             .profiles
             .iter()
             .any(|p| p.pg.is_some());
-        let (gone, gateway, tunnels_on, pg_on, requests_on) = if !issuers && !mcp && !tunnels && !pg
-        {
-            (Vec::new(), false, false, false, false)
-        } else {
-            let res = session
-                .agent()
-                .send(reqwest::Method::GET, "/v1/agent/me", None)
-                .await?;
-            let me: klav_proto::agent::AgentMe = klav_client::api::json(res).await?;
-            if me.id != session.agent().id() {
-                return Err(ClientError::Security(
-                    "the server answered for another agent".into(),
-                ));
-            }
-            // What the next proposal or statement is sealed in follows the
-            // account's devices (ADR 0057 layer 08); the account's v2
-            // identity is verified with the pinned account key at sealing.
-            session.agent().note_formats(me.formats.as_ref());
-            (
-                if issuers { me.gone_issuers } else { Vec::new() },
-                me.mcp_gateway == Some(true),
-                me.proxy_tunnels == Some(true),
-                me.pg_guard == Some(true),
-                // Only sandboxes ask, and only a proxy with issuers has any.
-                issuers && me.sandbox_secret_requests == Some(true),
-            )
-        };
+        // Its private bridges (ADR 0058 §2.1): which are gone or paused.
+        let bridges = !session.grant().payload.bridges.is_empty();
+        let mut bridge_states = (Vec::new(), Vec::new());
+        let (gone, gateway, tunnels_on, pg_on, requests_on) =
+            if !issuers && !mcp && !tunnels && !pg && !bridges {
+                (Vec::new(), false, false, false, false)
+            } else {
+                let res = session
+                    .agent()
+                    .send(reqwest::Method::GET, "/v1/agent/me", None)
+                    .await?;
+                let me: klav_proto::agent::AgentMe = klav_client::api::json(res).await?;
+                if me.id != session.agent().id() {
+                    return Err(ClientError::Security(
+                        "the server answered for another agent".into(),
+                    ));
+                }
+                // What the next proposal or statement is sealed in follows the
+                // account's devices (ADR 0057 layer 08); the account's v2
+                // identity is verified with the pinned account key at sealing.
+                session.agent().note_formats(me.formats.as_ref());
+                if bridges {
+                    bridge_states = (me.gone_bridges.clone(), me.paused_bridges.clone());
+                }
+                (
+                    if issuers { me.gone_issuers } else { Vec::new() },
+                    me.mcp_gateway == Some(true),
+                    me.proxy_tunnels == Some(true),
+                    me.pg_guard == Some(true),
+                    // Only sandboxes ask, and only a proxy with issuers has any.
+                    issuers && me.sandbox_secret_requests == Some(true),
+                )
+            };
         drop(session);
         *self.gone_issuers.lock().unwrap_or_else(|e| e.into_inner()) = gone;
         self.mcp_gateway
@@ -1443,6 +1553,9 @@ impl ProxyState {
         self.pg().set_guard(pg_on);
         self.sandbox_secret_requests
             .store(requests_on, std::sync::atomic::Ordering::SeqCst);
+        // The Bridge Guard at once, not 5 s later (ADR 0058 §2.3).
+        self.bridges.set_states(bridge_states.0, bridge_states.1);
+        crate::bridge::enforce(self).await;
         Ok(())
     }
 }
@@ -1547,7 +1660,7 @@ fn approval_key(
     let mcp = mcp.map(|m| (m.tool, m.args, m.local_client));
     format!(
         "{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}",
-        profile.item,
+        profile.resource,
         target.host(profile),
         target.upgrade(),
         method,
@@ -1785,6 +1898,11 @@ fn map_client_error(e: &ClientError) -> ProxyError {
             code: Some(klav_proto::ErrorCode::SandboxRevoked),
             ..
         } => ProxyError::SandboxRevoked,
+        // The private bridge the call goes through (ADR 0058 §2.3).
+        ClientError::Api {
+            code: Some(klav_proto::ErrorCode::BridgeRevoked),
+            ..
+        } => ProxyError::BridgeRevoked,
         // The server refused the proxy's own signature (`klav_sdk::proxy`
         // passes its `401` through as it is).
         ClientError::Api { status: 401, .. } => ProxyError::NotAllowed(NotAllowed::ProxyRefused),
@@ -1903,8 +2021,11 @@ pub(crate) async fn forward_to(
     // Registered before the server is asked for the item: an end of the
     // sandbox or a pause from here on cuts this call, its answer included
     // (ADR 0036 §7, note of 2026-11-19). One that came before is the
-    // server's refusal, or the check of the sandbox after the access.
-    let cut = state.cuts.register(caller.sandbox());
+    // server's refusal, or the check of the sandbox after the access. A
+    // call through a private bridge is cut with the bridge too.
+    let cut = state
+        .cuts
+        .register_on(caller.sandbox(), profile.bridge_id());
     let idle = Duration::from_millis(
         state
             .request_body_idle_ms
@@ -1954,9 +2075,53 @@ pub(crate) struct Outgoing<'a> {
     pub(crate) mcp: Option<McpClaims<'a>>,
 }
 
+/// A provider's answer (ADR 0058 §2.4, audit B4): from a public upstream
+/// through `reqwest`, or from a target behind a private bridge through the
+/// proxy's own HTTP/1.1 client over the bridge's stream. Everything after
+/// it (redirect refusal, the encodings, the redactor, the keepalives, MCP,
+/// the cuts) reads it the same way.
+pub(crate) enum UpstreamResponse {
+    /// A public upstream's.
+    Public(reqwest::Response),
+    /// A bridge target's.
+    Bridge(crate::bridge::BridgeResponse),
+}
+
+impl From<reqwest::Response> for UpstreamResponse {
+    fn from(res: reqwest::Response) -> Self {
+        Self::Public(res)
+    }
+}
+
+impl UpstreamResponse {
+    /// Its status.
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
+            Self::Public(res) => res.status(),
+            Self::Bridge(res) => res.status(),
+        }
+    }
+
+    /// Its headers.
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        match self {
+            Self::Public(res) => res.headers(),
+            Self::Bridge(res) => res.headers(),
+        }
+    }
+
+    /// The next piece of its body; `None` at its end.
+    pub(crate) async fn chunk(&mut self) -> std::io::Result<Option<Bytes>> {
+        match self {
+            Self::Public(res) => res.chunk().await.map_err(std::io::Error::other),
+            Self::Bridge(res) => res.chunk().await,
+        }
+    }
+}
+
 /// The upstream's answer, with what its body needs.
 pub(crate) struct Sent {
-    pub(crate) res: reqwest::Response,
+    pub(crate) res: UpstreamResponse,
     redactor: Redactor,
     tally: Tally,
     held: Held,
@@ -2004,13 +2169,25 @@ pub(crate) async fn authorize(
     caller: &Caller,
     asked: Asked<'_>,
     cut: &crate::cuts::CutHandle,
-) -> Result<(HeaderValue, Granted), ProxyError> {
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
     // A refusal comes back narrowed to the path or the method by
-    // [`refused`], which logs the same decision it returns.
-    let item = match access(state, profile, &asked, caller.sandbox()).await {
+    // [`refused`], which logs the same decision it returns. A
+    // credential-less bridge profile (`auth_none`, ADR 0058 §3.3) has no
+    // item: the server judges its bridge target, and nothing is decrypted.
+    let asked_item = match profile.item() {
+        Some(item) => access(state, profile, item, &asked, caller.sandbox())
+            .await
+            .map(Some),
+        None => bridge_access(state, profile, &asked, caller.sandbox())
+            .await
+            .map(|()| None),
+    };
+    let item = match asked_item {
         Ok(item) => item,
         Err(e) => {
-            state.cut_for(caller.sandbox(), &e).await;
+            state
+                .cut_for_call(caller.sandbox(), profile.bridge_id(), &e)
+                .await;
             return Err(e);
         }
     };
@@ -2042,6 +2219,18 @@ pub(crate) async fn authorize(
     if let Some(reason) = cut.reason() {
         return Err(cut_error(reason));
     }
+    let Some(item) = item else {
+        // Credential-less: no value to inject or redact. The redactor holds
+        // none and passes every piece on as it comes.
+        return Ok((
+            None,
+            Granted {
+                redactor: Redactor::whole_values(std::iter::empty::<&str>()),
+                started: tokio::time::Instant::now(),
+                expiry,
+            },
+        ));
+    };
     // A temporary item expires on this machine's wall clock, online or
     // not (ADR 0056). Its value may not be put into a header at the
     // boundary, and no answer already in flight may outlive it.
@@ -2060,7 +2249,7 @@ pub(crate) async fn authorize(
     let redactor = Redactor::whole_values([secret.as_str()]);
     drop(secret);
     Ok((
-        credential,
+        Some(credential),
         Granted {
             redactor,
             started,
@@ -2108,7 +2297,9 @@ pub(crate) async fn send_upstream(
         header::ACCEPT_ENCODING,
         HeaderValue::from_static("identity"),
     );
-    headers.insert(profile.header.clone(), credential);
+    if let Some(credential) = credential {
+        headers.insert(profile.header.clone(), credential);
+    }
     let upstream_method = Method::from_bytes(method.as_bytes())
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
     // The request timeout covers the headers here, and the body in
@@ -2120,32 +2311,69 @@ pub(crate) async fn send_upstream(
     // provider may answer before it reads the body, and the body stays in
     // memory as long as it does not (review of layer 4, N1). Sent with its
     // exact length, never chunked; nothing resends it (no redirects, no
-    // retries).
+    // retries). A bridge call's body is the same [`CountedBody`], so the
+    // budget counts it alike.
     let body = if body.is_empty() {
         permit.drop_body();
-        reqwest::Body::from(body)
+        CountedBody::empty()
     } else {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
-        reqwest::Body::wrap(permit.send_body(body))
+        permit.send_body(body)
     };
-    let request = state
-        .client
-        .request(upstream_method, url)
-        .headers(headers)
-        .body(body)
-        .send();
     let mut cut = cut;
     let (started, expiry) = (granted.started, granted.expiry);
-    let answer = tokio::select! {
-        biased;
-        reason = cut.cut() => return Err(cut_error(reason)),
-        () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
-        answer = tokio::time::timeout_at(started + timeout, request) => answer,
-    };
-    let res = match answer {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
-        Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+    let res = match &profile.bridge {
+        None => {
+            let request = state
+                .client
+                .request(upstream_method, url)
+                .headers(headers)
+                .body(reqwest::Body::wrap(body))
+                .send();
+            let answer = tokio::select! {
+                biased;
+                reason = cut.cut() => return Err(cut_error(reason)),
+                () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+                answer = tokio::time::timeout_at(started + timeout, request) => answer,
+            };
+            match answer {
+                Ok(Ok(res)) => UpstreamResponse::Public(res),
+                Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
+                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+            }
+        }
+        // Through a private bridge (ADR 0058 §2.4): the same request,
+        // origin-form, over the proxy's own stream to the bridge target,
+        // with TLS the proxy terminates when the profile signs it.
+        Some(route) => {
+            let target = match query {
+                Some(q) => format!("{path}?{q}"),
+                None => path.to_owned(),
+            };
+            let request = crate::bridge::http_call(
+                state,
+                profile,
+                route,
+                caller.sandbox(),
+                crate::bridge::HttpRequest {
+                    method: upstream_method,
+                    target,
+                    headers,
+                    body,
+                },
+            );
+            let answer = tokio::select! {
+                biased;
+                reason = cut.cut() => return Err(cut_error(reason)),
+                () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+                answer = tokio::time::timeout_at(started + timeout, request) => answer,
+            };
+            match answer {
+                Ok(Ok(res)) => UpstreamResponse::Bridge(res),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+            }
+        }
     };
     Ok(sent(state, profile, res, granted, permit, cut, timeout))
 }
@@ -2171,7 +2399,7 @@ pub(crate) fn relay_cap(relay_idle_secs: Option<u64>) -> Duration {
 pub(crate) fn sent(
     state: &ProxyState,
     profile: &Profile,
-    res: reqwest::Response,
+    res: UpstreamResponse,
     granted: Granted,
     permit: Slots,
     cut: crate::cuts::CutHandle,
@@ -2211,6 +2439,7 @@ pub(crate) fn cut_error(reason: crate::cuts::CutReason) -> ProxyError {
     match reason {
         crate::cuts::CutReason::SandboxEnded => ProxyError::SandboxRevoked,
         crate::cuts::CutReason::Paused => ProxyError::AgentsPaused,
+        crate::cuts::CutReason::BridgeGone => ProxyError::BridgeOffline,
     }
 }
 
@@ -2305,6 +2534,17 @@ pub(crate) struct CountedBody {
     slot: SendingSlot,
     sent: usize,
     len: usize,
+}
+
+impl CountedBody {
+    /// A body with nothing to send, holding nothing.
+    pub(crate) fn empty() -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(None)),
+            sent: 0,
+            len: 0,
+        }
+    }
 }
 
 impl http_body::Body for CountedBody {
@@ -2436,6 +2676,7 @@ pub(crate) async fn read_body(
 async fn access(
     state: &ProxyState,
     profile: &Profile,
+    item: ItemId,
     asked: &Asked<'_>,
     sandbox: Option<klav_core::ids::SandboxId>,
 ) -> Result<Box<klav_core::model::Item>, ProxyError> {
@@ -2505,7 +2746,7 @@ async fn access(
             .seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&profile.item)
+            .get(&ProfileResource::Item(item))
             .cloned()
             .unwrap_or_default();
         let (got, in_grant) = {
@@ -2513,8 +2754,8 @@ async fn access(
             // `proxy_access` refuses an item its grant does not have
             // before the server is asked: read under the same guard, for
             // the log.
-            let in_grant = session.grant().items.contains_key(&profile.item);
-            let mut call = profile.call(method, path, &seen.tags, sandbox);
+            let in_grant = session.grant().items.contains_key(&item);
+            let mut call = profile.call(item, method, path, &seen.tags, sandbox);
             if let Target::Tunnel(host) = target {
                 call.host = host;
                 call.upgrade = target.upgrade();
@@ -2528,15 +2769,19 @@ async fn access(
             (session.proxy_access(&call, seen.version).await, in_grant)
         };
         match got {
-            Ok(ProxyAccess::Granted { item, version, .. }) => {
+            Ok(ProxyAccess::Granted {
+                item: opened,
+                version,
+                ..
+            }) => {
                 state.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    profile.item,
+                    ProfileResource::Item(item),
                     Seen {
                         version,
-                        tags: item.tags().to_vec(),
+                        tags: opened.tags().to_vec(),
                     },
                 );
-                return Ok(item);
+                return Ok(opened);
             }
             Ok(ProxyAccess::Pending {
                 approval_id,
@@ -2582,6 +2827,58 @@ async fn access(
                 );
             }
         }
+    }
+}
+
+/// Asks the server whether a credential-less bridge call may go (ADR 0058
+/// §3.3): no item, so nothing is opened or injected; the server judges the
+/// bridge target, host, method and path, and logs the call with no item.
+/// Only a plain HTTP call: a credential-less profile never carries MCP or a
+/// tunnel (the grant's checks), and is refused here if one asks.
+async fn bridge_access(
+    state: &ProxyState,
+    profile: &Profile,
+    asked: &Asked<'_>,
+    sandbox: Option<klav_core::ids::SandboxId>,
+) -> Result<(), ProxyError> {
+    let target = profile
+        .bridge
+        .as_ref()
+        .and_then(profiles::BridgeRoute::target_ref)
+        .ok_or(ProxyError::NotAllowed(NotAllowed::Policy))?;
+    if asked.mcp.is_some() || asked.target.upgrade().is_some() {
+        return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+    }
+    let got = {
+        let session = state.session.read().await;
+        session
+            .proxy_access_bridge(&klav_sdk::BridgeCall {
+                target: &target,
+                host: &profile.upstream.host,
+                method: asked.method,
+                path: asked.path,
+                reason: if sandbox.is_some() {
+                    "credential proxy call from a sandbox through a private bridge"
+                } else {
+                    "credential proxy call through a private bridge"
+                },
+                sandbox,
+            })
+            .await
+    };
+    match got {
+        Ok(()) => Ok(()),
+        Err(e) => Err(refused(
+            state,
+            profile,
+            asked.target,
+            asked.method,
+            asked.path,
+            sandbox,
+            &e,
+            Origin::Asked,
+        )
+        .await),
     }
 }
 
@@ -2760,6 +3057,7 @@ fn log_refused(
                 ProxyError::AgentsPaused => "agents_paused",
                 ProxyError::SandboxRevoked => "sandbox_revoked",
                 ProxyError::NotAllowed(NotAllowed::ProxyRefused) => "proxy_refused",
+                ProxyError::BridgeRevoked => "bridge_revoked",
                 _ => "server_denied",
             };
             tracing::warn!(method = %method, sandbox, profile, error, reason, "the server refused the call");
@@ -3003,7 +3301,7 @@ pub(crate) fn respond(
 /// finish the chunked body, so the caller sees a broken transfer, never a
 /// short answer that looks whole, and never an unredacted piece.
 fn redacted_body(
-    mut res: reqwest::Response,
+    mut res: UpstreamResponse,
     mut redactor: StreamRedactor,
     tally: Tally,
     permit: Slots,
@@ -3559,7 +3857,7 @@ pub(crate) mod tests {
             partial: 0,
             counts: Arc::new(crate::counts::Counts::in_memory()),
         };
-        redacted_body(res, redactor, tally, Slots::single(), limits, None)
+        redacted_body(res.into(), redactor, tally, Slots::single(), limits, None)
     }
 
     /// A provider's answer fed piece by piece through the sender, as a
@@ -3897,7 +4195,7 @@ pub(crate) mod tests {
             counts: Arc::new(crate::counts::Counts::in_memory()),
         };
         let mut body = redacted_body(
-            res,
+            res.into(),
             StreamRedactor::by_lines(Redactor::whole_values([SECRET])),
             tally,
             Slots::single(),
@@ -4211,7 +4509,8 @@ pub(crate) mod tests {
     fn a_remembered_approval_is_keyed_by_the_exact_query() {
         let profile = Profile {
             name: "p".into(),
-            item: ItemId::generate(),
+            resource: crate::profiles::ProfileResource::Item(ItemId::generate()),
+            bridge: None,
             field: None,
             header: HeaderName::from_static("authorization"),
             prefix: String::new(),

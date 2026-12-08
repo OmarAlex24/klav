@@ -178,6 +178,7 @@ fn request(items: &[ItemLocation]) -> ItemGrantRequest {
         policy: proxy_policy(&items.iter().map(|l| l.item).collect::<Vec<_>>()),
         issuers: Vec::new(),
         local_clients: Vec::new(),
+        bridges: Vec::new(),
     }
 }
 

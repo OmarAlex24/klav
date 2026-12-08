@@ -2138,6 +2138,7 @@ dependencies = [
  "clap",
  "data-encoding",
  "futures-util",
+ "h2",
  "http-body",
  "http-body-util",
  "hyper",

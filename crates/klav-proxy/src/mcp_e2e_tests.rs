@@ -617,6 +617,7 @@ async fn local_clients_through_the_mcp_gateway() {
                 client("claude-code", &claude, &["maple"]),
                 client("cursor", &cursor, &["maple", "linear"]),
             ],
+            bridges: Vec::new(),
         },
         &report.pairing_code,
     )
@@ -1292,6 +1293,7 @@ async fn sandboxes_through_the_mcp_gateway() {
             },
             issuers,
             local_clients: Vec::new(),
+            bridges: Vec::new(),
         },
         &view.pairing_code,
     )

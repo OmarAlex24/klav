@@ -149,7 +149,7 @@ Content-Type: application/json
 Content-Length: <n>
 ```
 
-*(Note from audit A17: Layer 5 verifies `POST` + JSON body + `Upgrade` handling on `hyper 1.12` first; if `hyper`'s HTTP/1.1 upgrade path forbids a request body, the signed attach JSON moves cleanly to a dedicated `X-Klav-Bridge-Attach` base64url header ≤ 4 KiB on a body-less `POST` with zero protocol logic change.)*
+*(Note from audit A17: Layer 5 verifies `POST` + JSON body + `Upgrade` handling on `hyper 1.12` first; if `hyper`'s HTTP/1.1 upgrade path forbids a request body, the signed attach JSON moves cleanly to a dedicated `X-Klav-Bridge-Attach` base64url header ≤ 4 KiB on a body-less `POST` with zero protocol logic change. Verified in layer 5: `hyper 1.12` takes the body, the proxy reads it whole before its `101`, and the upgraded stream carries HTTP/2 cleanly, so the header fallback is not used.)*
 
 Body (strict JSON, `deny_unknown_fields`, max 8 KiB):
 ```json
@@ -235,6 +235,16 @@ To stay 100 % compliant with RFC 9113 §8.5 and RFC 8441 (`h2 0.4.20` supports `
   3. **Periodic make-before-break probe:** every **10 minutes** (or after any `GOAWAY`), `klav-bridge` opens a quick probe TLS connection to `a<agent_id>.proxy.klav.dev:443`. If the `101` `X-Klav-Enclave-Boot` header differs from its current connection's boot ID (meaning NLB shifted to the other zone!), `klav-bridge` migrates immediately to the new connection and drains the old one; if identical, it closes the probe.
   4. `deploy/nitro/runbook.md` §7 documents both the NLB setting and bridge drain step.
 - **Offline fast-fail:** calls to a profile on an offline bridge fail immediately with `503 klav_bridge_offline`.
+
+**As built in layer 5 (2026-12-08):**
+
+- **Attach.** Refusals answer with the proxy's `Klav-Error` codes: `426 klav_pq_required` (classical key exchange), `403 klav_not_allowed` (a browser's headers, a `Host` or `channel` that is not the SNI, a key bound to a live sandbox, a bridge or target the grant does not list, an attach that is stale, replayed or signed for another channel, key, account or proxy), `429 klav_rate_limited` (Klav Cloud's fifth distinct bridge), `403 klav_bridge_revoked`, `423 klav_agents_paused` with `Retry-After: 30`, `503 klav_server_unreachable`, and `409 klav_bridge_conflict` (an older `conn_seq` of the same instance, or a clone; the clone's answer carries `Connection: close`). The proxy keeps its own single-use nonce cache (4,096 entries, kept past the ±5 min window) on top of the server's. The `101` carries `Connection: upgrade`, `Upgrade: klav-bridge/1` and `X-Klav-Enclave-Boot`. On a self-hosted proxy the channel name is the SNI the bridge dialed; on Klav Cloud it must also be the account's name. The enclave's own acceptor reads the SNI and the negotiated group, so the check is the same in both.
+- **Key isolation.** A middleware on the channel's routes answers `403 klav_not_allowed` to a live bridge's key on every route but the attach (claim, status, view, release, secret requests, Postgres, any profile) and to a live sandbox's key on the attach; a bridge key's `CONNECT` is refused the same way.
+- **The connection.** A bridge whose settings do not enable Extended CONNECT, or that allows no stream, is closed once its settings arrive. A supersede or a drain is graceful (no new stream, a `GOAWAY` once its streams end, closed after a 5 s grace); every other end (revoked, paused, removed from the grant, a clone, a missed ping) cuts every call through the bridge at once through `cuts.rs`, then closes the connection. A `BridgeStream` does not watch its bridge itself: what uses it is cut through `cuts.rs`, and the connection's end ends the stream. The Bridge Guard runs on every refresh and every 5 s on each bridge; a call's own `403 bridge_revoked` or `403 agents_paused` closes its bridge at once. A pause the server answers on a bridge call closes only that bridge: a pause of the proxy or the issuer is seen at the next refresh.
+- **Streams.** The per-sandbox share (12) is per bridge. Klav Cloud counts every byte through a bridge's streams toward the account's egress, besides the call's own bytes, which the quota middleware counts as before (the bridge hop also crosses the parent). On `SIGTERM`, `klav-proxy enclave` drains every account's bridges before it stops; a self-hosted proxy's channel drains its bridges with its other connections.
+- **WebSockets** through a bridge use the proxy's own HTTP/1.1 client (`hyper`) on the stream for the handshake, with the same request and the same checks of the `101` as a public tunnel host, then the same `tokio-tungstenite` codec; not `tokio_tungstenite::client_async`, whose handshake and refusal path differ from the proxy's.
+- **Postgres** uses `Dialer::Bridge`: the session's connections (and cancels) open a `pg` stream; `verify-full` checks the transport's `host` against the system's roots, `pinned-spki` the signed pin (the same verifier as HTTP's), and `none` puts the startup in the stream.
+- **Clients.** Layer 7 wraps what layer 5's tests needed from `klav-client`: `ItemGrantRequest.bridges` (kept when the credentials change), `approve_bridge` (the bridge's keyless grant) and `turn_private_bridges_on`. `klav-sdk` gained the credential-less access (`proxy_access_bridge`) and keeps the `bridge_revoked` code of a `403`.
 
 ---
 
@@ -418,8 +428,8 @@ Threat model §5.32, numbered from `T344` and risk `148` (aligned after current 
 
 | Claim | Checked at | Stop rule if false |
 |---|---|---|
-| `hyper 1.12` HTTP/1.1 `POST` with JSON body + `Upgrade: klav-bridge/1` succeeds cleanly | Layer 5 | Move attach JSON to `X-Klav-Bridge-Attach` base64url header (≤ 4 KiB) on a body-less `POST` |
-| `h2 0.4.20` RFC 8441 Extended CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL`, `ext::Protocol`) interoperates cleanly between `h2::client` and `h2::server` with `128 KiB` / `8 MiB` windows | Layer 5 | Fall back to standard `CONNECT` with synthetic `target.bridge.invalid:443` authority + strict target validation |
+| `hyper 1.12` HTTP/1.1 `POST` with JSON body + `Upgrade: klav-bridge/1` succeeds cleanly | Layer 5: **verified** (`bridge_e2e_tests`, self-hosted and through the enclave) | Move attach JSON to `X-Klav-Bridge-Attach` base64url header (≤ 4 KiB) on a body-less `POST` |
+| `h2 0.4.20` RFC 8441 Extended CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL`, `ext::Protocol`) interoperates cleanly between `h2::client` and `h2::server` with `128 KiB` / `8 MiB` windows | Layer 5: **verified** (8 stalled streams with full windows never block a ninth) | Fall back to standard `CONNECT` with synthetic `target.bridge.invalid:443` authority + strict target validation |
 | `socket2 0.6.5` default features provide `TcpKeepalive::with_time` and `with_interval` on Linux and macOS without `features = ["all"]` | Layer 4 | Request explicit `socket2` `all` feature approval if probe count is required |
 | `cliproxy` (`192.168.1.248:8317`) and `Splash/Qwen4` (`192.168.1.211:8012`) honor `Accept-Encoding: identity` and stream cleanly through `hyper` client + event-boundary `: \n\n` keepalive | Layer 9 (hand test) | Document required upstream flag or design bounded decompression in a separate ADR |
 | `Klav.dmg` stays within the 26 MB cap (ADR 0051 §17) with `klav-bridge` bundled | Layer 7 (Mac app) | Ask Omar to raise cap or invoke bridge entry point from `klav-proxy` on macOS only |

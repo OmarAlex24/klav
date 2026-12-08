@@ -522,6 +522,7 @@ impl Proxy {
             access,
             upstream: self.upstream.clone(),
             tunnels: self.tunnels.as_ref().map(|(t, _)| Arc::clone(t)),
+            bridge: None,
             host: Arc::clone(&self.host) as Arc<dyn Host>,
             cancels: Arc::clone(&self.cancels),
             rates: Arc::clone(&self.rates),

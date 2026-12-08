@@ -33,6 +33,10 @@
 //!   - `POST /_klav/secret-requests` and `GET /_klav/secret-requests/{id}`
 //!     raise and read the sandbox's own secret requests
 //!     ([`crate::sandbox_requests`], ADR 0053 §3);
+//!   - `POST /_klav/bridge/attach` attaches a private bridge
+//!     ([`crate::bridge`], ADR 0058 §2.3): the connection then carries the
+//!     bridge's reversed HTTP/2, and its key never reaches any other route
+//!     (nor a sandbox's key this one);
 //!   - any other path is a call to one of the sandbox's profiles, as mode
 //!     (a) on the loopback listener: `/<profile>/<path>`.
 //!
@@ -215,14 +219,20 @@ impl Default for ChannelLimits {
     }
 }
 
-/// Who is on a connection: its address and the SHA-256 of the channel key
-/// it proved.
-#[derive(Clone, Copy, Debug)]
+/// Who is on a connection: its address, the SHA-256 of the channel key it
+/// proved, and what its TLS handshake said.
+#[derive(Clone, Debug)]
 pub struct Peer {
     /// The address it connected from (for nothing but logs).
     pub addr: SocketAddr,
     /// SHA-256 of its key's SPKI.
     pub key: [u8; 32],
+    /// The key exchange its handshake negotiated: a private bridge attaches
+    /// only with `X25519MLKEM768` (ADR 0058 §2.2).
+    pub kx: Option<rustls::NamedGroup>,
+    /// The server name it sent (lower case): the channel's name, which a
+    /// bridge's attach signs.
+    pub sni: Option<Arc<str>>,
 }
 
 /// What a channel connection runs over once its handshake is done: TLS
@@ -328,13 +338,16 @@ pub async fn bind_with(
                         return;
                     }
                 };
-                kx_watch.saw(
-                    addr,
-                    klav_forward::channel::negotiated_kx_group(io.get_ref().1),
-                );
+                let kx = klav_forward::channel::negotiated_kx_group(io.get_ref().1);
+                kx_watch.saw(addr, kx);
                 let Some(key) = klav_forward::channel::peer_key(io.get_ref().1) else {
                     return;
                 };
+                let sni = io
+                    .get_ref()
+                    .1
+                    .server_name()
+                    .map(|n| Arc::from(n.to_ascii_lowercase()));
                 let Ok(slot) = open.try_acquire_owned() else {
                     tracing::debug!(%addr, "channel full: connection closed");
                     return;
@@ -346,7 +359,7 @@ pub async fn bind_with(
                             io: Box::new(io),
                             _slot: slot,
                         },
-                        Peer { addr, key },
+                        Peer { addr, key, kx, sni },
                     ))
                     .await;
             });
@@ -431,7 +444,14 @@ pub fn router(state: Arc<ProxyState>) -> Router {
             get(crate::sandbox_requests::read),
         )
         .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
+        .route(crate::bridge::ROUTE, post(crate::bridge::attach))
         .fallback(call)
+        // A private bridge's key on a sandbox's route, or a sandbox's on
+        // the attach: `403` before any of them (ADR 0058 §2.3).
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            crate::bridge::isolate,
+        ))
         .with_state(state)
 }
 
@@ -563,10 +583,11 @@ impl Admission {
         self.lock().per_key.keys().copied().collect()
     }
 
-    /// `key` was just bound to a sandbox: every connection with it leaves
-    /// the unbound list at once, so none of them can be evicted for a
-    /// newcomer, also the one that made the claim (review of #304, N1).
-    fn bind_key(&self, key: &[u8; 32]) {
+    /// `key` was just bound to a sandbox, or attached a private bridge:
+    /// every connection with it leaves the unbound list at once, so none of
+    /// them can be evicted for a newcomer, also the one that made the claim
+    /// or the attach (review of #304, N1; ADR 0058 T337).
+    pub(crate) fn bind_key(&self, key: &[u8; 32]) {
         self.lock().unbound.retain(|(_, k, _)| k != key);
     }
 }
@@ -617,7 +638,7 @@ async fn connection(
     use hyper::service::Service as _;
     let tower = TowerToHyperService::new(
         routes
-            .layer(axum::Extension(ConnectInfo(peer)))
+            .layer(axum::Extension(ConnectInfo(peer.clone())))
             .layer(axum::Extension(Arc::clone(&ticket.admission))),
     );
     let mut http = hyper::server::conn::http1::Builder::new();
@@ -630,25 +651,39 @@ async fn connection(
         .half_close(true);
     let opened: Arc<std::sync::Mutex<Option<(hyper::upgrade::OnUpgrade, crate::tunnel::Opened)>>> =
         Arc::default();
-    // A Postgres upgrade (ADR 0052 §6) leaves its session here.
+    // A Postgres upgrade (ADR 0052 §6) leaves its session here, a private
+    // bridge's attach (ADR 0058 §2.3) its connection.
     let pg: crate::pg::entry::PgSlot = Arc::default();
+    let bridge: crate::bridge::BridgeSlot = Arc::default();
+    let key = peer.key;
     let outer = {
         let tower = tower.clone();
         let state = Arc::clone(&state);
         let opened = Arc::clone(&opened);
         let pg = Arc::clone(&pg);
+        let bridge = Arc::clone(&bridge);
         hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
             let tower = tower.clone();
             let state = Arc::clone(&state);
             let opened = Arc::clone(&opened);
             let pg = Arc::clone(&pg);
+            let bridge = Arc::clone(&bridge);
             async move {
                 if req.method() != axum::http::Method::CONNECT {
                     req.extensions_mut().insert(pg);
+                    req.extensions_mut().insert(bridge);
                     return tower.call(req).await;
                 }
-                let chosen =
-                    crate::tunnel::connect(&state, &peer.key, req.uri(), req.headers()).await;
+                // A private bridge's key never opens mode (b).
+                if crate::claims::key_state(&state, &key).await
+                    == crate::claims::KeyState::LiveBridge
+                {
+                    return Ok(crate::errors::ProxyError::NotAllowed(
+                        crate::errors::NotAllowed::KeyRoute,
+                    )
+                    .into_response());
+                }
+                let chosen = crate::tunnel::connect(&state, &key, req.uri(), req.headers()).await;
                 Ok(match chosen {
                     Ok(target) => {
                         let upgrade = hyper::upgrade::on(&mut req);
@@ -670,6 +705,40 @@ async fn connection(
         .await
         .is_none()
     {
+        if let Some(pending) = bridge.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            state
+                .bridges()
+                .end_live(&state, &pending.live, crate::bridge::Gone::Closed);
+        }
+        return;
+    }
+    // A private bridge: its reversed HTTP/2, until it ends or this
+    // connection must close (the drain sends its `GOAWAY`).
+    let pending = bridge.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(pending) = pending {
+        let live = Arc::clone(&pending.live);
+        let upgraded = if guard.cut.is_some() {
+            None
+        } else {
+            tokio::time::timeout(limits.header_read, pending.upgrade)
+                .await
+                .ok()
+                .and_then(Result::ok)
+        };
+        let Some(upgraded) = upgraded else {
+            state
+                .bridges()
+                .end_live(&state, &live, crate::bridge::Gone::Closed);
+            return;
+        };
+        let (outside, told) = watch::channel(None);
+        let run = crate::bridge::run(TokioIo::new(upgraded), live, Arc::clone(&state), told);
+        tokio::pin!(run);
+        guard
+            .run(run.as_mut(), |_, why| {
+                let _ = outside.send(Some(why));
+            })
+            .await;
         return;
     }
     // A Postgres session: its wire, until it ends or this connection must
@@ -783,9 +852,14 @@ impl<'a> Guard<'a> {
     ) -> Guard<'a> {
         // A key whose sandbox already ended connects as an unbound one (it
         // learns `401` and goes); one that ends while connected is closed.
-        let bound = claims::is_bound(state, &peer.key).await;
-        let ended_before =
-            !bound && claims::key_state(state, &peer.key).await == claims::KeyState::Ended;
+        // A private bridge's key is held like a sandbox's while it is
+        // attached (ADR 0058 §2.3).
+        let now_state = claims::key_state(state, &peer.key).await;
+        let bound = matches!(
+            now_state,
+            claims::KeyState::LiveSandbox | claims::KeyState::LiveBridge
+        );
+        let ended_before = now_state == claims::KeyState::Ended;
         if bound {
             ticket.bind();
         }
@@ -846,7 +920,7 @@ impl<'a> Guard<'a> {
                 () = self.check.as_mut(), if !closing => {
                     let now_state = claims::key_state(&self.state, &self.peer.key).await;
                     let ended_here = now_state == claims::KeyState::Ended && !self.ended_before;
-                    if now_state == claims::KeyState::Live {
+                    if matches!(now_state, claims::KeyState::LiveSandbox | claims::KeyState::LiveBridge) {
                         if !self.bound {
                             self.bound = true;
                             self.ticket.bind();

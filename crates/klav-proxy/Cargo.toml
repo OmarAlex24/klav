@@ -56,6 +56,12 @@ data-encoding = { version = "2.11", optional = true }
 # `sink`: the WebSocket relay writes frames to both sides (ADR 0052 §4);
 # `tokio-tungstenite` already turns it on, so no crate is added.
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+# The private bridges' reversed HTTP/2 (ADR 0058 §2.3, §8): the proxy is the
+# client on the connection a bridge dialed out, one RFC 8441 Extended
+# CONNECT stream per target. Transport framing only, never cryptography
+# (that stays `klav-core`'s and `rustls`'); already locked through hyper
+# and reqwest.
+h2 = "0.4.20"
 # The channel's own HTTP/1.1 loop, with a timer for the head and idle
 # deadlines that `axum::serve` does not set (both already locked through
 # axum and reqwest).
@@ -63,7 +69,12 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 # until hyper has taken its last bytes ([`crate::proxy::CountedBody`]);
 # already locked through axum, hyper and reqwest.
 http-body = "1"
-hyper = { version = "1.12", features = ["server", "http1"] }
+# The private bridges' HTTP/1.1 client (ADR 0058 §2.4, §8): the request to
+# a bridge target goes over the proxy's own stream through the bridge, not
+# through `reqwest`. `client` adds no crate; `http-body-util` (its bodies)
+# was already locked through axum and reqwest.
+http-body-util = "0.1"
+hyper = { version = "1.12", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 # `user` for the key file's owner; `resource`, `mman` and `process` for the
 # memory measures of ADR 0044 §3 (`setrlimit`, `mlockall`, and
@@ -115,9 +126,6 @@ klav-core = { workspace = true, features = ["insecure-test-kdf"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tempfile = "3"
 proptest = "1.12"
-# A provider's body in pieces, for the body tests (already locked through
-# reqwest and axum).
-http-body-util = "0.1"
 
 [lints]
 workspace = true

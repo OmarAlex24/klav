@@ -316,6 +316,7 @@ async fn world(
             proxy.id(),
             ItemGrantRequest {
                 items: vec![loc],
+                bridges: Vec::new(),
                 profiles: vec![ProxyProfile {
                     name: "postgres".into(),
                     item_id: Some(loc.item),

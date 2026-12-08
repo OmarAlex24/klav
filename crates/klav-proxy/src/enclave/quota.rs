@@ -12,6 +12,7 @@
 //! | Concurrent WebSocket tunnels (32, ADR 0052 §4) | [`crate::proxy::ProxyState::with_long_lived_cap`] | `429 klav_rate_limited` on the handshake; their bytes count toward the egress |
 //! | Concurrent upstream calls (64; ADR 0058 §4) | [`crate::proxy::ProxyState::with_account_budget`] | waits its turn up to `queue_wait` (5 s), then `503 klav_proxy_backlog` |
 //! | Request bodies held in memory (64 MiB) | [`crate::proxy::ProxyState::with_account_budget`] | `503 klav_proxy_backlog` |
+//! | Private bridges attached at once (4 distinct, ADR 0058 §4) | [`crate::proxy::ProxyState::with_bridge_cap`] | `429 klav_rate_limited` on a 5th bridge's attach; a reconnect of one of the 4 always fits. Every byte through a bridge's streams counts toward the egress |
 //!
 //! A stream's slot is taken before the provider is called (ADR 0058 §4,
 //! audit A16), for a call whose `Accept` names `text/event-stream` or that
@@ -78,6 +79,8 @@ pub struct QuotaLimits {
     pub queue_wait: Duration,
     /// Bytes of request bodies held in memory at once.
     pub buffer_bytes: usize,
+    /// Distinct private bridges attached at once (ADR 0058 §4).
+    pub bridges: usize,
 }
 
 impl Default for QuotaLimits {
@@ -94,6 +97,7 @@ impl Default for QuotaLimits {
             upstream_calls: 64,
             queue_wait: Duration::from_secs(5),
             buffer_bytes: 64 * 1024 * 1024,
+            bridges: 4,
         }
     }
 }
@@ -514,6 +518,7 @@ mod tests {
         assert_eq!(d.sse_max, Duration::from_secs(60 * 60));
         assert_eq!(d.max_body, 32 * 1024 * 1024);
         assert_eq!(d.buffer_bytes, 64 * 1024 * 1024);
+        assert_eq!(d.bridges, 4);
     }
 
     #[test]

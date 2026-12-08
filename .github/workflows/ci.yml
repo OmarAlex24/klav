@@ -990,16 +990,19 @@ jobs:
           # through a Northflank tunnel: the held DELETE, sealed, approved
           # once and run against this PostgreSQL. Layer 15's test drives the
           # forwarder's listener with real psql, a real klav-server and the
-          # sealed statement.
+          # sealed statement. ADR 0058 layer 5's runs the same through a
+          # private bridge (SCRAM over pinned TLS and over a plain stream).
           if command -v cargo-nextest >/dev/null 2>&1; then
             cargo nextest run -p klav-proxy --features enclave-testkit,nitro-parent \
               --locked --profile ci --no-tests=fail \
-              -E 'test(/^pg::e2e_tests::/) | test(/^tunnel_e2e_tests::a_held_delete_through_a_northflank_tunnel/) | test(/^pg_forward_e2e_tests::/)'
+              -E 'test(/^pg::e2e_tests::/) | test(/^tunnel_e2e_tests::a_held_delete_through_a_northflank_tunnel/) | test(/^pg_forward_e2e_tests::/) | test(/^bridge_e2e_tests::postgres_runs_over_the_bridge/)'
           else
             cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib pg::e2e_tests
             cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib \
               tunnel_e2e_tests::a_held_delete_through_a_northflank_tunnel
             cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib pg_forward_e2e_tests
+            cargo test -p klav-proxy --features enclave-testkit,nitro-parent --locked --lib \
+              bridge_e2e_tests::postgres_runs_over_the_bridge
           fi
           EOF
 

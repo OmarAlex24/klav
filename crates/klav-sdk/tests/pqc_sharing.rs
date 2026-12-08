@@ -338,6 +338,7 @@ fn items_request(item: ItemLocation) -> ItemGrantRequest {
     }
     ItemGrantRequest {
         items: vec![item],
+        bridges: Vec::new(),
         profiles: vec![ProxyProfile {
             name: "railway".into(),
             item_id: Some(item.item),

@@ -156,13 +156,49 @@ enum Route {
         found: Found,
         tls_host: Option<String>,
     },
+    /// `bridge` (ADR 0058 §2.4): a fresh stream through the private
+    /// bridge for each connection; with `tls`, `SSLRequest` and TLS inside
+    /// it, checked for `host` against `up`'s roots (`verify-full`) or the
+    /// signed pin (`pinned-spki`); without, the startup goes in the stream
+    /// as is (`none`: SCRAM still keeps the password off the wire).
+    Bridge {
+        up: Upstream,
+        host: String,
+        tls: bool,
+    },
 }
 
+/// The nominal port of a database behind a bridge: the bridge's target
+/// decides the real one.
+const BRIDGE_PORT: u16 = 5432;
+
 impl Route {
+    /// How its connections are made: the session's own, or the bridge's.
+    fn upstream<'a>(&'a self, session: &'a Upstream) -> &'a Upstream {
+        match self {
+            Self::Bridge { up, .. } => up,
+            _ => session,
+        }
+    }
+
     /// A fresh connection's way to the database.
     async fn via(&self) -> Result<Via<'_>, UpstreamError> {
         match self {
             Self::Direct(host, port) => Ok(Via::Direct { host, port: *port }),
+            Self::Bridge {
+                host, tls: true, ..
+            } => Ok(Via::Direct {
+                host,
+                port: BRIDGE_PORT,
+            }),
+            Self::Bridge {
+                up,
+                host,
+                tls: false,
+            } => Ok(Via::Tunnel {
+                io: upstream::dial_io(&up.dialer, host, BRIDGE_PORT).await?,
+                tls_host: None,
+            }),
             Self::Tunnel {
                 tunnels,
                 found,
@@ -248,6 +284,9 @@ pub(crate) struct Ctx {
     /// A `northflank-addon` profile's tunnels (ADR 0052 §8); `None` for
     /// `direct`.
     pub(crate) tunnels: Option<Arc<dyn Tunnels>>,
+    /// A `bridge` profile's way through its private bridge (ADR 0058
+    /// §2.4); `None` for every other transport.
+    pub(crate) bridge: Option<Arc<dyn upstream::BridgeDial>>,
     pub(crate) host: Arc<dyn Host>,
     pub(crate) cancels: Arc<Cancels>,
     pub(crate) rates: Arc<Rates>,
@@ -365,10 +404,45 @@ where
     }
     // Registered before the server is asked and before the database (T295).
     let mut cut = ctx.host.register_cut(ctx.sandbox);
+    // `bridge` (ADR 0058 §2.4): the private bridge's stream, with the
+    // profile's TLS inside it. `pinned-spki` checks the signed pin, never
+    // a CA.
+    let bridged = match (&ctx.bridge, &ctx.profile.pg.transport) {
+        (Some(dial), klav_proto::agent::PgTransport::Bridge { host, .. }) => {
+            let tls = match &ctx.profile.pg.tls {
+                klav_proto::agent::PgTls::VerifyFull => Some(Arc::clone(&ctx.upstream.tls)),
+                klav_proto::agent::PgTls::PinnedSpki { spki_sha256 } => {
+                    match crate::bridge::pinned_config(*spki_sha256) {
+                        Ok(config) => Some(config),
+                        Err(_) => {
+                            fatal(
+                                client,
+                                "08001",
+                                "Klav: the database's pinned TLS could not be set up",
+                            )
+                            .await;
+                            return Startup::Done("upstream");
+                        }
+                    }
+                }
+                klav_proto::agent::PgTls::Off => None,
+            };
+            Some(Route::Bridge {
+                up: Upstream {
+                    dialer: upstream::Dialer::Bridge(Arc::clone(dial)),
+                    tls: tls.clone().unwrap_or_else(|| Arc::clone(&ctx.upstream.tls)),
+                },
+                host: host.clone(),
+                tls: tls.is_some(),
+            })
+        }
+        _ => None,
+    };
     // `northflank-addon`: the info call first, so the session's access
     // names the tunnel host it found, checked against the signed hosts
     // (ADR 0052 §8, T286), before any tunnel opens.
     let route = match (&ctx.tunnels, ctx.profile.direct()) {
+        _ if bridged.is_some() => bridged.unwrap_or_else(|| unreachable!()),
         (None, Some((host, port))) => Route::Direct(host.to_owned(), port),
         (Some(tunnels), None) => {
             let found = tokio::select! {
@@ -424,7 +498,7 @@ where
         }
     };
     let claim_host = match &route {
-        Route::Direct(host, _) => host.clone(),
+        Route::Direct(host, _) | Route::Bridge { host, .. } => host.clone(),
         Route::Tunnel { found, .. } => found.host.clone(),
     };
     let ask = SessionAsk {
@@ -461,7 +535,7 @@ where
             return Startup::Done("cut");
         }
         opened = async {
-            upstream::open(&ctx.upstream, OpenAsk {
+            upstream::open(route.upstream(&ctx.upstream), OpenAsk {
             via: route.via().await?,
             database: &start.database,
             credential: &credential,
@@ -684,6 +758,19 @@ async fn cancel(body: &[u8], ctx: &Ctx) {
                 upstream::cancel_on(io, target.pid, target.key).await;
             }
         }
+        // A fresh stream through the same bridge, with the same TLS.
+        Route::Bridge { up, host, tls } => {
+            if *tls {
+                upstream::cancel(up, host, BRIDGE_PORT, target.pid, target.key).await;
+            } else if let Ok(Ok(io)) = tokio::time::timeout(
+                upstream::OPEN_TIMEOUT,
+                upstream::dial_io(&up.dialer, host, BRIDGE_PORT),
+            )
+            .await
+            {
+                upstream::cancel_on(io, target.pid, target.key).await;
+            }
+        }
     }
 }
 
@@ -715,6 +802,7 @@ fn cut_message(reason: CutReason) -> &'static str {
     match reason {
         CutReason::SandboxEnded => "Klav: this sandbox's access ended",
         CutReason::Paused => "Klav: the person paused Klav's agents",
+        CutReason::BridgeGone => "Klav: the private bridge to this database is gone",
     }
 }
 
@@ -2261,7 +2349,7 @@ impl Session {
                 return Err("cut");
             }
             o = async {
-                upstream::open(&ctx.upstream, OpenAsk {
+                upstream::open(route.upstream(&ctx.upstream), OpenAsk {
                 via: route.via().await?,
                 database: &self.database,
                 credential: &credential,

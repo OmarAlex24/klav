@@ -4929,3 +4929,6 @@ async fn the_view_and_secret_requests_count_toward_the_accounts_rate() {
     assert_eq!(call(port, &unknown).await.0, 429);
     drop((a.person, a.issuer, fwd));
 }
+
+#[cfg(feature = "nitro-parent")]
+mod bridges;

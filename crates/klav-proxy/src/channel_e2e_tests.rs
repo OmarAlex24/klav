@@ -1272,7 +1272,7 @@ impl Raw {
     }
 
     /// Whether the proxy closed the connection within `wait`.
-    async fn closed_within(&mut self, wait: std::time::Duration) -> bool {
+    pub(crate) async fn closed_within(&mut self, wait: std::time::Duration) -> bool {
         use tokio::io::AsyncReadExt;
         let mut buf = [0u8; 1024];
         matches!(

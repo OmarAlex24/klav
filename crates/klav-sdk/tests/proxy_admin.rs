@@ -611,6 +611,7 @@ async fn running_a_revoke_again_finishes_the_other_holders_reissue() {
                 policy,
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
+                bridges: Vec::new(),
             },
             &ci.pairing_code(),
         )

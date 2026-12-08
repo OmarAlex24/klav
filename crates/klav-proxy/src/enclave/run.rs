@@ -413,7 +413,27 @@ pub async fn run(args: Args) -> Result<(), String> {
         egress = ?args.egress.map(|p| p.to_string()),
         "klav-proxy enclave listening"
     );
-    serve(startup, nsm, Anchors::production(), None).await
+    // On `SIGTERM` (a drain or a rolling upgrade), every account's private
+    // bridges get a `GOAWAY` and the grace to finish their streams before
+    // the enclave goes (ADR 0058 §2.5): they reattach to the active zone.
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let served = serve(startup, nsm, Anchors::production(), Some(ready));
+    tokio::pin!(served);
+    let enclave = tokio::select! {
+        result = &mut served => return result,
+        held = held => held.ok(),
+    };
+    tokio::select! {
+        result = &mut served => result,
+        () = crate::app::shutdown() => {
+            if let Some(enclave) = enclave {
+                tracing::info!("enclave stopping: draining its private bridges");
+                enclave.drain_bridges().await;
+                tokio::time::sleep(ChannelLimits::default().shutdown_grace).await;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Loopback TCP listeners for a run off an enclave (tests).

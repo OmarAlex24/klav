@@ -103,6 +103,29 @@ impl Upstream {
         Self { port, seen, unread }
     }
 
+    /// [`Upstream::start`] without TLS: a LAN service a private bridge
+    /// reaches in plaintext (ADR 0058 §3.3, `auth_none`).
+    pub(crate) async fn start_plain() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let unread = Arc::new(tokio::sync::Semaphore::new(0));
+        let log = Arc::clone(&seen);
+        let gate = Arc::clone(&unread);
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let log = Arc::clone(&log);
+                let gate = Arc::clone(&gate);
+                tokio::spawn(async move {
+                    let _ = serve_one(tcp, log, gate).await;
+                });
+            }
+        });
+        Self { port, seen, unread }
+    }
+
     pub(crate) fn requests(&self) -> Vec<Seen> {
         self.seen.lock().expect("lock").clone()
     }
@@ -587,6 +610,7 @@ async fn mode_a_end_to_end() {
             },
             issuers: Vec::new(),
             local_clients: Vec::new(),
+            bridges: Vec::new(),
         },
         &report.pairing_code,
     )

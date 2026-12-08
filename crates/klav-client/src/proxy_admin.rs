@@ -1002,6 +1002,22 @@ impl Unlocked {
         .await
     }
 
+    /// Turns the account's `private_bridges` switch on (ADR 0058 §7): the
+    /// server then takes grants `v: 7`, calls without an item and the
+    /// bridge reports, and `GET /v1/agent/me` advertises it. Nothing turns
+    /// it off. Only the request: the sheet that first asks the person to
+    /// update every device is the client's. An older server answers `404`.
+    pub async fn turn_private_bridges_on(
+        &mut self,
+    ) -> ClientResult<klav_proto::agent::PrivateBridgesSwitch> {
+        self.send_json(
+            reqwest::Method::POST,
+            "/v1/account/private-bridges",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// The account's `pg_guard` switch (ADR 0052 §10): `None` from a server
     /// older than the Postgres proxy (it answers `404`).
     pub async fn pg_guard_state(&self) -> ClientResult<Option<bool>> {
@@ -2069,6 +2085,7 @@ impl Unlocked {
             policy: payload.policy.clone(),
             issuers: payload.issuers.clone(),
             local_clients: payload.local_clients.clone(),
+            bridges: payload.bridges.clone(),
         };
         let mut gone = Vec::new();
         for GrantedItem {
@@ -2387,7 +2404,7 @@ fn check_candidate(grant: &ProxyGrant, request: &ItemGrantRequest) -> ClientResu
         sandbox: None,
         local_clients: request.local_clients.clone(),
         released: Vec::new(),
-        bridges: Vec::new(),
+        bridges: request.bridges.clone(),
         bridge: None,
     };
     // The `v` the signer writes: 3 while issuers remain (a candidate
@@ -4003,6 +4020,7 @@ mod tests {
             profiles: Vec::new(),
             issuers: Vec::new(),
             local_clients: Vec::new(),
+            bridges: Vec::new(),
             policy: Policy {
                 rules: shared
                     .into_iter()

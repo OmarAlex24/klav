@@ -15,6 +15,9 @@ pub const KLAV_ERROR: &str = "klav-error";
 /// Seconds a sandbox over its tunnels waits before retrying.
 const TUNNELS_FULL_RETRY: u64 = 5;
 const TUNNELS_FULL_RETRY_TEXT: &str = "5";
+/// Seconds a call waits before retrying a busy private bridge.
+const BRIDGE_BUSY_RETRY: u64 = 2;
+const BRIDGE_BUSY_RETRY_TEXT: &str = "2";
 
 /// What went wrong, in the closed list of ADR 0036 §10
 /// (`klav_proxy_unreachable` is the forwarder's).
@@ -82,6 +85,16 @@ pub enum ProxyError {
         /// Which of the two.
         why: Backlog,
     },
+    /// The private bridge a profile goes through is not attached to this
+    /// proxy now (ADR 0058 §2.5): `503 klav_bridge_offline`, at once.
+    BridgeOffline,
+    /// Every stream of the private bridge, or every one of this sandbox's
+    /// share of it, is taken, and none came free within the open timeout
+    /// (ADR 0058 §2.3, audit A11): `503 klav_bridge_busy`.
+    BridgeBusy,
+    /// The private bridge a profile goes through was revoked (the server's
+    /// `403 bridge_revoked`, ADR 0058 §2.3).
+    BridgeRevoked,
 }
 
 /// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3),
@@ -207,6 +220,10 @@ pub enum NotAllowed {
     /// A Postgres upgrade that is not one (`POST`, `Upgrade: klav-pg/1`,
     /// no body), or to a transport this proxy does not open yet.
     PgUpgradeOnly,
+    /// A channel key on a route that is not its kind's (ADR 0058 §2.3): a
+    /// private bridge's key on a sandbox's route, a sandbox's on the
+    /// bridge's attach.
+    KeyRoute,
 }
 
 /// Why the provider's answer was blocked.
@@ -231,6 +248,14 @@ pub enum Blocked {
     /// a wrong `Sec-WebSocket-Accept`, an extension, or a protocol the
     /// tool did not offer.
     Handshake,
+    /// The private bridge refused to open the target (unknown, not this
+    /// kind, an address it never dials) or could not reach it (ADR 0058
+    /// §2.4). Never the bridge's own reason.
+    BridgeRefused,
+    /// The TLS toward a target through a private bridge did not verify: a
+    /// certificate whose key is not the pinned one, or one the system's
+    /// roots do not vouch for that name (ADR 0058 §3.1).
+    Certificate,
 }
 
 impl ProxyError {
@@ -254,6 +279,9 @@ impl ProxyError {
             Self::Backlog { .. } => "klav_proxy_backlog",
             Self::Misdirected => "klav_not_allowed",
             Self::TunnelsFull => "klav_rate_limited",
+            Self::BridgeOffline => "klav_bridge_offline",
+            Self::BridgeBusy => "klav_bridge_busy",
+            Self::BridgeRevoked => "klav_bridge_revoked",
         }
     }
 
@@ -278,6 +306,8 @@ impl ProxyError {
             Self::Backlog { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
             Self::TunnelsFull => StatusCode::TOO_MANY_REQUESTS,
+            Self::BridgeOffline | Self::BridgeBusy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::BridgeRevoked => StatusCode::FORBIDDEN,
         }
     }
 
@@ -370,6 +400,9 @@ impl ProxyError {
             Self::NotAllowed(NotAllowed::PgUpgradeOnly) => {
                 "Klav's credential proxy takes only a Postgres upgrade here (POST with Upgrade: klav-pg/1 and no body), to a profile whose transport it can open."
             }
+            Self::NotAllowed(NotAllowed::KeyRoute) => {
+                "This channel key belongs to a private bridge or to a sandbox, and this route is not for it."
+            }
             Self::NotAllowed(NotAllowed::UpgradeRefused) => {
                 "Klav's credential proxy opens a WebSocket only to a tunnel host the person signed, never to an API host."
             }
@@ -407,6 +440,21 @@ impl ProxyError {
             }
             Self::UpstreamBlocked(Blocked::Body) => {
                 "Klav's credential proxy could not check the provider's answer to the end, so it cut it."
+            }
+            Self::UpstreamBlocked(Blocked::BridgeRefused) => {
+                "The private bridge this credential goes through could not open its service."
+            }
+            Self::UpstreamBlocked(Blocked::Certificate) => {
+                "The service behind the private bridge presented a TLS certificate that does not match what the person signed for it."
+            }
+            Self::BridgeOffline => {
+                "The private bridge this credential goes through is not connected to Klav's credential proxy right now."
+            }
+            Self::BridgeBusy => {
+                "The private bridge this credential goes through is already carrying as many connections as it may at once."
+            }
+            Self::BridgeRevoked => {
+                "The person revoked the private bridge this credential goes through."
             }
             Self::SandboxRevoked => {
                 "This sandbox's access to Klav's credential proxy has ended: it was stopped, revoked, or its issuer was removed or paused."
@@ -451,8 +499,11 @@ impl ProxyError {
             Self::TunnelsFull => {
                 "Close a WebSocket tunnel you no longer use, or wait retry_after seconds, then retry once. Do not retry in a loop."
             }
-            Self::Backlog { .. } => {
+            Self::Backlog { .. } | Self::BridgeBusy => {
                 "Wait retry_after seconds, then retry once. Do not retry in a loop."
+            }
+            Self::BridgeOffline => {
+                "Tell the person the private bridge is offline (its machine is off, asleep or disconnected). Retry once later; do not retry in a loop."
             }
             Self::BodyTooLarge => "Send a smaller body. Do not retry the same request.",
             Self::PathRefused(_) => {
@@ -496,6 +547,7 @@ impl IntoResponse for ProxyError {
                 body["retry_after"] = json!(retry_after);
             }
             Self::TunnelsFull => body["retry_after"] = json!(TUNNELS_FULL_RETRY),
+            Self::BridgeBusy => body["retry_after"] = json!(BRIDGE_BUSY_RETRY),
             _ => {}
         }
         let mut res = (self.status(), Json(body)).into_response();
@@ -505,6 +557,12 @@ impl IntoResponse for ProxyError {
             && let Ok(v) = HeaderValue::from_str(&retry_after.to_string())
         {
             res.headers_mut().insert("retry-after", v);
+        }
+        if self == ProxyError::BridgeBusy {
+            res.headers_mut().insert(
+                "retry-after",
+                HeaderValue::from_static(BRIDGE_BUSY_RETRY_TEXT),
+            );
         }
         if self == ProxyError::TunnelsFull {
             res.headers_mut().insert(
@@ -553,10 +611,15 @@ mod tests {
             ProxyError::TunnelsFull,
             ProxyError::NotAllowed(NotAllowed::TunnelOnly),
             ProxyError::UpstreamBlocked(Blocked::Handshake),
+            ProxyError::BridgeOffline,
+            ProxyError::BridgeBusy,
+            ProxyError::BridgeRevoked,
+            ProxyError::UpstreamBlocked(Blocked::BridgeRefused),
+            ProxyError::UpstreamBlocked(Blocked::Certificate),
         ];
         let statuses = [
             503, 423, 403, 403, 409, 403, 429, 502, 401, 401, 413, 503, 503, 503, 421, 429, 403,
-            502,
+            502, 503, 503, 403, 502, 502,
         ];
         for (e, status) in all.into_iter().zip(statuses) {
             let code = e.code();

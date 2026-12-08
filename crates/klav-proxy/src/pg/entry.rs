@@ -43,8 +43,9 @@ pub(crate) struct Pending {
     pub(crate) ctx: Ctx,
 }
 
-/// What a session takes from the proxy.
-struct StateHost(Arc<ProxyState>);
+/// What a session takes from the proxy, and the private bridge it goes
+/// through, if any (its cut goes with the bridge's, ADR 0058 §2.3).
+struct StateHost(Arc<ProxyState>, Option<klav_core::ids::AgentId>);
 
 impl Host for StateHost {
     fn take_slot(&self, sandbox: SandboxId) -> Option<Box<dyn Send>> {
@@ -54,7 +55,7 @@ impl Host for StateHost {
     }
 
     fn register_cut(&self, sandbox: SandboxId) -> CutHandle {
-        self.0.register_cut(Some(sandbox))
+        self.0.register_cut_on(Some(sandbox), self.1)
     }
 
     fn report_extensions(&self, profile: &str, database: &str, extensions: &[String]) {
@@ -152,6 +153,32 @@ async fn accept(
             }))
         }
     };
+    // `bridge` (ADR 0058 §2.4): through the profile's private bridge, a
+    // `pg` stream to its target; refused at once when it is not attached.
+    let bridge: Option<Arc<dyn super::upstream::BridgeDial>> = match &profile.pg.transport {
+        klav_proto::agent::PgTransport::Bridge {
+            bridge_agent_id,
+            target,
+            ..
+        } => {
+            if state.bridges().live(*bridge_agent_id).is_none() {
+                return Err(ProxyError::BridgeOffline);
+            }
+            Some(Arc::new(crate::bridge::PgBridge {
+                state: Arc::clone(state),
+                bridge: *bridge_agent_id,
+                target: target.clone(),
+                sandbox: bound.sandbox_id,
+            }))
+        }
+        _ => None,
+    };
+    let bridge_id = match &profile.pg.transport {
+        klav_proto::agent::PgTransport::Bridge {
+            bridge_agent_id, ..
+        } => Some(*bridge_agent_id),
+        _ => None,
+    };
     let upstream = state
         .pg()
         .upstream()
@@ -169,7 +196,8 @@ async fn accept(
         access,
         upstream,
         tunnels,
-        host: Arc::new(StateHost(Arc::clone(state))),
+        bridge,
+        host: Arc::new(StateHost(Arc::clone(state), bridge_id)),
         cancels: Arc::clone(&state.pg().cancels),
         rates: Arc::clone(&state.pg().rates),
         limits: state.pg().limits(),

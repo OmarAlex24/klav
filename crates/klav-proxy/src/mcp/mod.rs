@@ -768,30 +768,33 @@ async fn local_client(
 
 /// The tool rules of `profile`'s item, read under the session's lock.
 async fn judge(state: &ProxyState, profile: &Profile, endpoint: &str) -> ToolJudge {
-    let tags = state.seen_tags(profile.item);
+    let item = profile.item();
+    let tags = item.map(|i| state.seen_tags(i)).unwrap_or_default();
     let session = state.session().await;
     let grant = session.grant();
-    let base = grant.items.get(&profile.item).map(|g| policy::Request {
-        permission: Permission::Proxy,
-        vault: Target {
-            id: g.ctx.vault,
-            name: String::new(),
-        },
-        project: Target {
-            id: g.ctx.project,
-            name: String::new(),
-        },
-        tags,
-        domain: Some(profile.upstream.host.clone()),
-        item: Some(profile.item),
-        method: Some("POST".into()),
-        path: Some(endpoint.to_owned()),
-        now: 0,
-        mcp_tool: None,
-        upgrade: None,
-        sql_class: None,
-        bridge_target: None,
-    });
+    let base = item
+        .and_then(|i| grant.items.get(&i))
+        .map(|g| policy::Request {
+            permission: Permission::Proxy,
+            vault: Target {
+                id: g.ctx.vault,
+                name: String::new(),
+            },
+            project: Target {
+                id: g.ctx.project,
+                name: String::new(),
+            },
+            tags,
+            domain: Some(profile.upstream.host.clone()),
+            item,
+            method: Some("POST".into()),
+            path: Some(endpoint.to_owned()),
+            now: 0,
+            mcp_tool: None,
+            upgrade: None,
+            sql_class: None,
+            bridge_target: None,
+        });
     ToolJudge {
         policy: grant.payload.policy.clone(),
         base,
@@ -821,6 +824,11 @@ pub(crate) async fn forward(
     profile: Profile,
 ) -> Result<Response, ProxyError> {
     let Some(mcp) = profile.mcp.clone() else {
+        return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+    };
+    // An MCP profile always injects an item's value: a credential-less
+    // profile never carries MCP (ADR 0058 §3.3).
+    let Some(item) = profile.item() else {
         return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
     };
     // 2. Only the endpoint, and only POST, GET and DELETE.
@@ -978,7 +986,7 @@ pub(crate) async fn forward(
                 let args =
                     klav_core::crypto::mcp::digest_text(&klav_core::crypto::mcp::mcp_args_digest(
                         proxy,
-                        profile.item,
+                        item,
                         &call.name,
                         &call.arguments,
                     ));

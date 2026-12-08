@@ -300,22 +300,30 @@ pub async fn bound(state: &ProxyState, key: &[u8; 32]) -> Result<Bound, ChannelE
     Ok(found)
 }
 
-/// Where a channel key stands, for the channel's connection limits.
+/// Where a channel key stands, for the channel's connection limits and
+/// its routes (ADR 0058 §2.3: a bridge's key never reaches a sandbox's
+/// route, nor a sandbox's the bridge's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyState {
     /// Bound to a live sandbox.
-    Live,
+    LiveSandbox,
+    /// A private bridge's attached connection's key.
+    LiveBridge,
     /// Bound to a sandbox since the proxy started, and that sandbox is no
     /// longer live (stopped, revoked, expired, ended).
     Ended,
-    /// Never bound since the proxy started.
-    Never,
+    /// Bound to nothing live, and never to a sandbox since the proxy
+    /// started.
+    Unbound,
 }
 
 /// Where `key` stands, without counting it as activity.
 pub async fn key_state(state: &ProxyState, key: &[u8; 32]) -> KeyState {
     if is_bound(state, key).await {
-        return KeyState::Live;
+        return KeyState::LiveSandbox;
+    }
+    if state.bridges().has_key(key) {
+        return KeyState::LiveBridge;
     }
     if state
         .sandboxes()
@@ -327,7 +335,7 @@ pub async fn key_state(state: &ProxyState, key: &[u8; 32]) -> KeyState {
     {
         KeyState::Ended
     } else {
-        KeyState::Never
+        KeyState::Unbound
     }
 }
 
