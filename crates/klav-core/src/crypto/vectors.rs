@@ -19,7 +19,10 @@ use super::encoding::{Kind, aad};
 use super::identity::{self, IdentityKeyPair, PublicIdentity};
 use super::item::{self, Section};
 use super::kdf::{self, KdfParams, MasterPassword};
-use super::keys::{AttachmentKey, ItemKey, Kek, LocalKey, ProjectKey, VaultKey, sealed::Sealed};
+use super::keys::{
+    self, AccountWrapKey, AttachmentKey, ItemKey, Kek, LocalKey, ProjectKey, VaultKey,
+    sealed::Sealed,
+};
 use super::secret_key::SecretKey;
 use super::{
     CryptoError, aead, agent, device, encoding, hosted, keystore, local, meta, passkey, record,
@@ -3838,6 +3841,148 @@ fn pqc_v2_check(case: &Value) {
     }
 }
 
+// --------------------------------------------------- owner vault-key wrap --
+
+fn vault_key_wrap_inputs() -> Vec<Value> {
+    let case = |name: &str, generation: u32, key: &str, nonce: &str| {
+        json!({
+            "name": name,
+            "account_x25519_seed": hx(&det::<32>("owner wrap x25519")),
+            "account_ed25519_seed": hx(&det::<32>("owner wrap ed25519")),
+            "account_id": hx(&det::<16>("owner wrap account")),
+            "other_account_id": hx(&det::<16>("owner wrap other account")),
+            "vault_id": hx(&det::<16>("owner wrap vault")),
+            "other_vault_id": hx(&det::<16>("owner wrap other vault")),
+            "generation": generation,
+            "vault_key": hx(&det::<32>(key)),
+            "nonce": hx(&det::<24>(nonce)),
+        })
+    };
+    vec![
+        case("generation-0", 0, "owner vault key 0", "owner wrap nonce 0"),
+        case("generation-1", 1, "owner vault key 1", "owner wrap nonce 1"),
+    ]
+}
+
+/// The owner, its wrap key, the vault and the generation of a case.
+fn vault_key_wrap_parts(case: &Value) -> (IdentityKeyPair, AccountWrapKey, VaultContext, u32) {
+    let account = IdentityKeyPair::from_secret_bytes(
+        &array(case, "account_x25519_seed"),
+        &array(case, "account_ed25519_seed"),
+    );
+    let ctx = VaultContext {
+        account: AccountId::from_bytes(array(case, "account_id")),
+        vault: VaultId::from_bytes(array(case, "vault_id")),
+    };
+    let wrap_key = AccountWrapKey::derive(&account, ctx.account);
+    let generation = u32::try_from(number(case, "generation")).expect("u32 generation");
+    (account, wrap_key, ctx, generation)
+}
+
+fn vault_key_wrap_compute(case: &Value) -> Value {
+    let (account, wrap_key, ctx, generation) = vault_key_wrap_parts(case);
+    let blob = wrap::wrap_owner_vault_key_with_nonce(
+        &wrap_key,
+        &ctx,
+        generation,
+        &VaultKey::from_bytes(array(case, "vault_key")),
+        &array(case, "nonce"),
+    );
+    let signature = wrap::sign_owner_vault_key(&account, &ctx, generation, &blob).expect("signs");
+    let generation_be = generation.to_be_bytes();
+    let message = sign::signed_message(
+        wrap::LABEL_SIG_VAULT_KEY_V2,
+        &[
+            ctx.account.as_bytes(),
+            ctx.vault.as_bytes(),
+            &generation_be,
+            &blob,
+        ],
+    )
+    .expect("message");
+    let mut info = encoding::Tuple::new(keys::LABEL_ACCOUNT_WRAP);
+    info.push(ctx.account.as_bytes());
+    let other_account = VaultContext {
+        account: AccountId::from_bytes(array(case, "other_account_id")),
+        ..ctx
+    };
+    let other_vault = VaultContext {
+        vault: VaultId::from_bytes(array(case, "other_vault_id")),
+        ..ctx
+    };
+    let other_generation = generation ^ 1;
+    let open = |key: &AccountWrapKey, ctx: &VaultContext, generation: u32, blob: &[u8]| {
+        outcome(wrap::open_owner_vault_key(key, ctx, generation, blob).map(drop))
+    };
+    let changed = |at: usize, to: u8| {
+        let mut b = blob.clone();
+        b[at] = to;
+        b
+    };
+    let flipped = |at: usize| changed(at, blob[at] ^ 1);
+    let verify = |ctx: &VaultContext, generation: u32, blob: &[u8]| {
+        outcome(wrap::verify_owner_vault_key(
+            account.public(),
+            ctx,
+            generation,
+            blob,
+            &signature,
+        ))
+    };
+    json!({
+        "wrap_key_info": hx(info.as_bytes()),
+        "wrap_key": hx(wrap_key.secret_bytes()),
+        "aad": hx(&aad(
+            &Kind::VaultKeyWrap.header(),
+            &wrap::vault_key_tuple(&ctx, generation),
+        )),
+        "wrapped": hx(&blob),
+        "signed_message": hx(&message),
+        "signature": hx(&signature.to_bytes()),
+        "open_other_generation": open(&wrap_key, &ctx, other_generation, &blob),
+        "open_other_account": open(
+            &AccountWrapKey::derive(&account, other_account.account),
+            &other_account,
+            generation,
+            &blob,
+        ),
+        "open_other_vault": open(&wrap_key, &other_vault, generation, &blob),
+        "open_kind_changed": open(&wrap_key, &ctx, generation, &changed(1, Kind::ProjectKeyWrap as u8)),
+        "open_version_2": open(&wrap_key, &ctx, generation, &changed(0, 0x02)),
+        "open_nonce_flipped": open(&wrap_key, &ctx, generation, &flipped(2)),
+        "open_ciphertext_flipped": open(&wrap_key, &ctx, generation, &flipped(30)),
+        "open_tag_flipped": open(&wrap_key, &ctx, generation, &flipped(73)),
+        "open_truncated": open(&wrap_key, &ctx, generation, &blob[..73]),
+        "verify_other_generation": verify(&ctx, other_generation, &blob),
+        "verify_other_account": verify(&other_account, generation, &blob),
+        "verify_other_vault": verify(&other_vault, generation, &blob),
+        "verify_version_2": verify(&ctx, generation, &changed(0, 0x02)),
+        "verify_as_v1_signature": outcome(sign::verify(
+            account.public(),
+            share::LABEL_VAULT_KEY_SIGNATURE,
+            &[ctx.account.as_bytes(), ctx.vault.as_bytes(), &blob],
+            &signature,
+        )),
+    })
+}
+
+fn vault_key_wrap_check(case: &Value) {
+    let (account, wrap_key, ctx, generation) = vault_key_wrap_parts(case);
+    let blob = bytes(case, "wrapped");
+    let key = wrap::open_owner_vault_key(&wrap_key, &ctx, generation, &blob).expect("opens");
+    assert_eq!(key.secret_bytes(), &array::<32>(case, "vault_key"));
+    assert_eq!(
+        wrap::verify_owner_vault_key(
+            account.public(),
+            &ctx,
+            generation,
+            &blob,
+            &sign::Signature::from_bytes(array(case, "signature")),
+        ),
+        Ok(())
+    );
+}
+
 // ------------------------------------------------------------------ driver --
 
 fn files() -> Vec<VectorFile> {
@@ -4089,6 +4234,14 @@ fn files() -> Vec<VectorFile> {
             inputs: secret_request_inputs,
             compute: secret_request_compute,
             check: secret_request_check,
+        },
+        VectorFile {
+            name: "vault-key-wrap",
+            description: "The owner's vault key wrapped under the account wrap key (kind 0x09, ADR 0057 §2) at generations 0 and 1: the account wrap key derived from x25519_sk ‖ ed25519_seed and the account ID, the AAD, the 74-byte blob and the owner's klav/v2/sig/vault-key signature at its generation; and what must be refused: another generation, account or vault, a changed kind, version 2, a flipped nonce, ciphertext or tag byte, a truncated blob, and the signature read as a v1 one",
+            spec: "§5.3",
+            inputs: vault_key_wrap_inputs,
+            compute: vault_key_wrap_compute,
+            check: vault_key_wrap_check,
         },
         VectorFile {
             name: "pqc-v2-framing",

@@ -577,6 +577,9 @@ pub(crate) const ACCOUNT_FILES: &[&str] = &[
     // Klav Cloud's proxy (ADR 0051): the manifest watermark and the hosted
     // agents this device enrolled, sealed with this local key.
     crate::hosted_proxy::HOSTED_PROXY_FILE,
+    // The newest owner-wrap generation trusted per vault (ADR 0057 §2): of
+    // this account only, sealed with this local key.
+    crate::vault_key::VAULT_KEYS_FILE,
 ];
 
 /// Removes this device's copy of the account (sign-out). The session must

@@ -20,6 +20,7 @@
 //! | `deletion.bin` | the account's deletion as this device knows it, and whether the server already deleted it (ADR 0037 §3) | sealed with the local key (purpose `deletion`) |
 //! | `revocations.bin` | revocations whose key rotation the person asked for here and that are not finished (ADR 0033, amendment of 2026-11-10, F4) | sealed with the local key (purpose `revocations`) |
 //! | `sandbox-marks.bin` | the highest heartbeat `seq` this device accepted per credential proxy, under its current store epoch (ADR 0036 E3.3) | sealed with the local key (purpose `sandbox-marks`) |
+//! | `vault-keys.bin` | the newest owner vault-key wrap generation (`0x09`) this device trusted per vault (ADR 0057 §2) | sealed with the local key (purpose `vault-keys`) |
 //! | `generator-outbox.bin` | generated passwords not uploaded yet (ADR 0022 §2) | sealed with the local key (`0x43`) |
 //! | `outbox.bin` | passkeys registered and used without network, on iOS (ADR 0020 §11) | sealed with the local key (`0x43`) |
 //! | `health.json` | health settings: the breach check, off by default (ADR 0022 §4) | mode 0600; not secret |

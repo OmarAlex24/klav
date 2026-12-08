@@ -58,6 +58,8 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 | `klav/v1/wrap/project-key` | AAD de llave de proyecto envuelta (§5.2) |
 | `klav/v1/wrap/item-key` | AAD de llave de elemento envuelta (§5.2) |
 | `klav/v1/wrap/attachment-key` | AAD de llave de adjunto envuelta (§5.2) |
+| `klav/v1/kdf/account-wrap` | `info` de HKDF (dentro de `tuple`) de la llave de envoltura de la cuenta, ADR [0057](decisiones/0057-post-quantum-cryptography.md) §2 (§5.3) |
+| `klav/v1/wrap/vault-key` | AAD de la llave de bóveda del dueño envuelta con la llave de envoltura de la cuenta (§5.3) |
 | `klav/v1/item/overview` | AAD de la sección *overview* (§7) |
 | `klav/v1/item/details` | AAD de la sección *details* (§7) |
 | `klav/v1/vault/meta` | AAD de los metadatos de una bóveda (§7.2) |
@@ -110,7 +112,7 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 | `klav/v1/proxy/pg-statement-seal` | `info` de HPKE de la sentencia sellada (tipo `0x29`) que lleva el SQL exacto a los dispositivos de la persona, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.6 (§13.17) |
 | `klav/v1/sig/enclave-manifest` | la autoridad de publicación firma el manifiesto de los enclaves, ADR [0051](decisiones/0051-hosted-nitro-enclave-proxy.md) (§15.5) |
 
-Las etiquetas de HKDF (`kdf/…`) y el contexto de OPAQUE se usan como bytes ASCII tal cual, sin `lp`, salvo `kdf/local-key` y `kdf/keystore-wrap`, que llevan contexto y van dentro de `tuple` como `server/decoy-kdf-salt`; `proxy/hosted-account`, `proxy/hosted-seed` y `proxy/hosted-service` también van dentro de `tuple`. El resto siempre va dentro de `tuple`.
+Las etiquetas de HKDF (`kdf/…`) y el contexto de OPAQUE se usan como bytes ASCII tal cual, sin `lp`, salvo `kdf/local-key`, `kdf/keystore-wrap` y `kdf/account-wrap`, que llevan contexto y van dentro de `tuple` como `server/decoy-kdf-salt`; `proxy/hosted-account`, `proxy/hosted-seed` y `proxy/hosted-service` también van dentro de `tuple`. El resto siempre va dentro de `tuple`.
 
 Etiquetas de los formatos v2 (ADR [0057](decisiones/0057-post-quantum-cryptography.md), §17; todas empiezan con `klav/v2/` y todas van dentro de `tuple`):
 
@@ -119,6 +121,7 @@ Etiquetas de los formatos v2 (ADR [0057](decisiones/0057-post-quantum-cryptograp
 | `klav/v2/identity/kem-seed` | `info` de HKDF de la semilla X-Wing de una identidad (§17.3) |
 | `klav/v2/identity/fingerprint` | huella de una identidad pública v2 (§17.4) |
 | `klav/v2/sig/identity` | la identidad v1 firma su identidad v2 (§17.5) |
+| `klav/v2/sig/vault-key` | la cuenta dueña firma su envoltura `0x09` en su generación (§8.3) |
 | `klav/v2/link/pk` | compromiso con `pk_N` en una oferta `KD2-` de modo A (§17.6) |
 | `klav/v2/proxy/handoff-key` | compromiso con la llave de traspaso X-Wing de un enclave que se une (§17.7) |
 
@@ -158,6 +161,7 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x06` | kdf-params | 30 | parámetros de Argon2id y sal | §4.4 |
 | `0x07` | agent-secret | 66 | llaves privadas de un agente, sin cifrar (solo en la máquina del agente) | §13.2 |
 | `0x08` | link-offer | 59 o 39 + n | oferta pública para añadir un dispositivo (modo A o B) | §16 |
+| `0x09` | vault-key-wrap | 74 | llave de bóveda del dueño envuelta con la llave de envoltura de la cuenta (ADR 0057 §2) | §5.3 |
 | `0x10` | item-overview | 42 + n | sección *overview* de un elemento | §7 |
 | `0x11` | item-details | 42 + n | sección *details* de un elemento | §7 |
 | `0x12` | vault-meta | 42 + n | nombre y descripción de una bóveda | §7.2 |
@@ -180,10 +184,10 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 
 Los tamaños v2 de los tipos que cambia el ADR 0057 están en §17.1.
 
-Los valores `0x09–0x0F`, `0x17–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
+Los valores `0x0A–0x0F`, `0x17–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
 
 ### 3.1 Sobre XChaCha20-Poly1305
-Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x15`, `0x16` y `0x43`):
+Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x09`, `0x15`, `0x16` y `0x43`):
 
 ```
 blob = header(2) ‖ nonce(24) ‖ ciphertext(n) ‖ tag(16)
@@ -309,13 +313,13 @@ El servidor guarda solo `resumen`, como con los tokens (§4.6). El código va en
 Todas son de 256 bits, aleatorias e independientes (no se derivan unas de otras):
 
 ```
-Llave de bóveda      ── compartida con cada miembro mediante HPKE (§8)
+Llave de bóveda      ── compartida con cada miembro mediante HPKE (§8) o envuelta para su dueño con la llave de envoltura de la cuenta (§5.3)
  └─ Llave de proyecto ── envuelta con la de bóveda (§5.2) y, si hay grant, con HPKE para el agente (§8)
      └─ Llave de elemento ── envuelta con la de proyecto (§5.2) y, si hay un grant por elemento, con HPKE para el agente (§8); cifra las secciones del elemento (§7)
          └─ Llave de adjunto ── envuelta con la de elemento (§5.2); cifra un adjunto (§10)
 ```
 
-En el código, cada nivel tiene su propio tipo (`VaultKey`, `ProjectKey`, `ItemKey`, `AttachmentKey`, `Kek`), así que el compilador impide envolver con una llave del nivel equivocado. Ninguno implementa `Debug`, `Display` ni `Clone`.
+En el código, cada nivel tiene su propio tipo (`VaultKey`, `ProjectKey`, `ItemKey`, `AttachmentKey`, `Kek` y `AccountWrapKey`, §5.3), así que el compilador impide envolver con una llave del nivel equivocado. Ninguno implementa `Debug`, `Display` ni `Clone`.
 
 ### 5.2 Envoltura simétrica (`kind = 0x02, 0x03, 0x04`)
 Sobre de §3.1 con `plaintext` = los 32 bytes de la llave envuelta (blob de 74 bytes):
@@ -329,6 +333,26 @@ Sobre de §3.1 con `plaintext` = los 32 bytes de la llave envuelta (blob de 74 b
 Consecuencias:
 - Mover un elemento a otro proyecto obliga a volver a envolver su llave (ADR 0004).
 - Rotar la llave de un proyecto obliga a volver a envolver las llaves de sus elementos, sin volver a cifrar los datos (ADR 0002).
+
+### 5.3 Envoltura de la llave de bóveda del dueño (`kind = 0x09`)
+
+El `0x20` del dueño (§8) es una autoenvoltura: la cuenta sella con HPKE su propia llave de bóveda para su propia identidad. El ADR [0057](decisiones/0057-post-quantum-cryptography.md) §2 la sustituye por una envoltura simétrica, que no depende de X25519 ni de ML-KEM:
+
+```
+wrap_key = HKDF-SHA256(salt = ∅, ikm = x25519_sk(32) ‖ ed25519_seed(32),
+                       info = tuple("klav/v1/kdf/account-wrap", account_id(16)), L = 32)
+blob     = 0x01 ‖ 0x09 ‖ nonce(24) ‖ ct(32) ‖ tag(16)                                     (74 bytes)
+ct ‖ tag = XChaCha20-Poly1305-Encrypt(wrap_key, nonce, vault_key(32), AAD)
+AAD      = 0x01 ‖ 0x09 ‖ tuple("klav/v1/wrap/vault-key", account_id(16), vault_id(16), u32_be(generation))
+```
+
+- Es el sobre de §3.1, con un `nonce` aleatorio nuevo en cada envoltura.
+- `x25519_sk` es la llave X25519 guardada, ya clampeada, y `ed25519_seed` la semilla de §6.1: los 64 bytes que sella §6.3. La llave de envoltura (`AccountWrapKey`, sin `Debug`, `Display` ni `Clone`) se deriva en memoria después de desbloquear, nunca se guarda ni sale de `klav-core`, y el desbloqueo biométrico no cambia. Esta entrada exacta de HKDF no sirve para nada más: la etiqueta la separa de la expansión SHA-512 de RFC 8032 y de `klav/v2/identity/kem-seed` (§17.3). El ADR 0057 §2 acepta a propósito que la semilla Ed25519 sirva a la vez para firmar y como material de entrada.
+- `generation` es un `u32` que solo sube: cada nueva envoltura o rotación la incrementa, y las bóvedas que ya existen empiezan en la generación inicial que fije la migración (capa 11). Viaja junto al blob (`shared_key_generation`, [api.md](api.md) §4.1).
+- Otra cuenta, otra bóveda, otra generación o cualquier byte cambiado dan el mismo `Decryption` opaco; otra versión da `UnsupportedVersion` antes que la longitud (§2.4).
+- La cuenta dueña firma el blob con su generación (§8.3).
+- Hasta la etapa A (capa 06), los clientes leen el `0x09` y ninguno lo escribe todavía: las bóvedas nuevas siguen naciendo con un `0x20`. El `0x20` sigue siendo el formato de compartir una bóveda con otra persona, si eso llega a existir.
+- Vector: `vault-key-wrap.json` (§11).
 
 ## 6. Identidades
 
@@ -568,6 +592,20 @@ firma   = Ed25519(identidad de la cuenta dueña, mensaje)                       
 - Las bóvedas creadas antes de esta firma se firman una vez por dispositivo (TOFU), con las reglas del ADR 0030 §1: si la caché sellada del dispositivo ya tenía la bóveda, el `shared_key` listado debe ser el de la caché byte a byte; después, una versión sin firma se rechaza siempre.
 - Vector: `llave-de-boveda.json` (§11).
 
+**La envoltura del dueño (`0x09`, §5.3)** se firma con su generación y con una etiqueta v2, como anunciaba el tercer punto (ADR 0057 §2):
+
+```
+mensaje = tuple("klav/v2/sig/vault-key", account_id(16), vault_id(16), u32_be(generation), wrapped_key(74))
+firma   = Ed25519(identidad de la cuenta dueña, mensaje)                        (64 bytes, §9)
+```
+
+- `wrapped_key` son los 74 bytes exactos del blob `0x09`. Antes de firmar o de verificar se rechaza otra versión (`UnsupportedVersion`), otro tipo u otra longitud.
+- Se verifica como la de arriba, con la identidad de la propia cuenta y el `account_id` de la sesión, y en modo estricto.
+- Sin TOFU: un `0x09` sin firma, o cuya firma no verifica en la generación que se lista, no se usa nunca.
+- El cliente guarda la generación más alta que aceptó para cada bóveda (`vault-keys.bin`, §12.2). Una generación menor, o un `0x20`, para esa bóveda hace fallar la sincronización como *rollback* (`ClientError::Rollback`, como en T7) y la caché no cambia; un `0x20` que trae `shared_key_generation` se rechaza por incoherente. Cada sincronización relee el archivo, y al desbloquear los `0x09` que verifican en la caché sellada suben el piso y se vuelven a escribir, así que perder o dañar `vault-keys.bin` no lo baja. Como en T7, un dispositivo que nunca vio la bóveda no puede detectar un *rollback* coherente antes de su primera sincronización.
+- Este piso solo detecta una generación que baja. Cuando la capa 11 rote llaves de bóveda, dos dispositivos podrían escribir a la vez la misma generación con llaves distintas: el servidor tendrá que comparar y cambiar la generación de forma atómica.
+- Vector: `vault-key-wrap.json` (§11).
+
 ## 9. Firmas
 
 ```
@@ -616,6 +654,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `item-grant.json` | llave de un elemento con HPKE (`0x23`, §8.2), y un `GrantPayload` `v: 2` que la lleva, con su mensaje y la firma de la cuenta (§13.4) |
 | `sandbox-grant.json` | dos `GrantPayload` `v: 3` (§13.4): el del proxy, con un emisor en `issuers`, y el del emisor, con `sandbox` y sin proyectos; y el `v: 6` del proxy, cuyo emisor lleva `secret_requests` (ADR 0053). Cada uno con su mensaje y la firma de la cuenta |
 | `llave-de-boveda.json` | blob `0x20`, mensaje y firma de la cuenta dueña sobre su llave de bóveda (§8.3) |
+| `vault-key-wrap.json` | la llave de bóveda del dueño envuelta (`0x09`, §5.3) en las generaciones 0 y 1: la llave de envoltura de la cuenta, el AAD, el blob de 74 bytes y la firma `klav/v2/sig/vault-key` (§8.3); y lo que hay que rechazar: otra generación, cuenta o bóveda, otro tipo, la versión 2, un byte cambiado en el nonce, el texto cifrado o el tag, un blob truncado y la firma leída como una v1 |
 | `hpke-rfc9180.json` | vector oficial RFC 9180 A.2.1 (§8.1) |
 | `adjunto.json` | adjuntos de 0, 64 y 150 bytes con `chunk_size = 64` (§10) |
 | `firma.json` | firma con separación de dominio (§9) |
@@ -667,7 +706,7 @@ Con ella se sellan, con el sobre de §3.1:
 | `0x40` | `x25519_sk(32) ‖ ed25519_seed(32)` (como §6.3) | `header ‖ tuple("klav/v1/local/identity", account_id, device_id, public_identity(66))` |
 | `0x41` | datos locales (JSON) | `header ‖ tuple("klav/v1/local/data", account_id, device_id, propósito)` |
 
-- `propósito` separa los usos (`[a-z0-9-]{1,64}`): hoy `session` (tokens de sesión), `cache` (copia de la sincronización y *high-water marks*), `deletion` (lo que el dispositivo sabe del borrado de la cuenta, `deletion.bin`: `{v: 1, deletion: {requested_at, delete_at, device_id, device_name}, deleted}`, aparte de `cache` para que un cliente anterior, que rechaza campos desconocidos en la caché, la siga abriendo; ADR 0037 §3, enmienda A3), `audit` (la copia de la cadena de la bitácora que descargó el dispositivo, `audit-chain.bin`: `{v: 1, account_id, entries: [{seq, event, hash}]}`, con `event` y `hash` en base64url como en `GET /v1/audit`; ADR 0033 §8.4), `revocations` (los cambios de llave que este dispositivo debe y lo que firmó para cada agente, `revocations.bin`, formato abajo; aparte de `cache` por la misma razón que `deletion`; ADR 0033, enmienda del 2026-11-10, F4) `presence` y `passkey-window` (la configuración de presencia y la ventana de las passkeys de `klavd`, `presence.bin` y `passkey-window.bin`: `{v: 1, window}`, con `window` uno de `always`, `5m` o `unlocked`; se leen solo con `v == 1` exacto y sin otros campos, y un blob que no abre, de otra versión o de otro formato se lee como `always`; ADR 0041 §2.4, capa 2) y `sandbox-marks` (la marca de agua del latido de cada proxy, `sandbox-marks.bin`: `{v: 1, marks: [{proxy, store_epoch, epoch_seq, seq}]}`, una por proxy, bajo su época actual, con `epoch_seq` la posición en la cadena del `sandbox.store_reset` de esa época, y si dos épocas distintas empatan en `epoch_seq` se queda la marca guardada; aparte de `cache` por la misma razón; ADR 0036 E3.3, §13.12. Se lee solo con `v == 1` exacto y sin otros campos; un formato posterior conserva el propósito, el sobre y un `v` entero en el nivel de arriba). y `protection` (el conjunto protegido de ADR 0032 §3.1, `protection.bin`: lo que cada entorno protegido aporta al conjunto, los entornos vistos, lo que protegen los grants vigentes, las bóvedas sin leer y la última versión de la persona de cada entorno; aparte de `cache` por la misma razón que `deletion`; se lee solo con `v == 1` exacto; un archivo que existe y no abre se lee como desconocido: todo valor pide presencia y no se firma un grant que conserve permisos hasta la siguiente sincronización; ADR 0032 §3.1, capa 3) y `hosted-proxy` (lo que este dispositivo sabe del proxy alojado de Klav Cloud, `hosted-proxy.bin`: `{v: 1, highest_seq?, seed_epoch?, generation, agents}`, con `highest_seq` el `seq` más alto de un manifiesto que verificó (la marca de agua del ADR 0051 §2.4), `seed_epoch` el más alto de esos manifiestos, `generation` la más alta en la que inscribió un agente (un `reset` pide la siguiente; `use klav` pide la mayor entre ella y la que dice el enclave, y la siguiente si el agente de esa ya está revocado o no existe en el servidor) y `agents` cada agente alojado que inscribió, para que un grant a cualquiera de ellos se vuelva a verificar aunque las preferencias ya nombren otro; los valores solo suben y `agents` solo crece. Se lee con `v == 1` y sin otros campos; uno que no abre se lee vacío y la siguiente verificación lo escribe otra vez con un aviso de que se perdió la marca de agua, y uno con un `v` posterior se lee vacío y nunca se escribe; ADR 0051 §17, capa 5). Un blob de un propósito no abre como otro.
+- `propósito` separa los usos (`[a-z0-9-]{1,64}`): hoy `session` (tokens de sesión), `cache` (copia de la sincronización y *high-water marks*), `deletion` (lo que el dispositivo sabe del borrado de la cuenta, `deletion.bin`: `{v: 1, deletion: {requested_at, delete_at, device_id, device_name}, deleted}`, aparte de `cache` para que un cliente anterior, que rechaza campos desconocidos en la caché, la siga abriendo; ADR 0037 §3, enmienda A3), `audit` (la copia de la cadena de la bitácora que descargó el dispositivo, `audit-chain.bin`: `{v: 1, account_id, entries: [{seq, event, hash}]}`, con `event` y `hash` en base64url como en `GET /v1/audit`; ADR 0033 §8.4), `revocations` (los cambios de llave que este dispositivo debe y lo que firmó para cada agente, `revocations.bin`, formato abajo; aparte de `cache` por la misma razón que `deletion`; ADR 0033, enmienda del 2026-11-10, F4) `presence` y `passkey-window` (la configuración de presencia y la ventana de las passkeys de `klavd`, `presence.bin` y `passkey-window.bin`: `{v: 1, window}`, con `window` uno de `always`, `5m` o `unlocked`; se leen solo con `v == 1` exacto y sin otros campos, y un blob que no abre, de otra versión o de otro formato se lee como `always`; ADR 0041 §2.4, capa 2) y `sandbox-marks` (la marca de agua del latido de cada proxy, `sandbox-marks.bin`: `{v: 1, marks: [{proxy, store_epoch, epoch_seq, seq}]}`, una por proxy, bajo su época actual, con `epoch_seq` la posición en la cadena del `sandbox.store_reset` de esa época, y si dos épocas distintas empatan en `epoch_seq` se queda la marca guardada; aparte de `cache` por la misma razón; ADR 0036 E3.3, §13.12. Se lee solo con `v == 1` exacto y sin otros campos; un formato posterior conserva el propósito, el sobre y un `v` entero en el nivel de arriba). y `protection` (el conjunto protegido de ADR 0032 §3.1, `protection.bin`: lo que cada entorno protegido aporta al conjunto, los entornos vistos, lo que protegen los grants vigentes, las bóvedas sin leer y la última versión de la persona de cada entorno; aparte de `cache` por la misma razón que `deletion`; se lee solo con `v == 1` exacto; un archivo que existe y no abre se lee como desconocido: todo valor pide presencia y no se firma un grant que conserve permisos hasta la siguiente sincronización; ADR 0032 §3.1, capa 3) y `hosted-proxy` (lo que este dispositivo sabe del proxy alojado de Klav Cloud, `hosted-proxy.bin`: `{v: 1, highest_seq?, seed_epoch?, generation, agents}`, con `highest_seq` el `seq` más alto de un manifiesto que verificó (la marca de agua del ADR 0051 §2.4), `seed_epoch` el más alto de esos manifiestos, `generation` la más alta en la que inscribió un agente (un `reset` pide la siguiente; `use klav` pide la mayor entre ella y la que dice el enclave, y la siguiente si el agente de esa ya está revocado o no existe en el servidor) y `agents` cada agente alojado que inscribió, para que un grant a cualquiera de ellos se vuelva a verificar aunque las preferencias ya nombren otro; los valores solo suben y `agents` solo crece. Se lee con `v == 1` y sin otros campos; uno que no abre se lee vacío y la siguiente verificación lo escribe otra vez con un aviso de que se perdió la marca de agua, y uno con un `v` posterior se lee vacío y nunca se escribe; ADR 0051 §17, capa 5) y `vault-keys` (la generación más alta de la envoltura del dueño `0x09` que aceptó este dispositivo para cada bóveda, `vault-keys.bin`: `{v: 1, vaults: [{vault, generation}]}`; aparte de `cache` por la misma razón que `deletion`, y `klav sync --reset-cache` no lo toca; los valores solo suben, se escriben después de guardar la caché y se releen en cada sincronización. Al desbloquear, los `0x09` de la caché sellada que verifican suben el piso y se escriben en el archivo: uno que falta mientras la caché guarda `0x09`, o uno que no abre, se reconstruye así, con un aviso; uno con un `v` posterior se lee vacío, nunca se escribe y el piso sale solo de la caché; ADR 0057 §2, capa 04). Un blob de un propósito no abre como otro.
 - **`revocations.bin`** (`v: 1`; todo campo marcado `?` falta cuando está vacío o en falso, y un archivo sin él se lee con su valor por defecto):
 
   ```
@@ -1895,3 +1934,4 @@ El enclave que se une atestigua `commitment` en el campo `public_key` del NSM, q
 | 2026-11-29 | **ADR 0044 en código, capa 4** (la salida firmada): §2.3 y §13.13 nuevos o completados: la etiqueta `klav/v1/sig/agent-egress`, las entradas IPv4 e IPv6 y su forma canónica, y `agent.egress_pinned` en la bitácora con `networks` en el evento. Vector nuevo `agent-egress.json`; los demás no cambian. Ningún formato existente cambia. |
 | 2026-12-05 | **ADR 0056 en código, capa 1** (credenciales temporales): §7.1 y §7.4 nuevas: `expires_at_ms` opcional e idéntico en *overview* y *details*, omitido byte a byte en elementos permanentes; validación futura de 1 minuto a 365 días, TTL con `s`/`m`/`h`/`d`, límite inclusivo de caducidad y comparación exacta de la columna del servidor contra el valor autenticado. Vector nuevo `temporales.json`; ningún formato binario, etiqueta, AAD ni vector existente cambia. |
 | 2026-12-08 | **ADR 0057 en código, capa 03** (formatos v2, sin X-Wing y sin uso en producción): §2.3: etiquetas `klav/v2/…`; §2.4: el encabezado se comprueba antes que la longitud, y `UnsupportedVersion` se presenta como «actualiza Klav»; los lectores v1 que miraban antes la longitud (identidad pública, parámetros de la KDF, llave de agente, llaves compartidas, envolturas simétricas, llave de passkey, llave local envuelta, adjuntos, ofertas y paquetes de enlace, propuestas, sentencias de Postgres y el traspaso del enclave) ahora dan `UnsupportedVersion` ante otra versión, y `KD2-…` también; §9: el prefijo `klav/v2/sig/`; §17 nueva: tamaños v2, semilla X-Wing, identidad pública v2, firma cruzada, oferta `KD2-` de modo A y compromiso del traspaso de Nitro. El registro de cambios pasa a §18. Vector nuevo `pqc-v2-framing.json`; los demás no cambian. |
+| 2026-12-08 | **ADR 0057 en código, capa 04** (envoltura de la llave de bóveda del dueño): §2.3: etiquetas `klav/v1/kdf/account-wrap`, `klav/v1/wrap/vault-key` y `klav/v2/sig/vault-key`; §3: tipo `0x09` (`vault-key-wrap`); §5.3 nueva: la llave de envoltura de la cuenta y la envoltura `0x09` de 74 bytes con la generación en el AAD; §8.3: la firma de la cuenta dueña sobre un `0x09` en su generación, sin TOFU, y la generación más alta que acepta cada dispositivo; §12.2: el propósito `vault-keys`. Los clientes leen `0x20` y `0x09`; ninguno escribe todavía `0x09`. Vector nuevo `vault-key-wrap.json`; los demás no cambian. |

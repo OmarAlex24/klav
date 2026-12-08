@@ -506,9 +506,17 @@ proyecto.
 | `GET /v1/vaults/{id}/members` | — | `{ "members": [Member] }` |
 
 `Vault` = `{ id, owner_account_id, role, revision, version, meta, shared_key,
-shared_key_signature?, created_at, updated_at, deleted_at? }`. `shared_key` es
-la copia del que pregunta: la llave de bóveda sellada con HPKE para su
-identidad, con contexto `(owner_account_id, vault_id)`.
+shared_key_signature?, shared_key_generation?, created_at, updated_at,
+deleted_at? }`. `shared_key` es la copia del que pregunta: la llave de bóveda
+sellada con HPKE para su identidad, con contexto `(owner_account_id,
+vault_id)`.
+
+`shared_key_generation` (ADR [0057](decisiones/0057-post-quantum-cryptography.md)
+§2) es la generación de un `shared_key` que sea la envoltura simétrica del
+dueño (`kind = 0x09`, §5.3 de la especificación), la que atan su AAD y su
+firma. Ningún servidor lo manda todavía, ni guarda un `0x09`: llega con la
+etapa A (capa 06). Los clientes ya lo leen: no usan un `0x09` sin él, y rechazan un
+`0x20` que lo traiga.
 
 `shared_key_signature` es la firma Ed25519 de la cuenta dueña sobre
 `shared_key` (64 bytes, etiqueta `klav/v1/sig/vault-key`, §8.3 de la

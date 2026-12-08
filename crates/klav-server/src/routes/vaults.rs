@@ -63,6 +63,9 @@ fn vault_from_row(row: &AnyRow) -> ApiResult<Vault> {
         shared_key_signature: row
             .try_get::<Option<Vec<u8>>, _>("shared_key_signature")?
             .map(Blob::new),
+        // The owner wraps of ADR 0057 (`0x09`) are stored from stage A on
+        // (layer 06); until then every key is a `0x20`.
+        shared_key_generation: None,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         deleted_at: row.try_get("deleted_at")?,
