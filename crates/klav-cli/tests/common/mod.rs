@@ -18,12 +18,13 @@ pub const PASSWORD: &str = "correct horse battery staple";
 
 /// The workspace binaries `klav` may start, or that the tests start, with
 /// the package that builds each one.
-pub const BINARIES: [(&str, &str); 5] = [
+pub const BINARIES: [(&str, &str); 6] = [
     ("klavd", "klav-daemon"),
     ("klav-native-host", "klav-daemon"),
     ("klav-server", "klav-server"),
     ("klav-proxy", "klav-proxy"),
     ("klav-forward", "klav-forward"),
+    ("klav-bridge", "klav-bridge"),
 ];
 
 /// `name`, from this build's own output directory (next to `klav`), and

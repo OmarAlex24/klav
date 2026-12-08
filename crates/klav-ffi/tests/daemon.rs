@@ -987,6 +987,8 @@ fn a_share_through_klavd_gives_its_profile_to_the_chosen_issuer() {
         tunnels_ask: false,
         mcp: None,
         grant_to_issuers: issuers,
+        bridge: None,
+        request_timeout_secs: None,
     };
     // Never a new issuer, and never a malformed ID.
     for wanted in [coder.to_string(), "not-an-id".to_owned()] {

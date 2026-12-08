@@ -34,8 +34,8 @@ use klav_client::Home;
 
 use crate::cli::{Cli, Command};
 use crate::commands::{
-    account, agent, client, deletion, device, env, extension, generate, generated, health, import,
-    inject, item, log, presence as presence_command, proxy, run as run_command, sandbox,
+    account, agent, bridge, client, deletion, device, env, extension, generate, generated, health,
+    import, inject, item, log, presence as presence_command, proxy, run as run_command, sandbox,
     secret_request, skill as skill_command, task, vault,
 };
 use crate::context::Ctx;
@@ -69,6 +69,7 @@ async fn run(cli: Cli) -> CliResult<()> {
         Command::Inject(args) => inject::inject_cmd(&mut ctx, args).await,
         Command::Agent(cmd) => agent::agent_cmd(&mut ctx, cmd).await,
         Command::Proxy(cmd) => proxy::proxy_cmd(&mut ctx, cmd).await,
+        Command::Bridge(cmd) => bridge::bridge_cmd(&mut ctx, cmd).await,
         Command::Sandbox(cmd) => sandbox::sandbox_cmd(&ctx, cmd).await,
         Command::Approval(cmd) => agent::approval_cmd(&mut ctx, cmd).await,
         Command::Task(cmd) => task::task_cmd(&mut ctx, cmd).await,

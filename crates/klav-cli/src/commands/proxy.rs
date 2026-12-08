@@ -525,18 +525,28 @@ async fn use_cmd(ctx: &mut Ctx, args: ProxyUseArgs) -> CliResult<()> {
 }
 
 async fn grant(ctx: &mut Ctx, args: ProxyGrantArgs) -> CliResult<()> {
+    // A profile with no credential (ADR 0058 §3.3): no item to grant, a
+    // change to the proxy's grant for a bridge instead.
+    if args.auth_none {
+        return super::bridge::auth_none_grant(ctx, &args).await;
+    }
+    let item = args.item.clone().ok_or_else(|| {
+        usage("name the item to grant, or use --auth-none --bridge BRIDGE/TARGET for a profile with no credential")
+    })?;
     // The preset, if any, with every flag given on top: the one spec the
     // preview below shows and klavd's confirmation signs.
-    let (spec, note) = super::proxy_preset::grant_spec(&args)?;
+    let (mut spec, note) = super::proxy_preset::grant_spec(&args)?;
+    // A bridge's target and a request timeout (ADR 0058 §3.1, §4).
+    super::bridge::apply_grant_flags(ctx, &args, &mut spec).await?;
     if let Some(note) = note {
         output::info(&note);
     }
     let preview: ProxyChangeView = match ctx.backend().await? {
-        Backend::Direct(u) => u.preview_proxy_grant(&args.item, &spec).await?,
+        Backend::Direct(u) => u.preview_proxy_grant(&item, &spec).await?,
         Backend::Daemon(d) => call(
             d,
             Request::ProxyGrantPreview {
-                item: args.item.clone(),
+                item: item.clone(),
                 credential: spec.clone(),
             },
         )
@@ -575,6 +585,11 @@ async fn grant(ctx: &mut Ctx, args: ProxyGrantArgs) -> CliResult<()> {
             "this Postgres profile needs every device and klav-proxy on a Klav with the Postgres proxy (see the warning above): update them first, then run it again with --every-device-is-updated",
         ));
     }
+    if preview.bridges_first && !args.every_device_updated {
+        return Err(usage(
+            "this profile needs every device and klav-proxy on a Klav with private bridges (see the warning above): update them first, then run it again with --every-device-is-updated",
+        ));
+    }
     // A convenience: klavd's prompt shows the words of the key it signs
     // for, and that is the check that counts.
     let words = if preview.first {
@@ -585,7 +600,7 @@ async fn grant(ctx: &mut Ctx, args: ProxyGrantArgs) -> CliResult<()> {
     let report: ItemGrantReport = match ctx.backend().await? {
         Backend::Direct(u) => {
             let prepared = u
-                .prepare_proxy_grant(&args.item, &spec, PairingCheck::Typed(words.as_deref()))
+                .prepare_proxy_grant(&item, &spec, PairingCheck::Typed(words.as_deref()))
                 .await?;
             if prepared.view().base_version != preview.base_version {
                 return Err(CliError::Other(format!(
@@ -595,15 +610,14 @@ async fn grant(ctx: &mut Ctx, args: ProxyGrantArgs) -> CliResult<()> {
             }
             if prepared.view().item_id != preview.item_id {
                 return Err(CliError::Other(format!(
-                    "{:?} names another item than the one shown; nothing granted. Run it again",
-                    args.item
+                    "{item:?} names another item than the one shown; nothing granted. Run it again"
                 )));
             }
             prepared.require_updated_devices(args.every_device_updated)?;
             u.commit_proxy_change(prepared).await?
         }
         Backend::Daemon(_) => with_presence(ctx, |password| Request::ProxyGrant {
-            item: args.item.clone(),
+            item: item.clone(),
             credential: spec.clone(),
             base_version: preview.base_version,
             every_device_updated: args.every_device_updated,
@@ -1107,6 +1121,16 @@ fn names(list: &[String]) -> String {
 /// The proxy's words for its first credential: `--words`, or a y/N on the
 /// terminal.
 fn confirm_words(preview: &ProxyChangeView, given: Option<&str>) -> CliResult<String> {
+    confirm_change_words(&preview.agent, &preview.pairing_code, given)
+}
+
+/// The proxy's words, for its first grant: `--words`, or a question
+/// showing the words of the key the grant is signed for.
+pub(crate) fn confirm_change_words(
+    agent: &str,
+    pairing_code: &str,
+    given: Option<&str>,
+) -> CliResult<String> {
     if let Some(words) = given {
         let norm = |w: &str| {
             w.split_whitespace()
@@ -1114,10 +1138,10 @@ fn confirm_words(preview: &ProxyChangeView, given: Option<&str>) -> CliResult<St
                 .join(" ")
                 .to_lowercase()
         };
-        if norm(words) != norm(&preview.pairing_code) {
+        if norm(words) != norm(pairing_code) {
             return Err(CliError::Other(format!(
                 "nothing granted: the pairing words of {} do not match; do not grant it anything (revoke that agent with `klav agent revoke`)",
-                quoted(&preview.agent)
+                quoted(agent)
             )));
         }
         return Ok(words.to_owned());
@@ -1129,8 +1153,8 @@ fn confirm_words(preview: &ProxyChangeView, given: Option<&str>) -> CliResult<St
     }
     output::info(&format!(
         "\nThis is the first credential of {}. Its pairing words are:\n\n    {}\n",
-        quoted(&preview.agent),
-        preview.pairing_code
+        quoted(agent),
+        pairing_code
     ));
     eprint!("Are they exactly the words `klav-proxy init` showed? [y/N] ");
     let _ = std::io::stderr().flush();
@@ -1140,7 +1164,7 @@ fn confirm_words(preview: &ProxyChangeView, given: Option<&str>) -> CliResult<St
         answer.trim().to_lowercase().as_str(),
         "y" | "yes" | "s" | "si" | "sí"
     ) {
-        Ok(preview.pairing_code.clone())
+        Ok(pairing_code.to_owned())
     } else {
         Err(CliError::Other(
             "nothing granted: the words did not match (revoke that agent with `klav agent revoke`)"
@@ -1205,6 +1229,14 @@ fn print_status(status: &ProxyStatus) {
                 output::line(&line);
             }
         }
+        if !status.auth_none.is_empty() {
+            output::line("\nProfiles with no credential (through a private bridge):");
+            for p in &status.auth_none {
+                for line in auth_none_lines(p) {
+                    output::line(&line);
+                }
+            }
+        }
         if !status.local_clients.is_empty() {
             output::line("\nLocal MCP clients (`klav client connect <client> --mcp …`):");
             for c in &status.local_clients {
@@ -1250,6 +1282,58 @@ fn issuers_lines(issuers: &[ProxyIssuerView]) -> Vec<String> {
 }
 
 /// The lines that describe a credential: its profile and rules.
+/// Where a bridge profile goes and how long it waits (ADR 0058 §3, §4).
+fn bridge_lines(p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(b) = &p.bridge {
+        lines.push(format!(
+            "      bridge    target {} of private bridge {}",
+            b.target, b.bridge_agent_id
+        ));
+        lines.push(format!(
+            "      bridge TLS {}",
+            match &b.tls {
+                klav_core::bridge::BridgeTls::VerifyFull { sni } => format!("verify-full ({sni})"),
+                klav_core::bridge::BridgeTls::PinnedSpki { sni, spki_sha256 } => format!(
+                    "pinned-spki ({sni}, {})",
+                    data_encoding::HEXLOWER.encode(spki_sha256)
+                ),
+                klav_core::bridge::BridgeTls::Off => {
+                    "none (the bridge's host sees the traffic, never a credential)".into()
+                }
+            }
+        ));
+    }
+    if let Some(secs) = p.request_timeout_secs {
+        lines.push(format!("      waits     {secs} s for the response headers"));
+    }
+    lines
+}
+
+/// A profile with no credential and the rules that reach it.
+fn auth_none_lines(view: &klav_client::proxy_admin::AuthNoneView) -> Vec<String> {
+    let p = &view.profile;
+    let mut lines = vec![
+        format!("  profile {} (no credential)", p.name),
+        format!(
+            "      upstream  {} (never dialed: the bridge decides)",
+            p.upstream
+        ),
+        format!("      rate      {} calls/min", p.rate()),
+    ];
+    lines.extend(bridge_lines(p));
+    for r in &view.rules {
+        lines.push(format!(
+            "      rule      {:?} {} on {} under {}",
+            r.effect,
+            r.methods.join(","),
+            r.hosts.join(","),
+            r.path_prefixes.join(",")
+        ));
+    }
+    lines
+}
+
 fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
     let title = if credential.title.is_empty() {
         format!("item {}", credential.item_id)
@@ -1271,6 +1355,7 @@ fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
                 p.field.as_deref().unwrap_or("value")
             ));
             lines.push(format!("      rate      {} calls/min", p.rate()));
+            lines.extend(bridge_lines(p));
             if let Some(mcp) = &p.mcp {
                 lines.push(format!(
                     "      mcp       {}{} (only this path; tools filtered and judged one by one)",

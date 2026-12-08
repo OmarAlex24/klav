@@ -127,6 +127,10 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::PgGuardOn { .. }
         | Request::SandboxSecretRequestsOn { .. }
         | Request::SecretRequestIssuerOff { .. }
+        | Request::PrivateBridgesOn { .. }
+        | Request::BridgePair { .. }
+        | Request::BridgeChangeApply { .. }
+        | Request::BridgeTargetsMac { .. }
         | Request::ResumeAgents { .. }
         | Request::CancelAccountDeletion { .. }
         | Request::ConfirmPresence { .. }
@@ -220,6 +224,14 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::PgGuardOlder
         | Request::SandboxSecretRequests
         | Request::SandboxSecretRequestsOlder
+        | Request::PrivateBridges
+        | Request::PrivateBridgesOlder
+        | Request::Bridges
+        | Request::BridgePairPreview { .. }
+        | Request::BridgeDescriptor { .. }
+        | Request::BridgeChangePreview { .. }
+        // Revoking only takes access away: no presence (ADR 0058 §5.1).
+        | Request::BridgeRevoke { .. }
         | Request::PauseAgents { .. }
         | Request::AuditLog { .. }
         | Request::VerifyAudit

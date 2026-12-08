@@ -202,7 +202,9 @@ impl Unlocked {
         pairing_code: &str,
         expected: Option<u64>,
     ) -> ClientResult<ItemGrantReport> {
-        if request.items.is_empty() {
+        // A proxy whose bridges serve only profiles without a credential
+        // shares no item (ADR 0058 §2.1); every other grant shares one.
+        if request.items.is_empty() && !request.profiles.iter().any(|p| p.auth_none) {
             return Err(ClientError::Invalid("grant at least one item".into()));
         }
         self.sync().await?;

@@ -148,6 +148,17 @@ A model can think for minutes before its first word, and pause in the middle of 
 
 Update `klav-forward` in your sandbox templates. An older one still works, but through it the proxy never waits more than 200 seconds for a provider's answer, so it answers before that forwarder would cut the silent connection.
 
+## Private bridges
+
+A private bridge lets your sandboxes reach a service on your own network, such as a local model, a Postgres or an internal API, without opening a port: `klav-bridge` runs next to the service and dials out to your credential proxy. From your device, in the CLI (the Mac and iPhone screens are on the way):
+
+1. On the bridge's host, `klav-bridge init --name home-lan --json > bridge.json` shows 6 words.
+2. On your device, `klav bridge pair --from bridge.json --target qwen4` checks those words with you, asks for Touch ID and prints a `kbr1_…` descriptor. It holds no secret: your account, the proxy's ID, pin and address, and the bridge's ID.
+3. On the bridge's host, `klav-bridge pair --descriptor kbr1_…`, then `sudo klav-bridge expose qwen4 http://192.168.1.211:8012` and `klav-bridge serve`.
+4. Share a profile through it: `klav proxy grant --auth-none --bridge home-lan/qwen4 --method POST --path-prefix /v1 --request-timeout 300` for a service that needs no credential, or `klav proxy grant ITEM --bridge home-lan/api --bridge-tls verify …` to inject one. A credential only ever travels inside TLS your proxy terminates, so the bridge's host never sees it.
+
+`klav bridge ls` shows each bridge, what it serves and whether it is active, paused or revoked. `klav bridge pause` and `klav bridge revoke` take effect without Touch ID, and the proxy cuts the bridge within 35 seconds. The first bridge turns your account's private bridges on: every device and `klav-proxy` need a Klav that knows them.
+
 ## WebSocket tunnels
 
 Some tools open a WebSocket tunnel to the provider, such as `northflank forward` to reach a database. Klav sends those through the sandbox's `HTTPS_PROXY`, so the proxy adds the token to the tunnel's handshake and the sandbox still holds none.

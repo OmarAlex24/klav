@@ -293,6 +293,40 @@ fn every_operation_of_the_table_has_its_row() {
     };
     assert_eq!(gate(&decide(true)), Gate::AlreadyAsks);
     assert_eq!(gate(&decide(false)), Gate::NoValue);
+    // Private bridges (ADR 0058 §5.1): pairing, the switch, signing local
+    // targets and widening the proxy's grant ask themselves; revoking,
+    // listing and the descriptor never ask.
+    let bridge = klav_core::ids::AgentId::generate();
+    for asks in [
+        Request::PrivateBridgesOn {
+            every_device_updated: false,
+            password: None,
+        },
+        Request::BridgeTargetsMac {
+            targets_json: "{}".into(),
+            password: None,
+        },
+        Request::BridgeChangeApply {
+            change: klav_client::bridges::BridgeChange::Remove { bridge },
+            base_version: 1,
+            every_device_updated: false,
+            shown_words: None,
+            password: None,
+        },
+    ] {
+        assert_eq!(gate(&asks), Gate::AlreadyAsks, "{asks:?}");
+    }
+    for none in [
+        Request::BridgeRevoke { bridge },
+        Request::Bridges,
+        Request::PrivateBridges,
+        Request::BridgeDescriptor {
+            bridge,
+            proxy_url: None,
+        },
+    ] {
+        assert_eq!(gate(&none), Gate::NoValue, "{none:?}");
+    }
     // The extension's host never passes `hold` (§1.2) nor the setting.
     assert!(crate::native::check_request(&Request::Hold).is_err());
 }

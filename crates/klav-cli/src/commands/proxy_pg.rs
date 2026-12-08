@@ -83,7 +83,12 @@ pub(crate) fn spec(args: &ProxyGrantArgs) -> CliResult<ProxyCredentialSpec> {
         }
     };
     let tunnel = matches!(transport, PgTransport::NorthflankAddon { .. });
+    // Through a private bridge (ADR 0058 §2.4): `--bridge` names the
+    // transport and `--pg-tls` takes `pinned-spki:HEX` too; both are
+    // filled in once the bridge is found by name
+    // (`super::bridge::apply_grant_flags`).
     let tls = match args.pg_tls.as_deref().map(str::trim) {
+        _ if args.bridge.is_some() => super::bridge::parse_pg_bridge_tls(args.pg_tls.as_deref())?,
         // Inside a Northflank tunnel too: the addon's certificate is checked
         // for its instance's internal host name (Northflank addons have TLS
         // on by default). `none` is for an addon with TLS turned off, whose

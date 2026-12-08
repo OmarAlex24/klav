@@ -71,6 +71,15 @@ pub struct ProxyGrantSpecInput {
     /// grant; empty, the grant is the one it was.
     #[uniffi(default = [])]
     pub grant_to_issuers: Vec<String>,
+    /// A private bridge's target (ADR 0058 §3.1): the requests go there,
+    /// over TLS the proxy terminates (`verify-full` or `pinned-spki`; never
+    /// `none` with a credential). Absent for every other profile.
+    #[uniffi(default = None)]
+    pub bridge: Option<crate::bridges::BridgeProfileInput>,
+    /// Seconds the proxy waits for the response headers (1–600; `300` for
+    /// a model). Absent: 120.
+    #[uniffi(default = None)]
+    pub request_timeout_secs: Option<u64>,
 }
 
 /// What makes a credential an MCP profile, as the Mac's «Add MCP server…»
@@ -193,6 +202,8 @@ fn spec_input(s: &ProxyCredentialSpec) -> ProxyGrantSpecInput {
             tools_deny: m.tools_deny.clone(),
         }),
         grant_to_issuers: s.grant_to_issuers.iter().map(ToString::to_string).collect(),
+        bridge: s.bridge.as_ref().map(crate::bridges::bridge_profile_input),
+        request_timeout_secs: s.request_timeout_secs,
     }
 }
 
@@ -262,6 +273,12 @@ pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> KlavResult<ProxyCr
         // the apps' sheet gets them with layer 16.
         pg: None,
         grant_to_issuers,
+        bridge: input
+            .bridge
+            .as_ref()
+            .map(crate::bridges::bridge_profile_target)
+            .transpose()?,
+        request_timeout_secs: input.request_timeout_secs,
     })
 }
 
@@ -346,8 +363,17 @@ pub struct ProxyGrantPreviewInfo {
     /// Sandbox issuers that already have the profile and keep it, under the
     /// rules this signs (their names). With `issuers_adding`, every issuer
     /// whose sandboxes may use it once this is signed.
-    #[uniffi(default = [])]
     pub issuers_keeping: Vec<String>,
+    /// A private bridge's target the profile goes through (ADR 0058 §3.1).
+    #[uniffi(default = None)]
+    pub bridge: Option<crate::bridges::BridgeProfileInput>,
+    /// The signed request timeout (ADR 0058 §4); absent: 120 s.
+    #[uniffi(default = None)]
+    pub request_timeout_secs: Option<u64>,
+    /// This turns the account's private bridges on (ADR 0058 §7), which
+    /// can't be turned off.
+    #[uniffi(default = false)]
+    pub turns_private_bridges_on: bool,
     /// What the person should know before confirming, in English from
     /// `klav-client` (the hosting-provider and older-devices warnings).
     /// Never its tool warnings ([`TOOL_WARNINGS`]), which name the CLI's
@@ -428,7 +454,10 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
         ask_methods: asked,
         path_prefixes: paths,
         replaces: view.replaces,
-        needs_every_device_updated: view.first_on_account || view.mcp_first || view.tunnels_first,
+        needs_every_device_updated: view.first_on_account
+            || view.mcp_first
+            || view.tunnels_first
+            || view.bridges_first,
         tunnel_hosts: tunnel_host_infos(profile),
         tunnel_path: profile
             .and_then(|p| p.tunnel.as_ref())
@@ -445,6 +474,11 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
         turns_mcp_gateway_on: view.turns_mcp_gateway_on,
         issuers_adding: view.issuers_adding.iter().map(|n| text_name(n)).collect(),
         issuers_keeping: view.issuers_keeping.iter().map(|n| text_name(n)).collect(),
+        bridge: profile
+            .and_then(|p| p.bridge.as_ref())
+            .map(crate::bridges::bridge_profile_input),
+        request_timeout_secs: profile.and_then(|p| p.request_timeout_secs),
+        turns_private_bridges_on: view.turns_private_bridges_on,
         warnings: view
             .warnings
             .iter()
@@ -829,6 +863,8 @@ mod tests {
             turns_pg_guard_on: false,
             pg_first: false,
             turns_proxy_tunnels_on: false,
+            turns_private_bridges_on: false,
+            bridges_first: false,
         }
     }
 
@@ -900,6 +936,7 @@ mod tests {
             issuers: None,
             local_clients: vec![],
             hosted: None,
+            auth_none: Vec::new(),
         }
     }
 
@@ -998,6 +1035,8 @@ mod tests {
                 tools_deny: vec!["delete_project".into()],
             }),
             grant_to_issuers: vec![],
+            bridge: None,
+            request_timeout_secs: None,
         }
     }
 

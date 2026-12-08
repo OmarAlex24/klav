@@ -14,6 +14,8 @@
 //! ([`client`], [`protocol`] and [`native`]), for the Mac app (ADR 0027).
 
 #[cfg(feature = "server")]
+mod bridge_mac;
+#[cfg(feature = "server")]
 mod browser;
 pub mod client;
 #[cfg(feature = "server")]

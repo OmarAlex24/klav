@@ -415,6 +415,7 @@ mod tests {
             issuers: Some(vec![row]),
             local_clients: vec![],
             hosted: None,
+            auth_none: Vec::new(),
         };
         let info = credential_proxy_info(&status, None);
         assert_eq!(info.mode, CredentialProxyMode::Own);

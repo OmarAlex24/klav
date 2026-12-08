@@ -207,6 +207,7 @@ mod tests {
             issuers: None,
             local_clients: Vec::new(),
             hosted,
+            auth_none: Vec::new(),
         }
     }
 

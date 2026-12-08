@@ -3275,6 +3275,82 @@ bloqueado (E2.3).
 - Sin un proxy que conteste: sale con `1` y el código `klav_local_proxy_not_running`
   («No credential proxy runs on this machine.»), con qué hacer.
 
+#### `klav bridge`: puentes privados (ADR 0058, capa 7)
+
+Un puente privado (`klav-bridge`) deja que los sandboxes lleguen a servicios
+de tu propia red (un modelo local, un Postgres, una API interna) sin abrir
+puertos: el puente marca hacia fuera al proxy de la cuenta. Desde tu
+dispositivo:
+
+```
+klav bridge setup [--every-device-is-updated] [--json]
+klav bridge enable [--every-device-is-updated] [--json]
+klav bridge pair (--from bridge.json | --agent-id ID --public-identity B64 --name NOMBRE) \
+    [--words "…"] [--target NOMBRE…] [--label ETIQUETA] [--proxy PROXY] \
+    [--proxy-url tls://HOST:PUERTO] [--every-device-is-updated] [--json]
+klav bridge ls [--json]
+klav bridge expose PUENTE DESTINO… [--label ETIQUETA] [--every-device-is-updated] [--json]
+klav bridge unexpose PUENTE DESTINO… [--json]
+klav bridge pause|resume|revoke PUENTE [--json]
+klav bridge reconnect PUENTE [--proxy-url tls://HOST:PUERTO] [--json]
+klav bridge sign-targets ARCHIVO [--json]
+klav proxy grant --auth-none --bridge PUENTE/DESTINO [--bridge-tls none|verify[:SNI]|pinned-spki:HEX[:SNI]] \
+    [--upstream https://HOST] --method M… --path-prefix P… [--request-timeout SEG] [--profile NOMBRE]
+klav proxy grant ELEMENTO … --bridge PUENTE/DESTINO --bridge-tls verify[:SNI]|pinned-spki:HEX[:SNI] [--request-timeout SEG]
+klav proxy grant ELEMENTO --preset postgres --bridge PUENTE/DESTINO [--pg-bridge-host HOST] \
+    [--pg-tls verify-full|pinned-spki:HEX|none] --pg-database BASE…
+```
+
+- **`setup`** dice si el interruptor `private_bridges` está encendido, cuál
+  es el proxy de la cuenta, qué puentes tiene y los pasos exactos para
+  vincular el siguiente. Con `--every-device-is-updated` lo enciende.
+- **`enable`** enciende el interruptor de la cuenta, que no se apaga.
+  Mientras la cuenta tenga otro dispositivo o un proxy propio, pide
+  `--every-device-is-updated` (un Klav anterior marca manipulación en
+  `klav log verify`); pide Touch ID.
+- **`pair`** toma lo que imprimió `klav-bridge init --json` (o su
+  `bridge.json`), registra el puente si hace falta y lo aprueba con un grant
+  sin llaves que nombra el proxy de la cuenta. Las 6 palabras nunca se leen
+  del archivo: van en `--words` o se preguntan, y se comparan con la llave.
+  Pide Touch ID. Imprime el descriptor `kbr1_…` para `klav-bridge pair
+  --descriptor` en el equipo del puente: lleva la cuenta, el ID, el pin y la
+  dirección del proxy y el ID del puente, ningún secreto. `--proxy-url` es
+  el nombre (nunca una IP: el puente se presenta por SNI) y el puerto del
+  canal del proxy; con Klav Cloud, o cuando los emisores del proxy ya usan
+  una dirección, no hace falta. Con `--target`, y si el proxy ya tiene algún
+  perfil, su grant recibe esos destinos.
+- **`ls`** lista los puentes, el proxy que los deja conectar, los destinos
+  que su grant les deja servir, los perfiles que pasan por cada uno y su
+  estado (`pending`, `active`, `paused`, `revoked`, `denied`).
+- **`expose`** deja a un puente servir más destinos (lo añade al grant del
+  proxy si no estaba) y pide Touch ID. **`unexpose`** se los quita, con los
+  perfiles que iban por ellos, sin Touch ID. El `targets.json` del propio
+  puente sigue decidiendo a qué dirección va cada destino.
+- **`pause`** (sin Touch ID) y **`resume`** (con Touch ID) son la pausa de
+  agentes aplicada al puente; el proxy lo corta en 35 s como mucho.
+- **`revoke`** revoca el puente al instante, sin Touch ID, y lo saca del
+  grant del proxy con cada perfil que iba por él. Una credencial cuyo perfil
+  iba por el puente se queda con el proxy sin perfil: el puente nunca vio su
+  valor (el proxy termina el TLS); `klav proxy revoke ELEMENTO` la quita.
+- **`reconnect`** vuelve a dar el descriptor de un puente activo (si su
+  equipo cambió o lo perdió). No cambia nada.
+- **`sign-targets`**, en un Mac: `klavd` firma los bytes exactos del
+  `targets.json` del puente del LaunchAgent con la llave de puente de este
+  Mac (en el llavero) tras Touch ID, nombrando cada destino y su dirección,
+  y escribe `ARCHIVO.mac` (0600). En Linux el archivo es de root y no lleva
+  etiqueta.
+- **`klav proxy grant --bridge`**: con un elemento, el proxy inyecta la
+  credencial dentro de un TLS que él termina (`verify` o `pinned-spki`);
+  `--bridge-tls none` con un elemento se rechaza antes de firmar. Con
+  `--auth-none`, un perfil sin credencial (sin elemento, cabecera ni
+  prefijo): su regla nombra el destino del puente (`bridge_targets`) y solo
+  permite, nunca pregunta; `none` está permitido (el tráfico va en claro por
+  el equipo del puente, ninguna credencial). `--upstream` es el host que
+  miran las reglas y el `Host` que escribe el proxy; nunca se marca.
+  `--request-timeout` (1–600 s) firma cuánto espera el proxy la cabecera de
+  la respuesta: `300` para un modelo que piensa antes de contestar. El grant
+  del proxy pasa a `v: 7` solo cuando lleva algo de esto.
+
 ### 10.2 `klav sandbox`: lo que hace el emisor
 
 Con la identidad del agente emisor, en la máquina donde corre

@@ -517,6 +517,10 @@ pub(crate) fn carries_password(request: &Request) -> bool {
         | Request::ProxyTunnelsOn { password, .. }
         | Request::SandboxSecretRequestsOn { password, .. }
         | Request::SecretRequestIssuerOff { password, .. }
+        | Request::PrivateBridgesOn { password, .. }
+        | Request::BridgePair { password, .. }
+        | Request::BridgeChangeApply { password, .. }
+        | Request::BridgeTargetsMac { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password, .. }
         | Request::GeneratedValue { password, .. }

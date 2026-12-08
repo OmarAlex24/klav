@@ -304,6 +304,33 @@ pub(crate) enum Prompt<'a> {
     /// `proxy` from asking for secrets (ADR 0053 §3.3, T297): fixed text,
     /// the names the server lists, never a field of the proposal.
     IssuerSecretRequestsOff { issuer: &'a str, proxy: &'a str },
+    /// Turn the account's private bridges (`private_bridges`) on (ADR 0058
+    /// §7). Nothing turns them off.
+    PrivateBridgesOn,
+    /// Pair a private bridge with the credential proxy (ADR 0058 §2.1): its
+    /// name and the 6 words of its key, and the proxy's name.
+    BridgePair {
+        bridge: &'a str,
+        words: &'a str,
+        proxy: &'a str,
+        targets: &'a [String],
+    },
+    /// Let a private bridge serve `targets` through the proxy (ADR 0058
+    /// §2.1): names of the grant, which their grammar keeps to `a-z 0-9 -`.
+    BridgeTargets {
+        bridge: &'a str,
+        targets: &'a [String],
+    },
+    /// Let sandboxes reach `host` with no credential through a bridge's
+    /// `target` (ADR 0058 §3.3).
+    BridgeProfile {
+        bridge: &'a str,
+        target: &'a str,
+        host: &'a str,
+    },
+    /// Sign the private bridge's local targets on this Mac (ADR 0058
+    /// §3.2): each enabled target as `name (address)`, as the file says.
+    BridgeTargetsMac { targets: &'a [String] },
     /// Approve an agent or replace its grant, with its projects as
     /// `vault/project`.
     Grant {
@@ -1019,6 +1046,96 @@ impl Prompt<'_> {
                 "activar la protección de Postgres en tu cuenta (las apps de Klav antiguas no la leen)"
                     .to_owned()
             }
+            (Prompt::PrivateBridgesOn, Lang::En) => {
+                "turn on private bridges for your account (older Klav apps can’t read them)"
+                    .to_owned()
+            }
+            (Prompt::PrivateBridgesOn, Lang::Es) => {
+                "activar los puentes privados en tu cuenta (las apps de Klav antiguas no los leen)"
+                    .to_owned()
+            }
+            (
+                Prompt::BridgePair {
+                    bridge,
+                    words,
+                    proxy,
+                    targets,
+                },
+                Lang::En,
+            ) => format!(
+                "pair the private bridge {} ({}) with your credential proxy {}{}",
+                name(bridge),
+                clean(words, MAX_NAME * 2),
+                name(proxy),
+                if targets.is_empty() {
+                    String::new()
+                } else {
+                    format!(", serving {}", list(targets, lang))
+                }
+            ),
+            (
+                Prompt::BridgePair {
+                    bridge,
+                    words,
+                    proxy,
+                    targets,
+                },
+                Lang::Es,
+            ) => format!(
+                "vincular el puente privado {} ({}) con tu proxy de credenciales {}{}",
+                name(bridge),
+                clean(words, MAX_NAME * 2),
+                name(proxy),
+                if targets.is_empty() {
+                    String::new()
+                } else {
+                    format!(", que sirve {}", list(targets, lang))
+                }
+            ),
+            (Prompt::BridgeTargets { bridge, targets }, Lang::En) => format!(
+                "let the private bridge {} serve {} to your sandboxes",
+                name(bridge),
+                list(targets, lang)
+            ),
+            (Prompt::BridgeTargets { bridge, targets }, Lang::Es) => format!(
+                "dejar que el puente privado {} sirva {} a tus sandboxes",
+                name(bridge),
+                list(targets, lang)
+            ),
+            (
+                Prompt::BridgeProfile {
+                    bridge,
+                    target,
+                    host,
+                },
+                Lang::En,
+            ) => format!(
+                "let your sandboxes reach {} with no credential, through {} of the private bridge {}",
+                clean(host, MAX_NAME),
+                clean(target, MAX_NAME),
+                name(bridge)
+            ),
+            (
+                Prompt::BridgeProfile {
+                    bridge,
+                    target,
+                    host,
+                },
+                Lang::Es,
+            ) => format!(
+                "dejar que tus sandboxes lleguen a {} sin credencial, por {} del puente privado {}",
+                clean(host, MAX_NAME),
+                clean(target, MAX_NAME),
+                name(bridge)
+            ),
+            (Prompt::BridgeTargetsMac { targets }, Lang::En) => format!(
+                "let the private bridge on this Mac reach {}",
+                list(targets, lang)
+            ),
+            (Prompt::BridgeTargetsMac { targets }, Lang::Es) => format!(
+                "dejar que el puente privado de este Mac llegue a {}",
+                list(targets, lang)
+            ),
             (Prompt::ProxyTunnelsOn, Lang::Es) => {
                 "activar los túneles WebSocket en tu cuenta (las apps de Klav antiguas no los leen)"
                     .to_owned()

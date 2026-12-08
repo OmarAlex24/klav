@@ -1983,6 +1983,7 @@ version = "0.16.0"
 dependencies = [
  "clap",
  "csv",
+ "data-encoding",
  "jsonc-parser",
  "klav-client",
  "klav-core",

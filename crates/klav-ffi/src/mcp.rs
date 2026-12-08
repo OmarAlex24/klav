@@ -314,6 +314,7 @@ mod tests {
                 },
             ],
             hosted: None,
+            auth_none: Vec::new(),
         }
     }
 

@@ -34,6 +34,7 @@ pub mod api;
 mod attach;
 pub mod audit;
 mod auth;
+pub mod bridges;
 pub mod deletion;
 pub mod device_link;
 pub mod environments;

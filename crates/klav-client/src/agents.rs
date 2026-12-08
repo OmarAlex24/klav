@@ -109,6 +109,14 @@ pub struct GrantView {
     /// null` when the account has none it may use).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<IssuerGrant>,
+    /// On the credential proxy's grant (`v: 7`, ADR 0058 §2.1): the private
+    /// bridges that may attach to it. Absent from an older `klavd`: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<klav_proto::agent::BridgeGrant>,
+    /// On a private bridge's own keyless grant (`v: 7`): the proxy it
+    /// attaches to. Absent from an older `klavd`: not a bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<klav_proto::agent::BridgeSelfGrant>,
 }
 
 /// An item granted one by one, with its current title.
@@ -483,6 +491,8 @@ impl Unlocked {
             v: payload.v,
             issuers: payload.issuers,
             sandbox: payload.sandbox,
+            bridges: payload.bridges,
+            bridge: payload.bridge,
         }
     }
 
