@@ -57,6 +57,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(KLAV_BUNDLE_PREFIX)
         PRODUCT_NAME: Klav
+        TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: Klav/Info.plist
         CODE_SIGN_ENTITLEMENTS: Klav/Klav.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -83,6 +84,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(KLAV_BUNDLE_PREFIX).credentials
         PRODUCT_NAME: KlavCredentials
+        TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: Credentials/Info.plist
         CODE_SIGN_ENTITLEMENTS: Credentials/KlavCredentials.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
