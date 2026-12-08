@@ -84,6 +84,12 @@ enum Command {
         /// `klav proxy issuer add --url tls://…` must name it.
         #[arg(long)]
         channel: Option<std::net::SocketAddr>,
+        /// Require the hybrid post-quantum key exchange (X25519MLKEM768) on
+        /// the channel: a forwarder that cannot negotiate it is refused
+        /// (also KLAV_PROXY_CHANNEL_REQUIRE_HYBRID=1). Off by default
+        /// during the compatibility window: the channel prefers it.
+        #[arg(long, requires = "channel")]
+        channel_require_hybrid: bool,
         /// Largest request body, in bytes.
         #[arg(long, default_value_t = DEFAULT_MAX_BODY)]
         max_body: usize,
@@ -328,6 +334,7 @@ async fn run(cli: Cli, memory: MemoryReport, required: bool) -> ExitCode {
         Command::Serve {
             port,
             channel,
+            channel_require_hybrid,
             max_body,
             timeout,
             no_local_calls,
@@ -361,11 +368,22 @@ async fn run(cli: Cli, memory: MemoryReport, required: bool) -> ExitCode {
                 eprintln!("klav-proxy: {e}");
                 return ExitCode::FAILURE;
             }
+            let channel_kx = match crate::channel::kx_policy(channel_require_hybrid, |name| {
+                std::env::var_os(name)
+            }) {
+                Ok(kx) => kx,
+                Err(e) => {
+                    tracing::error!(error = %e, "klav-proxy did not start");
+                    eprintln!("klav-proxy: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let opts = ServeOptions {
                 home,
                 name: cli.name,
                 port,
                 channel,
+                channel_kx,
                 max_body,
                 request_timeout: Duration::from_secs(timeout.max(1)),
                 no_local_calls,
@@ -563,5 +581,34 @@ mod tests {
             "harden_process is called once, in main"
         );
         assert!(!code.contains("#[tokio::main]"));
+    }
+}
+
+#[cfg(test)]
+mod channel_flag_tests {
+    use super::*;
+
+    fn serve(args: &[&str]) -> Result<bool, clap::Error> {
+        let cli = Cli::try_parse_from(["klav-proxy", "serve"].iter().chain(args))?;
+        match cli.command {
+            Command::Serve {
+                channel_require_hybrid,
+                ..
+            } => Ok(channel_require_hybrid),
+            _ => unreachable!("parsed serve"),
+        }
+    }
+
+    /// ADR 0057 §1, layer 02: off by default, and only with `--channel`,
+    /// where it means something.
+    #[test]
+    fn require_hybrid_is_off_by_default_and_needs_a_channel() {
+        assert_eq!(serve(&[]).ok(), Some(false));
+        assert_eq!(serve(&["--channel", "127.0.0.1:8791"]).ok(), Some(false));
+        assert_eq!(
+            serve(&["--channel", "127.0.0.1:8791", "--channel-require-hybrid"]).ok(),
+            Some(true)
+        );
+        assert!(serve(&["--channel-require-hybrid"]).is_err());
     }
 }

@@ -322,6 +322,7 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | intercambio híbrido post-cuántico | hybrid post-quantum key exchange | ADR 0057: a construction whose security survives if either its classical or post-quantum half remains sound; `X25519MLKEM768` in TLS and X-Wing in HPKE |
 | cosechar ahora, descifrar después (HNDL) | harvest now, decrypt later (HNDL) | ADR 0057: recording ciphertext today to decrypt it when a cryptographically relevant quantum computer exists |
 | X-Wing | X-Wing | Never translated. ADR 0057 §3: the hybrid ML-KEM-768 + X25519 KEM used by v2 HPKE |
+| política de intercambio de llaves del canal | channel key-exchange policy | ADR 0057 §1, layer 02: code `ChannelKxPolicy` in `klav-forward`; `PreferHybrid` (the default) offers `X25519MLKEM768` first, `RequireHybrid` accepts nothing else (`klav-proxy serve --channel-require-hybrid`) |
 | sellar / sellado | seal / sealed | code `Sealed` |
 | compartir (llaves) | share | code `crypto::share` |
 | almacén de llaves / llavero (de la plataforma) | keystore; Keychain when it is Apple's | code `KeyStore` |

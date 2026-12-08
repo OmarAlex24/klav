@@ -596,6 +596,9 @@ pub struct ServeOptions {
     /// Where sandboxes' forwarders reach it (ADR 0036 §6): the pinned TLS
     /// 1.3 channel on this address, or none.
     pub channel: Option<SocketAddr>,
+    /// The channel's key exchange (ADR 0057 §1, layer 02): prefer the
+    /// hybrid post-quantum group (the default) or require it.
+    pub channel_kx: klav_forward::channel::ChannelKxPolicy,
     /// Largest request body.
     pub max_body: usize,
     /// Longest call to a provider.
@@ -938,7 +941,7 @@ pub async fn bind(opts: ServeOptions) -> Result<Bound, String> {
     let channel = match opts.channel {
         Some(addr) => {
             let signer = session.agent().tls_server_signer();
-            Some(crate::channel::bind(addr, signer).await?)
+            Some(crate::channel::bind(addr, signer, opts.channel_kx).await?)
         }
         None => None,
     };
@@ -969,6 +972,7 @@ pub async fn bind(opts: ServeOptions) -> Result<Bound, String> {
         tracing::info!(
             channel = %channel.local_addr(),
             max_connections = crate::channel::MAX_CHANNEL_CONNECTIONS,
+            kx = crate::channel::kx_words(opts.channel_kx),
             "klav-proxy channel listening (TLS 1.3, pinned keys)"
         );
     }

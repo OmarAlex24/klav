@@ -31,6 +31,15 @@
 //!   (`a<agent_id>.proxy.klav.dev`). An unknown name, or none, aborts the
 //!   handshake: a forwarder that sends the old fixed name gets no key and
 //!   fails closed.
+//!
+//! Key exchange (ADR 0057 §1, layer 02): both ends offer the hybrid
+//! `X25519MLKEM768` group first ([`ChannelKxPolicy::PreferHybrid`], the
+//! default), so a peer from before the migration still connects with
+//! classical X25519 during the compatibility window. An operator who knows
+//! every peer is new enough requires the hybrid group
+//! ([`ChannelKxPolicy::RequireHybrid`]): a peer that cannot negotiate it
+//! fails the handshake, never falls back. [`negotiated_kx_group`] tells
+//! which one a live connection got.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -45,40 +54,100 @@ use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error,
-    PeerIncompatible, ServerConfig, SignatureAlgorithm, SignatureScheme,
+    CertificateError, ClientConfig, CommonState, DigitallySignedStruct, DistinguishedName, Error,
+    NamedGroup, PeerIncompatible, ServerConfig, SignatureAlgorithm, SignatureScheme,
 };
 
 /// The only signature scheme of the channel.
 const SCHEME: SignatureScheme = SignatureScheme::ED25519;
 
-/// The provider: aws-lc-rs, as every Klav client (ADR 0011).
+/// The provider: aws-lc-rs, as every Klav client (ADR 0011), with the
+/// workspace's key-exchange order (`X25519MLKEM768` first, ADR 0057 §1).
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
+/// The hybrid post-quantum group of the channel: X25519 and ML-KEM-768
+/// together, so either half staying strong keeps the key (ADR 0057 §1).
+pub const HYBRID_KX_GROUP: NamedGroup = NamedGroup::X25519MLKEM768;
+
+/// Which TLS 1.3 key-exchange groups one end of the channel offers or
+/// accepts (ADR 0057 §1, layer 02).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChannelKxPolicy {
+    /// `X25519MLKEM768` first, and the provider's classical groups after
+    /// it: a peer built before the migration still connects, with
+    /// classical X25519. The default during the compatibility window, on
+    /// both ends.
+    #[default]
+    PreferHybrid,
+    /// `X25519MLKEM768` only. A peer that does not support it fails the
+    /// handshake (`handshake_failure`); one that supports it without
+    /// sending its key share first gets a HelloRetryRequest. Never a
+    /// classical fallback.
+    RequireHybrid,
+}
+
+impl ChannelKxPolicy {
+    /// The provider for this policy: [`provider`], with its groups cut to
+    /// the hybrid one when it is required.
+    fn provider(self) -> Arc<CryptoProvider> {
+        match self {
+            Self::PreferHybrid => provider(),
+            Self::RequireHybrid => Arc::new(CryptoProvider {
+                kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+                ..rustls::crypto::aws_lc_rs::default_provider()
+            }),
+        }
+    }
+}
+
+/// The key-exchange group a live channel connection negotiated, on either
+/// end (a `ServerConnection` or a `ClientConnection`): `None` until the
+/// handshake has chosen one. It names a group and nothing secret, so it
+/// may be logged.
+pub fn negotiated_kx_group(conn: &CommonState) -> Option<NamedGroup> {
+    conn.negotiated_key_exchange_group()
+        .map(|group| group.name())
+}
+
+/// Whether `group` is the channel's hybrid post-quantum group.
+pub fn is_hybrid(group: NamedGroup) -> bool {
+    group == HYBRID_KX_GROUP
+}
+
 /// The proxy's side: TLS 1.3 only, its identity as a raw public key, and a
-/// raw Ed25519 key required from every client.
+/// raw Ed25519 key required from every client. Prefers the hybrid group
+/// ([`ChannelKxPolicy::PreferHybrid`]).
 pub fn server_config(signer: TlsSigner) -> Result<Arc<ServerConfig>, Error> {
+    server_config_with_policy(signer, ChannelKxPolicy::PreferHybrid)
+}
+
+/// [`server_config`] with the key-exchange policy `kx`.
+pub fn server_config_with_policy(
+    signer: TlsSigner,
+    kx: ChannelKxPolicy,
+) -> Result<Arc<ServerConfig>, Error> {
     if signer.side() != Side::Server {
         return Err(Error::General(
             "a client key cannot serve the channel".into(),
         ));
     }
     let key = certified(signer);
-    server_config_with(Arc::new(AlwaysResolvesServerRawPublicKeys::new(key)))
+    server_config_with(Arc::new(AlwaysResolvesServerRawPublicKeys::new(key)), kx)
 }
 
 /// The hosted proxy's side (ADR 0051 §3.4): [`server_config`], with the
 /// raw key chosen by the ClientHello's server name from `keys`.
 pub fn server_config_by_name(keys: Arc<KeysByName>) -> Result<Arc<ServerConfig>, Error> {
-    server_config_with(keys)
+    server_config_with(keys, ChannelKxPolicy::PreferHybrid)
 }
 
 fn server_config_with(
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    kx: ChannelKxPolicy,
 ) -> Result<Arc<ServerConfig>, Error> {
-    let provider = provider();
+    let provider = kx.provider();
     let mut config = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(AnyChannelKey::with_algorithms(
@@ -157,14 +226,24 @@ impl rustls::server::ResolvesServerCert for KeysByName {
 }
 
 /// The forwarder's side: TLS 1.3 only, the proxy accepted only with the
-/// pinned key, and the channel key as the client's raw public key.
+/// pinned key, and the channel key as the client's raw public key. Prefers
+/// the hybrid group ([`ChannelKxPolicy::PreferHybrid`]).
 pub fn client_config(signer: TlsSigner, pin: [u8; PIN_LEN]) -> Result<ClientConfig, Error> {
+    client_config_with_policy(signer, pin, ChannelKxPolicy::PreferHybrid)
+}
+
+/// [`client_config`] with the key-exchange policy `kx`.
+pub fn client_config_with_policy(
+    signer: TlsSigner,
+    pin: [u8; PIN_LEN],
+    kx: ChannelKxPolicy,
+) -> Result<ClientConfig, Error> {
     if signer.side() != Side::Client {
         return Err(Error::General(
             "the proxy's key cannot be a channel key".into(),
         ));
     }
-    let provider = provider();
+    let provider = kx.provider();
     let key = certified(signer);
     let mut config = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?

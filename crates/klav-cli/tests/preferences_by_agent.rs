@@ -418,6 +418,7 @@ fn a_flagged_setting_cannot_redirect_or_suppress_a_revocation_by_a_verified_row(
             name: "klav-proxy".into(),
             port: 0,
             channel: None,
+            channel_kx: Default::default(),
             max_body: klav_proxy::proxy::DEFAULT_MAX_BODY,
             request_timeout: std::time::Duration::from_secs(30),
             no_local_calls: false,
