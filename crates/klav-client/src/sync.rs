@@ -359,6 +359,7 @@ mod tests {
             meta: Blob::new(vec![1]),
             shared_key: Blob::new(vec![2]),
             shared_key_signature: None,
+            shared_key_generation: None,
             created_at: 0,
             updated_at: 0,
             deleted_at: None,

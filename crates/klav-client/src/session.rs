@@ -10,7 +10,7 @@ use klav_core::crypto::context::{ItemContext, ProjectContext, VaultContext};
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::keys::{ItemKey, LocalKey, ProjectKey, VaultKey};
 use klav_core::crypto::local::LocalContext;
-use klav_core::crypto::share::{open_shared_vault_key, share_vault_key, sign_vault_key};
+use klav_core::crypto::share::{share_vault_key, sign_vault_key};
 use klav_core::crypto::wrap::{
     unwrap_item_key, unwrap_project_key, wrap_item_key, wrap_project_key,
 };
@@ -242,20 +242,28 @@ fn open_vault(
     vault_id: VaultId,
     cached: &CachedVault,
     marks: &Marks,
+    generations: &vault_key::Generations,
     queued: &HashMap<ItemId, (VaultId, WireItem)>,
 ) -> Result<Option<OpenedVault>, String> {
     let Some(vault) = &cached.vault else {
         return Ok(None);
     };
     let refuse = |why: String| format!("vault {vault_id} is not used: {why}");
-    vault_key::check(identity.public(), account_id, vault_id, vault, marks).map_err(refuse)?;
+    let trust = vault_key::check(
+        identity.public(),
+        account_id,
+        vault_id,
+        vault,
+        marks,
+        generations,
+    )
+    .map_err(refuse)?;
     // The context is always this account's, never what the server says.
     let vctx = VaultContext {
         account: account_id,
         vault: vault_id,
     };
-    let (key, meta) = open_shared_vault_key(identity, &vctx, vault.shared_key.as_bytes())
-        .map_err(ClientError::from)
+    let (key, meta) = vault_key::open(identity, &vctx, vault, trust)
         .and_then(|key| {
             let meta = open_vault_meta(&key, &vctx, vault.version, vault.meta.as_bytes())?;
             Ok((key, meta))
@@ -624,6 +632,9 @@ pub struct Unlocked {
     /// What this device knows of the account's deletion (ADR 0037 §3), as
     /// [`crate::deletion::DELETION_FILE`] keeps it.
     pub(crate) deletion: crate::deletion::DeletionMarker,
+    /// The newest owner-wrap generation this device trusted per vault (ADR
+    /// 0057 §2), as [`vault_key::VAULT_KEYS_FILE`] keeps it.
+    pub(crate) vault_key_generations: vault_key::Generations,
     /// What protected environments protect (ADR 0032 §3.1), as
     /// [`crate::environments::PROTECTION_FILE`] keeps it.
     pub(crate) protection: crate::environments::Protection,
@@ -732,6 +743,7 @@ impl Unlocked {
             agent_pauses: Vec::new(),
             audit_chain: std::sync::Mutex::new(None),
             deletion: crate::deletion::DeletionMarker::default(),
+            vault_key_generations: vault_key::Generations::default(),
             protection: crate::environments::Protection::default(),
             grant_protected: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             audit_verify: tokio::sync::Mutex::new(()),
@@ -743,6 +755,8 @@ impl Unlocked {
             &unlocked.local_key,
             &unlocked.ctx,
         );
+        unlocked.vault_key_generations =
+            vault_key::Generations::load(&unlocked.home, &unlocked.local_key, &unlocked.ctx);
         unlocked.rebuild();
         // Environments in the cache that the set has never heard of: the
         // file is missing (deleted, or never written) and nothing is known
@@ -1093,6 +1107,7 @@ impl Unlocked {
             self.deletion = deletion;
         }
         self.cache = cache;
+        self.trust_wrapped_generations(&mut notices);
         self.rebuild();
         // What protected environments protect, from the person's versions
         // (ADR 0032 §3.1). Never fails the sync: what it cannot learn
@@ -1262,6 +1277,7 @@ impl Unlocked {
             vault_id,
             cached,
             &cache.marks,
+            &self.vault_key_generations,
             // The server's state alone, without the passkey outbox.
             &HashMap::new(),
         ) {
@@ -1286,6 +1302,43 @@ impl Unlocked {
             .map(|(id, _)| id)
             .find(|id| !items.contains(*id))
             .map(|id| format!("item {id}"))
+    }
+
+    /// Raises the newest owner-wrap generation of every vault whose `0x09`
+    /// the saved cache now trusts (ADR 0057 §2), so an older one, or a
+    /// `0x20`, is refused from now on. After the cache is saved: a pin
+    /// ahead of the saved cache would refuse this device's own copy. A
+    /// write that fails keeps the pin for this session and says so.
+    fn trust_wrapped_generations(&mut self, notices: &mut Vec<String>) {
+        let seen: Vec<(VaultId, u32)> = self
+            .cache
+            .vaults
+            .iter()
+            .filter_map(|(vault_id, cached)| {
+                let vault = cached.vault.as_ref()?;
+                match vault_key::check(
+                    self.identity.public(),
+                    self.account.account_id,
+                    *vault_id,
+                    vault,
+                    &self.cache.marks,
+                    &self.vault_key_generations,
+                ) {
+                    Ok(KeyTrust::Wrapped(generation)) => Some((*vault_id, generation)),
+                    _ => None,
+                }
+            })
+            .collect();
+        if let Err(e) =
+            self.vault_key_generations
+                .raise(&seen, &self.home, &self.local_key, &self.ctx)
+        {
+            notices.push(format!(
+                "{} could not be written ({e}): this session still refuses older vault key \
+                 wraps, and the next sync writes it again",
+                vault_key::VAULT_KEYS_FILE
+            ));
+        }
     }
 
     /// Signs the key of every unsigned vault this device can use, once per
@@ -1316,9 +1369,11 @@ impl Unlocked {
                 vault_id,
                 &vault,
                 &cache.marks,
+                &self.vault_key_generations,
             );
             match trust {
-                Ok(KeyTrust::Signed) => {
+                // A `0x09` is signed or refused, never signed here.
+                Ok(KeyTrust::Signed | KeyTrust::Wrapped(_)) => {
                     cache.marks.signed_vaults.insert(vault_id);
                     continue;
                 }
@@ -1332,6 +1387,7 @@ impl Unlocked {
                 vault_id,
                 &cache.vaults[&vault_id],
                 &cache.marks,
+                &self.vault_key_generations,
                 // The server's state alone, without the passkey outbox.
                 &HashMap::new(),
             ) {
@@ -1421,6 +1477,9 @@ impl Unlocked {
                     .push(format!("the passkey outbox does not open: {e}")),
             }
         }
+        if let Some(why) = &self.vault_key_generations.warning {
+            self.warnings.push(why.clone());
+        }
         for (vault_id, cached) in &self.cache.vaults {
             match open_vault(
                 &self.identity,
@@ -1428,6 +1487,7 @@ impl Unlocked {
                 *vault_id,
                 cached,
                 &self.cache.marks,
+                &self.vault_key_generations,
                 &self.queued,
             ) {
                 Ok(Some(opened)) => {
@@ -2997,6 +3057,110 @@ fn push_extra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0057 §2, layer 04: a cached vault whose key is the owner's
+    /// signed `0x09` wrap opens with its name and its projects, as a `0x20`
+    /// one does; the same vault at an older generation than this device
+    /// trusts is not used.
+    #[test]
+    fn a_vault_with_an_owner_wrap_opens_and_does_not_go_back() {
+        use klav_core::crypto::keys::{AccountWrapKey, ProjectKey, VaultKey};
+        use klav_core::crypto::wrap::{
+            sign_owner_vault_key, wrap_owner_vault_key, wrap_project_key,
+        };
+        use klav_core::model::meta::{Meta, seal_project_meta, seal_vault_meta};
+        use klav_proto::vault::{Project, Role, Vault};
+
+        let me = IdentityKeyPair::generate();
+        let account = AccountId::generate();
+        let vault_id = VaultId::generate();
+        let project_id = ProjectId::generate();
+        let vctx = VaultContext {
+            account,
+            vault: vault_id,
+        };
+        let pctx = ProjectContext {
+            account,
+            vault: vault_id,
+            project: project_id,
+        };
+        let vault_key = VaultKey::generate();
+        let project_key = ProjectKey::generate();
+        let cached = |generation: u32| {
+            let shared = wrap_owner_vault_key(
+                &AccountWrapKey::derive(&me, account),
+                &vctx,
+                generation,
+                &vault_key,
+            );
+            let signature = sign_owner_vault_key(&me, &vctx, generation, &shared).unwrap();
+            let mut cached = CachedVault {
+                vault: Some(Vault {
+                    id: vault_id,
+                    owner_account_id: account,
+                    role: Role::Owner,
+                    revision: 1,
+                    version: 1,
+                    meta: Blob::new(seal_vault_meta(
+                        &vault_key,
+                        &vctx,
+                        1,
+                        &Meta::new("Personal", None).unwrap(),
+                    )),
+                    shared_key: Blob::new(shared),
+                    shared_key_signature: Some(Blob::new(signature.to_bytes().to_vec())),
+                    shared_key_generation: Some(generation),
+                    created_at: 0,
+                    updated_at: 0,
+                    deleted_at: None,
+                }),
+                ..CachedVault::default()
+            };
+            cached.projects.insert(
+                project_id,
+                Project {
+                    id: project_id,
+                    vault_id,
+                    version: 1,
+                    revision: 1,
+                    wrapped_key: Some(Blob::new(wrap_project_key(&vault_key, &pctx, &project_key))),
+                    meta: Some(Blob::new(seal_project_meta(
+                        &project_key,
+                        &pctx,
+                        1,
+                        &Meta::new("Web", None).unwrap(),
+                    ))),
+                    created_at: 0,
+                    updated_at: 0,
+                    deleted_at: None,
+                },
+            );
+            cached
+        };
+        let open = |cached: &CachedVault, generations: &vault_key::Generations| {
+            open_vault(
+                &me,
+                account,
+                vault_id,
+                cached,
+                &Marks::default(),
+                generations,
+                &HashMap::new(),
+            )
+        };
+        let none = vault_key::Generations::default();
+        let opened = open(&cached(1), &none).unwrap().expect("a vault record");
+        assert_eq!(opened.vault.meta.name(), "Personal");
+        assert_eq!(opened.projects.len(), 1);
+        assert_eq!(opened.projects[0].1.meta.name(), "Web");
+        assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+
+        let mut trusted = vault_key::Generations::default();
+        trusted.pin_for_tests(vault_id, 2);
+        let refused = open(&cached(1), &trusted).err().expect("refused");
+        assert!(refused.contains("is not used"), "{refused}");
+        assert!(refused.contains("from generation 2 to 1"), "{refused}");
+    }
 
     #[test]
     fn an_unknown_kind_asks_to_update_instead_of_crying_tampering() {

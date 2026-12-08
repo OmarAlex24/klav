@@ -86,12 +86,20 @@ pub struct Vault {
     pub version: u64,
     /// Encrypted metadata.
     pub meta: Blob,
-    /// The vault key shared with the caller (kind `0x20`).
+    /// The vault key for the caller: shared with HPKE (kind `0x20`), or,
+    /// from ADR 0057's stage A on, the owner's symmetric wrap (kind
+    /// `0x09`).
     pub shared_key: Blob,
     /// The owner's signature over `shared_key` (spec §8.3). Absent only on
-    /// vaults created before it existed, until a device signs them.
+    /// `0x20` vaults created before it existed, until a device signs them;
+    /// a `0x09` is never used without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_key_signature: Option<Blob>,
+    /// The generation of a `0x09` `shared_key` (ADR 0057 §2), which its
+    /// AAD and its signature bind. No server sends it yet (stage A, layer
+    /// 06); clients already read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_key_generation: Option<u32>,
     /// Creation time (Unix milliseconds).
     pub created_at: i64,
     /// Last change of the metadata (Unix milliseconds).

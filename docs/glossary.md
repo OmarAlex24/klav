@@ -325,6 +325,8 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | versión no soportada | unsupported version | ADR 0057 §3.4, spec §2.4: code `CryptoError::UnsupportedVersion` and `ClientError::UnsupportedVersion`; shown as "update Klav on this device", never as corrupt data |
 | firma cruzada (de la identidad) | identity cross-signature | ADR 0057 §3.4, spec §17.5: the v1 identity's Ed25519 key signs its v2 identity (`klav/v2/sig/identity`) |
 | compromiso (con una llave) | commitment | ADR 0057 §4, spec §17.6–§17.7: a SHA-256 of a key that a QR code or an attestation carries in the key's place |
+| llave de envoltura de la cuenta | account wrap key | ADR 0057 §2, spec §5.3: code `AccountWrapKey`; derived in memory from the identity's private halves and the account ID, it wraps the owner's vault keys (`0x09`) |
+| generación (de la llave de bóveda) | vault-key generation | ADR 0057 §2: the `u32` bound into a `0x09` wrap's AAD and signature; it only goes up, and a device refuses one below the newest it trusted |
 | política de intercambio de llaves del canal | channel key-exchange policy | ADR 0057 §1, layer 02: code `ChannelKxPolicy` in `klav-forward`; `PreferHybrid` (the default) offers `X25519MLKEM768` first, `RequireHybrid` accepts nothing else (`klav-proxy serve --channel-require-hybrid`) |
 | sellar / sellado | seal / sealed | code `Sealed` |
 | compartir (llaves) | share | code `crypto::share` |

@@ -41,6 +41,10 @@ pub enum Kind {
     /// Device-link offer carried by a QR code or its `KD1-…` text (spec
     /// §16, ADR 0029 §6).
     LinkOffer = 0x08,
+    /// The owner's vault key wrapped under the account wrap key: the
+    /// symmetric self-wrap of a personal vault (spec §5.3, ADR 0057 §2),
+    /// which replaces the HPKE `0x20` for that path.
+    VaultKeyWrap = 0x09,
     /// Item overview (metadata visible with the `list` permission).
     ItemOverview = 0x10,
     /// Item details (fields and notes).
