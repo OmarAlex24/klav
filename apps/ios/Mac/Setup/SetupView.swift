@@ -516,9 +516,8 @@ struct SetupView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Button("Import…") {
-                    openWindow(id: WindowID.main)
+                    MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                     model.startImport()
-                    NSApp.activate()
                 }
                 .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
                 .disabled(model.sheetOpen)
