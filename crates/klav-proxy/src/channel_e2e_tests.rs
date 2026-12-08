@@ -131,9 +131,14 @@ pub(crate) async fn serve_layered(
     tokio::spawn(async move {
         let _ = axum::serve(listener, router(served)).await;
     });
-    let channel = crate::channel::bind_with("127.0.0.1:0".parse().expect("addr"), signer, limits)
-        .await
-        .expect("channel");
+    let channel = crate::channel::bind_with(
+        "127.0.0.1:0".parse().expect("addr"),
+        signer,
+        limits,
+        Default::default(),
+    )
+    .await
+    .expect("channel");
     let addr = channel.local_addr();
     let mut routes = crate::channel::router(Arc::clone(&state));
     if let Some(extra) = extra {

@@ -2,7 +2,8 @@
 //! TCP connections: a wrong proxy key, a right key with a wrong signature
 //! (either side), TLS 1.2 (either side) and a client without a key. The
 //! positive case and most negatives go through the production
-//! constructors ([`server_config`], [`client_config`]).
+//! constructors ([`server_config`], [`client_config`]). Then the key
+//! exchange between builds of different ages (ADR 0057 §1, layer 02).
 //!
 //! In TLS 1.3 the client's handshake ends before the server checks the
 //! client's key: a refused client key shows on the server's `accept` and
@@ -13,14 +14,18 @@ use std::sync::Arc;
 use klav_core::crypto::channel::TlsSigner;
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::sandbox::proxy_pin;
+use rustls::crypto::SupportedKxGroup;
+use rustls::crypto::aws_lc_rs::kx_group;
 use rustls::pki_types::ServerName;
+use rustls::{HandshakeKind, NamedGroup};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::channel::{
-    AnyChannelKey, KeysByName, PinnedProxy, certified_with, client_config, peer_key, server_config,
-    server_config_by_name,
+    AnyChannelKey, ChannelKxPolicy, KeysByName, PinnedProxy, certified_with, client_config,
+    client_config_with_policy, is_hybrid, negotiated_kx_group, peer_key, server_config,
+    server_config_by_name, server_config_with_policy,
 };
 use super::forward::{LEGACY_SERVER_NAME, server_name_for};
 
@@ -253,11 +258,201 @@ async fn a_real_channel_negotiates_the_hybrid_post_quantum_group() {
     assert_eq!(serve.await.expect("server task"), client_group);
 }
 
+/// Which key-exchange groups a peer offers, by the build it runs.
+#[derive(Clone, Copy, Debug)]
+enum Build {
+    /// This workspace, with a [`ChannelKxPolicy`], through the production
+    /// constructors.
+    Now(ChannelKxPolicy),
+    /// Every `klav-forward` and `klav-proxy` released before ADR 0057
+    /// layer 01: rustls 0.23.46 with aws-lc-rs and without
+    /// `prefer-post-quantum`, whose default puts X25519 first and the
+    /// hybrid group last.
+    BeforeLayer01,
+    /// A TLS stack with no ML-KEM at all: X25519 only.
+    ClassicalOnly,
+}
+
+impl Build {
+    /// The provider of a build that is not this workspace's.
+    fn provider(self) -> Arc<rustls::crypto::CryptoProvider> {
+        let kx_groups: Vec<&'static dyn SupportedKxGroup> = match self {
+            Self::Now(_) => unreachable!("built by the production constructors"),
+            Self::BeforeLayer01 => vec![
+                kx_group::X25519,
+                kx_group::SECP256R1,
+                kx_group::SECP384R1,
+                kx_group::X25519MLKEM768,
+            ],
+            Self::ClassicalOnly => vec![kx_group::X25519],
+        };
+        Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        })
+    }
+
+    /// The proxy's side, with `identity`.
+    fn server(self, identity: &IdentityKeyPair) -> Arc<rustls::ServerConfig> {
+        let signer = TlsSigner::server(identity);
+        let provider = match self {
+            Self::Now(kx) => return server_config_with_policy(signer, kx).expect("server"),
+            old => old.provider(),
+        };
+        let key = certified_with(signer.spki(), signer);
+        Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("versions")
+                .with_client_cert_verifier(Arc::new(any_channel_key(&provider)))
+                .with_cert_resolver(Arc::new(
+                    rustls::server::AlwaysResolvesServerRawPublicKeys::new(key),
+                )),
+        )
+    }
+
+    /// The forwarder's side, pinned to `pin`, with a fresh channel key.
+    fn client(self, pin: [u8; 32]) -> Arc<rustls::ClientConfig> {
+        let signer = TlsSigner::channel_key();
+        let provider = match self {
+            Self::Now(kx) => {
+                return Arc::new(client_config_with_policy(signer, pin, kx).expect("client"));
+            }
+            old => old.provider(),
+        };
+        let key = certified_with(signer.spki(), signer);
+        Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("versions")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(pinned(&provider, pin)))
+                .with_client_cert_resolver(Arc::new(
+                    rustls::client::AlwaysResolvesClientRawPublicKeys::new(key),
+                )),
+        )
+    }
+}
+
+/// What a handshake between two builds agreed on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kx {
+    /// Both ends finished, saw `group`, and a round trip worked;
+    /// `retried` when the proxy had to ask for another key share
+    /// (HelloRetryRequest).
+    Agreed { group: NamedGroup, retried: bool },
+    /// Neither end has a connection.
+    Refused,
+}
+
+async fn negotiate(server: Arc<rustls::ServerConfig>, client: Arc<rustls::ClientConfig>) -> Kx {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let serve = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut tls = TlsAcceptor::from(server).accept(tcp).await.ok()?;
+        let group = negotiated_kx_group(tls.get_ref().1);
+        let mut buf = [0u8; 4];
+        tls.read_exact(&mut buf).await.ok()?;
+        tls.write_all(b"pong").await.ok()?;
+        tls.flush().await.ok()?;
+        group
+    });
+    let tcp = TcpStream::connect(addr).await.expect("connect");
+    let client = async {
+        let mut tls = TlsConnector::from(client)
+            .connect(ServerName::try_from("proxy.invalid").expect("name"), tcp)
+            .await
+            .ok()?;
+        let conn = tls.get_ref().1;
+        let group = negotiated_kx_group(conn)?;
+        let retried = conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest);
+        tls.write_all(b"ping").await.ok()?;
+        tls.flush().await.ok()?;
+        let mut buf = [0u8; 4];
+        tls.read_exact(&mut buf).await.ok()?;
+        (&buf == b"pong").then_some((group, retried))
+    }
+    .await;
+    match (serve.await.expect("server task"), client) {
+        (Some(seen), Some((group, retried))) => {
+            assert_eq!(seen, group, "both ends see the same group");
+            Kx::Agreed { group, retried }
+        }
+        (None, None) => Kx::Refused,
+        (server, client) => panic!("one end connected alone: {server:?} / {client:?}"),
+    }
+}
+
+/// ADR 0057 §1, layer 02: every pair of builds during the compatibility
+/// window, over real TCP. Preferring keeps older peers working (with
+/// classical X25519 when the forwarder asks for it first); requiring the
+/// hybrid group on either end refuses a peer without it, and reaches a
+/// build from before layer 01 through a HelloRetryRequest, because rustls
+/// 0.23.46 already listed `X25519MLKEM768` last.
+#[tokio::test]
+async fn builds_of_every_age_negotiate_the_hybrid_group_or_fail_closed() {
+    use Build::{BeforeLayer01, ClassicalOnly, Now};
+    use ChannelKxPolicy::{PreferHybrid, RequireHybrid};
+    let hybrid = |retried| Kx::Agreed {
+        group: NamedGroup::X25519MLKEM768,
+        retried,
+    };
+    let classical = Kx::Agreed {
+        group: NamedGroup::X25519,
+        retried: false,
+    };
+    // (forwarder, proxy, what they agree on)
+    let cases = [
+        (Now(PreferHybrid), Now(PreferHybrid), hybrid(false)),
+        (ClassicalOnly, Now(PreferHybrid), classical.clone()),
+        (Now(PreferHybrid), ClassicalOnly, classical.clone()),
+        (ClassicalOnly, Now(RequireHybrid), Kx::Refused),
+        (Now(RequireHybrid), ClassicalOnly, Kx::Refused),
+        (Now(RequireHybrid), Now(RequireHybrid), hybrid(false)),
+        (Now(RequireHybrid), Now(PreferHybrid), hybrid(false)),
+        (Now(PreferHybrid), Now(RequireHybrid), hybrid(false)),
+        // The forwarder's order decides: an older forwarder asks for
+        // X25519 first, and a preferring proxy grants it.
+        (BeforeLayer01, Now(PreferHybrid), classical.clone()),
+        (BeforeLayer01, Now(RequireHybrid), hybrid(true)),
+        (Now(PreferHybrid), BeforeLayer01, hybrid(false)),
+        (Now(RequireHybrid), BeforeLayer01, hybrid(false)),
+    ];
+    for (forwarder, at_proxy, expected) in cases {
+        let (identity, pin) = proxy();
+        let got = negotiate(at_proxy.server(&identity), forwarder.client(pin)).await;
+        assert_eq!(got, expected, "forwarder {forwarder:?}, proxy {at_proxy:?}");
+    }
+}
+
+#[test]
+fn the_default_policy_prefers_and_only_the_hybrid_group_is_hybrid() {
+    assert_eq!(ChannelKxPolicy::default(), ChannelKxPolicy::PreferHybrid);
+    assert!(is_hybrid(NamedGroup::X25519MLKEM768));
+    for group in [
+        NamedGroup::X25519,
+        NamedGroup::secp256r1,
+        NamedGroup::secp384r1,
+        NamedGroup::MLKEM768,
+        NamedGroup::secp256r1MLKEM768,
+    ] {
+        assert!(!is_hybrid(group), "{group:?}");
+    }
+}
+
 #[test]
 fn each_config_takes_only_its_own_side_of_key() {
     let (identity, pin) = proxy();
     assert!(server_config(TlsSigner::channel_key()).is_err());
     assert!(client_config(TlsSigner::server(&identity), pin).is_err());
+    for kx in [
+        ChannelKxPolicy::PreferHybrid,
+        ChannelKxPolicy::RequireHybrid,
+    ] {
+        assert!(server_config_with_policy(TlsSigner::channel_key(), kx).is_err());
+        assert!(client_config_with_policy(TlsSigner::server(&identity), pin, kx).is_err());
+    }
 }
 
 fn any_channel_key(provider: &rustls::crypto::CryptoProvider) -> AnyChannelKey {

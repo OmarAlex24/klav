@@ -40,7 +40,8 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
@@ -53,6 +54,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use klav_core::crypto::channel::TlsSigner;
 use klav_core::ids::SandboxId;
+use klav_forward::channel::ChannelKxPolicy;
 use klav_proto::Blob;
 use serde::Deserialize;
 use serde_json::json;
@@ -80,6 +82,94 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const MAX_CLAIM_BODY: usize = 1024;
 /// How long a claim's body may take to arrive.
 const CLAIM_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// The variable that requires the hybrid post-quantum key exchange on the
+/// channel, like `--channel-require-hybrid` (ADR 0057 §1, layer 02).
+pub const REQUIRE_HYBRID_ENV: &str = "KLAV_PROXY_CHANNEL_REQUIRE_HYBRID";
+/// How often a proxy that keeps seeing classical key exchanges says so
+/// again: anyone who reaches the port can finish a handshake.
+const CLASSICAL_WARNING_EVERY: Duration = Duration::from_secs(600);
+
+/// The channel's key-exchange policy from `--channel-require-hybrid`
+/// (`flag`) and [`REQUIRE_HYBRID_ENV`]: either one requires the hybrid
+/// group. Unset, `0` or `false` leaves the default (prefer it); anything
+/// else but `1` or `true` is refused rather than guessed. Like the flag,
+/// which needs `--channel`, the variable is refused when it requires the
+/// group of a proxy that serves no channel (`channel` false): a setting
+/// that silently does nothing would look like protection.
+pub fn kx_policy(
+    flag: bool,
+    channel: bool,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<ChannelKxPolicy, String> {
+    let from_env = match lookup(REQUIRE_HYBRID_ENV) {
+        None => false,
+        Some(value) => match value.to_str() {
+            Some("1" | "true") => true,
+            Some("0" | "false") => false,
+            _ => {
+                return Err(format!(
+                    "{REQUIRE_HYBRID_ENV} must be 1 or true (require the hybrid post-quantum key exchange on the channel), or 0 or false; unset it for the default"
+                ));
+            }
+        },
+    };
+    if !(flag || from_env) {
+        return Ok(ChannelKxPolicy::PreferHybrid);
+    }
+    if !channel {
+        return Err(format!(
+            "{REQUIRE_HYBRID_ENV}=1 (or --channel-require-hybrid) requires the hybrid key exchange on the sandbox channel, and this proxy serves none: add --channel HOST:PORT, or unset it"
+        ));
+    }
+    Ok(ChannelKxPolicy::RequireHybrid)
+}
+
+/// The policy in the words of the logs.
+pub fn kx_words(kx: ChannelKxPolicy) -> &'static str {
+    match kx {
+        ChannelKxPolicy::PreferHybrid => "X25519MLKEM768 preferred",
+        ChannelKxPolicy::RequireHybrid => "X25519MLKEM768 required",
+    }
+}
+
+/// What the channel's handshakes negotiated (ADR 0057 §1, layer 02): each
+/// one at debug level, and a classical one (possible only while the hybrid
+/// group is preferred, not required) as a warning too, at most once every
+/// [`CLASSICAL_WARNING_EVERY`]. Only the group's name and the address: a
+/// key exchange holds nothing else worth logging.
+#[derive(Default)]
+struct KxWatch {
+    classical: AtomicU64,
+    last_warning: std::sync::Mutex<Option<Instant>>,
+}
+
+impl KxWatch {
+    fn saw(&self, addr: SocketAddr, group: Option<rustls::NamedGroup>) {
+        let hybrid = group.is_some_and(klav_forward::channel::is_hybrid);
+        tracing::debug!(%addr, kx = ?group, hybrid, "channel handshake");
+        if hybrid {
+            return;
+        }
+        let classical = self.classical.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = Instant::now();
+        {
+            let mut last = self
+                .last_warning
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|at| now.duration_since(at) < CLASSICAL_WARNING_EVERY) {
+                return;
+            }
+            *last = Some(now);
+        }
+        tracing::warn!(
+            %addr,
+            kx = ?group,
+            classical_handshakes = classical,
+            "a channel peer negotiated a classical key exchange, not X25519MLKEM768: a klav-forward from before ADR 0057 asks for X25519 first. Update it, or start klav-proxy with --channel-require-hybrid ({REQUIRE_HYBRID_ENV}=1): every klav-forward then uses X25519MLKEM768, and a peer without it is refused"
+        );
+    }
+}
 
 /// What a peer may hold on the channel, and for how long.
 #[derive(Debug, Clone, Copy)]
@@ -166,9 +256,14 @@ pub struct ChannelListener {
     limits: ChannelLimits,
 }
 
-/// Binds `addr` and starts accepting with the proxy's identity.
-pub async fn bind(addr: SocketAddr, signer: TlsSigner) -> Result<ChannelListener, String> {
-    bind_with(addr, signer, ChannelLimits::default()).await
+/// Binds `addr` and starts accepting with the proxy's identity, with the
+/// key-exchange policy `kx`.
+pub async fn bind(
+    addr: SocketAddr,
+    signer: TlsSigner,
+    kx: ChannelKxPolicy,
+) -> Result<ChannelListener, String> {
+    bind_with(addr, signer, ChannelLimits::default(), kx).await
 }
 
 /// [`bind`] with other limits (tests).
@@ -176,9 +271,10 @@ pub async fn bind_with(
     addr: SocketAddr,
     signer: TlsSigner,
     limits: ChannelLimits,
+    kx: ChannelKxPolicy,
 ) -> Result<ChannelListener, String> {
-    let config =
-        klav_forward::channel::server_config(signer).map_err(|e| format!("channel TLS: {e}"))?;
+    let config = klav_forward::channel::server_config_with_policy(signer, kx)
+        .map_err(|e| format!("channel TLS: {e}"))?;
     let tcp = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
@@ -189,6 +285,7 @@ pub async fn bind_with(
     let acceptor = TlsAcceptor::from(config);
     let handshakes = Arc::new(Semaphore::new(limits.max_handshakes));
     let open = Arc::new(Semaphore::new(limits.max_connections));
+    let kx_watch = Arc::new(KxWatch::default());
     tokio::spawn(async move {
         loop {
             // Ends with the listener (`serve` returned or never ran).
@@ -214,6 +311,7 @@ pub async fn bind_with(
             let acceptor = acceptor.clone();
             let tx = tx.clone();
             let open = Arc::clone(&open);
+            let kx_watch = Arc::clone(&kx_watch);
             tokio::spawn(async move {
                 let shaken = tokio::time::timeout(limits.handshake, acceptor.accept(stream)).await;
                 drop(handshake_slot);
@@ -230,6 +328,10 @@ pub async fn bind_with(
                         return;
                     }
                 };
+                kx_watch.saw(
+                    addr,
+                    klav_forward::channel::negotiated_kx_group(io.get_ref().1),
+                );
                 let Some(key) = klav_forward::channel::peer_key(io.get_ref().1) else {
                     return;
                 };
@@ -1037,4 +1139,148 @@ pub(crate) fn fixed(status: StatusCode, code: &'static str, message: &str, next:
     res.headers_mut()
         .insert(KLAV_ERROR, HeaderValue::from_static(code));
     res
+}
+
+#[cfg(test)]
+mod kx_tests {
+    use super::*;
+    use klav_core::crypto::identity::IdentityKeyPair;
+    use klav_core::crypto::sandbox::proxy_pin;
+    use rustls::NamedGroup;
+    use rustls::pki_types::ServerName;
+    use tokio_rustls::TlsConnector;
+
+    fn env(value: Option<&'static str>) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+        move |name| {
+            assert_eq!(name, REQUIRE_HYBRID_ENV);
+            value.map(Into::into)
+        }
+    }
+
+    #[test]
+    fn the_flag_or_the_variable_requires_the_hybrid_group() {
+        use ChannelKxPolicy::{PreferHybrid, RequireHybrid};
+        for (flag, value, expected) in [
+            (false, None, PreferHybrid),
+            (false, Some("0"), PreferHybrid),
+            (false, Some("false"), PreferHybrid),
+            (false, Some("1"), RequireHybrid),
+            (false, Some("true"), RequireHybrid),
+            (true, None, RequireHybrid),
+            (true, Some("0"), RequireHybrid),
+        ] {
+            assert_eq!(
+                kx_policy(flag, true, env(value)),
+                Ok(expected),
+                "{flag} {value:?}"
+            );
+        }
+        for value in ["", "yes", "on", "TRUE", "2"] {
+            let e = kx_policy(false, true, env(Some(value))).expect_err(value);
+            assert!(e.contains(REQUIRE_HYBRID_ENV), "{e}");
+        }
+        // Without a channel: preferring is the default anyway, and
+        // requiring is refused, as the flag is.
+        assert_eq!(kx_policy(false, false, env(None)), Ok(PreferHybrid));
+        assert_eq!(kx_policy(false, false, env(Some("0"))), Ok(PreferHybrid));
+        for (flag, value) in [(false, Some("1")), (true, None)] {
+            let e = kx_policy(flag, false, env(value)).expect_err("no channel");
+            assert!(e.contains("--channel HOST:PORT"), "{e}");
+        }
+    }
+
+    /// The proxy's listener with `kx`, and a forwarder offering only
+    /// `groups` (`None`: this workspace's preferring forwarder). The group
+    /// the forwarder got, or `None` when the handshake failed; and whether
+    /// the listener handed the connection on.
+    async fn connect(
+        kx: ChannelKxPolicy,
+        groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
+    ) -> (Option<NamedGroup>, bool) {
+        let identity = IdentityKeyPair::generate();
+        let pin = proxy_pin(identity.public());
+        let mut listener = bind_with(
+            "127.0.0.1:0".parse().expect("addr"),
+            TlsSigner::server(&identity),
+            ChannelLimits::default(),
+            kx,
+        )
+        .await
+        .expect("bind");
+        let mut config =
+            klav_forward::channel::client_config(TlsSigner::channel_key(), pin).expect("client");
+        if let Some(groups) = groups {
+            // The same forwarder (its pin and its channel key), with
+            // another build's groups.
+            let provider = Arc::new(rustls::crypto::CryptoProvider {
+                kx_groups: groups,
+                ..rustls::crypto::aws_lc_rs::default_provider()
+            });
+            let pinned = klav_forward::channel::PinnedProxy::with_algorithms(
+                pin,
+                provider.signature_verification_algorithms,
+            );
+            config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("versions")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(pinned))
+                .with_client_cert_resolver(Arc::clone(&config.client_auth_cert_resolver));
+        }
+        let tcp = TcpStream::connect(listener.local_addr())
+            .await
+            .expect("connect");
+        let group = match TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("proxy.invalid").expect("name"), tcp)
+            .await
+        {
+            Ok(tls) => klav_forward::channel::negotiated_kx_group(tls.get_ref().1),
+            Err(_) => None,
+        };
+        let handed_on =
+            tokio::time::timeout(Duration::from_millis(500), listener.ready.recv()).await;
+        (group, matches!(handed_on, Ok(Some(_))))
+    }
+
+    /// ADR 0057 §1, layer 02, through the proxy's own listener: preferring
+    /// keeps a classical forwarder working; requiring refuses it before
+    /// any route sees it, and serves the hybrid group to a current one.
+    #[tokio::test]
+    async fn the_listener_applies_its_policy() {
+        use rustls::crypto::aws_lc_rs::kx_group::X25519;
+        assert_eq!(
+            connect(ChannelKxPolicy::PreferHybrid, None).await,
+            (Some(NamedGroup::X25519MLKEM768), true)
+        );
+        assert_eq!(
+            connect(ChannelKxPolicy::PreferHybrid, Some(vec![X25519])).await,
+            (Some(NamedGroup::X25519), true)
+        );
+        assert_eq!(
+            connect(ChannelKxPolicy::RequireHybrid, None).await,
+            (Some(NamedGroup::X25519MLKEM768), true)
+        );
+        assert_eq!(
+            connect(ChannelKxPolicy::RequireHybrid, Some(vec![X25519])).await,
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn a_classical_handshake_warns_once_in_a_while() {
+        let watch = KxWatch::default();
+        let addr: SocketAddr = "127.0.0.1:1".parse().expect("addr");
+        watch.saw(addr, Some(NamedGroup::X25519MLKEM768));
+        assert_eq!(watch.classical.load(Ordering::Relaxed), 0);
+        assert!(watch.last_warning.lock().expect("lock").is_none());
+        watch.saw(addr, Some(NamedGroup::X25519));
+        let first = watch.last_warning.lock().expect("lock").expect("warned");
+        watch.saw(addr, None);
+        assert_eq!(watch.classical.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            *watch.last_warning.lock().expect("lock"),
+            Some(first),
+            "the second one within the interval stays quiet"
+        );
+    }
 }

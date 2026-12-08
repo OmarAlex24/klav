@@ -29,6 +29,8 @@ Because the command offers only that group, the handshake must complete and its 
 
 Troubleshooting: some legacy middleboxes drop the larger ClientHello packets used by hybrid post-quantum key exchange. If the check fails only from one network, repeat it from a network without that middlebox before changing the proxy.
 
+The pinned channel between a sandbox's `klav-forward` and your `klav-proxy` prefers `X25519MLKEM768` on both ends too. A forwarder released before this change asks for X25519 first and gets it, and the proxy logs a warning when that happens. To require the hybrid group, start the proxy with `klav-proxy serve --channel HOST:PORT --channel-require-hybrid` (or set `KLAV_PROXY_CHANNEL_REQUIRE_HYBRID=1` alongside `--channel`; without a channel, the proxy refuses to start). Every released `klav-forward` supports the group, so it still connects, with one extra round trip; a peer without the group fails the handshake instead of falling back to X25519.
+
 Postgres is different: the credential proxy for agent sandboxes (`klav-proxy`) can still use TLS 1.2 for a managed database that requires it, and TLS 1.2 cannot negotiate `X25519MLKEM768`. Prefer TLS 1.3 at the database when the provider offers it, or keep the database on a private network or tunnel whose own transport is verified.
 
 ## One command

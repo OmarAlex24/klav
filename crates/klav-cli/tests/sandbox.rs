@@ -452,6 +452,7 @@ fn person_proxy_and_issuer_at(
             name: "klav-proxy".into(),
             port: 0,
             channel: channel.then(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+            channel_kx: Default::default(),
             max_body: klav_proxy::proxy::DEFAULT_MAX_BODY,
             request_timeout: Duration::from_secs(30),
             no_local_calls: false,

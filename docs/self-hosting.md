@@ -1121,8 +1121,8 @@ docker run -d --name klav-proxy -v klav-proxy-data:/data \
     --ulimit memlock=-1:-1 --ulimit core=0 klav-proxy
 # With rootless Docker or Podman, remove `--ulimit memlock=-1:-1` (below).
 # equivalent to: klav-proxy serve [--port 8790] [--max-body BYTES] [--timeout SECONDS] \
-#     [--channel HOST:PORT] [--no-local-calls] [--require-memory-lock] \
-#     [--control-socket PATH | --no-control-socket]
+#     [--channel HOST:PORT [--channel-require-hybrid]] [--no-local-calls] \
+#     [--require-memory-lock] [--control-socket PATH | --no-control-socket]
 ```
 
 With Docker Compose, [`deploy/proxy/compose.yaml`](../deploy/proxy/compose.yaml)
@@ -1625,6 +1625,18 @@ In all of them:
   tls://HOST:PORT`) must reach this address. Without `--channel`, no sandbox
   reaches the proxy. Next to the store sits `<name>.sandbox-channels`: always
   move it together with `<name>.sandbox-store`.
+  Both ends prefer the hybrid post-quantum key exchange `X25519MLKEM768`
+  (ADR [0057](decisiones/0057-post-quantum-cryptography.md) §1, layer 02).
+  A `klav-forward` from before ADR 0057 asks for X25519 first, so the proxy
+  logs a warning (at most every 10 minutes) when a channel handshake ends
+  classical. `--channel-require-hybrid` (or
+  `KLAV_PROXY_CHANNEL_REQUIRE_HYBRID=1`) accepts only `X25519MLKEM768`: every
+  released `klav-forward` supports it and gets it through one extra round trip
+  (a HelloRetryRequest), and a peer without it fails the handshake. It is off
+  by default during the compatibility window. Both the option and the
+  variable need `--channel`: without it the proxy refuses to start rather
+  than ignore them. `klav-forward` has no such setting; it always prefers
+  the group.
   Calls over the channel go through the same browser check as local calls
   (`Origin`, `Sec-Fetch-Site` and a `Host` of `127.0.0.1` or `localhost`, with
   any port): the proxy enforces it, not `klav-forward`, which only forwards

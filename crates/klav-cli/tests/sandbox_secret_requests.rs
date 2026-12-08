@@ -284,6 +284,7 @@ fn a_sandboxs_secret_request_from_the_persons_cli() {
             name: "klav-proxy".into(),
             port: 0,
             channel: None,
+            channel_kx: Default::default(),
             max_body: klav_proxy::proxy::DEFAULT_MAX_BODY,
             request_timeout: Duration::from_secs(30),
             no_local_calls: false,

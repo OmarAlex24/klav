@@ -84,6 +84,12 @@ enum Command {
         /// `klav proxy issuer add --url tls://…` must name it.
         #[arg(long)]
         channel: Option<std::net::SocketAddr>,
+        /// Require the hybrid post-quantum key exchange (X25519MLKEM768) on
+        /// the channel: a forwarder that cannot negotiate it is refused
+        /// (also KLAV_PROXY_CHANNEL_REQUIRE_HYBRID=1). Off by default
+        /// during the compatibility window: the channel prefers it.
+        #[arg(long, requires = "channel")]
+        channel_require_hybrid: bool,
         /// Largest request body, in bytes.
         #[arg(long, default_value_t = DEFAULT_MAX_BODY)]
         max_body: usize,
@@ -167,6 +173,17 @@ fn minutes_left(until_ms: i64) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     format!("{} minutes", (until_ms - now).max(0) / 60_000)
+}
+
+/// What `serve`'s [`ServeOptions::channel_kx`] gets: `--channel-require-hybrid`
+/// and [`crate::channel::REQUIRE_HYBRID_ENV`] (from `lookup`), both of
+/// which need `--channel` (ADR 0057 §1, layer 02).
+fn serve_channel_kx(
+    channel: Option<std::net::SocketAddr>,
+    require_hybrid: bool,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<klav_forward::channel::ChannelKxPolicy, String> {
+    crate::channel::kx_policy(require_hybrid, channel.is_some(), lookup)
 }
 
 /// What the operator asked of the memory lock (ADR 0044 §3.2): read
@@ -328,6 +345,7 @@ async fn run(cli: Cli, memory: MemoryReport, required: bool) -> ExitCode {
         Command::Serve {
             port,
             channel,
+            channel_require_hybrid,
             max_body,
             timeout,
             no_local_calls,
@@ -361,11 +379,22 @@ async fn run(cli: Cli, memory: MemoryReport, required: bool) -> ExitCode {
                 eprintln!("klav-proxy: {e}");
                 return ExitCode::FAILURE;
             }
+            let channel_kx = match serve_channel_kx(channel, channel_require_hybrid, |name| {
+                std::env::var_os(name)
+            }) {
+                Ok(kx) => kx,
+                Err(e) => {
+                    tracing::error!(error = %e, "klav-proxy did not start");
+                    eprintln!("klav-proxy: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let opts = ServeOptions {
                 home,
                 name: cli.name,
                 port,
                 channel,
+                channel_kx,
                 max_body,
                 request_timeout: Duration::from_secs(timeout.max(1)),
                 no_local_calls,
@@ -563,5 +592,53 @@ mod tests {
             "harden_process is called once, in main"
         );
         assert!(!code.contains("#[tokio::main]"));
+    }
+}
+
+#[cfg(test)]
+mod channel_flag_tests {
+    use klav_forward::channel::ChannelKxPolicy::{self, PreferHybrid, RequireHybrid};
+
+    use super::*;
+
+    /// `serve`'s arguments and environment, as `run` turns them into
+    /// `ServeOptions::channel_kx`.
+    fn serve(args: &[&str], env: Option<&'static str>) -> Result<ChannelKxPolicy, String> {
+        let cli = Cli::try_parse_from(["klav-proxy", "serve"].iter().chain(args))
+            .map_err(|e| e.to_string())?;
+        let Command::Serve {
+            channel,
+            channel_require_hybrid,
+            ..
+        } = cli.command
+        else {
+            unreachable!("parsed serve")
+        };
+        serve_channel_kx(channel, channel_require_hybrid, |name| {
+            assert_eq!(name, crate::channel::REQUIRE_HYBRID_ENV);
+            env.map(Into::into)
+        })
+    }
+
+    /// ADR 0057 §1, layer 02: preferring by default; the flag or the
+    /// variable requires the group, and both need `--channel`.
+    #[test]
+    fn require_hybrid_comes_from_the_flag_or_the_variable_and_needs_a_channel() {
+        let channel = ["--channel", "127.0.0.1:8791"];
+        let required = ["--channel", "127.0.0.1:8791", "--channel-require-hybrid"];
+        assert_eq!(serve(&[], None), Ok(PreferHybrid));
+        assert_eq!(serve(&channel, None), Ok(PreferHybrid));
+        assert_eq!(serve(&channel, Some("0")), Ok(PreferHybrid));
+        assert_eq!(serve(&required, None), Ok(RequireHybrid));
+        assert_eq!(serve(&required, Some("0")), Ok(RequireHybrid));
+        assert_eq!(serve(&channel, Some("1")), Ok(RequireHybrid));
+        assert_eq!(serve(&channel, Some("true")), Ok(RequireHybrid));
+        // The flag without `--channel` is a usage error; so is the
+        // variable, at start.
+        let flag_alone = serve(&["--channel-require-hybrid"], None).unwrap_err();
+        assert!(flag_alone.contains("--channel"), "{flag_alone}");
+        let env_alone = serve(&[], Some("1")).unwrap_err();
+        assert!(env_alone.contains("--channel HOST:PORT"), "{env_alone}");
+        assert!(serve(&channel, Some("yes")).is_err());
     }
 }
