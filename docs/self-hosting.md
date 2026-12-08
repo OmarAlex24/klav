@@ -1652,11 +1652,15 @@ In all of them:
   byte of a local connection, which holds no slot until then; `MAX_RELAYED` 12
   concurrent calls and `STATUS_LANE` 2 for `klav-forward status`; `TURN_WAIT`
   10 s waiting for a turn and `MAX_WAITING` 64 waiting connections, and beyond
-  that `503 klav_forward_busy`; `RELAY_IDLE` 240 s with no byte in either
-  direction; `DRAIN` 1 s reading whatever the caller keeps sending on close, so
-  closing does not discard the response.
-  If you raise `--timeout` above 3 minutes, a call silent for more than 240 s
-  is cut off by the forwarder.
+  that `503 klav_forward_busy`; `RELAY_IDLE` 660 s with no byte in either
+  direction, with TCP keepalive (60 s idle, then a probe every 15 s) on its
+  channel connections; `DRAIN` 1 s reading whatever the caller keeps sending
+  on close, so closing does not discard the response.
+  The forwarder says its `RELAY_IDLE` when it claims (ADR 0058 §4), and the
+  proxy then lets a sandbox's call wait for its provider at most 30 s less
+  (630 s), whatever `--timeout` or a profile's signed `request_timeout_secs`
+  says. A forwarder from before says nothing and cuts a connection silent for
+  240 s: its calls wait at most 200 s.
 - **A channel port open to the internet can be tied up by anyone.** Nobody gets
   in without a sandbox's key, but anyone who can reach the port can consume
   handshakes and non-sandbox connections, delaying or blocking claims and new
@@ -1713,17 +1717,23 @@ In all of them:
     that overlaps old and new) steal the epoch from each other: each logs a
     `sandbox.store_reset` on every attempt, at most once per minute, until only
     one remains.
-- **Fixed limits:** 64 open connections (the next waits), 16 concurrent
-  requests (the next receives `429`), and a 60 s timeout per response chunk,
-  from the provider or from the caller; after that the proxy drops the value
-  and the response ends in an error (the transfer is broken, never appearing
-  complete), just as when the provider cuts it off mid-stream. `--timeout`
-  (120 s by default) covers the whole response, body included.
+- **Fixed limits:** 64 open connections (the next waits), 32 concurrent
+  requests, 12 of them from one sandbox (the next receives `429`), and a 60 s
+  timeout per response chunk, from the provider or from the caller; after
+  that the proxy drops the value and the response ends in an error (the
+  transfer is broken, never appearing complete), just as when the provider
+  cuts it off mid-stream. `--timeout` (120 s by default), or the
+  `request_timeout_secs` a profile signs (up to 600 s, ADR 0058 §4), covers
+  the whole response, body included.
 - **Streams** (`Content-Type: text/event-stream`, the MCP gate of ADR 0036
   §7): `--timeout` covers only the headers; the stream may then stay open
-  for up to 15 minutes from when the proxy took the value, and is cut after
-  2 minutes without a chunk. Each event goes out with the chunk that ends
-  its line, redacted; a line over 1 MiB cuts the response. An open stream
+  for up to 60 minutes from when the proxy took the value, and is cut after
+  5 minutes without a chunk from the provider (up to 10 minutes for a
+  profile that signs a longer `request_timeout_secs`). While the provider is
+  silent, the proxy sends a comment line (`: `, which clients ignore) every
+  30 s, only between two events, so the hops on the way see bytes; it never
+  counts as the provider's chunk (ADR 0058 §4). Each event goes out with the
+  chunk that ends its line, redacted; a line over 1 MiB cuts the response. An open stream
   holds its request slot, and is cut with an error when its sandbox ends for
   any reason or the person pauses the agents ([api.md](api.md) §8.7 and
   §8.10). The redactor's copy of the value lives as long as the stream.
@@ -1821,8 +1831,10 @@ Errors carry the `Klav-Error` header and JSON with `error`, `message` and
   sandbox the server never had only when the server replies `404
   sandbox_not_found`. With an older server, that end stays queued in the store,
   without blocking the others, until the server is upgraded.
-- **The request body is read in full** before sending it (10 MiB by default,
-  `--max-body`). The response body is streamed.
+- **The request body is read in full** before sending it (32 MiB by default,
+  `--max-body`), and the bodies of all calls in flight together take at most
+  128 MiB: a body that would go over it gets `503 klav_proxy_backlog`. The
+  response body is streamed.
 - **An API that puts the credential in the path** is not supported: the path is
   stored unredacted in the audit log and in approvals.
 - **Redaction replaces only the whole value** (ADR 0036 E9): that way an

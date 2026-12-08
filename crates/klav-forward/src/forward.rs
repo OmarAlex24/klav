@@ -54,8 +54,18 @@ pub const FIRST_BYTE: Duration = Duration::from_secs(20);
 pub const TURN_WAIT: Duration = Duration::from_secs(10);
 /// How long a relayed connection may pass no byte in either direction.
 /// Longer than the proxy can stay silent in a call: up to 60 s for Klav's
-/// server and 120 s for the provider (`klav-proxy serve --timeout`).
-pub const RELAY_IDLE: Duration = Duration::from_secs(240);
+/// server and up to 600 s for the provider's headers (a profile's signed
+/// `request_timeout_secs`, ADR 0058 §4), and longer than a stream's
+/// silence (`STREAM_IDLE`, up to 600 s; its keepalives between events
+/// pass bytes anyway). The same as the load balancer's idle timeout in
+/// front of Klav Cloud's proxy. The proxy learns it from the claim
+/// ([`CLAIM_RELAY_IDLE_SECS`]).
+pub const RELAY_IDLE: Duration = Duration::from_secs(660);
+/// What the claim says of [`RELAY_IDLE`] (`relay_idle_secs`, ADR 0058 §4):
+/// the proxy then waits for a provider as long as the profile says, up to
+/// 30 s less than this. A forwarder that says nothing (one from before)
+/// gets at most 200 s.
+pub const CLAIM_RELAY_IDLE_SECS: u64 = RELAY_IDLE.as_secs();
 /// How often a running forwarder tells the proxy it is still there: the
 /// proxy ends a sandbox after 1 hour with no call (ADR 0036 §5).
 pub const KEEP_ALIVE: Duration = Duration::from_secs(5 * 60);
@@ -234,11 +244,13 @@ impl Proxy {
         self
     }
 
-    /// A new channel connection.
+    /// A new channel connection, with TCP keepalive
+    /// ([`crate::keepalive`]): a call may wait minutes for its first byte.
     pub async fn connect(&self) -> std::io::Result<TlsStream<TcpStream>> {
         let connect = async {
             let tcp = TcpStream::connect(&self.address).await?;
             tcp.set_nodelay(true)?;
+            crate::keepalive::set(&tcp)?;
             // The pin names the proxy; the name is what SNI carries, which
             // the hosted proxy routes on (ADR 0051 §3.4).
             TlsConnector::from(Arc::clone(&self.config))
@@ -309,17 +321,22 @@ impl Proxy {
         package: &SandboxPackage,
         sent: &AtomicBool,
     ) -> Result<Bound, Refusal> {
-        // Built in one zeroized buffer: the secret is never in a `String`
-        // or a JSON value (base64url needs no escaping).
-        let mut body = Zeroizing::new(Vec::with_capacity(160));
-        body.extend_from_slice(b"{\"sandbox_id\":\"");
-        body.extend_from_slice(package.sandbox_id.to_string().as_bytes());
-        body.extend_from_slice(b"\",\"secret\":\"");
-        base64url_into(package.secret.expose(), &mut body);
-        body.extend_from_slice(b"\"}");
+        let body = claim_body(package, Some(CLAIM_RELAY_IDLE_SECS));
         let answer = self
             .request_noting("POST", "/_klav/claim", &body, CLAIM_TIMEOUT, sent)
             .await?;
+        // A proxy from before ADR 0058 reads the claim strictly and
+        // refuses `relay_idle_secs` as malformed, before it looks at the
+        // secret or the sandbox: nothing was spent, and the same claim
+        // without it goes through (that proxy waits 120 s for a provider
+        // by default, well inside [`RELAY_IDLE`]).
+        if answer.status == 400 && Refusal::of(&answer).error == "klav_bad_request" {
+            let body = claim_body(package, None);
+            let answer = self
+                .request_noting("POST", "/_klav/claim", &body, CLAIM_TIMEOUT, sent)
+                .await?;
+            return bound_of(&answer);
+        }
         bound_of(&answer)
     }
 
@@ -387,6 +404,25 @@ fn bound_of(answer: &Answer) -> Result<Bound, Refusal> {
     } else {
         Err(Refusal::of(answer))
     }
+}
+
+/// The body of `POST /_klav/claim`, built in one zeroized buffer: the
+/// secret is never in a `String` or a JSON value (base64url needs no
+/// escaping). With `relay_idle_secs`, the forwarder's own idle limit
+/// (ADR 0058 §4).
+fn claim_body(package: &SandboxPackage, relay_idle_secs: Option<u64>) -> Zeroizing<Vec<u8>> {
+    let mut body = Zeroizing::new(Vec::with_capacity(192));
+    body.extend_from_slice(b"{\"sandbox_id\":\"");
+    body.extend_from_slice(package.sandbox_id.to_string().as_bytes());
+    body.extend_from_slice(b"\",\"secret\":\"");
+    base64url_into(package.secret.expose(), &mut body);
+    body.push(b'"');
+    if let Some(secs) = relay_idle_secs {
+        body.extend_from_slice(b",\"relay_idle_secs\":");
+        body.extend_from_slice(secs.to_string().as_bytes());
+    }
+    body.push(b'}');
+    body
 }
 
 /// Appends `bytes` as unpadded base64url, the proxy's text form of the
@@ -806,6 +842,110 @@ mod tests {
         assert_eq!(b64(b"foob"), "Zm9vYg");
         assert_eq!(b64(&[0xfb, 0xff]), "-_8");
         assert_eq!(b64(&[7u8; 32]).len(), 43);
+    }
+
+    fn package_for(pin: [u8; PIN_LEN], url: &str) -> SandboxPackage {
+        SandboxPackage {
+            sandbox_id: klav_core::ids::SandboxId::generate(),
+            secret: klav_core::crypto::sandbox::SandboxSecret::from_bytes(&[7; 32]),
+            expires_at_ms: 1,
+            proxy_pin: pin,
+            url: url.into(),
+        }
+    }
+
+    /// The claim says the forwarder's idle limit (ADR 0058 §4), or nothing
+    /// for a proxy from before; the rest is what it always was.
+    #[test]
+    fn the_claim_says_its_idle_limit() {
+        let package = package_for([0; PIN_LEN], "tls://127.0.0.1:1");
+        let secret = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+        let id = package.sandbox_id;
+        assert_eq!(
+            claim_body(&package, Some(CLAIM_RELAY_IDLE_SECS)).as_slice(),
+            format!(r#"{{"sandbox_id":"{id}","secret":"{secret}","relay_idle_secs":660}}"#)
+                .as_bytes()
+        );
+        assert_eq!(
+            claim_body(&package, None).as_slice(),
+            format!(r#"{{"sandbox_id":"{id}","secret":"{secret}"}}"#).as_bytes()
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&claim_body(&package, Some(660))).expect("json");
+        assert_eq!(json["relay_idle_secs"], 660);
+        assert_eq!(CLAIM_RELAY_IDLE_SECS, 660);
+    }
+
+    /// A proxy from before ADR 0058 reads the claim strictly and answers
+    /// `400 klav_bad_request` to `relay_idle_secs`: the forwarder claims
+    /// again without it, and the sandbox is claimed. Any other refusal is
+    /// not retried that way.
+    #[tokio::test]
+    async fn a_proxy_from_before_gets_the_claim_without_the_idle_limit() {
+        use klav_core::crypto::identity::IdentityKeyPair;
+        use tokio::io::AsyncReadExt;
+        let identity = IdentityKeyPair::generate();
+        let pin = klav_core::crypto::sandbox::proxy_pin(identity.public());
+        let server = crate::channel::server_config(TlsSigner::server(&identity)).expect("server");
+        let acceptor = tokio_rustls::TlsAcceptor::from(server);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let package = package_for(pin, &format!("tls://{addr}"));
+        let bound = format!(
+            r#"{{"sandbox_id":"{}","label":"chat","profiles":["p"],"expires_at":1}}"#,
+            package.sandbox_id
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&seen);
+        // Strict as a proxy from before: an unknown field is a bad request.
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    continue;
+                };
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.ends_with(b"}") {
+                    match tls.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&got).into_owned();
+                let body = text.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();
+                log.lock().expect("lock").push(body.clone());
+                let (status, answer) = if body.contains("relay_idle_secs") {
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"klav_bad_request","message":"not a claim"}"#.to_owned(),
+                    )
+                } else {
+                    ("200 OK", bound.clone())
+                };
+                let _ = tls
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                            answer.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            }
+        });
+        let proxy =
+            Proxy::new(&format!("tls://{addr}"), pin, TlsSigner::channel_key()).expect("proxy");
+        let claimed = proxy.claim(&package).await.expect("claimed");
+        assert_eq!(claimed.sandbox_id, package.sandbox_id.to_string());
+        let seen = seen.lock().expect("lock").clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].ends_with(r#","relay_idle_secs":660}"#),
+            "{}",
+            seen[0]
+        );
+        assert!(!seen[1].contains("relay_idle_secs"), "{}", seen[1]);
     }
 
     #[test]

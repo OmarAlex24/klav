@@ -137,6 +137,17 @@ Each commit appears twice, once for each of its two images (`join`, which the en
 
 Opening it beyond invited beta accounts, the price of that tier, and running both of its zones at once. Today one zone serves and the other is on standby.
 
+## Long answers and streams
+
+A model can think for minutes before its first word, and pause in the middle of a stream. Through the proxy, yours or Klav Cloud's:
+
+- **A stream stays open up to 60 minutes,** and is cut after 5 minutes in which the provider sends nothing.
+- **Silence keeps the connection alive.** While the provider is quiet, the proxy sends an empty comment line every 30 seconds, only between two events, never inside one. Clients of server-sent events ignore it, and every hop on the way sees traffic. It doesn't stretch the 5 minutes.
+- **More calls at once:** 12 per sandbox, so parallel subagents don't queue behind each other.
+- **Klav Cloud Sentinel holds up to 24 streams per account.** A call that asks for one more gets `429 klav_rate_limited` before Klav Cloud calls the provider, so it costs nothing, and no open stream is closed to make room.
+
+Update `klav-forward` in your sandbox templates. An older one still works, but through it the proxy never waits more than 200 seconds for a provider's answer, so it answers before that forwarder would cut the silent connection.
+
 ## WebSocket tunnels
 
 Some tools open a WebSocket tunnel to the provider, such as `northflank forward` to reach a database. Klav sends those through the sandbox's `HTTPS_PROXY`, so the proxy adds the token to the tunnel's handshake and the sandbox still holds none.

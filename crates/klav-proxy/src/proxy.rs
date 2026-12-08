@@ -16,7 +16,9 @@
 //! 2026-11-19, the MCP gate): the request timeout covers only its headers,
 //! it may stay open [`STREAM_MAX`] at most and [`STREAM_IDLE`] without a
 //! piece, its redactor emits through each line end, and it is cut when its
-//! sandbox ends or the person pauses the agents.
+//! sandbox ends or the person pauses the agents. While its provider is
+//! silent, a comment goes out between two events every [`SSE_KEEPALIVE`]
+//! (ADR 0058 §4, [`crate::sse_keepalive`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -39,23 +41,54 @@ use crate::net::RefusedAddress;
 use crate::profiles::{self, Profile, Profiles};
 use crate::rate::RateLimits;
 
-/// Largest request body the proxy forwards (it is read whole first).
-pub const DEFAULT_MAX_BODY: usize = 10 * 1024 * 1024;
+/// Largest request body the proxy forwards (it is read whole first): large
+/// prompts with images (ADR 0058 §4).
+pub const DEFAULT_MAX_BODY: usize = 32 * 1024 * 1024;
+/// Bytes of request bodies a self-hosted proxy holds in memory at once,
+/// over all its calls (ADR 0058 §4): [`MAX_IN_FLIGHT`] bodies of
+/// [`DEFAULT_MAX_BODY`] would be 1 GiB. Each piece of a body takes its
+/// bytes as it arrives and gives them back when its answer ends; a body
+/// that does not fit gets `503 klav_proxy_backlog`. Klav Cloud's proxy has
+/// the account's own budget instead ([`ProxyState::with_account_budget`]).
+pub const DEFAULT_BODY_BUFFER_BUDGET: usize = 128 * 1024 * 1024;
 /// Longest a call to the provider may take, answer included. For a stream
-/// (`text/event-stream`), only until its headers: then [`STREAM_MAX`].
+/// (`text/event-stream`), only until its headers: then [`STREAM_MAX`]. A
+/// profile may sign its own (`request_timeout_secs`, up to 600 s, ADR 0058
+/// §4); a sandbox's call waits less when its forwarder would cut the
+/// connection first ([`relay_cap`]).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest a stream (`text/event-stream`) may stay open, counted from when
-/// its redactor took the value (ADR 0036 §7, note of 2026-11-19). It never
-/// outlives its sandbox either.
-pub const STREAM_MAX: Duration = Duration::from_secs(15 * 60);
+/// its redactor took the value (ADR 0036 §7, note of 2026-11-19): as long
+/// as Klav Cloud's quota for a stream (ADR 0058 §4). It never outlives its
+/// sandbox either.
+pub const STREAM_MAX: Duration = Duration::from_secs(60 * 60);
 /// Longest a stream waits for the provider's next piece, and for the
-/// caller to take the previous one: [`BODY_IDLE`] for a stream.
-pub const STREAM_IDLE: Duration = Duration::from_secs(2 * 60);
+/// caller to take the previous one: [`BODY_IDLE`] for a stream. Only the
+/// provider's bytes count: a keepalive ([`SSE_KEEPALIVE`]) never does. A
+/// profile that signs a longer `request_timeout_secs` waits that long, up
+/// to [`MAX_STREAM_IDLE`] (a model may think for minutes mid-stream).
+pub const STREAM_IDLE: Duration = Duration::from_secs(5 * 60);
+/// The longest [`STREAM_IDLE`] a profile's `request_timeout_secs` may give
+/// its streams.
+pub const MAX_STREAM_IDLE: Duration = Duration::from_secs(10 * 60);
+/// How long a stream's caller may get nothing (its provider silent, or a
+/// line still held by the redactor) before a keepalive comment (`: \n\n`)
+/// goes out, and between two of them: only between two events
+/// ([`crate::sse_keepalive`], ADR 0058 §4).
+pub const SSE_KEEPALIVE: Duration = Duration::from_secs(30);
+/// Longest a call from a forwarder from before ADR 0058 (its claim says
+/// no `relay_idle_secs`) waits for its provider: that forwarder cuts a
+/// connection silent for 240 s, so the proxy answers first.
+pub const LEGACY_FORWARDER_TIMEOUT: Duration = Duration::from_secs(200);
+/// How much sooner than the idle limit its forwarder claimed with a
+/// sandbox's call stops waiting for its provider ([`relay_cap`]).
+pub const RELAY_HEADROOM: Duration = Duration::from_secs(30);
 /// Requests handled at once. Each may hold a request body of up to
-/// `--max-body` in memory, and a redactor with the value until its answer
-/// ends (the request timeout, or [`STREAM_MAX`] for a stream); one over
-/// the limit gets `429 klav_rate_limited`.
-pub const MAX_IN_FLIGHT: usize = 16;
+/// `--max-body` in memory (all of them together at most
+/// [`DEFAULT_BODY_BUFFER_BUDGET`]), and a redactor with the value until its
+/// answer ends (the request timeout, or [`STREAM_MAX`] for a stream); one
+/// over the limit gets `429 klav_rate_limited`.
+pub const MAX_IN_FLIGHT: usize = 32;
 /// Connections open at once on the local listener; one more waits until
 /// another closes.
 pub const MAX_CONNECTIONS: usize = 64;
@@ -67,8 +100,9 @@ pub const BODY_IDLE: Duration = Duration::from_secs(60);
 /// Calls a minute from one sandbox, over all its profiles (ADR 0036 §8).
 pub const SANDBOX_RATE_PER_MINUTE: u32 = 60;
 /// Of the [`MAX_IN_FLIGHT`] requests, how many one sandbox may hold at
-/// once: a sandbox never takes every slot.
-pub const SANDBOX_IN_FLIGHT: usize = 4;
+/// once: a sandbox never takes every slot, and its parallel subagents each
+/// get one (ADR 0058 §4).
+pub const SANDBOX_IN_FLIGHT: usize = 12;
 /// Longest the proxy waits for the caller's next piece of a request body.
 /// The whole body also has to arrive within the request timeout.
 pub const REQUEST_BODY_IDLE: Duration = Duration::from_secs(10);
@@ -170,8 +204,14 @@ pub struct ProxyState {
     pending: Mutex<HashMap<String, (ApprovalId, i64)>>,
     max_body: usize,
     request_timeout: Duration,
-    /// [`STREAM_MAX`] and [`STREAM_IDLE`] (tests shorten them).
+    /// [`STREAM_MAX`] and [`STREAM_IDLE`] (tests shorten them; Klav Cloud's
+    /// proxy has its quota's `sse_max`).
     stream_limits: std::sync::RwLock<(Duration, Duration)>,
+    /// [`SSE_KEEPALIVE`], in ms (tests shorten it).
+    sse_keepalive_ms: std::sync::atomic::AtomicU64,
+    /// Tests: another [`LEGACY_FORWARDER_TIMEOUT`].
+    #[cfg(test)]
+    legacy_forwarder_timeout: Mutex<Option<Duration>>,
     /// The calls in flight, to cut when their sandbox ends or the person
     /// pauses the agents.
     cuts: Arc<crate::cuts::Cuts>,
@@ -182,6 +222,10 @@ pub struct ProxyState {
     /// loopback listener is refused; the issuer API and the channel stay.
     no_local_calls: bool,
     in_flight: Arc<tokio::sync::Semaphore>,
+    /// The bytes of request bodies held at once
+    /// ([`DEFAULT_BODY_BUFFER_BUDGET`], or the account's on Klav Cloud's
+    /// proxy): each piece of a body takes its bytes as it arrives.
+    body_buffer: Arc<tokio::sync::Semaphore>,
     /// Each sandbox's own share of `in_flight` ([`SANDBOX_IN_FLIGHT`]).
     sandbox_in_flight: Mutex<HashMap<klav_core::ids::SandboxId, Arc<tokio::sync::Semaphore>>>,
     /// [`REQUEST_BODY_IDLE`], in ms (tests shorten it).
@@ -285,15 +329,15 @@ pub struct ProxyState {
 /// - **calls to providers at once:** [`ProxyState`]'s `in_flight` is sized
 ///   to it, and a call over it waits its turn for `queue_wait`, then gets
 ///   `503 klav_proxy_backlog`;
-/// - **bytes of request bodies held at once:** each piece of a body takes
-///   its bytes from `buffer` as it arrives, and a body that does not fit
-///   gets `503 klav_proxy_backlog`.
+/// - **bytes of request bodies held at once:** [`ProxyState`]'s
+///   `body_buffer` is sized to it: each piece of a body takes its bytes as
+///   it arrives, and a body that does not fit gets `503
+///   klav_proxy_backlog`.
 ///
 /// Both are taken only once the call is known to come from a sandbox bound
 /// to its key, and are given back when the call's answer ends, or when the
 /// caller goes away first.
 struct AccountBudget {
-    buffer: Arc<tokio::sync::Semaphore>,
     queue_wait: Duration,
 }
 
@@ -302,7 +346,7 @@ struct AccountBudget {
 pub(crate) enum BodyError {
     /// Over the body limit, whether it said its length or not.
     TooLarge,
-    /// The account's budget for bodies held at once is full.
+    /// The budget for bodies held at once is full.
     Budget,
     /// It stalled, broke, or took longer than the request may.
     Broken,
@@ -324,10 +368,16 @@ impl ProxyState {
             max_body: DEFAULT_MAX_BODY,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             stream_limits: std::sync::RwLock::new((STREAM_MAX, STREAM_IDLE)),
+            sse_keepalive_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(SSE_KEEPALIVE.as_millis()).unwrap_or(u64::MAX),
+            ),
+            #[cfg(test)]
+            legacy_forwarder_timeout: Mutex::new(None),
             cuts: Arc::new(crate::cuts::Cuts::default()),
             local_port,
             no_local_calls: false,
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
+            body_buffer: Arc::new(tokio::sync::Semaphore::new(DEFAULT_BODY_BUFFER_BUDGET)),
             sandbox_in_flight: Mutex::new(HashMap::new()),
             #[cfg(test)]
             access_gate: Mutex::new(None),
@@ -599,11 +649,116 @@ impl ProxyState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = (max, idle);
     }
 
-    fn stream_limits(&self) -> (Duration, Duration) {
+    /// Lets a stream stay open `max` at most instead of [`STREAM_MAX`]:
+    /// Klav Cloud's proxy gives its streams as long as its quota does
+    /// (`sse_max`, ADR 0058 §4), never less.
+    pub fn with_stream_max(self, max: Duration) -> Self {
+        {
+            let mut limits = self
+                .stream_limits
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            limits.0 = max;
+        }
+        self
+    }
+
+    pub(crate) fn stream_limits(&self) -> (Duration, Duration) {
         *self
             .stream_limits
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How long a stream's provider may be silent before a keepalive.
+    fn sse_keepalive(&self) -> Duration {
+        Duration::from_millis(
+            self.sse_keepalive_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Another [`SSE_KEEPALIVE`] (tests).
+    #[cfg(test)]
+    pub(crate) fn set_sse_keepalive(&self, every: Duration) {
+        self.sse_keepalive_ms.store(
+            u64::try_from(every.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Gives the profile `name` the `request_timeout_secs` a newer grant
+    /// would sign (tests).
+    #[cfg(test)]
+    pub(crate) fn set_profile_request_timeout(&self, name: &str, timeout: Option<Duration>) {
+        if let Some(p) = self
+            .profiles
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(name)
+        {
+            p.request_timeout = timeout;
+        }
+    }
+
+    /// Another [`LEGACY_FORWARDER_TIMEOUT`] (tests).
+    #[cfg(test)]
+    pub(crate) fn set_legacy_forwarder_timeout(&self, timeout: Duration) {
+        *self
+            .legacy_forwarder_timeout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(timeout);
+    }
+
+    /// How long `caller`'s call through `profile` waits for the provider's
+    /// answer headers (and for a whole answer that is not a stream): the
+    /// profile's signed `request_timeout_secs`, or the proxy's own; for a
+    /// sandbox, never longer than its forwarder keeps a silent connection
+    /// ([`relay_cap`], ADR 0058 §4).
+    pub(crate) fn request_timeout_for(&self, profile: &Profile, caller: &Caller) -> Duration {
+        let wanted = profile.request_timeout.unwrap_or(self.request_timeout);
+        match caller {
+            Caller::Local => wanted,
+            Caller::Sandbox { bound, .. } => {
+                #[cfg(test)]
+                if bound.relay_idle_secs.is_none()
+                    && let Some(legacy) = *self
+                        .legacy_forwarder_timeout
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                {
+                    return wanted.min(legacy);
+                }
+                wanted.min(relay_cap(bound.relay_idle_secs))
+            }
+        }
+    }
+
+    /// Whether a call to `path` (mode (a): `/<profile>/…`) goes to a
+    /// profile signed to wait longer than [`DEFAULT_REQUEST_TIMEOUT`] for
+    /// its provider (an LLM's or a bridge's, ADR 0058 §4): its answer is
+    /// most likely a long stream.
+    #[cfg_attr(not(feature = "enclave"), allow(dead_code))]
+    pub(crate) fn waits_long(&self, path: &str) -> bool {
+        split_profile(path).is_some_and(|(name, _)| {
+            self.profiles
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(name)
+                .and_then(|p| p.request_timeout)
+                .is_some_and(|t| t > DEFAULT_REQUEST_TIMEOUT)
+        })
+    }
+
+    /// How long a stream of `profile` waits for its provider's next piece:
+    /// [`STREAM_IDLE`], or the profile's signed `request_timeout_secs` when
+    /// that is longer, up to [`MAX_STREAM_IDLE`] (ADR 0058 §4).
+    fn stream_idle_for(&self, profile: &Profile) -> Duration {
+        let idle = self.stream_limits().1;
+        match profile.request_timeout {
+            Some(signed) if signed > STREAM_IDLE => idle.max(signed.min(MAX_STREAM_IDLE)),
+            _ => idle,
+        }
     }
 
     /// Cuts the calls in flight that a refusal of the server says are over:
@@ -931,34 +1086,46 @@ impl ProxyState {
         queue_wait: Duration,
     ) -> Self {
         self.in_flight = Arc::new(tokio::sync::Semaphore::new(calls.max(1)));
-        self.account_budget = Some(AccountBudget {
-            buffer: Arc::new(tokio::sync::Semaphore::new(
-                buffer_bytes.min(tokio::sync::Semaphore::MAX_PERMITS),
-            )),
-            queue_wait,
-        });
+        self.body_buffer = Arc::new(tokio::sync::Semaphore::new(
+            buffer_bytes.min(tokio::sync::Semaphore::MAX_PERMITS),
+        ));
+        self.account_budget = Some(AccountBudget { queue_wait });
         self
     }
 
-    /// The account's budget for request bodies, when there is one.
-    pub(crate) fn body_budget(&self) -> Option<&Arc<tokio::sync::Semaphore>> {
-        self.account_budget.as_ref().map(|b| &b.buffer)
+    /// Holds at most `bytes` of request bodies at once instead of
+    /// [`DEFAULT_BODY_BUFFER_BUDGET`] (tests).
+    #[cfg(test)]
+    pub(crate) fn with_body_buffer_budget(mut self, bytes: usize) -> Self {
+        self.body_buffer = Arc::new(tokio::sync::Semaphore::new(bytes));
+        self
     }
 
-    /// Bytes of the account's body budget not held now (tests).
-    #[cfg(all(test, feature = "enclave-testkit"))]
+    /// The budget for request bodies held at once.
+    pub(crate) fn body_budget(&self) -> Option<&Arc<tokio::sync::Semaphore>> {
+        Some(&self.body_buffer)
+    }
+
+    /// Bytes of the body budget not held now (tests).
+    #[cfg(test)]
     pub(crate) fn free_buffer(&self) -> usize {
-        self.body_budget().map_or(0, |b| b.available_permits())
+        self.body_buffer.available_permits()
     }
 
     /// What a body that was not read whole gets: Klav Cloud's proxy says
-    /// which limit; a self-hosted one answers as it always did.
+    /// which limit; a self-hosted one answers as it always did, and says
+    /// when its own budget for bodies is full.
     pub(crate) fn body_refusal(&self, e: BodyError) -> ProxyError {
-        match (e, self.account_budget.is_some()) {
+        let hosted = self.account_budget.is_some();
+        match (e, hosted) {
             (BodyError::TooLarge, true) => ProxyError::BodyTooLarge,
-            (BodyError::Budget, _) => ProxyError::Backlog {
+            (BodyError::Budget, true) => ProxyError::Backlog {
                 retry_after: 1,
                 why: crate::errors::Backlog::Memory,
+            },
+            (BodyError::Budget, false) => ProxyError::Backlog {
+                retry_after: 1,
+                why: crate::errors::Backlog::ProxyMemory,
             },
             _ => ProxyError::NotAllowed(NotAllowed::Malformed),
         }
@@ -1933,7 +2100,9 @@ pub(crate) async fn send_upstream(
     let upstream_method = Method::from_bytes(method.as_bytes())
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
     // The request timeout covers the headers here, and the body in
-    // [`respond`] unless the answer is a stream.
+    // [`respond`] unless the answer is a stream: the profile's, bounded by
+    // what the caller's forwarder keeps open (ADR 0058 §4).
+    let timeout = state.request_timeout_for(profile, caller);
     let request = state
         .client
         .request(upstream_method, url)
@@ -1946,18 +2115,34 @@ pub(crate) async fn send_upstream(
         biased;
         reason = cut.cut() => return Err(cut_error(reason)),
         () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
-        answer = tokio::time::timeout_at(started + state.request_timeout, request) => answer,
+        answer = tokio::time::timeout_at(started + timeout, request) => answer,
     };
     let res = match answer {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
         Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
     };
-    Ok(sent(state, profile, res, granted, permit, cut))
+    Ok(sent(state, profile, res, granted, permit, cut, timeout))
+}
+
+/// The longest a sandbox's call may wait for its provider before its
+/// forwarder would cut the silent connection (ADR 0058 §4, audit A12):
+/// [`RELAY_HEADROOM`] less than the idle limit the forwarder claimed with,
+/// or [`LEGACY_FORWARDER_TIMEOUT`] for one that said none (a forwarder from
+/// before, which cuts at 240 s). At least a second.
+pub(crate) fn relay_cap(relay_idle_secs: Option<u64>) -> Duration {
+    match relay_idle_secs {
+        None => LEGACY_FORWARDER_TIMEOUT,
+        Some(secs) => Duration::from_secs(secs)
+            .saturating_sub(RELAY_HEADROOM)
+            .max(Duration::from_secs(1)),
+    }
 }
 
 /// An upstream answer with what its body needs ([`respond`]): its
 /// redactor, its tally, and what the call holds until the body ends.
+/// `request_timeout` bounds an answer that is not a stream, counted from
+/// when the value came into memory.
 pub(crate) fn sent(
     state: &ProxyState,
     profile: &Profile,
@@ -1965,6 +2150,7 @@ pub(crate) fn sent(
     granted: Granted,
     permit: Slots,
     cut: crate::cuts::CutHandle,
+    request_timeout: Duration,
 ) -> Sent {
     let Granted {
         redactor,
@@ -1977,15 +2163,15 @@ pub(crate) fn sent(
         partial: 0,
         counts: Arc::clone(&state.counts),
     };
-    let (stream_max, stream_idle) = state.stream_limits();
     let held = Held {
         permit,
         cut,
         started,
         expiry,
-        request_timeout: state.request_timeout,
-        stream_max,
-        stream_idle,
+        request_timeout,
+        stream_max: state.stream_limits().0,
+        stream_idle: state.stream_idle_for(profile),
+        keepalive: state.sse_keepalive(),
     };
     Sent {
         res,
@@ -2022,6 +2208,8 @@ pub(crate) struct Held {
     request_timeout: Duration,
     stream_max: Duration,
     stream_idle: Duration,
+    /// [`SSE_KEEPALIVE`], for a stream.
+    keepalive: Duration,
 }
 
 /// How long an answer's body may take, and how it is cut.
@@ -2033,6 +2221,9 @@ pub(crate) struct BodyLimits {
     deadline: tokio::time::Instant,
     /// Cuts it when its sandbox ends or the person pauses the agents.
     cut: Option<crate::cuts::CutHandle>,
+    /// For a stream: how long the provider may be silent before a
+    /// keepalive goes out between two events ([`SSE_KEEPALIVE`]).
+    keepalive: Option<Duration>,
 }
 
 /// Whether the answer is a stream: `Content-Type: text/event-stream`, with
@@ -2644,18 +2835,20 @@ pub(crate) fn respond(
         Body::empty()
     } else {
         let stream = is_event_stream(res.headers());
-        let (redactor, idle, longest) = if stream {
+        let (redactor, idle, longest, keepalive) = if stream {
             // Each event goes out with the chunk that ends it (step M2).
             (
                 StreamRedactor::by_lines(redactor),
                 held.stream_idle,
                 held.stream_max,
+                Some(held.keepalive),
             )
         } else {
             (
                 StreamRedactor::new(redactor),
                 BODY_IDLE,
                 held.request_timeout,
+                None,
             )
         };
         let mut deadline = held.started + longest;
@@ -2666,6 +2859,7 @@ pub(crate) fn respond(
             idle,
             deadline,
             cut: Some(held.cut),
+            keepalive,
         };
         redacted_body(res, redactor, tally, held.permit, limits, transform)
     };
@@ -2679,7 +2873,11 @@ pub(crate) fn respond(
 /// waits at most `limits.idle` ([`BODY_IDLE`], or [`STREAM_IDLE`] for a
 /// stream) for the provider's next chunk and for the caller to take the
 /// last one, then cuts the answer and drops the redactor (which holds the
-/// value). It is also cut at `limits.deadline`, when its sandbox ends or
+/// value). With `limits.keepalive` (a stream), each time the caller got
+/// nothing for that long (the provider silent, or a line it sends in
+/// pieces still held), a keepalive comment goes out if what was sent so
+/// far ends between two events ([`crate::sse_keepalive`]): it never moves
+/// the wait for the provider. It is also cut at `limits.deadline`, when its sandbox ends or
 /// the person pauses the agents, and as soon as the proxy sees the caller
 /// went away (its slots come back then): through the channel, which takes
 /// a half-close, that is when a write to it fails. A body the redactor cannot hold, one that
@@ -2699,6 +2897,7 @@ fn redacted_body(
         idle,
         deadline,
         cut: mut cut_handle,
+        keepalive,
     } = limits;
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     // Set only once the last piece is in the channel: a channel that
@@ -2715,16 +2914,45 @@ fn redacted_body(
         let tx = tx;
         let until = tokio::time::sleep_until(deadline);
         tokio::pin!(until);
+        // A stream's bytes as they leave, after the redactor and the
+        // transform: where they stand between two events.
+        let mut events = keepalive.map(|every| (crate::sse_keepalive::Tracker::new(), every));
+        // A keepalive is due `every` after the caller last got bytes: a
+        // provider's piece the redactor or the transform holds (a line not
+        // ended yet) sends nothing, so it moves nothing here.
+        let mut next_keepalive = keepalive.map(|every| tokio::time::Instant::now() + every);
         loop {
+            // Only a piece from the provider starts this wait again: a
+            // keepalive never does, so a provider silent for `idle` ends
+            // the answer whatever went out meanwhile.
+            let silent_until = tokio::time::Instant::now() + idle;
             // `None`: cut (the deadline, the sandbox's end, a pause) or the
             // caller went away. The channel then closes without its last
             // piece, which the caller reads as a broken answer.
-            let got = tokio::select! {
-                biased;
-                _ = cut_or_never(&mut cut_handle) => None,
-                () = &mut until => None,
-                () = tx.closed() => None,
-                got = tokio::time::timeout(idle, res.chunk()) => Some(got),
+            let got = loop {
+                tokio::select! {
+                    biased;
+                    _ = cut_or_never(&mut cut_handle) => break None,
+                    () = &mut until => break None,
+                    () = tx.closed() => break None,
+                    got = tokio::time::timeout_at(silent_until, res.chunk()) => break Some(got),
+                    () = sleep_until_or_never(next_keepalive) => {
+                        let Some((events, every)) = events.as_mut() else {
+                            break None;
+                        };
+                        next_keepalive = Some(tokio::time::Instant::now() + *every);
+                        if events.state() != crate::sse_keepalive::State::AtBoundary {
+                            continue;
+                        }
+                        // A caller that has not taken the last piece yet
+                        // has bytes to read: no keepalive then.
+                        match tx.try_send(Ok(Bytes::from_static(crate::sse_keepalive::KEEPALIVE))) {
+                            Ok(()) => events.push(crate::sse_keepalive::KEEPALIVE),
+                            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break None,
+                        }
+                    }
+                }
             };
             let piece = match got {
                 None => Err(None),
@@ -2768,7 +2996,13 @@ fn redacted_body(
             let (piece, end) = match piece {
                 // Nothing to emit yet (a line not ended, a held tail).
                 Ok(bytes) if bytes.is_empty() => continue,
-                Ok(bytes) => (Ok(bytes), false),
+                Ok(bytes) => {
+                    if let Some((events, every)) = events.as_mut() {
+                        events.push(&bytes);
+                        next_keepalive = Some(tokio::time::Instant::now() + *every);
+                    }
+                    (Ok(bytes), false)
+                }
                 Err(Some(e)) => (Err(e), true),
                 Err(None) => {
                     tally.count += redactor.replaced() as u64;
@@ -3182,6 +3416,7 @@ pub(crate) mod tests {
             idle,
             deadline: tokio::time::Instant::now() + Duration::from_secs(3600),
             cut: None,
+            keepalive: None,
         };
         body_with(res, StreamRedactor::new(Redactor::new([SECRET])), limits)
     }
@@ -3234,6 +3469,7 @@ pub(crate) mod tests {
             idle: Duration::from_secs(5),
             deadline: tokio::time::Instant::now() + deadline,
             cut,
+            keepalive: None,
         }
     }
 
@@ -3301,6 +3537,332 @@ pub(crate) mod tests {
             next_piece(&mut body, Duration::from_secs(5)).await,
             Some(Err(()))
         );
+    }
+
+    /// A stream's limits with a keepalive every [`TICK`] and `idle`.
+    fn keepalive_limits(idle: Duration) -> BodyLimits {
+        BodyLimits {
+            idle,
+            deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+            cut: None,
+            keepalive: Some(TICK),
+        }
+    }
+
+    /// The keepalive interval of these tests.
+    const TICK: Duration = Duration::from_millis(80);
+    /// Several keepalive intervals.
+    const PAUSE: Duration = Duration::from_millis(500);
+    const KEEPALIVE: &[u8] = crate::sse_keepalive::KEEPALIVE;
+
+    /// What `body` sends during `wait`: its bytes, and whether it broke.
+    async fn sent_during(body: &mut Body, wait: Duration) -> (Vec<u8>, bool) {
+        use http_body_util::BodyExt;
+        let until = tokio::time::Instant::now() + wait;
+        let mut out = Vec::new();
+        loop {
+            match tokio::time::timeout_at(until, body.frame()).await {
+                Err(_) | Ok(None) => return (out, false),
+                Ok(Some(Err(_))) => return (out, true),
+                Ok(Some(Ok(frame))) => {
+                    out.extend_from_slice(&frame.into_data().unwrap_or_default());
+                }
+            }
+        }
+    }
+
+    /// `bytes` without its leading keepalives, and how many there were.
+    fn after_keepalives(mut bytes: &[u8]) -> (&[u8], usize) {
+        let mut n = 0;
+        while let Some(rest) = bytes.strip_prefix(KEEPALIVE) {
+            bytes = rest;
+            n += 1;
+        }
+        (bytes, n)
+    }
+
+    /// The events a WHATWG event stream parser dispatches from `bytes`:
+    /// `(type, data)` for each, comments left out. Line ends are CR LF, LF
+    /// or CR; an event ends at an empty line.
+    pub(crate) fn sse_events(bytes: &[u8]) -> Vec<(String, String)> {
+        let mut lines = Vec::new();
+        let mut line = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\r' | b'\n' => {
+                    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                    }
+                    lines.push(std::mem::take(&mut line));
+                }
+                b => line.push(b),
+            }
+            i += 1;
+        }
+        let (mut events, mut kind, mut data) = (Vec::new(), String::new(), String::new());
+        for line in lines {
+            let line = String::from_utf8(line).expect("utf-8");
+            if line.is_empty() {
+                if !data.is_empty() {
+                    data.pop();
+                    events.push((std::mem::take(&mut kind), std::mem::take(&mut data)));
+                }
+                kind.clear();
+                continue;
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (name, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match name {
+                "data" => {
+                    data.push_str(value);
+                    data.push('\n');
+                }
+                "event" => kind = value.to_owned(),
+                _ => {}
+            }
+        }
+        events
+    }
+
+    /// ADR 0058 §4 (T340): a silent provider's stream gets `: \n\n` only
+    /// between two events: before the first byte, and after an event ended
+    /// in any line end (LF, CR LF split over two chunks, CR); never after a
+    /// field line whose event is still open. The value is redacted as
+    /// before, and what the caller reads parses to the provider's events.
+    #[tokio::test]
+    async fn a_silent_stream_gets_keepalives_only_between_events() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let mut all = Vec::new();
+        let mut step = async |send: &'static [u8]| {
+            if !send.is_empty() {
+                feed.send(send).expect("feed");
+            }
+            let (got, broken) = sent_during(&mut body, PAUSE).await;
+            assert!(!broken);
+            all.extend_from_slice(&got);
+            got
+        };
+        // Before the first byte.
+        let got = step(b"").await;
+        let (rest, n) = after_keepalives(&got);
+        assert!(rest.is_empty() && n >= 2, "{got:?}");
+        // An event's first line, then silence: nothing more.
+        assert_eq!(step(b"event: message\n").await, b"event: message\n");
+        // Its data, with the value: redacted, then keepalives.
+        let got = step(b"data: {\"t\":\"secret-value-0123456789\"}\n\n").await;
+        let line = format!("data: {{\"t\":\"{}\"}}\n\n", klav_sdk::actions::REDACTED);
+        let (rest, n) = after_keepalives(got.strip_prefix(line.as_bytes()).expect("the event"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        // CR LF, its empty line in the next chunk: none in between.
+        assert_eq!(step(b"data: two\r\n").await, b"data: two\r\n");
+        let got = step(b"\r\n").await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"\r\n").expect("the end"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        // A lone CR whose LF comes in the next chunk is still in the event.
+        assert_eq!(step(b"data: three\r").await, b"data: three\r");
+        let got = step(b"\n\r\n").await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"\n\r\n").expect("the end"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        // CR line ends.
+        let got = step(b"data: four\r\r").await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"data: four\r\r").expect("event"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        drop(feed);
+        let (got, broken) = sent_during(&mut body, PAUSE).await;
+        assert!(!broken, "a clean end");
+        all.extend_from_slice(&got);
+        assert!(!String::from_utf8_lossy(&all).contains(SECRET));
+        let redacted = format!("{{\"t\":\"{}\"}}", klav_sdk::actions::REDACTED);
+        assert_eq!(
+            sse_events(&all),
+            vec![
+                ("message".to_owned(), redacted),
+                (String::new(), "two".to_owned()),
+                (String::new(), "three".to_owned()),
+                (String::new(), "four".to_owned()),
+            ]
+        );
+    }
+
+    /// Without a value to redact (a profile with no credential: every byte
+    /// goes out as it comes), a line cut midway gets no keepalive either:
+    /// the tracker reads what left, not the provider's chunks.
+    #[tokio::test]
+    async fn a_stream_with_nothing_to_redact_gets_no_keepalive_mid_line() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::new(std::iter::empty::<&str>()));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        assert!(after_keepalives(&got).1 >= 2, "before the first byte");
+        feed.send(b"data: par").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        assert_eq!(got, b"data: par", "mid-line: none");
+        feed.send(b"tial\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        assert_eq!(got, b"tial\n", "mid-event: none");
+        feed.send(b"\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"\n").expect("the end"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+    }
+
+    /// A provider that sends a long line in small pieces, which the
+    /// redactor holds until its end, still leaves the caller with nothing:
+    /// keepalives go out (the caller's bytes end between two events), and
+    /// the line then arrives whole after them.
+    #[tokio::test]
+    async fn a_held_line_arriving_in_pieces_still_gets_keepalives() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        feed.send(b"data: one\n\n").expect("feed");
+        let (got, _) = sent_during(&mut body, Duration::from_millis(40)).await;
+        assert_eq!(got, b"data: one\n\n");
+        let begun = std::time::Instant::now();
+        feed.send(b"data: lo").expect("feed");
+        let mut got = Vec::new();
+        while begun.elapsed() < PAUSE {
+            // A piece every half keepalive: the provider is never silent
+            // for a whole one.
+            feed.send(b"o").expect("feed");
+            got.extend(sent_during(&mut body, TICK / 2).await.0);
+        }
+        let (rest, n) = after_keepalives(&got);
+        assert!(rest.is_empty() && n >= 2, "{got:?}");
+        feed.send(b"ng\n\n").expect("feed");
+        let (got, _) = sent_during(&mut body, Duration::from_millis(40)).await;
+        assert!(
+            got.starts_with(b"data: loo") && got.ends_with(b"ng\n\n"),
+            "{got:?}"
+        );
+    }
+
+    /// An MCP profile's transform emits whole events only: while the
+    /// provider pauses inside an event, the caller has seen none of it, so
+    /// a keepalive may go; the event then arrives whole.
+    #[tokio::test]
+    async fn after_a_transform_keepalives_follow_what_it_emits() {
+        struct WholeEvents(crate::mcp::sse::Reader);
+        impl BodyTransform for WholeEvents {
+            fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, ()> {
+                let events = self.0.push(bytes).map_err(|_| ())?;
+                Ok(events.iter().flat_map(|e| e.to_bytes()).collect())
+            }
+            fn finish(&mut self) -> Result<Vec<u8>, ()> {
+                Ok(Vec::new())
+            }
+        }
+        let (feed, res) = live_upstream();
+        let tally = Tally {
+            profile: "p".into(),
+            count: 0,
+            partial: 0,
+            counts: Arc::new(crate::counts::Counts::in_memory()),
+        };
+        let mut body = redacted_body(
+            res,
+            StreamRedactor::by_lines(Redactor::whole_values([SECRET])),
+            tally,
+            Slots::single(),
+            keepalive_limits(Duration::from_secs(30)),
+            Some(Box::new(WholeEvents(crate::mcp::sse::Reader::default()))),
+        );
+        feed.send(b"event: message\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(&got);
+        assert!(rest.is_empty() && n >= 2, "the event is held: {got:?}");
+        feed.send(b"data: {\"jsonrpc\":\"2.0\"}\n\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(
+            got.strip_prefix(&b"event: message\ndata: {\"jsonrpc\":\"2.0\"}\n\n"[..])
+                .expect("the whole event"),
+        );
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+    }
+
+    /// A keepalive never moves the wait for the provider: a provider silent
+    /// for good is cut at the idle limit, with an error, after the
+    /// keepalives that went out meanwhile.
+    #[tokio::test]
+    async fn keepalives_never_keep_a_silent_provider_alive() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let idle = Duration::from_millis(600);
+        let mut body = body_with(res, redactor, keepalive_limits(idle));
+        feed.send(b"data: one\n\n").expect("feed");
+        let begun = std::time::Instant::now();
+        let (got, broken) = sent_during(&mut body, Duration::from_secs(5)).await;
+        assert!(broken, "cut, never a clean end");
+        let elapsed = begun.elapsed();
+        assert!(
+            elapsed >= idle && elapsed < Duration::from_secs(2),
+            "{elapsed:?}"
+        );
+        let (rest, n) = after_keepalives(got.strip_prefix(b"data: one\n\n").expect("event"));
+        assert!(rest.is_empty() && n >= 3, "{got:?}");
+        drop(feed);
+    }
+
+    /// A sandbox's call waits for its provider as long as its profile
+    /// signed, but never longer than its forwarder keeps a silent
+    /// connection: 200 s for one from before ADR 0058, 30 s less than the
+    /// idle limit a newer one claimed with (audit A12).
+    #[test]
+    fn a_forwarder_from_before_bounds_a_sandboxs_wait() {
+        assert_eq!(relay_cap(None), Duration::from_secs(200));
+        assert_eq!(relay_cap(Some(660)), Duration::from_secs(630));
+        assert_eq!(relay_cap(Some(240)), Duration::from_secs(210));
+        assert_eq!(relay_cap(Some(10)), Duration::from_secs(1));
+        assert_eq!(
+            relay_cap(Some(klav_forward::forward::CLAIM_RELAY_IDLE_SECS)),
+            Duration::from_secs(630)
+        );
+        assert!(relay_cap(Some(u64::MAX)) >= Duration::from_secs(600));
+    }
+
+    /// ADR 0058 §4: the limits it raised.
+    #[test]
+    fn the_streaming_limits_are_those_of_adr_0058() {
+        assert_eq!(STREAM_MAX, Duration::from_secs(60 * 60));
+        assert_eq!(STREAM_IDLE, Duration::from_secs(300));
+        assert_eq!(MAX_STREAM_IDLE, Duration::from_secs(600));
+        assert_eq!(SSE_KEEPALIVE, Duration::from_secs(30));
+        assert_eq!(SANDBOX_IN_FLIGHT, 12);
+        assert_eq!(MAX_IN_FLIGHT, 32);
+        assert_eq!(DEFAULT_MAX_BODY, 32 * 1024 * 1024);
+        assert_eq!(DEFAULT_BODY_BUFFER_BUDGET, 128 * 1024 * 1024);
+        assert_eq!(klav_forward::forward::RELAY_IDLE, Duration::from_secs(660));
+    }
+
+    /// The self-hosted budget for bodies held at once (ADR 0058 §4): a
+    /// body that would go over it is refused as it arrives, before it is
+    /// held whole, and what a refused or finished body took comes back.
+    #[tokio::test]
+    async fn bodies_held_at_once_stay_within_the_budget() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(1000));
+        let body = |n: usize, pieces: usize| {
+            let piece = Bytes::from(vec![b'x'; n / pieces]);
+            Body::from_stream(futures_util::stream::iter(
+                (0..pieces).map(move |_| Ok::<_, std::io::Error>(piece.clone())),
+            ))
+        };
+        let read = |b: Body| read_body(b, 4096, SHORT, Duration::from_secs(5), Some(&budget));
+        let (first, held) = read(body(600, 3)).await.expect("within the budget");
+        assert_eq!(first.len(), 600);
+        assert_eq!(budget.available_permits(), 400);
+        // A second body over what is left: refused midway, its bytes back.
+        assert_eq!(read(body(600, 3)).await.err(), Some(BodyError::Budget));
+        assert_eq!(budget.available_permits(), 400);
+        let (_, small) = read(body(400, 2)).await.expect("what is left");
+        assert_eq!(budget.available_permits(), 0);
+        drop((held, small));
+        assert_eq!(budget.available_permits(), 1000);
     }
 
     /// The deadline cuts a stream that is still sending, with an error.
@@ -3371,6 +3933,7 @@ pub(crate) mod tests {
             idle: Duration::from_secs(600),
             deadline: tokio::time::Instant::now() + Duration::from_secs(600),
             cut: Some(cuts.register(None)),
+            keepalive: None,
         };
         let body = body_with(res, redactor, limits);
         drop(body);
@@ -3474,6 +4037,7 @@ pub(crate) mod tests {
             rate_per_minute: 60,
             mcp: None,
             tunnel: None,
+            request_timeout: None,
         };
         // A sandbox never reuses another's (or this machine's) approval.
         let one = klav_core::ids::SandboxId::generate();

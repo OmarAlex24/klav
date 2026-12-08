@@ -84,13 +84,17 @@ pub enum ProxyError {
     },
 }
 
-/// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3).
+/// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3),
+/// or the self-hosted proxy's own budget for bodies (ADR 0058 §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backlog {
     /// Calls to providers at once: the call waited its turn and none came.
     Calls,
     /// Bytes of request bodies held in memory at once.
     Memory,
+    /// A self-hosted proxy's bytes of request bodies held in memory at
+    /// once, over all its calls.
+    ProxyMemory,
 }
 
 /// What the key of an ended sandbox is told: why it ended, in fixed words
@@ -423,6 +427,12 @@ impl ProxyError {
             } => {
                 "Klav Cloud's proxy is already holding as much request data for this account as it holds at once."
             }
+            Self::Backlog {
+                why: Backlog::ProxyMemory,
+                ..
+            } => {
+                "Klav's credential proxy is already holding as much request data as it holds at once."
+            }
             Self::PathRefused(_) | Self::SandboxEnded(_) | Self::McpRefused(_) => {
                 unreachable!("handled above")
             }
@@ -535,13 +545,18 @@ mod tests {
                 retry_after: 1,
                 why: Backlog::Memory,
             },
+            ProxyError::Backlog {
+                retry_after: 1,
+                why: Backlog::ProxyMemory,
+            },
             ProxyError::Misdirected,
             ProxyError::TunnelsFull,
             ProxyError::NotAllowed(NotAllowed::TunnelOnly),
             ProxyError::UpstreamBlocked(Blocked::Handshake),
         ];
         let statuses = [
-            503, 423, 403, 403, 409, 403, 429, 502, 401, 401, 413, 503, 503, 421, 429, 403, 502,
+            503, 423, 403, 403, 409, 403, 429, 502, 401, 401, 413, 503, 503, 503, 421, 429, 403,
+            502,
         ];
         for (e, status) in all.into_iter().zip(statuses) {
             let code = e.code();

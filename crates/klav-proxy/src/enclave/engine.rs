@@ -508,6 +508,10 @@ impl Enclave {
                 .with_channel_name(account.name.clone())
                 .with_sandboxes(sandboxes)
                 .with_max_body(limits.max_body)
+                // A stream lives as long as the account's quota lets it
+                // (ADR 0058 §4): the state's own cap would otherwise end it
+                // sooner, silently.
+                .with_stream_max(limits.sse_max)
                 .with_account_live_cap(limits.live_sandboxes)
                 .with_account_budget(
                     limits.upstream_calls,
@@ -538,7 +542,7 @@ impl Enclave {
         let routes = crate::channel::router(Arc::clone(&state))
             .merge(crate::sandboxes::channel_router(Arc::clone(&state)))
             .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&account.quotas),
+                quota::Gate::new(Arc::clone(&account.quotas)).with_state(Arc::clone(&state)),
                 quota::enforce,
             ));
         let mut tasks = Vec::new();

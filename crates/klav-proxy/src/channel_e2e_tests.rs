@@ -84,11 +84,21 @@ pub(crate) async fn serve_configured(
         tokio::task::JoinHandle<Result<(), String>>,
     ),
 ) {
-    serve_layered(proxy, clock, store, client, limits, extra, configure, |r| r).await
+    serve_layered(
+        proxy,
+        clock,
+        store,
+        client,
+        limits,
+        extra,
+        configure,
+        |r, _| r,
+    )
+    .await
 }
 
 /// [`serve_configured`], with the channel's routes wrapped by `layer` (the
-/// enclave's quota middleware, say).
+/// enclave's quota middleware, say), which may read the state.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_layered(
     proxy: Agent,
@@ -98,7 +108,7 @@ pub(crate) async fn serve_layered(
     limits: ChannelLimits,
     extra: Option<axum::Router>,
     configure: impl FnOnce(ProxyState) -> ProxyState,
-    layer: impl FnOnce(axum::Router) -> axum::Router,
+    layer: impl FnOnce(axum::Router, &Arc<ProxyState>) -> axum::Router,
 ) -> (
     Arc<ProxyState>,
     u16,
@@ -144,7 +154,7 @@ pub(crate) async fn serve_layered(
     if let Some(extra) = extra {
         routes = extra.merge(routes);
     }
-    let routes = layer(routes);
+    let routes = layer(routes, &state);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = tokio::spawn(crate::channel::serve_routes(
         channel,
@@ -1712,6 +1722,16 @@ async fn calls_configured(
     rate_per_minute: u32,
     configure: impl FnOnce(ProxyState) -> ProxyState,
 ) -> Calls {
+    calls_layered(limits, rate_per_minute, configure, |r, _| r).await
+}
+
+/// [`calls_configured`], with the channel's routes wrapped by `layer`.
+async fn calls_layered(
+    limits: ChannelLimits,
+    rate_per_minute: u32,
+    configure: impl FnOnce(ProxyState) -> ProxyState,
+    layer: impl FnOnce(axum::Router, &Arc<ProxyState>) -> axum::Router,
+) -> Calls {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
     let upstream = crate::e2e_tests::Upstream::start().await;
@@ -1724,7 +1744,7 @@ async fn calls_configured(
     spec.ask_methods = vec!["DELETE".into()];
     let (ana, proxy, mut t3) = setup_with(&server, &dir, spec).await;
     let clock = Arc::new(Manual(AtomicI64::new(real_now())));
-    let (state, port, addr, _) = serve_configured(
+    let (state, port, addr, _) = serve_layered(
         proxy,
         Arc::clone(&clock),
         Sandboxes::path_in(
@@ -1735,6 +1755,7 @@ async fn calls_configured(
         limits,
         None,
         configure,
+        layer,
     )
     .await;
     let started = issuer_api::start(&mut t3, port, &request("chat-1", &["northflank"]))
@@ -2293,6 +2314,7 @@ async fn a_call_authorised_for_one_sandbox_never_runs_as_another() {
             sandbox_id: other.sandbox_id,
             channel_key_sha256: first,
             logged: true,
+            relay_idle_secs: None,
         });
         store
             .sandboxes
@@ -2821,4 +2843,375 @@ async fn a_stream_has_its_own_limits() {
     assert!(res.bytes().await.is_err(), "cut when it went quiet");
     assert!(begun.elapsed() < 2 * SECOND, "{:?}", begun.elapsed());
     slots_back(&c).await;
+}
+
+/// A forwarder as `klav-forward up` runs it (its own claim, which says its
+/// idle limit, ADR 0058 §4) for a new sandbox of `c`'s issuer, relaying a
+/// local port it returns.
+async fn current_forwarder(c: &mut Calls, label: &str) -> (SandboxPackage, u16) {
+    let started = issuer_api::start(&mut c.t3, c.port, &request(label, &["northflank"]))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    let proxy = klav_forward::forward::Proxy::new(
+        &format!("tls://{}", c.addr),
+        package.proxy_pin,
+        TlsSigner::channel_key(),
+    )
+    .expect("proxy");
+    proxy.claim(&package).await.expect("claimed");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(klav_forward::forward::serve(listener, Arc::new(proxy)));
+    (package, port)
+}
+
+/// ADR 0058 §4 (audit A12): a profile's signed `request_timeout_secs` lets
+/// a call wait for a provider slower than the proxy's own timeout, from
+/// this machine and from a forwarder that claimed with its idle limit
+/// (kept with its key). A forwarder from before, whose claim says none, is
+/// held to 200 s (here 2 s): its relay would cut a longer silence, so the
+/// proxy answers first. Without a signed timeout, the proxy's own holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_timeout_waits_and_an_older_forwarder_is_held_shorter() {
+    // The provider's headers come after 5 s (`/v1/very-slow`); the proxy's
+    // own timeout is 1 s.
+    let mut c = calls_configured(ChannelLimits::default(), 1000, |s| {
+        s.with_request_timeout(SECOND)
+    })
+    .await;
+    c.state
+        .set_profile_request_timeout("northflank", Some(8 * SECOND));
+    c.state.set_legacy_forwarder_timeout(2 * SECOND);
+    let local = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}/northflank/v1/very-slow",
+            c.port
+        ))
+        .send()
+        .await
+        .expect("local");
+    assert_eq!(local.status(), 200);
+    assert_eq!(local.text().await.expect("body"), "slow");
+
+    // `calls` claimed with the claim of a forwarder from before.
+    let mut older = Raw::with(&c.key, c.addr).await;
+    older
+        .send(b"GET /northflank/v1/very-slow HTTP/1.1\r\nhost: 127.0.0.1:8790\r\n\r\n")
+        .await
+        .expect("send");
+    let begun = std::time::Instant::now();
+    let (status, body) = older.answer(10 * SECOND).await.expect("an answer");
+    let waited = begun.elapsed();
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("klav_upstream_blocked"), "{body}");
+    assert!(
+        waited >= 2 * SECOND && waited < 4 * SECOND,
+        "held to the older forwarder's bound: {waited:?}"
+    );
+
+    // A current forwarder: its claim said 660 s, and the proxy kept it.
+    let (current, relay) = current_forwarder(&mut c, "chat-2").await;
+    {
+        let store = c.state.sandboxes().store.lock().await;
+        let said = |sandbox| {
+            store
+                .channels
+                .iter()
+                .find(|ch| ch.sandbox_id == sandbox)
+                .map(|ch| ch.relay_idle_secs)
+        };
+        assert_eq!(said(current.sandbox_id), Some(Some(660)));
+        assert_eq!(said(c.package.sandbox_id), Some(None));
+    }
+    let through = |path: &'static str| {
+        reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{relay}/northflank{path}"))
+            .header("authorization", "Bearer klav-placeholder")
+            .send()
+    };
+    let res = through("/v1/very-slow").await.expect("relayed");
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.text().await.expect("body"), "slow");
+
+    // Without a signed timeout: the proxy's own 1 s, for any caller.
+    c.state.set_profile_request_timeout("northflank", None);
+    let res = through("/v1/very-slow").await.expect("relayed");
+    assert_eq!(res.status(), 502);
+    slots_back(&c).await;
+}
+
+/// ADR 0058 §4 (T340), end to end: a provider's silent stream gets `: \n\n`
+/// between events, from this machine and through a current forwarder; never
+/// inside an event, the value still redacted, and the events the caller
+/// parses are the provider's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_stream_gets_keepalives_between_events_end_to_end() {
+    let mut c = calls(ChannelLimits::default()).await;
+    c.state
+        .set_sse_keepalive(std::time::Duration::from_millis(200));
+    let (_, relay) = current_forwarder(&mut c, "chat-2").await;
+    for base in [
+        format!("http://127.0.0.1:{}", c.port),
+        format!("http://127.0.0.1:{relay}"),
+    ] {
+        let res = reqwest::Client::new()
+            .get(format!("{base}/northflank/v1/sse-pauses"))
+            .header("authorization", "Bearer klav-placeholder")
+            .send()
+            .await
+            .expect("stream");
+        assert_eq!(res.status(), 200, "{base}");
+        let body = res.bytes().await.expect("a clean end");
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("token-0123456789"), "{text}");
+        assert!(
+            text.starts_with(": \n\n"),
+            "before the first byte: {text:?}"
+        );
+        let redacted = format!(
+            "event: message\ndata: {{\"seen\":\"{}\"}}\n\n: \n\n",
+            klav_sdk::actions::REDACTED
+        );
+        for whole in [
+            redacted.as_str(),
+            "\n\n: \n\ndata: two\r\n\r\n: \n\n",
+            "data: three\r\r: \n\n",
+        ] {
+            assert!(text.contains(whole), "{whole:?} in {text:?}");
+        }
+        assert_eq!(
+            crate::proxy::tests::sse_events(&body),
+            vec![
+                (
+                    "message".to_owned(),
+                    format!("{{\"seen\":\"{}\"}}", klav_sdk::actions::REDACTED)
+                ),
+                (String::new(), "two".to_owned()),
+                (String::new(), "three".to_owned()),
+            ],
+            "{text:?}"
+        );
+    }
+    slots_back(&c).await;
+}
+
+/// ADR 0058 §4: the keepalives never keep a silent provider's stream open:
+/// it is cut at the stream's idle limit, with an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn keepalives_never_move_the_streams_idle_limit() {
+    let c = calls(ChannelLimits::default()).await;
+    c.state
+        .set_sse_keepalive(std::time::Duration::from_millis(150));
+    c.state.set_stream_limits(
+        crate::proxy::STREAM_MAX,
+        std::time::Duration::from_millis(1200),
+    );
+    // One event, then 5 s of silence.
+    let mut res = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}/northflank/v1/sse-quiet",
+            c.port
+        ))
+        .send()
+        .await
+        .expect("stream");
+    let begun = std::time::Instant::now();
+    let mut got = Vec::new();
+    let broke = loop {
+        match res.chunk().await {
+            Ok(Some(piece)) => got.extend_from_slice(&piece),
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
+    let waited = begun.elapsed();
+    assert!(broke, "cut, never a clean end");
+    assert!(waited < 3 * SECOND, "{waited:?}");
+    let rest = got.strip_prefix(b"data: hello\n\n").expect("the event");
+    assert!(
+        rest.len() >= 3 * 4 && rest.chunks(4).all(|k| k == b": \n\n"),
+        "{:?}",
+        String::from_utf8_lossy(&got)
+    );
+    slots_back(&c).await;
+}
+
+/// ADR 0058 §4 (audit A17): a self-hosted proxy holds at most its budget
+/// of request bodies at once: one that would go over it is refused with
+/// `503 klav_proxy_backlog` as it arrives, while another is held; what
+/// they held comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_self_hosted_proxy_holds_bodies_within_its_budget() {
+    const BUDGET: usize = 64 * 1024;
+    let c = calls_configured(ChannelLimits::default(), 1000, |s| {
+        s.with_body_buffer_budget(BUDGET)
+    })
+    .await;
+    let url = format!("http://127.0.0.1:{}/northflank/v1/upload", c.port);
+    // 40 KiB, its second half 1.5 s after its first.
+    let port = c.port;
+    let first = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        let head = format!(
+            "POST /northflank/v1/upload HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            40 * 1024
+        );
+        s.write_all(head.as_bytes()).await.expect("head");
+        s.write_all(&[b'a'; 20 * 1024]).await.expect("first half");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        s.write_all(&[b'a'; 20 * 1024]).await.expect("second half");
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).await.expect("answer");
+        String::from_utf8_lossy(&answer).into_owned()
+    });
+    let begun = std::time::Instant::now();
+    while c.state.free_buffer() > BUDGET - 20 * 1024 && begun.elapsed() < 3 * SECOND {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(c.state.free_buffer(), BUDGET - 20 * 1024, "its first half");
+    // 50 KiB more would hold 70 KiB: refused.
+    let res = reqwest::Client::new()
+        .post(&url)
+        .body(vec![b'b'; 50 * 1024])
+        .send()
+        .await
+        .expect("an answer");
+    assert_eq!(res.status(), 503);
+    assert_eq!(
+        res.headers()
+            .get("klav-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("klav_proxy_backlog")
+    );
+    let refusal: serde_json::Value = res.json().await.expect("json");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("holding as much request data")),
+        "{refusal}"
+    );
+    // 20 KiB fits next to the first.
+    let res = reqwest::Client::new()
+        .post(&url)
+        .body(vec![b'c'; 20 * 1024])
+        .send()
+        .await
+        .expect("an answer");
+    assert_eq!(res.status(), 200);
+    let first = first.await.expect("task");
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    slots_back(&c).await;
+    assert_eq!(c.state.free_buffer(), BUDGET, "every byte came back");
+}
+
+/// ADR 0058 §4 (audit A16): Klav Cloud's quota admits a stream before its
+/// provider is called. With both slots taken, a third call that accepts a
+/// stream is refused with `429 klav_rate_limited` without reaching the
+/// provider, and the two open streams go on. A call that accepts a stream
+/// but gets an answer that is not one gives its slot back at its headers;
+/// an unasked stream over the cap is refused too.
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_are_admitted_before_the_provider_is_called() {
+    use crate::enclave::QuotaLimits;
+    use crate::enclave::quota::{Gate, Quotas, enforce};
+    let quotas = Arc::new(Quotas::new(QuotaLimits {
+        sse_streams: 2,
+        ..QuotaLimits::default()
+    }));
+    let gate = Arc::clone(&quotas);
+    let mut c = calls_layered(
+        ChannelLimits::default(),
+        1000,
+        |s| s,
+        move |routes, state| {
+            routes.layer(axum::middleware::from_fn_with_state(
+                Gate::new(gate).with_state(Arc::clone(state)),
+                enforce,
+            ))
+        },
+    )
+    .await;
+    let (_, relay) = current_forwarder(&mut c, "chat-2").await;
+    let hits = |c: &Calls, path: &str| {
+        c.upstream
+            .requests()
+            .iter()
+            .filter(|s| s.target == path)
+            .count()
+    };
+    let get = |path: &str, accept: Option<&'static str>| {
+        let req = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{relay}/northflank{path}"))
+            .header("authorization", "Bearer klav-placeholder");
+        match accept {
+            Some(a) => req.header("accept", a),
+            None => req,
+        }
+        .send()
+    };
+    let sse = Some("text/event-stream");
+    let mut one = get("/v1/sse", sse).await.expect("one");
+    let mut two = get("/v1/sse", Some("application/json, TEXT/Event-Stream"))
+        .await
+        .expect("two");
+    assert_eq!((one.status().as_u16(), two.status().as_u16()), (200, 200));
+    assert!(one.chunk().await.expect("one").is_some());
+    assert!(two.chunk().await.expect("two").is_some());
+    assert_eq!(quotas.open_streams(), 2);
+    assert_eq!(hits(&c, "/v1/sse"), 2);
+
+    // A third: refused before its provider is called.
+    let three = get("/v1/sse", sse).await.expect("three");
+    assert_eq!(three.status(), 429);
+    assert_eq!(
+        three
+            .headers()
+            .get("klav-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("klav_rate_limited")
+    );
+    assert_eq!(hits(&c, "/v1/sse"), 2, "the provider never saw it");
+    // The two open streams go on.
+    for stream in [&mut one, &mut two] {
+        for _ in 0..3 {
+            assert!(
+                tokio::time::timeout(2 * SECOND, stream.chunk())
+                    .await
+                    .expect("in time")
+                    .expect("not cut")
+                    .is_some()
+            );
+        }
+    }
+    assert_eq!(quotas.open_streams(), 2);
+
+    // One ends: a call that accepts a stream but gets a body that is not
+    // one holds its slot only until its headers.
+    drop(two);
+    let begun = std::time::Instant::now();
+    while quotas.open_streams() > 1 && begun.elapsed() < 3 * SECOND {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(quotas.open_streams(), 1);
+    let slow = get("/v1/slow-body", sse).await.expect("headers");
+    assert_eq!(slow.status(), 200);
+    assert_eq!(quotas.open_streams(), 1, "given back at its headers");
+    let four = get("/v1/sse", sse).await.expect("four");
+    assert_eq!(four.status(), 200);
+    assert_eq!(quotas.open_streams(), 2);
+    assert_eq!(slow.text().await.expect("body"), "slow");
+    // A stream nobody asked for, over the cap: refused too, never by
+    // closing an open one (its provider was called).
+    let unasked = get("/v1/sse", None).await.expect("unasked");
+    assert_eq!(unasked.status(), 429);
+    assert_eq!(hits(&c, "/v1/sse"), 4);
+    assert!(one.chunk().await.expect("one").is_some());
+    assert_eq!(quotas.open_streams(), 2);
 }

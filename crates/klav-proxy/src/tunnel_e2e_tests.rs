@@ -594,10 +594,10 @@ pub(crate) async fn world(setup: Setup) -> World {
                 _ => s,
             }
         },
-        move |routes| match layered {
+        move |routes, _| match layered {
             #[cfg(feature = "enclave")]
             Some(q) => routes.layer(axum::middleware::from_fn_with_state(
-                q,
+                crate::enclave::quota::Gate::new(q),
                 crate::enclave::quota::enforce,
             )),
             _ => routes,

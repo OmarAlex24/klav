@@ -2020,7 +2020,7 @@ async fn each_quota_trips_cleanly() {
 }
 
 /// The middleware alone, on a router of its own: the day's egress and the
-/// SSE cap.
+/// SSE cap, which refuses a stream over it and never closes an open one.
 #[tokio::test]
 async fn egress_and_stream_quotas_trip() {
     use axum::body::Body;
@@ -2046,7 +2046,7 @@ async fn egress_and_stream_quotas_trip() {
             }),
         )
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&quotas),
+            super::quota::Gate::new(Arc::clone(&quotas)),
             super::quota::enforce,
         ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2083,22 +2083,28 @@ async fn egress_and_stream_quotas_trip() {
         sse_streams: 1,
         ..QuotaLimits::default()
     }));
+    // How many calls reached the stream's "provider".
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&reached);
     let app = axum::Router::new()
         .route(
             "/p/sse",
-            get(|| async {
-                let ticks = futures_util::stream::unfold(0u32, |n| async move {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    Some((Ok::<_, std::io::Error>(format!("data: {n}\n\n")), n + 1))
-                });
-                axum::response::Response::builder()
-                    .header("content-type", "text/event-stream")
-                    .body(Body::from_stream(ticks))
-                    .expect("response")
+            get(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {
+                    let ticks = futures_util::stream::unfold(0u32, |n| async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Some((Ok::<_, std::io::Error>(format!("data: {n}\n\n")), n + 1))
+                    });
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(ticks))
+                        .expect("response")
+                }
             }),
         )
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&quotas),
+            super::quota::Gate::new(Arc::clone(&quotas)),
             super::quota::enforce,
         ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2108,31 +2114,50 @@ async fn egress_and_stream_quotas_trip() {
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let first = client
-        .get(format!("http://{addr}/p/sse"))
+    let sse = |accept: Option<&'static str>| {
+        let req = client.get(format!("http://{addr}/p/sse"));
+        match accept {
+            Some(a) => req.header("accept", a),
+            None => req,
+        }
         .send()
-        .await
-        .expect("sse");
-    let mut first = first;
+    };
+    let mut first = sse(Some("text/event-stream")).await.expect("sse");
     assert!(first.chunk().await.expect("chunk").is_some());
-    // A second stream: the first, the oldest, ends.
-    let second = client
-        .get(format!("http://{addr}/p/sse"))
-        .send()
-        .await
-        .expect("sse");
-    let mut second = second;
-    assert!(second.chunk().await.expect("chunk").is_some());
-    let ended = tokio::time::timeout(5 * SECOND, async {
-        while let Ok(Some(_)) = first.chunk().await {}
-    })
-    .await;
-    assert!(ended.is_ok(), "the oldest stream closed");
-    assert!(
-        second.chunk().await.expect("chunk").is_some(),
-        "the newest goes on"
+    // A second stream over the cap (ADR 0058 §4, audit A16): refused
+    // before its provider is called, and the first goes on.
+    let second = sse(Some("text/event-stream")).await.expect("sse");
+    assert_eq!(second.status(), 429);
+    assert_eq!(
+        second
+            .headers()
+            .get("klav-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("klav_rate_limited")
     );
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A stream nobody asked for: its provider was called, the answer is
+    // refused all the same.
+    let unasked = sse(None).await.expect("sse");
+    assert_eq!(unasked.status(), 429);
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 2);
+    for _ in 0..5 {
+        assert!(
+            tokio::time::timeout(5 * SECOND, first.chunk())
+                .await
+                .expect("in time")
+                .expect("not cut")
+                .is_some(),
+            "the open stream goes on"
+        );
+    }
     assert_eq!(quotas.open_streams(), 1);
+    drop(first);
+    let begun = std::time::Instant::now();
+    while quotas.open_streams() > 0 && begun.elapsed() < 5 * SECOND {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(quotas.open_streams(), 0, "its slot came back");
 }
 
 // ------------------------------------------------------------ layer 3b --

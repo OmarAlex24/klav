@@ -36,8 +36,10 @@ use super::{QuotaLimits, now_ms};
 use crate::channel::ChannelLimits;
 use crate::transport::{Connector, Endpoint, Listener};
 
-/// How long a bridged egress connection may move no byte.
-const EGRESS_IDLE: Duration = Duration::from_secs(300);
+/// How long a bridged egress connection may move no byte: as long as the
+/// parent's relay (ADR 0058 §4), so a provider may take up to 600 s to
+/// answer.
+const EGRESS_IDLE: Duration = Duration::from_secs(660);
 /// Between two attempts to join a holder.
 const JOIN_RETRY: Duration = Duration::from_secs(5);
 

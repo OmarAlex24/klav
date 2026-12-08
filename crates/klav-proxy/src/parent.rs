@@ -51,8 +51,12 @@ pub const MAX_CONNECT_HEAD: usize = 4096;
 pub const CONNECT_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection to an upstream may take.
 pub const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a relayed connection may move no byte either way.
-pub const RELAY_IDLE: Duration = Duration::from_secs(300);
+/// How long a relayed connection may move no byte either way: the load
+/// balancer's idle timeout, and the forwarder's (ADR 0058 §4), so a call
+/// that waits up to 600 s for a provider's first byte goes through. Its
+/// TCP sockets also have keepalive ([`klav_forward::keepalive`]); its
+/// vsock ones never do.
+pub const RELAY_IDLE: Duration = Duration::from_secs(660);
 /// Inbound connections at once, over all sources.
 pub const MAX_INBOUND: usize = 4096;
 /// Egress connections at once.
@@ -310,6 +314,8 @@ pub async fn egress_one(
         return Err(EgressRefusal::Unreachable);
     };
     let _ = upstream.set_nodelay(true);
+    // TCP: keepalive while a provider thinks (never on the vsock side).
+    let _ = klav_forward::keepalive::set(&upstream);
     let mut upstream: BoxIo = Box::new(upstream);
     if io
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -418,6 +424,9 @@ pub async fn serve_inbound(
         let enclave = Arc::clone(&enclave);
         tokio::spawn(async move {
             let _ = stream.set_nodelay(true);
+            // The client's TCP connection only: the enclave's side is
+            // vsock on a Nitro instance.
+            let _ = klav_forward::keepalive::set(&stream);
             let mut inbound: BoxIo = Box::new(stream);
             if let Ok(mut to_enclave) = enclave.connect().await {
                 let _ = crate::transport::relay(&mut inbound, &mut to_enclave, RELAY_IDLE).await;

@@ -879,6 +879,11 @@ impl<'a> Guard<'a> {
 struct ClaimBody {
     sandbox_id: SandboxId,
     secret: String,
+    /// The forwarder's own idle limit, in seconds (ADR 0058 §4). A
+    /// forwarder from before sends none: its calls wait for a provider at
+    /// most 200 s.
+    #[serde(default)]
+    relay_idle_secs: Option<u64>,
 }
 
 /// No browser check here, unlike `status` and `release`: a claim needs
@@ -914,12 +919,13 @@ async fn claim(
         drop(bytes);
         // Apart from the connection: a peer that goes away, or a
         // connection cut at its deadline, never leaves a claim half done.
-        let sandbox = asked.sandbox_id;
+        let (sandbox, relay_idle_secs) = (asked.sandbox_id, asked.relay_idle_secs);
         let claimer = Arc::clone(&state);
-        let bound =
-            tokio::spawn(async move { claims::claim(&claimer, sandbox, &secret, peer.key).await })
-                .await
-                .map_err(|_| ChannelError::Store)??;
+        let bound = tokio::spawn(async move {
+            claims::claim(&claimer, sandbox, &secret, peer.key, relay_idle_secs).await
+        })
+        .await
+        .map_err(|_| ChannelError::Store)??;
         admission.bind_key(&peer.key);
         Ok(Json(bound.with_hosts(&state)).into_response())
     };
@@ -1139,6 +1145,34 @@ pub(crate) fn fixed(status: StatusCode, code: &'static str, message: &str, next:
     res.headers_mut()
         .insert(KLAV_ERROR, HeaderValue::from_static(code));
     res
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    /// ADR 0058 §4: a forwarder from before sends no `relay_idle_secs` and
+    /// still claims; a current one says it; anything else stays refused.
+    #[test]
+    fn a_claim_reads_with_or_without_the_idle_limit() {
+        let id = SandboxId::generate();
+        let older: ClaimBody =
+            serde_json::from_str(&format!(r#"{{"sandbox_id":"{id}","secret":"AAAA"}}"#))
+                .expect("an older forwarder's claim");
+        assert_eq!((older.sandbox_id, older.relay_idle_secs), (id, None));
+        let current: ClaimBody = serde_json::from_str(&format!(
+            r#"{{"sandbox_id":"{id}","secret":"AAAA","relay_idle_secs":660}}"#
+        ))
+        .expect("a current forwarder's claim");
+        assert_eq!(current.relay_idle_secs, Some(660));
+        for bad in [
+            format!(r#"{{"sandbox_id":"{id}","secret":"AAAA","relay_idle":660}}"#),
+            format!(r#"{{"sandbox_id":"{id}","secret":"AAAA","relay_idle_secs":-1}}"#),
+            format!(r#"{{"sandbox_id":"{id}","secret":"AAAA","relay_idle_secs":"660"}}"#),
+        ] {
+            assert!(serde_json::from_str::<ClaimBody>(&bad).is_err(), "{bad}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -60,9 +60,12 @@ pub const MAX_REQUEST: usize = 1024 * 1024;
 pub const MAX_ANSWER: usize = sse::MAX_EVENT;
 /// The protocol revisions the proxy speaks: none of them has batches.
 pub const PROTOCOL_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
-/// How long a forwarded request waits for its response: the longest a
-/// stream lives (M3).
-pub const PENDING_TTL: Duration = crate::proxy::STREAM_MAX;
+/// How long a forwarded request waits for its response (M3): 15 minutes,
+/// the longest a stream lived when the gateway was built. Its own number,
+/// not [`crate::proxy::STREAM_MAX`]: a longer stream (60 minutes since ADR
+/// 0058 §4) must not keep four times as many pending requests (audit
+/// A17).
+pub const PENDING_TTL: Duration = Duration::from_secs(15 * 60);
 /// Sessions (and callers without one) the proxy keeps at most; the ones
 /// used least recently go first.
 const MAX_CONVERSATIONS: usize = 1024;
@@ -1174,6 +1177,15 @@ mod tests {
             caller: CallerKey::Local("claude-code".into()),
             session: Some("s1".into()),
         }
+    }
+
+    /// The pending requests' lifetime stays 15 minutes when streams may
+    /// live 60 (ADR 0058 §4, audit A17).
+    #[test]
+    fn pending_requests_live_apart_from_streams() {
+        assert_eq!(PENDING_TTL, Duration::from_secs(15 * 60));
+        assert_eq!(crate::proxy::STREAM_MAX, Duration::from_secs(60 * 60));
+        assert!(PENDING_TTL < crate::proxy::STREAM_MAX);
     }
 
     #[test]

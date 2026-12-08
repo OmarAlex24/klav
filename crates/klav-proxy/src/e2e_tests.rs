@@ -199,6 +199,31 @@ async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             }
             io.write_all(b"0\r\n\r\n").await?;
         }
+        // A stream with silent pauses (ADR 0058 §4): before its first
+        // byte, inside an event, and after events that end in LF, in a CR
+        // LF split over two chunks, and in CR; the bearer echoed in its
+        // first event.
+        "/v1/sse-pauses" => {
+            let value = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_owned();
+            io.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+            )
+            .await?;
+            io.flush().await?;
+            let pieces = [
+                b"event: message\n".to_vec(),
+                format!("data: {{\"seen\":\"{value}\"}}\n\n").into_bytes(),
+                b"data: two\r\n".to_vec(),
+                b"\r\n".to_vec(),
+                b"data: three\r\r".to_vec(),
+            ];
+            for piece in pieces {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                chunk(&mut io, &piece).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            io.write_all(b"0\r\n\r\n").await?;
+        }
         // A stream whose second line never ends within the 1 MiB hold.
         "/v1/sse-long-line" => {
             io.write_all(

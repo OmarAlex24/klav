@@ -58,6 +58,12 @@ pub struct Profile {
     /// may open them to through mode (b), under which path, and for how
     /// long.
     pub tunnel: Option<Tunnel>,
+    /// How long a call waits for the provider's answer headers, as the
+    /// profile signed it (`request_timeout_secs`, `v: 7`, ADR 0058 §4; at
+    /// most 600 s). `None`: the proxy's own (`--timeout`, 120 s by
+    /// default). A sandbox's call waits less when its forwarder would cut
+    /// the connection first ([`crate::proxy::relay_cap`]).
+    pub request_timeout: Option<std::time::Duration>,
 }
 
 /// What lets a [`Profile`] open WebSocket tunnels, ready to use.
@@ -361,6 +367,11 @@ impl Profiles {
                     rate_per_minute: p.rate(),
                     mcp,
                     tunnel: p.tunnel.as_ref().map(Tunnel::of),
+                    request_timeout: p.request_timeout_secs.map(|secs| {
+                        std::time::Duration::from_secs(
+                            secs.min(klav_proto::agent::MAX_REQUEST_TIMEOUT_SECS),
+                        )
+                    }),
                 },
             );
         }
@@ -430,6 +441,13 @@ impl Profiles {
     /// The profile called `name`.
     pub fn get(&self, name: &str) -> Option<&Profile> {
         self.by_name.get(name)
+    }
+
+    /// The profile called `name`, to change (tests: what a newer grant
+    /// would sign).
+    #[cfg(test)]
+    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut Profile> {
+        self.by_name.get_mut(name)
     }
 
     /// All of them, sorted by name.
@@ -657,6 +675,7 @@ mod tests {
             rate_per_minute: 60,
             mcp: None,
             tunnel: None,
+            request_timeout: None,
         }
     }
 
@@ -903,6 +922,23 @@ mod tests {
             pg.write_item_id = Some(klav_core::ids::ItemId::generate());
         }
         assert!(Profiles::from_grant(&grant).pg("postgres").is_none());
+        // A signed `request_timeout_secs` (`v: 7`, ADR 0058 §4) is how long
+        // the profile's calls wait for the provider; without one, the
+        // proxy's own.
+        let mut grant = grant;
+        grant.payload.profiles = vec![
+            ProxyProfile {
+                request_timeout_secs: Some(300),
+                ..profile("llm", Some(plain), None)
+            },
+            profile("rest", Some(plain), None),
+        ];
+        let profiles = Profiles::from_grant(&grant);
+        assert_eq!(
+            profiles.get("llm").and_then(|p| p.request_timeout),
+            Some(std::time::Duration::from_secs(300))
+        );
+        assert_eq!(profiles.get("rest").map(|p| p.request_timeout), Some(None));
     }
 
     mod shown {
