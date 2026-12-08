@@ -224,6 +224,8 @@ impl Unlocked {
                 continue;
             }
             let Some(grant) = &info.grant else { continue };
+            // A key that does not decode (one in a newer format, say) adds
+            // nothing to the set; `view_lenient` lists the agent with why.
             let Ok(public) = PublicIdentity::decode(info.public_identity.as_bytes()) else {
                 continue;
             };
@@ -276,7 +278,13 @@ impl Unlocked {
         let public = match PublicIdentity::decode(info.public_identity.as_bytes()) {
             Ok(public) => public,
             Err(e) => {
-                let why = format!("the agent's public key does not decode: {e}");
+                let why = match e.newer_format() {
+                    Some(version) => format!(
+                        "the agent's public key: {}",
+                        ClientError::UnsupportedVersion(version)
+                    ),
+                    None => format!("the agent's public key does not decode: {e}"),
+                };
                 return AgentView {
                     id: info.id,
                     name: info.name,

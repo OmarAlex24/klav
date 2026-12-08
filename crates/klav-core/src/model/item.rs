@@ -618,6 +618,12 @@ impl Drop for RawGenerated {
 const MIN_RECORD_LEN: usize = crate::crypto::aead::OVERHEAD;
 
 fn check_record_blob(blob: &[u8]) -> Result<(), ModelError> {
+    // A newer format's record is "update Klav", not invalid (spec §2.4).
+    if let Ok((version, _)) = crate::crypto::encoding::peek_header(blob)
+        && version != crate::crypto::encoding::FORMAT_VERSION_V1
+    {
+        return Err(CryptoError::UnsupportedVersion(version).into());
+    }
     if blob.len() < MIN_RECORD_LEN || blob[..2] != Kind::PasswordRecord.header() {
         return Err(ModelError::InvalidText("password record"));
     }
@@ -1612,6 +1618,13 @@ mod tests {
         let mut wrong = blob.clone();
         wrong[1] = 0x15;
         assert!(item.set_password_record(Some(wrong)).is_err());
+        // A newer format's record is "update Klav" (spec §2.4), even short.
+        for newer in [vec![2, 0x16], [&[2, 0x16][..], &blob[2..]].concat()] {
+            assert!(matches!(
+                item.set_password_record(Some(newer)),
+                Err(ModelError::Crypto(CryptoError::UnsupportedVersion(2)))
+            ));
+        }
         let mut bad: serde_json::Value = serde_json::from_slice(&d).unwrap();
         bad["password_record"] = "not base64!".into();
         assert!(Item::decode_sections(item.id(), &o, &serde_json::to_vec(&bad).unwrap()).is_err());

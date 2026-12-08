@@ -1162,6 +1162,10 @@ impl Unlocked {
         .map(Some)
         .map_err(|problem| {
             ClientError::Security(match problem {
+                // Not a security card: this device must update to read it.
+                SealedProblem::NewerFormat(version) => {
+                    return ClientError::UnsupportedVersion(version);
+                }
                 SealedProblem::NoDigest => format!(
                     "approval {id} carries a sealed statement but no Postgres digest"
                 ),

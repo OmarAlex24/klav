@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use super::encoding::{Kind, Tuple, strip_header};
+use super::encoding::{FORMAT_VERSION_V1, Kind, Tuple, strip_header};
 use super::identity::{IdentityKeyPair, PublicIdentity, x25519_keypair};
 use super::secret_key::SecretKey;
 use super::share::{ENC_LEN, hpke_open, hpke_seal};
@@ -425,58 +425,91 @@ impl DeviceLinkOffer {
 
     /// Text for the QR itself: `KD1-` followed by unbroken uppercase BASE32.
     pub fn to_qr_text(&self) -> String {
-        let mut out = String::with_capacity(
-            OFFER_TEXT_PREFIX.len() + BASE32_NOPAD.encode_len(self.encode().len()),
-        );
-        out.push_str(OFFER_TEXT_PREFIX);
-        BASE32_NOPAD.encode_append(&self.encode(), &mut out);
-        out
+        offer_qr_text(OFFER_TEXT_PREFIX, &self.encode())
     }
 
     /// Copied text form: the QR text with the BASE32 body in groups of four.
     pub fn to_text(&self) -> String {
-        let qr = self.to_qr_text();
-        let body = &qr[OFFER_TEXT_PREFIX.len()..];
-        let mut out = String::with_capacity(qr.len() + body.len() / 4);
-        out.push_str(OFFER_TEXT_PREFIX);
-        for (i, group) in body.as_bytes().chunks(4).enumerate() {
-            if i != 0 {
-                out.push('-');
-            }
-            out.push_str(std::str::from_utf8(group).expect("base32 is ASCII"));
-        }
-        out
+        offer_text(OFFER_TEXT_PREFIX, &self.encode())
     }
 
     /// Parses a `KD1-…` offer. Case, hyphens and whitespace are ignored;
-    /// the decoded BASE32 must otherwise be canonical.
+    /// the decoded BASE32 must otherwise be canonical. A `KD2-…` offer
+    /// (ADR 0057 §4.1) is [`CryptoError::UnsupportedVersion`].
     pub fn parse(text: &str) -> Result<Self, CryptoError> {
-        let mut cleaned = String::with_capacity(text.len().min(MAX_OFFER_TEXT_LEN));
-        for c in text.chars() {
-            if c == '-' || c.is_whitespace() {
-                continue;
-            }
-            if cleaned.len() >= MAX_OFFER_TEXT_LEN {
-                return Err(CryptoError::Malformed("device link offer text length"));
-            }
-            cleaned.push(c.to_ascii_uppercase());
-        }
-        if !cleaned.is_ascii() || !cleaned.starts_with("KD1") {
-            return Err(CryptoError::Malformed(
-                "device link offer must start with KD1",
-            ));
-        }
-        let body = &cleaned[3..];
-        let bytes = BASE32_NOPAD
-            .decode(body.as_bytes())
-            .map_err(|_| CryptoError::Malformed("device link offer is not base32"))?;
-        if BASE32_NOPAD.encode(&bytes) != body {
-            return Err(CryptoError::Malformed(
-                "device link offer base32 is not canonical",
-            ));
-        }
-        Self::decode(&bytes)
+        Self::decode(&parse_offer_text(text, FORMAT_VERSION_V1)?)
     }
+}
+
+/// `prefix` and the offer's bytes in unbroken uppercase BASE32 (the QR).
+pub(crate) fn offer_qr_text(prefix: &str, offer: &[u8]) -> String {
+    let mut out = String::with_capacity(prefix.len() + BASE32_NOPAD.encode_len(offer.len()));
+    out.push_str(prefix);
+    BASE32_NOPAD.encode_append(offer, &mut out);
+    out
+}
+
+/// [`offer_qr_text`] with the BASE32 body in groups of four.
+pub(crate) fn offer_text(prefix: &str, offer: &[u8]) -> String {
+    let qr = offer_qr_text(prefix, offer);
+    let body = &qr[prefix.len()..];
+    let mut out = String::with_capacity(qr.len() + body.len() / 4);
+    out.push_str(prefix);
+    for (i, group) in body.as_bytes().chunks(4).enumerate() {
+        if i != 0 {
+            out.push('-');
+        }
+        out.push_str(std::str::from_utf8(group).expect("base32 is ASCII"));
+    }
+    out
+}
+
+/// The binary offer in a `KD<version>-…` text, for a reader of `version`.
+/// Case, hyphens and whitespace are ignored; the BASE32 must be canonical.
+/// A `KD` text of another version digit is
+/// [`CryptoError::UnsupportedVersion`] (update Klav), before its length or
+/// its body is read: another version's offer may be longer than this one's.
+pub(crate) fn parse_offer_text(text: &str, version: u8) -> Result<Vec<u8>, CryptoError> {
+    let mut prefix = text
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase());
+    match (prefix.next(), prefix.next(), prefix.next()) {
+        (Some('K'), Some('D'), Some(digit)) if digit.is_ascii_digit() => {
+            let found = u8::try_from(digit).expect("an ASCII digit") - b'0';
+            if found != version {
+                return Err(CryptoError::UnsupportedVersion(found));
+            }
+        }
+        _ => {
+            return Err(CryptoError::Malformed(
+                "device link offer must start with KD and its version",
+            ));
+        }
+    }
+    let mut cleaned = String::with_capacity(text.len().min(MAX_OFFER_TEXT_LEN));
+    for c in text.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        if cleaned.len() >= MAX_OFFER_TEXT_LEN {
+            return Err(CryptoError::Malformed("device link offer text length"));
+        }
+        cleaned.push(c.to_ascii_uppercase());
+    }
+    if !cleaned.is_ascii() {
+        return Err(CryptoError::Malformed("device link offer is not base32"));
+    }
+    let body = &cleaned[3..];
+    let bytes = BASE32_NOPAD
+        .decode(body.as_bytes())
+        .map_err(|_| CryptoError::Malformed("device link offer is not base32"))?;
+    if BASE32_NOPAD.encode(&bytes) != body {
+        return Err(CryptoError::Malformed(
+            "device link offer base32 is not canonical",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The new device's ephemeral X25519 key pair. Not `Debug`, not `Display`,
@@ -973,11 +1006,11 @@ pub fn open_device_link_payload(
     expected_server: &str,
     now_ms: u64,
 ) -> Result<DeviceLinkPayload, CryptoError> {
+    let body = strip_header(blob, Kind::LinkPayload)?;
     if blob.len() <= PAYLOAD_BLOB_OVERHEAD || blob.len() > MAX_PAYLOAD_BLOB_LEN {
         return Err(CryptoError::Malformed("device link payload blob length"));
     }
     check_recipient_key(offer, recipient.public_key())?;
-    let body = strip_header(blob, Kind::LinkPayload)?;
     let (enc, ciphertext) = body.split_at(ENC_LEN);
     let info = payload_info(offer.link_id(), &offer.digest(), recipient.public_key());
     let plaintext = hpke_open(
@@ -1498,6 +1531,21 @@ mod tests {
         assert!(matches!(
             DeviceLinkOffer::parse(&huge),
             Err(CryptoError::Malformed("device link offer text length"))
+        ));
+        // Another version is told apart before the length: its offers may
+        // be longer than this version's.
+        let huge_v2 = format!("kd2-{}", "A".repeat(MAX_OFFER_TEXT_LEN));
+        assert_eq!(
+            DeviceLinkOffer::parse(&huge_v2),
+            Err(CryptoError::UnsupportedVersion(2))
+        );
+        assert!(matches!(
+            DeviceLinkOffer::parse("KDX-AAAA"),
+            Err(CryptoError::Malformed(_))
+        ));
+        assert!(matches!(
+            DeviceLinkOffer::parse("K"),
+            Err(CryptoError::Malformed(_))
         ));
     }
 

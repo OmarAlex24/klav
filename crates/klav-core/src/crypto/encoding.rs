@@ -4,11 +4,18 @@
 //! * `lp(x) = u32_be(len(x)) ‖ x`.
 //! * `tuple(label, f1, …, fn) = lp(label) ‖ lp(f1) ‖ … ‖ lp(fn)`.
 //! * Every blob starts with a two-byte header `version ‖ kind`.
+//!
+//! A reader checks the header before anything else (spec §2.4): a blob of
+//! at least two bytes whose version is not the one the operation reads is
+//! [`CryptoError::UnsupportedVersion`] ("update Klav"), never a length
+//! error ("corrupt"), whatever its length.
 
 use super::CryptoError;
 
-/// Format version implemented by this build.
-pub const FORMAT_V1: u8 = 0x01;
+/// Format version 1: every format of spec §3.
+pub const FORMAT_VERSION_V1: u8 = 0x01;
+/// Format version 2: the post-quantum formats of ADR 0057 (spec §17).
+pub const FORMAT_VERSION_V2: u8 = 0x02;
 
 /// Kind byte (second header byte) of every binary format (spec §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,25 +105,46 @@ pub enum Kind {
 impl Kind {
     /// The two-byte header for this kind in format v1.
     pub const fn header(self) -> [u8; 2] {
-        [FORMAT_V1, self as u8]
+        self.header_for(FORMAT_VERSION_V1)
+    }
+
+    /// The two-byte header for this kind in format `version`.
+    pub const fn header_for(self, version: u8) -> [u8; 2] {
+        [version, self as u8]
     }
 }
 
-/// Checks the two-byte header at the start of `blob` and returns the rest.
+/// The `(version, kind)` bytes of a blob, without checking either: for a
+/// caller that reads more than one version and dispatches on it. Shorter
+/// than two bytes is [`CryptoError::Malformed`].
+pub fn peek_header(blob: &[u8]) -> Result<(u8, u8), CryptoError> {
+    blob.first_chunk::<2>()
+        .map(|&[version, kind]| (version, kind))
+        .ok_or(CryptoError::Malformed("missing header"))
+}
+
+/// Checks the two-byte v1 header at the start of `blob` and returns the
+/// rest.
 pub(crate) fn strip_header(blob: &[u8], kind: Kind) -> Result<&[u8], CryptoError> {
-    let (header, rest) = blob
-        .split_first_chunk::<2>()
-        .ok_or(CryptoError::Malformed("missing header"))?;
-    if header[0] != FORMAT_V1 {
-        return Err(CryptoError::UnsupportedVersion(header[0]));
+    strip_header_for(blob, kind, FORMAT_VERSION_V1)
+}
+
+/// Checks that `blob` starts with `version ‖ kind` and returns the rest:
+/// another version is [`CryptoError::UnsupportedVersion`] with the version
+/// found (this operation does not read it), then another kind is
+/// [`CryptoError::UnexpectedKind`]. Callers check lengths only after it.
+pub(crate) fn strip_header_for(blob: &[u8], kind: Kind, version: u8) -> Result<&[u8], CryptoError> {
+    let (found_version, found_kind) = peek_header(blob)?;
+    if found_version != version {
+        return Err(CryptoError::UnsupportedVersion(found_version));
     }
-    if header[1] != kind as u8 {
+    if found_kind != kind as u8 {
         return Err(CryptoError::UnexpectedKind {
             expected: kind as u8,
-            found: header[1],
+            found: found_kind,
         });
     }
-    Ok(rest)
+    Ok(&blob[2..])
 }
 
 /// Builder for `tuple(label, fields…)`.
@@ -201,7 +229,7 @@ mod tests {
 
     #[test]
     fn strip_header_checks_version_and_kind() {
-        let blob = [FORMAT_V1, Kind::ItemDetails as u8, 9];
+        let blob = [FORMAT_VERSION_V1, Kind::ItemDetails as u8, 9];
         assert_eq!(strip_header(&blob, Kind::ItemDetails), Ok(&[9u8][..]));
         assert_eq!(
             strip_header(&blob, Kind::ItemOverview),
@@ -218,5 +246,40 @@ mod tests {
             strip_header(&[0x01], Kind::ItemDetails),
             Err(CryptoError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn version_aware_headers() {
+        assert_eq!(Kind::PublicIdentity.header(), [0x01, 0x05]);
+        assert_eq!(
+            Kind::PublicIdentity.header_for(FORMAT_VERSION_V2),
+            [0x02, 0x05]
+        );
+        assert_eq!(peek_header(&[0x02, 0x05, 0xff]), Ok((0x02, 0x05)));
+        assert!(matches!(peek_header(&[]), Err(CryptoError::Malformed(_))));
+        assert!(matches!(
+            peek_header(&[0x02]),
+            Err(CryptoError::Malformed(_))
+        ));
+        let v2 = [0x02, Kind::PublicIdentity as u8, 7];
+        assert_eq!(
+            strip_header_for(&v2, Kind::PublicIdentity, FORMAT_VERSION_V2),
+            Ok(&[7u8][..])
+        );
+        assert_eq!(
+            strip_header_for(&v2, Kind::PublicIdentity, FORMAT_VERSION_V1),
+            Err(CryptoError::UnsupportedVersion(2))
+        );
+        assert_eq!(
+            strip_header_for(&[0x01, 0x05], Kind::PublicIdentity, FORMAT_VERSION_V2),
+            Err(CryptoError::UnsupportedVersion(1))
+        );
+        assert_eq!(
+            strip_header_for(&v2, Kind::LinkOffer, FORMAT_VERSION_V2),
+            Err(CryptoError::UnexpectedKind {
+                expected: 0x08,
+                found: 0x05
+            })
+        );
     }
 }

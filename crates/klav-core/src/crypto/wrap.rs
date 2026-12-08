@@ -7,7 +7,7 @@
 use secrecy::SecretBox;
 
 use super::context::{AttachmentContext, ItemContext, ProjectContext};
-use super::encoding::{Kind, Tuple};
+use super::encoding::{Kind, Tuple, strip_header};
 use super::keys::{
     AttachmentKey, ItemKey, KEY_LEN, ProjectKey, SymmetricKey, VaultKey, sealed::Sealed,
 };
@@ -55,6 +55,7 @@ fn unwrap_key<K: SymmetricKey>(
     tuple: &Tuple,
     blob: &[u8],
 ) -> Result<K, CryptoError> {
+    strip_header(blob, kind)?;
     if blob.len() != WRAPPED_KEY_LEN {
         return Err(CryptoError::Malformed("wrapped key length"));
     }

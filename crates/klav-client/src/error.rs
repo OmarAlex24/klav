@@ -147,10 +147,18 @@ pub enum ClientError {
     Reference(#[from] ReferenceError),
     /// The item model rejected a value.
     #[error(transparent)]
-    Model(#[from] ModelError),
+    Model(ModelError),
     /// A blob failed to decrypt or verify.
     #[error(transparent)]
-    Crypto(#[from] CryptoError),
+    Crypto(CryptoError),
+    /// A blob whose version is above every one this build reads, such as
+    /// the version 2 of ADR 0057 ([`CryptoError::newer_format`]): updating
+    /// Klav on this device may read it. A version 0 is never this one: it
+    /// stays a [`ClientError::Crypto`], as damage does.
+    #[error(
+        "This data uses a newer Klav format (version {0}). Update Klav on this device to open it."
+    )]
+    UnsupportedVersion(u8),
     /// Local state is unreadable.
     #[error("local state is corrupt or from another version: {0}")]
     Corrupt(String),
@@ -262,6 +270,43 @@ fn later_message_at(head: &str, verb: &str, last: i64, now: i64) -> String {
     }
 }
 
+impl From<CryptoError> for ClientError {
+    /// A newer format ([`CryptoError::newer_format`]) is "update Klav"
+    /// ([`ClientError::UnsupportedVersion`]); every other failure, a
+    /// version 0 included, stays a crypto error.
+    fn from(e: CryptoError) -> Self {
+        match e.newer_format() {
+            Some(version) => ClientError::UnsupportedVersion(version),
+            None => ClientError::Crypto(e),
+        }
+    }
+}
+
+impl From<ModelError> for ClientError {
+    /// A newer format inside an item (a password record, say) is "update
+    /// Klav" too.
+    fn from(e: ModelError) -> Self {
+        match &e {
+            ModelError::Crypto(c) if let Some(version) = c.newer_format() => {
+                ClientError::UnsupportedVersion(version)
+            }
+            _ => ClientError::Model(e),
+        }
+    }
+}
+
+impl ClientError {
+    /// `e` as "update Klav" when it is a newer format, otherwise
+    /// `otherwise()`: for the call sites that give every other failure
+    /// their own meaning (a corrupt grant, say).
+    pub fn newer_or(e: &CryptoError, otherwise: impl FnOnce() -> ClientError) -> ClientError {
+        match e.newer_format() {
+            Some(version) => ClientError::UnsupportedVersion(version),
+            None => otherwise(),
+        }
+    }
+}
+
 impl ClientError {
     /// `true` for errors that mean "the server may be lying" (T7, T10,
     /// T11): rollbacks and signatures or identities that do not check out.
@@ -273,6 +318,56 @@ impl ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0057 §3.4, §5: a blob of a newer format says "update Klav",
+    /// never that the vault is corrupt.
+    #[test]
+    fn a_newer_format_asks_for_an_update() {
+        let e = ClientError::from(CryptoError::UnsupportedVersion(2));
+        assert!(matches!(e, ClientError::UnsupportedVersion(2)));
+        let text = e.to_string();
+        assert_eq!(
+            text,
+            "This data uses a newer Klav format (version 2). Update Klav on this device to open it."
+        );
+        let from_decoder: ClientError = klav_core::crypto::identity::PublicIdentity::decode(
+            &[[0x02, 0x05].as_slice(), &[0; 1248]].concat(),
+        )
+        .map(drop)
+        .unwrap_err()
+        .into();
+        assert!(matches!(from_decoder, ClientError::UnsupportedVersion(2)));
+        assert!(matches!(
+            ClientError::from(CryptoError::Decryption),
+            ClientError::Crypto(CryptoError::Decryption)
+        ));
+        assert!(matches!(
+            ClientError::from(ModelError::Crypto(CryptoError::UnsupportedVersion(2))),
+            ClientError::UnsupportedVersion(2)
+        ));
+    }
+
+    /// A zeroed or garbled first byte is damage, not an update to ask for.
+    #[test]
+    fn a_version_zero_is_damage() {
+        assert!(matches!(
+            ClientError::from(CryptoError::UnsupportedVersion(0)),
+            ClientError::Crypto(CryptoError::UnsupportedVersion(0))
+        ));
+        assert!(matches!(
+            ClientError::from(ModelError::Crypto(CryptoError::UnsupportedVersion(0))),
+            ClientError::Model(_)
+        ));
+        let corrupt = || ClientError::Corrupt("grant".into());
+        assert!(matches!(
+            ClientError::newer_or(&CryptoError::UnsupportedVersion(0), corrupt),
+            ClientError::Corrupt(_)
+        ));
+        assert!(matches!(
+            ClientError::newer_or(&CryptoError::UnsupportedVersion(3), corrupt),
+            ClientError::UnsupportedVersion(3)
+        ));
+    }
 
     #[test]
     fn a_later_pause_says_from_when_to_decide_again() {

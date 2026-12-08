@@ -174,11 +174,16 @@ fn write(home: &Home, key: &LocalKey, ctx: &LocalContext, raw: &RawOutbox) -> Cl
 
 /// [`read`], with the home's lock held. An outbox this account cannot open
 /// would never open again and would break every later passkey use on this
-/// device: it is moved aside (`true`: the caller reports it).
+/// device: it is moved aside (`true`: the caller reports it). So is one
+/// whose version byte reads as a newer format: this device wrote it, so a
+/// damaged first byte is far likelier than a newer Klav, and a set-aside
+/// file is kept, never deleted.
 fn load(home: &Home, key: &LocalKey, ctx: &LocalContext) -> ClientResult<(RawOutbox, bool)> {
     match read(home, key, ctx) {
         Ok(raw) => Ok((raw, false)),
-        Err(ClientError::Crypto(_) | ClientError::Corrupt(_)) => {
+        Err(
+            ClientError::Crypto(_) | ClientError::Corrupt(_) | ClientError::UnsupportedVersion(_),
+        ) => {
             // A name of its own, never an earlier set-aside one.
             let mut at = now_ms();
             let aside = loop {
@@ -897,4 +902,46 @@ fn rand_bytes() -> [u8; 16] {
     let mut b = [0u8; 16];
     klav_core::crypto::random::fill(&mut b);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use klav_core::ids::{AccountId, DeviceId};
+
+    use super::*;
+
+    /// A damaged `outbox.bin`, its first byte zeroed or reading as a newer
+    /// version, is set aside: passkeys keep working on this device.
+    #[test]
+    fn a_damaged_outbox_is_set_aside_whatever_its_first_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().to_path_buf());
+        let key = LocalKey::generate();
+        let ctx = LocalContext {
+            account: AccountId::generate(),
+            device: DeviceId::generate(),
+        };
+        let zeroed = vec![0u8; 128];
+        let newer_byte = [&[0x02, 0x43][..], &[0x55; 126]].concat();
+        for (i, damaged) in [zeroed, newer_byte].into_iter().enumerate() {
+            std::fs::write(home.file(PASSKEY_OUTBOX_FILE), &damaged).unwrap();
+            let (raw, set_aside) = load(&home, &key, &ctx).expect("recovers");
+            assert!(set_aside, "case {i}");
+            assert!(raw.passkeys.is_empty() && raw.used.is_empty(), "case {i}");
+            assert!(!home.file(PASSKEY_OUTBOX_FILE).exists(), "case {i}");
+            assert_eq!(unreadable_outboxes(&home).len(), i + 1, "kept, not deleted");
+        }
+        // And the next write starts a working outbox.
+        write(
+            &home,
+            &key,
+            &ctx,
+            &RawOutbox {
+                v: OUTBOX_VERSION,
+                ..RawOutbox::default()
+            },
+        )
+        .unwrap();
+        assert!(!load(&home, &key, &ctx).unwrap().1);
+    }
 }

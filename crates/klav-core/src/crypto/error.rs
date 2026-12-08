@@ -63,8 +63,42 @@ pub enum CryptoError {
     Io(String),
 }
 
+impl CryptoError {
+    /// The version of a blob written by a newer Klav: `Some(v)` for
+    /// [`CryptoError::UnsupportedVersion`] with `v` above version 1, the
+    /// newest one every reader of this build knows (spec §2.4, ADR 0057
+    /// §3.4). That is what clients present as "update Klav". A version 0,
+    /// or version 1 met by a version-2 reader, is `None`: damage or the
+    /// wrong blob, never an update.
+    pub fn newer_format(&self) -> Option<u8> {
+        match self {
+            Self::UnsupportedVersion(version) if *version > super::encoding::FORMAT_VERSION_V1 => {
+                Some(*version)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl From<std::io::Error> for CryptoError {
     fn from(err: std::io::Error) -> Self {
         CryptoError::Io(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_version_above_one_is_a_newer_format() {
+        assert_eq!(CryptoError::UnsupportedVersion(2).newer_format(), Some(2));
+        assert_eq!(
+            CryptoError::UnsupportedVersion(0xff).newer_format(),
+            Some(0xff)
+        );
+        assert_eq!(CryptoError::UnsupportedVersion(0).newer_format(), None);
+        assert_eq!(CryptoError::UnsupportedVersion(1).newer_format(), None);
+        assert_eq!(CryptoError::Decryption.newer_format(), None);
     }
 }

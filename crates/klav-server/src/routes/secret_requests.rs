@@ -18,7 +18,7 @@ use klav_core::crypto::agent::{
     self as agent_crypto, MAX_SECRET_REQUEST_BLOB_LEN, SECRET_REQUEST_BLOB_OVERHEAD,
     SecretRequestDecisionToSign,
 };
-use klav_core::crypto::encoding::{FORMAT_V1, Kind};
+use klav_core::crypto::encoding::{FORMAT_VERSION_V1, Kind};
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::ids::{AccountId, AgentId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use klav_core::policy::Permission;
@@ -427,7 +427,7 @@ fn check_request_shape(req: &CreateSecretRequest) -> ApiResult<String> {
     let blob = req.proposal_blob.as_bytes();
     if blob.len() <= SECRET_REQUEST_BLOB_OVERHEAD
         || blob.len() > MAX_SECRET_REQUEST_BLOB_LEN
-        || blob[0] != FORMAT_V1
+        || blob[0] != FORMAT_VERSION_V1
         || blob[1] != Kind::SecretRequestProposal as u8
     {
         return Err(ApiError::bad_request(

@@ -129,10 +129,10 @@ fn open<K: SymmetricKey>(
     info: &Tuple,
     blob: &[u8],
 ) -> Result<K, CryptoError> {
+    let body = strip_header(blob, kind)?;
     if blob.len() != SHARED_KEY_LEN {
         return Err(CryptoError::Malformed("shared key length"));
     }
-    let body = strip_header(blob, kind)?;
     let (enc, ciphertext) = body.split_at(ENC_LEN);
     let plaintext = hpke_open(
         &recipient.hpke_private_key(),

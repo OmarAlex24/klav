@@ -378,12 +378,12 @@ pub fn open_pg_statement(
     item: ItemId,
     blob: &[u8],
 ) -> Result<OpenedPgStatement, CryptoError> {
+    let body = strip_header(blob, Kind::PgStatement)?;
     if blob.len() < PG_STATEMENT_BLOB_OVERHEAD
         || blob.len() > MAX_SEALED_PG_STATEMENT + PG_STATEMENT_BLOB_OVERHEAD
     {
         return Err(CryptoError::Malformed("sealed pg statement length"));
     }
-    let body = strip_header(blob, Kind::PgStatement)?;
     let (enc, ciphertext) = body.split_at(ENC_LEN);
     let info = pg_statement_info(account_id, agent, item, account.public());
     let plaintext = hpke_open(

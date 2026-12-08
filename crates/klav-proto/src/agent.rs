@@ -2400,9 +2400,9 @@ pub const SEALED_TOO_LARGE: [u8; 2] = [0x01, 0x29];
 /// or [`SEALED_TOO_LARGE`]. Every other kind is refused until its ADR adds
 /// it (`0x24` for ADR 0041, `0x27` for ADR 0049).
 pub fn sealed_blob_ok(kind: u8, blob: &[u8]) -> bool {
-    use klav_core::crypto::encoding::{FORMAT_V1, Kind};
+    use klav_core::crypto::encoding::{FORMAT_VERSION_V1, Kind};
     use klav_core::crypto::pg::{MAX_SEALED_PG_STATEMENT, PG_STATEMENT_BLOB_OVERHEAD};
-    if blob.len() < 2 || blob[0] != FORMAT_V1 || blob[1] != kind {
+    if blob.len() < 2 || blob[0] != FORMAT_VERSION_V1 || blob[1] != kind {
         return false;
     }
     if kind == Kind::PgStatement as u8 {

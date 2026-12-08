@@ -2313,6 +2313,7 @@ pub(crate) fn redacted_kind(e: &ClientError) -> &'static str {
         ClientError::Rollback(_) => "rollback",
         ClientError::Security(_) => "security",
         ClientError::Crypto(_) => "crypto",
+        ClientError::UnsupportedVersion(_) => "unsupported_version",
         ClientError::Corrupt(_) => "corrupt",
         _ => "other",
     }
@@ -3796,6 +3797,11 @@ pub(crate) mod tests {
         );
         assert!(!line.contains("verified"), "{line}");
         assert!(line.ends_with(" error=\"other\""), "{line}");
+        // A blob of a newer format (ADR 0057): this proxy needs an update.
+        let e = ClientError::UnsupportedVersion(2);
+        let line = line_for(&e, map_client_error(&e));
+        assert!(line.contains(" WARN "), "{line}");
+        assert!(line.ends_with(" error=\"unsupported_version\""), "{line}");
     }
 
     #[test]

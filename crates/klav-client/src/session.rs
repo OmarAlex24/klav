@@ -2543,7 +2543,12 @@ impl Unlocked {
             let person = info.author_agent_id.is_none();
             match self.item_version(loc, info.version).await {
                 Ok(item) => versions.push((info.created_at, item)),
-                Err(ClientError::NotFound(_) | ClientError::Crypto(_) | ClientError::Model(_)) => {}
+                Err(
+                    ClientError::NotFound(_)
+                    | ClientError::Crypto(_)
+                    | ClientError::UnsupportedVersion(_)
+                    | ClientError::Model(_),
+                ) => {}
                 Err(e) => return Err(e),
             }
             // Newest first: stop at the person's last version, included.
@@ -2585,7 +2590,12 @@ impl Unlocked {
                 Ok(item) => versions.push((info.created_at, item)),
                 // A version this device cannot open (a project it lost
                 // access to) is skipped.
-                Err(ClientError::NotFound(_) | ClientError::Crypto(_) | ClientError::Model(_)) => {}
+                Err(
+                    ClientError::NotFound(_)
+                    | ClientError::Crypto(_)
+                    | ClientError::UnsupportedVersion(_)
+                    | ClientError::Model(_),
+                ) => {}
                 Err(e) => return Err(e),
             }
         }

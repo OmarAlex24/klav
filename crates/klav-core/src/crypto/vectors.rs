@@ -22,7 +22,8 @@ use super::kdf::{self, KdfParams, MasterPassword};
 use super::keys::{AttachmentKey, ItemKey, Kek, LocalKey, ProjectKey, VaultKey, sealed::Sealed};
 use super::secret_key::SecretKey;
 use super::{
-    aead, agent, device, hosted, keystore, local, meta, passkey, record, sandbox, share, sign, wrap,
+    CryptoError, aead, agent, device, encoding, hosted, keystore, local, meta, passkey, record,
+    sandbox, share, sign, v2, wrap,
 };
 use crate::ids::{
     AccountId, AgentId, ApprovalId, AttachmentId, DeviceId, ItemId, ProjectId, SandboxId, TaskId,
@@ -3320,6 +3321,523 @@ fn keystore_check(case: &Value) {
     assert_eq!(key.secret_bytes(), &array::<32>(case, "local_key"));
 }
 
+// ---------------------------------------------------- pqc v2 framing --
+
+/// What a decoder answered, as a stable code: the vectors pin the error a
+/// reader must give, not its wording.
+fn outcome(result: Result<(), CryptoError>) -> String {
+    match result {
+        Ok(()) => "ok".into(),
+        Err(CryptoError::UnsupportedVersion(v)) => format!("unsupported_version:{v:#04x}"),
+        Err(CryptoError::Malformed(_)) => "malformed".into(),
+        Err(CryptoError::UnexpectedKind { .. }) => "unexpected_kind".into(),
+        Err(CryptoError::Signature) => "signature".into(),
+        Err(CryptoError::KeyMismatch) => "key_mismatch".into(),
+        Err(CryptoError::DeviceLinkMismatch(_)) => "device_link_mismatch".into(),
+        Err(CryptoError::InvalidPublicKey) => "invalid_public_key".into(),
+        Err(CryptoError::Decryption) => "decryption".into(),
+        Err(e) => panic!("no vector code for {e:?}"),
+    }
+}
+
+/// The account identity of the v2 cases.
+fn pqc_account(case: &Value) -> IdentityKeyPair {
+    IdentityKeyPair::from_secret_bytes(
+        &array(case, "account_x25519_seed"),
+        &array(case, "account_ed25519_seed"),
+    )
+}
+
+fn pqc_v2_identity(case: &Value, account: &IdentityKeyPair) -> v2::PublicIdentityV2 {
+    v2::PublicIdentityV2::new(
+        Box::new(array(case, "xwing_public_key")),
+        *account.public().ed25519(),
+    )
+    .expect("v2 identity")
+}
+
+/// A blob of `kind` in format v2, `len` bytes long: the header and
+/// deterministic filler. The readers below must refuse it on the header,
+/// before its length or any key.
+fn v2_blob(kind: Kind, len: usize, label: &str) -> Vec<u8> {
+    let mut out = Kind::header_for(kind, encoding::FORMAT_VERSION_V2).to_vec();
+    let mut block = Sha256::digest(format!("klav test vector: {label}").as_bytes());
+    while out.len() < len {
+        let take = (len - out.len()).min(32);
+        out.extend_from_slice(&block[..take]);
+        block = Sha256::digest(block);
+    }
+    out
+}
+
+/// One v1 reader on `blob`, with arbitrary keys and contexts: each case
+/// fails on the header before it uses them.
+fn v1_reader(reader: &str, blob: &[u8]) -> Result<(), CryptoError> {
+    let account = IdentityKeyPair::from_secret_bytes(&[1; 32], &[2; 32]);
+    let account_id = AccountId::from_bytes([3; 16]);
+    let vault = VaultContext {
+        account: account_id,
+        vault: VaultId::from_bytes([4; 16]),
+    };
+    let project = ProjectContext {
+        account: account_id,
+        vault: vault.vault,
+        project: ProjectId::from_bytes([5; 16]),
+    };
+    let item = ItemContext {
+        account: account_id,
+        vault: vault.vault,
+        project: project.project,
+        item: ItemId::from_bytes([6; 16]),
+    };
+    match reader {
+        "public_identity" => PublicIdentity::decode(blob).map(drop),
+        "kdf_params" => KdfParams::decode(blob).map(drop),
+        "agent_secret" => {
+            let text = format!("kag1_{}", data_encoding::BASE64URL_NOPAD.encode(blob));
+            agent::decode_agent_secret(&text).map(drop)
+        }
+        "identity_secrets" => identity::open_identity(
+            &Kek::from_bytes([7; 32]),
+            account_id,
+            account.public(),
+            blob,
+        )
+        .map(drop),
+        "project_key_wrap" => {
+            wrap::unwrap_project_key(&VaultKey::from_bytes([8; 32]), &project, blob).map(drop)
+        }
+        "item_overview" => item::decrypt_item_section(
+            &ItemKey::from_bytes([9; 32]),
+            &item,
+            1,
+            Section::Overview,
+            blob,
+        )
+        .map(drop),
+        "passkey_key" => passkey::check_sealed_passkey_key(blob),
+        "keystore_wrap" => {
+            let point = |b: u8| {
+                let mut p = [b; 65];
+                p[0] = 0x04;
+                p
+            };
+            let (keystore_public, ephemeral_public) = (point(16), point(17));
+            keystore::unwrap_local_key(
+                &[18; 32],
+                &keystore::KeystoreBinding {
+                    ctx: local::LocalContext {
+                        account: account_id,
+                        device: DeviceId::from_bytes([19; 16]),
+                    },
+                    keystore_public: &keystore_public,
+                    ephemeral_public: &ephemeral_public,
+                    password_at_ms: 0,
+                    boot_time_s: 0,
+                },
+                blob,
+            )
+            .map(drop)
+        }
+        "password_record" => {
+            let mut item =
+                crate::model::item::Item::new(crate::model::item::ItemKind::Login, "vector")
+                    .expect("item");
+            match item.set_password_record(Some(blob.to_vec())) {
+                Ok(()) => Ok(()),
+                Err(crate::model::ModelError::Crypto(e)) => Err(e),
+                Err(_) => Err(CryptoError::Malformed("password record")),
+            }
+        }
+        "attachment" => attachment::decrypt_attachment_bytes(
+            &AttachmentKey::from_bytes([10; 32]),
+            &AttachmentContext {
+                account: account_id,
+                vault: vault.vault,
+                project: project.project,
+                item: item.item,
+                attachment: AttachmentId::from_bytes([11; 16]),
+            },
+            blob,
+        )
+        .map(drop),
+        "shared_vault_key" => share::open_shared_vault_key(&account, &vault, blob).map(drop),
+        "shared_project_key" => share::open_shared_project_key(&account, &project, blob).map(drop),
+        "shared_item_key" => share::open_shared_item_key(&account, &item, blob).map(drop),
+        "link_offer" => device::DeviceLinkOffer::decode(blob).map(drop),
+        "link_payload" => {
+            let recipient = device::DeviceLinkKeyPair::from_seed(&[12; 32]);
+            let offer = device::DeviceLinkOffer::A(
+                device::DeviceLinkOfferA::for_server(
+                    device::LinkId::from_bytes([13; 16]),
+                    *recipient.public_key(),
+                    "https://api.klav.dev",
+                )
+                .expect("offer"),
+            );
+            device::open_device_link_payload(&recipient, &offer, blob, "https://api.klav.dev", 0)
+                .map(drop)
+        }
+        "secret_request_proposal" => agent::open_secret_request(
+            &account,
+            account_id,
+            AgentId::from_bytes([14; 16]),
+            crate::ids::SecretRequestId::from_bytes([15; 16]),
+            blob,
+        )
+        .map(drop),
+        "pg_statement" => super::pg::open_pg_statement(
+            &account,
+            account_id,
+            AgentId::from_bytes([14; 16]),
+            item.item,
+            blob,
+        )
+        .map(drop),
+        other => panic!("unknown reader {other}"),
+    }
+}
+
+/// `(case name, reader, blob)`: what a v1 reader must answer to v2 blobs
+/// of the ADR 0057 sizes, to a future version, and to what is too short to
+/// carry a version.
+fn unsupported_version_blobs() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let identity_case = pqc_identity_inputs();
+    let account = pqc_account(&identity_case);
+    let identity_v2 = pqc_v2_identity(&identity_case, &account).encode();
+    let mut future = account.public().encode().to_vec();
+    future[0] = 0x03;
+    let v1_short = account.public().encode()[..65].to_vec();
+    let offer = v2::DeviceLinkOfferAV2::for_server(
+        device::LinkId::from_bytes(det("pqc link id")),
+        &det("pqc pk_N"),
+        "https://api.klav.dev",
+    )
+    .expect("offer")
+    .encode()
+    .to_vec();
+    vec![
+        ("public-identity-v2", "public_identity", identity_v2),
+        ("public-identity-v3", "public_identity", future),
+        ("public-identity-v1-short", "public_identity", v1_short),
+        ("empty", "public_identity", Vec::new()),
+        ("one-byte", "public_identity", vec![0x02]),
+        (
+            "kdf-params",
+            "kdf_params",
+            v2_blob(Kind::KdfParams, 30, "pqc kdf"),
+        ),
+        (
+            "agent-secret",
+            "agent_secret",
+            v2_blob(Kind::AgentSecret, 66, "pqc agent"),
+        ),
+        (
+            "identity-secrets",
+            "identity_secrets",
+            v2_blob(Kind::IdentitySecrets, 106, "pqc identity secrets"),
+        ),
+        (
+            "project-key-wrap",
+            "project_key_wrap",
+            v2_blob(Kind::ProjectKeyWrap, 74, "pqc project wrap"),
+        ),
+        (
+            "item-overview",
+            "item_overview",
+            v2_blob(Kind::ItemOverview, 80, "pqc overview"),
+        ),
+        (
+            "passkey-key",
+            "passkey_key",
+            v2_blob(Kind::PasskeyKey, 74, "pqc passkey"),
+        ),
+        (
+            "keystore-wrap",
+            "keystore_wrap",
+            v2_blob(Kind::KeystoreWrap, 74, "pqc keystore wrap"),
+        ),
+        (
+            "password-record",
+            "password_record",
+            v2_blob(Kind::PasswordRecord, 80, "pqc password record"),
+        ),
+        (
+            "attachment-header",
+            "attachment",
+            v2_blob(Kind::Attachment, 2, "pqc attachment"),
+        ),
+        (
+            "shared-vault-key",
+            "shared_vault_key",
+            v2_blob(Kind::SharedVaultKey, v2::SHARED_KEY_V2_LEN, "pqc 0x20"),
+        ),
+        (
+            "shared-project-key",
+            "shared_project_key",
+            v2_blob(Kind::SharedProjectKey, v2::SHARED_KEY_V2_LEN, "pqc 0x21"),
+        ),
+        (
+            "shared-item-key",
+            "shared_item_key",
+            v2_blob(Kind::SharedItemKey, v2::SHARED_KEY_V2_LEN, "pqc 0x23"),
+        ),
+        ("link-offer-a", "link_offer", offer),
+        (
+            "link-payload",
+            "link_payload",
+            v2_blob(
+                Kind::LinkPayload,
+                v2::LINK_PAYLOAD_V2_OVERHEAD + 64,
+                "pqc 0x22",
+            ),
+        ),
+        (
+            "secret-request-proposal",
+            "secret_request_proposal",
+            v2_blob(
+                Kind::SecretRequestProposal,
+                v2::SECRET_REQUEST_V2_OVERHEAD + 64,
+                "pqc 0x25",
+            ),
+        ),
+        (
+            "pg-statement",
+            "pg_statement",
+            v2_blob(
+                Kind::PgStatement,
+                v2::PG_STATEMENT_V2_OVERHEAD + 64,
+                "pqc 0x29",
+            ),
+        ),
+    ]
+}
+
+/// The account and its v2 public identity, shared by several cases.
+fn pqc_identity_inputs() -> Value {
+    json!({
+        "name": "public-identity-v2",
+        "account_x25519_seed": hx(&det::<32>("pqc account x25519")),
+        "account_ed25519_seed": hx(&det::<32>("pqc account ed25519")),
+        "xwing_public_key": hx(&det::<{ v2::XWING_PUBLIC_KEY_LEN }>(
+            "pqc account x-wing public key",
+        )),
+    })
+}
+
+fn pqc_v2_inputs() -> Vec<Value> {
+    let identity = pqc_identity_inputs();
+    let account_x = identity["account_x25519_seed"].clone();
+    let account_ed = identity["account_ed25519_seed"].clone();
+    let xwing = identity["xwing_public_key"].clone();
+    vec![
+        json!({
+            "name": "kem-seed",
+            "account_x25519_seed": account_x,
+            "account_ed25519_seed": account_ed,
+        }),
+        identity,
+        json!({
+            "name": "identity-cross-signature",
+            "account_x25519_seed": account_x,
+            "account_ed25519_seed": account_ed,
+            "xwing_public_key": xwing,
+            "subject_id": hx(&det::<16>("pqc account id")),
+            "other_subject_id": hx(&det::<16>("pqc other account id")),
+            "other_x25519_seed": hx(&det::<32>("pqc other x25519")),
+            "other_ed25519_seed": hx(&det::<32>("pqc other ed25519")),
+        }),
+        json!({
+            "name": "link-offer-a-v2",
+            "fetch_key": hx(&det::<32>("pqc fetch key")),
+            "pk_n": hx(&det::<{ v2::XWING_PUBLIC_KEY_LEN }>("pqc pk_N")),
+            "other_pk_n": hx(&det::<{ v2::XWING_PUBLIC_KEY_LEN }>("pqc other pk_N")),
+            "server_url": "https://api.klav.dev",
+        }),
+        json!({
+            "name": "handoff-commitment-v2",
+            "xwing_ek": hx(&det::<{ v2::XWING_PUBLIC_KEY_LEN }>("pqc hand-off key")),
+            "other_xwing_ek": hx(&det::<{ v2::XWING_PUBLIC_KEY_LEN }>("pqc other hand-off key")),
+        }),
+        json!({
+            "name": "unsupported-version",
+            "blobs": unsupported_version_blobs()
+                .into_iter()
+                .map(|(name, reader, blob)| json!({"name": name, "reader": reader, "blob": hx(&blob)}))
+                .collect::<Vec<_>>(),
+        }),
+    ]
+}
+
+fn pqc_v2_compute(case: &Value) -> Value {
+    match text(case, "name") {
+        "kem-seed" => {
+            let account = pqc_account(case);
+            let ikm = account.secrets_plaintext();
+            json!({
+                "x25519_sk": hx(&account.hpke_private_key_bytes()),
+                "ikm": hx(ikm.as_ref()),
+                "info": hx(encoding::Tuple::new(v2::LABEL_KEM_SEED).as_bytes()),
+                "kem_seed": hx(v2::derive_kem_seed(&account).expose_secret()),
+            })
+        }
+        "public-identity-v2" => {
+            let account = pqc_account(case);
+            let v2 = pqc_v2_identity(case, &account);
+            json!({
+                "public_identity_v1": hx(&account.public().encode()),
+                "public_identity_v2": hx(&v2.encode()),
+                "fingerprint_v2": hx(&v2.fingerprint()),
+                "pairing_code_v2": v2.pairing_code(),
+            })
+        }
+        "identity-cross-signature" => {
+            let account = pqc_account(case);
+            let v2 = pqc_v2_identity(case, &account);
+            let subject = array::<16>(case, "subject_id");
+            let signature = v2::sign_identity_v2(&account, &subject, &v2).expect("sign");
+            let verify = |v1: &PublicIdentity, subject: &[u8; 16], v2: &v2::PublicIdentityV2| {
+                outcome(v2::verify_identity_v2(v1, subject, v2, &signature))
+            };
+            // The server swaps the X25519 half of the pinned v1 identity.
+            let swapped_v1 = {
+                let mut bytes = account.public().encode();
+                bytes[2..34].copy_from_slice(&det::<32>("pqc other x25519"));
+                PublicIdentity::decode(&bytes).expect("still a valid identity")
+            };
+            let other = IdentityKeyPair::from_secret_bytes(
+                &array(case, "other_x25519_seed"),
+                &array(case, "other_ed25519_seed"),
+            );
+            let mut flipped = array::<{ v2::XWING_PUBLIC_KEY_LEN }>(case, "xwing_public_key");
+            flipped[100] ^= 1;
+            let flipped = v2::PublicIdentityV2::new(Box::new(flipped), *account.public().ed25519())
+                .expect("v2");
+            json!({
+                "message": hx(&v2::identity_cross_sig_message(&subject, account.public(), &v2)),
+                "signature": hx(&signature.to_bytes()),
+                "verify": verify(account.public(), &subject, &v2),
+                "verify_other_subject_id": verify(
+                    account.public(),
+                    &array(case, "other_subject_id"),
+                    &v2,
+                ),
+                "verify_swapped_v1_x25519": verify(&swapped_v1, &subject, &v2),
+                "verify_other_identity": verify(other.public(), &subject, &v2),
+                "verify_xwing_byte_flipped": verify(account.public(), &subject, &flipped),
+                "sign_foreign_v2": outcome(
+                    v2::sign_identity_v2(&other, &subject, &v2).map(drop),
+                ),
+            })
+        }
+        "link-offer-a-v2" => {
+            let link_id = device::link_id_from_fetch_key(&device::FetchKey::from_bytes(array(
+                case,
+                "fetch_key",
+            )));
+            let pk_n = array::<{ v2::XWING_PUBLIC_KEY_LEN }>(case, "pk_n");
+            let offer =
+                v2::DeviceLinkOfferAV2::for_server(link_id, &pk_n, text(case, "server_url"))
+                    .expect("offer");
+            let v1_text = device::DeviceLinkOffer::A(
+                device::DeviceLinkOfferA::for_server(
+                    link_id,
+                    det::<32>("pqc v1 pk_N"),
+                    text(case, "server_url"),
+                )
+                .expect("v1 offer"),
+            )
+            .to_text();
+            json!({
+                "link_id": hx(link_id.as_bytes()),
+                "commitment": hx(&v2::link_pk_commitment_v2(&pk_n)),
+                "server_hash": hx(&offer.server_hash),
+                "offer": hx(&offer.encode()),
+                "qr_text": offer.to_qr_text(),
+                "text": offer.to_text(),
+                "check_pk_n": outcome(offer.check_pk_n(&pk_n)),
+                "check_other_pk_n": outcome(offer.check_pk_n(&array(case, "other_pk_n"))),
+                "v1_reader_on_text": outcome(device::DeviceLinkOffer::parse(&offer.to_text()).map(drop)),
+                "v2_reader_on_kd1_text": outcome(v2::DeviceLinkOfferAV2::parse(&v1_text).map(drop)),
+            })
+        }
+        "handoff-commitment-v2" => {
+            let ek = array::<{ v2::XWING_PUBLIC_KEY_LEN }>(case, "xwing_ek");
+            let commitment = v2::handoff_key_commitment_v2(&ek);
+            let other = array::<{ v2::XWING_PUBLIC_KEY_LEN }>(case, "other_xwing_ek");
+            let check = |attested: &[u8], ek: &[u8; v2::XWING_PUBLIC_KEY_LEN]| {
+                outcome(v2::check_handoff_key_commitment_v2(attested, ek))
+            };
+            json!({
+                "commitment": hx(&commitment),
+                "check": check(&commitment, &ek),
+                "check_other_key": check(&commitment, &other),
+                "check_first_32_bytes": check(&commitment[..32], &ek),
+                "check_digest_alone": check(&commitment[2..], &ek),
+            })
+        }
+        "unsupported-version" => json!({
+            "results": case["blobs"]
+                .as_array()
+                .expect("blobs")
+                .iter()
+                .map(|b| json!({
+                    "name": text(b, "name"),
+                    "result": outcome(v1_reader(text(b, "reader"), &bytes(b, "blob"))),
+                }))
+                .collect::<Vec<_>>(),
+        }),
+        other => panic!("unknown pqc-v2-framing case {other}"),
+    }
+}
+
+fn pqc_v2_check(case: &Value) {
+    match text(case, "name") {
+        "public-identity-v2" => {
+            let decoded = v2::PublicIdentityV2::decode(&bytes(case, "public_identity_v2"))
+                .expect("v2 decodes");
+            assert_eq!(hx(&decoded.encode()), case["public_identity_v2"]);
+            assert_eq!(
+                PublicIdentity::decode(&bytes(case, "public_identity_v2")),
+                Err(CryptoError::UnsupportedVersion(2))
+            );
+        }
+        "identity-cross-signature" => {
+            let account = pqc_account(case);
+            let v2 = pqc_v2_identity(case, &account);
+            let signature = sign::Signature::from_bytes(array(case, "signature"));
+            assert_eq!(
+                v2::verify_identity_v2(
+                    account.public(),
+                    &array(case, "subject_id"),
+                    &v2,
+                    &signature
+                ),
+                Ok(())
+            );
+        }
+        "link-offer-a-v2" => {
+            let parsed = v2::DeviceLinkOfferAV2::parse(text(case, "text")).expect("parses");
+            assert_eq!(hx(&parsed.encode()), case["offer"]);
+            assert_eq!(
+                v2::DeviceLinkOfferAV2::parse(text(case, "qr_text")),
+                Ok(parsed.clone())
+            );
+            assert_eq!(parsed.check_pk_n(&array(case, "pk_n")), Ok(()));
+        }
+        "handoff-commitment-v2" => {
+            assert_eq!(
+                v2::check_handoff_key_commitment_v2(
+                    &bytes(case, "commitment"),
+                    &array(case, "xwing_ek"),
+                ),
+                Ok(())
+            );
+        }
+        _ => {}
+    }
+}
+
 // ------------------------------------------------------------------ driver --
 
 fn files() -> Vec<VectorFile> {
@@ -3571,6 +4089,14 @@ fn files() -> Vec<VectorFile> {
             inputs: secret_request_inputs,
             compute: secret_request_compute,
             check: secret_request_check,
+        },
+        VectorFile {
+            name: "pqc-v2-framing",
+            description: "Version-2 framing of ADR 0057, without X-Wing: UnsupportedVersion on v1 readers (v2 blobs of every changed kind at their ADR sizes, a future version and blobs too short to carry one), the X-Wing seed derived from an identity, the 1250-byte v2 public identity with its fingerprint and six words, the klav/v2/sig/identity cross-signature with negative cases, the KD2- mode-A offer with its pk_N commitment, and the 34-byte Nitro hand-off key commitment. The X-Wing public keys are deterministic filler of the right length, not real keys",
+            spec: "§17",
+            inputs: pqc_v2_inputs,
+            compute: pqc_v2_compute,
+            check: pqc_v2_check,
         },
         VectorFile {
             name: "agentes",
@@ -5326,10 +5852,12 @@ fn render(file: &VectorFile) -> Value {
         .iter()
         .map(|i| with_outputs(i, (file.compute)(i)))
         .collect();
+    // Only the framing of ADR 0057 is a version-2 file (spec §17).
+    let format_version = if file.name == "pqc-v2-framing" { 2 } else { 1 };
     json!({
         "description": file.description,
         "spec": format!("docs/especificacion-cripto.md {}", file.spec),
-        "format_version": 1,
+        "format_version": format_version,
         "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
         "cases": cases,
     })

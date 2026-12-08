@@ -1,8 +1,10 @@
 //! Ed25519 signatures with domain separation (spec §9).
 //!
 //! The signed message is always `tuple(label, field1, …, fieldN)` and `label`
-//! must start with `klav/v1/sig/`. AEAD and HKDF labels never use that
-//! prefix, so a signature can never be confused with any other construction.
+//! must start with `klav/v1/sig/` or, for the signatures of ADR 0057,
+//! `klav/v2/sig/`. AEAD, HKDF, HPKE and digest labels never use either
+//! prefix, so a signature can never be confused with any other
+//! construction.
 //! Verification uses `verify_strict` (rejects malleable signatures and
 //! small-order keys).
 
@@ -12,8 +14,10 @@ use super::CryptoError;
 use super::encoding::Tuple;
 use super::identity::{IdentityKeyPair, PublicIdentity};
 
-/// Required prefix of every signature label.
+/// Required prefix of every v1 signature label.
 pub const LABEL_PREFIX: &str = "klav/v1/sig/";
+/// Required prefix of every signature label of ADR 0057 (spec §9).
+pub const LABEL_PREFIX_V2: &str = "klav/v2/sig/";
 /// Signature length in bytes.
 pub const SIGNATURE_LEN: usize = 64;
 
@@ -35,9 +39,12 @@ impl Signature {
 
 /// Builds the signed message `tuple(label, fields…)`.
 pub fn signed_message(label: &str, fields: &[&[u8]]) -> Result<Vec<u8>, CryptoError> {
-    if !label.starts_with(LABEL_PREFIX) || label.len() == LABEL_PREFIX.len() {
+    let named = [LABEL_PREFIX, LABEL_PREFIX_V2]
+        .iter()
+        .any(|prefix| label.len() > prefix.len() && label.starts_with(prefix));
+    if !named {
         return Err(CryptoError::Malformed(
-            "signature label must start with klav/v1/sig/",
+            "signature label must start with klav/v1/sig/ or klav/v2/sig/",
         ));
     }
     let mut tuple = Tuple::new(label);
@@ -119,11 +126,19 @@ mod tests {
     #[test]
     fn requires_signature_label_prefix() {
         let keys = IdentityKeyPair::generate();
-        for bad in ["klav/v1/item/details", "klav/v1/sig/", ""] {
+        for bad in [
+            "klav/v1/item/details",
+            "klav/v1/sig/",
+            "klav/v2/sig/",
+            "klav/v2/identity/kem-seed",
+            "klav/v3/sig/identity",
+            "",
+        ] {
             assert!(matches!(
                 sign(&keys, bad, &[]),
                 Err(CryptoError::Malformed(_))
             ));
         }
+        assert!(sign(&keys, "klav/v2/sig/identity", &[]).is_ok());
     }
 }

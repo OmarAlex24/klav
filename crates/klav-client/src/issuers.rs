@@ -512,8 +512,12 @@ impl Unlocked {
                 }
             )));
         }
-        let issuer_public = PublicIdentity::decode(entry.public_identity.as_bytes())
-            .map_err(|_| ClientError::Corrupt("issuer identity in the proxy's grant".into()))?;
+        let issuer_public =
+            PublicIdentity::decode(entry.public_identity.as_bytes()).map_err(|e| {
+                ClientError::newer_or(&e, || {
+                    ClientError::Corrupt("issuer identity in the proxy's grant".into())
+                })
+            })?;
         let mut warnings = Vec::new();
         let (turns_on, first) = if on {
             self.sandbox_requests_switch(&proxy_payload, &mut warnings)

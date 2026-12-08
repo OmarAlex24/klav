@@ -760,8 +760,17 @@ async fn authenticate(
     // Not in the grant reads as a bad signature: without a key that
     // verifies, nobody learns which agents are issuers.
     let issuer = state.issuer(agent).await.ok_or(IssuerError::BadSignature)?;
-    let public = PublicIdentity::decode(issuer.public_identity.as_bytes())
-        .map_err(|_| IssuerError::BadSignature)?;
+    let public = PublicIdentity::decode(issuer.public_identity.as_bytes()).map_err(|e| {
+        // Still a bad signature to the caller, who must not learn that it
+        // is an issuer; the operator learns that this proxy needs an update.
+        if let Some(version) = e.newer_format() {
+            tracing::warn!(
+                version,
+                "an issuer's identity in the grant is in a newer Klav format: update klav-proxy"
+            );
+        }
+        IssuerError::BadSignature
+    })?;
     let path = parts
         .uri
         .path_and_query()
