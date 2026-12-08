@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{AgentView, share_recipient};
 use crate::api::Body;
 use crate::error::{ClientError, ClientResult};
+use crate::revoke::GrantFloor;
 use crate::session::{ItemLocation, Unlocked, now_ms};
 
 /// What to grant item by item.
@@ -471,17 +472,19 @@ impl Unlocked {
             Some(grant) => Some(self.open_grant(id, public, &grant)?),
             None => None,
         };
-        // ADR 0057 layer 07: keys this account once sealed to the agent's
-        // verified v2 identity never go back to v1 because a server stopped
-        // listing that identity (a downgrade to classical X25519 only). An
-        // older device of the person, which only writes v1, still can.
-        if previous
-            .as_ref()
-            .is_some_and(|p| sealed_versions(p).contains(&FORMAT_VERSION_V2))
-            && sealed_versions(&payload).contains(&FORMAT_VERSION_V1)
-        {
+        // ADR 0057 layer 07: never over a grant older than the last one
+        // this device had the server take (a server that rolled it back),
+        // and keys once sealed to the agent's verified v2 identity never go
+        // back to v1 because a server stopped listing that identity (a
+        // downgrade to classical X25519 only). The grant the server serves
+        // is not enough for the second: it could serve an earlier, validly
+        // signed v1 one, so this device's own record counts too. An older
+        // device of the person, which only writes v1, still can.
+        let floor = self.agent_floor(id, previous.as_ref())?;
+        let payload_versions = sealed_versions(&payload);
+        if floor.sealed_v2 && payload_versions.contains(&FORMAT_VERSION_V1) {
             return Err(ClientError::Security(format!(
-                "the grant of agent {id} holds keys sealed to its v2 identity, but the server no longer lists that identity; not sealing them again in v1 (the server may have altered it)"
+                "agent {id} has keys sealed to its v2 identity (in the grant the server serves, or one this device signed or verified), but the server no longer lists that identity; no key is sealed for it in v1 (the server may have altered it)"
             )));
         }
         let mut payload = payload;
@@ -492,7 +495,12 @@ impl Unlocked {
         // server serves or where it ends the log (T189).
         let projects: BTreeSet<ProjectId> = payload.projects.iter().map(|p| p.project_id).collect();
         let items: BTreeSet<ItemId> = payload.items.iter().map(|i| i.item_id).collect();
-        self.note_signing(id, &projects, &items)?;
+        self.note_signing(
+            id,
+            &projects,
+            &items,
+            payload_versions.contains(&FORMAT_VERSION_V2),
+        )?;
         let version = payload.version;
         let bytes = serde_json::to_vec(&payload)
             .map_err(|e| ClientError::Invalid(format!("grant: {e}")))?;
@@ -805,15 +813,42 @@ impl Unlocked {
     ) -> ClientResult<Upgrade> {
         let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
         let payload = self.open_grant(info.id, &public, grant)?;
+        // A grant rolled back, or an agent this device knows has v2 keys
+        // whose identity the server stopped listing, is a refusal, never a
+        // wait ([`Self::upload_grant`]).
+        let floor = self.agent_floor(info.id, Some(&payload))?;
         if !sealed_versions(&payload).contains(&FORMAT_VERSION_V1) {
             return Ok(Upgrade::Nothing);
         }
         if info.public_identity_v2.is_none() && info.public_identity_v2_signature.is_none() {
+            if floor.sealed_v2 {
+                return Err(ClientError::Security(format!(
+                    "agent {} has had keys sealed to its v2 identity, but the server no longer lists that identity; its grant was left as it is (the server may have altered it)",
+                    info.name
+                )));
+            }
             return Ok(Upgrade::Waiting);
         }
         let recipient = share_recipient(info, &public)?;
         self.reissue_grant(info.id, &recipient, payload).await?;
         Ok(Upgrade::Done)
+    }
+
+    /// This device's [`GrantFloor`] for agent `id`, checked against
+    /// `served`, the grant the server serves for it, verified: refused if
+    /// `served` is older than the last grant from this device the server
+    /// took (none counts as version 0; the server never clears a grant).
+    /// A `served` grant with keys sealed in v2 is written down as seen.
+    fn agent_floor(&self, id: AgentId, served: Option<&GrantPayload>) -> ClientResult<GrantFloor> {
+        let mut floor = self.grant_floor(id)?;
+        check_not_older(id, &floor, served)?;
+        if !floor.sealed_v2
+            && served.is_some_and(|p| sealed_versions(p).contains(&FORMAT_VERSION_V2))
+        {
+            self.note_v2_seen(id)?;
+            floor.sealed_v2 = true;
+        }
+        Ok(floor)
     }
 
     /// Re-issues the grant of `info` if it holds one of `projects` or
@@ -861,6 +896,25 @@ pub(crate) fn sealed_versions(payload: &GrantPayload) -> BTreeSet<u8> {
         .chain(payload.items.iter().map(|i| &i.shared_key))
         .filter_map(|key| shared_key_version(key.as_bytes()))
         .collect()
+}
+
+/// A grant the server serves for agent `id` (`served`; none is version 0)
+/// is never older than the last one from this device it took (`floor`,
+/// ADR 0057 layer 07): an older one is a server that rolled it back, and
+/// nothing is signed over it.
+fn check_not_older(
+    id: AgentId,
+    floor: &GrantFloor,
+    served: Option<&GrantPayload>,
+) -> ClientResult<()> {
+    let served = served.map_or(0, |p| p.version);
+    if served < floor.version {
+        return Err(ClientError::Security(format!(
+            "the server serves version {served} of the grant of agent {id}, older than version {}, which it took from this device; nothing is signed over an older grant (the server may have rolled it back)",
+            floor.version
+        )));
+    }
+    Ok(())
 }
 
 /// What the person's client checks before signing a grant (the server

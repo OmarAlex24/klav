@@ -59,8 +59,12 @@ const NO_PROGRESS: &str =
     "it made no progress in two steps in a row; it tries again at the next unlock";
 /// The purpose of [`REVOCATIONS_FILE`]'s sealing (spec §12.2).
 const PURPOSE_REVOCATIONS: &str = "revocations";
-/// Format of [`REVOCATIONS_FILE`]'s contents.
-const REVOCATIONS_VERSION: u32 = 1;
+/// The newest format of [`REVOCATIONS_FILE`]'s contents this klav reads.
+/// Format 2 is format 1 with `signed.sealed_v2` (ADR 0057 layer 07); a
+/// file is written as format 2 only while some agent has it, so an older
+/// klav, which would seal that agent's keys in v1 again, stops at it
+/// ([`ClientError::NewerFormat`]) and reads every other file as before.
+const REVOCATIONS_VERSION: u32 = 2;
 
 /// [`REVOCATIONS_FILE`]'s contents. Every field after `agents` is optional,
 /// so a file written before them still opens.
@@ -87,6 +91,16 @@ struct RevocationsFile {
 impl RevocationsFile {
     fn is_empty(&self) -> bool {
         self.agents.is_empty() && self.narrowed.is_empty() && self.signed.is_empty()
+    }
+
+    /// The oldest format that holds everything here: 2 with a
+    /// `sealed_v2`, else 1.
+    fn format(&self) -> u32 {
+        if self.signed.values().any(|s| s.sealed_v2) {
+            2
+        } else {
+            1
+        }
     }
 }
 
@@ -195,9 +209,29 @@ struct SignedGrants {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     items: BTreeSet<ItemId>,
     /// The version of the last grant from this device that the server
-    /// took, written after it took it: the log must hold it.
+    /// took, written after it took it: the log must hold it, and no grant
+    /// the server serves for the agent may be older (ADR 0057 layer 07).
     #[serde(default)]
     version: u64,
+    /// This device sealed keys to the agent's v2 identity, or verified a
+    /// grant of it that carries some (ADR 0057 layer 07). The server stores
+    /// that identity once and never clears it, so a server that stops
+    /// listing it is refused: no key goes to the agent in v1 again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sealed_v2: bool,
+}
+
+/// What this device knows of the grants of one agent (ADR 0057 layer 07),
+/// from its [`SignedGrants`]: a grant the server serves that is older, or
+/// that goes back to v1, is a server that rolled it back or stripped the
+/// agent's v2 identity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GrantFloor {
+    /// The version of the last grant from this device the server took.
+    pub(crate) version: u64,
+    /// This device sealed keys to the agent's v2 identity, or verified a
+    /// grant with some.
+    pub(crate) sealed_v2: bool,
 }
 
 /// A key change this device still owes (F4 `agent_revocations`): a
@@ -499,13 +533,22 @@ fn load_record(home: &Home, key: &LocalKey, ctx: &LocalContext) -> ClientResult<
             format.v
         )));
     }
-    if format.v != REVOCATIONS_VERSION {
+    if format.v == 0 {
         return Err(unreadable_record(&format!(
             "format {} is not one this klav reads",
             format.v
         )));
     }
-    serde_json::from_slice(&json).map_err(|e| unreadable_record(&e.to_string()))
+    let file: RevocationsFile =
+        serde_json::from_slice(&json).map_err(|e| unreadable_record(&e.to_string()))?;
+    // Closed within each format: format 1 has no `sealed_v2`.
+    if file.format() > format.v {
+        return Err(unreadable_record(&format!(
+            "format {} has no `sealed_v2`",
+            format.v
+        )));
+    }
+    Ok(file)
 }
 
 /// Reads [`REVOCATIONS_FILE`], changes it and writes it back. A file that
@@ -538,7 +581,7 @@ fn save_record(
         };
     }
     let json = serde_json::to_vec(&RevocationsFile {
-        v: REVOCATIONS_VERSION,
+        v: progress.format(),
         ..progress.clone()
     })
     .expect("serializes");
@@ -1714,17 +1757,38 @@ impl Unlocked {
     /// Writes down, before a grant goes to the server, the projects and
     /// items it gives agent `id`: a later revocation changes their keys
     /// whatever the server serves or logs.
+    /// `sealed_v2`: the grant seals keys to the agent's v2 identity.
     pub(crate) fn note_signing(
         &self,
         id: AgentId,
         projects: &BTreeSet<ProjectId>,
         items: &BTreeSet<ItemId>,
+        sealed_v2: bool,
     ) -> ClientResult<()> {
         self.update_progress(|f| {
             let signed = f.signed.entry(id).or_default();
             signed.projects.extend(projects.iter().copied());
             signed.items.extend(items.iter().copied());
+            signed.sealed_v2 |= sealed_v2;
         })
+    }
+
+    /// What this device recorded of agent `id`'s grants ([`GrantFloor`]).
+    pub(crate) fn grant_floor(&self, id: AgentId) -> ClientResult<GrantFloor> {
+        Ok(self
+            .load_progress()?
+            .signed
+            .get(&id)
+            .map_or_else(GrantFloor::default, |s| GrantFloor {
+                version: s.version,
+                sealed_v2: s.sealed_v2,
+            }))
+    }
+
+    /// Writes down that a grant of agent `id` this device verified carries
+    /// keys sealed to its v2 identity ([`GrantFloor::sealed_v2`]).
+    pub(crate) fn note_v2_seen(&self, id: AgentId) -> ClientResult<()> {
+        self.update_progress(|f| f.signed.entry(id).or_default().sealed_v2 = true)
     }
 
     /// Writes down that the server took grant `version` for agent `id`
@@ -2272,6 +2336,7 @@ mod tests {
                 projects: [project].into(),
                 items: [item].into(),
                 version: 3,
+                sealed_v2: false,
             },
         );
         assert_eq!(serde_json::to_string(&file).expect("json"), V1_FULL);
@@ -2314,6 +2379,53 @@ mod tests {
                 "{open}"
             );
         }
+    }
+
+    /// Format 2 (ADR 0057 layer 07) is exactly format 1 with
+    /// `signed.sealed_v2`, written only once it is `true`: a record without
+    /// it stays format 1, byte for byte, and format 1 never holds it.
+    #[test]
+    fn format_2_is_format_1_with_sealed_v2_and_only_when_true() {
+        let agent = id::<AgentId>(AGENT);
+        let one: RevocationsFile = serde_json::from_str(V1_FULL).expect("parses");
+        assert!(!one.signed[&agent].sealed_v2);
+        assert_eq!(one.format(), 1);
+        let mut two = one.clone();
+        two.signed.get_mut(&agent).expect("signed").sealed_v2 = true;
+        assert_eq!(two.format(), 2);
+        two.v = two.format();
+        let v2_full = V1_FULL.replacen(r#"{"v":1,"#, r#"{"v":2,"#, 1).replacen(
+            r#""version":3"#,
+            r#""version":3,"sealed_v2":true"#,
+            1,
+        );
+        assert_eq!(serde_json::to_string(&two).expect("json"), v2_full);
+        let back: RevocationsFile = serde_json::from_str(&v2_full).expect("parses");
+        assert_eq!(serde_json::to_string(&back).expect("json"), v2_full);
+        // Closed: still no field this klav does not know.
+        let open = v2_full.replacen(r#""sealed_v2":true"#, r#""sealed_v2":true,"later":1"#, 1);
+        assert!(serde_json::from_str::<RevocationsFile>(&open).is_err());
+
+        // Through the file: format 2 opens; format 1 with `sealed_v2` does
+        // not, and is never overwritten.
+        let (_dir, home, key, ctx) = sealed_record(&v2_full);
+        let loaded = load_record(&home, &key, &ctx).expect("format 2");
+        assert!(loaded.signed[&agent].sealed_v2);
+        let mislabeled = v2_full.replacen(r#"{"v":2,"#, r#"{"v":1,"#, 1);
+        let (_dir, home, key, ctx) = sealed_record(&mislabeled);
+        let err = load_record(&home, &key, &ctx).expect_err("format 1 has no sealed_v2");
+        assert!(matches!(err, ClientError::Corrupt(_)), "{err:?}");
+        assert!(err.to_string().contains("sealed_v2"), "{err}");
+
+        // Written as the oldest format that holds it.
+        let (_dir, home, key, ctx) = sealed_record(V1_FULL);
+        update_record(&home, &key, &ctx, |_| ()).expect("rewrite");
+        assert_eq!(load_record(&home, &key, &ctx).expect("load").v, 1);
+        update_record(&home, &key, &ctx, |f| {
+            f.signed.get_mut(&agent).expect("signed").sealed_v2 = true;
+        })
+        .expect("rewrite");
+        assert_eq!(load_record(&home, &key, &ctx).expect("load").v, 2);
     }
 
     /// The shortest encodings of format 1, which also become permanent:
@@ -2377,7 +2489,7 @@ mod tests {
 
     #[test]
     fn a_record_from_a_newer_klav_says_to_update_and_is_left_as_it_is() {
-        let (_dir, home, key, ctx) = sealed_record(r#"{"v":2,"agents":{},"later":{"x":1}}"#);
+        let (_dir, home, key, ctx) = sealed_record(r#"{"v":3,"agents":{},"later":{"x":1}}"#);
         let path = home.file(REVOCATIONS_FILE);
         let before = std::fs::read(&path).expect("read");
         let err = load_record(&home, &key, &ctx).expect_err("newer");

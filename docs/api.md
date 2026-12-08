@@ -1048,7 +1048,11 @@ Los formatos firmados están en la especificación §13.
   ningún acceso. El dispositivo de la persona la verifica con la identidad
   v1 que fijó para el agente (sus palabras, o la del grant que verificó)
   antes de sellarle nada, y si no verifica no le sella ninguna llave, ni en
-  v2 ni en v1.
+  v2 ni en v1. Publicarla es de un solo sentido para esa llave `kag1_`: los
+  dispositivos actualizados de la persona no le vuelven a sellar llaves en
+  v1, aunque el servidor deje de listarla (especificación §17.10), así que
+  devolver el agente a un binario anterior a la capa 07 pide una llave de
+  agente nueva (registrarlo otra vez).
 - **Grant** (especificación §13.4). El servidor comprueba:
   - la firma con la identidad de la cuenta;
   - que `version` sea la actual + 1 (si no, `409` con `current_version`);

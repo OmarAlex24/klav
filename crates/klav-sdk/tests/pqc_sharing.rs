@@ -10,7 +10,9 @@
 //!   moves its grant to v2 (`upgrade_agent_grants`).
 //! - A server that forges, swaps or half-lists an agent's v2 identity gets
 //!   no key sealed, in v2 or in v1, and one that stops listing it cannot
-//!   take a v2 grant back to v1.
+//!   take a v2 grant back to v1, not even by also rolling the grant back to
+//!   its earlier, validly signed v1 version: the device that sealed or saw
+//!   the v2 grant remembers it.
 //!
 //! The older agent is this build behind a forwarder that hides what layer
 //! 07 added (`formats` in `/v1/agent/me`, `404` for
@@ -32,10 +34,13 @@ use axum::response::Response;
 use common::ServerProcess;
 use klav_client::agents::GrantRequest;
 use klav_client::item_grants::ItemGrantRequest;
-use klav_client::{ClientError, Home, ItemLocation, SignupRequest, Unlocked, signup};
+use klav_client::{
+    ClientError, Home, ItemLocation, LoginRequest, SignupRequest, Unlocked, login, signup,
+};
 use klav_core::crypto::CryptoError;
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::kdf::MasterPassword;
+use klav_core::crypto::secret_key::SecretKey;
 use klav_core::crypto::share;
 use klav_core::crypto::v2;
 use klav_core::ids::{AgentId, ItemId};
@@ -47,6 +52,7 @@ use klav_core::policy::{
 use klav_proto::agent::{AccessGranted, AccessRequest, Claims, ProxyProfile};
 use klav_sdk::{Agent, KeyStore, Registration, Session};
 use reqwest::Method;
+use secrecy::ExposeSecret;
 use serde_json::Value;
 use sqlx::AnyPool;
 use sqlx::Row;
@@ -197,8 +203,55 @@ async fn set_listed(server: &mut ServerProcess, agent: AgentId, to: Listed) {
     .await;
 }
 
+/// The grant the server stores for `agent`: its version, payload and
+/// signature, as they are in the row.
+type StoredGrant = (i64, Option<Vec<u8>>, Option<Vec<u8>>);
+
+async fn stored_grant(server: &mut ServerProcess, agent: AgentId) -> StoredGrant {
+    with_db(server, |pool| async move {
+        let row = sqlx::query(
+            "SELECT grant_version, grant_payload, grant_signature FROM agents WHERE id = $1",
+        )
+        .bind(agent.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("agent row");
+        (
+            row.get("grant_version"),
+            row.get("grant_payload"),
+            row.get("grant_signature"),
+        )
+    })
+    .await
+}
+
+/// A malicious server in one edit: `agent`'s row gets back the grant
+/// `grant` (an earlier one, validly signed) and loses its v2 identity.
+async fn roll_back(server: &mut ServerProcess, agent: AgentId, grant: StoredGrant) {
+    with_db(server, |pool| async move {
+        sqlx::query(
+            "UPDATE agents SET grant_version = $1, grant_payload = $2, grant_signature = $3, \
+             public_identity_v2 = NULL, public_identity_v2_signature = NULL WHERE id = $4",
+        )
+        .bind(grant.0)
+        .bind(grant.1)
+        .bind(grant.2)
+        .bind(agent.to_string())
+        .execute(&pool)
+        .await
+        .expect("edit agent row");
+    })
+    .await;
+}
+
 async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
-    let (u, _) = signup(
+    account_and_kit(server, dir).await.0
+}
+
+/// The person's laptop, and the Secret Key of the account (to log in
+/// another device).
+async fn account_and_kit(server: &ServerProcess, dir: &tempfile::TempDir) -> (Unlocked, String) {
+    let (u, kit) = signup(
         &Home::at(dir.path().join("laptop")),
         SignupRequest {
             server: server.url.clone(),
@@ -211,7 +264,8 @@ async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
     )
     .await
     .expect("sign-up");
-    u
+    let secret = kit.secret_key().to_text().expose_secret().to_owned();
+    (u, secret)
 }
 
 fn agent_home(dir: &tempfile::TempDir, name: &str) -> Home {
@@ -597,4 +651,126 @@ async fn a_server_that_forges_an_agents_v2_identity_gets_no_key_and_cannot_downg
         .await
         .expect("session");
     assert_eq!(sealed(&session)[0].0, 0x02, "the grant stayed in v2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_rolls_a_v2_grant_back_to_v1_and_strips_the_identity_gets_no_v1_key() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, secret) = account_and_kit(&server, &dir).await;
+    let (door, door_url) = Door::open(&server).await;
+
+    // `bot` starts older (v1), and its v1 grant is kept as the server
+    // could keep it.
+    let bot = register(&door_url, &dir, "bot").await;
+    let (bot_id, code) = (bot.id(), bot.pairing_code());
+    ana.approve_agent(bot_id, projects_request(), &code)
+        .await
+        .expect("approve bot");
+    let v1_grant = stored_grant(&mut server, bot_id).await;
+    assert_eq!(v1_grant.0, 1);
+    // Another agent on the same project, revoked later with the key change.
+    let other = register(&server.url, &dir, "other").await;
+    let other_id = other.id();
+    ana.approve_agent(other_id, projects_request(), &other.pairing_code())
+        .await
+        .expect("approve other");
+
+    // `bot` updates and publishes its v2 identity; its grant moves to v2.
+    door.update();
+    let session = Session::open(Agent::load(&agent_home(&dir, "bot"), "bot").expect("load"))
+        .await
+        .expect("bot session");
+    drop(session);
+    let upgrades = ana.upgrade_agent_grants(None).await.expect("upgrade");
+    assert_eq!(upgrades.upgraded, vec!["bot".to_owned()]);
+    let session = Session::open(Agent::load(&agent_home(&dir, "bot"), "bot").expect("load"))
+        .await
+        .expect("bot session");
+    assert_eq!(sealed(&session), vec![(0x02, 0x21, v2::SHARED_KEY_V2_LEN)]);
+    assert_eq!(session.grant().payload.version, 2);
+    drop(session);
+    // No `bot` session from here on: its next `me` would publish the v2
+    // identity again.
+
+    // The server rolls `bot`'s row back to the v1 grant and stops listing
+    // its v2 identity.
+    roll_back(&mut server, bot_id, v1_grant.clone()).await;
+
+    // Revoking `other` changes the project's key; `bot` does not get the
+    // new key in v1, and its row keeps the old grant.
+    let report = ana.revoke_agent(other_id, true).await.expect("revoke");
+    assert!(
+        report
+            .not_regranted
+            .iter()
+            .any(|e| e.starts_with("bot: SECURITY:") && e.contains("older")),
+        "{report:?}"
+    );
+    assert!(!report.regranted.contains(&"bot".to_owned()), "{report:?}");
+    assert!(report.failed.is_some(), "{report:?}");
+    assert_eq!(
+        stored_grant(&mut server, bot_id).await,
+        v1_grant,
+        "no grant with the new key went to the server"
+    );
+    // The upgrade pass refuses it too, and never says it waits.
+    let upgrades = ana.upgrade_agent_grants(None).await.expect("upgrade");
+    assert!(
+        upgrades.upgraded.is_empty() && upgrades.waiting.is_empty(),
+        "{upgrades:?}"
+    );
+    assert_eq!(upgrades.failed.len(), 1, "{upgrades:?}");
+    assert!(
+        upgrades.failed[0].starts_with("bot: SECURITY:"),
+        "{upgrades:?}"
+    );
+    // And a new approval.
+    let err = ana
+        .approve_agent(bot_id, projects_request(), &code)
+        .await
+        .expect_err("no grant over the rolled-back one");
+    assert!(matches!(err, ClientError::Security(_)), "{err:?}");
+
+    // The boundary: a new device of the person, which never sealed or saw
+    // the v2 grant, has nothing to compare with and takes the server's
+    // word (the residual risk the threat model states for ADR 0057 layer
+    // 07). Its later v1 grant is validly signed and not older...
+    let mut phone = login(
+        &Home::at(dir.path().join("phone")),
+        LoginRequest {
+            server: server.url.clone(),
+            email: EMAIL.into(),
+            password: MasterPassword::new(PASSWORD),
+            secret_key: SecretKey::parse(&secret).expect("secret key"),
+            device_name: "phone".into(),
+            device_kind: klav_proto::auth::DeviceKind::Cli,
+        },
+    )
+    .await
+    .expect("login");
+    phone
+        .approve_agent(bot_id, projects_request(), &code)
+        .await
+        .expect("a device without the record seals v1");
+    assert_eq!(stored_grant(&mut server, bot_id).await.0, 2);
+    // ...but the laptop, which sealed v2 for `bot`, still refuses to seal
+    // anything for it in v1.
+    let upgrades = ana.upgrade_agent_grants(None).await.expect("upgrade");
+    assert!(upgrades.waiting.is_empty(), "{upgrades:?}");
+    assert_eq!(upgrades.failed.len(), 1, "{upgrades:?}");
+    assert!(
+        upgrades.failed[0].starts_with("bot: SECURITY:")
+            && upgrades.failed[0].contains("v2 identity"),
+        "{upgrades:?}"
+    );
+    let err = ana
+        .approve_agent(bot_id, projects_request(), &code)
+        .await
+        .expect_err("no v1 from the laptop");
+    match err {
+        ClientError::Security(text) => assert!(text.contains("v2 identity"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(stored_grant(&mut server, bot_id).await.0, 2);
 }
