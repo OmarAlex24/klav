@@ -117,6 +117,11 @@ deny = [
   # curve25519-dalek 5.1.0; the advisory is ignored by ID for opaque-ke's
   # 4.1.3 (stable Rust is unaffected), so this keeps unpatched 5.0.x out.
   { crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620: curve25519-dalek 5.x needs >= 5.1.0" },
+  # X-Wing (hpke's `mlkem` feature, ADR 0057 §3.1) runs on ml-kem: 0.3.3
+  # removed secret-dependent table lookups and 0.3.4 hardened reduction and
+  # zeroization, so nothing older may resolve. ml-kem and x-wing are not
+  # independently audited yet; Klav only uses them inside hybrid X-Wing.
+  { crate = "ml-kem:<0.3.4", reason = "ADR 0057 §3.1: ml-kem before 0.3.4 lacks the constant-time and zeroization fixes" },
 ]
 
 [sources]

@@ -322,6 +322,8 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | intercambio híbrido post-cuántico | hybrid post-quantum key exchange | ADR 0057: a construction whose security survives if either its classical or post-quantum half remains sound; `X25519MLKEM768` in TLS and X-Wing in HPKE |
 | cosechar ahora, descifrar después (HNDL) | harvest now, decrypt later (HNDL) | ADR 0057: recording ciphertext today to decrypt it when a cryptographically relevant quantum computer exists |
 | X-Wing | X-Wing | Never translated. ADR 0057 §3: the hybrid ML-KEM-768 + X25519 KEM used by v2 HPKE |
+| mitad no contributiva | non-contributory share | ADR 0057 §3.2, spec §17.9: an X25519 share (a low-order point) whose Diffie–Hellman result is all zeros; `XWingRejectNonContrib` refuses it at decapsulation and sealing refuses a recipient key with one |
+| identidad v2 (par de llaves) | v2 identity key pair | ADR 0057 §3.3, spec §17.3: code `IdentityKeyPairV2`, from `IdentityKeyPair::v2`; the X-Wing key pair derived from an identity's private halves and its 1250-byte public identity |
 | versión no soportada | unsupported version | ADR 0057 §3.4, spec §2.4: code `CryptoError::UnsupportedVersion` and `ClientError::UnsupportedVersion`; shown as "update Klav on this device", never as corrupt data |
 | firma cruzada (de la identidad) | identity cross-signature | ADR 0057 §3.4, spec §17.5: the v1 identity's Ed25519 key signs its v2 identity (`klav/v2/sig/identity`) |
 | compromiso (con una llave) | commitment | ADR 0057 §4, spec §17.6–§17.7: a SHA-256 of a key that a QR code or an attestation carries in the key's place |

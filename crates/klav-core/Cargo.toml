@@ -57,7 +57,7 @@ hkdf = "0.13"
 hmac = "0.13"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }
 opaque-ke = { version = "4.0.1", default-features = false, features = ["ristretto255"] }
-hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha", "hkdfsha2"] }
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "getrandom", "x25519", "mlkem", "chacha", "hkdfsha2"] }
 percent-encoding = "2.3"
 # Nitro attestation (feature `nitro-attestation`, ADR 0051 §5.1): ES384 and
 # the P-384 chain to AWS's pinned root, verify only, and X.509 parsing. The

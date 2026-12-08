@@ -1,14 +1,16 @@
-//! Version-2 framing of ADR 0057 (spec §17): sizes, labels and the pure
-//! constructions that do not need X-Wing.
+//! Version-2 formats of ADR 0057 (spec §17): sizes, labels, the X-Wing
+//! identity and the version-2 HPKE suite and envelopes.
 //!
-//! Nothing here seals or opens a version-2 HPKE blob, and no client writes
-//! one yet: ADR 0057 layer 05 adds the X-Wing suite and later layers wire
-//! these pieces in. What this module fixes now, so the bytes are pinned by
-//! vectors before any of them ship:
+//! No client writes a version-2 blob yet: later layers of ADR 0057 wire
+//! these pieces in (sharing in 07, secret requests and Postgres statements
+//! in 08, device linking in 09, the enclave hand-off in 10). What this
+//! module fixes, so the bytes are pinned by vectors before any of them
+//! ship:
 //!
 //! - the v2 sizes of every changed kind (spec §17.1);
 //! - [`derive_kem_seed`]: the 32-byte X-Wing seed from an identity's
-//!   private halves (ADR 0057 §3.3);
+//!   private halves, and [`IdentityKeyPairV2`], the X-Wing key pair it
+//!   instantiates with `PrivateKey::from_bytes` (ADR 0057 §3.3);
 //! - [`PublicIdentityV2`]: `0x02 ‖ 0x05 ‖ xwing_pk(1216) ‖ ed25519_pk(32)`,
 //!   its fingerprint and its six words;
 //! - the `klav/v2/sig/identity` cross-signature, by which the pinned v1
@@ -18,14 +20,19 @@
 //!   commitment to `pk_N` instead of the key ([`DeviceLinkOfferAV2`],
 //!   ADR 0057 §4.1);
 //! - the 34-byte commitment a joining Nitro enclave attests in place of its
-//!   1216-byte hand-off key ([`handoff_key_commitment_v2`], ADR 0057 §4.2).
+//!   1216-byte hand-off key ([`handoff_key_commitment_v2`], ADR 0057 §4.2);
+//! - the v2 HPKE suite, `XWingRejectNonContrib` + HKDF-SHA256 +
+//!   ChaCha20-Poly1305 in mode `base` ([`XWingKeyPair`], spec §17.9), and
+//!   the v2 envelopes `0x21`, `0x23`, `0x22`, `0x25` and `0x29` (spec
+//!   §17.10; `0x28` is in `nitro::hosted`).
 //!
-//! The X-Wing public keys here are bytes of the right length: decoding does
-//! not validate them as ML-KEM or X25519 keys. Layer 05 adds that check
-//! where a key is used to encapsulate.
+//! The X-Wing public keys of [`PublicIdentityV2`] and of the commitments
+//! are bytes of the right length: decoding does not validate them. Every
+//! seal does, before it encapsulates: the ML-KEM half must pass FIPS 203's
+//! modulus check and the X25519 half must not be a low-order point.
 
 use hkdf::Hkdf;
-use secrecy::SecretBox;
+use secrecy::{ExposeSecret, SecretBox};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -38,6 +45,27 @@ use super::encoding::{FORMAT_VERSION_V2, Kind, Tuple, strip_header_for};
 use super::identity::{IdentityKeyPair, PublicIdentity};
 use super::keys::KEY_LEN;
 use super::sign::{self, Signature};
+
+mod envelopes;
+mod suite;
+
+pub use envelopes::{
+    open_device_link_payload_v2, open_pg_statement_v2, open_secret_request_v2,
+    open_shared_item_key_v2, open_shared_project_key_v2, seal_device_link_payload_v2,
+    seal_pg_statement_v2, seal_secret_request_v2, share_item_key_v2, share_project_key_v2,
+};
+pub use suite::{AEAD_ID_V2, KDF_ID_V2, KEM_ID_V2, XWingKeyPair};
+
+#[cfg(test)]
+pub(crate) use envelopes::{
+    item_info_v2, link_payload_info_v2, pg_statement_info_v2, project_info_v2,
+    seal_device_link_payload_v2_with_rng, seal_key_v2, seal_pg_statement_v2_with_rng,
+    seal_secret_request_v2_with_rng, secret_request_info_v2,
+};
+#[cfg(test)]
+pub(crate) use suite::{XWingKem, hpke_open_v2, hpke_seal_v2};
+#[cfg(any(test, feature = "nitro-attestation"))]
+pub(crate) use suite::{open_blob_v2, seal_blob_v2};
 
 /// X-Wing (ML-KEM-768 + X25519) encapsulation key: `pk_M(1184) ‖ pk_X(32)`.
 pub const XWING_PUBLIC_KEY_LEN: usize = 1216;
@@ -90,6 +118,18 @@ pub const LABEL_IDENTITY_CROSS_SIG: &str = "klav/v2/sig/identity";
 pub const LABEL_LINK_PK_V2: &str = "klav/v2/link/pk";
 /// Commitment to a joining enclave's X-Wing hand-off key.
 pub const LABEL_HANDOFF_KEY_V2: &str = "klav/v2/proxy/handoff-key";
+/// HPKE `info` of a project key shared in v2 (`0x21`).
+pub const LABEL_PROJECT_KEY_V2: &str = "klav/v2/share/project-key";
+/// HPKE `info` of an item key shared in v2 (`0x23`).
+pub const LABEL_ITEM_KEY_V2: &str = "klav/v2/share/item-key";
+/// HPKE `info` of a device-link package in v2 (`0x22`).
+pub const LABEL_LINK_PAYLOAD_V2: &str = "klav/v2/link/payload";
+/// HPKE `info` of a secret-request proposal in v2 (`0x25`).
+pub const LABEL_SECRET_REQUEST_V2: &str = "klav/v2/agent/secret-request";
+/// HPKE `info` of the enclave hand-off in v2 (`0x28`).
+pub const LABEL_ENCLAVE_HANDOFF_V2: &str = "klav/v2/proxy/enclave-handoff";
+/// HPKE `info` of a sealed Postgres statement in v2 (`0x29`).
+pub const LABEL_PG_STATEMENT_SEAL_V2: &str = "klav/v2/proxy/pg-statement-seal";
 
 /// The X-Wing private-key seed of an identity (ADR 0057 §3.3):
 ///
@@ -97,9 +137,7 @@ pub const LABEL_HANDOFF_KEY_V2: &str = "klav/v2/proxy/handoff-key";
 /// info = tuple("klav/v2/identity/kem-seed"), L = 32)`
 ///
 /// `x25519_sk` is the stored, clamped key (spec §6.1). Crate-private: only
-/// the core turns it into an X-Wing key, from layer 05 on; until then only
-/// the tests and vectors call it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// the core turns it into an X-Wing key ([`IdentityKeyPair::v2`]).
 pub(crate) fn derive_kem_seed(keys: &IdentityKeyPair) -> SecretBox<[u8; XWING_SEED_LEN]> {
     let ikm = keys.secrets_plaintext();
     let info = Tuple::new(LABEL_KEM_SEED);
@@ -108,6 +146,44 @@ pub(crate) fn derive_kem_seed(keys: &IdentityKeyPair) -> SecretBox<[u8; XWING_SE
         hkdf.expand(info.as_bytes(), seed)
             .expect("32 bytes is a valid HKDF-SHA256 output length");
     })
+}
+
+/// The version-2 half of an identity (ADR 0057 §3.3): the X-Wing key pair
+/// instantiated from [`derive_kem_seed`] with `PrivateKey::from_bytes`, and
+/// the 1250-byte public identity it forms with the identity's own Ed25519
+/// key. Derived in memory after unlock, never stored: a device keeps one
+/// identity, and biometric unlock does not change. Not `Debug`, `Display`
+/// or `Clone`.
+pub struct IdentityKeyPairV2 {
+    xwing: XWingKeyPair,
+    public: PublicIdentityV2,
+}
+
+impl IdentityKeyPairV2 {
+    /// The 1250-byte public identity: what the account or agent publishes,
+    /// with its [`sign_identity_v2`] cross-signature.
+    pub fn public(&self) -> &PublicIdentityV2 {
+        &self.public
+    }
+
+    pub(crate) fn xwing(&self) -> &XWingKeyPair {
+        &self.xwing
+    }
+}
+
+impl IdentityKeyPair {
+    /// The identity's version-2 half: an X-Wing key pair derived from its
+    /// two private keys (spec §17.3), the same on every device that holds
+    /// them, and the v2 public identity.
+    pub fn v2(&self) -> IdentityKeyPairV2 {
+        let seed = derive_kem_seed(self);
+        let xwing = XWingKeyPair::from_seed(seed.expose_secret());
+        let public = PublicIdentityV2 {
+            xwing: Box::new(*xwing.public_key()),
+            ed25519: *self.public().ed25519(),
+        };
+        IdentityKeyPairV2 { xwing, public }
+    }
 }
 
 /// A version-2 public identity: an X-Wing encapsulation key and the same
@@ -344,6 +420,12 @@ impl DeviceLinkOfferAV2 {
         })
     }
 
+    /// `SHA-256` of the 59 binary bytes, bound into the v2 package's `info`
+    /// (spec §17.10).
+    pub fn digest(&self) -> [u8; 32] {
+        Sha256::digest(self.encode()).into()
+    }
+
     /// Text for the QR itself: `KD2-` and unbroken uppercase BASE32.
     pub fn to_qr_text(&self) -> String {
         device::offer_qr_text(OFFER_V2_TEXT_PREFIX, &self.encode())
@@ -413,6 +495,8 @@ mod tests {
     use super::*;
     use crate::ids::AccountId;
 
+    static_assertions::assert_not_impl_any!(IdentityKeyPairV2: std::fmt::Debug, std::fmt::Display, Clone);
+
     fn xwing(byte: u8) -> Box<[u8; XWING_PUBLIC_KEY_LEN]> {
         Box::new([byte; XWING_PUBLIC_KEY_LEN])
     }
@@ -437,6 +521,12 @@ mod tests {
             LABEL_FINGERPRINT_V2,
             LABEL_LINK_PK_V2,
             LABEL_HANDOFF_KEY_V2,
+            LABEL_PROJECT_KEY_V2,
+            LABEL_ITEM_KEY_V2,
+            LABEL_LINK_PAYLOAD_V2,
+            LABEL_SECRET_REQUEST_V2,
+            LABEL_ENCLAVE_HANDOFF_V2,
+            LABEL_PG_STATEMENT_SEAL_V2,
         ] {
             assert!(label.starts_with("klav/v2/"), "{label}");
             assert!(sign::signed_message(label, &[]).is_err(), "{label}");
@@ -457,6 +547,35 @@ mod tests {
         assert_ne!(
             derive_kem_seed(&a).expose_secret(),
             derive_kem_seed(&other).expose_secret()
+        );
+    }
+
+    #[test]
+    fn the_v2_identity_is_derived_from_the_kem_seed_and_signs_across() {
+        let keys = IdentityKeyPair::from_secret_bytes(&[1; 32], &[2; 32]);
+        let v2 = keys.v2();
+        let again = IdentityKeyPair::from_secret_bytes(&[1; 32], &[2; 32]).v2();
+        assert_eq!(v2.public(), again.public());
+        assert_eq!(v2.public().ed25519(), keys.public().ed25519());
+        let from_seed = XWingKeyPair::from_seed(derive_kem_seed(&keys).expose_secret());
+        assert_eq!(v2.public().xwing_public_key(), from_seed.public_key());
+        assert_ne!(
+            v2.public(),
+            IdentityKeyPair::from_secret_bytes(&[1; 32], &[3; 32])
+                .v2()
+                .public()
+        );
+        // The derived identity decodes, and the cross-signature verifies
+        // against the pinned v1 identity.
+        assert_eq!(
+            PublicIdentityV2::decode(&v2.public().encode()).as_ref(),
+            Ok(v2.public())
+        );
+        let subject = *AccountId::generate().as_bytes();
+        let sig = sign_identity_v2(&keys, &subject, v2.public()).expect("sign");
+        assert_eq!(
+            verify_identity_v2(keys.public(), &subject, v2.public(), &sig),
+            Ok(())
         );
     }
 

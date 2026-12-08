@@ -18,7 +18,8 @@
 //!   (§4.2 step 3).
 //! * [`derive_account_keys`], [`enclave_binding`], [`handoff_info`],
 //!   [`sign_enroll`]: the per-account keys and the labels (§3.1, §4.2, §6.1).
-//! * [`seal_handoff`] and [`open_handoff`] (kind `0x28`): the seed and the
+//! * [`seal_handoff`] and [`open_handoff`] (kind `0x28`), and in v2 (ADR 0057
+//!   §4.2) [`seal_handoff_v2`], [`open_handoff_v2`] and [`handoff_info_v2`]: the seed and the
 //!   enclave's state, sealed to a verified peer (§4.2 step 4).
 //! * [`hosted_service_keys`] and [`sign_hosted_registration`]: the mark on a
 //!   hosted agent's registration (§8).
@@ -52,12 +53,16 @@ pub use attestation::{
 };
 pub use chain::{AWS_NITRO_ROOT_G1, AWS_NITRO_ROOT_G1_SHA256, MAX_CERTIFICATE_LEN, MAX_CHAIN};
 pub use error::{CborError, NitroError};
+#[cfg(test)]
+pub(crate) use hosted::seal_handoff_v2_with_rng;
 pub use hosted::{
     HANDOFF_OVERHEAD, HandoffKey, HostedSeed, LABEL_ENCLAVE_BINDING, LABEL_ENCLAVE_HANDOFF,
-    LABEL_HOSTED_ACCOUNT, LABEL_HOSTED_PROXY_ENROLL, LABEL_HOSTED_PROXY_REGISTRATION,
-    LABEL_HOSTED_SEED, LABEL_HOSTED_SERVICE, MAX_HANDOFF_STATE, SEED_LEN, derive_account_keys,
-    enclave_binding, handoff_info, hosted_account_info, hosted_service_keys, open_handoff,
-    seal_handoff, sign_enroll, sign_hosted_registration, verify_enroll, verify_hosted_registration,
+    LABEL_ENCLAVE_HANDOFF_V2, LABEL_HOSTED_ACCOUNT, LABEL_HOSTED_PROXY_ENROLL,
+    LABEL_HOSTED_PROXY_REGISTRATION, LABEL_HOSTED_SEED, LABEL_HOSTED_SERVICE, MAX_HANDOFF_STATE,
+    SEED_LEN, derive_account_keys, enclave_binding, handoff_info, handoff_info_v2,
+    hosted_account_info, hosted_service_keys, open_handoff, open_handoff_v2, seal_handoff,
+    seal_handoff_v2, sign_enroll, sign_hosted_registration, verify_enroll,
+    verify_hosted_registration,
 };
 pub use manifest::{
     ImageStatus, LABEL_ENCLAVE_MANIFEST, MANIFEST_CLOCK_SKEW_MS, MANIFEST_VERSION, MAX_EGRESS,

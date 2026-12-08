@@ -3339,6 +3339,7 @@ fn outcome(result: Result<(), CryptoError>) -> String {
         Err(CryptoError::DeviceLinkMismatch(_)) => "device_link_mismatch".into(),
         Err(CryptoError::InvalidPublicKey) => "invalid_public_key".into(),
         Err(CryptoError::Decryption) => "decryption".into(),
+        Err(CryptoError::DeviceLinkExpired) => "device_link_expired".into(),
         Err(e) => panic!("no vector code for {e:?}"),
     }
 }
@@ -3983,6 +3984,901 @@ fn vault_key_wrap_check(case: &Value) {
     );
 }
 
+// ------------------------------------------------- v2 HPKE suite (X-Wing) --
+//
+// `hpke`'s own known answers pair X-Wing with TurboSHAKE128, not with
+// Klav's HKDF-SHA256 (ADR 0057 §7). So every blob below is also rebuilt
+// without `hpke`'s key schedule or AEAD: X-Wing's shared secret, RFC 9180
+// §5.1's schedule written out with `hkdf`, and ChaCha20-Poly1305 from
+// `chacha20poly1305`. `scripts/dev/xcheck-hpke-xwing.py` checks the same
+// file with independent code (ML-KEM-768 from kyber-py, X25519 in Python,
+// OpenSSL's ChaCha20-Poly1305).
+
+/// The X-Wing that accepts a non-contributory X25519 share: only to build
+/// the blob `XWingRejectNonContrib` must refuse.
+type XWingAccepting = hpke::kem::XWing;
+
+/// RFC 9180 §5.1's key schedule, mode `base`, for the v2 suite: `(key,
+/// base_nonce)`.
+fn rfc9180_base_schedule_v2(shared_secret: &[u8], info: &[u8]) -> ([u8; 32], [u8; 12]) {
+    use hkdf::Hkdf;
+    let suite_id = [
+        b"HPKE".as_slice(),
+        &v2::KEM_ID_V2.to_be_bytes(),
+        &v2::KDF_ID_V2.to_be_bytes(),
+        &v2::AEAD_ID_V2.to_be_bytes(),
+    ]
+    .concat();
+    let labeled = |label: &str, rest: &[u8]| {
+        [b"HPKE-v1".as_slice(), &suite_id, label.as_bytes(), rest].concat()
+    };
+    let extract = |salt: &[u8], label: &str, ikm: &[u8]| {
+        Hkdf::<Sha256>::extract(Some(salt), &labeled(label, ikm)).0
+    };
+    let expand = |prk: &[u8], label: &str, context: &[u8], out: &mut [u8]| {
+        let len = u16::try_from(out.len()).expect("short").to_be_bytes();
+        Hkdf::<Sha256>::from_prk(prk)
+            .expect("a SHA-256 PRK")
+            .expand(&[len.as_slice(), &labeled(label, context)].concat(), out)
+            .expect("a valid length");
+    };
+    let psk_id_hash = extract(b"", "psk_id_hash", b"");
+    let info_hash = extract(b"", "info_hash", info);
+    let context = [[0u8].as_slice(), &psk_id_hash, &info_hash].concat();
+    let secret = extract(shared_secret, "secret", b"");
+    let mut key = [0u8; 32];
+    let mut base_nonce = [0u8; 12];
+    expand(&secret, "key", &context, &mut key);
+    expand(&secret, "base_nonce", &context, &mut base_nonce);
+    (key, base_nonce)
+}
+
+fn chacha20poly1305_seal(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Vec<u8> {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    chacha20poly1305::ChaCha20Poly1305::new(&(*key).into())
+        .encrypt(
+            &(*nonce).into(),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .expect("seals")
+}
+
+/// X-Wing's shared secret for `enc` with the key of `seed`, rejecting a
+/// non-contributory share.
+fn xwing_shared_secret(seed: &[u8; 32], enc: &[u8]) -> Result<Vec<u8>, hpke::HpkeError> {
+    use hpke::{Deserializable, Kem};
+    let sk = <v2::XWingKem as Kem>::PrivateKey::from_bytes(seed)?;
+    let enc = <v2::XWingKem as Kem>::EncappedKey::from_bytes(enc)?;
+    v2::XWingKem::decap(&sk, None, &enc).map(|ss| ss.0.to_vec())
+}
+
+/// The same, accepting a non-contributory share.
+fn xwing_shared_secret_accepting(seed: &[u8; 32], enc: &[u8]) -> Vec<u8> {
+    use hpke::{Deserializable, Kem};
+    let sk = <XWingAccepting as Kem>::PrivateKey::from_bytes(seed).expect("32 bytes");
+    let enc = <XWingAccepting as Kem>::EncappedKey::from_bytes(enc).expect("1120 bytes");
+    XWingAccepting::decap(&sk, None, &enc)
+        .expect("accepts")
+        .0
+        .to_vec()
+}
+
+/// The cross-check of a v2 blob sealed to the key of `seed`: X-Wing's
+/// shared secret, RFC 9180's schedule and ChaCha20-Poly1305 rebuild its
+/// ciphertext byte for byte, with `aad = header`.
+fn xwing_cross_check(seed: &[u8; 32], blob: &[u8], info: &[u8], plaintext: &[u8]) -> Value {
+    let (header, rest) = blob.split_at(2);
+    let (enc, ciphertext) = rest.split_at(v2::XWING_ENC_LEN);
+    let shared_secret = xwing_shared_secret(seed, enc).expect("contributory");
+    let (key, base_nonce) = rfc9180_base_schedule_v2(&shared_secret, info);
+    assert_eq!(
+        chacha20poly1305_seal(&key, &base_nonce, header, plaintext),
+        ciphertext,
+        "the v2 suite is X-Wing + RFC 9180 HKDF-SHA256 + ChaCha20-Poly1305"
+    );
+    json!({
+        "shared_secret": hx(&shared_secret),
+        "key": hx(&key),
+        "base_nonce": hx(&base_nonce),
+    })
+}
+
+/// The answers every v2 blob gives to tampering, through its own opener.
+fn v2_tamper_outcomes(blob: &[u8], open: &dyn Fn(&[u8]) -> Result<(), CryptoError>) -> Value {
+    let changed = |at: usize, to: u8| {
+        let mut b = blob.to_vec();
+        b[at] = to;
+        b
+    };
+    let flipped = |at: usize| changed(at, blob[at] ^ 1);
+    let last = blob.len() - 1;
+    json!({
+        "open_version_1": outcome(open(&changed(0, encoding::FORMAT_VERSION_V1))),
+        "open_version_3": outcome(open(&changed(0, 0x03))),
+        "open_kind_changed": outcome(open(&changed(1, 0x24))),
+        "open_mlkem_ciphertext_flipped": outcome(open(&flipped(2 + 10))),
+        "open_x25519_share_flipped": outcome(open(&flipped(2 + 1088 + 5))),
+        "open_ciphertext_flipped": outcome(open(&flipped(2 + v2::XWING_ENC_LEN))),
+        "open_tag_flipped": outcome(open(&flipped(last))),
+        "open_truncated": outcome(open(&blob[..last])),
+        "open_header_only": outcome(open(&blob[..2])),
+    })
+}
+
+/// Whether the header is the AAD: the same blob, opened with the v1 header
+/// as AAD, fails.
+fn v2_aad_is_header(seed: &[u8; 32], blob: &[u8], info: &[u8]) -> String {
+    let recipient = v2::XWingKeyPair::from_seed(seed);
+    let (enc, ciphertext) = blob[2..].split_at(v2::XWING_ENC_LEN);
+    outcome(v2::hpke_open_v2(&recipient, enc, info, &[0x01, blob[1]], ciphertext).map(drop))
+}
+
+/// The recipient identity of a case, under `prefix`.
+fn xwing_identity(case: &Value, prefix: &str) -> IdentityKeyPair {
+    IdentityKeyPair::from_secret_bytes(
+        &array(case, &format!("{prefix}_x25519_seed")),
+        &array(case, &format!("{prefix}_ed25519_seed")),
+    )
+}
+
+fn identity_seed(keys: &IdentityKeyPair) -> [u8; 32] {
+    *v2::derive_kem_seed(keys).expose_secret()
+}
+
+fn hpke_xwing_inputs() -> Vec<Value> {
+    let recipient = |name: &str| {
+        json!({
+            "name": name,
+            "recipient_x25519_seed": hx(&det::<32>(&format!("xwing {name} recipient x25519"))),
+            "recipient_ed25519_seed": hx(&det::<32>(&format!("xwing {name} recipient ed25519"))),
+            "other_x25519_seed": hx(&det::<32>(&format!("xwing {name} other x25519"))),
+            "other_ed25519_seed": hx(&det::<32>(&format!("xwing {name} other ed25519"))),
+            "encapsulation_randomness": hx(&det::<64>(&format!("xwing {name} randomness"))),
+        })
+    };
+    let ids = |name: &str| {
+        json!({
+            "account_id": hx(&det::<16>(&format!("xwing {name} account"))),
+            "vault_id": hx(&det::<16>(&format!("xwing {name} vault"))),
+            "project_id": hx(&det::<16>(&format!("xwing {name} project"))),
+            "item_id": hx(&det::<16>(&format!("xwing {name} item"))),
+            "other_id": hx(&det::<16>(&format!("xwing {name} other id"))),
+        })
+    };
+    let shared_key = |name: &str| {
+        with_outputs(
+            &with_outputs(&recipient(name), ids(name)),
+            json!({"key": hx(&det::<32>(&format!("xwing {name} key")))}),
+        )
+    };
+    let suite = |name: &str, info: &str, aad: &[u8], plaintext: &[u8]| {
+        json!({
+            "name": name,
+            "recipient_seed": hx(&det::<32>(&format!("xwing {name} recipient seed"))),
+            "encapsulation_randomness": hx(&det::<64>(&format!("xwing {name} randomness"))),
+            "info": hx(info.as_bytes()),
+            "aad": hx(aad),
+            "plaintext": hx(plaintext),
+        })
+    };
+    let low_order_points = [
+        // u = 0, the point of order 2 (and every scalar's product with it).
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        // u = 1, of order 4.
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        // A point of order 8.
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        // u = p, a non-canonical spelling of u = 0.
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ];
+    vec![
+        json!({
+            "name": "identity",
+            "account_x25519_seed": hx(&det::<32>("xwing identity x25519")),
+            "account_ed25519_seed": hx(&det::<32>("xwing identity ed25519")),
+            "subject_id": hx(&det::<16>("xwing identity account id")),
+            "other_x25519_seed": hx(&det::<32>("xwing identity other x25519")),
+            "other_ed25519_seed": hx(&det::<32>("xwing identity other ed25519")),
+        }),
+        suite(
+            "suite-base-empty-aad",
+            "Ode on a Grecian Urn",
+            b"",
+            b"Beauty is truth, truth beauty",
+        ),
+        suite(
+            "suite-base",
+            "klav/v2 cross-check",
+            b"Count-0",
+            &det::<100>("xwing suite plaintext"),
+        ),
+        with_outputs(
+            &shared_key("non-contributory"),
+            json!({"low_order_points": low_order_points}),
+        ),
+        shared_key("shared-project-key"),
+        shared_key("shared-item-key"),
+        json!({
+            "name": "link-payload",
+            "recipient_seed": hx(&det::<32>("xwing link pk_N seed")),
+            "other_seed": hx(&det::<32>("xwing link other pk_N seed")),
+            "encapsulation_randomness": hx(&det::<64>("xwing link randomness")),
+            "fetch_key": hx(&det::<32>("xwing link fetch key")),
+            "server": "https://api.klav.dev",
+            "account_id": hx(&det::<16>("xwing link account")),
+            "approved_by_device_id": hx(&det::<16>("xwing link approver")),
+            "device_name": "Mac de Omar",
+            "email": "person@example.com",
+            "secret_key": hx(&det::<16>("xwing link secret key")),
+            "signature": hx(&det::<64>("xwing link signature (not checked here)")),
+            "issued_at_ms": 1_800_000_000_000u64,
+            "expires_at_ms": 1_800_000_300_000u64,
+            "now_ms": 1_800_000_001_000u64,
+        }),
+        with_outputs(
+            &with_outputs(&recipient("secret-request"), ids("secret-request")),
+            json!({
+                "agent_id": hx(&det::<16>("xwing secret-request agent")),
+                "request_id": hx(&det::<16>("xwing secret-request request")),
+                "plaintext": r#"{"v":1,"title":"Stripe","fields":[{"name":"api_key"}]}"#,
+            }),
+        ),
+        json!({
+            "name": "enclave-handoff",
+            "joiner_seed": hx(&det::<32>("xwing hand-off joiner seed")),
+            "other_seed": hx(&det::<32>("xwing hand-off other seed")),
+            "encapsulation_randomness": hx(&det::<64>("xwing hand-off randomness")),
+            "hosted_seed": hx(&det::<32>("xwing hand-off master seed")),
+            "state": r#"{"enrollments":[]}"#,
+            "holder_pcr0": hx(&det::<48>("xwing hand-off holder pcr0")),
+            "joiner_pcr0": hx(&det::<48>("xwing hand-off joiner pcr0")),
+            "holder_document_nonce": hx(&det::<16>("xwing hand-off holder nonce")),
+            "joiner_document_nonce": hx(&det::<16>("xwing hand-off joiner nonce")),
+        }),
+        with_outputs(
+            &with_outputs(&recipient("pg-statement"), ids("pg-statement")),
+            json!({
+                "agent_id": hx(&det::<16>("xwing pg-statement agent")),
+                "database": "app",
+                "statement": "UPDATE accounts SET plan = $1 WHERE id = $2",
+                "param_formats": [0],
+                "params": ["pro", null],
+            }),
+        ),
+    ]
+}
+
+fn xwing_project_ctx(case: &Value) -> ProjectContext {
+    ProjectContext {
+        account: AccountId::from_bytes(array(case, "account_id")),
+        vault: VaultId::from_bytes(array(case, "vault_id")),
+        project: ProjectId::from_bytes(array(case, "project_id")),
+    }
+}
+
+fn xwing_link_parts(
+    case: &Value,
+) -> (
+    v2::XWingKeyPair,
+    v2::DeviceLinkOfferAV2,
+    device::DeviceLinkPayload,
+) {
+    let recipient = v2::XWingKeyPair::from_seed(&array(case, "recipient_seed"));
+    let link_id =
+        device::link_id_from_fetch_key(&device::FetchKey::from_bytes(array(case, "fetch_key")));
+    let offer =
+        v2::DeviceLinkOfferAV2::for_server(link_id, recipient.public_key(), text(case, "server"))
+            .expect("offer");
+    let payload = device::DeviceLinkPayload::new(
+        link_id,
+        text(case, "server"),
+        text(case, "email").to_owned(),
+        AccountId::from_bytes(array(case, "account_id")),
+        SecretKey::from_bytes(array(case, "secret_key")),
+        device::ApprovedBy::new(
+            DeviceId::from_bytes(array(case, "approved_by_device_id")),
+            text(case, "device_name").to_owned(),
+        )
+        .expect("name"),
+        number(case, "issued_at_ms"),
+        number(case, "expires_at_ms"),
+        sign::Signature::from_bytes(array(case, "signature")),
+    )
+    .expect("payload");
+    (recipient, offer, payload)
+}
+
+/// The statement of the `pg-statement` case, as owned bytes.
+fn xwing_pg_parts(case: &Value) -> (Vec<i16>, Vec<Option<Vec<u8>>>) {
+    let formats = case["param_formats"]
+        .as_array()
+        .expect("formats")
+        .iter()
+        .map(|f| i16::try_from(f.as_i64().expect("format")).expect("i16"))
+        .collect();
+    let params = case["params"]
+        .as_array()
+        .expect("params")
+        .iter()
+        .map(|p| p.as_str().map(|s| s.as_bytes().to_vec()))
+        .collect();
+    (formats, params)
+}
+
+fn handoff_info_v2_of(case: &Value) -> Vec<u8> {
+    let mut info = encoding::Tuple::new(v2::LABEL_ENCLAVE_HANDOFF_V2);
+    info.push(&bytes(case, "holder_pcr0"))
+        .push(&bytes(case, "joiner_pcr0"))
+        .push(&bytes(case, "holder_document_nonce"))
+        .push(&bytes(case, "joiner_document_nonce"));
+    info.into_bytes()
+}
+
+fn hpke_xwing_compute(case: &Value) -> Value {
+    let randomness = || FixedRng(bytes(case, "encapsulation_randomness"));
+    match text(case, "name") {
+        "identity" => {
+            let account = xwing_identity(case, "account");
+            let v2 = account.v2();
+            let subject = array::<16>(case, "subject_id");
+            let signature = v2::sign_identity_v2(&account, &subject, v2.public()).expect("sign");
+            let other = xwing_identity(case, "other").v2();
+            let swapped = v2::PublicIdentityV2::new(
+                Box::new(*other.public().xwing_public_key()),
+                *account.public().ed25519(),
+            )
+            .expect("v2");
+            json!({
+                "x25519_sk": hx(&account.hpke_private_key_bytes()),
+                "kem_seed": hx(&identity_seed(&account)),
+                "xwing_public_key": hx(v2.public().xwing_public_key()),
+                "public_identity_v1": hx(&account.public().encode()),
+                "public_identity_v2": hx(&v2.public().encode()),
+                "fingerprint_v2": hx(&v2.public().fingerprint()),
+                "pairing_code_v2": v2.public().pairing_code(),
+                "cross_signature_message": hx(&v2::identity_cross_sig_message(
+                    &subject,
+                    account.public(),
+                    v2.public(),
+                )),
+                "cross_signature": hx(&signature.to_bytes()),
+                "verify_cross_signature": outcome(v2::verify_identity_v2(
+                    account.public(),
+                    &subject,
+                    v2.public(),
+                    &signature,
+                )),
+                "verify_other_xwing_key": outcome(v2::verify_identity_v2(
+                    account.public(),
+                    &subject,
+                    &swapped,
+                    &signature,
+                )),
+            })
+        }
+        "suite-base-empty-aad" | "suite-base" => {
+            let seed = array::<32>(case, "recipient_seed");
+            let recipient = v2::XWingKeyPair::from_seed(&seed);
+            let (info, aad, plaintext) = (
+                bytes(case, "info"),
+                bytes(case, "aad"),
+                bytes(case, "plaintext"),
+            );
+            let (enc, ciphertext) = v2::hpke_seal_v2(
+                recipient.public_key(),
+                &info,
+                &aad,
+                &plaintext,
+                &mut randomness(),
+            )
+            .expect("seals");
+            let shared_secret = xwing_shared_secret(&seed, &enc).expect("contributory");
+            let (key, base_nonce) = rfc9180_base_schedule_v2(&shared_secret, &info);
+            assert_eq!(
+                chacha20poly1305_seal(&key, &base_nonce, &aad, &plaintext),
+                ciphertext
+            );
+            json!({
+                "kem_id": v2::KEM_ID_V2,
+                "kdf_id": v2::KDF_ID_V2,
+                "aead_id": v2::AEAD_ID_V2,
+                "recipient_public_key": hx(recipient.public_key()),
+                "enc": hx(&enc),
+                "shared_secret": hx(&shared_secret),
+                "key": hx(&key),
+                "base_nonce": hx(&base_nonce),
+                "ciphertext": hx(&ciphertext),
+            })
+        }
+        "non-contributory" => {
+            let recipient = xwing_identity(case, "recipient");
+            let recipient_v2 = recipient.v2();
+            let seed = identity_seed(&recipient);
+            let ctx = xwing_project_ctx(case);
+            let info = v2::project_info_v2(&ctx, recipient_v2.public());
+            let header = Kind::SharedProjectKey.header_for(encoding::FORMAT_VERSION_V2);
+            let honest = v2::seal_key_v2(
+                recipient_v2.public(),
+                Kind::SharedProjectKey,
+                &info,
+                &array(case, "key"),
+                &mut randomness(),
+            )
+            .expect("seals");
+            let points = case["low_order_points"].as_array().expect("points");
+            let results: Vec<Value> = points
+                .iter()
+                .map(|point| {
+                    let point = hex::decode(point.as_str().expect("hex")).expect("hex");
+                    // The honest ML-KEM ciphertext, and a low-order X25519
+                    // share in place of the sender's.
+                    let mut enc = honest[2..2 + v2::XWING_ENC_LEN].to_vec();
+                    enc[1088..].copy_from_slice(&point);
+                    let shared_secret = xwing_shared_secret_accepting(&seed, &enc);
+                    let (key, base_nonce) = rfc9180_base_schedule_v2(&shared_secret, info.as_bytes());
+                    let mut blob = header.to_vec();
+                    blob.extend_from_slice(&enc);
+                    blob.extend_from_slice(&chacha20poly1305_seal(&key, &base_nonce, &header, &array::<32>(case, "key")));
+                    json!({
+                        "point": hx(&point),
+                        "blob": hx(&blob),
+                        "shared_secret_if_accepted": hx(&shared_secret),
+                        "open_accepting_kem": outcome(open_accepting(&seed, &blob, info.as_bytes())),
+                        "decap": match xwing_shared_secret(&seed, &enc) {
+                            Ok(_) => "ok".to_owned(),
+                            Err(hpke::HpkeError::DecapError) => "decap_error".to_owned(),
+                            Err(e) => panic!("{e:?}"),
+                        },
+                        "open": outcome(v2::open_shared_project_key_v2(&recipient_v2, &ctx, &blob).map(drop)),
+                    })
+                })
+                .collect();
+            // Sealing to a recipient key whose X25519 half is low order.
+            let seal_to_low_order: Vec<Value> = points
+                .iter()
+                .map(|point| {
+                    let mut weak = *recipient_v2.public().xwing_public_key();
+                    weak[1184..]
+                        .copy_from_slice(&hex::decode(point.as_str().expect("hex")).expect("hex"));
+                    let weak =
+                        v2::PublicIdentityV2::new(Box::new(weak), *recipient.public().ed25519())
+                            .expect("v2 identity decodes without checking X-Wing");
+                    json!(outcome(
+                        v2::share_project_key_v2(
+                            &weak,
+                            &ctx,
+                            &ProjectKey::from_bytes(array(case, "key"))
+                        )
+                        .map(drop)
+                    ))
+                })
+                .collect();
+            json!({
+                "honest_blob": hx(&honest),
+                "info": hx(info.as_bytes()),
+                "results": results,
+                "seal_to_low_order_recipient": seal_to_low_order,
+            })
+        }
+        "shared-project-key" | "shared-item-key" => {
+            let recipient = xwing_identity(case, "recipient");
+            let recipient_v2 = recipient.v2();
+            let seed = identity_seed(&recipient);
+            let other = xwing_identity(case, "other").v2();
+            let key = array::<32>(case, "key");
+            let item = text(case, "name") == "shared-item-key";
+            let ctx = ItemContext {
+                account: AccountId::from_bytes(array(case, "account_id")),
+                vault: VaultId::from_bytes(array(case, "vault_id")),
+                project: ProjectId::from_bytes(array(case, "project_id")),
+                item: ItemId::from_bytes(array(case, "item_id")),
+            };
+            let project = ProjectContext {
+                account: ctx.account,
+                vault: ctx.vault,
+                project: ctx.project,
+            };
+            let (kind, info) = if item {
+                (
+                    Kind::SharedItemKey,
+                    v2::item_info_v2(&ctx, recipient_v2.public()),
+                )
+            } else {
+                (
+                    Kind::SharedProjectKey,
+                    v2::project_info_v2(&project, recipient_v2.public()),
+                )
+            };
+            let blob = v2::seal_key_v2(recipient_v2.public(), kind, &info, &key, &mut randomness())
+                .expect("seals");
+            let open = |who: &v2::IdentityKeyPairV2, ctx: &ItemContext, blob: &[u8]| {
+                let project = ProjectContext {
+                    account: ctx.account,
+                    vault: ctx.vault,
+                    project: ctx.project,
+                };
+                if item {
+                    v2::open_shared_item_key_v2(who, ctx, blob).map(drop)
+                } else {
+                    v2::open_shared_project_key_v2(who, &project, blob).map(drop)
+                }
+            };
+            let other_id = array::<16>(case, "other_id");
+            let other_ctx = if item {
+                ItemContext {
+                    item: ItemId::from_bytes(other_id),
+                    ..ctx
+                }
+            } else {
+                ItemContext {
+                    project: ProjectId::from_bytes(other_id),
+                    ..ctx
+                }
+            };
+            let mut outputs = with_outputs(
+                &json!({
+                    "info": hx(info.as_bytes()),
+                    "blob": hx(&blob),
+                    "blob_len": blob.len(),
+                    "open": outcome(open(&recipient_v2, &ctx, &blob)),
+                    "open_other_recipient": outcome(open(&other, &ctx, &blob)),
+                    "open_other_context": outcome(open(&recipient_v2, &other_ctx, &blob)),
+                    "open_other_account": outcome(open(
+                        &recipient_v2,
+                        &ItemContext { account: AccountId::from_bytes(other_id), ..ctx },
+                        &blob,
+                    )),
+                    "open_as_other_kind": outcome(if item {
+                        v2::open_shared_project_key_v2(&recipient_v2, &project, &blob).map(drop)
+                    } else {
+                        v2::open_shared_item_key_v2(&recipient_v2, &ctx, &blob).map(drop)
+                    }),
+                    "v1_reader": outcome(if item {
+                        share::open_shared_item_key(&recipient, &ctx, &blob).map(drop)
+                    } else {
+                        share::open_shared_project_key(&recipient, &project, &blob).map(drop)
+                    }),
+                    "aad_is_header": v2_aad_is_header(&seed, &blob, info.as_bytes()),
+                }),
+                v2_tamper_outcomes(&blob, &|b| open(&recipient_v2, &ctx, b)),
+            );
+            outputs["cross_check"] = xwing_cross_check(&seed, &blob, info.as_bytes(), &key);
+            outputs
+        }
+        "link-payload" => {
+            let (recipient, offer, payload) = xwing_link_parts(case);
+            let seed = array::<32>(case, "recipient_seed");
+            let server = text(case, "server");
+            let now = number(case, "now_ms");
+            let info = v2::link_payload_info_v2(&offer, recipient.public_key());
+            let plaintext = payload.plaintext().expect("payload serializes");
+            let blob = v2::seal_device_link_payload_v2_with_rng(
+                &payload,
+                recipient.public_key(),
+                &offer,
+                &mut randomness(),
+            )
+            .expect("seals");
+            let open =
+                |who: &v2::XWingKeyPair, offer: &v2::DeviceLinkOfferAV2, blob: &[u8], now: u64| {
+                    v2::open_device_link_payload_v2(who, offer, blob, server, now).map(drop)
+                };
+            let other = v2::XWingKeyPair::from_seed(&array(case, "other_seed"));
+            let other_offer =
+                v2::DeviceLinkOfferAV2::for_server(offer.link_id, other.public_key(), server)
+                    .expect("offer");
+            let mut outputs = with_outputs(
+                &json!({
+                    "pk_n": hx(recipient.public_key()),
+                    "offer": hx(&offer.encode()),
+                    "offer_text": offer.to_text(),
+                    "offer_digest": hx(&offer.digest()),
+                    "plaintext": hx(&plaintext),
+                    "info": hx(info.as_bytes()),
+                    "blob": hx(&blob),
+                    "blob_len": blob.len(),
+                    "max_blob_len": v2::MAX_LINK_PAYLOAD_V2_BLOB_LEN,
+                    "open": outcome(open(&recipient, &offer, &blob, now)),
+                    "open_expired": outcome(open(&recipient, &offer, &blob, number(case, "expires_at_ms"))),
+                    "open_other_recipient": outcome(open(&other, &other_offer, &blob, now)),
+                    "open_key_not_committed": outcome(open(&other, &offer, &blob, now)),
+                    "seal_key_not_committed": outcome(
+                        v2::seal_device_link_payload_v2(&payload, other.public_key(), &offer).map(drop),
+                    ),
+                    "v1_reader": outcome(
+                        device::open_device_link_payload(
+                            &device::DeviceLinkKeyPair::generate(),
+                            &device::DeviceLinkOffer::B(
+                                device::DeviceLinkOfferB::new(offer.link_id, [0; 16], server).expect("offer"),
+                            ),
+                            &blob,
+                            server,
+                            now,
+                        )
+                        .map(drop),
+                    ),
+                    "aad_is_header": v2_aad_is_header(&seed, &blob, info.as_bytes()),
+                }),
+                v2_tamper_outcomes(&blob, &|b| open(&recipient, &offer, b, now)),
+            );
+            outputs["cross_check"] = xwing_cross_check(&seed, &blob, info.as_bytes(), &plaintext);
+            outputs
+        }
+        "secret-request" => {
+            let recipient = xwing_identity(case, "recipient");
+            let recipient_v2 = recipient.v2();
+            let seed = identity_seed(&recipient);
+            let account_id = AccountId::from_bytes(array(case, "account_id"));
+            let agent = AgentId::from_bytes(array(case, "agent_id"));
+            let request = crate::ids::SecretRequestId::from_bytes(array(case, "request_id"));
+            let plaintext = text(case, "plaintext").as_bytes();
+            let info =
+                v2::secret_request_info_v2(account_id, agent, request, recipient_v2.public());
+            let blob = v2::seal_secret_request_v2_with_rng(
+                recipient_v2.public(),
+                account_id,
+                agent,
+                request,
+                plaintext,
+                &mut randomness(),
+            )
+            .expect("seals");
+            let open = |who: &v2::IdentityKeyPairV2, request, blob: &[u8]| {
+                v2::open_secret_request_v2(who, account_id, agent, request, blob).map(drop)
+            };
+            let budget = v2::MAX_SECRET_REQUEST_V2_BLOB_LEN - v2::HPKE_V2_OVERHEAD;
+            let mut outputs = with_outputs(
+                &json!({
+                    "info": hx(info.as_bytes()),
+                    "blob": hx(&blob),
+                    "blob_len": blob.len(),
+                    "max_blob_len": v2::MAX_SECRET_REQUEST_V2_BLOB_LEN,
+                    "open": outcome(open(&recipient_v2, request, &blob)),
+                    "open_other_recipient": outcome(open(&xwing_identity(case, "other").v2(), request, &blob)),
+                    "open_other_request": outcome(open(
+                        &recipient_v2,
+                        crate::ids::SecretRequestId::from_bytes(array(case, "other_id")),
+                        &blob,
+                    )),
+                    "seal_over_budget": outcome(
+                        v2::seal_secret_request_v2(recipient_v2.public(), account_id, agent, request, &vec![b'x'; budget + 1])
+                            .map(drop),
+                    ),
+                    "seal_empty": outcome(
+                        v2::seal_secret_request_v2(recipient_v2.public(), account_id, agent, request, b"").map(drop),
+                    ),
+                    "v1_reader": outcome(
+                        agent::open_secret_request(&recipient, account_id, agent, request, &blob).map(drop),
+                    ),
+                    "aad_is_header": v2_aad_is_header(&seed, &blob, info.as_bytes()),
+                }),
+                v2_tamper_outcomes(&blob, &|b| open(&recipient_v2, request, b)),
+            );
+            outputs["cross_check"] = xwing_cross_check(&seed, &blob, info.as_bytes(), plaintext);
+            outputs
+        }
+        "enclave-handoff" => {
+            let seed = array::<32>(case, "joiner_seed");
+            let joiner = v2::XWingKeyPair::from_seed(&seed);
+            let info = handoff_info_v2_of(case);
+            let plaintext = [
+                bytes(case, "hosted_seed"),
+                text(case, "state").as_bytes().to_vec(),
+            ]
+            .concat();
+            let blob = v2::seal_blob_v2(
+                joiner.public_key(),
+                Kind::EnclaveHandoff,
+                &info,
+                &plaintext,
+                &mut randomness(),
+            )
+            .expect("seals");
+            let open = |who: &v2::XWingKeyPair, info: &[u8], blob: &[u8]| {
+                v2::open_blob_v2(
+                    who,
+                    Kind::EnclaveHandoff,
+                    info,
+                    blob,
+                    v2::HANDOFF_V2_OVERHEAD,
+                    usize::MAX,
+                    "hand-off v2 length",
+                )
+                .map(drop)
+            };
+            let mut other_info = case.clone();
+            other_info["joiner_pcr0"] = hx(&det::<48>("xwing hand-off other pcr0"));
+            let mut outputs = with_outputs(
+                &json!({
+                    "xwing_ek": hx(joiner.public_key()),
+                    "commitment": hx(&v2::handoff_key_commitment_v2(joiner.public_key())),
+                    "plaintext": hx(&plaintext),
+                    "info": hx(&info),
+                    "blob": hx(&blob),
+                    "blob_len": blob.len(),
+                    "open": outcome(open(&joiner, &info, &blob)),
+                    "open_other_recipient": outcome(open(
+                        &v2::XWingKeyPair::from_seed(&array(case, "other_seed")),
+                        &info,
+                        &blob,
+                    )),
+                    "open_other_joiner_pcr0": outcome(open(&joiner, &handoff_info_v2_of(&other_info), &blob)),
+                    "aad_is_header": v2_aad_is_header(&seed, &blob, &info),
+                }),
+                v2_tamper_outcomes(&blob, &|b| open(&joiner, &info, b)),
+            );
+            outputs["cross_check"] = xwing_cross_check(&seed, &blob, &info, &plaintext);
+            outputs
+        }
+        "pg-statement" => {
+            let recipient = xwing_identity(case, "recipient");
+            let recipient_v2 = recipient.v2();
+            let seed = identity_seed(&recipient);
+            let account_id = AccountId::from_bytes(array(case, "account_id"));
+            let agent = AgentId::from_bytes(array(case, "agent_id"));
+            let item = ItemId::from_bytes(array(case, "item_id"));
+            let (formats, params) = xwing_pg_parts(case);
+            let params: Vec<Option<&[u8]>> = params.iter().map(|p| p.as_deref()).collect();
+            let statement = super::pg::PgStatement {
+                database: text(case, "database"),
+                statement: text(case, "statement").as_bytes(),
+                param_formats: &formats,
+                params: &params,
+            };
+            let plaintext = statement.plaintext().expect("valid statement");
+            let info = v2::pg_statement_info_v2(account_id, agent, item, recipient_v2.public());
+            let blob = v2::seal_pg_statement_v2_with_rng(
+                recipient_v2.public(),
+                account_id,
+                agent,
+                item,
+                &statement,
+                &mut randomness(),
+            )
+            .expect("seals");
+            let open = |who: &v2::IdentityKeyPairV2, item: ItemId, blob: &[u8]| {
+                v2::open_pg_statement_v2(who, account_id, agent, item, blob).map(drop)
+            };
+            let opened = v2::open_pg_statement_v2(&recipient_v2, account_id, agent, item, &blob)
+                .expect("opens");
+            let mut outputs = with_outputs(
+                &json!({
+                    "plaintext": hx(&plaintext),
+                    "info": hx(info.as_bytes()),
+                    "blob": hx(&blob),
+                    "blob_len": blob.len(),
+                    "open": outcome(open(&recipient_v2, item, &blob)),
+                    "opened_pg_sql": hx(&opened.digest(agent, item).expect("digest")),
+                    "pg_sql": hx(&statement.digest(agent, item).expect("digest")),
+                    "open_other_recipient": outcome(open(&xwing_identity(case, "other").v2(), item, &blob)),
+                    "open_other_item": outcome(open(&recipient_v2, ItemId::from_bytes(array(case, "other_id")), &blob)),
+                    "v1_reader": outcome(
+                        super::pg::open_pg_statement(&recipient, account_id, agent, item, &blob).map(drop),
+                    ),
+                    "aad_is_header": v2_aad_is_header(&seed, &blob, info.as_bytes()),
+                }),
+                v2_tamper_outcomes(&blob, &|b| open(&recipient_v2, item, b)),
+            );
+            outputs["cross_check"] = xwing_cross_check(&seed, &blob, info.as_bytes(), &plaintext);
+            outputs
+        }
+        other => panic!("unknown hpke-xwing case {other}"),
+    }
+}
+
+/// Opens a v2 blob with the X-Wing that accepts non-contributory shares.
+fn open_accepting(seed: &[u8; 32], blob: &[u8], info: &[u8]) -> Result<(), CryptoError> {
+    use hpke::{Deserializable, Kem, OpModeR};
+    let sk = <XWingAccepting as Kem>::PrivateKey::from_bytes(seed).expect("32 bytes");
+    let (enc, ciphertext) = blob[2..].split_at(v2::XWING_ENC_LEN);
+    let enc = <XWingAccepting as Kem>::EncappedKey::from_bytes(enc).expect("1120 bytes");
+    hpke::single_shot_open::<hpke::aead::ChaCha20Poly1305, hpke::kdf::HkdfSha256, XWingAccepting>(
+        &OpModeR::Base,
+        &sk,
+        &enc,
+        info,
+        ciphertext,
+        &blob[..2],
+    )
+    .map(drop)
+    .map_err(|_| CryptoError::Decryption)
+}
+
+fn hpke_xwing_check(case: &Value) {
+    match text(case, "name") {
+        "identity" => {
+            let account = xwing_identity(case, "account");
+            let decoded =
+                v2::PublicIdentityV2::decode(&bytes(case, "public_identity_v2")).expect("decodes");
+            assert_eq!(&decoded, account.v2().public());
+            assert_eq!(
+                v2::verify_identity_v2(
+                    account.public(),
+                    &array(case, "subject_id"),
+                    &decoded,
+                    &sign::Signature::from_bytes(array(case, "cross_signature")),
+                ),
+                Ok(())
+            );
+        }
+        "suite-base-empty-aad" | "suite-base" => {
+            let recipient = v2::XWingKeyPair::from_seed(&array(case, "recipient_seed"));
+            let opened = v2::hpke_open_v2(
+                &recipient,
+                &bytes(case, "enc"),
+                &bytes(case, "info"),
+                &bytes(case, "aad"),
+                &bytes(case, "ciphertext"),
+            )
+            .expect("opens");
+            assert_eq!(*opened, bytes(case, "plaintext"));
+        }
+        "shared-project-key" | "shared-item-key" | "link-payload" | "secret-request"
+        | "enclave-handoff" | "pg-statement" => {
+            let seed: [u8; 32] = match text(case, "name") {
+                "link-payload" => array(case, "recipient_seed"),
+                "enclave-handoff" => array(case, "joiner_seed"),
+                _ => identity_seed(&xwing_identity(case, "recipient")),
+            };
+            let plaintext = match text(case, "name") {
+                "shared-project-key" | "shared-item-key" => bytes(case, "key"),
+                "secret-request" => text(case, "plaintext").as_bytes().to_vec(),
+                _ => bytes(case, "plaintext"),
+            };
+            assert_eq!(
+                xwing_cross_check(
+                    &seed,
+                    &bytes(case, "blob"),
+                    &bytes(case, "info"),
+                    &plaintext
+                ),
+                case["cross_check"]
+            );
+            #[cfg(feature = "nitro-attestation")]
+            if text(case, "name") == "enclave-handoff" {
+                hpke_xwing_check_nitro(case);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// With `nitro-attestation`, the hand-off of the vectors is exactly what
+/// `nitro::seal_handoff_v2` seals and `nitro::open_handoff_v2` opens.
+#[cfg(feature = "nitro-attestation")]
+fn hpke_xwing_check_nitro(case: &Value) {
+    use crate::nitro;
+    let joiner = v2::XWingKeyPair::from_seed(&array(case, "joiner_seed"));
+    let info = nitro::handoff_info_v2(
+        &array(case, "holder_pcr0"),
+        &array(case, "joiner_pcr0"),
+        &bytes(case, "holder_document_nonce"),
+        &bytes(case, "joiner_document_nonce"),
+    );
+    assert_eq!(hx(&info), case["info"]);
+    let blob = nitro::seal_handoff_v2_with_rng(
+        &nitro::HostedSeed::from_bytes(&array(case, "hosted_seed")),
+        text(case, "state").as_bytes(),
+        &bytes(case, "commitment"),
+        joiner.public_key(),
+        &info,
+        &mut FixedRng(bytes(case, "encapsulation_randomness")),
+    )
+    .expect("seals");
+    assert_eq!(hx(&blob), case["blob"]);
+    let (seed, state) = nitro::open_handoff_v2(&joiner, &blob, &info).expect("opens");
+    assert_eq!(hx(seed.expose()), case["hosted_seed"]);
+    assert_eq!(state.as_slice(), text(case, "state").as_bytes());
+}
+
 // ------------------------------------------------------------------ driver --
 
 fn files() -> Vec<VectorFile> {
@@ -4250,6 +5146,14 @@ fn files() -> Vec<VectorFile> {
             inputs: pqc_v2_inputs,
             compute: pqc_v2_compute,
             check: pqc_v2_check,
+        },
+        VectorFile {
+            name: "hpke-xwing",
+            description: "The version-2 HPKE suite of ADR 0057 (XWingRejectNonContrib + HKDF-SHA256 + ChaCha20-Poly1305, mode base) with real X-Wing keys: an identity's X-Wing key from its kem_seed through PrivateKey::from_bytes, its 1250-byte v2 public identity and klav/v2/sig/identity cross-signature; two suite vectors with the shared secret, key and base_nonce of RFC 9180's schedule; a non-contributory X25519 share that the accepting X-Wing opens and XWingRejectNonContrib refuses at decapsulation, and recipient keys with a low-order X25519 half that sealing refuses; and the v2 envelopes 0x21, 0x23, 0x22, 0x25, 0x28 and 0x29 with their info, sizes, AAD and the answers to tampering, another recipient, context, kind or version. Every blob is rebuilt from X-Wing's shared secret with RFC 9180's schedule and ChaCha20-Poly1305 outside hpke, and was cross-checked when generated with independent code (scripts/dev/xcheck-hpke-xwing.py). Encapsulation randomness is fixed only here",
+            spec: "§17.9",
+            inputs: hpke_xwing_inputs,
+            compute: hpke_xwing_compute,
+            check: hpke_xwing_check,
         },
         VectorFile {
             name: "agentes",
@@ -6005,8 +6909,12 @@ fn render(file: &VectorFile) -> Value {
         .iter()
         .map(|i| with_outputs(i, (file.compute)(i)))
         .collect();
-    // Only the framing of ADR 0057 is a version-2 file (spec §17).
-    let format_version = if file.name == "pqc-v2-framing" { 2 } else { 1 };
+    // Only the files of ADR 0057's formats are version-2 files (spec §17).
+    let format_version = if matches!(file.name, "pqc-v2-framing" | "hpke-xwing") {
+        2
+    } else {
+        1
+    };
     json!({
         "description": file.description,
         "spec": format!("docs/especificacion-cripto.md {}", file.spec),
