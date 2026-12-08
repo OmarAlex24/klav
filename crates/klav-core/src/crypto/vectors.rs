@@ -5481,7 +5481,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "bridge",
-            description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
+            description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, the targets.json.mac of a bridge's local targets, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
             spec: "§13.19, §13.20",
             inputs: bridge_inputs,
             compute: bridge_compute,
@@ -7940,6 +7940,11 @@ fn bridge_inputs() -> Vec<Value> {
             "refused_tags": ["", "0.17.0", "v0.17", "v0.17.0-", "v0.17.0-beta_1", "V0.17.0", "v0.17.0\n", "latest"],
         }),
         json!({
+            "name": "targets-mac",
+            "key": hx(&det::<32>("targets mac key")),
+            "targets_json": "{\"v\":1,\"targets\":[{\"name\":\"cliproxy\",\"kind\":\"http\",\"addr\":\"192.168.1.248:8317\",\"enabled\":true,\"max_streams\":32,\"require_tls\":false}]}\n",
+        }),
+        json!({
             "name": "policy-isolation",
             "policy": payload["policy"].clone(),
             "item_id": hx(&det::<16>("bridge item")),
@@ -8162,6 +8167,14 @@ fn bridge_compute(case: &Value) -> Value {
                 "signature": hx(&key.sign_checksums(tag, sums).expect("signs")),
             })
         }
+        "targets-mac" => {
+            let key = array::<32>(case, "key");
+            let file = text(case, "targets_json").as_bytes();
+            json!({
+                "mac_input": hx(&super::bridge::targets_mac_input(file).expect("fits")),
+                "mac": hx(&super::bridge::sign_targets_mac(&key, file).expect("fits")),
+            })
+        }
         "policy-isolation" => {
             let policy: crate::policy::Policy =
                 serde_json::from_value(case["policy"].clone()).expect("policy");
@@ -8360,6 +8373,21 @@ fn bridge_check(case: &Value) {
                 assert!(!super::release::release_tag_ok(bad), "{bad:?}");
                 assert!(super::release::release_checksums_message(bad, sums).is_err());
             }
+        }
+        "targets-mac" => {
+            let key = array::<32>(case, "key");
+            let file = text(case, "targets_json").as_bytes();
+            let mac = bytes(case, "mac");
+            super::bridge::verify_targets_mac(&key, file, &mac).expect("verifies");
+            let mut changed = file.to_vec();
+            changed.pop();
+            assert!(super::bridge::verify_targets_mac(&key, &changed, &mac).is_err());
+            let mut flipped = mac.clone();
+            flipped[0] = 0x02;
+            assert!(super::bridge::verify_targets_mac(&key, file, &flipped).is_err());
+            assert!(
+                super::bridge::verify_targets_mac(&det("another targets key"), file, &mac).is_err()
+            );
         }
         "policy-isolation" => {
             let policy: crate::policy::Policy =

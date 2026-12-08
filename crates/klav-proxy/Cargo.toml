@@ -122,6 +122,10 @@ tokio-vsock = { version = "=0.7.3", optional = true }
 vsock = { version = "=0.5.5", optional = true }
 
 [dev-dependencies]
+# The real `klav-bridge` (its library: the same `serve` loop as its binary)
+# in the bridge tests, against this proxy and through `klav-nitro-parent`
+# (ADR 0058 layer 6). Test-only: never in the proxy or the enclave image.
+klav-bridge.workspace = true
 klav-core = { workspace = true, features = ["insecure-test-kdf"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tempfile = "3"

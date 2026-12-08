@@ -32,6 +32,7 @@ klav-touchid = { path = "crates/klav-touchid" }
 klav-sdk = { path = "crates/klav-sdk" }
 klav-forward = { path = "crates/klav-forward" }
 klav-proxy = { path = "crates/klav-proxy" }
+klav-bridge = { path = "crates/klav-bridge" }
 
 # TLS transport only (ADR 0011, ADR 0057 §1): crates that own a TLS
 # endpoint inherit this so feature unification prefers X25519MLKEM768 in

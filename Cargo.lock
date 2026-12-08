@@ -1950,6 +1950,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "klav-bridge"
+version = "0.16.0"
+dependencies = [
+ "bytes",
+ "clap",
+ "data-encoding",
+ "h2",
+ "http",
+ "klav-client",
+ "klav-core",
+ "klav-forward",
+ "klav-proto",
+ "klav-proxy",
+ "klav-sdk",
+ "nix",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "klav-cli"
 version = "0.16.0"
 dependencies = [
@@ -2143,6 +2171,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "klav-bridge",
  "klav-client",
  "klav-core",
  "klav-forward",

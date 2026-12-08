@@ -13,13 +13,22 @@
 //! descriptor     = 0x01 ‖ account_id(16) ‖ proxy_agent_id(16)
 //!                       ‖ bridge_agent_id(16) ‖ proxy_pin(32) ‖ lp(proxy_url)
 //! text           = "kbr1_" ‖ BASE64URL-NO-PAD(descriptor)
+//! targets mac    = 0x01 ‖ HMAC-SHA256(key(32),
+//!                         tuple("klav/v1/bridge/targets-mac", targets_json))
 //! ```
 //!
 //! A list of targets that repeats a name is refused, never deduplicated:
 //! what the bridge signs is exactly what it sent. The descriptor carries no
 //! secret: the bridge's key stays in its own `kag1_` file.
+//!
+//! The targets MAC (ADR 0058 §3.2, `targets.json.mac`) authenticates the
+//! exact bytes of a bridge's local `targets.json` where the file cannot be
+//! read-only to the bridge (a Mac's LaunchAgent runs as the person): the
+//! key is the person's (on a Mac, a Keychain item behind Touch ID), and
+//! `klav-bridge` checks the tag before it parses a byte of the file.
 
 use data_encoding::BASE64URL_NOPAD;
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 use super::CryptoError;
@@ -42,6 +51,16 @@ pub const DESCRIPTOR_PREFIX: &str = "kbr1_";
 pub const DESCRIPTOR_VERSION: u8 = 0x01;
 /// Bytes before the URL: version, the three IDs and the pin.
 const DESCRIPTOR_FIXED_LEN: usize = 1 + 16 + 16 + 16 + PIN_LEN;
+/// Label of the MAC over a bridge's `targets.json` (spec §2.3).
+pub const LABEL_TARGETS_MAC: &str = "klav/v1/bridge/targets-mac";
+/// First byte of a `targets.json.mac`: its format version.
+pub const TARGETS_MAC_VERSION: u8 = 0x01;
+/// Length of the key of a `targets.json.mac`.
+pub const TARGETS_MAC_KEY_LEN: usize = 32;
+/// Length of a `targets.json.mac`: the version and the HMAC-SHA256 tag.
+pub const TARGETS_MAC_LEN: usize = 1 + 32;
+/// Largest `targets.json` a MAC covers (and a bridge reads).
+pub const MAX_TARGETS_FILE: usize = 64 * 1024;
 
 /// The sorted targets, or why they are not a bridge's list: 1 to
 /// [`MAX_BRIDGE_TARGETS`] names, each [`bridge_target_name_ok`], none twice.
@@ -151,6 +170,65 @@ pub fn verify_bridge_attach(
     let fields = attach.fields();
     let refs: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
     sign::verify(bridge, LABEL_BRIDGE_ATTACH, &refs, signature)
+}
+
+/// The bytes the targets MAC covers: `tuple("klav/v1/bridge/targets-mac",
+/// targets_json)`, with the file's exact bytes (test vectors).
+pub fn targets_mac_input(targets_json: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if targets_json.len() > MAX_TARGETS_FILE {
+        return Err(CryptoError::Malformed(
+            "a bridge's targets file is at most 64 KiB",
+        ));
+    }
+    let mut tuple = Tuple::new(LABEL_TARGETS_MAC);
+    tuple.push(targets_json);
+    Ok(tuple.into_bytes())
+}
+
+fn targets_mac_state(
+    key: &[u8; TARGETS_MAC_KEY_LEN],
+    targets_json: &[u8],
+) -> Result<Hmac<Sha256>, CryptoError> {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC takes a 32-byte key");
+    mac.update(&targets_mac_input(targets_json)?);
+    Ok(mac)
+}
+
+/// The `targets.json.mac` of `targets_json` under `key` (ADR 0058 §3.2):
+/// `0x01 ‖ HMAC-SHA256(key, tuple("klav/v1/bridge/targets-mac",
+/// targets_json))`. Refuses a file over [`MAX_TARGETS_FILE`].
+pub fn sign_targets_mac(
+    key: &[u8; TARGETS_MAC_KEY_LEN],
+    targets_json: &[u8],
+) -> Result<[u8; TARGETS_MAC_LEN], CryptoError> {
+    let tag = targets_mac_state(key, targets_json)?
+        .finalize()
+        .into_bytes();
+    let mut out = [0u8; TARGETS_MAC_LEN];
+    out[0] = TARGETS_MAC_VERSION;
+    out[1..].copy_from_slice(&tag);
+    Ok(out)
+}
+
+/// Checks a `targets.json.mac` over the exact bytes of `targets_json`, in
+/// constant time. Refuses another length, another version, a file over
+/// [`MAX_TARGETS_FILE`], another key and any changed byte.
+pub fn verify_targets_mac(
+    key: &[u8; TARGETS_MAC_KEY_LEN],
+    targets_json: &[u8],
+    mac: &[u8],
+) -> Result<(), CryptoError> {
+    if mac.len() != TARGETS_MAC_LEN {
+        return Err(CryptoError::Malformed(
+            "a targets MAC is 33 bytes: its version and the tag",
+        ));
+    }
+    if mac[0] != TARGETS_MAC_VERSION {
+        return Err(CryptoError::UnsupportedVersion(mac[0]));
+    }
+    targets_mac_state(key, targets_json)?
+        .verify_slice(&mac[1..])
+        .map_err(|_| CryptoError::Decryption)
 }
 
 /// A bridge connection descriptor (`kbr1_…`, ADR 0058 §2.1): where a bridge
@@ -347,6 +425,31 @@ mod tests {
         }
         let stranger = IdentityKeyPair::generate();
         assert!(verify_bridge_attach(stranger.public(), &signed, &signature).is_err());
+    }
+
+    #[test]
+    fn a_targets_mac_covers_every_byte_under_its_key() {
+        let key = [7u8; TARGETS_MAC_KEY_LEN];
+        let file = br#"{"v":1,"targets":[]}"#;
+        let mac = sign_targets_mac(&key, file).unwrap();
+        assert_eq!(mac[0], TARGETS_MAC_VERSION);
+        assert!(verify_targets_mac(&key, file, &mac).is_ok());
+        assert!(verify_targets_mac(&key, br#"{"v":1,"targets":[] }"#, &mac).is_err());
+        assert!(verify_targets_mac(&[8; TARGETS_MAC_KEY_LEN], file, &mac).is_err());
+        let mut flipped = mac;
+        flipped[TARGETS_MAC_LEN - 1] ^= 1;
+        assert!(verify_targets_mac(&key, file, &flipped).is_err());
+        let mut other = mac;
+        other[0] = 0x02;
+        assert_eq!(
+            verify_targets_mac(&key, file, &other),
+            Err(CryptoError::UnsupportedVersion(0x02))
+        );
+        assert!(verify_targets_mac(&key, file, &mac[..32]).is_err());
+        assert!(verify_targets_mac(&key, file, &[mac.as_slice(), &[0]].concat()).is_err());
+        let big = vec![b' '; MAX_TARGETS_FILE + 1];
+        assert!(sign_targets_mac(&key, &big).is_err());
+        assert!(sign_targets_mac(&key, &big[..MAX_TARGETS_FILE]).is_ok());
     }
 
     #[test]

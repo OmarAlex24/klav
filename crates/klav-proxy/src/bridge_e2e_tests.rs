@@ -7,6 +7,10 @@
 //! request, and relays each Extended CONNECT stream to a local service,
 //! recording every byte it relays (what a compromised bridge host sees).
 //!
+//! The WebSocket and Postgres tests also run with the **real** `klav-bridge`
+//! (its library: the same `serve` loop as its binary, layer 6) in place of
+//! the mock, with a tap in front of each target recording what it relays.
+//!
 //! Each test checks what it says through the sandbox's own channel
 //! connection, and the person's log with `klav log verify`'s own code.
 
@@ -194,7 +198,7 @@ impl Drop for Session {
 /// byte it relays.
 pub(crate) struct MockBridge {
     pub(crate) id: AgentId,
-    keys: IdentityKeyPair,
+    pub(crate) keys: IdentityKeyPair,
     pub(crate) instance: BridgeInstanceId,
     pub(crate) targets: Arc<Mutex<HashMap<String, Local>>>,
     pub(crate) tap: Arc<Mutex<Vec<u8>>>,
@@ -340,6 +344,154 @@ impl MockBridge {
             key: (config, digest),
         }
     }
+}
+
+/// The real `klav-bridge` serving a [`MockBridge`]'s identity and TCP
+/// targets ([`MockBridge::run_real`]); stopped (drained) when dropped.
+pub(crate) struct RealBridge {
+    #[cfg_attr(
+        not(all(feature = "enclave-testkit", feature = "nitro-parent")),
+        allow(dead_code)
+    )]
+    stop: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<klav_bridge::daemon::Outcome>>,
+}
+
+impl RealBridge {
+    /// Stops it (a drain, as on `SIGTERM`) and returns how it ended.
+    #[cfg_attr(
+        not(all(feature = "enclave-testkit", feature = "nitro-parent")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn stop(mut self) -> klav_bridge::daemon::Outcome {
+        self.stop.send_replace(true);
+        self.task
+            .take()
+            .expect("running")
+            .await
+            .expect("the bridge's task")
+    }
+}
+
+impl Drop for RealBridge {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// A TCP tap in front of `to`, recording both directions into `tap`: what
+/// the bridge host relays.
+pub(crate) async fn tap_in_front(to: SocketAddr, tap: Arc<Mutex<Vec<u8>>>) -> SocketAddr {
+    async fn pump<R, W>(mut from: R, mut to: W, tap: Arc<Mutex<Vec<u8>>>)
+    where
+        R: tokio::io::AsyncRead + Unpin,
+        W: tokio::io::AsyncWrite + Unpin,
+    {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match from.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    tap.lock().expect("lock").extend_from_slice(&buf[..n]);
+                    if to.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = to.shutdown().await;
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let Ok(up) = tokio::net::TcpStream::connect(to).await else {
+                continue;
+            };
+            let (r1, w1) = tcp.into_split();
+            let (r2, w2) = up.into_split();
+            tokio::spawn(pump(r1, w2, Arc::clone(&tap)));
+            tokio::spawn(pump(r2, w1, Arc::clone(&tap)));
+        }
+    });
+    addr
+}
+
+impl MockBridge {
+    /// Runs the real `klav-bridge` with this bridge's identity, serving its
+    /// [`Local::Tcp`] targets (each behind a tap into [`MockBridge::tapped`])
+    /// from a checked `targets.json` model, dialing `dial` by its name.
+    pub(crate) async fn run_real(&self, dial: &Dial) -> RealBridge {
+        use klav_bridge::targets::{Kind as TargetKind, Target, TargetsFile};
+        let locals: Vec<(String, Local)> = self
+            .targets
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(n, l)| (n.clone(), l.clone()))
+            .collect();
+        let mut file = TargetsFile::default();
+        for (name, local) in locals {
+            let Local::Tcp(kind, addr) = local else {
+                continue;
+            };
+            let tapped = tap_in_front(addr, Arc::clone(&self.tap)).await;
+            file.upsert(Target {
+                name,
+                kind: if kind == "pg" {
+                    TargetKind::Pg
+                } else {
+                    TargetKind::Http
+                },
+                addr: tapped.to_string(),
+                enabled: true,
+                max_streams: klav_bridge::targets::DEFAULT_MAX_STREAMS,
+                require_tls: false,
+            });
+        }
+        let served = klav_bridge::streams::Served::new(&file).expect("the bridge's targets");
+        let descriptor = klav_core::crypto::bridge::BridgeDescriptor {
+            account: dial.account,
+            proxy: dial.proxy,
+            bridge: self.id,
+            proxy_pin: dial.pin,
+            proxy_url: format!("tls://{}:443", dial.name),
+        };
+        let proxy = klav_bridge::tunnel::Proxy::new(descriptor)
+            .expect("a named proxy")
+            .connecting_to(dial.addr);
+        // The same keys, through their `kag1_` form.
+        let keys = klav_core::crypto::agent::decode_agent_secret(
+            &klav_core::crypto::agent::encode_agent_secret(&self.keys),
+        )
+        .expect("keys");
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(klav_bridge::daemon::run(
+            klav_bridge::daemon::Bridge {
+                keys,
+                proxy,
+                served: Arc::new(served),
+                timing: klav_bridge::daemon::Timing::default(),
+                status: None,
+            },
+            stopped,
+        ));
+        RealBridge {
+            stop,
+            task: Some(task),
+        }
+    }
+}
+
+/// A bridge attached for a test: the mock's session, or the real bridge.
+#[allow(dead_code)]
+pub(crate) enum Attachment {
+    Mock(Attached),
+    Real(RealBridge),
 }
 
 /// A new channel key for `dial`'s proxy, and its SPKI digest: offering the
@@ -1097,6 +1249,18 @@ impl World {
         assert_eq!(attached.status, 101, "{}", attached.head);
         self.ready().await;
         attached
+    }
+
+    /// The mock bridge attached, or the real `klav-bridge` running and
+    /// attached, with the same identity and targets.
+    pub(crate) async fn attach_any(&self, real: bool) -> Attachment {
+        if real {
+            let bridge = self.bridge.run_real(&self.dial).await;
+            self.ready().await;
+            Attachment::Real(bridge)
+        } else {
+            Attachment::Mock(self.attach().await)
+        }
     }
 
     pub(crate) async fn ready(&self) {
@@ -1920,10 +2084,21 @@ async fn pausing_or_revoking_a_bridge_cuts_its_streams_and_refuses_its_reconnect
 /// tunnel.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_websocket_tunnel_runs_over_the_bridge_and_ends_with_it() {
+    websocket_over_the_bridge(false).await;
+}
+
+/// [`a_websocket_tunnel_runs_over_the_bridge_and_ends_with_it`] through the
+/// real `klav-bridge` (layer 6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_tunnel_runs_over_the_real_klav_bridge() {
+    websocket_over_the_bridge(true).await;
+}
+
+async fn websocket_over_the_bridge(real: bool) {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
     let w = world(Setup::default()).await;
-    let attached = w.attach().await;
+    let attached = w.attach_any(real).await;
     let open_tunnel = || async {
         let mut io = Raw::with(&w.key, w.addr).await.into_io();
         io.write_all(format!("CONNECT {WS}:443 HTTP/1.1\r\nhost: {WS}:443\r\n\r\n").as_bytes())
@@ -1992,6 +2167,17 @@ async fn a_websocket_tunnel_runs_over_the_bridge_and_ends_with_it() {
 /// is set, else against a scripted one.
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_runs_over_the_bridge_with_pinned_tls_and_without() {
+    postgres_over_the_bridge(false).await;
+}
+
+/// [`postgres_runs_over_the_bridge_with_pinned_tls_and_without`] through the
+/// real `klav-bridge` (layer 6): its `pg` targets take only `pg` streams.
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_runs_over_the_real_klav_bridge() {
+    postgres_over_the_bridge(true).await;
+}
+
+async fn postgres_over_the_bridge(real: bool) {
     use crate::pg::e2e_tests::{Db, PG16, scripted, scripted_plain, tls_shim};
     use crate::tunnel_e2e_tests::{pg_error, pg_query, pg_startup_on};
     use klav_client::proxy_admin::SealedStatement;
@@ -2019,7 +2205,7 @@ async fn postgres_runs_over_the_bridge_with_pinned_tls_and_without() {
     })
     .await;
     assert!(w.state.pg().guard_on(), "the refresh read the switch");
-    let attached = w.attach().await;
+    let attached = w.attach_any(real).await;
     let mut deleted = 0;
     for (profile, id) in [("pg-pinned", 1), ("pg-off", 2)] {
         let before = w.bridge.tapped().len();

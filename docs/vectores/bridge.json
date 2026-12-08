@@ -335,6 +335,13 @@
       "signature": "8d7faa3c5a9544986f6e9cf9e1d41d7949bed29648f3e7147532dd79f023fa0faadeec9407770ada7edaf9ee1b1633a064db4084938188423259625eb800740b"
     },
     {
+      "key": "1d819d2f373fbd9f9d9576b0c1d778d14a10bd531cb2da7db1d98b2dd4f5d130",
+      "mac": "011bf4a6e38f4441401743504c4bb5a67bfbaf503d2cb94183a3eb87bbe62af9fb",
+      "mac_input": "0000001a6b6c61762f76312f6272696467652f746172676574732d6d6163000000867b2276223a312c2274617267657473223a5b7b226e616d65223a22636c6970726f7879222c226b696e64223a2268747470222c2261646472223a223139322e3136382e312e3234383a38333137222c22656e61626c6564223a747275652c226d61785f73747265616d73223a33322c22726571756972655f746c73223a66616c73657d5d7d0a",
+      "name": "targets-mac",
+      "targets_json": "{\"v\":1,\"targets\":[{\"name\":\"cliproxy\",\"kind\":\"http\",\"addr\":\"192.168.1.248:8317\",\"enabled\":true,\"max_streams\":32,\"require_tls\":false}]}\n"
+    },
+    {
       "effects": [
         "allow",
         "deny",
@@ -814,7 +821,7 @@
       "unassigned_grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":null},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}"
     }
   ],
-  "description": "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
+  "description": "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, the targets.json.mac of a bridge's local targets, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
   "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
   "format_version": 1,
   "spec": "docs/especificacion-cripto.md §13.19, §13.20"

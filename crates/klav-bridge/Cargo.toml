@@ -1,0 +1,68 @@
+[package]
+name = "klav-bridge"
+description = "Klav's private bridge (ADR 0058): dials out to the credential proxy over post-quantum TLS 1.3 and relays its streams to the local services it lists. It holds no vault code and never talks to Klav's server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+# The build's identity for `--version`, the same script as klavd's, klav's
+# and klav-forward's.
+build = "../klav-daemon/build.rs"
+
+[[bin]]
+name = "klav-bridge"
+path = "src/main.rs"
+
+[dependencies]
+# Of Klav's crates, only these three (a test checks it, ADR 0058 §2.1,
+# audit A13): the key, the descriptor, the attach's signature and the
+# targets MAC live in `klav-core`; the attach's body in `klav-proto`; the
+# pinned channel and TCP keepalive in `klav-forward`. Never `klav-client`,
+# `klav-sdk`, `klav-server`, `klav-daemon` or `klav-proxy`, and no HTTP
+# client: the bridge never talks to Klav's server.
+klav-core.workspace = true
+klav-proto.workspace = true
+klav-forward.workspace = true
+# The reversed HTTP/2 server on the connection the bridge dialed out (ADR
+# 0058 §2.3, §8, approved 2026-12-07). Transport framing only; already
+# locked through hyper and reqwest.
+h2 = "0.4.20"
+# h2's request and response types, and its buffers (both already locked).
+http = "1"
+bytes = "1"
+# TLS 1.3 to the proxy through `klav_forward::channel`: aws-lc-rs, the
+# hybrid post-quantum group required, never `ring` (ADR 0011, ADR 0057).
+rustls.workspace = true
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# `env`: the state directory and the targets file can come from the
+# environment. No crate added.
+clap = { version = "4.6", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Hex and base64url for what `init`, `pair` and `status` print, and the
+# targets MAC key file. Already in the tree through klav-core.
+data-encoding = "2.11"
+# `resource` and `process`: core dumps off and `prctl::set_dumpable` on
+# Linux (as klav-proxy, ADR 0044 §3); `user`: the effective UID and the
+# `klav-bridge` group of `targets.json`. None brings in a crate.
+nix = { version = "0.31", default-features = false, features = ["process", "resource", "user"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+zeroize = "1.9"
+
+[dev-dependencies]
+# The end-to-end tests run a real klav-server (its binary), a real
+# klav-proxy (its `serve`, in process), real forwarders and the real
+# klav-bridge binary. None of these is a dependency of the bridge itself.
+klav-client.workspace = true
+klav-core = { workspace = true, features = ["insecure-test-kdf"] }
+klav-proxy.workspace = true
+klav-sdk.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,81 @@
+# klav-bridge, Klav's private bridge (ADR 0058 §5.1), as a systemd service on
+# a Linux host (a home server, an LXC container). It dials out to the
+# credential proxy over TLS 1.3 (X25519MLKEM768 only) and opens no port.
+# It holds no vault key and never sees a credential in clear. Once, as root:
+#
+#   useradd --system --home-dir /var/lib/klav-bridge --shell /usr/sbin/nologin klav-bridge
+#   install -m 755 klav-bridge /usr/local/bin/klav-bridge
+#   install -d -o root -g klav-bridge -m 750 /etc/klav-bridge
+#   cp klav-bridge.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemd-run --pipe --wait --collect --uid=klav-bridge --gid=klav-bridge \
+#       -p StateDirectory=klav-bridge -p StateDirectoryMode=0700 -p LimitCORE=0 \
+#       /usr/local/bin/klav-bridge init --name home-lan --state-dir /var/lib/klav-bridge
+#
+# Approve the bridge from your device (`klav bridge pair`), comparing the 6
+# words `init` printed, then save the descriptor it gives and add targets:
+#
+#   systemd-run --pipe --wait --collect --uid=klav-bridge --gid=klav-bridge \
+#       -p StateDirectory=klav-bridge /usr/local/bin/klav-bridge pair \
+#       --descriptor kbr1_… --state-dir /var/lib/klav-bridge
+#   klav-bridge expose cliproxy http://192.168.1.248:8317
+#   systemctl enable --now klav-bridge
+#
+# `expose`, `unexpose` and `ls` run as root: /etc/klav-bridge/targets.json is
+# root:klav-bridge 0640, so the bridge's own user can read it but never
+# change what it serves (T339); `serve` refuses it otherwise. Restart the
+# service after editing it. `klav-bridge status --state-dir
+# /var/lib/klav-bridge` shows what `serve` is doing.
+#
+# Exit codes it is never restarted on: 3, another live instance of this
+# bridge holds its key (a clone: `409 klav_bridge_conflict`); 5, the person
+# revoked it (`403 klav_bridge_revoked`); 78, its key, descriptor or
+# targets.json are missing or refused (fix them, then `systemctl start`).
+
+[Unit]
+Description=Klav private bridge
+Documentation=https://github.com/OmarAlex24/klav/blob/main/docs/decisiones/0058-private-bridge-and-long-streaming.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=klav-bridge
+Group=klav-bridge
+ExecStart=/usr/local/bin/klav-bridge serve --state-dir /var/lib/klav-bridge --targets /etc/klav-bridge/targets.json
+Environment=KLAV_BRIDGE_LOG=info
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=3 5 78
+# Its key, descriptor and status, writable to it alone.
+StateDirectory=klav-bridge
+StateDirectoryMode=0700
+# No core files; the bridge also turns them off itself and is not dumpable.
+LimitCORE=0
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadOnlyPaths=/etc/klav-bridge
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# TCP to the proxy and to its targets, nothing else: no local socket, no
+# netlink, no listening port.
+RestrictAddressFamilies=AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
