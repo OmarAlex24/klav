@@ -151,7 +151,8 @@ final class LaunchBehaviorTests: XCTestCase {
     func testOnlyTheMainWindowIsBroughtUp() {
         XCTAssertTrue(WindowID.isMain(window(WindowID.main, title: "Klav")))
         XCTAssertTrue(WindowID.isMain(window("main-AppWindow-1", title: "Klav")))
-        XCTAssertTrue(WindowID.isMain(window(nil, title: "Klav")))
+        XCTAssertFalse(WindowID.isMain(window(nil, title: "Klav")))
+        XCTAssertFalse(WindowID.isMain(window("domain-AppWindow-1", title: "Klav")))
         XCTAssertFalse(WindowID.isMain(window(WindowID.main, title: "Klav", panel: true)))
         XCTAssertFalse(WindowID.isMain(window(WindowID.menuPreview, title: "Klav menu")))
         XCTAssertFalse(WindowID.isMain(window("com_apple_SwiftUI_Settings_window", title: "This Mac")))

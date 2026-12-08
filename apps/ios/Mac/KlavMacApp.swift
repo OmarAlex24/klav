@@ -67,11 +67,11 @@ enum WindowID {
     static let main = "main"
     static let menuPreview = "menu-preview"
 
-    /// The main window (SwiftUI names it after `main`), also minimized;
-    /// never the menu bar's panel, an alert or Settings.
+    /// The main window (SwiftUI names it `main` or `main-AppWindow-…`),
+    /// also minimized; never the menu bar's panel, an alert or Settings.
     static func isMain(_ window: NSWindow) -> Bool {
-        guard !(window is NSPanel) else { return false }
-        return window.identifier?.rawValue.contains(Self.main) == true || window.title == "Klav"
+        guard !(window is NSPanel), let id = window.identifier?.rawValue else { return false }
+        return id == Self.main || id.hasPrefix("\(Self.main)-")
     }
 }
 
@@ -288,7 +288,7 @@ struct KlavCommands: Commands {
                 .disabled(model.phase != .unlocked)
             Divider()
             Button("Uninstall Klav from this Mac…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.uninstalling = true
             }
         }
@@ -296,18 +296,18 @@ struct KlavCommands: Commands {
         // an open sheet (the model checks it too).
         CommandGroup(replacing: .newItem) {
             Button("New Item") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newItem()
             }
             .keyboardShortcut("n", modifiers: [.command])
             .disabled(!model.canChangeItems || model.sheetOpen)
             Button("New Environment") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newEnvironment()
             }
             .disabled(!model.canChangeItems || model.sheetOpen)
             Button("Edit Item") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.editSelected()
             }
             .keyboardShortcut("e", modifiers: [.command])
@@ -315,18 +315,18 @@ struct KlavCommands: Commands {
             // What the CLI does, in the app too (ADR 0055, layer 2).
             Divider()
             Button("New Vault…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newVault()
             }
             .disabled(!model.canChangeItems || model.sheetOpen)
             Button("New Project…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newProject()
             }
             .disabled(!model.canChangeItems || model.sheetOpen)
             Divider()
             Button("Import…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.startImport()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
