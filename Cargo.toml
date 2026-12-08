@@ -33,6 +33,11 @@ klav-sdk = { path = "crates/klav-sdk" }
 klav-forward = { path = "crates/klav-forward" }
 klav-proxy = { path = "crates/klav-proxy" }
 
+# TLS transport only (ADR 0011, ADR 0057 §1): crates that own a TLS
+# endpoint inherit this so feature unification prefers X25519MLKEM768 in
+# every binary, including separately built FFI libraries. Never `ring`.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
+
 # Lighter debug info: line tables are enough for test backtraces in our
 # crates, and dependencies need none. Keeps target/ several times smaller.
 [profile.dev]

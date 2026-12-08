@@ -220,6 +220,39 @@ async fn tls_1_2_is_refused_on_either_side() {
     assert_refused(&outcome, "TLS 1.2 proxy");
 }
 
+#[tokio::test]
+async fn a_real_channel_negotiates_the_hybrid_post_quantum_group() {
+    let (identity, pin) = proxy();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = server_config(TlsSigner::server(&identity)).expect("server");
+    let serve = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let tls = TlsAcceptor::from(server)
+            .accept(tcp)
+            .await
+            .expect("server handshake");
+        tls.get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .map(|group| group.name())
+    });
+    let tcp = TcpStream::connect(addr).await.expect("connect");
+    let tls = TlsConnector::from(Arc::new(
+        client_config(TlsSigner::channel_key(), pin).expect("client"),
+    ))
+    .connect(ServerName::try_from("proxy.invalid").expect("name"), tcp)
+    .await
+    .expect("client handshake");
+    let client_group = tls
+        .get_ref()
+        .1
+        .negotiated_key_exchange_group()
+        .map(|group| group.name());
+    assert_eq!(client_group, Some(rustls::NamedGroup::X25519MLKEM768));
+    assert_eq!(serve.await.expect("server task"), client_group);
+}
+
 #[test]
 fn each_config_takes_only_its_own_side_of_key() {
     let (identity, pin) = proxy();
