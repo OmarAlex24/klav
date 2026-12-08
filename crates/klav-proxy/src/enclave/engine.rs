@@ -772,8 +772,15 @@ impl Enclave {
             &joiner_nonce,
             hello.nonce.as_bytes(),
         );
-        let (seed, state) = open_handoff(&key, sealed.sealed.as_bytes(), &info)
-            .map_err(|_| "the sealed hand-off does not open".to_owned())?;
+        let (seed, state) =
+            open_handoff(&key, sealed.sealed.as_bytes(), &info).map_err(|e| {
+                match e.newer_format() {
+                    Some(version) => format!(
+                        "the sealed hand-off is in a newer format (version {version}): this enclave's image must be updated to join"
+                    ),
+                    None => "the sealed hand-off does not open".to_owned(),
+                }
+            })?;
         let mut state = SharedState::decode(&state)?;
         let holder_version = holder_check.image.version_text().to_owned();
         let accounts = state.enrollments.len();

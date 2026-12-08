@@ -122,6 +122,16 @@
           "reader": "passkey_key"
         },
         {
+          "blob": "02428ac6e67d200cf62cc8f1ce2cf15dfe75d9d8a41db02a3c281146e4620118518c89c42887003b33b1bd6530be1dac054243435cecbbde587c286b7343dfcd8432eee6d385be98ce9c",
+          "name": "keystore-wrap",
+          "reader": "keystore_wrap"
+        },
+        {
+          "blob": "0216388fcb7c64004bfaea60f087fe4debfeb15395e6d49e6969e19e76f365e87ef2be058b8b01e7f0cb29185700691da8039982decd65f93df875e8a1331febbacf38eb6c77801100499b84a401f7bf",
+          "name": "password-record",
+          "reader": "password_record"
+        },
+        {
           "blob": "0230",
           "name": "attachment-header",
           "reader": "attachment"
@@ -206,6 +216,14 @@
         },
         {
           "name": "passkey-key",
+          "result": "unsupported_version:0x02"
+        },
+        {
+          "name": "keystore-wrap",
+          "result": "unsupported_version:0x02"
+        },
+        {
+          "name": "password-record",
           "result": "unsupported_version:0x02"
         },
         {

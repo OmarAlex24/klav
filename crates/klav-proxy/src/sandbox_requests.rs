@@ -1004,7 +1004,18 @@ async fn read_inner(
             .config()
             .account_public_identity
             .as_ref()
-            .and_then(|b| PublicIdentity::decode(b.as_bytes()).ok())
+            .and_then(|b| match PublicIdentity::decode(b.as_bytes()) {
+                Ok(account) => Some(account),
+                Err(e) => {
+                    if let Some(version) = e.newer_format() {
+                        tracing::warn!(
+                            version,
+                            "the account's identity is in a newer Klav format: update klav-proxy"
+                        );
+                    }
+                    None
+                }
+            })
     }
     .ok_or(Refused::Unverifiable)?;
     let judged = match judge(&account, proxy, sandbox, &info, expected.as_ref()) {

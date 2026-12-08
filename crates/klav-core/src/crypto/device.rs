@@ -467,9 +467,26 @@ pub(crate) fn offer_text(prefix: &str, offer: &[u8]) -> String {
 /// The binary offer in a `KD<version>-…` text, for a reader of `version`.
 /// Case, hyphens and whitespace are ignored; the BASE32 must be canonical.
 /// A `KD` text of another version digit is
-/// [`CryptoError::UnsupportedVersion`] (update Klav), before its body is
-/// read.
+/// [`CryptoError::UnsupportedVersion`] (update Klav), before its length or
+/// its body is read: another version's offer may be longer than this one's.
 pub(crate) fn parse_offer_text(text: &str, version: u8) -> Result<Vec<u8>, CryptoError> {
+    let mut prefix = text
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase());
+    match (prefix.next(), prefix.next(), prefix.next()) {
+        (Some('K'), Some('D'), Some(digit)) if digit.is_ascii_digit() => {
+            let found = u8::try_from(digit).expect("an ASCII digit") - b'0';
+            if found != version {
+                return Err(CryptoError::UnsupportedVersion(found));
+            }
+        }
+        _ => {
+            return Err(CryptoError::Malformed(
+                "device link offer must start with KD and its version",
+            ));
+        }
+    }
     let mut cleaned = String::with_capacity(text.len().min(MAX_OFFER_TEXT_LEN));
     for c in text.chars() {
         if c == '-' || c.is_whitespace() {
@@ -480,16 +497,8 @@ pub(crate) fn parse_offer_text(text: &str, version: u8) -> Result<Vec<u8>, Crypt
         }
         cleaned.push(c.to_ascii_uppercase());
     }
-    let found = match cleaned.as_bytes() {
-        [b'K', b'D', digit, ..] if cleaned.is_ascii() && digit.is_ascii_digit() => digit - b'0',
-        _ => {
-            return Err(CryptoError::Malformed(
-                "device link offer must start with KD and its version",
-            ));
-        }
-    };
-    if found != version {
-        return Err(CryptoError::UnsupportedVersion(found));
+    if !cleaned.is_ascii() {
+        return Err(CryptoError::Malformed("device link offer is not base32"));
     }
     let body = &cleaned[3..];
     let bytes = BASE32_NOPAD
@@ -1522,6 +1531,21 @@ mod tests {
         assert!(matches!(
             DeviceLinkOffer::parse(&huge),
             Err(CryptoError::Malformed("device link offer text length"))
+        ));
+        // Another version is told apart before the length: its offers may
+        // be longer than this version's.
+        let huge_v2 = format!("kd2-{}", "A".repeat(MAX_OFFER_TEXT_LEN));
+        assert_eq!(
+            DeviceLinkOffer::parse(&huge_v2),
+            Err(CryptoError::UnsupportedVersion(2))
+        );
+        assert!(matches!(
+            DeviceLinkOffer::parse("KDX-AAAA"),
+            Err(CryptoError::Malformed(_))
+        ));
+        assert!(matches!(
+            DeviceLinkOffer::parse("K"),
+            Err(CryptoError::Malformed(_))
         ));
     }
 

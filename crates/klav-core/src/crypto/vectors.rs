@@ -3416,6 +3416,39 @@ fn v1_reader(reader: &str, blob: &[u8]) -> Result<(), CryptoError> {
         )
         .map(drop),
         "passkey_key" => passkey::check_sealed_passkey_key(blob),
+        "keystore_wrap" => {
+            let point = |b: u8| {
+                let mut p = [b; 65];
+                p[0] = 0x04;
+                p
+            };
+            let (keystore_public, ephemeral_public) = (point(16), point(17));
+            keystore::unwrap_local_key(
+                &[18; 32],
+                &keystore::KeystoreBinding {
+                    ctx: local::LocalContext {
+                        account: account_id,
+                        device: DeviceId::from_bytes([19; 16]),
+                    },
+                    keystore_public: &keystore_public,
+                    ephemeral_public: &ephemeral_public,
+                    password_at_ms: 0,
+                    boot_time_s: 0,
+                },
+                blob,
+            )
+            .map(drop)
+        }
+        "password_record" => {
+            let mut item =
+                crate::model::item::Item::new(crate::model::item::ItemKind::Login, "vector")
+                    .expect("item");
+            match item.set_password_record(Some(blob.to_vec())) {
+                Ok(()) => Ok(()),
+                Err(crate::model::ModelError::Crypto(e)) => Err(e),
+                Err(_) => Err(CryptoError::Malformed("password record")),
+            }
+        }
         "attachment" => attachment::decrypt_attachment_bytes(
             &AttachmentKey::from_bytes([10; 32]),
             &AttachmentContext {
@@ -3518,6 +3551,16 @@ fn unsupported_version_blobs() -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "passkey-key",
             "passkey_key",
             v2_blob(Kind::PasskeyKey, 74, "pqc passkey"),
+        ),
+        (
+            "keystore-wrap",
+            "keystore_wrap",
+            v2_blob(Kind::KeystoreWrap, 74, "pqc keystore wrap"),
+        ),
+        (
+            "password-record",
+            "password_record",
+            v2_blob(Kind::PasswordRecord, 80, "pqc password record"),
         ),
         (
             "attachment-header",

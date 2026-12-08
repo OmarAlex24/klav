@@ -923,12 +923,21 @@ mod verify {
             if !matches!(info.status, AgentStatus::Pending | AgentStatus::Active) {
                 return Err(revoked());
             }
-            let public = PublicIdentity::decode(info.public_identity.as_bytes()).map_err(|_| {
-                HostedFailure::new(
-                    HostedState::Unverified,
-                    "agent_key",
-                    "the server shows a malformed key for the account's hosted proxy",
-                )
+            let public = PublicIdentity::decode(info.public_identity.as_bytes()).map_err(|e| {
+                match e.newer_format() {
+                    // A key in a newer format: this device must update to
+                    // check it (ADR 0057 §3.4), which is no sign of attack.
+                    Some(version) => HostedFailure::new(
+                        HostedState::Unverified,
+                        "newer_format",
+                        ClientError::UnsupportedVersion(version).to_string(),
+                    ),
+                    None => HostedFailure::new(
+                        HostedState::Unverified,
+                        "agent_key",
+                        "the server shows a malformed key for the account's hosted proxy",
+                    ),
+                }
             })?;
             Ok((info, public))
         }

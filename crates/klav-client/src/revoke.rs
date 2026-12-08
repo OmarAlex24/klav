@@ -1363,7 +1363,13 @@ impl Unlocked {
         let found = match self.agent_info(id).await {
             Err(e) => Err(e.to_string()),
             Ok(info) => match PublicIdentity::decode(info.public_identity.as_bytes()) {
-                Err(_) => Err("the agent's public key does not decode, so its grants in the log cannot be checked".to_owned()),
+                Err(e) => Err(match e.newer_format() {
+                    Some(version) => format!(
+                        "the agent's public key: {}",
+                        ClientError::UnsupportedVersion(version)
+                    ),
+                    None => "the agent's public key does not decode, so its grants in the log cannot be checked".to_owned(),
+                }),
                 Ok(public) => self.log_grants(id, &public).await.map_err(|e| e.to_string()),
             },
         };

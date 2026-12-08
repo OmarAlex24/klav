@@ -543,8 +543,11 @@ async fn start_via(
         Some(channel_addr) => ProxyRoute::for_proxy(&proxy, port, channel_addr),
         None => ProxyRoute::Local { port },
     };
-    let public = PublicIdentity::decode(proxy.public_identity.as_bytes())
-        .map_err(|_| ClientError::Corrupt("the proxy's identity in the grant".into()))?;
+    let public = PublicIdentity::decode(proxy.public_identity.as_bytes()).map_err(|e| {
+        ClientError::newer_or(&e, || {
+            ClientError::Corrupt("the proxy's identity in the grant".into())
+        })
+    })?;
     let body = serde_json::to_vec(request)
         .map_err(|e| ClientError::Invalid(format!("request body: {e}")))?;
     // From here, a broken answer may hide a sandbox that started.

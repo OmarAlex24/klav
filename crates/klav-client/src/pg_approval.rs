@@ -146,6 +146,9 @@ pub(crate) enum SealedProblem {
     NoDigest,
     /// HPKE refused it, or its plaintext is malformed.
     DoesNotOpen,
+    /// It is in a newer format (ADR 0057): this device must update to
+    /// open it, which is no sign of tampering.
+    NewerFormat(u8),
     /// It opened, but it isn't the statement `pg_sql` names, or it is for
     /// another database.
     NotTheOne,
@@ -169,7 +172,10 @@ pub(crate) fn open_checked(
     }
     let opened =
         klav_core::crypto::pg::open_pg_statement(identity, account, request.agent_id, item, blob)
-            .map_err(|_| SealedProblem::DoesNotOpen)?;
+            .map_err(|e| {
+            e.newer_format()
+                .map_or(SealedProblem::DoesNotOpen, SealedProblem::NewerFormat)
+        })?;
     let recomputed = opened
         .digest(request.agent_id, item)
         .map_err(|_| SealedProblem::DoesNotOpen)?;
