@@ -1399,6 +1399,9 @@ fn pg_lines(title: &str, p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
                     "verify-full (through the bridge, host name checked by the proxy)"
                 }
             },
+            PgTls::PinnedSpki { .. } => {
+                "pinned-spki (through the bridge, only the leaf whose public key matches the signed pin)"
+            }
             PgTls::Off => match pg.transport {
                 PgTransport::Bridge { .. } => {
                     "none (the bridge host and its network see the session; SCRAM still keeps the password off the wire)"

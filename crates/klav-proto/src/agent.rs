@@ -753,16 +753,33 @@ impl PgTransport {
     }
 }
 
-/// TLS toward the database (ADR 0052 §7).
+/// TLS toward the database (ADR 0052 §7, ADR 0058 §2.4).
+///
+/// In JSON: `"verify-full"`, `"none"` (the bytes of `v: 5` and `v: 6`), or
+/// `{"pinned-spki": {"spki_sha256": …}}` (`v: 7`, `bridge` transport only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum PgTls {
-    /// Web PKI roots, host name checked: the signed host on `direct`; on
-    /// `northflank_addon`, `SSLRequest` inside the tunnel and the addon
-    /// instance's internal host name from the info call.
+    /// Web PKI roots, host name checked: the signed host on `direct` and on
+    /// `bridge`; on `northflank_addon`, `SSLRequest` inside the tunnel and
+    /// the addon instance's internal host name from the info call.
     #[serde(rename = "verify-full")]
     VerifyFull,
-    /// No TLS of its own: only on `northflank_addon` (an addon with TLS
-    /// turned off), whose WebSocket's TLS protects the hop.
+    /// `SSLRequest` through the bridge, accepting only a leaf whose SPKI
+    /// hashes to `spki_sha256` (a self-signed or private-CA database on the
+    /// LAN). Only on the `bridge` transport (`v: 7`, ADR 0058 §2.4).
+    #[serde(rename = "pinned-spki")]
+    PinnedSpki {
+        /// `SHA-256` of the leaf's DER `SubjectPublicKeyInfo`, 32 bytes in
+        /// canonical base64url without padding, as in
+        /// [`BridgeTls::PinnedSpki`].
+        #[serde(with = "klav_core::bridge::spki_pin")]
+        spki_sha256: [u8; klav_core::bridge::SPKI_PIN_LEN],
+    },
+    /// No TLS of its own: on `northflank_addon` (an addon with TLS turned
+    /// off), whose WebSocket's TLS protects the hop, or on `bridge` (`v: 7`),
+    /// where SCRAM still keeps the password off the wire but queries and
+    /// results cross the bridge host in plaintext. Never on `direct`.
     #[serde(rename = "none")]
     Off,
 }
@@ -1038,8 +1055,8 @@ impl ProxyProfile {
 
     /// A Postgres profile (ADR 0052 §7): nothing of an HTTP profile, a
     /// valid transport, 1–4 unique databases, a user field, `tls: none`
-    /// only on `northflank_addon`, and cleartext only over `direct` with
-    /// `verify-full`.
+    /// only on `northflank_addon` or `bridge`, `pinned-spki` only on
+    /// `bridge`, and cleartext only over `direct` with `verify-full`.
     fn check_pg(&self, pg: &PgProfile) -> Result<(), String> {
         let name = &self.name;
         if !self.header.is_empty()
@@ -1098,6 +1115,11 @@ impl ProxyProfile {
                 if pg.allow_cleartext_over_tls {
                     return Err(format!(
                         "profile {name}: cleartext passwords only over a direct transport with verify-full TLS"
+                    ));
+                }
+                if matches!(pg.tls, PgTls::PinnedSpki { .. }) {
+                    return Err(format!(
+                        "profile {name}: pinned-spki TLS only on a bridge transport"
                     ));
                 }
             }
@@ -4272,6 +4294,15 @@ mod tests {
         }
         payload.v = payload.needed_version();
         payload.check_format().expect("northflank addon");
+        let mut pinned = payload.clone();
+        pinned.profiles[1].pg.as_mut().unwrap().tls = PgTls::PinnedSpki {
+            spki_sha256: [7; 32],
+        };
+        assert!(
+            pinned
+                .check_format()
+                .is_err_and(|e| e.contains("pinned-spki"))
+        );
         let json = serde_json::to_value(&payload.profiles[1].pg).unwrap();
         assert_eq!(
             json["transport"],
@@ -4552,6 +4583,10 @@ mod tests {
     // ------------------------------------------------- private bridges --
 
     fn bridge_vector() -> serde_json::Value {
+        bridge_vector_case("bridge-grant")
+    }
+
+    fn bridge_vector_case(name: &str) -> serde_json::Value {
         let text = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../docs/vectores/bridge.json"
@@ -4562,8 +4597,8 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|c| c["name"] == "bridge-grant")
-            .expect("bridge-grant case")
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("{name} case"))
             .clone()
     }
 
@@ -4608,13 +4643,54 @@ mod tests {
         let again: GrantPayload =
             serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
         assert_eq!(again, payload);
-        for refused in bridge_vector()["refused_payloads"].as_array().unwrap() {
+        assert_refused_for_their_reason(&bridge_vector());
+    }
+
+    /// The Postgres-over-bridge payloads of `docs/vectores/bridge.json`
+    /// (ADR 0058 §2.4): `verify-full`, `pinned-spki` and `none` are valid
+    /// `v: 7`, and each refused payload fails for its stated reason.
+    #[test]
+    fn the_postgres_over_bridge_vectors_hold() {
+        let case = bridge_vector_case("bridge-pg-grant");
+        let accepted = case["accepted_payloads"].as_array().unwrap();
+        assert_eq!(accepted.len(), 3);
+        for accepted in accepted {
+            let text = accepted["grant_payload"].as_str().unwrap();
+            let payload: GrantPayload = serde_json::from_str(text).unwrap();
+            payload.check_format().expect("valid v7");
+            assert_eq!(payload.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+            let pg = payload.profiles.last().unwrap().pg.as_ref().unwrap();
+            assert!(matches!(pg.transport, PgTransport::Bridge { .. }));
+            assert_eq!(serde_json::to_value(pg.tls).unwrap(), accepted["tls"]);
+            let again: GrantPayload =
+                serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
+            assert_eq!(again, payload);
+        }
+        assert_refused_for_their_reason(&case);
+    }
+
+    /// Each of a vector case's `refused_payloads` is refused, by parsing or
+    /// `check_format`, with an error that contains its `error`: never for
+    /// another reason than the one it states.
+    fn assert_refused_for_their_reason(case: &serde_json::Value) {
+        let refused = case["refused_payloads"].as_array().unwrap();
+        assert!(!refused.is_empty());
+        for refused in refused {
             let why = refused["why"].as_str().unwrap();
-            let parsed =
-                serde_json::from_str::<GrantPayload>(refused["grant_payload"].as_str().unwrap());
+            let expected = refused["error"].as_str().unwrap();
+            assert!(!expected.is_empty(), "{why}: no expected error");
+            let error = match serde_json::from_str::<GrantPayload>(
+                refused["grant_payload"].as_str().unwrap(),
+            ) {
+                Err(e) => e.to_string(),
+                Ok(p) => p
+                    .check_format()
+                    .err()
+                    .unwrap_or_else(|| panic!("accepted: {why}")),
+            };
             assert!(
-                parsed.map_or(true, |p| p.check_format().is_err()),
-                "accepted: {why}"
+                error.contains(expected),
+                "{why}: refused with {error:?}, not {expected:?}"
             );
         }
     }
@@ -4920,7 +4996,21 @@ mod tests {
             bad(&|p, _| p.pg.as_mut().unwrap().tls = PgTls::VerifyFull),
             None
         );
-        assert!(bad(&|p, _| p.pg.as_mut().unwrap().allow_cleartext_over_tls = true).is_some());
+        let pinned = PgTls::PinnedSpki {
+            spki_sha256: [7; 32],
+        };
+        assert_eq!(bad(&|p, _| p.pg.as_mut().unwrap().tls = pinned), None);
+        // Cleartext is refused whatever the TLS.
+        for tls in [PgTls::Off, PgTls::VerifyFull, pinned] {
+            assert!(
+                bad(&|p, _| {
+                    let pg = p.pg.as_mut().unwrap();
+                    pg.tls = tls;
+                    pg.allow_cleartext_over_tls = true;
+                })
+                .is_some_and(|e| e.contains("cleartext"))
+            );
+        }
         assert!(
             bad(&|p, _| {
                 if let PgTransport::Bridge { target, .. } = transport(p) {
@@ -4962,6 +5052,45 @@ mod tests {
         let mut older = payload.clone();
         older.v = GRANT_PAYLOAD_VERSION_TUNNELS;
         assert!(older.check_format().is_err());
+    }
+
+    /// `pinned-spki` (ADR 0058 §2.4) only on the `bridge` transport, and
+    /// the `v: 5`/`v: 6` TLS modes keep their bytes.
+    #[test]
+    fn postgres_pinned_spki_is_bridge_only_and_old_modes_keep_their_bytes() {
+        let pin = [7u8; 32];
+        let pinned = PgTls::PinnedSpki { spki_sha256: pin };
+        assert_eq!(
+            serde_json::to_value(PgTls::VerifyFull).unwrap(),
+            serde_json::json!("verify-full")
+        );
+        assert_eq!(
+            serde_json::to_value(PgTls::Off).unwrap(),
+            serde_json::json!("none")
+        );
+        let wire = serde_json::json!({"pinned-spki": {
+            "spki_sha256": data_encoding::BASE64URL_NOPAD.encode(&pin),
+        }});
+        assert_eq!(serde_json::to_value(pinned).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<PgTls>(wire).unwrap(), pinned);
+        for bad in [
+            serde_json::json!({"pinned-spki": {}}),
+            serde_json::json!({"pinned-spki": {"spki_sha256": data_encoding::BASE64URL_NOPAD.encode(&[7u8; 31])}}),
+            serde_json::json!({"pinned-spki": {"spki_sha256": format!("{}=", data_encoding::BASE64URL_NOPAD.encode(&pin))}}),
+            serde_json::json!({"pinned-spki": {"spki_sha256": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwd"}}),
+            serde_json::json!({"pinned-spki": {"spki_sha256": data_encoding::BASE64URL_NOPAD.encode(&pin), "sni": "db.lan"}}),
+        ] {
+            assert!(serde_json::from_value::<PgTls>(bad).is_err());
+        }
+
+        // Never on `direct` (`northflank_addon`: see its own test).
+        let mut direct = pg_grant();
+        direct.profiles[1].pg.as_mut().unwrap().tls = pinned;
+        assert!(
+            direct
+                .check_format()
+                .is_err_and(|e| e.contains("verify-full"))
+        );
     }
 
     /// The wire touchpoints of `item_id: Option` (ADR 0058 §3.3, audit B2)

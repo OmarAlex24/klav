@@ -391,6 +391,11 @@ where
                             .ok_or(UpstreamError::TunnelTls)?,
                     ),
                     klav_proto::agent::PgTls::Off => None,
+                    // Only on a bridge transport (`ProxyProfile::check`),
+                    // never through a Northflank tunnel: fail closed.
+                    klav_proto::agent::PgTls::PinnedSpki { .. } => {
+                        return Err(UpstreamError::TunnelTls);
+                    }
                 };
                 Ok((f, tls_host))
             });

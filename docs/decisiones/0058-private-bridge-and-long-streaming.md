@@ -158,14 +158,14 @@ Body (strict JSON, `deny_unknown_fields`, max 8 KiB):
   "conn_seq": 1,
   "at_ms": 1796600000000,
   "nonce": "<base64url 16 random bytes>",
-  "targets": ["cliproxy", "qwen4", "pg-lan"],
+  "targets": ["cliproxy", "pg-lan", "qwen4"],
   "signature": "<base64url 64-byte Ed25519>"
 }
 ```
 
 **Signature (`klav-core`, new labels in spec §2.3):**
 ```text
-targets_digest = SHA-256(tuple("klav/v1/bridge/targets", target_1, ..., target_k))  // sorted lexicographically, deduplicated
+targets_digest = SHA-256(tuple("klav/v1/bridge/targets", target_1, ..., target_k))  // sorted by bytes; duplicates refused (strict ascending order in `BridgeAttachRequest.targets`)
 message = tuple(
     "klav/v1/sig/bridge-attach",
     account_id(16),
@@ -190,7 +190,7 @@ message = tuple(
 6. The proxy calls `POST /v1/agent/bridge/attached` on `klav-server` (signed as the proxy, forwarding the bridge's signed attach payload so `klav log verify` checks **both** signatures, audit B3). The server checks the `private_bridges` switch, verifies `bridge_agent_id` is in `grant.bridges`, is `active`, not revoked, and neither the account nor the bridge agent is paused; records `bridge.connected` in the audit chain. If the bridge is revoked, the proxy answers **`403 klav_bridge_revoked`** (telling `klav-bridge` to stop retrying, audit A15).
 7. **Concurrent / clone handling (within the active enclave):**
    - Same `instance_id` with higher `conn_seq`: cleanly supersede the old H2 connection (`GOAWAY` to old).
-   - Different `instance_id`: proxy sends an H2 `PING` (2 s timeout) to the existing connection. If dead, supersede; if alive, refuse newcomer with `409 klav_bridge_conflict`, close both connections, emit `bridge.conflict` (signed by proxy, carrying both `instance_id`s) + push alert to iPhone/Mac. *(Honest limit per audit A6: cross-enclave conflict detection is not achievable while two zones lack continuous replication.)*
+   - Different `instance_id`: proxy sends an H2 `PING` (2 s timeout) to the existing connection. If dead, supersede; if alive, refuse newcomer with `409 klav_bridge_conflict`, close both connections, emit `bridge.conflict` (the proxy's signed report `POST /v1/agent/bridge/conflict`, `klav_proto::bridge::PATH_CONFLICT`, carrying `bridge_agent_id` and both `instance_id`s) + push alert to iPhone/Mac. *(Honest limit per audit A6: cross-enclave conflict detection is not achievable while two zones lack continuous replication.)*
 8. **Response & upgrade (`101 Switching Protocols`):**
    - `101` carries header `X-Klav-Enclave-Boot: <random 16-byte boot_id hex>` (allowing make-before-break failover detection, §2.5).
    - `channel.rs` extends `KeyState` to `LiveSandbox | LiveBridge | LiveCaller | Ended | Unbound` (audit A17), calls `admission.bind_key(&peer.key)` (leaving `max_unbound` immediately so 32 rogue unbound connections cannot evict a live bridge), and hands the connection to the **Bridge Guard** (checking every 5 s against `grant.bridges`, pause/revocation refreshed every `GRANT_REFRESH = 30s`, `cuts.rs`, and H2 `PING`).
@@ -244,7 +244,7 @@ To stay 100 % compliant with RFC 9113 §8.5 and RFC 8441 (`h2 0.4.20` supports `
   - `VerifyFull { sni: String }` — enclave runs TLS 1.3/1.2 over `BridgeStream` using system/webpki roots against `sni`.
   - `PinnedSpki { sni: String, spki_sha256: [u8; 32] }` — enclave runs TLS over `BridgeStream` verifying the LAN service's self-signed or private-CA leaf certificate against the account-signed SPKI SHA-256 pin (reusing `spki_matches_pin` in `klav-core`, zero new crypto!). This lets any LAN HTTPS service (e.g., Caddy local TLS, internal API) receive injected Klav vault secrets **end-to-end encrypted through the bridge**, so even a compromised `klav-bridge` host **never sees any vault credential in plaintext**.
   - `Off` — plaintext HTTP on the final LAN hop. **Permitted ONLY when `auth_none: true` (zero vault secret injected)!** Any grant combining `item_id: Some(...)` with `BridgeTls::Off` is **rejected at signing, server validation, and proxy runtime** (closing audit A5 completely: a compromised `klav-bridge` host can NEVER steal a Klav vault secret!).
-  - *(For Postgres `PgTransport::Bridge`, SCRAM-SHA-256 never sends the password on the wire, and `PgTls::VerifyFull` / `PinnedSpki` is recommended whenever the LAN Postgres supports TLS.)*
+  - *(For Postgres `PgTransport::Bridge`, `PgProfile.tls` is `PgTls::VerifyFull`, `PgTls::PinnedSpki { spki_sha256 }` (new in `v: 7`, only on the `bridge` transport, the same pin format as `BridgeTls::PinnedSpki` without `sni`: the name checked is the transport's `host`) or `PgTls::Off`, and `allow_cleartext_over_tls` is always refused. With `PgTls::Off`, SCRAM-SHA-256 still keeps the database password off the wire, but SQL queries and their results cross the bridge host in plaintext; `PgTls::PinnedSpki` or `VerifyFull` is recommended on any LAN Postgres that supports TLS, so the bridge host sees neither.)*
 
 #### 3.2 Hardened local target allowlist (`targets.json`) and SSRF deny-list (audit A5, A17)
 Stored at `/etc/klav-bridge/targets.json` (Linux) or `~/Library/Application Support/Klav/bridge/targets.json` (macOS):
@@ -276,7 +276,9 @@ Stored at `/etc/klav-bridge/targets.json` (Linux) or `~/Library/Application Supp
   - **`Scope::matches` is strict in BOTH directions:**
     - A rule with non-empty `bridge_targets` matches **ONLY** requests carrying a matching `request.bridge_target` (it **never** matches an item-bearing request, even if `rule.scope.items` is empty!).
     - A request with `item: None` and `bridge_target: Some(t)` matches **ONLY** rules with non-empty `bridge_targets` containing `t`, OR a `Deny` rule with both `items` and `bridge_targets` empty (strict deny-only isolation).
-  - **Effects for `auth_none` rules:** only `allow` and `deny` are valid in v1 (`ask` is rejected by `Policy::check_proxy()` because `ApprovalRequest` requires `vault_id` and `project_id`; item-less approvals are left for a future ADR).
+  - **Effects for `auth_none` rules:** only `allow` and `deny` are valid in v1 (`ask` is rejected by `Policy::check_proxy()` because `ApprovalRequest` requires `vault_id` and `project_id`; item-less approvals are left for a future ADR). `policy::evaluate` also fails closed on its own: a bridge call whose decision would be `ask` (an unchecked `ask` rule with `bridge_targets`, or an inherited rule tightening an `allow`) is denied.
+  - **No MCP or tunnels on `auth_none` in v1:** a rule with `bridge_targets` never carries `mcp_tools` or `upgrades`, so no rule could ever let an MCP tool call or a WebSocket upgrade through a credential-less profile; an `auth_none` profile therefore never carries `mcp` or `tunnel`. Supporting them needs a later ADR.
+  - **`upstream` stays a nominal URL:** an `auth_none` (or any bridge) profile keeps `ProxyProfile.upstream = "https://<host>[:port]"`. Its host is what the policy's `domains` match and the `Host` header the proxy writes; it is never resolved or dialed. `klav-bridge` routes the bytes to the local target named by `bridge.target`, whatever that host says.
 - **All six `item_id: Option<ItemId>` wire touchpoints (fixes audit B2):**
   1. `klav-proto::agent::AccessRequest.item_id`: `Option<ItemId>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`, byte-identical for `Some`). Accepted by `klav-server` **only** when `private_bridges` is on, `permission == Permission::Proxy`, and `Claims.bridge_id`/`bridge_target` match an `auth_none` profile in `grant.bridges`.
   2. `klav-proto::agent::AccessGranted`: `item: Option<Item>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`); returns `item: None` (HTTP `200 { "decision": "allow", "access_id": "…" }`) for `auth_none` bridge calls.
@@ -338,7 +340,7 @@ Stated precisely, hop by hop:
 
 ### 7. Formats, account switch, audit backing, and version-skew compatibility (audit A12, B1–B3)
 
-- **Grant `v: 7` (`GRANT_PAYLOAD_VERSION_BRIDGES = 7`):** linear superset of `v: 6`. Adds `GrantPayload.bridges`, `ProxyProfile.bridge`, `ProxyProfile.auth_none`, `ProxyProfile.request_timeout_secs`, `PgTransport::Bridge`, `Scope.bridge_targets`, and `ProxyProfile.item_id: Option<ItemId>`. Older proxies and servers reject `v: 7` (`deny_unknown_fields`) and fail closed.
+- **Grant `v: 7` (`GRANT_PAYLOAD_VERSION_BRIDGES = 7`):** linear superset of `v: 6`. Adds `GrantPayload.bridges`, `ProxyProfile.bridge`, `ProxyProfile.auth_none`, `ProxyProfile.request_timeout_secs`, `PgTransport::Bridge` (with `PgTls::PinnedSpki`, only on that transport), `Scope.bridge_targets`, and `ProxyProfile.item_id: Option<ItemId>`. Older proxies and servers reject `v: 7` (`deny_unknown_fields`) and fail closed.
 - **Account switch `private_bridges`** (migration `0033_private_bridges.sql`, person-only, one-way, behind `--every-device-is-updated`):
   - Guards `v: 7` grants, `AccessRequest.item_id: None`, `Claims.bridge_id` / `Claims.bridge_target`, `POST /v1/agent/bridge/attached`, and the `bridge.connected` / `bridge.conflict` audit events.
   - While off, the server refuses all of these with `400 private_bridges_off` and every existing response stays byte-identical.
@@ -392,7 +394,7 @@ Threat model §5.32, numbered from `T344` and risk `148` (aligned after current 
 | T355 | Credential-less `auth_none` bridge rule accidentally widens item-bearing profiles or lets sandboxes abuse local GPUs | `Scope.bridge_targets` is strictly bidirectional (forbids mixing with `items`; never matches item-bearing requests); enforces methods, paths, rates, per-call `POST /v1/agent/access` audit, and instant revocation (§3.3) |
 
 **Residual risks (148–153):**
-- **148. A compromised `klav-bridge` host sees traffic on `auth_none` plaintext LAN targets** (T346): no Klav vault secret travels on `BridgeTls::Off` profiles, but prompts/responses for `auth_none` local LLMs (`cliproxy`, `qwen4`) pass through the bridge host in clear. Use `PinnedSpki`/`VerifyFull` to hide payloads too.
+- **148. A compromised `klav-bridge` host sees traffic on plaintext LAN targets** (T346): no Klav vault secret travels on `BridgeTls::Off` profiles, but prompts/responses for `auth_none` local LLMs (`cliproxy`, `qwen4`) pass through the bridge host in clear. The same holds for Postgres over `PgTransport::Bridge` with `PgTls::Off`: the database password never crosses in clear (SCRAM-SHA-256), but SQL queries and their results do. Use `PinnedSpki`/`VerifyFull` (`BridgeTls` or `PgTls`) to hide payloads too.
 - **149. Plaintext or classical TLS on the final LAN hop, and preferred (not yet mandatory) PQ on the sandbox hop until `pqc/02`** (T348, ADR 0057): stated honestly; running `klav-bridge` on loopback closes the LAN network hop.
 - **150. AWS parent sees bridge timing, sizes, source IP, and account SNI** (ADR 0051 §1.1, risk 110): unchanged; never sees target names, headers, tokens, or bodies.
 - **151. Enclave failover / rolling upgrade window and no cross-enclave conflict detection:** in-flight streams on a draining zone end after `shutdown_grace`; bridges migrate to the new active zone via NLB `connection_termination` + periodic probe; revocation latency is ≤ 35 s (`GRANT_REFRESH` + guard).

@@ -318,7 +318,7 @@ async fn world(
                 items: vec![loc],
                 profiles: vec![ProxyProfile {
                     name: "postgres".into(),
-                    item_id: loc.item,
+                    item_id: Some(loc.item),
                     field: None,
                     header: String::new(),
                     prefix: String::new(),
@@ -326,6 +326,9 @@ async fn world(
                     rate_per_minute: None,
                     mcp: None,
                     tunnel: None,
+                    auth_none: false,
+                    bridge: None,
+                    request_timeout_secs: None,
                     pg: Some(PgProfile {
                         transport: PgTransport::Direct {
                             host: DB.into(),

@@ -1887,6 +1887,15 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
             reason: Reason::Default,
             once: false,
         },
+        // ADR 0058 §3.3: a rule with bridge targets never asks.
+        // `Policy::check_proxy` refuses one; one that skipped the check
+        // denies instead of asking.
+        (true, Some((_, index)))
+            if policy.rules[index].effect == Effect::Ask
+                && !policy.rules[index].scope.bridge_targets.is_empty() =>
+        {
+            deny(Reason::Rule(index))
+        }
         (true, Some((_, index))) => {
             let rule = &policy.rules[index];
             Decision {
@@ -1897,14 +1906,20 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         }
         (true, None) => deny(Reason::OutOfScope),
     };
-    match protected {
+    let decision = match protected {
         Some(index) if decision.strictness() < strictness(Effect::Ask, true) => Decision {
             effect: Effect::Ask,
             reason: Reason::Rule(index),
             once: true,
         },
         _ => decision,
+    };
+    // Nobody approves a credential-less bridge call: it is allowed or
+    // denied, never asked (ADR 0058 §3.3).
+    if bridge && decision.effect == Effect::Ask {
+        return deny(decision.reason);
     }
+    decision
 }
 
 /// Methods `proxy` never forwards, whatever the rules say: `CONNECT` would
@@ -4928,6 +4943,39 @@ mod tests {
         };
         assert!(!policy.rules[0].scope.matches(&both));
         assert_eq!(evaluate(&policy, &both).effect, Effect::Deny);
+    }
+
+    /// Belt and braces for `check_proxy` (ADR 0058 §3.3): an `ask` or
+    /// `ask once` rule with bridge targets that skipped the check denies,
+    /// and so does an inherited `ask` over a bridge call.
+    #[test]
+    fn an_unchecked_ask_on_bridge_targets_denies() {
+        let w = World::new();
+        for once in [false, true] {
+            let mut ask = scoped(Permission::Proxy, Effect::Ask, bridge_scope(&["qwen4"]));
+            ask.once = once;
+            let policy = denying_values(vec![
+                scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"])),
+                ask,
+            ]);
+            assert!(policy.check_proxy().is_err());
+            let d = evaluate(&policy, &bridge_call(&w, "qwen4"));
+            assert_eq!(
+                (d.effect, d.reason, d.once),
+                (Effect::Deny, Reason::Rule(1), false)
+            );
+        }
+        // Whatever made the decision an `ask`, here an inherited rule that
+        // tightens an `allow`, a bridge call never asks.
+        let mut inherited = scoped(Permission::Proxy, Effect::Ask, bridge_scope(&["qwen4"]));
+        inherited.once = true;
+        inherited.origin = Some(RuleOrigin::Protected);
+        let policy = denying_values(vec![
+            scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"])),
+            inherited,
+        ]);
+        let d = evaluate(&policy, &bridge_call(&w, "qwen4"));
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::Rule(1)));
     }
 
     #[test]

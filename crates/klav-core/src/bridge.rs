@@ -32,10 +32,11 @@ pub const SPKI_PIN_LEN: usize = 32;
 /// bytes in lower-case hex, as in a channel name (ADR 0051 §3.4).
 const BRIDGE_HEX_LEN: usize = 32;
 
-/// Whether `name` is a bridge target's name: 1 to [`MAX_TARGET_NAME`]
-/// lower-case ASCII letters, digits or `-`, starting with a letter. The
-/// grammar of a profile's name, so a target name is also a valid DNS label
-/// and never carries `/`, `.`, `_`, `%` or upper case.
+/// Whether `name` is a bridge target's name: `[a-z][a-z0-9-]{0,31}`, 1 to
+/// [`MAX_TARGET_NAME`] lower-case ASCII letters, digits or `-`, starting
+/// with a letter. The grammar of a profile's name, so a target name never
+/// carries `/`, `.`, `_`, `%` or upper case. A trailing `-` is accepted, so
+/// a target name is not always a valid DNS label: it is never used as one.
 pub fn bridge_target_name_ok(name: &str) -> bool {
     (1..=MAX_TARGET_NAME).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -216,19 +217,23 @@ impl BridgeTls {
 
 /// `[u8; 32]` as base64url without padding, the way every 32-byte digest
 /// travels in Klav's JSON. Decoding is canonical: exactly 43 characters
-/// whose last one carries no stray bits.
-mod spki_pin {
+/// whose last one carries no stray bits. Shared with the Postgres
+/// `pinned-spki` TLS mode (`klav_proto::agent::PgTls`), so both pins read
+/// and write one shape.
+pub mod spki_pin {
     use super::{BASE64URL_NOPAD, SPKI_PIN_LEN};
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(
+    /// Writes the pin.
+    pub fn serialize<S: Serializer>(
         pin: &[u8; SPKI_PIN_LEN],
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&BASE64URL_NOPAD.encode(pin))
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    /// Reads the pin, canonically.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<[u8; SPKI_PIN_LEN], D::Error> {
         let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;

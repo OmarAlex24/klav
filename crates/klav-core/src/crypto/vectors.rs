@@ -5481,7 +5481,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "bridge",
-            description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, and a signed grant v: 7 with payloads that must be refused (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets)",
+            description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused)",
             spec: "§13.19, §13.20",
             inputs: bridge_inputs,
             compute: bridge_compute,
@@ -7310,6 +7310,35 @@ fn bridge_ref(name: &str) -> String {
     format!("{}/{name}", hex::encode(bridge.as_bytes()))
 }
 
+/// An item of the bridge vectors, its key (`"<label> key"`) sealed for the
+/// proxy, as a grant's `items` entry.
+fn bridge_granted_item(label: &str) -> Value {
+    let (account, _, _) = bridge_ids();
+    let proxy =
+        IdentityKeyPair::from_secret_bytes(&det::<32>("proxy x25519"), &det::<32>("proxy ed25519"));
+    let ctx = ItemContext {
+        account,
+        vault: VaultId::from_bytes(det::<16>("vault")),
+        project: ProjectId::from_bytes(det::<16>("project")),
+        item: ItemId::from_bytes(det::<16>(label)),
+    };
+    let shared = share::seal_with_rng(
+        proxy.public(),
+        Kind::SharedItemKey,
+        &share::item_info(&ctx, proxy.public()),
+        &det::<32>(&format!("{label} key")),
+        &mut FixedRng(det::<32>(&format!("{label} ikmE")).to_vec()),
+    )
+    .expect("HPKE seals");
+    json!({
+        "vault_id": ctx.vault.to_string(),
+        "owner_account_id": ctx.account.to_string(),
+        "project_id": ctx.project.to_string(),
+        "item_id": ctx.item.to_string(),
+        "shared_key": data_encoding::BASE64URL_NOPAD.encode(&shared),
+    })
+}
+
 /// The `v: 7` payload (ADR 0058 §7): `item-grant.json`'s proxy grant plus
 /// one bridge with three targets, a credential-less profile (`qwen4`, TLS
 /// `none`), a profile with an item over pinned TLS (`internal-api`, its
@@ -7318,32 +7347,14 @@ fn bridge_payload() -> Value {
     let base = item_grant_inputs().remove(0);
     let mut payload: Value =
         serde_json::from_str(text(&base, "grant_payload")).expect("item grant payload");
-    let (account, _, bridge) = bridge_ids();
-    let proxy =
-        IdentityKeyPair::from_secret_bytes(&det::<32>("proxy x25519"), &det::<32>("proxy ed25519"));
-    let ctx = ItemContext {
-        account,
-        vault: VaultId::from_bytes(det::<16>("vault")),
-        project: ProjectId::from_bytes(det::<16>("project")),
-        item: ItemId::from_bytes(det::<16>("bridge item")),
-    };
-    let shared = share::seal_with_rng(
-        proxy.public(),
-        Kind::SharedItemKey,
-        &share::item_info(&ctx, proxy.public()),
-        &det::<32>("bridge item key"),
-        &mut FixedRng(det::<32>("bridge item ikmE").to_vec()),
-    )
-    .expect("HPKE seals");
-    let item = ctx.item.to_string();
+    let (_, _, bridge) = bridge_ids();
+    let granted = bridge_granted_item("bridge item");
+    let item = granted["item_id"].clone();
     payload["v"] = json!(7);
-    payload["items"].as_array_mut().expect("items").push(json!({
-        "vault_id": ctx.vault.to_string(),
-        "owner_account_id": ctx.account.to_string(),
-        "project_id": ctx.project.to_string(),
-        "item_id": item,
-        "shared_key": data_encoding::BASE64URL_NOPAD.encode(&shared),
-    }));
+    payload["items"]
+        .as_array_mut()
+        .expect("items")
+        .push(granted);
     payload["bridges"] = json!([{
         "agent_id": bridge.to_string(),
         "public_identity": data_encoding::BASE64URL_NOPAD.encode(&bridge_identity().public().encode()),
@@ -7417,92 +7428,288 @@ fn bridge_payload() -> Value {
     payload
 }
 
+/// A payload `klav-proto` refuses, one change away from `good`: `error`
+/// is a piece of the message it refuses it with (parsing or
+/// `check_format`), so each one fails for its stated reason.
+fn bridge_refusal(good: &Value, why: &str, error: &str, f: &dyn Fn(&mut Value)) -> Value {
+    let mut payload = good.clone();
+    f(&mut payload);
+    json!({
+        "why": why,
+        "error": error,
+        "grant_payload": serde_json::to_string(&payload).expect("json"),
+    })
+}
+
 /// Payloads `klav-proto` refuses (`check_format`), each one change away
 /// from [`bridge_payload`].
 fn bridge_payload_refusals() -> Value {
     let good = bridge_payload();
-    let edit = |why: &str, f: &dyn Fn(&mut Value)| {
-        let mut payload = good.clone();
-        f(&mut payload);
-        json!({"why": why, "grant_payload": serde_json::to_string(&payload).expect("json")})
-    };
+    let edit =
+        |why: &str, error: &str, f: &dyn Fn(&mut Value)| bridge_refusal(&good, why, error, f);
     let item = good["items"][1]["item_id"].clone();
     Value::Array(vec![
-        edit("a profile with an item and tls none", &|p| {
+        edit("a profile with an item and tls none", "never none", &|p| {
             p["profiles"][2]["bridge"]["tls"] = json!("none");
         }),
-        edit("auth_none with an item", &|p| {
-            p["profiles"][2]["auth_none"] = json!(true);
-        }),
-        edit("no item without auth_none", &|p| {
-            p["profiles"][1]
-                .as_object_mut()
-                .expect("profile")
-                .remove("auth_none");
-        }),
-        edit("auth_none without a bridge", &|p| {
-            p["profiles"][1]
-                .as_object_mut()
-                .expect("profile")
-                .remove("bridge");
-        }),
-        edit("auth_none with a header", &|p| {
-            p["profiles"][1]["header"] = json!("authorization");
-        }),
-        edit("a bridge target the bridge does not serve", &|p| {
-            p["profiles"][1]["bridge"]["target"] = json!("ollama");
-        }),
-        edit("a bridge that is not in the grant", &|p| {
-            p["profiles"][1]["bridge"]["bridge_agent_id"] =
-                json!(AgentId::from_bytes(det::<16>("another agent")).to_string());
-        }),
-        edit("a rule mixing items and bridge_targets", &|p| {
-            p["policy"]["rules"][1]["scope"]["items"] = json!([item.clone()]);
-        }),
-        edit("ask on bridge_targets", &|p| {
+        edit(
+            "auth_none with an item",
+            "an auth_none profile has no item",
+            &|p| {
+                p["profiles"][2]["auth_none"] = json!(true);
+            },
+        ),
+        edit(
+            "no item without auth_none",
+            "a profile without an item is auth_none",
+            &|p| {
+                p["profiles"][1]
+                    .as_object_mut()
+                    .expect("profile")
+                    .remove("auth_none");
+            },
+        ),
+        edit(
+            "auth_none without a bridge",
+            "only a bridge profile goes without a credential",
+            &|p| {
+                p["profiles"][1]
+                    .as_object_mut()
+                    .expect("profile")
+                    .remove("bridge");
+            },
+        ),
+        edit(
+            "auth_none with a header",
+            "an auth_none profile has no header",
+            &|p| {
+                p["profiles"][1]["header"] = json!("authorization");
+            },
+        ),
+        edit(
+            "a bridge target the bridge does not serve",
+            "/ollama is not a target of the grant's bridges",
+            &|p| {
+                p["profiles"][1]["bridge"]["target"] = json!("ollama");
+            },
+        ),
+        edit(
+            "a bridge that is not in the grant",
+            "/qwen4 is not a target of the grant's bridges",
+            &|p| {
+                p["profiles"][1]["bridge"]["bridge_agent_id"] =
+                    json!(AgentId::from_bytes(det::<16>("another agent")).to_string());
+            },
+        ),
+        edit(
+            "a rule mixing items and bridge_targets",
+            "a rule with bridge targets names no items",
+            &|p| {
+                p["policy"]["rules"][1]["scope"]["items"] = json!([item.clone()]);
+            },
+        ),
+        edit("ask on bridge_targets", "it never asks", &|p| {
             p["policy"]["rules"][1]["effect"] = json!("ask");
         }),
-        edit("bridge_targets on a rule that is not proxy", &|p| {
-            p["policy"]["rules"][4]["scope"] = json!({"bridge_targets": [bridge_ref("qwen4")]});
-        }),
-        edit("a rule naming a target no bridge serves", &|p| {
-            p["policy"]["rules"][3]["scope"]["bridge_targets"] = json!([bridge_ref("ollama")]);
-        }),
-        edit("no rule reaches the credential-less profile", &|p| {
-            p["policy"]["rules"][1]["scope"]["domains"] = json!(["other.lan"]);
-        }),
-        edit("two credential-less profiles on one target", &|p| {
-            let mut twin = p["profiles"][1].clone();
-            twin["name"] = json!("qwen4-twin");
-            p["profiles"].as_array_mut().expect("profiles").push(twin);
-        }),
-        edit("a request timeout past 600 s", &|p| {
-            p["profiles"][1]["request_timeout_secs"] = json!(601);
-        }),
-        edit("a bridge with an invalid identity", &|p| {
-            p["bridges"][0]["public_identity"] = json!("AQU");
-        }),
-        edit("a bridge with a repeated target", &|p| {
-            p["bridges"][0]["targets"] = json!(["qwen4", "qwen4", "internal-api"]);
-        }),
-        edit("a bridge that is the proxy itself", &|p| {
-            let proxy = p["agent_id"].clone();
-            p["bridges"][0]["agent_id"] = proxy;
-        }),
-        edit("an unknown field in a bridge", &|p| {
-            p["bridges"][0]["address"] = json!("192.168.1.211:8012");
-        }),
-        edit("version 6", &|p| {
+        edit(
+            "bridge_targets on a rule that is not proxy",
+            "only `proxy` rules may name bridge targets",
+            &|p| {
+                p["policy"]["rules"][4]["scope"] = json!({"bridge_targets": [bridge_ref("qwen4")]});
+            },
+        ),
+        edit(
+            "a rule naming a target no bridge serves",
+            "which no bridge of the grant serves",
+            &|p| {
+                p["policy"]["rules"][3]["scope"]["bridge_targets"] = json!([bridge_ref("ollama")]);
+            },
+        ),
+        edit(
+            "no rule reaches the credential-less profile",
+            "no proxy rule with bridge_targets lets",
+            &|p| {
+                p["policy"]["rules"][1]["scope"]["domains"] = json!(["other.lan"]);
+            },
+        ),
+        edit(
+            "two credential-less profiles on one target",
+            "already has a credential-less profile",
+            &|p| {
+                let mut twin = p["profiles"][1].clone();
+                twin["name"] = json!("qwen4-twin");
+                p["profiles"].as_array_mut().expect("profiles").push(twin);
+            },
+        ),
+        edit(
+            "a request timeout past 600 s",
+            "request_timeout_secs must be 1–600",
+            &|p| {
+                p["profiles"][1]["request_timeout_secs"] = json!(601);
+            },
+        ),
+        edit(
+            "a bridge with an invalid identity",
+            "invalid public identity",
+            &|p| {
+                p["bridges"][0]["public_identity"] = json!("AQU");
+            },
+        ),
+        edit(
+            "a bridge with a repeated target",
+            "target \"qwen4\" is repeated",
+            &|p| {
+                p["bridges"][0]["targets"] = json!(["qwen4", "qwen4", "internal-api"]);
+            },
+        ),
+        edit(
+            "a bridge that is the proxy itself",
+            "is the proxy itself",
+            &|p| {
+                let proxy = p["agent_id"].clone();
+                p["bridges"][0]["agent_id"] = proxy;
+            },
+        ),
+        edit(
+            "an unknown field in a bridge",
+            "unknown field `address`",
+            &|p| {
+                p["bridges"][0]["address"] = json!("192.168.1.211:8012");
+            },
+        ),
+        edit("version 6", "must be version 7", &|p| {
             p["v"] = json!(6);
         }),
-        edit("version 6 with only the bridge rule", &|p| {
-            p["v"] = json!(6);
-            p.as_object_mut().expect("payload").remove("bridges");
-            p["profiles"].as_array_mut().expect("profiles").truncate(1);
-            p["items"].as_array_mut().expect("items").truncate(1);
-            p["policy"]["rules"][2] = json!({"permission": "proxy", "effect": "deny"});
-        }),
+        edit(
+            "version 6 with only the bridge rule",
+            "must be version 7",
+            &|p| {
+                p["v"] = json!(6);
+                p.as_object_mut().expect("payload").remove("bridges");
+                p["profiles"].as_array_mut().expect("profiles").truncate(1);
+                p["items"].as_array_mut().expect("items").truncate(1);
+                p["policy"]["rules"][2] = json!({"permission": "proxy", "effect": "deny"});
+            },
+        ),
     ])
+}
+
+/// The pin of the LAN database's leaf in the Postgres-over-bridge vectors.
+fn bridge_pg_pin() -> String {
+    data_encoding::BASE64URL_NOPAD.encode(&det::<32>("lan postgres spki"))
+}
+
+/// [`bridge_payload`] with a Postgres profile (`pg-lan`) through a `pg`
+/// target of its bridge (ADR 0058 §2.4), on a third item, with `tls`.
+fn bridge_pg_payload(tls: &Value) -> Value {
+    let mut payload = bridge_payload();
+    let (_, _, bridge) = bridge_ids();
+    let granted = bridge_granted_item("bridge pg item");
+    let item = granted["item_id"].clone();
+    payload["items"]
+        .as_array_mut()
+        .expect("items")
+        .push(granted);
+    payload["bridges"][0]["targets"]
+        .as_array_mut()
+        .expect("targets")
+        .push(json!("pg-lan"));
+    payload["profiles"]
+        .as_array_mut()
+        .expect("profiles")
+        .push(json!({
+            "name": "pg-lan",
+            "item_id": item,
+            "pg": {
+                "transport": {"bridge": {
+                    "bridge_agent_id": bridge.to_string(),
+                    "target": "pg-lan",
+                    "host": "db.home.lan"
+                }},
+                "databases": ["app"],
+                "user_field": "username",
+                "tls": tls
+            }
+        }));
+    payload["policy"]["rules"]
+        .as_array_mut()
+        .expect("rules")
+        .insert(
+            0,
+            json!({
+                "permission": "proxy",
+                "effect": "allow",
+                "scope": {
+                    "domains": ["db.home.lan"],
+                    "items": [item],
+                    "sql_classes": ["read"]
+                }
+            }),
+        );
+    payload
+}
+
+/// Postgres through a bridge (ADR 0058 §2.4): the three TLS modes it
+/// accepts, and the payloads `klav-proto` refuses.
+fn bridge_pg_case() -> Value {
+    let modes = [
+        json!("verify-full"),
+        json!({"pinned-spki": {"spki_sha256": bridge_pg_pin()}}),
+        json!("none"),
+    ];
+    let good = bridge_pg_payload(&modes[1]);
+    let tls = |p: &mut Value, tls: Value| {
+        let profiles = p["profiles"].as_array_mut().expect("profiles");
+        let last = profiles.last_mut().expect("pg profile");
+        last["pg"]["tls"] = tls;
+    };
+    let last = |p: &mut Value| -> usize { p["profiles"].as_array().expect("profiles").len() - 1 };
+    json!({
+        "name": "bridge-pg-grant",
+        "accepted_payloads": modes.iter().map(|m| json!({
+            "tls": m,
+            "grant_payload": serde_json::to_string(&bridge_pg_payload(m)).expect("json"),
+        })).collect::<Vec<_>>(),
+        "refused_payloads": [
+            bridge_refusal(&good, "pinned-spki in version 6", "must be version 7", &|p| {
+                p["v"] = json!(6);
+            }),
+            bridge_refusal(&good, "pinned-spki in version 5", "must be version 7", &|p| {
+                p["v"] = json!(5);
+            }),
+            bridge_refusal(&good, "pinned-spki on a direct transport", "a direct transport always verifies TLS (verify-full)", &|p| {
+                let i = last(p);
+                p["profiles"][i]["pg"]["transport"] =
+                    json!({"direct": {"host": "db.home.lan", "port": 5432}});
+            }),
+            bridge_refusal(&good, "a pin of 31 bytes", "spki_sha256 must be 32 bytes", &|p| {
+                tls(p, json!({"pinned-spki": {"spki_sha256": data_encoding::BASE64URL_NOPAD.encode(&[7u8; 31])}}));
+            }),
+            bridge_refusal(&good, "a pin in hex", "spki_sha256 must be 32 bytes", &|p| {
+                tls(p, json!({"pinned-spki": {"spki_sha256": hex::encode(det::<32>("lan postgres spki"))}}));
+            }),
+            bridge_refusal(&good, "a pin with a server name", "unknown field `sni`", &|p| {
+                tls(p, json!({"pinned-spki": {"sni": "db.home.lan", "spki_sha256": bridge_pg_pin()}}));
+            }),
+            bridge_refusal(&good, "cleartext over a bridge with pinned-spki", "cleartext passwords only over a direct transport", &|p| {
+                let i = last(p);
+                p["profiles"][i]["pg"]["allow_cleartext_over_tls"] = json!(true);
+            }),
+            bridge_refusal(&good, "cleartext over a bridge with verify-full", "cleartext passwords only over a direct transport", &|p| {
+                tls(p, json!("verify-full"));
+                let i = last(p);
+                p["profiles"][i]["pg"]["allow_cleartext_over_tls"] = json!(true);
+            }),
+            bridge_refusal(&good, "a bridge transport and an HTTP bridge together", "a Postgres profile has no header, prefix, field, upstream, rate, MCP, tunnel, bridge", &|p| {
+                let i = last(p);
+                p["profiles"][i]["bridge"] = p["profiles"][2]["bridge"].clone();
+            }),
+            bridge_refusal(&good, "a pg target that also serves HTTP", "serves both HTTP and Postgres profiles", &|p| {
+                let i = last(p);
+                p["profiles"][i]["pg"]["transport"]["bridge"]["target"] = json!("internal-api");
+            }),
+        ],
+    })
 }
 
 /// The requests of the isolation case: `(why, item, bridge target, path)`.
@@ -7765,6 +7972,7 @@ fn bridge_inputs() -> Vec<Value> {
             "grant_payload": serde_json::to_string(&payload).expect("serializes"),
             "refused_payloads": bridge_payload_refusals(),
         }),
+        bridge_pg_case(),
     ]
 }
 
@@ -7872,18 +8080,25 @@ fn bridge_compute(case: &Value) -> Value {
             let https = b"https://proxy.klav.dev:443";
             bad_scheme.extend_from_slice(&u32::try_from(https.len()).expect("short").to_be_bytes());
             bad_scheme.extend_from_slice(https);
+            let mut not_text = raw[..81].to_vec();
+            not_text.extend_from_slice(&3u32.to_be_bytes());
+            not_text.extend_from_slice(&[0xff, 0xfe, 0xfd]);
             json!({
                 "proxy_pin": hx(&descriptor.proxy_pin),
                 "descriptor_bytes": hx(&raw),
                 "descriptor": text,
                 "negative": [
-                    {"why": "another prefix", "descriptor": format!("kbr2_{}", &text[5..])},
-                    {"why": "another version", "descriptor": enc(&other_version)},
-                    {"why": "trailing byte", "descriptor": enc(&trailing)},
-                    {"why": "one byte short", "descriptor": enc(&raw[..raw.len() - 1])},
-                    {"why": "address length past the end", "descriptor": enc(&long_len)},
-                    {"why": "the proxy is the bridge", "descriptor": enc(&same_agents)},
-                    {"why": "address with another scheme", "descriptor": enc(&bad_scheme)},
+                    {"why": "another prefix", "error": "must start with kbr1_", "descriptor": format!("kbr2_{}", &text[5..])},
+                    {"why": "another version", "error": "unknown bridge descriptor version", "descriptor": enc(&other_version)},
+                    {"why": "trailing byte", "error": "address length does not match", "descriptor": enc(&trailing)},
+                    {"why": "one byte short", "error": "address length does not match", "descriptor": enc(&raw[..raw.len() - 1])},
+                    {"why": "address length past the end", "error": "address length does not match", "descriptor": enc(&long_len)},
+                    {"why": "the proxy is the bridge", "error": "names two different agents", "descriptor": enc(&same_agents)},
+                    {"why": "address with another scheme", "error": "proxy address must be tls://host:port", "descriptor": enc(&bad_scheme)},
+                    {"why": "shorter than its fixed part", "error": "is too short", "descriptor": enc(&raw[..81])},
+                    {"why": "address that is not UTF-8", "error": "address is not text", "descriptor": enc(&not_text)},
+                    {"why": "not base64url", "error": "is not base64url", "descriptor": format!("{}{}", super::bridge::DESCRIPTOR_PREFIX, "!!!!")},
+                    {"why": "padded base64url", "error": "is not base64url", "descriptor": format!("{text}=")},
                 ],
             })
         }
@@ -7931,7 +8146,25 @@ fn bridge_compute(case: &Value) -> Value {
             json!({"effects": effects, "errors": errors})
         }
         "bridge-grant" => sandbox_grant_compute(case),
+        "bridge-pg-grant" => json!({}),
         other => panic!("unknown bridge case {other}"),
+    }
+}
+
+/// Every refused payload is JSON and states the error `klav-proto` refuses
+/// it with (`klav-proto` checks that it does).
+fn bridge_check_refusals(case: &Value) {
+    let refused = case["refused_payloads"]
+        .as_array()
+        .expect("refused payloads");
+    assert!(!refused.is_empty());
+    for refused in refused {
+        serde_json::from_str::<Value>(text(refused, "grant_payload")).expect("JSON");
+        assert!(
+            !text(refused, "error").is_empty(),
+            "{}",
+            text(refused, "why")
+        );
     }
 }
 
@@ -8037,9 +8270,12 @@ fn bridge_check(case: &Value) {
                 AgentId::from_bytes(array(case, "bridge_agent_id"))
             );
             for bad in case["negative"].as_array().expect("negative") {
+                let error = super::bridge::BridgeDescriptor::decode(text(bad, "descriptor"))
+                    .expect_err(text(bad, "why"))
+                    .to_string();
                 assert!(
-                    super::bridge::BridgeDescriptor::decode(text(bad, "descriptor")).is_err(),
-                    "{}",
+                    error.contains(text(bad, "error")),
+                    "{}: {error}",
                     text(bad, "why")
                 );
             }
@@ -8133,12 +8369,25 @@ fn bridge_check(case: &Value) {
             let policy: crate::policy::Policy =
                 serde_json::from_value(payload["policy"].clone()).expect("policy");
             assert!(policy.uses_bridges());
-            for refused in case["refused_payloads"]
+            bridge_check_refusals(case);
+        }
+        "bridge-pg-grant" => {
+            for accepted in case["accepted_payloads"]
                 .as_array()
-                .expect("refused payloads")
+                .expect("accepted payloads")
             {
-                serde_json::from_str::<Value>(text(refused, "grant_payload")).expect("JSON");
+                let payload: Value =
+                    serde_json::from_str(text(accepted, "grant_payload")).expect("payload");
+                assert_eq!(payload["v"], 7);
+                let pg = payload["profiles"]
+                    .as_array()
+                    .expect("profiles")
+                    .last()
+                    .expect("pg profile");
+                assert_eq!(pg["pg"]["tls"], accepted["tls"]);
+                assert!(pg["pg"]["transport"]["bridge"].is_object());
             }
+            bridge_check_refusals(case);
         }
         other => panic!("unknown bridge case {other}"),
     }
