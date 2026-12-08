@@ -20,7 +20,9 @@
 //!    (pending, denied or revoked), to every agent of an account whose
 //!    deletion the person asked for (`403 account_deleting`, ADR 0037 §3),
 //!    and to active agents the person paused (`403 agents_paused`, ADR 0033
-//!    §7.4).
+//!    §7.4). `PUT /v1/agent/identity-v2` is open to pending and active
+//!    agents, paused or not: the agent publishes its v2 identity before the
+//!    person's first grant (ADR 0057 layer 07).
 //!
 //! The path is the one the client sent (`OriginalUri`), so a reverse proxy
 //! must not rewrite `/v1/agent…` paths.
@@ -34,7 +36,8 @@ use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::ids::{AccountId, AgentId};
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AgentStatus, HEADER_AGENT, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    AGENT_IDENTITY_V2_PATH, AgentStatus, HEADER_AGENT, HEADER_NONCE, HEADER_SIGNATURE,
+    HEADER_TIMESTAMP,
 };
 use klav_proto::audit::{AgentProof, MAX_PROOF_BODY};
 use serde::de::DeserializeOwned;
@@ -253,10 +256,13 @@ impl FromRequest<AppState> for AgentAuth {
         )?;
         // Revocation takes effect here, on the next request: only `me`
         // (which tells the agent its state) works for an agent that is not
-        // active. A request already past this point is checked again when
-        // its event is logged, under the account's lock ([`still_active`]
-        // in `audit::append_in`).
-        if status != AgentStatus::Active && path != ME_PATH {
+        // active, and the publication of its v2 identity for a pending one.
+        // A request already past this point is checked again when its event
+        // is logged, under the account's lock ([`still_active`] in
+        // `audit::append_in`).
+        let identity_v2 = method == Method::PUT && path == AGENT_IDENTITY_V2_PATH;
+        let open = path == ME_PATH || (identity_v2 && status == AgentStatus::Pending);
+        if status != AgentStatus::Active && !open {
             return Err(ApiError::Forbidden);
         }
         let account_id: AccountId = parse_id(&row.try_get::<String, _>("account_id")?)?;
@@ -264,7 +270,7 @@ impl FromRequest<AppState> for AgentAuth {
         // reasons (the deletion first: it is the one that does not end by
         // itself). An allowed action is checked again when it is logged,
         // under the account's lock (`audit::append_in`).
-        if status == AgentStatus::Active && path != ME_PATH {
+        if status == AgentStatus::Active && path != ME_PATH && !identity_v2 {
             crate::deletion::refuse_if_deleting(&state.db().pool, account_id).await?;
             crate::pause::refuse_if_paused(&state.db().pool, account_id, agent_id, now).await?;
         }

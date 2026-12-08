@@ -12,9 +12,10 @@ use std::collections::{BTreeSet, HashSet};
 
 use klav_core::crypto::agent::{self, GrantToSign};
 use klav_core::crypto::context::{AttachmentContext, ProjectContext};
+use klav_core::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2};
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::keys::ItemKey;
-use klav_core::crypto::share::{share_item_key, share_project_key};
+use klav_core::crypto::v2::{ShareRecipient, shared_key_version};
 use klav_core::crypto::wrap::{unwrap_attachment_key, wrap_attachment_key, wrap_item_key};
 use klav_core::ids::{AgentId, ItemId, ProjectId};
 use klav_core::model::seal_item;
@@ -28,7 +29,7 @@ use klav_proto::vault::{Item as WireItem, RewrappedAttachmentKey, UpdateItem};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::AgentView;
+use crate::agents::{AgentView, share_recipient};
 use crate::api::Body;
 use crate::error::{ClientError, ClientResult};
 use crate::session::{ItemLocation, Unlocked, now_ms};
@@ -136,6 +137,25 @@ impl Regrants {
     }
 }
 
+/// What [`Unlocked::upgrade_agent_grants`] did (ADR 0057 layer 07): each
+/// list holds agent names (`name: why` in `failed`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantUpgrades {
+    /// Agents whose grant was re-issued with every key sealed in v2.
+    #[serde(default)]
+    pub upgraded: Vec<String>,
+    /// Active agents whose grant still carries v1 keys and that published
+    /// no v2 identity yet (an older runtime): they keep v1, which they
+    /// read, until they update and publish one.
+    #[serde(default)]
+    pub waiting: Vec<String>,
+    /// Agents whose grant could not be re-issued, a v2 identity whose
+    /// cross-signature does not verify among them (never sealed in v1
+    /// instead).
+    #[serde(default)]
+    pub failed: Vec<String>,
+}
+
 /// Item keys changed after a grant stopped sharing them.
 #[derive(Debug, Default)]
 pub(crate) struct Rekeys {
@@ -204,6 +224,7 @@ impl Unlocked {
                 info.name
             )));
         }
+        let recipient = share_recipient(&info, &public)?;
         // Klav Cloud's proxy: verified before anything changes (an item
         // key, a dropped item's rekey); `upload_grant` checks it again
         // right before the grant leaves.
@@ -252,9 +273,9 @@ impl Unlocked {
         let mut items = Vec::with_capacity(wanted.len());
         for loc in wanted {
             items.push(if held.contains(&loc.item) {
-                self.reshare_item(&public, loc)?
+                self.reshare_item(&recipient, loc)?
             } else {
-                self.share_item(&public, loc)?
+                self.share_item(&recipient, loc)?
             });
         }
         let mut payload = GrantPayload {
@@ -308,7 +329,7 @@ impl Unlocked {
                 .unwrap_or_default();
         }
         if rekeys.failed.is_none() {
-            match self.upload_grant(id, &public, payload).await {
+            match self.upload_grant(id, &recipient, payload).await {
                 Ok(agent) => {
                     report.agent = agent;
                     report.granted = true;
@@ -341,24 +362,29 @@ impl Unlocked {
         Ok(report)
     }
 
-    /// The item key of `loc` sealed for `public` (kind `0x23`), for a new
-    /// grant: an item in the trash is refused.
-    fn share_item(&self, public: &PublicIdentity, loc: ItemLocation) -> ClientResult<GrantedItem> {
+    /// The item key of `loc` sealed for `recipient` (kind `0x23`), for a
+    /// new grant: an item in the trash is refused.
+    fn share_item(
+        &self,
+        recipient: &ShareRecipient,
+        loc: ItemLocation,
+    ) -> ClientResult<GrantedItem> {
         if self.item_parts(loc)?.2.trashed_at.is_some() {
             return Err(ClientError::Invalid(format!(
                 "item {} is in the trash",
                 loc.item
             )));
         }
-        self.reshare_item(public, loc)
+        self.reshare_item(recipient, loc)
     }
 
-    /// The item key of `loc` sealed for `public`, for a grant that already
-    /// had it (a re-issue): an item in the trash keeps its place, with its
-    /// current key, so a restore does not need a new approval.
+    /// The item key of `loc` sealed for `recipient` (in v2 to a verified v2
+    /// identity, in v1 otherwise), for a grant that already had it (a
+    /// re-issue): an item in the trash keeps its place, with its current
+    /// key, so a restore does not need a new approval.
     fn reshare_item(
         &self,
-        public: &PublicIdentity,
+        recipient: &ShareRecipient,
         loc: ItemLocation,
     ) -> ClientResult<GrantedItem> {
         if klav_core::model::history::is_system_project(loc.vault, loc.project) {
@@ -378,7 +404,7 @@ impl Unlocked {
             owner_account_id: ctx.account,
             project_id: ctx.project,
             item_id: ctx.item,
-            shared_key: Blob::new(share_item_key(public, &ctx, &key)?),
+            shared_key: Blob::new(recipient.share_item_key(&ctx, &key)?),
         })
     }
 
@@ -415,13 +441,16 @@ impl Unlocked {
             .unwrap_or_default()
     }
 
-    /// Signs `payload` after checking its format, and uploads it.
+    /// Signs `payload` after checking its format, and uploads it. The grant
+    /// is signed for `recipient`'s v1 identity, whatever version its keys
+    /// were sealed in.
     pub(crate) async fn upload_grant(
         &mut self,
         id: AgentId,
-        public: &PublicIdentity,
+        recipient: &ShareRecipient,
         payload: GrantPayload,
     ) -> ClientResult<AgentView> {
+        let public = recipient.v1();
         // Every grant this device signs goes through here: an agent it
         // revoked never gets one again, whatever the server says of it
         // (T24). Its keys may have changed since; a grant would hand it
@@ -442,6 +471,19 @@ impl Unlocked {
             Some(grant) => Some(self.open_grant(id, public, &grant)?),
             None => None,
         };
+        // ADR 0057 layer 07: keys this account once sealed to the agent's
+        // verified v2 identity never go back to v1 because a server stopped
+        // listing that identity (a downgrade to classical X25519 only). An
+        // older device of the person, which only writes v1, still can.
+        if previous
+            .as_ref()
+            .is_some_and(|p| sealed_versions(p).contains(&FORMAT_VERSION_V2))
+            && sealed_versions(&payload).contains(&FORMAT_VERSION_V1)
+        {
+            return Err(ClientError::Security(format!(
+                "the grant of agent {id} holds keys sealed to its v2 identity, but the server no longer lists that identity; not sealing them again in v1 (the server may have altered it)"
+            )));
+        }
         let mut payload = payload;
         self.protect_grant(&mut payload, previous.as_ref())?;
         check_payload(&payload)?;
@@ -480,15 +522,17 @@ impl Unlocked {
     }
 
     /// Re-issues a grant as it is, with the current keys of its projects
-    /// and items: every other field is copied and `v` never goes down.
-    /// Projects this device no longer sees (deleted) drop out, as before
-    /// per-item grants; an item it no longer sees fails it, since profiles
-    /// and rules name it and the grant is not rewritten behind the
+    /// and items, sealed again for `recipient` (in v2 once the agent
+    /// published a verified v2 identity: this is how a v1 grant moves to
+    /// v2, ADR 0057 layer 07): every other field is copied and `v` never
+    /// goes down. Projects this device no longer sees (deleted) drop out,
+    /// as before per-item grants; an item it no longer sees fails it, since
+    /// profiles and rules name it and the grant is not rewritten behind the
     /// person's back.
     pub(crate) async fn reissue_grant(
         &mut self,
         id: AgentId,
-        public: &PublicIdentity,
+        recipient: &ShareRecipient,
         old: GrantPayload,
     ) -> ClientResult<AgentView> {
         let mut payload = old;
@@ -510,7 +554,7 @@ impl Unlocked {
                 vault: project.vault_id,
                 project: project.project_id,
             };
-            project.shared_key = Blob::new(share_project_key(public, &ctx, &entry.key)?);
+            project.shared_key = Blob::new(recipient.share_project_key(&ctx, &entry.key)?);
             // Sealed with the project key: sealed again with the current
             // one, with the current names (as a new approval would).
             let vault = self
@@ -531,9 +575,9 @@ impl Unlocked {
                 project: item.project_id,
                 item: item.item_id,
             };
-            *item = self.reshare_item(public, loc)?;
+            *item = self.reshare_item(recipient, loc)?;
         }
-        self.upload_grant(id, public, payload).await
+        self.upload_grant(id, recipient, payload).await
     }
 
     /// Changes the key of each item in `items`, in order, and stops at the
@@ -717,6 +761,61 @@ impl Unlocked {
         Ok(out)
     }
 
+    /// Moves agents' grants to v2 (ADR 0057 layer 07, and stage B's step 4):
+    /// re-issues ([`Self::reissue_grant`]) the grant of every active agent,
+    /// or only `only`, whose grant carries a v1 project or item key and
+    /// that published a v2 identity whose cross-signature verifies with the
+    /// v1 identity the grant was signed for. Everything else in the grant
+    /// stays as signed; the keys are sealed again in v2. Agents without a
+    /// v2 identity are left as they are (`waiting`); an agent this device
+    /// revoked is never touched. One agent that fails does not stop the
+    /// others.
+    pub async fn upgrade_agent_grants(
+        &mut self,
+        only: Option<AgentId>,
+    ) -> ClientResult<GrantUpgrades> {
+        let res = self.authed(Method::GET, "/v1/agents", &Body::Empty).await?;
+        let list: klav_proto::agent::AgentList = crate::api::json(res).await?;
+        let mut out = GrantUpgrades::default();
+        for info in list.agents {
+            if only.is_some_and(|id| id != info.id)
+                || info.status != AgentStatus::Active
+                || self.cache.revocations.contains_key(&info.id)
+            {
+                continue;
+            }
+            let Some(grant) = info.grant.clone() else {
+                continue;
+            };
+            let name = info.name.clone();
+            match self.upgrade_one(&info, &grant).await {
+                Ok(Upgrade::Done) => out.upgraded.push(name),
+                Ok(Upgrade::Waiting) => out.waiting.push(name),
+                Ok(Upgrade::Nothing) => {}
+                Err(e) => out.failed.push(format!("{name}: {e}")),
+            }
+        }
+        Ok(out)
+    }
+
+    async fn upgrade_one(
+        &mut self,
+        info: &klav_proto::agent::AgentInfo,
+        grant: &klav_proto::agent::SignedGrant,
+    ) -> ClientResult<Upgrade> {
+        let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
+        let payload = self.open_grant(info.id, &public, grant)?;
+        if !sealed_versions(&payload).contains(&FORMAT_VERSION_V1) {
+            return Ok(Upgrade::Nothing);
+        }
+        if info.public_identity_v2.is_none() && info.public_identity_v2_signature.is_none() {
+            return Ok(Upgrade::Waiting);
+        }
+        let recipient = share_recipient(info, &public)?;
+        self.reissue_grant(info.id, &recipient, payload).await?;
+        Ok(Upgrade::Done)
+    }
+
     /// Re-issues the grant of `info` if it holds one of `projects` or
     /// `items` (`true`), else leaves it (`false`).
     async fn regrant_one(
@@ -728,6 +827,7 @@ impl Unlocked {
     ) -> ClientResult<bool> {
         let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
         let payload = self.open_grant(info.id, &public, grant)?;
+        let recipient = share_recipient(info, &public)?;
         let holds = payload
             .projects
             .iter()
@@ -736,9 +836,31 @@ impl Unlocked {
         if !holds {
             return Ok(false);
         }
-        self.reissue_grant(info.id, &public, payload).await?;
+        self.reissue_grant(info.id, &recipient, payload).await?;
         Ok(true)
     }
+}
+
+/// What [`Unlocked::upgrade_agent_grants`] did to one agent.
+enum Upgrade {
+    /// Re-issued in v2.
+    Done,
+    /// v1 keys and no v2 identity.
+    Waiting,
+    /// No v1 key to move.
+    Nothing,
+}
+
+/// The format versions of the keys a grant carries (ADR 0057 stage A: 1,
+/// 2 or both).
+pub(crate) fn sealed_versions(payload: &GrantPayload) -> BTreeSet<u8> {
+    payload
+        .projects
+        .iter()
+        .map(|p| &p.shared_key)
+        .chain(payload.items.iter().map(|i| &i.shared_key))
+        .filter_map(|key| shared_key_version(key.as_bytes()))
+        .collect()
 }
 
 /// What the person's client checks before signing a grant (the server

@@ -14,10 +14,11 @@ use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::ids::{AgentId, ApprovalId};
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AgentMe, AgentStatus, ApprovalInfo, ApprovalStatus, GrantPayload, HEADER_AGENT, HEADER_NONCE,
-    HEADER_SIGNATURE, HEADER_TIMESTAMP, HostedRegistrationProof, MAX_APPROVAL_WAIT_SECS,
-    RegisterAgent, RegisterAgentResponse, RegisterHostedAgent,
+    AGENT_IDENTITY_V2_PATH, AgentMe, AgentStatus, ApprovalInfo, ApprovalStatus, GrantPayload,
+    HEADER_AGENT, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, HostedRegistrationProof,
+    MAX_APPROVAL_WAIT_SECS, RegisterAgent, RegisterAgentResponse, RegisterHostedAgent,
 };
+use klav_proto::auth::PublishIdentityV2;
 use klav_proto::rotate::AgentRequestProof;
 use reqwest::{Method, Response};
 use serde::Serialize;
@@ -228,16 +229,18 @@ impl Agent {
             expires_at: accepted.expires_at,
             key_store: req.key_store.describe(),
         };
-        Ok((
-            Self {
-                home: Some(home.clone()),
-                config,
-                keys,
-                server,
-                http,
-            },
-            registered,
-        ))
+        let agent = Self {
+            home: Some(home.clone()),
+            config,
+            keys,
+            server,
+            http,
+        };
+        // Before the person approves, so the first grant can be in v2. An
+        // older server (`404`) or an unknown e-mail (`401`) changes
+        // nothing: `me` tries again while the server says it lacks it.
+        let _ = agent.publish_identity_v2().await;
+        Ok((agent, registered))
     }
 
     /// An agent that lives only in memory: Klav Cloud's hosted proxy, whose
@@ -301,6 +304,8 @@ impl Agent {
             .await
             .map_err(|e| ClientError::Network(api::without_url(&e)))?;
         let accepted: RegisterAgentResponse = api::json(res).await?;
+        // As in `register`: best effort, `me` tries again.
+        let _ = self.publish_identity_v2().await;
         Ok(Registered {
             agent_id: self.config.agent_id,
             name: self.config.name.clone(),
@@ -565,7 +570,43 @@ impl Agent {
                 self.save_config()?;
             }
         }
+        // ADR 0057 layer 07: a server that tracks it and lacks this agent's
+        // v2 identity gets it, so the person's next grant seals the keys in
+        // v2. Best effort: a failure leaves the keys in v1, which this
+        // runtime reads too, and the next `me` tries again.
+        if me.formats.as_ref().is_some_and(|f| !f.identity_v2)
+            && matches!(me.status, AgentStatus::Pending | AgentStatus::Active)
+        {
+            let _ = self.publish_identity_v2().await;
+        }
         Ok(me)
+    }
+
+    /// Publishes this agent's v2 identity (ADR 0057 §3.3, layer 07): the
+    /// X-Wing identity derived from its own keys (`kag1_` does not change)
+    /// and its v1 key's `klav/v2/sig/identity` cross-signature, with the
+    /// agent ID as the subject, at `PUT /v1/agent/identity-v2`. The server
+    /// takes the same identity again as a no-op; an older one answers
+    /// `404`.
+    pub async fn publish_identity_v2(&self) -> ClientResult<()> {
+        let v2 = self.keys.v2();
+        let signature = klav_core::crypto::v2::sign_identity_v2(
+            &self.keys,
+            self.config.agent_id.as_bytes(),
+            v2.public(),
+        )?;
+        let body = serde_json::to_vec(&PublishIdentityV2 {
+            public_identity_v2: Blob::new(v2.public().encode()),
+            signature: Blob::new(signature.to_bytes().to_vec()),
+        })
+        .map_err(|e| ClientError::Invalid(format!("request body: {e}")))?;
+        let res = self
+            .send(Method::PUT, AGENT_IDENTITY_V2_PATH, Some(&body))
+            .await?;
+        if let Some(e) = Self::refused(&res) {
+            return Err(e);
+        }
+        api::empty(res).await
     }
 
     /// Moves the agent off an old server URL of the table of moves (ADR

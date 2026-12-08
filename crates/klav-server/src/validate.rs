@@ -5,7 +5,7 @@
 //! (wrong blob in the wrong field) is caught at upload time instead of when
 //! another device fails to decrypt.
 
-use klav_core::crypto::encoding::Kind;
+use klav_core::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, Kind};
 use klav_proto::Blob;
 
 use crate::error::{ApiError, ApiResult};
@@ -19,6 +19,48 @@ pub(crate) fn exact(blob: &Blob, kind: Kind, len: usize, field: &str) -> ApiResu
         )));
     }
     Ok(())
+}
+
+/// Checks a fixed-size blob that may be in either format version (ADR
+/// 0057 stage A): `0x01 ‖ kind` with `v1_len` bytes, or `0x02 ‖ kind` with
+/// `v2_len` bytes. Returns the version. Any other version or kind, or a
+/// length that is not its version's, is `400`.
+pub(crate) fn exact_v1_or_v2(
+    blob: &Blob,
+    kind: Kind,
+    v1_len: usize,
+    v2_len: usize,
+    field: &str,
+) -> ApiResult<u8> {
+    let version = versioned_header(blob, kind, field)?;
+    let len = if version == FORMAT_VERSION_V1 {
+        v1_len
+    } else {
+        v2_len
+    };
+    if blob.len() != len {
+        return Err(ApiError::bad_request(format!(
+            "{field}: expected {len} bytes in format version {version}"
+        )));
+    }
+    Ok(version)
+}
+
+/// The version of a `version ‖ kind` header that is version 1 or 2 and
+/// `kind`; anything else is `400`.
+fn versioned_header(blob: &Blob, kind: Kind, field: &str) -> ApiResult<u8> {
+    match blob.as_bytes().get(..2) {
+        Some(&[version, found])
+            if (version == FORMAT_VERSION_V1 || version == FORMAT_VERSION_V2)
+                && found == kind as u8 =>
+        {
+            Ok(version)
+        }
+        _ => Err(ApiError::bad_request(format!(
+            "{field}: wrong format version or kind (expected version 1 or 2 of {:#04x})",
+            kind as u8
+        ))),
+    }
 }
 
 /// Checks the header and length bounds of a variable-size blob.
@@ -89,6 +131,37 @@ pub(crate) fn agent_name(raw: &str) -> ApiResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dual_version_blob_takes_each_versions_own_length() {
+        let blob = |version: u8, kind: u8, len: usize| {
+            let mut b = vec![0u8; len];
+            b[0] = version;
+            b[1] = kind;
+            Blob::new(b)
+        };
+        let kind = Kind::SharedProjectKey;
+        let k = kind as u8;
+        let check = |b: &Blob| exact_v1_or_v2(b, kind, 82, 1170, "shared_key");
+        assert_eq!(check(&blob(1, k, 82)).ok(), Some(1));
+        assert_eq!(check(&blob(2, k, 1170)).ok(), Some(2));
+        for bad in [
+            blob(1, k, 1170),
+            blob(2, k, 82),
+            blob(1, k, 83),
+            blob(2, k, 1169),
+            blob(0, k, 82),
+            blob(3, k, 1170),
+            blob(2, Kind::SharedItemKey as u8, 1170),
+            Blob::new(vec![2]),
+        ] {
+            assert!(
+                check(&bad).is_err(),
+                "{:?}",
+                &bad.as_bytes()[..bad.len().min(2)]
+            );
+        }
+    }
 
     #[test]
     fn an_agent_cannot_be_called_you() {

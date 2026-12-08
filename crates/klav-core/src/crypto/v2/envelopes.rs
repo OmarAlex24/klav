@@ -2,9 +2,10 @@
 //! constructions as v1, with the v2 suite, `0x02` headers, `klav/v2/…`
 //! labels and the recipient's v2 fingerprint.
 //!
-//! No client writes them yet: the layers that move sharing (07), secret
-//! requests and Postgres statements (08) and device linking (09) to v2
-//! call them. The enclave hand-off (`0x28`) lives with the rest of the
+//! Sharing with agents (layer 07) writes `0x21` and `0x23` through
+//! [`super::ShareRecipient`]; the layers that move secret requests and
+//! Postgres statements (08) and device linking (09) to v2 call the rest.
+//! The enclave hand-off (`0x28`) lives with the rest of the
 //! hosted proxy, in `nitro::hosted`, behind `nitro-attestation`.
 
 use hpke::rand_core::CryptoRng;

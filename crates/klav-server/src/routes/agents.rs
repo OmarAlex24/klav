@@ -14,24 +14,29 @@
 //!   pauses or resumes every agent, or one, with a decision signed by the
 //!   account (ADR 0033 §7, spec §13.9).
 //! * `GET /v1/agent/me`: the agent (signed request), in any state.
+//! * `PUT /v1/agent/identity-v2`: the agent (signed request), pending or
+//!   active, publishes its v2 identity (ADR 0057 layer 07).
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use klav_core::crypto::agent::{self as agent_crypto, GrantToSign, PauseScope, PauseToSign};
-use klav_core::crypto::encoding::Kind;
+use klav_core::crypto::encoding::{FORMAT_VERSION_V2, Kind};
 use klav_core::crypto::hosted::HostedRegistration;
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::share::SHARED_KEY_LEN;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
+use klav_core::crypto::v2::SHARED_KEY_V2_LEN;
 use klav_core::ids::{AccountId, AgentId};
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AgentInfo, AgentList, AgentMe, AgentPauses, AgentStatus, GrantPayload, HostedProxyStatus,
-    PauseAgents, PauseState, RegisterAgentResponse, RegisterHostedAgent, RevokeAgent, SignedGrant,
+    AGENT_IDENTITY_V2_PATH, AgentFormats, AgentInfo, AgentList, AgentMe, AgentPauses, AgentStatus,
+    GrantPayload, HostedProxyStatus, PauseAgents, PauseState, RegisterAgentResponse,
+    RegisterHostedAgent, RevokeAgent, SignedGrant,
 };
 use klav_proto::audit::{ActorKind, AuditEvent};
+use klav_proto::auth::PublishIdentityV2;
 use sqlx::Row;
 use sqlx::any::AnyRow;
 
@@ -64,10 +69,12 @@ pub(super) fn router() -> Router<AppState> {
         .route("/v1/agents/pause", post(pause_all))
         .route("/v1/agents/{agent_id}/pause", post(pause_one))
         .route("/v1/agent/me", get(me))
+        .route(AGENT_IDENTITY_V2_PATH, put(publish_identity_v2))
 }
 
 const AGENT_COLUMNS: &str = "id, name, note, public_identity, status, created_at, expires_at, \
-     approved_at, revoked_at, last_seen_at, grant_payload, grant_signature";
+     approved_at, revoked_at, last_seen_at, grant_payload, grant_signature, public_identity_v2, \
+     public_identity_v2_signature";
 
 pub(crate) fn agent_from_row(row: &AnyRow, now: i64) -> ApiResult<AgentInfo> {
     let grant = match (
@@ -94,6 +101,13 @@ pub(crate) fn agent_from_row(row: &AnyRow, now: i64) -> ApiResult<AgentInfo> {
         last_seen_at: row.try_get("last_seen_at")?,
         grant,
         paused: None,
+        // Both or neither (`publish_identity_v2` writes them together).
+        public_identity_v2: row
+            .try_get::<Option<Vec<u8>>, _>("public_identity_v2")?
+            .map(Blob::new),
+        public_identity_v2_signature: row
+            .try_get::<Option<Vec<u8>>, _>("public_identity_v2_signature")?
+            .map(Blob::new),
     })
 }
 
@@ -436,6 +450,8 @@ async fn check_grant(
             )));
         }
     }
+    // Shared keys in v1 (82 bytes) or v2 (1170 bytes, ADR 0057 layer 07).
+    let mut v2_keys = false;
     // An item in the trash may stay in a grant: a grant re-issued after a
     // new item key keeps every item it had (ADR 0036 §18), and a trashed
     // item is not reachable through `access` anyway. Purged items, and
@@ -459,12 +475,13 @@ async fn check_grant(
                 item.item_id, item.project_id, item.vault_id
             )));
         }
-        validate::exact(
+        v2_keys |= validate::exact_v1_or_v2(
             &item.shared_key,
             Kind::SharedItemKey,
             SHARED_KEY_LEN,
+            SHARED_KEY_V2_LEN,
             "shared_key",
-        )?;
+        )? == FORMAT_VERSION_V2;
     }
     for project in &payload.projects {
         require_member(state, project.vault_id, auth.account_id).await?;
@@ -483,12 +500,13 @@ async fn check_grant(
                 project.project_id, project.vault_id
             )));
         }
-        validate::exact(
+        v2_keys |= validate::exact_v1_or_v2(
             &project.shared_key,
             Kind::SharedProjectKey,
             SHARED_KEY_LEN,
+            SHARED_KEY_V2_LEN,
             "shared_key",
-        )?;
+        )? == FORMAT_VERSION_V2;
         validate::sized(
             &project.labels,
             Kind::GrantLabels,
@@ -496,6 +514,13 @@ async fn check_grant(
             klav_proto::agent::MAX_LABELS_BLOB,
             "labels",
         )?;
+    }
+    // A v2 key only for an agent that published a v2 identity: no other
+    // runtime can open it (ADR 0057 stage A).
+    if v2_keys && agent.public_identity_v2.is_none() {
+        return Err(ApiError::bad_request(
+            "shared_key: format version 2 for an agent without a v2 identity",
+        ));
     }
     let signature: [u8; SIGNATURE_LEN] = grant
         .signature
@@ -836,6 +861,15 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
             .await?,
         })
     };
+    // ADR 0057 layer 07: whether this agent's v2 identity is stored.
+    let identity_v2: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT public_identity_v2 FROM agents WHERE id = $1")
+            .bind(auth.agent_id.to_string())
+            .fetch_one(&state.db().pool)
+            .await?;
+    let formats = Some(AgentFormats {
+        identity_v2: identity_v2.is_some(),
+    });
     Ok(Json(AgentMe {
         id: auth.agent_id,
         name: auth.name,
@@ -852,7 +886,82 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         pg_guard,
         sandbox_secret_requests,
         hosted_proxy,
+        formats,
     }))
+}
+
+/// `PUT /v1/agent/identity-v2` (ADR 0057 layer 07): the agent publishes
+/// its own v2 identity, signed by its v1 key with the agent ID as the
+/// subject ([`crate::routes::account::check_identity_v2`]). Open while the
+/// agent is pending, so the person's first grant can already be in v2.
+/// Publishing the same again is a no-op; a different one, with one already
+/// stored, is `409`, and nothing removes it. Not logged: it changes no
+/// access, and the person's device verifies the signature itself before
+/// it seals anything to the identity.
+async fn publish_identity_v2(
+    State(state): State<AppState>,
+    auth: AgentAuth,
+) -> ApiResult<StatusCode> {
+    let req: PublishIdentityV2 = auth.json()?;
+    let pool = &state.db().pool;
+    let v1: Vec<u8> =
+        sqlx::query_scalar("SELECT public_identity FROM agents WHERE id = $1 AND account_id = $2")
+            .bind(auth.agent_id.to_string())
+            .bind(auth.account_id.to_string())
+            .fetch_one(pool)
+            .await?;
+    let v1 = PublicIdentity::decode(&v1)
+        .map_err(|_| ApiError::Internal("corrupt agent identity".into()))?;
+    crate::routes::account::check_identity_v2(
+        &v1,
+        auth.agent_id.as_bytes(),
+        &req,
+        "the agent identity",
+    )?;
+    let stored = agent_identity_v2(&state, auth.agent_id).await?;
+    let same =
+        |stored: &Option<(Blob, Blob)>| crate::routes::account::same_identity_v2(stored, &req);
+    if same(&stored) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if stored.is_some() {
+        return Err(ApiError::conflict(
+            "the agent already has another v2 identity",
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE agents SET public_identity_v2 = $1, public_identity_v2_signature = $2 \
+         WHERE id = $3 AND public_identity_v2 IS NULL",
+    )
+    .bind(req.public_identity_v2.as_bytes().to_vec())
+    .bind(req.signature.as_bytes().to_vec())
+    .bind(auth.agent_id.to_string())
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() != 1 && !same(&agent_identity_v2(&state, auth.agent_id).await?) {
+        // Published meanwhile by a concurrent request: the same bytes are
+        // fine.
+        return Err(ApiError::conflict(
+            "the agent already has another v2 identity",
+        ));
+    }
+    tracing::info!(agent = %auth.agent_id, "agent v2 identity published");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An agent's published v2 identity and its cross-signature, if any.
+async fn agent_identity_v2(state: &AppState, agent: AgentId) -> ApiResult<Option<(Blob, Blob)>> {
+    let row = sqlx::query(
+        "SELECT public_identity_v2, public_identity_v2_signature FROM agents WHERE id = $1",
+    )
+    .bind(agent.to_string())
+    .fetch_one(&state.db().pool)
+    .await?;
+    let identity: Option<Vec<u8>> = row.try_get("public_identity_v2")?;
+    let signature: Option<Vec<u8>> = row.try_get("public_identity_v2_signature")?;
+    Ok(identity
+        .zip(signature)
+        .map(|(v2, sig)| (Blob::new(v2), Blob::new(sig))))
 }
 
 /// Pauses or resumes every agent of the account.
