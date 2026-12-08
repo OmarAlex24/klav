@@ -1,4 +1,4 @@
-//! `klav-bridge serve`'s loop (ADR 0058 §2.5, audit A6 and A15, T337).
+//! `klav-bridge serve`'s loop (ADR 0058 §2.5, audit A6 and A15, T349).
 //!
 //! - **Attach and serve.** Each connection is a new `conn_seq` of this
 //!   process's `instance_id`, with a fresh channel key. Once attached, the
@@ -9,7 +9,9 @@
 //!   `SERVES_PER_MINUTE`. The proxy's `Retry-After` (`423`, `429`, `503`)
 //!   is honoured instead, kept between the floor and `5 min`. A connection
 //!   that served for at least a minute dials again at once when it ends (a
-//!   drain or a failover is not a fault), and backs off if that fails.
+//!   drain or a failover is not a fault), and backs off if that fails. Only
+//!   such a connection starts the backoff over: one that attaches and ends
+//!   sooner counts as a failure, so attach-then-cut backs off like any.
 //! - **Stop for good** on `403 klav_bridge_revoked` and on `409`
 //!   (`klav_bridge_conflict`): another live instance of this bridge holds
 //!   its key, and retrying would make the two cut each other forever.
@@ -322,7 +324,9 @@ pub async fn run(bridge: Bridge, stop: watch::Receiver<bool>) -> Outcome {
         };
         let (delay, why) = match attached {
             Ok(attached) => {
-                attempt = 0;
+                // A `101` alone proves nothing: `attempt` starts over only
+                // once the connection served for `stable`, so a proxy that
+                // attaches and cuts at once still gets a growing backoff.
                 let since = tokio::time::Instant::now();
                 match run.session(attached, seq).await {
                     SessionEnd::Stopped => {
@@ -332,6 +336,7 @@ pub async fn run(bridge: Bridge, stop: watch::Receiver<bool>) -> Outcome {
                     SessionEnd::Terminal(f) => return terminal(&run.reporter, &f),
                     SessionEnd::Ended(end) => {
                         if since.elapsed() >= timing.stable {
+                            attempt = 0;
                             continue;
                         }
                         let delay = timing.backoff(attempt);

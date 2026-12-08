@@ -1,5 +1,5 @@
 //! Where a target is, and the addresses the bridge never dials (ADR 0058
-//! §3.2, audit A5 and A17, T332–T333).
+//! §3.2, audit A5 and A17, T344–T345).
 //!
 //! The second barrier against a compromised proxy or server reaching into
 //! the person's network: the proxy names only a target's logical name, the
@@ -12,8 +12,9 @@
 //! - IPv4 `0.0.0.0/8`, `169.254.0.0/16` (the cloud metadata services of
 //!   AWS, GCP, Azure and others), `100.100.100.200/32` (Alibaba Cloud's),
 //!   `224.0.0.0/4` (multicast) and `240.0.0.0/4` (reserved and broadcast);
-//! - IPv6 `::`, `fe80::/10`, `ff00::/8` and `fd00:ec2::254` (AWS's IPv6
-//!   metadata service), and port `0`.
+//! - IPv6 `::`, `fe80::/10`, `ff00::/8`, `fd00:ec2::254` (AWS's IPv6
+//!   metadata service) and `2001::/23` (Teredo and the other IETF protocol
+//!   assignments), and port `0`.
 //!
 //! IPv4 inside IPv6 is unwrapped and judged as IPv4, as in `klav-proxy`'s
 //! `net.rs`: mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) and 6to4
@@ -92,6 +93,11 @@ fn refusal_v6(ip: Ipv6Addr) -> Option<&'static str> {
     if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1 {
         return Some("64:ff9b:1::/48 (local-use NAT64: the bridge cannot tell the IPv4 inside)");
     }
+    // 2001::/23 (IETF protocol assignments: Teredo `2001::/32` carries an
+    // obfuscated IPv4 the bridge does not unwrap), as `klav-proxy`'s `net.rs`.
+    if s[0] == 0x2001 && s[1] < 0x0200 {
+        return Some("2001::/23 (IETF protocol assignments: Teredo and others)");
+    }
     // 2002:AABB:CCDD::/48 (6to4)
     if s[0] == 0x2002 {
         return refusal_v4(embedded(s[1], s[2]));
@@ -147,16 +153,20 @@ fn parse_port(text: &str) -> Result<u16, String> {
 
 /// Whether `host` is a lower-case DNS name: labels of 1–63 `a-z`, `0-9`
 /// and `-`, neither starting nor ending with `-`, at most 253 bytes, and
-/// a last label that is not all digits (that would be an IPv4 address
-/// spelled oddly).
+/// a last label that is not a number: all digits (decimal or octal) or
+/// `0x` and hex digits. The system resolver reads such a name as an IPv4
+/// address spelled oddly (`2130706433`, `0x7f000001`, `0x7f.1` are all
+/// `127.0.0.1`), as the WHATWG URL parser does.
 pub fn host_name_ok(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
     }
     let labels: Vec<&str> = host.split('.').collect();
-    let last_numeric = labels
-        .last()
-        .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    let last_numeric = labels.last().is_some_and(|l| {
+        l.bytes().all(|b| b.is_ascii_digit())
+            || l.strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
     !last_numeric
         && labels.iter().all(|l| {
             !l.is_empty()
@@ -333,6 +343,9 @@ mod tests {
             "::169.254.169.254",
             "::a00:1",
             "::ffff:0:a9fe:a9fe",
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2001:1ff::1",
         ] {
             assert!(refusal(ip(refused)).is_some(), "{refused} must be refused");
         }
@@ -357,6 +370,8 @@ mod tests {
             "2002:c0a8:0132::1",
             "8.8.8.8",
             "2606:4700::1111",
+            "2001:200::1",
+            "2001:4860:4860::8888",
         ] {
             assert_eq!(refusal(ip(allowed)), None, "{allowed} may be listed");
         }
@@ -424,6 +439,28 @@ mod tests {
         assert!(TargetAddr::parse("10.0.0.1.lan.300:443", true).is_err());
         // An IP stays refused with require_tls.
         assert!(TargetAddr::parse("169.254.169.254:443", true).is_err());
+        assert!(TargetAddr::parse("[2001::1]:443", true).is_err());
+        // IPv4 shorthand the resolver would read as an address (here all
+        // `127.0.0.1`) is not a host name.
+        for numeric in [
+            "0x7f000001",
+            "2130706433",
+            "017700000001",
+            "0x7f.1",
+            "0x7f.0x1",
+            "127.0x0.0x1",
+            "lan.0x1",
+            "lan.0x",
+        ] {
+            assert!(!host_name_ok(numeric), "{numeric}");
+            assert!(
+                TargetAddr::parse(&format!("{numeric}:443"), true).is_err(),
+                "{numeric}"
+            );
+        }
+        for name in ["0x7f000001.lan", "x7f", "0xlan.test", "api0x1"] {
+            assert!(host_name_ok(name), "{name} is a name");
+        }
     }
 
     /// A resolver that answers from a table.
@@ -445,7 +482,7 @@ mod tests {
         }
     }
 
-    /// T333: a host name is checked on every resolved address right before
+    /// T345: a host name is checked on every resolved address right before
     /// the connect. One that resolves to a metadata address (or to a mix
     /// with one) is refused whole; one that resolves to the listed service
     /// connects.

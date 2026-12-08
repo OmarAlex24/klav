@@ -1,5 +1,5 @@
 //! The local target allowlist, `targets.json` (ADR 0058 §3.2, audit A5 and
-//! A17, T332, T339).
+//! A17, T344, T351).
 //!
 //! ```json
 //! {
@@ -309,7 +309,7 @@ fn check_mode(path: &Path, meta: &std::fs::Metadata) -> Result<(), TargetsError>
 }
 
 /// The bridge's own user must not be able to change the file it trusts
-/// (T339): a non-root `serve` refuses a file it owns, unless the person
+/// (T351): a non-root `serve` refuses a file it owns, unless the person
 /// allowed it or a MAC vouches for it.
 fn check_owner(path: &Path, meta: &std::fs::Metadata, trust: &Trust) -> Result<(), TargetsError> {
     let me = files::euid();
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(on, ["qwen4"]);
     }
 
-    /// T339 and audit A17: a symlink, a world-readable file and a
+    /// T351 and audit A17: a symlink, a world-readable file and a
     /// group-writable file are refused; a file the bridge's own user owns
     /// is refused unless allowed or MAC'd.
     #[test]

@@ -871,7 +871,7 @@ async fn wait_offline(w: &World) {
 
 // --- The tests --------------------------------------------------------------------
 
-/// ADR 0058 §2–§3, §4, T334: sandbox → forwarder → proxy → the real
+/// ADR 0058 §2–§3, §4, T346: sandbox → forwarder → proxy → the real
 /// `klav-bridge` → LAN. A credential-less SSE stream gets its keepalive
 /// between events after 30 s of silence, whole; the pinned API gets its
 /// credential inside TLS the proxy terminates, so the bridge host sees
@@ -956,7 +956,7 @@ async fn the_real_bridge_carries_sse_and_pinned_tls_and_sees_only_ciphertext() {
             String::from_utf8_lossy(clear)
         );
     }
-    // The credential-less target crosses in clear (risk 140), and never
+    // The credential-less target crosses in clear (risk 148), and never
     // carries a credential.
     let plain = w.plain_tap.bytes();
     assert!(contains(&plain, b"GET /v1/models"));
@@ -1001,7 +1001,7 @@ async fn the_real_bridge_carries_sse_and_pinned_tls_and_sees_only_ciphertext() {
     wait_offline(&w).await;
 }
 
-/// ADR 0058 §2.5, audit A15, T337: paused, the bridge's reconnects get
+/// ADR 0058 §2.5, audit A15, T349: paused, the bridge's reconnects get
 /// `423 klav_agents_paused` and it waits (the proxy's `Retry-After`, here
 /// clamped to 1 s) without ever stopping; resumed, it attaches again on its
 /// own. Revoked, the next attach gets `403 klav_bridge_revoked` and
@@ -1299,6 +1299,16 @@ struct FakeProxy {
 
 impl FakeProxy {
     async fn start(hybrid: bool) -> Self {
+        Self::start_with(hybrid, false).await
+    }
+
+    /// A hybrid proxy that answers every attach `101` and closes the
+    /// connection right after.
+    async fn attach_then_cut() -> Self {
+        Self::start_with(true, true).await
+    }
+
+    async fn start_with(hybrid: bool, cut_after_101: bool) -> Self {
         let identity = IdentityKeyPair::generate();
         let pin = klav_core::crypto::sandbox::proxy_pin(identity.public());
         let built =
@@ -1335,6 +1345,10 @@ impl FakeProxy {
                 let bytes = Arc::clone(&bytes);
                 tokio::spawn(async move {
                     if let Ok(mut tls) = acceptor.accept(tcp).await {
+                        if cut_after_101 {
+                            let _ = upgrade_and_cut(&mut tls).await;
+                            return;
+                        }
                         let mut buf = [0u8; 4096];
                         while let Ok(Ok(n)) =
                             tokio::time::timeout(2 * SECOND, tls.read(&mut buf)).await
@@ -1367,7 +1381,129 @@ impl FakeProxy {
     }
 }
 
-/// ADR 0058 §2.2, T336: a proxy that cannot negotiate `X25519MLKEM768` never
+/// Reads the attach (its head and its body), answers `101`, and closes.
+async fn upgrade_and_cut<S: AsyncRead + AsyncWrite + Unpin>(io: &mut S) -> std::io::Result<()> {
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 4096];
+    let body_end = loop {
+        let n = tokio::time::timeout(2 * SECOND, io.read(&mut buf))
+            .await
+            .map_err(|_| std::io::ErrorKind::TimedOut)??;
+        if n == 0 {
+            return Ok(());
+        }
+        seen.extend_from_slice(&buf[..n]);
+        if let Some(head) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            let text = String::from_utf8_lossy(&seen[..head]).to_ascii_lowercase();
+            let length: usize = text
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            let end = head + 4 + length;
+            if seen.len() >= end {
+                break end;
+            }
+        }
+    };
+    assert_eq!(seen.len(), body_end, "nothing after the attach");
+    io.write_all(
+        b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: klav-bridge/1\r\nX-Klav-Enclave-Boot: 0123456789abcdef0123456789abcdef\r\n\r\n",
+    )
+    .await?;
+    io.flush().await?;
+    io.shutdown().await
+}
+
+/// Review F-2: an attach that the proxy cuts right after its `101` is not a
+/// connection that served. `serve` must back off from it as from a failed
+/// attach, the ceiling growing from the floor, not dial again at the floor
+/// forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_then_cut_grows_the_backoff() {
+    const FLOOR_MS: u64 = 200;
+    const CAP_MS: u64 = 1000;
+    let cutting = FakeProxy::attach_then_cut().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let made: serde_json::Value = serde_json::from_str(&bridge_ok(&[
+        "init",
+        "--json",
+        "--state-dir",
+        state.to_str().expect("utf-8"),
+    ]))
+    .expect("init");
+    let id: AgentId = made["bridge_agent_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("id");
+    bridge_ok(&[
+        "pair",
+        "--descriptor",
+        &cutting.descriptor(id).encode().expect("descriptor"),
+        "--state-dir",
+        state.to_str().expect("utf-8"),
+    ]);
+    let targets = dir.path().join("targets.json");
+    bridge_ok(&[
+        "expose",
+        "qwen4",
+        "http://127.0.0.1:8012",
+        "--targets",
+        targets.to_str().expect("utf-8"),
+    ]);
+    let serving = Serving::start(
+        &state,
+        &targets,
+        &[
+            "--backoff-floor-ms",
+            &FLOOR_MS.to_string(),
+            "--backoff-cap-ms",
+            &CAP_MS.to_string(),
+        ],
+    );
+    const CYCLES: usize = 6;
+    let waits = |log: &str| -> Vec<u64> {
+        log.lines()
+            .filter(|l| l.contains("dialing the proxy again later"))
+            .filter_map(|l| l.split("wait_ms=").nth(1))
+            .filter_map(|v| v.split_whitespace().next()?.parse().ok())
+            .collect()
+    };
+    let until = Instant::now() + 30 * SECOND;
+    let log = loop {
+        let log = serving.log();
+        if waits(&log).len() >= CYCLES {
+            break log;
+        }
+        assert!(Instant::now() < until, "too few cycles:\n{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let waits = waits(&log)[..CYCLES].to_vec();
+    assert!(
+        log.matches("attached: serving the proxy's streams").count() >= CYCLES,
+        "every cycle attached:\n{log}"
+    );
+    // The ceiling of the n-th wait in a row: floor × (1, 2, 4, 12), capped.
+    for (n, wait) in waits.iter().enumerate() {
+        let ceiling = (FLOOR_MS * [1, 2, 4, 12][n.min(3)]).min(CAP_MS);
+        assert!(
+            (FLOOR_MS..=ceiling).contains(wait),
+            "wait {n} is {wait} ms, outside {FLOOR_MS}..={ceiling}: {waits:?}"
+        );
+    }
+    // Before the fix every wait was the floor exactly (the attempt started
+    // over at each `101`). Full jitter over growing ceilings makes that
+    // all-floor run vanishingly unlikely now.
+    assert!(
+        waits[1..].iter().any(|w| *w > FLOOR_MS),
+        "the backoff never grew past the floor: {waits:?}"
+    );
+    assert!(*cutting.connections.lock().expect("lock") >= CYCLES);
+}
+
+/// ADR 0058 §2.2, T348: a proxy that cannot negotiate `X25519MLKEM768` never
 /// gets a byte of the attach or the probe, from the library or from `serve`
 /// (which keeps backing off and never sends one); the same proxy with the
 /// hybrid group gets the signed attach (the check is not vacuous).
@@ -1721,4 +1857,99 @@ fn the_command_line_round_trips_and_refuses_what_it_must() {
     let (code, _, err) = serve(&["--targets-mac-key", k], t);
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("does not match"), "{err}");
+}
+
+/// Review F-3: `serve` checks again, before it reads a key or dials
+/// anything (exit 78), what `init`, `pair` and `expose` made: a state
+/// directory or a targets directory other users may write into, and a
+/// `bridge.json` or a descriptor they may write.
+#[test]
+fn serve_refuses_loose_state_files_and_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let chmod = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let s = state.to_str().expect("utf-8");
+    let etc = dir.path().join("etc");
+    let targets = etc.join("targets.json");
+    let t = targets.to_str().expect("utf-8");
+    let made: serde_json::Value =
+        serde_json::from_str(&bridge_ok(&["init", "--json", "--state-dir", s])).expect("init");
+    let id: AgentId = made["bridge_agent_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("id");
+    let descriptor = BridgeDescriptor {
+        account: klav_core::ids::AccountId::generate(),
+        proxy: AgentId::generate(),
+        bridge: id,
+        proxy_pin: [3u8; 32],
+        // Never resolves: a regression must not reach the network.
+        proxy_url: "tls://a0123.proxy.klav.invalid:443".into(),
+    };
+    bridge_ok(&[
+        "pair",
+        "--descriptor",
+        &descriptor.encode().expect("encode"),
+        "--state-dir",
+        s,
+    ]);
+    bridge_ok(&[
+        "expose",
+        "qwen4",
+        "http://192.168.1.211:8012",
+        "--targets",
+        t,
+    ]);
+    // Bounded: a `serve` that took the files would dial and never return.
+    let serve = || {
+        let mut child = Command::new(bridge_bin())
+            .args(["serve", "--state-dir", s, "--targets", t])
+            .arg("--allow-user-config")
+            .env_remove("KLAV_BRIDGE_STATE_DIR")
+            .env_remove("KLAV_BRIDGE_TARGETS")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn klav-bridge serve");
+        let until = Instant::now() + 10 * SECOND;
+        let code = loop {
+            if let Some(status) = child.try_wait().expect("wait") {
+                break status.code().unwrap_or(-1);
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                break -1;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut err = String::new();
+        let _ = std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut err);
+        (code, String::new(), err)
+    };
+    let info = state.join("bridge.json");
+    let paired = state.join(klav_bridge::state::DESCRIPTOR_FILE);
+    assert!(paired.exists(), "the descriptor's file name");
+    for (path, loose, tight, why) in [
+        (state.as_path(), 0o777, 0o700, "0777"),
+        (state.as_path(), 0o720, 0o700, "0720"),
+        (etc.as_path(), 0o777, 0o755, "0777"),
+        (info.as_path(), 0o666, 0o600, "0666"),
+        (info.as_path(), 0o620, 0o600, "0620"),
+        (paired.as_path(), 0o666, 0o600, "0666"),
+    ] {
+        chmod(path, loose);
+        let (code, _, err) = serve();
+        chmod(path, tight);
+        assert_eq!(code, 78, "{} {loose:o}: {err}", path.display());
+        assert!(err.contains(why), "{} {loose:o}: {err}", path.display());
+        assert!(
+            err.contains(path.to_str().expect("utf-8")),
+            "names the file: {err}"
+        );
+    }
 }

@@ -30,6 +30,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use klav_bridge::daemon::{self, Bridge, Timing};
 use klav_bridge::exit;
+use klav_bridge::files;
 use klav_bridge::state::{STATUS_FILE, StateDir};
 use klav_bridge::streams::Served;
 use klav_bridge::targets::{self, Kind, Target, TargetsFile, Trust};
@@ -525,6 +526,20 @@ fn serve(
         .init();
     // Before the key is read (ADR 0044 §3.1).
     klav_bridge::memory::harden().map_err(failure)?;
+    // The directories of what it trusts, checked again: `init` and `expose`
+    // made them, but anyone may have loosened them since.
+    // A missing one is left to the reads below, which say what to run.
+    let targets_dir = match targets_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    for dir in [state.path(), targets_dir] {
+        match files::check_dir(dir) {
+            Ok(()) | Err(files::FileError::Missing) => {}
+            Err(files::FileError::Io(e)) => return Err(config(format!("{}: {e}", dir.display()))),
+            Err(refused) => return Err(config(refused)),
+        }
+    }
     let (_, keys) = state.keys().map_err(config)?;
     let descriptor = state.descriptor().map_err(config)?;
     let trust = Trust {

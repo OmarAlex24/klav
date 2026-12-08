@@ -13,7 +13,7 @@
 //!    **only** `X25519MLKEM768`;
 //! 3. the negotiated group checked again before any byte of HTTP is
 //!    written: anything but `X25519MLKEM768` closes the connection
-//!    (T336).
+//!    (T348).
 //!
 //! Then either the attach (`POST /_klav/bridge/attach?channel=<name>`,
 //! `Upgrade: klav-bridge/1`, the JSON body signed with the bridge's identity
@@ -221,7 +221,7 @@ impl Proxy {
         let tls = tokio::time::timeout(CONNECT_TIMEOUT, run)
             .await
             .map_err(|_| Failure::Unreachable("no answer in time".into()))??;
-        // Again, before any byte of HTTP (ADR 0058 §2.2, T336).
+        // Again, before any byte of HTTP (ADR 0058 §2.2, T348).
         match negotiated_kx_group(tls.get_ref().1) {
             Some(group) if is_hybrid(group) => Ok((tls, digest)),
             other => Err(Failure::PqRequired(format!("negotiated {other:?}"))),

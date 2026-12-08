@@ -22,7 +22,7 @@
 #
 # `expose`, `unexpose` and `ls` run as root: /etc/klav-bridge/targets.json is
 # root:klav-bridge 0640, so the bridge's own user can read it but never
-# change what it serves (T339); `serve` refuses it otherwise. Restart the
+# change what it serves (T351); `serve` refuses it otherwise. Restart the
 # service after editing it. `klav-bridge status --state-dir
 # /var/lib/klav-bridge` shows what `serve` is doing.
 #
@@ -46,6 +46,9 @@ Environment=KLAV_BRIDGE_LOG=info
 Restart=on-failure
 RestartSec=10s
 RestartPreventExitStatus=3 5 78
+# A stop drains: `GOAWAY`, then in-flight streams get the 10 s drain grace
+# (and a make-before-break move may be draining an older connection too).
+TimeoutStopSec=40s
 # Its key, descriptor and status, writable to it alone.
 StateDirectory=klav-bridge
 StateDirectoryMode=0700
@@ -66,6 +69,8 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+# Other users' processes are invisible to it.
+ProtectProc=invisible
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

@@ -206,8 +206,11 @@ impl StateDir {
     /// `bridge.json`.
     pub fn info(&self) -> Result<BridgeInfo, StateError> {
         let path = self.file(INFO_FILE);
-        let (bytes, _) =
+        let (bytes, meta) =
             files::read_guarded(&path, MAX_FILE).map_err(|e| self.file_error(INFO_FILE, e))?;
+        // Not secret, but its public identity must match the key.
+        files::check_not_shared_writable(&path, &meta)
+            .map_err(|e| StateError::File(path.clone(), e))?;
         let info: BridgeInfo = serde_json::from_slice(&bytes)
             .map_err(|e| StateError::Invalid(format!("{}: {e}", path.display())))?;
         if info.v != INFO_VERSION || !name_ok(&info.name) {
@@ -274,17 +277,11 @@ impl StateDir {
         let path = self.file(DESCRIPTOR_FILE);
         let (bytes, meta) = files::read_guarded(&path, MAX_FILE)
             .map_err(|e| self.file_error(DESCRIPTOR_FILE, e))?;
-        // Not secret, but it decides which proxy the bridge trusts.
-        if std::os::unix::fs::MetadataExt::mode(&meta) & 0o022 != 0 {
-            return Err(StateError::File(
-                path.clone(),
-                FileError::Refused(format!(
-                    "{} may be written by other users (chmod 600 {})",
-                    path.display(),
-                    path.display()
-                )),
-            ));
-        }
+        // Not secret, but it decides which proxy the bridge trusts: no one
+        // but this user (or root) may write it, now or later.
+        files::check_not_shared_writable(&path, &meta)
+            .and_then(|()| files::check_owner(&path, &meta))
+            .map_err(|e| StateError::File(path.clone(), e))?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| StateError::Invalid(format!("{}: not a descriptor", path.display())))?;
         let descriptor = BridgeDescriptor::decode(text)

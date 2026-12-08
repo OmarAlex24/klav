@@ -1,5 +1,5 @@
 //! The bridge's files, read and written so another user, a symlink or a
-//! crash cannot change what it trusts (ADR 0058 §3.2, T339).
+//! crash cannot change what it trusts (ADR 0058 §3.2, T351).
 //!
 //! - **Read:** never through a symlink (`symlink_metadata`, then
 //!   `O_NOFOLLOW`), only a regular file, at most a fixed size, with the
@@ -111,6 +111,34 @@ pub fn check_private(path: &Path, meta: &Metadata) -> Result<(), FileError> {
     if me != 0 && meta.uid() != me {
         return Err(FileError::Refused(format!(
             "{} belongs to user {}, not to this one ({me})",
+            path.display(),
+            meta.uid()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a file that decides what the bridge trusts (not secret, so
+/// others may read it) when a group or other users may write it.
+pub fn check_not_shared_writable(path: &Path, meta: &Metadata) -> Result<(), FileError> {
+    let mode = meta.mode() & 0o7777;
+    if mode & 0o022 != 0 {
+        return Err(FileError::Refused(format!(
+            "{} has mode {mode:04o}: other users could write it (chmod go-w {})",
+            path.display(),
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a file that neither this user nor root owns: its owner could
+/// make it writable again, or rewrite it, at any time.
+pub fn check_owner(path: &Path, meta: &Metadata) -> Result<(), FileError> {
+    let me = euid();
+    if meta.uid() != me && meta.uid() != 0 {
+        return Err(FileError::Refused(format!(
+            "{} belongs to user {}, not to this one ({me}) or root",
             path.display(),
             meta.uid()
         )));
@@ -323,5 +351,21 @@ mod tests {
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
         let (_, meta) = read_guarded(&key, 64).expect("read");
         check_private(&key, &meta).expect("0600 is private");
+        check_owner(&key, &meta).expect("this user's");
+        check_not_shared_writable(&key, &meta).expect("0600");
+        for mode in [0o620, 0o602, 0o666] {
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).expect("chmod");
+            let (_, meta) = read_guarded(&key, 64).expect("read");
+            assert!(
+                matches!(
+                    check_not_shared_writable(&key, &meta),
+                    Err(FileError::Refused(_))
+                ),
+                "{mode:o}"
+            );
+        }
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let (_, meta) = read_guarded(&key, 64).expect("read");
+        check_not_shared_writable(&key, &meta).expect("others may read it");
     }
 }

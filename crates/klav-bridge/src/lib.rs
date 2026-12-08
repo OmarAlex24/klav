@@ -67,31 +67,104 @@ pub mod exit {
 
 #[cfg(test)]
 mod tests {
+    /// Every crate a manifest's `[dependencies]` brings in, by every name it
+    /// can go by: the keys of `[dependencies]` (`name = …`,
+    /// `name.workspace = …`), the names of `[dependencies.<name>]`
+    /// subtables, and every `package = "<crate>"` rename in either.
+    /// Development dependencies are not the bridge's; platform-specific
+    /// tables are refused on their own.
+    fn runtime_dependencies(manifest: &str) -> Vec<String> {
+        fn unquote(s: &str) -> &str {
+            s.trim().trim_matches(|c| c == '"' || c == '\'')
+        }
+        /// The crate a `package = "…"` in `line` renames to, if any.
+        fn package(line: &str) -> Option<String> {
+            let at = line.find("package")?;
+            let rest = line[at + "package".len()..].trim_start();
+            let rest = rest.strip_prefix('=')?.trim_start();
+            let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+            let rest = &rest[1..];
+            Some(rest[..rest.find(quote)?].to_owned())
+        }
+        enum Section {
+            Table,
+            Subtable,
+            Other,
+        }
+        let mut section = Section::Other;
+        let mut names = Vec::new();
+        for line in manifest.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(header) = line.strip_prefix('[') {
+                let header = header.trim_start_matches('[').trim_end_matches(']').trim();
+                section = if header == "dependencies" {
+                    Section::Table
+                } else if let Some(name) = header.strip_prefix("dependencies.") {
+                    names.push(unquote(name).to_owned());
+                    Section::Subtable
+                } else {
+                    Section::Other
+                };
+                continue;
+            }
+            match section {
+                Section::Table => {
+                    let key = line.split('=').next().unwrap_or("");
+                    let key = unquote(key.split('.').next().unwrap_or(""));
+                    names.push(key.to_owned());
+                    names.extend(package(line));
+                }
+                Section::Subtable => names.extend(package(line)),
+                Section::Other => {}
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn the_dependency_parser_sees_subtables_and_renames() {
+        let names = runtime_dependencies(
+            "[package]\nname = \"x\"\n\n[dependencies]\nklav-core.workspace = true\nh2 = \"0.4\"\nweb = { version = \"0.13\", package = \"reqwest\" } # a rename\n\n[dependencies.reqwest]\nversion = \"0.13\"\n\n[dependencies.http-client]\nversion = \"1\"\npackage = \"hyper\"\n\n[dev-dependencies]\naxum = \"0.8\"\n",
+        );
+        assert_eq!(
+            names,
+            [
+                "klav-core",
+                "h2",
+                "web",
+                "reqwest",
+                "reqwest",
+                "http-client",
+                "hyper"
+            ]
+        );
+        assert!(
+            !names.iter().any(|n| n == "axum"),
+            "dev-dependencies are not"
+        );
+    }
+
     /// The dependency boundary of ADR 0058 §2.1 (audit A13): of Klav's
     /// crates only `klav-core`, `klav-proto` and `klav-forward`, and no HTTP
     /// client. The bridge never talks to Klav's server, so it needs none of
     /// `reqwest`, `klav-client`, `klav-sdk`, `klav-server`, `klav-daemon` or
-    /// `klav-proxy`.
+    /// `klav-proxy`, under its own name, a `[dependencies.<name>]` table or
+    /// a `package = "…"` rename.
     #[test]
     fn it_depends_on_no_server_client_or_proxy_code() {
         let manifest = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
         )
         .expect("manifest");
-        let deps = manifest
-            .split("\n[")
-            .find(|s| s.starts_with("dependencies]"))
-            .expect("dependencies");
-        let names: Vec<&str> = deps
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("dependencies]"))
-            .filter_map(|l| l.split(['=', '.', ' ']).next())
-            .collect();
+        let names = runtime_dependencies(&manifest);
+        assert!(names.iter().any(|n| n == "h2"), "the parser found them");
         let klav: Vec<&str> = names
             .iter()
-            .copied()
-            .filter(|n| n.starts_with("klav-"))
+            .map(String::as_str)
+            .filter(|n| n.starts_with("klav-") || n.starts_with("klav_"))
             .collect();
         assert_eq!(klav, ["klav-core", "klav-proto", "klav-forward"]);
         for forbidden in [
@@ -108,14 +181,14 @@ mod tests {
             "socket2",
         ] {
             assert!(
-                !names.contains(&forbidden),
+                !names.iter().any(|n| n == forbidden),
                 "{forbidden} is a dependency of klav-bridge"
             );
         }
         // And the targets of the dependency table end before the next
         // section: a `[target.….dependencies]` table would escape the check.
         assert!(
-            !manifest.contains(".dependencies]"),
+            !manifest.contains(".dependencies]") && !manifest.contains(".dependencies."),
             "no platform-specific dependency tables"
         );
     }

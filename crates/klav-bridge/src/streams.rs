@@ -1,5 +1,5 @@
 //! The streams the proxy opens on an attached connection (ADR 0058 §2.3,
-//! §2.4; T332, T338, T341).
+//! §2.4; T344, T350, T353).
 //!
 //! After the `101`, the bridge is the HTTP/2 **server** on the connection it
 //! dialed out (`h2`, reversed): Extended CONNECT on
@@ -84,7 +84,7 @@ impl StreamKind {
         }
     }
 
-    /// Whether a target of `kind` takes it (T338): HTTP targets take HTTP
+    /// Whether a target of `kind` takes it (T350): HTTP targets take HTTP
     /// and WebSockets, Postgres targets only Postgres.
     pub fn fits(self, kind: Kind) -> bool {
         matches!(
@@ -281,7 +281,17 @@ pub async fn handle(
             return refuse(&mut respond, refusal);
         }
     };
-    let tcp = match addr::dial(&addr, served.resolver.as_ref(), served.connect_timeout).await {
+    // The proxy may give up on the stream (`RST_STREAM`, or the connection
+    // ends) while the target is still being dialed: the slot comes back
+    // then, not after the dial's timeout.
+    let dialed = tokio::select! {
+        dialed = addr::dial(&addr, served.resolver.as_ref(), served.connect_timeout) => dialed,
+        _ = poll_fn(|cx| respond.poll_reset(cx)) => {
+            tracing::debug!(target = %name, "the proxy reset a stream while it was dialed");
+            return;
+        }
+    };
+    let tcp = match dialed {
         Ok(tcp) => tcp,
         Err(DialError::Refused(why)) => {
             tracing::warn!(target = %name, %why, "refused to dial a target's address");
@@ -322,52 +332,110 @@ async fn send_all(send: &mut SendStream<Bytes>, data: &[u8]) -> Result<(), ()> {
     Ok(())
 }
 
+/// How one half of a pipe ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HalfEnd {
+    /// Its sender half-closed (`END_STREAM`, or the target's FIN), passed on.
+    Clean,
+    /// The stream was reset, the connection ended, or the target failed:
+    /// the whole stream ends now.
+    Fatal,
+}
+
+/// Proxy → target: until the proxy's `END_STREAM` (then a FIN toward the
+/// target), a reset of the stream, or a failed write.
+async fn pipe_up<W: AsyncWrite + Unpin>(mut recv: RecvStream, mut wr: W) -> HalfEnd {
+    while let Some(chunk) = recv.data().await {
+        let Ok(chunk) = chunk else {
+            return HalfEnd::Fatal;
+        };
+        let n = chunk.len();
+        if wr.write_all(&chunk).await.is_err() {
+            return HalfEnd::Fatal;
+        }
+        // The window comes back only once the target took the bytes.
+        let _ = recv.flow_control().release_capacity(n);
+    }
+    // The proxy ended its side: so does the bridge, toward the target.
+    let _ = wr.shutdown().await;
+    HalfEnd::Clean
+}
+
+/// Target → proxy: until the target's FIN (then `END_STREAM`), a reset of
+/// the stream (also seen while waiting on the target), or a failed read.
+async fn pipe_down<R: AsyncRead + Unpin>(mut rd: R, send: &mut SendStream<Bytes>) -> HalfEnd {
+    let mut buf = vec![0u8; PIPE_CHUNK];
+    loop {
+        let read = tokio::select! {
+            read = rd.read(&mut buf) => read,
+            _ = poll_fn(|cx| send.poll_reset(cx)) => return HalfEnd::Fatal,
+        };
+        match read {
+            Ok(0) => {
+                return match send.send_data(Bytes::new(), true) {
+                    Ok(()) => HalfEnd::Clean,
+                    Err(_) => HalfEnd::Fatal,
+                };
+            }
+            Ok(n) => {
+                if send_all(send, &buf[..n]).await.is_err() {
+                    return HalfEnd::Fatal;
+                }
+            }
+            Err(_) => return HalfEnd::Fatal,
+        }
+    }
+}
+
 /// Pipes a stream and a TCP connection both ways until both are done.
-async fn pipe<T>(mut recv: RecvStream, mut send: SendStream<Bytes>, tcp: T)
+///
+/// A half-close on one side lets the other finish. Anything else ends both
+/// halves at once and drops the TCP connection, so the target's slot comes
+/// back: a reset of the stream (`RST_STREAM`, or the HTTP/2 connection
+/// ending, which resets every stream on it), even while a write to a target
+/// that stopped reading is stuck; or a failed read or write on either side.
+async fn pipe<T>(recv: RecvStream, mut send: SendStream<Bytes>, tcp: T)
 where
     T: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (mut rd, mut wr) = tokio::io::split(tcp);
-    let up = async move {
-        while let Some(chunk) = recv.data().await {
-            let Ok(chunk) = chunk else {
-                return;
-            };
-            let n = chunk.len();
-            if wr.write_all(&chunk).await.is_err() {
-                return;
-            }
-            // The window comes back only once the target took the bytes.
-            let _ = recv.flow_control().release_capacity(n);
-        }
-        // The proxy ended its side: so does the bridge, toward the target.
-        let _ = wr.shutdown().await;
-    };
-    let down = async move {
-        let mut buf = vec![0u8; PIPE_CHUNK];
+    let (rd, wr) = tokio::io::split(tcp);
+    let up = pipe_up(recv, wr);
+    tokio::pin!(up);
+    let mut up_done = false;
+    let fatal = {
+        let down = pipe_down(rd, &mut send);
+        tokio::pin!(down);
         loop {
-            let read = tokio::select! {
-                read = rd.read(&mut buf) => read,
-                _ = poll_fn(|cx| send.poll_reset(cx)) => return,
-            };
-            match read {
-                Ok(0) => {
-                    let _ = send.send_data(Bytes::new(), true);
-                    return;
-                }
-                Ok(n) => {
-                    if send_all(&mut send, &buf[..n]).await.is_err() {
-                        return;
-                    }
-                }
-                Err(_) => {
-                    send.send_reset(h2::Reason::CANCEL);
-                    return;
-                }
+            tokio::select! {
+                end = &mut up, if !up_done => match end {
+                    HalfEnd::Fatal => break true,
+                    HalfEnd::Clean => up_done = true,
+                },
+                end = &mut down => match end {
+                    HalfEnd::Fatal => break true,
+                    HalfEnd::Clean if up_done => return,
+                    HalfEnd::Clean => break false,
+                },
             }
         }
     };
-    tokio::join!(up, down);
+    if fatal {
+        // Ends the stream toward the proxy if it is not already reset; the
+        // halves (and the TCP connection) drop when this returns.
+        send.send_reset(h2::Reason::CANCEL);
+        return;
+    }
+    // The target half-closed; the proxy's side is still writing to it. A
+    // reset of the stream ends that write even if the target stopped
+    // reading.
+    tokio::select! {
+        end = &mut up => {
+            if end == HalfEnd::Fatal {
+                send.send_reset(h2::Reason::CANCEL);
+            }
+        }
+        _ = poll_fn(|cx| send.poll_reset(cx)) => {}
+    }
 }
 
 /// The settings of the bridge's HTTP/2 server (ADR 0058 §2.3, §2.4).
@@ -444,7 +512,10 @@ where
             Ok(Err(e)) => return ConnEnd::Failed(format!("HTTP/2 handshake: {e}")),
             Err(_) => return ConnEnd::Failed("HTTP/2 handshake timed out".into()),
         };
+    // `Ok` once a ping went unanswered; `Err` when the pinger ended because
+    // the connection did (then `accept` says how).
     let (silent_tx, mut silent) = tokio::sync::oneshot::channel::<()>();
+    let mut pinger_gone = false;
     let pinger = conn.ping_pong().map(|mut pings| {
         tokio::spawn(async move {
             loop {
@@ -471,7 +542,10 @@ where
                 Some(Err(e)) => break ConnEnd::Failed(e.to_string()),
                 None => break ConnEnd::Closed,
             },
-            _ = &mut silent => break ConnEnd::Silent,
+            pinged = &mut silent, if !pinger_gone => match pinged {
+                Ok(()) => break ConnEnd::Silent,
+                Err(_) => pinger_gone = true,
+            },
             () = until_true(&mut drain) => {
                 conn.graceful_shutdown();
                 let _ = tokio::time::timeout(timing.drain_grace, async {
@@ -541,7 +615,7 @@ mod tests {
         admit(req, served).err()
     }
 
-    /// T332, T338: a stream names one listed, enabled target, by a valid
+    /// T344, T350: a stream names one listed, enabled target, by a valid
     /// name, with a kind its target speaks.
     #[test]
     fn a_stream_names_an_enabled_target_with_a_kind_it_speaks() {
@@ -637,19 +711,30 @@ mod tests {
         watch::Sender<bool>,
         tokio::task::JoinHandle<ConnEnd>,
     ) {
+        let (client, drain, server, _conn) =
+            connection_to(Arc::new(served), ConnTiming::default()).await;
+        (client, drain, server)
+    }
+
+    /// [`connection`] on targets another connection may share, with the
+    /// task that drives the proxy's side (aborting it drops the connection).
+    async fn connection_to(
+        served: Arc<Served>,
+        timing: ConnTiming,
+    ) -> (
+        h2::client::SendRequest<Bytes>,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<ConnEnd>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let (near, far) = tokio::io::duplex(1 << 20);
         let (drain, drained) = watch::channel(false);
-        let server = tokio::spawn(serve_connection(
-            far,
-            Arc::new(served),
-            drained,
-            ConnTiming::default(),
-        ));
+        let server = tokio::spawn(serve_connection(far, served, drained, timing));
         let (client, conn) = h2::client::Builder::new()
             .handshake::<_, Bytes>(near)
             .await
             .expect("client");
-        tokio::spawn(async move {
+        let conn = tokio::spawn(async move {
             let _ = conn.await;
         });
         let client = client.ready().await.expect("ready");
@@ -661,7 +746,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        (client, drain, server)
+        (client, drain, server, conn)
     }
 
     async fn open(
@@ -798,5 +883,216 @@ mod tests {
         assert!(client.is_extended_connect_protocol_enabled());
         assert_eq!(client.current_max_send_streams(), MAX_STREAMS as usize);
         assert!(CONNECTION_WINDOW as usize >= MAX_STREAMS as usize * STREAM_WINDOW as usize);
+    }
+
+    /// A LAN target that accepts every connection and never reads from it,
+    /// with a small receive buffer so it stalls soon. Keeps each accepted
+    /// socket (the test reads one later to see it closed).
+    async fn stalled_target() -> (
+        SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<tokio::net::TcpStream>,
+    ) {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_recv_buffer_size(4096).expect("rcvbuf");
+        socket
+            .bind("127.0.0.1:0".parse().expect("addr"))
+            .expect("bind");
+        let listener = socket.listen(16).expect("listen");
+        let addr = listener.local_addr().expect("addr");
+        let (held, accepted) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                if held.send(tcp).is_err() {
+                    return;
+                }
+            }
+        });
+        (addr, accepted)
+    }
+
+    /// Sends to the target until the stream's window stops coming back: the
+    /// bridge is then stuck writing to a target that does not read.
+    async fn push_until_stalled(send: &mut SendStream<Bytes>) -> usize {
+        let chunk = Bytes::from(vec![0x5a; 16 * 1024]);
+        let mut pushed = 0;
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the target never stalled ({pushed} bytes)"
+            );
+            send.reserve_capacity(chunk.len());
+            match tokio::time::timeout(
+                Duration::from_millis(300),
+                poll_fn(|cx| send.poll_capacity(cx)),
+            )
+            .await
+            {
+                Err(_) => return pushed,
+                Ok(Some(Ok(0))) => {}
+                Ok(Some(Ok(n))) => {
+                    let n = n.min(chunk.len());
+                    send.send_data(chunk.slice(..n), false).expect("data");
+                    pushed += n;
+                }
+                Ok(other) => panic!("the stream ended while pushing: {other:?}"),
+            }
+        }
+    }
+
+    /// Opens `/stall` until it is answered `200` or `within` passes.
+    async fn next_stream_status(
+        client: &mut h2::client::SendRequest<Bytes>,
+        within: Duration,
+    ) -> (u16, Option<String>) {
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            let got = answer(client, "/stall", "http").await;
+            if got.0 == 200 || tokio::time::Instant::now() >= until {
+                return got;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Whether the bridge's end of `tcp` closes within `within` (the bytes
+    /// still buffered are read first).
+    async fn closes_within(tcp: &mut tokio::net::TcpStream, within: Duration) -> bool {
+        let mut buf = vec![0u8; 64 * 1024];
+        tokio::time::timeout(within, async {
+            loop {
+                match tcp.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    fn stalled_served(addr: SocketAddr) -> Arc<Served> {
+        Arc::new(
+            Served::new(&file(vec![target(
+                "stall",
+                Kind::Http,
+                &addr.to_string(),
+                1,
+            )]))
+            .expect("served"),
+        )
+    }
+
+    /// Review F-1: a target that accepts and stops reading pins the bridge's
+    /// write to it. The proxy's `RST_STREAM(CANCEL)` must still end the
+    /// stream at once: the TCP connection closes and the target's only slot
+    /// comes back, so the next stream is `200`, not `503 busy`.
+    #[tokio::test]
+    async fn a_reset_frees_the_slot_of_a_target_that_stopped_reading() {
+        let (addr, mut accepted) = stalled_target().await;
+        let served = stalled_served(addr);
+        let (mut client, _drain, _server, _conn) =
+            connection_to(Arc::clone(&served), ConnTiming::default()).await;
+        let (res, mut send) = open(&mut client, "/stall", "http").await;
+        assert_eq!(res.status(), 200);
+        let mut held = accepted
+            .recv()
+            .await
+            .expect("the target got the connection");
+        let pushed = push_until_stalled(&mut send).await;
+        assert!(pushed > 0, "nothing reached the target");
+        assert_eq!(
+            answer(&mut client, "/stall", "http").await,
+            (503, Some("busy".into())),
+            "the stalled stream holds the only slot"
+        );
+
+        let reset_at = tokio::time::Instant::now();
+        send.send_reset(h2::Reason::CANCEL);
+        drop((res, send));
+        assert_eq!(
+            next_stream_status(&mut client, Duration::from_secs(1))
+                .await
+                .0,
+            200,
+            "the slot came back after the reset"
+        );
+        assert!(reset_at.elapsed() < Duration::from_secs(1));
+        assert!(
+            closes_within(&mut held, Duration::from_secs(5)).await,
+            "the bridge closed its connection to the stalled target"
+        );
+    }
+
+    /// Review F-1: the same when the whole HTTP/2 connection goes (a cut, a
+    /// failover): the stream's slot comes back for the next connection.
+    #[tokio::test]
+    async fn a_dropped_connection_frees_the_slot_of_a_target_that_stopped_reading() {
+        let (addr, mut accepted) = stalled_target().await;
+        let served = stalled_served(addr);
+        let (mut client, _drain, server, conn) =
+            connection_to(Arc::clone(&served), ConnTiming::default()).await;
+        let (res, mut send) = open(&mut client, "/stall", "http").await;
+        assert_eq!(res.status(), 200);
+        let mut held = accepted
+            .recv()
+            .await
+            .expect("the target got the connection");
+        assert!(push_until_stalled(&mut send).await > 0);
+
+        let cut_at = tokio::time::Instant::now();
+        conn.abort();
+        drop((res, send, client));
+        let end = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("the bridge saw the connection end")
+            .expect("task");
+        assert!(
+            matches!(end, ConnEnd::Closed | ConnEnd::Failed(_)),
+            "{end:?}"
+        );
+        let (mut again, _drain, _server, _conn) =
+            connection_to(Arc::clone(&served), ConnTiming::default()).await;
+        assert_eq!(
+            next_stream_status(&mut again, Duration::from_secs(1))
+                .await
+                .0,
+            200,
+            "the slot came back after the connection dropped"
+        );
+        assert!(cut_at.elapsed() < Duration::from_secs(2));
+        assert!(closes_within(&mut held, Duration::from_secs(5)).await);
+    }
+
+    /// The pinger ending because the connection did (its ping failed) is
+    /// not a silent proxy: a closed connection is reported closed.
+    #[tokio::test]
+    async fn a_closed_connection_is_not_reported_silent() {
+        let served = Arc::new(
+            Served::new(&file(vec![target(
+                "qwen4",
+                Kind::Http,
+                "127.0.0.1:8012",
+                1,
+            )]))
+            .expect("served"),
+        );
+        let timing = ConnTiming {
+            ping_every: Duration::from_millis(1),
+            ..ConnTiming::default()
+        };
+        for _ in 0..20 {
+            let (client, _drain, server, conn) = connection_to(Arc::clone(&served), timing).await;
+            conn.abort();
+            drop(client);
+            let end = tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("ended")
+                .expect("task");
+            assert!(
+                matches!(end, ConnEnd::Closed | ConnEnd::Failed(_)),
+                "{end:?}"
+            );
+        }
     }
 }
