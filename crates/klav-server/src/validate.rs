@@ -46,6 +46,26 @@ pub(crate) fn exact_v1_or_v2(
     Ok(version)
 }
 
+/// Checks a variable-size blob that may be in either format version (ADR
+/// 0057 stage A): `0x01 ‖ kind` within `v1` (min, max), or `0x02 ‖ kind`
+/// within `v2`. Returns the version.
+pub(crate) fn sized_v1_or_v2(
+    blob: &Blob,
+    kind: Kind,
+    v1: (usize, usize),
+    v2: (usize, usize),
+    field: &str,
+) -> ApiResult<u8> {
+    let version = versioned_header(blob, kind, field)?;
+    let (min, max) = if version == FORMAT_VERSION_V1 { v1 } else { v2 };
+    if blob.len() < min || blob.len() > max {
+        return Err(ApiError::bad_request(format!(
+            "{field}: size must be between {min} and {max} bytes in format version {version}"
+        )));
+    }
+    Ok(version)
+}
+
 /// The version of a `version ‖ kind` header that is version 1 or 2 and
 /// `kind`; anything else is `400`.
 fn versioned_header(blob: &Blob, kind: Kind, field: &str) -> ApiResult<u8> {
@@ -161,6 +181,13 @@ mod tests {
                 &bad.as_bytes()[..bad.len().min(2)]
             );
         }
+        let sized = |b: &Blob| sized_v1_or_v2(b, kind, (51, 8192), (1139, 9280), "proposal");
+        assert_eq!(sized(&blob(1, k, 8192)).ok(), Some(1));
+        assert_eq!(sized(&blob(2, k, 9280)).ok(), Some(2));
+        assert!(sized(&blob(1, k, 8193)).is_err());
+        assert!(sized(&blob(2, k, 9281)).is_err());
+        assert!(sized(&blob(2, k, 1138)).is_err());
+        assert!(sized(&blob(3, k, 2000)).is_err());
     }
 
     #[test]

@@ -702,6 +702,71 @@ async fn a_statement_waits_for_its_sealed_sql_and_the_blob_goes_when_decided() {
     assert!(w.server.proofs_the_log_refuses(&w.ana).await.is_empty());
 }
 
+/// ADR 0057 layer 08: a statement sealed in v2 (`0x02 ‖ 0x29`, 1138 bytes
+/// around up to 64 KiB) lands as v1 does, within its own bounds; the "too
+/// large" marker stays the v1 header.
+#[tokio::test]
+async fn a_v2_sealed_statement_lands_within_its_own_bounds() {
+    use klav_core::crypto::v2::PG_STATEMENT_V2_OVERHEAD;
+    let w = world().await;
+    w.switch_on().await;
+    assert_eq!(w.post(&w.pg_payload(1)).await.status(), StatusCode::OK);
+    let v2 = |n: usize| {
+        let mut blob = vec![0x02, 0x29];
+        blob.resize(PG_STATEMENT_V2_OVERHEAD + n, 0x5a);
+        blob
+    };
+    let id = w.pending(w.statement("write", "DELETE", 'E')).await;
+    let mut v3 = v2(10);
+    v3[0] = 0x03;
+    let mut v0 = sealed(10);
+    v0[0] = 0x00;
+    // A v1 header on a v2 size, a v2 header on a v1 size.
+    let mut v1_long = v2(MAX_SEALED_PG_STATEMENT);
+    v1_long[0] = 0x01;
+    for (what, blob) in [
+        ("v2 without ciphertext", v2(0)),
+        ("v2 past 64 KiB", v2(MAX_SEALED_PG_STATEMENT + 1)),
+        ("v2 header, v1 size", {
+            let mut b = sealed(10);
+            b[0] = 0x02;
+            b
+        }),
+        ("v1 header, the largest v2 size", v1_long),
+        ("version 3", v3),
+        ("version 0", v0),
+        ("the v2 bare header", vec![0x02, 0x29]),
+    ] {
+        assert_eq!(
+            w.upload(&w.proxy, id, &blob).await,
+            StatusCode::BAD_REQUEST,
+            "{what}"
+        );
+    }
+    assert!(w.listed(id).await.is_none());
+    // The largest v2 statement (66 674 bytes) lands, and the person gets
+    // it byte for byte.
+    let blob = v2(MAX_SEALED_PG_STATEMENT);
+    assert_eq!(blob.len(), 66_674);
+    assert_eq!(w.upload(&w.proxy, id, &blob).await, StatusCode::NO_CONTENT);
+    let (status, info) = w.person_get(id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        info.expect("info")
+            .sealed_blob
+            .as_ref()
+            .map(|b| b.as_bytes()),
+        Some(&blob[..])
+    );
+    // The smallest v2 one too.
+    let small = w.pending(w.statement("write", "DELETE", 'I')).await;
+    assert_eq!(
+        w.upload(&w.proxy, small, &v2(1)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(w.stored_blob(small).await, Some(v2(1)));
+}
+
 #[tokio::test]
 async fn leases_cover_a_class_and_verb_but_never_admin_or_unknown() {
     let w = world().await;

@@ -11,12 +11,14 @@ use klav_core::crypto::agent::{
 use klav_core::crypto::identity::{IdentityKeyPair, PublicIdentity};
 use klav_core::crypto::random;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
+use klav_core::crypto::v2::ShareRecipient;
 use klav_core::ids::{AgentId, ApprovalId};
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AGENT_IDENTITY_V2_PATH, AgentMe, AgentStatus, ApprovalInfo, ApprovalStatus, GrantPayload,
-    HEADER_AGENT, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, HostedRegistrationProof,
-    MAX_APPROVAL_WAIT_SECS, RegisterAgent, RegisterAgentResponse, RegisterHostedAgent,
+    AGENT_IDENTITY_V2_PATH, AgentFormats, AgentMe, AgentStatus, ApprovalInfo, ApprovalStatus,
+    GrantPayload, HEADER_AGENT, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    HostedRegistrationProof, MAX_APPROVAL_WAIT_SECS, RegisterAgent, RegisterAgentResponse,
+    RegisterHostedAgent,
 };
 use klav_proto::auth::PublishIdentityV2;
 use klav_proto::rotate::AgentRequestProof;
@@ -177,6 +179,11 @@ pub struct Agent {
     pub(crate) keys: IdentityKeyPair,
     pub(crate) server: ServerUrl,
     http: reqwest::Client,
+    /// What the last `GET /v1/agent/me` said of ADR 0057's formats: the
+    /// account's v2 identity and its devices' floor, read before sealing a
+    /// proposal or a statement ([`Agent::account_recipient`]). `None`
+    /// until then, and from an older server: then everything goes in v1.
+    formats: std::sync::Mutex<Option<AgentFormats>>,
 }
 
 impl Agent {
@@ -235,6 +242,7 @@ impl Agent {
             keys,
             server,
             http,
+            formats: std::sync::Mutex::default(),
         };
         // Before the person approves, so the first grant can be in v2. An
         // older server (`404`) or an unknown e-mail (`401`) changes
@@ -274,6 +282,7 @@ impl Agent {
             keys,
             server,
             http: agent.http,
+            formats: std::sync::Mutex::default(),
         })
     }
 
@@ -338,6 +347,7 @@ impl Agent {
             keys,
             server,
             http: api::http_client()?,
+            formats: std::sync::Mutex::default(),
         })
     }
 
@@ -579,7 +589,54 @@ impl Agent {
         {
             let _ = self.publish_identity_v2().await;
         }
+        self.note_formats(me.formats.as_ref());
         Ok(me)
+    }
+
+    /// Keeps what a `GET /v1/agent/me` said of ADR 0057's formats, for
+    /// [`Self::account_recipient`]. [`Self::me`] calls it; a caller that
+    /// reads `me` itself (`klav-proxy`'s periodic refresh) passes it here,
+    /// so a long-running agent follows the account's devices.
+    pub fn note_formats(&self, formats: Option<&AgentFormats>) {
+        *self.formats.lock().unwrap_or_else(|e| e.into_inner()) = formats.cloned();
+    }
+
+    /// The account as the recipient of what this agent seals for the
+    /// person's devices (a proposal `0x25`, a statement `0x29`; ADR 0057
+    /// layer 08), and whether every active device reads v2. The account's
+    /// v2 identity from the last `me` is verified with the account identity
+    /// this agent pinned, never one the server just sent: a listed one that
+    /// does not verify (swapped, forged, half listed) refuses, rather than
+    /// sealing anything in v1 instead. Nothing listed, or no `me` yet: v1.
+    pub(crate) fn account_recipient(&self) -> ClientResult<(ShareRecipient, bool)> {
+        let account = self.account_identity()?;
+        let account_id = self.account_id()?;
+        let formats = self
+            .formats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(formats) = formats else {
+            return Ok((ShareRecipient::v1_only(account), false));
+        };
+        let recipient = ShareRecipient::pinned(
+            account,
+            account_id.as_bytes(),
+            formats
+                .account_public_identity_v2
+                .as_ref()
+                .map(Blob::as_bytes),
+            formats
+                .account_public_identity_v2_signature
+                .as_ref()
+                .map(Blob::as_bytes),
+        )
+        .map_err(|e| {
+            ClientError::Security(format!(
+                "the server lists a v2 identity for the account that the pinned account key did not sign ({e}); nothing was sealed, and the server may have altered it"
+            ))
+        })?;
+        Ok((recipient, formats.devices_read_v2()))
     }
 
     /// Publishes this agent's v2 identity (ADR 0057 §3.3, layer 07): the

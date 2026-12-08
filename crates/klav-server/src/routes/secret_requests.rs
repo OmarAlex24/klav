@@ -18,8 +18,9 @@ use klav_core::crypto::agent::{
     self as agent_crypto, MAX_SECRET_REQUEST_BLOB_LEN, SECRET_REQUEST_BLOB_OVERHEAD,
     SecretRequestDecisionToSign,
 };
-use klav_core::crypto::encoding::{FORMAT_VERSION_V1, Kind};
+use klav_core::crypto::encoding::Kind;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
+use klav_core::crypto::v2::{MAX_SECRET_REQUEST_V2_BLOB_LEN, SECRET_REQUEST_V2_OVERHEAD};
 use klav_core::ids::{AccountId, AgentId, ProjectId, SandboxId, SecretRequestId, VaultId};
 use klav_core::policy::Permission;
 use klav_core::secret_request::{
@@ -424,16 +425,21 @@ fn check_request_shape(req: &CreateSecretRequest) -> ApiResult<String> {
     if req.proposal_digest.as_bytes().len() != 32 {
         return Err(ApiError::bad_request("proposal_digest: expected 32 bytes"));
     }
-    let blob = req.proposal_blob.as_bytes();
-    if blob.len() <= SECRET_REQUEST_BLOB_OVERHEAD
-        || blob.len() > MAX_SECRET_REQUEST_BLOB_LEN
-        || blob[0] != FORMAT_VERSION_V1
-        || blob[1] != Kind::SecretRequestProposal as u8
-    {
-        return Err(ApiError::bad_request(
-            "proposal_blob: expected a v1 kind 0x25 blob up to 8 KiB",
-        ));
-    }
+    // ADR 0057 layer 08: v1 (`50 + n`, at most 8192 bytes) or v2
+    // (`1138 + n`, at most 9280 bytes), both with the same plaintext budget.
+    crate::validate::sized_v1_or_v2(
+        &req.proposal_blob,
+        Kind::SecretRequestProposal,
+        (
+            SECRET_REQUEST_BLOB_OVERHEAD + 1,
+            MAX_SECRET_REQUEST_BLOB_LEN,
+        ),
+        (
+            SECRET_REQUEST_V2_OVERHEAD + 1,
+            MAX_SECRET_REQUEST_V2_BLOB_LEN,
+        ),
+        "proposal_blob",
+    )?;
     match (req.mode, req.target_item_id) {
         (SecretRequestMode::Create, Some(_)) => Err(ApiError::bad_request(
             "create mode must not set target_item_id",

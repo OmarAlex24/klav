@@ -1243,6 +1243,10 @@ impl ProxyState {
                     "the server answered for another agent".into(),
                 ));
             }
+            // What the next proposal or statement is sealed in follows the
+            // account's devices (ADR 0057 layer 08); the account's v2
+            // identity is verified with the pinned account key at sealing.
+            session.agent().note_formats(me.formats.as_ref());
             (
                 if issuers { me.gone_issuers } else { Vec::new() },
                 me.mcp_gateway == Some(true),

@@ -2464,7 +2464,7 @@ async fn upload_sealed(
     let blob: &[u8] = &auth.body;
     if blob.len() > MAX_SEALED_BLOB || !sealed_blob_ok(kind, blob) {
         return Err(ApiError::bad_request(format!(
-            "the body must be one sealed blob of kind 0x{kind:02x} (version 0x01), at most {MAX_SEALED_BLOB} bytes"
+            "the body must be one sealed blob of kind 0x{kind:02x} (version 0x01, or 0x02 since ADR 0057), at most {MAX_SEALED_BLOB} bytes"
         )));
     }
     if row.try_get::<Option<i64>, _>("sealed_at")?.is_some() {

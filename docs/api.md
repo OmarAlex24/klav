@@ -1155,8 +1155,15 @@ y no se puede repetir más tarde.
 | `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, hosted_proxy?, formats? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15; `formats`: abajo) |
 | `PUT /v1/agent/identity-v2` | `204` (§8.1) |
 
-`formats` (ADR 0057, capa 07) es `{ identity_v2 }`: si el servidor guarda la
-identidad v2 del agente. Un servidor anterior no lo manda, y un agente nunca
+`formats` (ADR 0057, capas 07 y 08) es `{ identity_v2,
+account_public_identity_v2?, account_public_identity_v2_signature?,
+oldest_device_format_version }`: si el servidor guarda la identidad v2 del
+agente; la identidad v2 de la cuenta y su firma cruzada, cuando un
+dispositivo la publicó (§2.3); y la versión de formato más baja de los
+dispositivos activos de la cuenta (`1` si falta). El agente verifica la
+identidad v2 de la cuenta con la identidad de la cuenta que fijó, nunca la
+usa sin verificar, y sella una propuesta (`0x25`, §8.12) o una sentencia
+(`0x29`, §8.17) en v2 solo si verifica y esa versión es `2` o más. Un servidor anterior no lo manda, y un agente nunca
 le publica nada; uno actual que dice `false` la recibe del agente en ese
 momento, sin que falle `me` si no puede. Las llaves del grant (`0x21`,
 `0x23`) llegan en v1 o en v2, y el agente las abre según su encabezado.
@@ -1878,7 +1885,7 @@ ADR [0046](decisiones/0046-agent-secret-requests.md). Un agente activo que no se
 
 - El agente elige `id` (`SecretRequestId`) antes de sellar `proposal_blob`, porque `id` va en el contexto HPKE (especificación §13.14). Un `id` ya usado responde `409`.
 - Un agente cuyo grant lo hace proxy de credenciales (perfiles, emisores o reglas `proxy`) recibe `403` si pide para sí mismo (sin `sandbox`, o con un cuerpo que no se lee): solo pide a nombre de uno de sus sandboxes vivos (abajo). Cualquier otro agente activo puede pedir secretos aunque su grant no tenga `create` ni `update`; si manda `sandbox`, recibe `400` (`sandbox_secret_requests_off` mientras el interruptor está apagado).
-- `proposal_digest` mide 32 bytes; `proposal_blob` lleva la cabecera `0x01 0x25` y mide entre 51 bytes y 8 KiB (`400` si no). El cuerpo entero mide como mucho 16 KiB (`400`). `reason` es obligatorio (1–500 caracteres sin caracteres invisibles).
+- `proposal_digest` mide 32 bytes; `proposal_blob` lleva la cabecera `0x01 0x25` y mide entre 51 y 8192 bytes, o la cabecera `0x02 0x25` (v2, ADR [0057](decisiones/0057-post-quantum-cryptography.md) capa 08) y mide entre 1139 y 9280 bytes; otra versión, otro tipo o la longitud de la otra versión dan `400`. El cuerpo entero mide como mucho 16 KiB (`400`). El agente sella en v2 con la misma regla que el proxy de Postgres (§8.17): la identidad v2 de la cuenta verificada con la que fijó y todos los dispositivos activos en v2; si no, en v1, y nada si la identidad listada no verifica. El dispositivo abre las dos versiones; una más nueva le pide actualizar Klav. `reason` es obligatorio (1–500 caracteres sin caracteres invisibles).
 - Con `mode: "create"`, `target_item_id` debe faltar (`400`). Con `mode: "update"`, `target_item_id` es obligatorio (`400`) y debe ser un elemento vivo (sin papelera, sin purgar, en bóveda activa) dentro de un proyecto del grant del agente; fuera del grant o inexistente responden ambos `404` (T236).
 - Como máximo 5 solicitudes pendientes por agente (`429`). Cada solicitud vence a la hora (`expires_at`).
 - Con APNs, cada solicitud nueva avisa a los teléfonos con `type: "secret_request"` y el ID (sin texto ni motivo, §3), y `GET /v1/events` emite el evento SSE `secret_request` (`{ request_id, status }`).
@@ -2019,10 +2026,11 @@ La parte 2 del [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-gua
 - **Oculta hasta que llega:** no aparece en `GET /v1/approvals`, `GET /v1/approvals/{id}` y `decide` responden `404`, y no se manda la notificación. Si el blob no llega, vence a los 10 minutos sin mostrarse nunca. El agente la sigue con `GET /v1/agent/approvals/{id}` como cualquier otra.
 - **`PUT /v1/agent/approvals/{id}/sealed`**, firmado por el agente; el cuerpo es el blob en bruto, no JSON (un cuerpo JSON no empieza con el byte de versión y es `400`):
   - solo el agente que pidió la aprobación: la de otro agente, o una desconocida, es `404`;
-  - solo una aprobación que espera un blob (`400` si no), del tipo que espera: el servidor lee solo el byte de versión (`0x01`), el de tipo y la longitud, sin abrirlo. Para `0x29`, de 51 a 65 586 bytes (`header(2) ‖ enc(32) ‖ ciphertext ‖ tag(16)`, con hasta 64 KiB de texto en claro), o exactamente `0x01 0x29`, que dice que la sentencia pasaba de 64 KiB y no se selló: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Otra cosa es `400`;
+  - solo una aprobación que espera un blob (`400` si no), del tipo que espera: el servidor lee solo el byte de versión, el de tipo y la longitud, sin abrirlo. Para `0x29`, en v1 (`0x01`) de 51 a 65 586 bytes (`header(2) ‖ enc(32) ‖ ciphertext ‖ tag(16)`, con hasta 64 KiB de texto en claro) y en v2 (`0x02`, ADR [0057](decisiones/0057-post-quantum-cryptography.md) capa 08) de 1139 a 66 674 bytes (`header(2) ‖ enc(1120) ‖ ciphertext ‖ tag(16)`, con el mismo tope), o exactamente `0x01 0x29`, que dice que la sentencia pasaba de 64 KiB y no se selló, en cualquier versión: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Otra versión, otro tipo o la longitud de la otra versión es `400`;
   - una vez y mientras está pendiente: una segunda subida, o una después de decidirse o vencer, es `409` y no cambia nada;
   - responde `204` y no deja evento en la bitácora (es una entrega, no una acción; el `agent.access` con `pg_sql` se registró al pedirla).
-- **Después:** la aprobación aparece en los dispositivos de la persona con `sealed_blob`, y se manda la notificación de aprobación de siempre, con texto fijo y sin la sentencia (T294). El dispositivo abre el blob, recalcula `pg_sql` y muestra una tarjeta de seguridad si no coincide.
+- **Después:** la aprobación aparece en los dispositivos de la persona con `sealed_blob`, y se manda la notificación de aprobación de siempre, con texto fijo y sin la sentencia (T294). El dispositivo abre el blob (v1 o v2, según su encabezado), recalcula `pg_sql` y muestra una tarjeta de seguridad si no coincide; uno de una versión más nueva le pide actualizar Klav, sin tarjeta de seguridad.
+- **Versión** (ADR 0057, capa 08): el proxy sella en v2 solo si la identidad v2 de la cuenta que lista `/v1/agent/me` verifica con la identidad de la cuenta que fijó y todos los dispositivos activos leen v2 (`formats.oldest_device_format_version` ≥ 2, §8.2); si no, en v1, para que cualquier dispositivo pueda revisarla. Una identidad v2 listada que no verifica hace que no selle nada.
 - **Borrado:** el servidor borra el blob al decidirse la aprobación (aprobada o denegada), al vencer o al revocarse el agente o cambiar su grant, y la purga periódica borra el de una que venció sin leerse. Después, `sealed_blob` ya no aparece.
 
 **La bitácora.** El evento `agent.access` de una sesión o de una sentencia guarda el cuerpo firmado con sus afirmaciones; `klav log verify` las acepta solo en la gramática de arriba, y da por manipulado un cuerpo o una aprobación con afirmaciones `pg_*` fuera de ella, en una ruta que no es `access`, o una aprobación con permiso por un tiempo sobre `admin` o `unknown`.

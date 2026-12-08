@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, put};
 use axum::{Json, Router};
-use klav_core::ids::DeviceId;
+use klav_core::ids::{AccountId, DeviceId};
 use klav_proto::auth::{
     DEVICE_FORMAT_V1, DEVICE_FORMAT_V2, Device, DeviceFormat, DeviceKind, DeviceList,
     MAX_DEVICE_FORMAT_VERSION, PushRegistration,
@@ -57,6 +57,19 @@ async fn report_format(
 /// A stored format version as the wire carries it.
 fn format_version(stored: i64) -> u32 {
     u32::try_from(stored).unwrap_or(DEVICE_FORMAT_V1)
+}
+
+/// The lowest format version among the account's active devices, `1` when
+/// it has none (ADR 0057 §5): what an agent reads in `/v1/agent/me` before
+/// it seals anything for the person's devices in v2 (layer 08).
+pub(crate) async fn oldest_format_version(state: &AppState, account: AccountId) -> ApiResult<u32> {
+    let oldest: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(format_version) FROM devices WHERE account_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(account.to_string())
+    .fetch_one(&state.db().pool)
+    .await?;
+    Ok(oldest.map_or(DEVICE_FORMAT_V1, format_version))
 }
 
 /// Where the account stands on ADR 0057's formats (§5), for `GET /v1/sync`:

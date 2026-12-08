@@ -3,7 +3,8 @@
 //!
 //! Later layers of ADR 0057 wire these pieces in: sharing with agents in
 //! 07 ([`ShareRecipient`], [`SharedKeyOpener`]), secret requests and
-//! Postgres statements in 08, device linking in 09, the enclave hand-off
+//! Postgres statements in 08 ([`open_secret_request_any`],
+//! [`open_pg_statement_any`]), device linking in 09, the enclave hand-off
 //! in 10. What this module fixes, so the bytes are pinned by vectors
 //! before any of them ship:
 //!
@@ -50,7 +51,10 @@ mod dual;
 mod envelopes;
 mod suite;
 
-pub use dual::{ShareRecipient, SharedKeyOpener, shared_key_version};
+pub use dual::{
+    ShareRecipient, SharedKeyOpener, open_pg_statement_any, open_secret_request_any,
+    shared_key_version,
+};
 
 pub use envelopes::{
     open_device_link_payload_v2, open_pg_statement_v2, open_secret_request_v2,

@@ -170,12 +170,19 @@ pub(crate) fn open_checked(
     if blob == SEALED_TOO_LARGE {
         return Ok(crate::proxy_admin::SealedStatement::TooLarge);
     }
-    let opened =
-        klav_core::crypto::pg::open_pg_statement(identity, account, request.agent_id, item, blob)
-            .map_err(|e| {
-            e.newer_format()
-                .map_or(SealedProblem::DoesNotOpen, SealedProblem::NewerFormat)
-        })?;
+    // v1 or v2 by its header (ADR 0057 layer 08); a newer version is an
+    // update to make, not tampering.
+    let opened = klav_core::crypto::v2::open_pg_statement_any(
+        identity,
+        account,
+        request.agent_id,
+        item,
+        blob,
+    )
+    .map_err(|e| {
+        e.newer_format()
+            .map_or(SealedProblem::DoesNotOpen, SealedProblem::NewerFormat)
+    })?;
     let recomputed = opened
         .digest(request.agent_id, item)
         .map_err(|_| SealedProblem::DoesNotOpen)?;

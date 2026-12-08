@@ -1,6 +1,9 @@
-//! Stage A of ADR 0057 §5 for project and item keys shared with an agent
-//! (`0x21`, `0x23`; spec §17.10): reading both versions side by side, and
-//! choosing which one a recipient gets.
+//! Stage A of ADR 0057 §5 for what is sealed with HPKE to an agent or to
+//! the account (spec §17.10): reading both versions side by side, and
+//! choosing which one a recipient gets. Project and item keys shared with
+//! an agent (`0x21`, `0x23`, layer 07); secret-request proposals and
+//! sealed Postgres statements sealed to the account (`0x25`, `0x29`, layer
+//! 08).
 //!
 //! - [`SharedKeyOpener`] reads a shared key in either version: the header
 //!   picks the reader (spec §17.2), so a v1 blob opens with the v1
@@ -13,20 +16,32 @@
 //!   verified v2 identity gets v2 (1170 bytes); one that never published a
 //!   v2 identity gets v1 (82 bytes), which every runtime reads. A v2
 //!   identity that does not verify is an error, never a quiet v1.
+//! - The account is a [`ShareRecipient`] too, with the account ID as the
+//!   subject. A proposal or a statement goes to the person's devices, every
+//!   one of which must open it, so it is sealed in v2 only when the account
+//!   has a verified v2 identity **and** every active device reads v2
+//!   ([`ShareRecipient::seal_secret_request`],
+//!   [`ShareRecipient::seal_pg_statement`]); [`open_secret_request_any`] and
+//!   [`open_pg_statement_any`] read either version by header.
 
 use std::cell::OnceCell;
 
+use zeroize::Zeroizing;
+
 use super::{
-    IdentityKeyPairV2, PublicIdentityV2, open_shared_item_key_v2, open_shared_project_key_v2,
-    share_item_key_v2, share_project_key_v2, verify_identity_v2,
+    IdentityKeyPairV2, PublicIdentityV2, open_pg_statement_v2, open_secret_request_v2,
+    open_shared_item_key_v2, open_shared_project_key_v2, seal_pg_statement_v2,
+    seal_secret_request_v2, share_item_key_v2, share_project_key_v2, verify_identity_v2,
 };
 use crate::crypto::CryptoError;
 use crate::crypto::context::{ItemContext, ProjectContext};
 use crate::crypto::encoding::{FORMAT_VERSION_V2, peek_header};
 use crate::crypto::identity::{IdentityKeyPair, PublicIdentity};
 use crate::crypto::keys::{ItemKey, ProjectKey};
-use crate::crypto::share;
+use crate::crypto::pg::{self, OpenedPgStatement, PgStatement};
 use crate::crypto::sign::{SIGNATURE_LEN, Signature};
+use crate::crypto::{agent, share};
+use crate::ids::{AccountId, AgentId, ItemId, SecretRequestId};
 
 /// Opens `0x21` and `0x23` blobs of either version with one identity. The
 /// X-Wing key is derived the first time a v2 blob needs it, and only then.
@@ -77,7 +92,45 @@ pub fn shared_key_version(blob: &[u8]) -> Option<u8> {
     blob.first().copied()
 }
 
-/// Who a project or item key is sealed to, and so in which version.
+/// A secret-request proposal (`0x25`) sealed to the account in v1
+/// (`50 + n`, at most 8192 bytes) or v2 (`1138 + n`, at most 9280 bytes),
+/// opened with the account's identity as its header says. Any other
+/// version is the v1 reader's answer: `UnsupportedVersion(n)`, "update
+/// Klav" above 2 and damage for 0.
+pub fn open_secret_request_any(
+    account: &IdentityKeyPair,
+    account_id: AccountId,
+    agent: AgentId,
+    request: SecretRequestId,
+    blob: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    if peek_header(blob)?.0 == FORMAT_VERSION_V2 {
+        open_secret_request_v2(&account.v2(), account_id, agent, request, blob)
+    } else {
+        agent::open_secret_request(account, account_id, agent, request, blob)
+    }
+}
+
+/// A Postgres statement (`0x29`) sealed to the account in v1 (`50 + n`) or
+/// v2 (`1138 + n`), opened and parsed as its header says, with the same
+/// answer as [`open_secret_request_any`] for any other version.
+pub fn open_pg_statement_any(
+    account: &IdentityKeyPair,
+    account_id: AccountId,
+    agent: AgentId,
+    item: ItemId,
+    blob: &[u8],
+) -> Result<OpenedPgStatement, CryptoError> {
+    if peek_header(blob)?.0 == FORMAT_VERSION_V2 {
+        open_pg_statement_v2(&account.v2(), account_id, agent, item, blob)
+    } else {
+        pg::open_pg_statement(account, account_id, agent, item, blob)
+    }
+}
+
+/// Who a project or item key, a proposal or a statement is sealed to, and
+/// so in which version: an agent (its keys) or the account (what an agent
+/// seals for the person's devices).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareRecipient {
     v1: PublicIdentity,
@@ -93,7 +146,8 @@ impl ShareRecipient {
     /// The recipient whose v1 identity the caller pinned (the pairing
     /// words the person compared, or the identity a grant it verified was
     /// signed for), with the v2 identity and cross-signature a server lists
-    /// for it, if any. `subject_id` is its agent ID (spec §17.5).
+    /// for it, if any. `subject_id` is its agent ID, or the account ID for
+    /// the account (spec §17.5).
     ///
     /// Nothing listed: v1 only. Both listed: the v2 identity must decode,
     /// carry a usable X-Wing key (spec §17.9), carry `v1`'s Ed25519 key
@@ -173,6 +227,60 @@ impl ShareRecipient {
         match &self.v2 {
             Some(v2) => share_item_key_v2(v2, ctx, key),
             None => share::share_item_key(&self.v1, ctx, key),
+        }
+    }
+
+    /// The v2 identity to seal to for every device of the account, or
+    /// `None` for v1: v2 needs the verified v2 identity **and**
+    /// `devices_read_v2`, that every active device reported a format
+    /// version of 2 or more (ADR 0057 §5). While one device still reads
+    /// only v1, it could not review what is sealed.
+    fn for_every_device(&self, devices_read_v2: bool) -> Option<&PublicIdentityV2> {
+        self.v2.as_ref().filter(|_| devices_read_v2)
+    }
+
+    /// The format version a proposal or a statement sealed to the account
+    /// is in: 2 only with a verified v2 identity and `devices_read_v2`.
+    pub fn version_for_every_device(&self, devices_read_v2: bool) -> u8 {
+        if self.for_every_device(devices_read_v2).is_some() {
+            FORMAT_VERSION_V2
+        } else {
+            crate::crypto::encoding::FORMAT_VERSION_V1
+        }
+    }
+
+    /// Seals a secret-request proposal (`0x25`) to the account: v2 (at most
+    /// 9280 bytes) with a verified v2 identity when `devices_read_v2`, v1
+    /// (at most 8192 bytes) otherwise. Both keep the 8142-byte plaintext
+    /// budget.
+    pub fn seal_secret_request(
+        &self,
+        devices_read_v2: bool,
+        account_id: AccountId,
+        agent: AgentId,
+        request: SecretRequestId,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        match self.for_every_device(devices_read_v2) {
+            Some(v2) => seal_secret_request_v2(v2, account_id, agent, request, plaintext),
+            None => agent::seal_secret_request(&self.v1, account_id, agent, request, plaintext),
+        }
+    }
+
+    /// Seals a Postgres statement (`0x29`) to the account, with the rule of
+    /// [`Self::seal_secret_request`]; both versions refuse a statement past
+    /// 64 KiB.
+    pub fn seal_pg_statement(
+        &self,
+        devices_read_v2: bool,
+        account_id: AccountId,
+        agent: AgentId,
+        item: ItemId,
+        statement: &PgStatement<'_>,
+    ) -> Result<Vec<u8>, CryptoError> {
+        match self.for_every_device(devices_read_v2) {
+            Some(v2) => seal_pg_statement_v2(v2, account_id, agent, item, statement),
+            None => pg::seal_pg_statement(&self.v1, account_id, agent, item, statement),
         }
     }
 }
@@ -322,6 +430,224 @@ mod tests {
             opener.project_key(&ctx, &short),
             Err(CryptoError::Malformed(_))
         ));
+    }
+
+    /// The account as an agent pins it, and its v2 identity as a device
+    /// published it.
+    fn account() -> (IdentityKeyPair, AccountId, Vec<u8>, Vec<u8>) {
+        let keys = IdentityKeyPair::generate();
+        let id = AccountId::generate();
+        let v2 = keys.v2();
+        let sig = sign_identity_v2(&keys, id.as_bytes(), v2.public()).expect("signs");
+        (keys, id, v2.public().encode(), sig.to_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_proposal_is_v2_only_with_a_verified_identity_and_every_device_on_v2() {
+        let (keys, account_id, v2, sig) = account();
+        let (agent_id, request) = (AgentId::generate(), SecretRequestId::generate());
+        let proposal = b"{\"v\":1,\"mode\":\"create\"}";
+        let verified = ShareRecipient::pinned(
+            keys.public().clone(),
+            account_id.as_bytes(),
+            Some(&v2),
+            Some(&sig),
+        )
+        .expect("verifies");
+        let unpublished =
+            ShareRecipient::pinned(keys.public().clone(), account_id.as_bytes(), None, None)
+                .expect("v1");
+        let v1_only_reader = IdentityKeyPair::generate();
+        for (recipient, devices_v2, version) in [
+            (&verified, false, 1u8),
+            (&unpublished, false, 1),
+            (&unpublished, true, 1),
+            (&verified, true, 2),
+        ] {
+            assert_eq!(recipient.version_for_every_device(devices_v2), version);
+            let blob = recipient
+                .seal_secret_request(devices_v2, account_id, agent_id, request, proposal)
+                .expect("seals");
+            assert_eq!(blob[0], version);
+            assert_eq!(blob[1], 0x25);
+            let overhead = if version == 2 { 1138 } else { 50 };
+            assert_eq!(blob.len(), overhead + proposal.len());
+            // Every updated reader opens it.
+            let opened = open_secret_request_any(&keys, account_id, agent_id, request, &blob)
+                .expect("opens");
+            assert_eq!(opened.as_slice(), proposal);
+            // A reader of v1 only is told to update, before any key is used.
+            if version == 2 {
+                assert_eq!(
+                    agent::open_secret_request(
+                        &v1_only_reader,
+                        account_id,
+                        agent_id,
+                        request,
+                        &blob
+                    )
+                    .err(),
+                    Some(CryptoError::UnsupportedVersion(2))
+                );
+            }
+        }
+        // The budgets: 8142 bytes of plaintext in both, and not one more.
+        let budget = agent::MAX_SECRET_REQUEST_BLOB_LEN - agent::SECRET_REQUEST_BLOB_OVERHEAD;
+        let largest = verified
+            .seal_secret_request(true, account_id, agent_id, request, &vec![b'x'; budget])
+            .expect("seals");
+        assert_eq!(largest.len(), 9280);
+        let largest_v1 = verified
+            .seal_secret_request(false, account_id, agent_id, request, &vec![b'x'; budget])
+            .expect("seals");
+        assert_eq!(largest_v1.len(), 8192);
+        for devices_v2 in [false, true] {
+            assert!(
+                verified
+                    .seal_secret_request(
+                        devices_v2,
+                        account_id,
+                        agent_id,
+                        request,
+                        &vec![b'x'; budget + 1]
+                    )
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn a_tampered_or_rebound_v2_proposal_or_statement_fails_closed() {
+        let (keys, account_id, v2, sig) = account();
+        let recipient = ShareRecipient::pinned(
+            keys.public().clone(),
+            account_id.as_bytes(),
+            Some(&v2),
+            Some(&sig),
+        )
+        .expect("verifies");
+        let (agent_id, request) = (AgentId::generate(), SecretRequestId::generate());
+        let blob = recipient
+            .seal_secret_request(true, account_id, agent_id, request, b"{}")
+            .expect("seals");
+        let mut changed = blob.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        let mut enc = blob.clone();
+        enc[10] ^= 1;
+        for (what, bytes, agent_id, request) in [
+            ("a changed tag", changed.as_slice(), agent_id, request),
+            ("a changed encapsulation", enc.as_slice(), agent_id, request),
+            (
+                "another agent",
+                blob.as_slice(),
+                AgentId::generate(),
+                request,
+            ),
+            (
+                "another request",
+                blob.as_slice(),
+                agent_id,
+                SecretRequestId::generate(),
+            ),
+        ] {
+            assert_eq!(
+                open_secret_request_any(&keys, account_id, agent_id, request, bytes).err(),
+                Some(CryptoError::Decryption),
+                "{what}"
+            );
+        }
+        assert_eq!(
+            open_secret_request_any(
+                &IdentityKeyPair::generate(),
+                account_id,
+                agent_id,
+                request,
+                &blob
+            )
+            .err(),
+            Some(CryptoError::Decryption)
+        );
+        for (version, expected) in [
+            (0u8, CryptoError::UnsupportedVersion(0)),
+            (3, CryptoError::UnsupportedVersion(3)),
+        ] {
+            let mut other = blob.clone();
+            other[0] = version;
+            assert_eq!(
+                open_secret_request_any(&keys, account_id, agent_id, request, &other).err(),
+                Some(expected)
+            );
+        }
+
+        let item = ItemId::generate();
+        let statement = PgStatement {
+            database: "app",
+            statement: b"DELETE FROM users WHERE id = $1",
+            param_formats: &[0],
+            params: &[Some(b"7")],
+        };
+        let sealed = recipient
+            .seal_pg_statement(true, account_id, agent_id, item, &statement)
+            .expect("seals");
+        assert_eq!(&sealed[..2], &[0x02, 0x29]);
+        assert_eq!(sealed.len(), 1138 + statement.sealed_len());
+        let opened =
+            open_pg_statement_any(&keys, account_id, agent_id, item, &sealed).expect("opens");
+        assert_eq!(opened.statement(), statement.statement);
+        let v1 = recipient
+            .seal_pg_statement(false, account_id, agent_id, item, &statement)
+            .expect("seals");
+        assert_eq!(&v1[..2], &[0x01, 0x29]);
+        assert_eq!(
+            open_pg_statement_any(&keys, account_id, agent_id, item, &v1)
+                .expect("opens")
+                .statement(),
+            statement.statement
+        );
+        assert_eq!(
+            pg::open_pg_statement(
+                &IdentityKeyPair::generate(),
+                account_id,
+                agent_id,
+                item,
+                &sealed
+            )
+            .err(),
+            Some(CryptoError::UnsupportedVersion(2))
+        );
+        let mut changed = sealed.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        assert_eq!(
+            open_pg_statement_any(&keys, account_id, agent_id, item, &changed).err(),
+            Some(CryptoError::Decryption)
+        );
+        assert_eq!(
+            open_pg_statement_any(&keys, account_id, agent_id, ItemId::generate(), &sealed).err(),
+            Some(CryptoError::Decryption)
+        );
+        let mut v3 = sealed.clone();
+        v3[0] = 3;
+        assert_eq!(
+            open_pg_statement_any(&keys, account_id, agent_id, item, &v3).err(),
+            Some(CryptoError::UnsupportedVersion(3))
+        );
+        // 64 KiB of plaintext at most, in both versions.
+        let big = vec![b'x'; pg::MAX_SEALED_PG_STATEMENT];
+        let too_big = PgStatement {
+            database: "app",
+            statement: &big,
+            param_formats: &[],
+            params: &[],
+        };
+        for devices_v2 in [false, true] {
+            assert!(
+                recipient
+                    .seal_pg_statement(devices_v2, account_id, agent_id, item, &too_big)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

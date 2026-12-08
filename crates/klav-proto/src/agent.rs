@@ -1834,6 +1834,30 @@ pub struct AgentFormats {
     /// (`PUT /v1/agent/identity-v2`). While it is `false`, the person's
     /// devices seal the agent's keys in v1.
     pub identity_v2: bool,
+    /// The account's v2 public identity (1250 bytes, spec §17.4), once a
+    /// device published it (ADR 0057 layer 08). The agent verifies it with
+    /// the account identity it pinned, never alone, before it seals a
+    /// proposal (`0x25`) or a statement (`0x29`) to it; one that does not
+    /// verify makes it refuse to seal at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_public_identity_v2: Option<Blob>,
+    /// Its `klav/v2/sig/identity` cross-signature by the account's v1
+    /// identity, with the account ID as the subject (64 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_public_identity_v2_signature: Option<Blob>,
+    /// The lowest format version among the account's active devices
+    /// ([`crate::auth::DEVICE_FORMAT_V1`] when absent). The agent seals in
+    /// v2 only when it is [`crate::auth::DEVICE_FORMAT_V2`] or more, so
+    /// every device can review what it sealed.
+    #[serde(default = "crate::auth::device_format_v1")]
+    pub oldest_device_format_version: u32,
+}
+
+impl AgentFormats {
+    /// Whether every active device of the account reads the v2 formats.
+    pub fn devices_read_v2(&self) -> bool {
+        self.oldest_device_format_version >= crate::auth::DEVICE_FORMAT_V2
+    }
 }
 
 /// The route an agent publishes its v2 identity at, with
@@ -2424,28 +2448,37 @@ pub fn sealed_kind_for(claims: &Claims) -> Option<u8> {
 pub const SEALED_TOO_LARGE: [u8; 2] = [0x01, 0x29];
 
 /// Whether `blob` has the shape of a sealed blob of `kind`, read without
-/// opening it: the version byte `0x01`, the kind, and a length within the
-/// kind's bounds. For `0x29`, a sealed statement
-/// (`klav_core::crypto::pg::PG_STATEMENT_BLOB_OVERHEAD` plus at most 64 KiB)
-/// or [`SEALED_TOO_LARGE`]. Every other kind is refused until its ADR adds
-/// it (`0x24` for ADR 0041, `0x27` for ADR 0049).
+/// opening it: the version byte, the kind, and a length within the kind's
+/// bounds for that version. For `0x29`, a sealed statement in v1
+/// (`klav_core::crypto::pg::PG_STATEMENT_BLOB_OVERHEAD`, 50 bytes, plus at
+/// most 64 KiB) or in v2 (ADR 0057 layer 08:
+/// `klav_core::crypto::v2::PG_STATEMENT_V2_OVERHEAD`, 1138 bytes, plus at
+/// most 64 KiB), or [`SEALED_TOO_LARGE`], which stays the bare v1 header
+/// whatever version the proxy seals in. Every other kind is refused until
+/// its ADR adds it (`0x24` for ADR 0041, `0x27` for ADR 0049).
 pub fn sealed_blob_ok(kind: u8, blob: &[u8]) -> bool {
-    use klav_core::crypto::encoding::{FORMAT_VERSION_V1, Kind};
+    use klav_core::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, Kind};
     use klav_core::crypto::pg::{MAX_SEALED_PG_STATEMENT, PG_STATEMENT_BLOB_OVERHEAD};
-    if blob.len() < 2 || blob[0] != FORMAT_VERSION_V1 || blob[1] != kind {
+    use klav_core::crypto::v2::PG_STATEMENT_V2_OVERHEAD;
+    if blob.len() < 2 || blob[1] != kind {
         return false;
     }
+    let overhead = match blob[0] {
+        FORMAT_VERSION_V1 => PG_STATEMENT_BLOB_OVERHEAD,
+        FORMAT_VERSION_V2 => PG_STATEMENT_V2_OVERHEAD,
+        _ => return false,
+    };
     if kind == Kind::PgStatement as u8 {
         return blob == SEALED_TOO_LARGE
-            || (PG_STATEMENT_BLOB_OVERHEAD < blob.len()
-                && blob.len() <= PG_STATEMENT_BLOB_OVERHEAD + MAX_SEALED_PG_STATEMENT);
+            || (overhead < blob.len() && blob.len() <= overhead + MAX_SEALED_PG_STATEMENT);
     }
     false
 }
 
 /// The longest body `PUT /v1/agent/approvals/{id}/sealed` takes, over every
-/// kind [`sealed_blob_ok`] knows.
-pub const MAX_SEALED_BLOB: usize = klav_core::crypto::pg::PG_STATEMENT_BLOB_OVERHEAD
+/// kind and version [`sealed_blob_ok`] knows: a v2 `0x29` with 64 KiB of
+/// plaintext (66 674 bytes).
+pub const MAX_SEALED_BLOB: usize = klav_core::crypto::v2::PG_STATEMENT_V2_OVERHEAD
     + klav_core::crypto::pg::MAX_SEALED_PG_STATEMENT;
 
 /// An approval request as stored.
@@ -2540,21 +2573,38 @@ mod tests {
             b.resize(n, 0);
             b
         };
+        // ADR 0057 layer 08: v2 has its own bounds.
+        let blob_v2 = |n: usize| {
+            let mut b = vec![0x02, 0x29];
+            b.resize(n, 0);
+            b
+        };
+        let v2_overhead = klav_core::crypto::v2::PG_STATEMENT_V2_OVERHEAD;
+        let v1_max = PG_STATEMENT_BLOB_OVERHEAD + MAX_SEALED_PG_STATEMENT;
         assert!(sealed_blob_ok(0x29, &SEALED_TOO_LARGE));
         assert!(sealed_blob_ok(0x29, &blob(PG_STATEMENT_BLOB_OVERHEAD + 1)));
-        assert!(sealed_blob_ok(0x29, &blob(MAX_SEALED_BLOB)));
-        assert_eq!(
-            MAX_SEALED_BLOB,
-            PG_STATEMENT_BLOB_OVERHEAD + MAX_SEALED_PG_STATEMENT
-        );
+        assert!(sealed_blob_ok(0x29, &blob(v1_max)));
+        assert!(sealed_blob_ok(0x29, &blob_v2(v2_overhead + 1)));
+        assert!(sealed_blob_ok(0x29, &blob_v2(MAX_SEALED_BLOB)));
+        assert_eq!(MAX_SEALED_BLOB, 66_674);
+        assert_eq!(MAX_SEALED_BLOB, v2_overhead + MAX_SEALED_PG_STATEMENT);
+        let mut v3 = blob_v2(2000);
+        v3[0] = 0x03;
+        let mut v0 = blob(100);
+        v0[0] = 0x00;
         for wrong in [
             Vec::new(),
             vec![0x01],
             blob(3),
             blob(PG_STATEMENT_BLOB_OVERHEAD),
-            blob(MAX_SEALED_BLOB + 1),
+            blob(v1_max + 1),
+            blob_v2(v2_overhead),
+            blob_v2(100),
+            blob_v2(MAX_SEALED_BLOB + 1),
             vec![0x02, 0x29],
             vec![0x01, 0x24],
+            v3,
+            v0,
         ] {
             assert!(!sealed_blob_ok(0x29, &wrong), "{} bytes", wrong.len());
         }
