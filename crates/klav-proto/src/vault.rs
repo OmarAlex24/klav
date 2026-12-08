@@ -50,6 +50,34 @@ pub struct CreateVault {
     /// `klav/v1/sig/vault-key`, spec §8.3). Required: without it the server
     /// answers 400.
     pub shared_key_signature: Blob,
+    /// The owner's symmetric wrap of the same vault key, beside the `0x20`
+    /// (ADR 0057 stage A, spec §5.3). Clients send it only to a server that
+    /// answers `GET /v1/sync` with [`crate::sync::AccountFormats`]: an
+    /// older one refuses the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_wrap: Option<OwnerWrap>,
+}
+
+/// The owner's symmetric vault-key wrap (`kind = 0x09`, ADR 0057 §2 and
+/// stage A, spec §5.3) with its generation and the owner's signature, kept
+/// beside the `0x20` `shared_key` while devices that only read `0x20` may
+/// still be in use. Also the body of `PUT /v1/vaults/{vault_id}/owner-wrap`.
+///
+/// The server accepts one only from the owner, with a 74-byte `0x01 ‖
+/// 0x09` blob, `generation ≥ 1` and a signature that verifies with the
+/// account identity; once stored it is never removed, and anything but the
+/// same wrap again is `409`. Clients verify it themselves (never on first
+/// use) and refuse a vault whose wrap goes back to a lower generation or
+/// disappears.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerWrap {
+    /// The `0x09` blob (74 bytes).
+    pub wrapped_key: Blob,
+    /// Its generation, bound into its AAD and its signature (`≥ 1`).
+    pub generation: u32,
+    /// The owner's signature, `klav/v2/sig/vault-key` (64 bytes, spec §8.3).
+    pub signature: Blob,
 }
 
 /// `PUT /v1/vaults/{vault_id}/signature`: the owner signs the vault key of a
@@ -96,10 +124,15 @@ pub struct Vault {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_key_signature: Option<Blob>,
     /// The generation of a `0x09` `shared_key` (ADR 0057 §2), which its
-    /// AAD and its signature bind. No server sends it yet (stage A, layer
-    /// 06); clients already read it.
+    /// AAD and its signature bind: the layout once stage B removes the
+    /// `0x20`. No server sends it yet; clients already read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_key_generation: Option<u32>,
+    /// The owner's `0x09` wrap beside a `0x20` `shared_key` (ADR 0057 stage
+    /// A): devices that read it use it; devices that do not still open the
+    /// `0x20`. Only on the owner's own vaults, once a device wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_wrap: Option<OwnerWrap>,
     /// Creation time (Unix milliseconds).
     pub created_at: i64,
     /// Last change of the metadata (Unix milliseconds).

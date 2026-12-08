@@ -1,16 +1,21 @@
-//! Devices of the account: list, revoke, and the push token of the
-//! current device (ADR 0018 §5).
+//! Devices of the account: list, revoke, the push token of the current
+//! device (ADR 0018 §5), and the coarse format version each device reports
+//! (ADR 0057 §5).
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use klav_core::ids::DeviceId;
-use klav_proto::auth::{Device, DeviceKind, DeviceList, PushRegistration};
+use klav_proto::auth::{
+    DEVICE_FORMAT_V1, DEVICE_FORMAT_V2, Device, DeviceFormat, DeviceKind, DeviceList,
+    MAX_DEVICE_FORMAT_VERSION, PushRegistration,
+};
+use klav_proto::sync::AccountFormats;
 use sqlx::Row;
 
 use crate::db::now_ms;
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::session::{Auth, parse_id};
 use crate::state::AppState;
 
@@ -22,6 +27,70 @@ pub(super) fn router() -> Router<AppState> {
             "/v1/devices/current/push",
             put(register_push).delete(unregister_push),
         )
+        .route("/v1/devices/current/format", put(report_format))
+}
+
+/// `PUT /v1/devices/current/format`: the coarse format version the calling
+/// device reads (ADR 0057 §5). Only the device itself reports it, and a
+/// device that never does stays at 1. It may go down as well as up (an
+/// older build reinstalled reports less). Informational: stage B reads it,
+/// nothing here starts stage B.
+async fn report_format(
+    State(state): State<AppState>,
+    auth: Auth,
+    ApiJson(req): ApiJson<DeviceFormat>,
+) -> ApiResult<StatusCode> {
+    if !(DEVICE_FORMAT_V1..=MAX_DEVICE_FORMAT_VERSION).contains(&req.format_version) {
+        return Err(ApiError::BadRequest(format!(
+            "format_version must be between {DEVICE_FORMAT_V1} and {MAX_DEVICE_FORMAT_VERSION}"
+        )));
+    }
+    sqlx::query("UPDATE devices SET format_version = $1 WHERE id = $2 AND account_id = $3")
+        .bind(i64::from(req.format_version))
+        .bind(auth.device_id.to_string())
+        .bind(auth.account_id.to_string())
+        .execute(&state.db().pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A stored format version as the wire carries it.
+fn format_version(stored: i64) -> u32 {
+    u32::try_from(stored).unwrap_or(DEVICE_FORMAT_V1)
+}
+
+/// Where the account stands on ADR 0057's formats (§5), for `GET /v1/sync`:
+/// the calling device's version, the oldest among the active devices, how
+/// many active devices are below 2, and the v2 identity once published.
+pub(crate) async fn account_formats(state: &AppState, auth: &Auth) -> ApiResult<AccountFormats> {
+    let pool = &state.db().pool;
+    let rows = sqlx::query(
+        "SELECT id, format_version FROM devices WHERE account_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(auth.account_id.to_string())
+    .fetch_all(pool)
+    .await?;
+    let mut device_format_version = DEVICE_FORMAT_V1;
+    let mut oldest: Option<u32> = None;
+    let mut devices_to_update = 0u32;
+    for row in &rows {
+        let version = format_version(row.try_get("format_version")?);
+        if row.try_get::<String, _>("id")? == auth.device_id.to_string() {
+            device_format_version = version;
+        }
+        oldest = Some(oldest.map_or(version, |o| o.min(version)));
+        if version < DEVICE_FORMAT_V2 {
+            devices_to_update = devices_to_update.saturating_add(1);
+        }
+    }
+    let identity = crate::routes::account::identity_v2(state, auth.account_id).await?;
+    Ok(AccountFormats {
+        device_format_version,
+        oldest_device_format_version: oldest.unwrap_or(device_format_version),
+        devices_to_update,
+        public_identity_v2: identity.as_ref().map(|(v2, _)| v2.clone()),
+        public_identity_v2_signature: identity.map(|(_, sig)| sig),
+    })
 }
 
 /// `PUT /v1/devices/current/push`: where to send this device's approval
@@ -96,7 +165,7 @@ pub(crate) async fn forget_push(state: &AppState, device_id: &str) -> ApiResult<
 async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<DeviceList>> {
     let rows = sqlx::query(
         "SELECT id, name, kind, created_at, last_seen_at, revoked_at, added_from_device_id, \
-         added_from_device_name FROM devices \
+         added_from_device_name, format_version FROM devices \
          WHERE account_id = $1 ORDER BY created_at DESC, id",
     )
     .bind(auth.account_id.to_string())
@@ -120,10 +189,19 @@ async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Devic
                     .map(|text| parse_id(&text))
                     .transpose()?,
                 added_from_device_name: row.try_get("added_from_device_name")?,
+                format_version: format_version(row.try_get("format_version")?),
             })
         })
         .collect::<ApiResult<Vec<_>>>()?;
-    Ok(Json(DeviceList { devices }))
+    let oldest_format_version = devices
+        .iter()
+        .filter(|d| d.revoked_at.is_none())
+        .map(|d| d.format_version)
+        .min();
+    Ok(Json(DeviceList {
+        devices,
+        oldest_format_version,
+    }))
 }
 
 /// Revokes a device and all its sessions at once. Revoking the current

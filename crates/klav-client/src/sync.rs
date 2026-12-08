@@ -82,6 +82,10 @@ pub struct SyncReport {
     /// signed now (once per device, ADR 0030 §1).
     #[serde(default)]
     pub vaults_signed: usize,
+    /// Vaults of this account whose owner wrap (`0x09`) this device wrote
+    /// beside their `0x20` now (ADR 0057 stage A).
+    #[serde(default)]
+    pub owner_wraps_written: usize,
 }
 
 /// Checks the shape of `GET /v1/sync` on its own, before anything is
@@ -360,6 +364,7 @@ mod tests {
             shared_key: Blob::new(vec![2]),
             shared_key_signature: None,
             shared_key_generation: None,
+            owner_wrap: None,
             created_at: 0,
             updated_at: 0,
             deleted_at: None,
@@ -408,6 +413,7 @@ mod tests {
             agent_pauses: vec![],
             deletion: None,
             sandbox_state: vec![],
+            formats: None,
         }
     }
 
@@ -532,6 +538,7 @@ mod tests {
             agent_pauses: vec![],
             deletion: None,
             sandbox_state: vec![],
+            formats: None,
         };
         assert_eq!(mark_unlisted(&mut cache, &none), 1);
         assert_eq!(mark_unlisted(&mut cache, &none), 0, "counted once");
@@ -609,6 +616,7 @@ mod tests {
             agent_pauses: vec![],
             deletion: None,
             sandbox_state: vec![],
+            formats: None,
         };
         assert!(check_listing(&cache, &many).is_err());
     }
@@ -624,6 +632,7 @@ mod tests {
                     agent_pauses: vec![],
                     deletion: None,
                     sandbox_state: vec![],
+                    formats: None,
                 }
             ),
             1

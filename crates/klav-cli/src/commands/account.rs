@@ -539,6 +539,13 @@ pub(crate) async fn sync_cmd(ctx: &mut Ctx, args: &crate::cli::SyncArgs) -> CliR
             report.vaults_signed
         ));
     }
+    if report.owner_wraps_written > 0 {
+        output::info(&format!(
+            "Added the post-quantum owner key wrap to {} vault(s); devices not updated yet still \
+             open them as before.",
+            report.owner_wraps_written
+        ));
+    }
     Ok(())
 }
 

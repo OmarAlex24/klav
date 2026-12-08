@@ -11,8 +11,8 @@ use klav_core::crypto::{share, wrap};
 use klav_core::ids::{AccountId, ProjectId, VaultId};
 use klav_proto::Blob;
 use klav_proto::vault::{
-    CreateProject, CreateVault, Member, MemberList, MemberType, Project, ProjectList, Role,
-    SignVaultKey, UpdateProject, UpdateVault, Vault, VaultList,
+    CreateProject, CreateVault, Member, MemberList, MemberType, OwnerWrap, Project, ProjectList,
+    Role, SignVaultKey, UpdateProject, UpdateVault, Vault, VaultList,
 };
 use sqlx::Row;
 use sqlx::any::AnyRow;
@@ -37,6 +37,7 @@ pub(super) fn router() -> Router<AppState> {
         )
         .route("/v1/vaults/{vault_id}/restore", post(restore_vault))
         .route("/v1/vaults/{vault_id}/signature", put(sign_vault))
+        .route("/v1/vaults/{vault_id}/owner-wrap", put(put_owner_wrap))
         .route("/v1/vaults/{vault_id}/members", get(list_members))
         .route(
             "/v1/vaults/{vault_id}/projects",
@@ -49,7 +50,8 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 const VAULT_COLUMNS: &str = "v.id, v.owner_account_id, v.revision, v.version, v.meta, \
-     v.created_at, v.updated_at, v.deleted_at, m.role, m.shared_key, m.shared_key_signature";
+     v.created_at, v.updated_at, v.deleted_at, m.role, m.shared_key, m.shared_key_signature, \
+     m.owner_wrap, m.owner_wrap_generation, m.owner_wrap_signature";
 
 fn vault_from_row(row: &AnyRow) -> ApiResult<Vault> {
     Ok(Vault {
@@ -63,14 +65,76 @@ fn vault_from_row(row: &AnyRow) -> ApiResult<Vault> {
         shared_key_signature: row
             .try_get::<Option<Vec<u8>>, _>("shared_key_signature")?
             .map(Blob::new),
-        // The owner wraps of ADR 0057 (`0x09`) are stored from stage A on
-        // (layer 06); until then every key is a `0x20`.
+        // Stage A (ADR 0057 §5) keeps `shared_key` a `0x20` and the owner's
+        // `0x09` beside it; a `0x09` `shared_key` is stage B's layout.
         shared_key_generation: None,
+        owner_wrap: owner_wrap_from_row(row)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         deleted_at: row.try_get("deleted_at")?,
     })
 }
+
+/// The owner wrap stored beside the `0x20`: all three columns, or none.
+fn owner_wrap_from_row(row: &AnyRow) -> ApiResult<Option<OwnerWrap>> {
+    let wrapped: Option<Vec<u8>> = row.try_get("owner_wrap")?;
+    let generation: Option<i64> = row.try_get("owner_wrap_generation")?;
+    let signature: Option<Vec<u8>> = row.try_get("owner_wrap_signature")?;
+    match (wrapped, generation, signature) {
+        (None, None, None) => Ok(None),
+        (Some(wrapped), Some(generation), Some(signature)) => Ok(Some(OwnerWrap {
+            wrapped_key: Blob::new(wrapped),
+            generation: u32::try_from(generation)
+                .map_err(|_| ApiError::Internal("owner wrap generation out of range".into()))?,
+            signature: Blob::new(signature),
+        })),
+        _ => Err(ApiError::Internal("incomplete owner wrap".into())),
+    }
+}
+
+/// Checks an owner wrap (ADR 0057 §2, stage A) from the owner of `vault`:
+/// a 74-byte `0x01 ‖ 0x09`, at [`STAGE_A_GENERATION`], and a 64-byte
+/// `klav/v2/sig/vault-key` signature that verifies with the account
+/// identity at that generation. Clients verify it themselves; this keeps a
+/// blob no device of the account could use out of the database.
+async fn check_owner_wrap(
+    state: &AppState,
+    account: AccountId,
+    vault: VaultId,
+    wrap: &OwnerWrap,
+) -> ApiResult<()> {
+    validate::exact(
+        &wrap.wrapped_key,
+        Kind::VaultKeyWrap,
+        wrap::VAULT_KEY_WRAP_LEN,
+        "owner_wrap.wrapped_key",
+    )?;
+    if wrap.generation != STAGE_A_GENERATION {
+        return Err(ApiError::bad_request(format!(
+            "owner_wrap.generation: must be {STAGE_A_GENERATION} in stage A"
+        )));
+    }
+    let bytes: [u8; SIGNATURE_LEN] = wrap
+        .signature
+        .as_bytes()
+        .try_into()
+        .map_err(|_| ApiError::bad_request("owner_wrap.signature: expected 64 bytes"))?;
+    wrap::verify_owner_vault_key(
+        &account_identity(state, account).await?,
+        &VaultContext { account, vault },
+        wrap.generation,
+        wrap.wrapped_key.as_bytes(),
+        &Signature::from_bytes(bytes),
+    )
+    .map_err(|_| ApiError::bad_request("owner_wrap.signature does not verify"))
+}
+
+/// The only generation an owner wrap stored beside a `0x20` may have
+/// (stage A's dual write, ADR 0057 §5): the same key as the `0x20`, never
+/// rotated. Stage B's rotations (layer 11) take it up from there under a
+/// compare-and-swap; a first wrap stored higher (`u32::MAX`) would leave
+/// them no room.
+const STAGE_A_GENERATION: u32 = 1;
 
 /// The vault as seen by `auth` (deleted vaults included).
 pub(crate) async fn fetch_vault(
@@ -132,6 +196,9 @@ async fn create_vault(
         &req.shared_key_signature,
     )
     .await?;
+    if let Some(wrap) = &req.owner_wrap {
+        check_owner_wrap(&state, auth.account_id, req.id, wrap).await?;
+    }
     let now = now_ms();
     let mut tx = state.db().pool.begin().await?;
     // The account's lock first (ADR 0048 §3.2), as every write that can
@@ -163,10 +230,12 @@ async fn create_vault(
     if inserted.rows_affected() == 0 {
         return Err(ApiError::conflict("vault ID already exists"));
     }
+    let wrap = req.owner_wrap;
     sqlx::query(
         "INSERT INTO vault_members (vault_id, member_type, member_id, role, shared_key, \
-         shared_key_signature, revision, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8)",
+         shared_key_signature, owner_wrap, owner_wrap_generation, owner_wrap_signature, \
+         revision, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11)",
     )
     .bind(req.id.to_string())
     .bind(MEMBER_ACCOUNT)
@@ -174,6 +243,9 @@ async fn create_vault(
     .bind(role_to_db(Role::Owner))
     .bind(req.shared_key.into_bytes())
     .bind(req.shared_key_signature.into_bytes())
+    .bind(wrap.as_ref().map(|w| w.wrapped_key.as_bytes().to_vec()))
+    .bind(wrap.as_ref().map(|w| i64::from(w.generation)))
+    .bind(wrap.as_ref().map(|w| w.signature.as_bytes().to_vec()))
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
@@ -278,6 +350,75 @@ async fn sign_vault(
     }
     tx.commit().await?;
     state.notify(vault_id, to_u64(revision));
+    fetch_vault(&state, &auth, vault_id).await.map(Json)
+}
+
+/// `PUT /v1/vaults/{vault_id}/owner-wrap` (ADR 0057 stage A): the owner
+/// stores its `0x09` wrap of the vault key beside the `0x20`, which stays
+/// for the devices that only read `0x20`. Checked as [`check_owner_wrap`].
+///
+/// One per vault in stage A, at [`STAGE_A_GENERATION`]: sending the stored
+/// one again is a no-op, and any other is `409`. Nothing removes it,
+/// so the server never takes a vault back to `0x20` only; rotating the key
+/// under a compare-and-swap of the generation is stage B's (layer 11).
+/// Storing it bumps the vault revision, so other devices see it in their
+/// next `changes`. Deleted vaults take one too.
+async fn put_owner_wrap(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(vault_id): Path<String>,
+    ApiJson(req): ApiJson<OwnerWrap>,
+) -> ApiResult<Json<Vault>> {
+    let vault_id: VaultId = path_id(&vault_id)?;
+    require_owner(&state, vault_id, auth.account_id).await?;
+    let current = fetch_vault(&state, &auth, vault_id).await?;
+    if current.owner_account_id != auth.account_id {
+        return Err(ApiError::Forbidden);
+    }
+    check_owner_wrap(&state, auth.account_id, vault_id, &req).await?;
+    let refuse = || ApiError::conflict("the vault already has another key wrap");
+    match &current.owner_wrap {
+        Some(stored) if *stored == req => return Ok(Json(current)),
+        Some(_) => return Err(refuse()),
+        None => {}
+    }
+    let mut tx = state.db().pool.begin().await?;
+    let revision: i64 = sqlx::query_scalar(
+        "UPDATE vaults SET revision = revision + 1, meta_revision = revision + 1 \
+         WHERE id = $1 RETURNING revision",
+    )
+    .bind(vault_id.to_string())
+    .fetch_one(&mut *tx)
+    .await?;
+    let updated = sqlx::query(
+        "UPDATE vault_members SET owner_wrap = $1, owner_wrap_generation = $2, \
+         owner_wrap_signature = $3, revision = $4, updated_at = $5 \
+         WHERE vault_id = $6 AND member_type = $7 AND member_id = $8 \
+         AND owner_wrap IS NULL AND revoked_at IS NULL",
+    )
+    .bind(req.wrapped_key.as_bytes().to_vec())
+    .bind(i64::from(req.generation))
+    .bind(req.signature.as_bytes().to_vec())
+    .bind(revision)
+    .bind(now_ms())
+    .bind(vault_id.to_string())
+    .bind(MEMBER_ACCOUNT)
+    .bind(auth.account_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        // Another device stored one meanwhile: the same wrap is fine.
+        drop(tx);
+        let now = fetch_vault(&state, &auth, vault_id).await?;
+        return match &now.owner_wrap {
+            Some(stored) if *stored == req => Ok(Json(now)),
+            Some(_) => Err(refuse()),
+            None => Err(ApiError::conflict("the vault key wrap could not be stored")),
+        };
+    }
+    tx.commit().await?;
+    state.notify(vault_id, to_u64(revision));
+    tracing::info!(account = %auth.account_id, vault = %vault_id, "owner key wrap stored");
     fetch_vault(&state, &auth, vault_id).await.map(Json)
 }
 

@@ -281,6 +281,20 @@ async fn an_unsigned_vault_is_signed_once_and_a_signed_one_never_loses_it() {
     assert_eq!(a.revisions(), before);
     assert_eq!(a.list_items(&ItemFilter::default()).unwrap().len(), 1);
 
+    // A vault from before the signature never had an owner wrap either:
+    // stage A only wraps a signed `0x20`, and no device signs an unsigned
+    // one beside a wrap (T335).
+    with_db(&mut server, |pool| async move {
+        exec(
+            &pool,
+            "UPDATE vault_members SET owner_wrap = NULL, owner_wrap_generation = NULL, \
+             owner_wrap_signature = NULL WHERE vault_id = $1",
+            &[&vault.to_string()],
+        )
+        .await;
+    })
+    .await;
+
     // A new device signs it, once, and says so.
     let mut b = new_device(&server, &dir, "phone", email, &secret).await;
     assert!(mentions(&b, "new to this device"), "{:?}", b.warnings());

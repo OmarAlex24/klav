@@ -171,6 +171,14 @@ that aren't the system's. So:
   `ITSAppUsesNonExemptEncryption` then becomes `true`, next to
   `ITSEncryptionExportComplianceCode`.]
 
+**Review before the next build (ADR 0057).** From layers 05–06 on, the app
+links `klav-core`'s hybrid X-Wing (ML-KEM-768 with X25519, through `hpke`) and
+`sync()` in `klav-ffi` publishes the account's v2 identity. Before submitting
+a new iOS or macOS build, review `ITSAppUsesNonExemptEncryption` and the
+questionnaire answer above. ML-KEM is a standard (NIST FIPS 203) that isn't
+the system's, so the second row should still apply, but this wasn't
+verified.
+
 [CHECK: what the United States requires. Apple says it is the developer's
 responsibility to find out whether a formal classification (*CCATS*) is
 needed; with standard algorithms and published code, it usually isn't, but

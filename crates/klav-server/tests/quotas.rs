@@ -41,6 +41,7 @@ async fn try_create_vault(server: &TestServer, session: &Session) -> reqwest::Re
             meta: Blob::new(random::array::<48>().to_vec()),
             shared_key: Blob::new(shared),
             shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
+            owner_wrap: None,
         })
         .send()
         .await

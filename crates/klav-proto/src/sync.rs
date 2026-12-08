@@ -49,6 +49,33 @@ pub struct SyncState {
     /// servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sandbox_state: Vec<crate::sandbox::SandboxState>,
+    /// Where the account stands on ADR 0057's formats (stage A). Absent on
+    /// older servers, which a client then never sends an owner wrap, a
+    /// format report or a v2 identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formats: Option<AccountFormats>,
+}
+
+/// The account's readiness for ADR 0057's cutover (§5), in `GET /v1/sync`.
+/// Informational: nothing here starts stage B, which only the person can.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountFormats {
+    /// The coarse format version the server holds for the calling device
+    /// (`PUT /v1/devices/current/format`).
+    pub device_format_version: u32,
+    /// The lowest one among the account's active devices: stage B needs
+    /// [`crate::auth::DEVICE_FORMAT_V2`].
+    pub oldest_device_format_version: u32,
+    /// How many active devices are below [`crate::auth::DEVICE_FORMAT_V2`]:
+    /// the ones that still have to update Klav.
+    pub devices_to_update: u32,
+    /// The account's v2 public identity, once a device published it (as in
+    /// `GET /v1/account`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_identity_v2: Option<Blob>,
+    /// Its cross-signature by the v1 identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_identity_v2_signature: Option<Blob>,
 }
 
 /// Query of `GET /v1/vaults/{vault_id}/changes`.

@@ -257,6 +257,26 @@ coinciden (T9). `GET /v1/account` devuelve lo mismo a una sesión activa y,
 si la persona pidió borrar la cuenta, `deletion` (§2.4). Un cliente anterior
 lo ignora.
 
+**Identidad v2 de la cuenta** (ADR [0057](decisiones/0057-post-quantum-cryptography.md)
+§3.3, etapa A). `GET /v1/account` trae además `public_identity_v2` (`kind =
+0x05` en versión 2, 1250 bytes, §17.4 de la especificación) y
+`public_identity_v2_signature` (la firma cruzada `klav/v2/sig/identity` de la
+identidad v1, 64 bytes, §17.5) cuando un dispositivo ya la publicó; si no, no
+vienen. Cada dispositivo deriva la misma identidad v2 de las llaves privadas
+de la cuenta, así que el primero actualizado la publica:
+
+- `PUT /v1/account/identity-v2` `{ "public_identity_v2", "signature" }` →
+  `204`. `400` si no decodifica (otra versión, otro tipo, otra longitud, una
+  llave Ed25519 inválida), si la mitad X-Wing no sirve para encapsular (la
+  mitad ML-KEM no pasa la comprobación de módulo o la X25519 es de orden
+  pequeño), si la firma no tiene 64 bytes o si no verifica con la identidad v1
+  guardada y el `account_id` como sujeto. Publicar la misma otra vez no hace
+  nada; otra distinta, con una ya guardada, es `409`: la identidad de la
+  cuenta no cambia.
+- El servidor no decide nada con ella: cada cliente la verifica con la
+  identidad v1 que tiene sellada, nunca con una que le dé el servidor, y no
+  usa una que no verifique o que no sea exactamente la que él deriva.
+
 ### 2.4 Borrar la cuenta
 
 La persona borra su cuenta desde la app de iPhone, la de Mac o la CLI (ADR
@@ -368,7 +388,23 @@ abierto, se puede crear con él otra cuenta, sin nada de la anterior.
 
 Dispositivos:
 
-- `GET /v1/devices` → `{ "devices": [ { "id", "name", "kind", "created_at", "last_seen_at", "revoked_at"?, "current", "added_from_device_id"?, "added_from_device_name"? } ] }`. Los dos campos `added_from_*` solo aparecen en un dispositivo añadido con un QR (§3.1) y nombran al dispositivo que lo aprobó; el nombre es una copia de entonces, no se reescribe si después se renombra.
+- `GET /v1/devices` → `{ "devices": [ { "id", "name", "kind", "created_at", "last_seen_at", "revoked_at"?, "current", "added_from_device_id"?, "added_from_device_name"?, "format_version" } ], "oldest_format_version"? }`. Los dos campos `added_from_*` solo aparecen en un dispositivo añadido con un QR (§3.1) y nombran al dispositivo que lo aprobó; el nombre es una copia de entonces, no se reescribe si después se renombra. `format_version` y `oldest_format_version` son los de la versión de formato de abajo; un cliente que lee la respuesta de un servidor anterior toma `format_version = 1` y no tiene `oldest_format_version`.
+- `PUT /v1/devices/current/format` `{ "format_version" }` → `204`: la
+  **versión de formato** del dispositivo que llama (ADR
+  [0057](decisiones/0057-post-quantum-cryptography.md) §5, etapa A), de `1` a
+  `255` (`400` fuera de ese rango). Es una versión gruesa, no la de la app:
+  `1` es un dispositivo que solo lee los formatos v1; `2`, uno que lee todos los
+  formatos v2 y la envoltura del dueño (`0x09`), es decir, listo para la etapa
+  B. **`2` no inicia la etapa B**: el corte lo empieza solo la persona, con
+  presencia, cuando todos los dispositivos activos están en `2` (capa 11).
+  Ningún cliente reporta `2` antes de leer todos los formatos v2: uno de la
+  capa 06 lee el `0x09` pero ningún sobre HPKE v2 (llegan con las capas
+  07–10) y se queda en `1`, así que lo reporta solo si el servidor tiene otra.
+  Solo la reporta el propio dispositivo, y un dispositivo que nunca la reporta
+  se queda en `1`: el servidor nunca la deduce del silencio. Puede bajar (una
+  versión anterior de Klav reinstalada reporta menos). Los dispositivos
+  revocados no cuentan. `oldest_format_version` es la más baja entre los
+  activos, y `/v1/sync` la resume (§5.2).
 - `DELETE /v1/devices/{device_id}` → `204`. Revoca el dispositivo y todas sus
   sesiones. Sus flujos SSE se cierran en menos de 30 s. También borra su token
   de *push*.
@@ -497,26 +533,71 @@ proyecto.
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /v1/vaults` | — | `{ "vaults": [Vault] }` (sin las borradas; esas aparecen en `/v1/sync`) |
-| `POST /v1/vaults` | `{ "id", "meta", "shared_key", "shared_key_signature" }` | `201 Vault`; `400` sin firma o si no verifica |
+| `POST /v1/vaults` | `{ "id", "meta", "shared_key", "shared_key_signature", "owner_wrap"? }` | `201 Vault`; `400` sin firma, si no verifica o si `owner_wrap` no es válida |
 | `GET /v1/vaults/{id}` | — | `Vault` |
 | `PUT /v1/vaults/{id}` | `{ "version", "meta" }` | `Vault` (solo el dueño) |
 | `DELETE /v1/vaults/{id}` | — | `204` (solo el dueño; se puede restaurar durante `trash_days`) |
 | `POST /v1/vaults/{id}/restore` | — | `Vault` (solo el dueño); `404` si ya se purgó |
 | `PUT /v1/vaults/{id}/signature` | `{ "shared_key_signature" }` | `Vault` (solo el dueño): firma una bóveda anterior a la firma; `409` si ya tiene otra |
+| `PUT /v1/vaults/{id}/owner-wrap` | `OwnerWrap` | `Vault` (solo el dueño): guarda la envoltura del dueño junto al `0x20` (etapa A); `400` si no es válida, `409` si ya tiene otra |
 | `GET /v1/vaults/{id}/members` | — | `{ "members": [Member] }` |
 
 `Vault` = `{ id, owner_account_id, role, revision, version, meta, shared_key,
-shared_key_signature?, shared_key_generation?, created_at, updated_at,
-deleted_at? }`. `shared_key` es la copia del que pregunta: la llave de bóveda
-sellada con HPKE para su identidad, con contexto `(owner_account_id,
+shared_key_signature?, shared_key_generation?, owner_wrap?, created_at,
+updated_at, deleted_at? }`. `shared_key` es la copia del que pregunta: la llave
+de bóveda sellada con HPKE para su identidad, con contexto `(owner_account_id,
 vault_id)`.
 
 `shared_key_generation` (ADR [0057](decisiones/0057-post-quantum-cryptography.md)
 §2) es la generación de un `shared_key` que sea la envoltura simétrica del
 dueño (`kind = 0x09`, §5.3 de la especificación), la que atan su AAD y su
-firma. Ningún servidor lo manda todavía, ni guarda un `0x09`: llega con la
-etapa A (capa 06). Los clientes ya lo leen: no usan un `0x09` sin él, y rechazan un
-`0x20` que lo traiga.
+firma: la forma de la etapa B, cuando el `0x20` desaparece (capa 11). Ningún
+servidor lo manda todavía. Los clientes ya lo leen: no usan un `0x09` sin él,
+y rechazan un `0x20` que lo traiga.
+
+**Etapa A: la envoltura del dueño junto al `0x20`** (ADR 0057 §5, capa 06).
+`owner_wrap` = `OwnerWrap` = `{ "wrapped_key", "generation", "signature" }`:
+el `0x09` de la misma llave de bóveda (74 bytes, `0x01 ‖ 0x09`), su
+generación (`1` en la etapa A) y la firma `klav/v2/sig/vault-key`
+de la cuenta dueña sobre él en esa generación (64 bytes, §8.3 de la
+especificación). Solo aparece en las bóvedas de la cuenta que la tienen. El
+`shared_key` sigue siendo el `0x20` (con su `shared_key_signature`), para los
+dispositivos que todavía no leen `0x09`; uno anterior ignora el campo.
+
+- Se guarda al crear la bóveda (`owner_wrap` en `POST /v1/vaults`) o después
+  con `PUT /v1/vaults/{id}/owner-wrap`. El servidor la acepta solo del dueño,
+  con 74 bytes que empiecen por `0x01 ‖ 0x09`, la generación `1` y una firma
+  de 64 bytes que verifique con la identidad de la cuenta en esa generación
+  (`400` si no, también para una generación `2` o `4294967295` bien firmada:
+  una primera envoltura en lo más alto dejaría sin sitio las rotaciones de la
+  etapa B). Un `POST /v1/vaults` con `owner_wrap` a un servidor anterior
+  da `400` (campo desconocido): los clientes solo la mandan a un servidor que
+  trae `formats` en `/v1/sync` (§5.2).
+- Una por bóveda en la etapa A: mandar la misma otra vez no hace nada, y
+  cualquier otra es `409`. Ninguna ruta la
+  quita: el servidor no devuelve una bóveda al `0x20` solo. Rotar la llave con
+  una comparación atómica de la generación es de la etapa B (capa 11).
+  Guardarla sube la revisión de la bóveda, así que los demás dispositivos la
+  reciben en su siguiente `changes`. Firmar el `0x20` (`/signature`) o
+  renombrar la bóveda no la tocan.
+- **Lo que hace un cliente actualizado** (ADR 0057 §5): con un servidor que
+  trae `formats`, crea cada bóveda con las dos; y en cada sincronización
+  escribe la de generación `1` para cada bóveda de su cuenta cuyo único
+  `shared_key` es un `0x20` firmado por la cuenta (una sin firmar espera a la
+  pasada de firma), sin tocar ni rotar el `0x20`. Cuando una bóveda trae
+  `owner_wrap`, la abre con ella y no con el `0x20`, la verifica sin TOFU y
+  guarda la generación en `vault-keys.bin` (§12.2 de la especificación). Desde
+  entonces, la misma bóveda sin `owner_wrap` (el `0x20` solo) o con una
+  generación menor hace fallar la sincronización como *rollback* (T7, T330);
+  una cuya firma no verifica se rechaza y el dispositivo se queda con su copia.
+  El `0x20` de al lado sigue las reglas de la firma de arriba: una firma que no
+  verifica, o que el servidor quita después de que el dispositivo la vio, hace
+  rechazar el cambio. Un `0x20` sin firma junto a `owner_wrap` no lo escribe
+  ningún cliente honesto (la envoltura solo se escribe junto a un `0x20`
+  firmado, `POST /v1/vaults` exige la firma y ninguna ruta la quita): el
+  dispositivo abre la bóveda con la envoltura, avisa y **nunca lo firma**, para
+  no darles a los dispositivos anteriores, con la firma de la cuenta, una llave
+  que pudo elegir el servidor (T335).
 
 `shared_key_signature` es la firma Ed25519 de la cuenta dueña sobre
 `shared_key` (64 bytes, etiqueta `klav/v1/sig/vault-key`, §8.3 de la
@@ -722,7 +803,7 @@ se serializan, así que las revisiones se asignan en orden de confirmación.
 
 ### 5.2 Endpoints
 
-- `GET /v1/sync` → `{ "vaults": [ { "vault_id", "revision", "deleted_at"? } ], "agent_pauses"?, "deletion"?, "sandbox_state"? }`:
+- `GET /v1/sync` → `{ "vaults": [ { "vault_id", "revision", "deleted_at"? } ], "agent_pauses"?, "deletion"?, "sandbox_state"?, "formats"? }`:
   todas las bóvedas a las que perteneces. Si una desaparece de la lista, se
   purgó o perdiste el acceso: bórrala de la copia local. `agent_pauses` son
   las pausas de agentes en vigor, firmadas por la cuenta (§8.1, Pausa); el
@@ -731,6 +812,20 @@ se serializan, así que las revisiones se asignan en orden de confirmación.
   guarda la fecha y muestra el aviso, y la quita cuando ya no viene.
   `sandbox_state` es el último latido de cada proxy de credenciales activo
   de la cuenta, firmado por él (§8.8, La época del almacén y el latido).
+  `formats` (ADR [0057](decisiones/0057-post-quantum-cryptography.md) §5,
+  etapa A) = `{ "device_format_version", "oldest_device_format_version",
+  "devices_to_update", "public_identity_v2"?, "public_identity_v2_signature"? }`:
+  la versión de formato que el servidor tiene para el dispositivo que llama,
+  la más baja entre los dispositivos activos, cuántos activos siguen por
+  debajo de `2` (los que tienen que actualizar Klav antes del corte) y la
+  identidad v2 publicada (§2.3). Es informativo: nada aquí inicia la etapa B.
+  Un servidor anterior no lo manda, y entonces un cliente actualizado no le
+  reporta su versión, no publica la identidad v2 ni escribe envolturas del
+  dueño. Con él, el cliente reporta su versión (`1` hasta que lea todos los
+  formatos v2, §3) si el servidor tiene otra,
+  publica la identidad v2 si falta (y avisa si la que hay no es la suya) y
+  escribe las envolturas que faltan (§4.1); un fallo ahí es un aviso, nunca
+  hace fallar la sincronización.
 - `GET /v1/vaults/{v}/changes?since=<rev>` → `Changes`:
 
 ```json
