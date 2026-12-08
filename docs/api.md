@@ -397,6 +397,9 @@ Dispositivos:
   formatos v2 y la envoltura del dueño (`0x09`), es decir, listo para la etapa
   B. **`2` no inicia la etapa B**: el corte lo empieza solo la persona, con
   presencia, cuando todos los dispositivos activos están en `2` (capa 11).
+  Ningún cliente reporta `2` antes de leer todos los formatos v2: uno de la
+  capa 06 lee el `0x09` pero ningún sobre HPKE v2 (llegan con las capas
+  07–10) y se queda en `1`, así que lo reporta solo si el servidor tiene otra.
   Solo la reporta el propio dispositivo, y un dispositivo que nunca la reporta
   se queda en `1`: el servidor nunca la deduce del silencio. Puede bajar (una
   versión anterior de Klav reinstalada reporta menos). Los dispositivos
@@ -555,7 +558,7 @@ y rechazan un `0x20` que lo traiga.
 **Etapa A: la envoltura del dueño junto al `0x20`** (ADR 0057 §5, capa 06).
 `owner_wrap` = `OwnerWrap` = `{ "wrapped_key", "generation", "signature" }`:
 el `0x09` de la misma llave de bóveda (74 bytes, `0x01 ‖ 0x09`), su
-generación (`≥ 1`; la etapa A escribe `1`) y la firma `klav/v2/sig/vault-key`
+generación (`1` en la etapa A) y la firma `klav/v2/sig/vault-key`
 de la cuenta dueña sobre él en esa generación (64 bytes, §8.3 de la
 especificación). Solo aparece en las bóvedas de la cuenta que la tienen. El
 `shared_key` sigue siendo el `0x20` (con su `shared_key_signature`), para los
@@ -563,13 +566,15 @@ dispositivos que todavía no leen `0x09`; uno anterior ignora el campo.
 
 - Se guarda al crear la bóveda (`owner_wrap` en `POST /v1/vaults`) o después
   con `PUT /v1/vaults/{id}/owner-wrap`. El servidor la acepta solo del dueño,
-  con 74 bytes que empiecen por `0x01 ‖ 0x09`, una generación `≥ 1` y una firma
+  con 74 bytes que empiecen por `0x01 ‖ 0x09`, la generación `1` y una firma
   de 64 bytes que verifique con la identidad de la cuenta en esa generación
-  (`400` si no). Un `POST /v1/vaults` con `owner_wrap` a un servidor anterior
+  (`400` si no, también para una generación `2` o `4294967295` bien firmada:
+  una primera envoltura en lo más alto dejaría sin sitio las rotaciones de la
+  etapa B). Un `POST /v1/vaults` con `owner_wrap` a un servidor anterior
   da `400` (campo desconocido): los clientes solo la mandan a un servidor que
   trae `formats` en `/v1/sync` (§5.2).
 - Una por bóveda en la etapa A: mandar la misma otra vez no hace nada, y
-  cualquier otra es `409`, también una de generación menor. Ninguna ruta la
+  cualquier otra es `409`. Ninguna ruta la
   quita: el servidor no devuelve una bóveda al `0x20` solo. Rotar la llave con
   una comparación atómica de la generación es de la etapa B (capa 11).
   Guardarla sube la revisión de la bóveda, así que los demás dispositivos la
@@ -585,9 +590,14 @@ dispositivos que todavía no leen `0x09`; uno anterior ignora el campo.
   entonces, la misma bóveda sin `owner_wrap` (el `0x20` solo) o con una
   generación menor hace fallar la sincronización como *rollback* (T7, T330);
   una cuya firma no verifica se rechaza y el dispositivo se queda con su copia.
-  El `0x20` de al lado sigue las reglas de la firma de arriba: si llega sin
-  firma antes de la pasada de firma, el dispositivo lo firma igual (para los
-  anteriores), y si el servidor la quita después, rechaza el cambio.
+  El `0x20` de al lado sigue las reglas de la firma de arriba: una firma que no
+  verifica, o que el servidor quita después de que el dispositivo la vio, hace
+  rechazar el cambio. Un `0x20` sin firma junto a `owner_wrap` no lo escribe
+  ningún cliente honesto (la envoltura solo se escribe junto a un `0x20`
+  firmado, `POST /v1/vaults` exige la firma y ninguna ruta la quita): el
+  dispositivo abre la bóveda con la envoltura, avisa y **nunca lo firma**, para
+  no darles a los dispositivos anteriores, con la firma de la cuenta, una llave
+  que pudo elegir el servidor (T335).
 
 `shared_key_signature` es la firma Ed25519 de la cuenta dueña sobre
 `shared_key` (64 bytes, etiqueta `klav/v1/sig/vault-key`, §8.3 de la
@@ -811,7 +821,8 @@ se serializan, así que las revisiones se asignan en orden de confirmación.
   identidad v2 publicada (§2.3). Es informativo: nada aquí inicia la etapa B.
   Un servidor anterior no lo manda, y entonces un cliente actualizado no le
   reporta su versión, no publica la identidad v2 ni escribe envolturas del
-  dueño. Con él, el cliente reporta su versión si el servidor tiene otra,
+  dueño. Con él, el cliente reporta su versión (`1` hasta que lea todos los
+  formatos v2, §3) si el servidor tiene otra,
   publica la identidad v2 si falta (y avisa si la que hay no es la suya) y
   escribe las envolturas que faltan (§4.1); un fallo ahí es un aviso, nunca
   hace fallar la sincronización.

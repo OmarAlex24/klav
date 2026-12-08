@@ -342,21 +342,25 @@ async fn the_owner_wrap_is_checked_kept_beside_the_0x20_and_never_goes_back() {
         shared_key_signature: Blob::new(shared_sig.to_bytes().to_vec()),
         owner_wrap: wrap,
     };
-    // A wrap signed at another generation is refused at creation too.
-    let res = server
-        .post_auth(&ana, "/v1/vaults")
-        .json(&create(Some(owner_wrap(
-            &ana,
-            &ana.identity,
-            id,
-            &key,
-            1,
-            2,
-        ))))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // A wrap signed at another generation is refused at creation too, and
+    // so is one at any generation but stage A's 1, validly signed or not:
+    // a first wrap at `u32::MAX` would leave stage B's rotations no room.
+    for (generation, signed_at) in [(1, 2), (2, 2), (u32::MAX, u32::MAX)] {
+        let res = server
+            .post_auth(&ana, "/v1/vaults")
+            .json(&create(Some(owner_wrap(
+                &ana,
+                &ana.identity,
+                id,
+                &key,
+                generation,
+                signed_at,
+            ))))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{generation}");
+    }
     let res = server
         .post_auth(&ana, "/v1/vaults")
         .json(&create(Some(wrap.clone())))
@@ -389,8 +393,8 @@ async fn the_owner_wrap_is_checked_kept_beside_the_0x20_and_never_goes_back() {
         .unwrap();
     assert_eq!(changes.vault.unwrap().owner_wrap, Some(wrap.clone()));
 
-    // The same wrap again is a no-op; anything else is 409, a lower
-    // generation included (with its own valid signature).
+    // The same wrap again is a no-op; another one is 409, and one at a
+    // generation other than 1 is 400 (each with its own valid signature).
     assert_eq!(put_wrap(&server, &ana, id, &wrap).await, StatusCode::OK);
     let revision = vault(&server, &ana, id).await.revision;
     let fresh = owner_wrap(&ana, &ana.identity, id, &key, 1, 1);
@@ -399,16 +403,19 @@ async fn the_owner_wrap_is_checked_kept_beside_the_0x20_and_never_goes_back() {
         put_wrap(&server, &ana, id, &fresh).await,
         StatusCode::CONFLICT
     );
-    assert_eq!(
-        put_wrap(
-            &server,
-            &ana,
-            id,
-            &owner_wrap(&ana, &ana.identity, id, &key, 2, 2)
-        )
-        .await,
-        StatusCode::CONFLICT
-    );
+    for generation in [2, u32::MAX] {
+        assert_eq!(
+            put_wrap(
+                &server,
+                &ana,
+                id,
+                &owner_wrap(&ana, &ana.identity, id, &key, generation, generation)
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+            "{generation}"
+        );
+    }
     assert_eq!(
         vault(&server, &ana, id).await.owner_wrap,
         Some(wrap.clone())
@@ -439,17 +446,31 @@ async fn the_owner_wrap_is_checked_kept_beside_the_0x20_and_never_goes_back() {
     );
 
     // A vault created without one (an older client) takes it later, at
-    // generation 1 or above, and bumps the revision so other devices see it.
+    // generation 1 only, and bumps the revision so other devices see it.
     let legacy = server.create_vault(&ana).await;
     let before = vault(&server, &ana, legacy.id).await;
     assert_eq!(before.owner_wrap, None);
     let good = owner_wrap(&ana, &ana.identity, legacy.id, &legacy.key, 1, 1);
     let mut checks: Vec<(&str, OwnerWrap)> = Vec::new();
-    // Generation 0.
-    checks.push((
-        "generation 0",
-        owner_wrap(&ana, &ana.identity, legacy.id, &legacy.key, 0, 0),
-    ));
+    // Any generation but 1, each validly signed at it: a first wrap at
+    // `u32::MAX` would lock the vault out of stage B's rotations.
+    for (what, generation) in [
+        ("generation 0", 0),
+        ("generation 2", 2),
+        ("generation u32::MAX", u32::MAX),
+    ] {
+        checks.push((
+            what,
+            owner_wrap(
+                &ana,
+                &ana.identity,
+                legacy.id,
+                &legacy.key,
+                generation,
+                generation,
+            ),
+        ));
+    }
     // Wrong length, version or kind.
     let mut long = good.clone();
     long.wrapped_key = Blob::new([good.wrapped_key.as_bytes(), &[0]].concat());

@@ -98,3 +98,12 @@ pub const DEFAULT_VAULT: &str = "Personal";
 /// Name of the project created in every new vault (design §12: items go to
 /// "General" unless a project is given).
 pub const DEFAULT_PROJECT: &str = "General";
+/// The coarse format version this build reports to a server that tracks
+/// them (`PUT /v1/devices/current/format`, ADR 0057 §5). This build reads
+/// the owner's `0x09` wrap but none of ADR 0057's version-2 HPKE envelopes
+/// (shares, requests, Postgres, QR links), so it reports
+/// [`DEVICE_FORMAT_V1`](klav_proto::auth::DEVICE_FORMAT_V1): stage B's
+/// target, [`DEVICE_FORMAT_V2`](klav_proto::auth::DEVICE_FORMAT_V2), only
+/// once layers 07–10 add every v2 reader. Reporting `2` sooner would count
+/// a device that fails closed on them as ready for the cutover (T334).
+pub const CLIENT_FORMAT_VERSION: u32 = klav_proto::auth::DEVICE_FORMAT_V1;

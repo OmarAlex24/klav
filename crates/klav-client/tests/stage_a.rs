@@ -1,10 +1,11 @@
 //! ADR 0057 stage A end to end (layer 06): an updated device and an older
-//! one share an account. The updated device reports its format version,
-//! publishes the account's v2 identity, and writes the owner's `0x09` wrap
-//! beside the `0x20` of every vault, new or old; the older device keeps
-//! opening every vault through the `0x20`; and once the updated device
-//! trusted a wrap, the server cannot take that vault back to the `0x20`
-//! alone.
+//! one share an account. The updated device stays at format version 1
+//! (it reads no version-2 HPKE envelope yet), publishes the account's v2
+//! identity, and writes the owner's `0x09` wrap beside the `0x20` of every
+//! vault, new or old; the older device keeps opening every vault through
+//! the `0x20`; once the updated device trusted a wrap, the server cannot
+//! take that vault back to the `0x20` alone; and a fresh device never signs
+//! an unsigned `0x20` the server puts beside a wrap.
 //!
 //! The older device is this build behind a forwarder that hides what stage
 //! A added to the server's answers (`owner_wrap` and `formats`), so it acts
@@ -24,14 +25,17 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use common::ServerProcess;
 use klav_client::{ClientError, Home, LoginRequest, SignupRequest, Unlocked, login, signup};
+use klav_core::crypto::context::VaultContext;
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::kdf::MasterPassword;
+use klav_core::crypto::keys::VaultKey;
 use klav_core::crypto::secret_key::SecretKey;
+use klav_core::crypto::share::share_vault_key;
 use klav_core::crypto::sign::Signature;
 use klav_core::crypto::v2;
 use klav_core::ids::VaultId;
 use klav_core::model::item::{Item, ItemKind};
-use klav_proto::auth::DeviceKind;
+use klav_proto::auth::{DeviceKind, DeviceList};
 use secrecy::ExposeSecret;
 use serde_json::Value;
 use sqlx::AnyPool;
@@ -177,6 +181,32 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Each device's name and format version, sorted by name.
+fn versions(list: &DeviceList) -> Vec<(String, u32)> {
+    let mut versions: Vec<(String, u32)> = list
+        .devices
+        .iter()
+        .map(|d| (d.name.clone(), d.format_version))
+        .collect();
+    versions.sort();
+    versions
+}
+
+/// The `0x20` the server stores for a vault and its signature.
+async fn stored_share(server: &mut ServerProcess, vault: VaultId) -> (Vec<u8>, Option<Vec<u8>>) {
+    with_db(server, |pool| async move {
+        let row = sqlx::query(
+            "SELECT shared_key, shared_key_signature FROM vault_members WHERE vault_id = $1",
+        )
+        .bind(vault.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("vault row");
+        (row.get("shared_key"), row.get("shared_key_signature"))
+    })
+    .await
+}
+
 fn mentions(u: &Unlocked, what: &str) -> bool {
     u.warnings().iter().any(|w| w.contains(what))
 }
@@ -225,14 +255,16 @@ async fn an_updated_and_an_older_device_share_one_account() {
     let account = new.account().account_id;
     let v1 = PublicIdentity::decode(new.account().public_identity.as_bytes()).expect("identity");
 
-    // Two syncs: the first reports this build's format version and
-    // publishes the v2 identity, the second reads them back.
+    // Two syncs: the first publishes the v2 identity, the second reads it
+    // back. This build reads no version-2 HPKE envelope yet (layers 07–10),
+    // so it is at format version 1, as a device that never reported: no
+    // device is ready for stage B.
     new.sync().await.expect("sync");
     new.sync().await.expect("sync");
     let formats = new.formats().expect("this server tracks formats").clone();
-    assert_eq!(formats.device_format_version, 2);
-    assert_eq!(formats.oldest_device_format_version, 1, "the older device");
-    assert_eq!(formats.devices_to_update, 1);
+    assert_eq!(formats.device_format_version, 1, "layer 06 reports 1");
+    assert_eq!(formats.oldest_device_format_version, 1);
+    assert_eq!(formats.devices_to_update, 2);
     let listed = v2::PublicIdentityV2::decode(
         formats
             .public_identity_v2
@@ -259,19 +291,57 @@ async fn an_updated_and_an_older_device_share_one_account() {
     );
     let devices = new.devices().await.expect("devices");
     assert_eq!(devices.oldest_format_version, Some(1));
-    let mut versions: Vec<(String, u32)> = devices
-        .devices
-        .iter()
-        .map(|d| (d.name.clone(), d.format_version))
-        .collect();
-    versions.sort();
     assert_eq!(
-        versions,
-        [("laptop".to_owned(), 2), ("old phone".to_owned(), 1)]
+        versions(&devices),
+        [("laptop".to_owned(), 1), ("old phone".to_owned(), 1)]
     );
     // The older device never learns any of it.
     old.sync().await.expect("older sync");
     assert!(old.formats().is_none());
+
+    // Had both devices reported 2 (a build that reads every v2 format),
+    // the account would be ready for stage B...
+    let account_id = account.to_string();
+    with_db(&mut server, |pool| async move {
+        sqlx::query("UPDATE devices SET format_version = 2 WHERE account_id = $1")
+            .bind(account_id)
+            .execute(&pool)
+            .await
+            .expect("report 2");
+    })
+    .await;
+    let devices = new.devices().await.expect("devices");
+    assert_eq!(devices.oldest_format_version, Some(2));
+    assert_eq!(
+        versions(&devices),
+        [("laptop".to_owned(), 2), ("old phone".to_owned(), 2)]
+    );
+    new.sync().await.expect("sync");
+    let ready = new.formats().expect("formats").clone();
+    assert_eq!(
+        (
+            ready.device_format_version,
+            ready.oldest_device_format_version,
+            ready.devices_to_update
+        ),
+        (2, 2, 0)
+    );
+    // ...but this build does not read them all: that sync reported 1
+    // again, and the account is held back by this device.
+    new.sync().await.expect("sync");
+    let back = new.formats().expect("formats").clone();
+    assert_eq!(
+        (
+            back.device_format_version,
+            back.oldest_device_format_version,
+            back.devices_to_update
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        versions(&new.devices().await.expect("devices")),
+        [("laptop".to_owned(), 1), ("old phone".to_owned(), 2)]
+    );
 
     // "Personal" carries both: the `0x20` and the owner wrap at generation 1.
     let personal = new.find_vault("Personal").expect("personal");
@@ -393,4 +463,101 @@ async fn an_updated_and_an_older_device_share_one_account() {
     .await;
     new.sync().await.expect("sync");
     assert!(mentions(&new, "did not publish"));
+}
+
+/// A fresh updated device never signs an unsigned `0x20` beside an owner
+/// wrap (T335). No honest client writes one, so it may be a key the server
+/// chose: signing it would hand that key, with the account's signature, to
+/// the devices that only read `0x20`. The device opens the vault with the
+/// verified wrap and warns instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_device_never_signs_an_unsigned_0x20_beside_an_owner_wrap() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut new, kit) = signup(
+        &Home::at(dir.path().join("new")),
+        SignupRequest {
+            server: server.url.clone(),
+            email: "ana@example.com".into(),
+            password: MasterPassword::new(PASSWORD),
+            device_name: "laptop".into(),
+            device_kind: DeviceKind::Cli,
+            invite: None,
+        },
+    )
+    .await
+    .expect("sign-up");
+    let secret = kit.secret_key().to_text().expose_secret().to_owned();
+    new.sync().await.expect("sync");
+    let personal = new.find_vault("Personal").expect("personal");
+    add_login(&mut new, personal, "GitHub").await;
+    let (_, wrap, _, _) = stored(&mut server, personal).await;
+    assert!(wrap.is_some(), "the owner wrap is stored");
+
+    // The server swaps the `0x20` for one of a key it chose, sealed to the
+    // account's public identity (which it knows) and unsigned, and keeps
+    // the valid owner wrap beside it.
+    let ctx = VaultContext {
+        account: new.account().account_id,
+        vault: personal,
+    };
+    let v1 = PublicIdentity::decode(new.account().public_identity.as_bytes()).expect("identity");
+    let forged = share_vault_key(&v1, &ctx, &VaultKey::generate()).expect("forged 0x20");
+    let forged_hex = hex(&forged);
+    with_db(&mut server, |pool| async move {
+        exec(
+            &pool,
+            &format!(
+                "UPDATE vault_members SET shared_key = X'{forged_hex}', \
+                 shared_key_signature = NULL WHERE vault_id = $1"
+            ),
+            personal,
+        )
+        .await;
+        bump(&pool, personal).await;
+    })
+    .await;
+
+    // A fresh updated device logs in (its first sync and signing pass) and
+    // syncs again: it opens the item with the owner wrap's key each time,
+    // warns, and never signs the server's key.
+    let mut fresh = login(
+        &Home::at(dir.path().join("fresh")),
+        LoginRequest {
+            server: server.url.clone(),
+            email: "ana@example.com".into(),
+            password: MasterPassword::new(PASSWORD),
+            secret_key: SecretKey::parse(&secret).expect("secret key"),
+            device_name: "new phone".into(),
+            device_kind: DeviceKind::Cli,
+        },
+    )
+    .await
+    .expect("a fresh device logs in");
+    for round in 0..2 {
+        if round > 0 {
+            let report = fresh.sync().await.expect("sync");
+            assert_eq!(report.vaults_signed, 0);
+        }
+        assert!(mentions(&fresh, "does not sign that key"), "round {round}");
+        fresh
+            .open_item(fresh.find_item("GitHub").expect("item"))
+            .expect("opens with the owner wrap's key");
+    }
+    assert_eq!(
+        stored_share(&mut server, personal).await,
+        (forged.clone(), None),
+        "nothing signed the server's 0x20"
+    );
+
+    // The device that saw it signed refuses the change and keeps its copy.
+    new.sync().await.expect("sync");
+    assert!(mentions(&new, "keeping this device's copy"));
+    new.open_item(new.find_item("GitHub").expect("item"))
+        .expect("still opens");
+    assert_eq!(
+        stored_share(&mut server, personal).await,
+        (forged, None),
+        "nor did the first device"
+    );
 }

@@ -376,11 +376,11 @@ pub struct Device {
 /// any device on a server that predates the field (ADR 0057 §5).
 pub const DEVICE_FORMAT_V1: u32 = 1;
 /// The coarse format version of a device that reads every version-2
-/// format of ADR 0057 and the owner's `0x09` wrap. It means "ready for
-/// stage B", never that stage B started: only the person starts it.
+/// format of ADR 0057 and the owner's `0x09` wrap: stage B's readiness
+/// target. It means "ready for stage B", never that stage B started: only
+/// the person starts it. No client reports it before layers 07–10 add
+/// every v2 reader.
 pub const DEVICE_FORMAT_V2: u32 = 2;
-/// The coarse format version this build reports.
-pub const DEVICE_FORMAT_VERSION: u32 = DEVICE_FORMAT_V2;
 /// The largest coarse format version a server stores.
 pub const MAX_DEVICE_FORMAT_VERSION: u32 = 255;
 
@@ -406,7 +406,8 @@ pub struct DeviceList {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceFormat {
-    /// For this build, [`DEVICE_FORMAT_VERSION`].
+    /// What the calling build reads: [`DEVICE_FORMAT_V2`] only once it
+    /// reads every version-2 format.
     pub format_version: u32,
 }
 

@@ -26,9 +26,7 @@ use klav_core::model::{
 };
 use klav_core::totp::Totp;
 use klav_proto::Blob;
-use klav_proto::auth::{
-    DEVICE_FORMAT_VERSION, DeviceFormat, PublishIdentityV2, RefreshRequest, SessionTokens,
-};
+use klav_proto::auth::{DeviceFormat, PublishIdentityV2, RefreshRequest, SessionTokens};
 use klav_proto::sync::{AccountFormats, Changes, SyncState};
 use klav_proto::vault::{
     CreateItem, CreateProject, CreateVault, Item as WireItem, ItemHistory, ItemVersion,
@@ -1395,13 +1393,13 @@ impl Unlocked {
         formats: &AccountFormats,
         notices: &mut Vec<String>,
     ) -> usize {
-        if formats.device_format_version != DEVICE_FORMAT_VERSION
+        if formats.device_format_version != crate::CLIENT_FORMAT_VERSION
             && let Err(e) = self
                 .send_empty(
                     Method::PUT,
                     "/v1/devices/current/format",
                     &DeviceFormat {
-                        format_version: DEVICE_FORMAT_VERSION,
+                        format_version: crate::CLIENT_FORMAT_VERSION,
                     },
                 )
                 .await
@@ -1609,9 +1607,20 @@ impl Unlocked {
                 &self.vault_key_generations,
             );
             match trust {
-                // An unsigned `0x20` beside a trusted owner wrap is still
-                // signed once: older devices only read the `0x20`.
-                Ok(KeyTrust::Wrapped(_)) if vault_key::unsigned_share_beside_wrap(&vault) => {}
+                // An unsigned `0x20` beside a trusted owner wrap is never
+                // signed: no honest client writes one, so it may be a key
+                // the server chose, and the account's signature would hand
+                // it to the devices that only read `0x20` (T335). This
+                // device opens the vault with the wrap; nor is the vault
+                // marked signed, which would refuse it at the next sync.
+                Ok(KeyTrust::Wrapped(_)) if vault_key::unsigned_share_beside_wrap(&vault) => {
+                    notices.push(format!(
+                        "vault {vault_id}: the server lists an unsigned HPKE key beside its \
+                         owner key wrap, which no Klav device writes; this device opens the \
+                         vault with the owner wrap and does not sign that key"
+                    ));
+                    continue;
+                }
                 // A `0x09` is signed or refused, never signed here.
                 Ok(KeyTrust::Signed | KeyTrust::Wrapped(_)) => {
                     cache.marks.signed_vaults.insert(vault_id);

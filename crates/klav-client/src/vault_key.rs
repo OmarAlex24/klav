@@ -362,8 +362,14 @@ pub(crate) fn check(
                 }
                 // The `0x20` kept for older devices must still be this
                 // account's, as ADR 0030 §1 asks of any `0x20`: a signature
-                // the server strips after this device saw it is refused.
-                check_shared(account, &ctx, vault, marks)?;
+                // that does not verify, or one the server strips after this
+                // device saw it, is refused. One that comes unsigned beside
+                // the wrap no honest client writes: this device opens the
+                // vault with the wrap and never signs that `0x20`
+                // ([`unsigned_share_beside_wrap`]).
+                if vault.shared_key_signature.is_some() || marks.signed_vaults.contains(&vault_id) {
+                    check_shared(account, &ctx, vault, marks)?;
+                }
                 return check_wrap(account, &ctx, &WrapParts::beside(wrap), pinned);
             }
             if let Some(generation) = pinned {
@@ -564,9 +570,12 @@ pub(crate) fn owner_wrap(
     })
 }
 
-/// Whether `vault` keeps an unsigned `0x20` beside its owner wrap: one
-/// created before the signature, which the signing pass still signs once
-/// (TOFU, ADR 0030 §1) for the devices that only read the `0x20`.
+/// Whether `vault` lists an unsigned `0x20` beside its owner wrap. No honest
+/// client writes that: stage A only wraps a `0x20` the account signed,
+/// `POST /v1/vaults` needs a signature and no route removes one. So that
+/// `0x20` is the server's: this device opens the vault with the wrap and
+/// never signs it, which would vouch, to the devices that only read `0x20`,
+/// for a key the server may have chosen (T335).
 pub(crate) fn unsigned_share_beside_wrap(vault: &Vault) -> bool {
     vault.owner_wrap.is_some() && vault.shared_key_signature.is_none()
 }
@@ -1061,10 +1070,11 @@ mod tests {
         };
         assert!(refused(&double).contains("second one"));
 
-        // The `0x20` beside the wrap keeps ADR 0030's rules: unsigned, it
-        // is fine before the signing pass (which then signs it for older
-        // devices); once this device saw it signed, a stripped signature
-        // is refused, wrap or not.
+        // An unsigned `0x20` beside the wrap, which no honest client
+        // writes, never stands between this device and the wrap, before
+        // the signing pass or after it (which never signs it); once this
+        // device saw that `0x20` signed, a stripped signature is refused,
+        // wrap or not.
         let stripped = Vault {
             shared_key_signature: None,
             ..dual.clone()
@@ -1073,6 +1083,14 @@ mod tests {
         assert!(!unsigned_share_beside_wrap(&dual));
         assert_eq!(
             check_with(&stripped, &none),
+            Ok(KeyTrust::Wrapped(STAGE_A_GENERATION))
+        );
+        let passed = Marks {
+            vault_keys_signed: true,
+            ..Marks::default()
+        };
+        assert_eq!(
+            check(me.public(), account, id, &stripped, &passed, &none),
             Ok(KeyTrust::Wrapped(STAGE_A_GENERATION))
         );
         let mut seen = Marks::default();

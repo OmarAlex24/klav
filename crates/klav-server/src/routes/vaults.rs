@@ -93,7 +93,7 @@ fn owner_wrap_from_row(row: &AnyRow) -> ApiResult<Option<OwnerWrap>> {
 }
 
 /// Checks an owner wrap (ADR 0057 §2, stage A) from the owner of `vault`:
-/// a 74-byte `0x01 ‖ 0x09`, a generation of at least 1, and a 64-byte
+/// a 74-byte `0x01 ‖ 0x09`, at [`STAGE_A_GENERATION`], and a 64-byte
 /// `klav/v2/sig/vault-key` signature that verifies with the account
 /// identity at that generation. Clients verify it themselves; this keeps a
 /// blob no device of the account could use out of the database.
@@ -109,9 +109,9 @@ async fn check_owner_wrap(
         wrap::VAULT_KEY_WRAP_LEN,
         "owner_wrap.wrapped_key",
     )?;
-    if wrap.generation < OWNER_WRAP_FIRST_GENERATION {
+    if wrap.generation != STAGE_A_GENERATION {
         return Err(ApiError::bad_request(format!(
-            "owner_wrap.generation: must be at least {OWNER_WRAP_FIRST_GENERATION}"
+            "owner_wrap.generation: must be {STAGE_A_GENERATION} in stage A"
         )));
     }
     let bytes: [u8; SIGNATURE_LEN] = wrap
@@ -129,9 +129,12 @@ async fn check_owner_wrap(
     .map_err(|_| ApiError::bad_request("owner_wrap.signature does not verify"))
 }
 
-/// The lowest generation an owner wrap stored beside a `0x20` may have
-/// (stage A's dual write, ADR 0057 §5).
-const OWNER_WRAP_FIRST_GENERATION: u32 = 1;
+/// The only generation an owner wrap stored beside a `0x20` may have
+/// (stage A's dual write, ADR 0057 §5): the same key as the `0x20`, never
+/// rotated. Stage B's rotations (layer 11) take it up from there under a
+/// compare-and-swap; a first wrap stored higher (`u32::MAX`) would leave
+/// them no room.
+const STAGE_A_GENERATION: u32 = 1;
 
 /// The vault as seen by `auth` (deleted vaults included).
 pub(crate) async fn fetch_vault(
@@ -354,8 +357,8 @@ async fn sign_vault(
 /// stores its `0x09` wrap of the vault key beside the `0x20`, which stays
 /// for the devices that only read `0x20`. Checked as [`check_owner_wrap`].
 ///
-/// One per vault in stage A: sending the stored one again is a no-op, and
-/// anything else is `409`, a lower generation included. Nothing removes it,
+/// One per vault in stage A, at [`STAGE_A_GENERATION`]: sending the stored
+/// one again is a no-op, and any other is `409`. Nothing removes it,
 /// so the server never takes a vault back to `0x20` only; rotating the key
 /// under a compare-and-swap of the generation is stage B's (layer 11).
 /// Storing it bumps the vault revision, so other devices see it in their
@@ -373,19 +376,10 @@ async fn put_owner_wrap(
         return Err(ApiError::Forbidden);
     }
     check_owner_wrap(&state, auth.account_id, vault_id, &req).await?;
-    let refuse = |stored: &OwnerWrap| {
-        if req.generation < stored.generation {
-            ApiError::conflict(format!(
-                "the vault key wrap is at generation {}; it never goes back",
-                stored.generation
-            ))
-        } else {
-            ApiError::conflict("the vault already has another key wrap")
-        }
-    };
+    let refuse = || ApiError::conflict("the vault already has another key wrap");
     match &current.owner_wrap {
         Some(stored) if *stored == req => return Ok(Json(current)),
-        Some(stored) => return Err(refuse(stored)),
+        Some(_) => return Err(refuse()),
         None => {}
     }
     let mut tx = state.db().pool.begin().await?;
@@ -418,7 +412,7 @@ async fn put_owner_wrap(
         let now = fetch_vault(&state, &auth, vault_id).await?;
         return match &now.owner_wrap {
             Some(stored) if *stored == req => Ok(Json(now)),
-            Some(stored) => Err(refuse(stored)),
+            Some(_) => Err(refuse()),
             None => Err(ApiError::conflict("the vault key wrap could not be stored")),
         };
     }
