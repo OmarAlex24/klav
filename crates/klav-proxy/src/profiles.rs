@@ -59,14 +59,56 @@ impl std::fmt::Display for ProfileResource {
 /// Where a bridge profile's calls go (ADR 0058 §3.1): one target of one of
 /// the grant's private bridges, and the TLS the proxy runs to it through
 /// the bridge.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct BridgeRoute {
     /// The bridge agent.
     pub bridge: AgentId,
     /// The bridge's target.
     pub target: String,
-    /// The last hop's protection: never `Off` with an item.
-    pub tls: BridgeTls,
+    /// The last hop's protection for HTTP and WebSocket calls: never `Off`
+    /// with an item. `None` for a Postgres profile, which keeps its own
+    /// (`PgTls`).
+    pub tls: Option<RouteTls>,
+}
+
+/// The TLS a bridge profile's HTTP and WebSocket calls run to their target
+/// (`BridgeTls`), ready to use.
+#[derive(Debug, Clone)]
+pub enum RouteTls {
+    /// None: only a credential-less profile (`auth_none`).
+    Off,
+    /// Checked against the system's roots for `sni`.
+    VerifyFull {
+        /// The name sent and checked.
+        sni: String,
+    },
+    /// Only the leaf whose SPKI hashes to the signed pin.
+    PinnedSpki {
+        /// The name sent.
+        sni: String,
+        /// Its client configuration, built once with the profiles.
+        config: std::sync::Arc<rustls::ClientConfig>,
+    },
+}
+
+impl RouteTls {
+    /// Ready to use, or `None` when the pinned configuration cannot be
+    /// built (the profile is then left out, never sent without it).
+    fn of(tls: &BridgeTls) -> Option<Self> {
+        Some(match tls {
+            BridgeTls::Off => Self::Off,
+            BridgeTls::VerifyFull { sni } => Self::VerifyFull { sni: sni.clone() },
+            BridgeTls::PinnedSpki { sni, spki_sha256 } => Self::PinnedSpki {
+                sni: sni.clone(),
+                config: crate::bridge::pinned_config(*spki_sha256).ok()?,
+            },
+        })
+    }
+
+    /// Whether a credential may go through it: anything but `Off`.
+    pub fn protects_credentials(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
 }
 
 impl BridgeRoute {
@@ -379,10 +421,10 @@ impl Profiles {
             // its password off the wire even without it (ADR 0058 §3.1).
             let resource = match (p.item_id, &route) {
                 (Some(item), _) if grant.items.contains_key(&item) => {
-                    if p.pg.is_none()
-                        && route
-                            .as_ref()
-                            .is_some_and(|r| !r.tls.protects_credentials())
+                    if route
+                        .as_ref()
+                        .and_then(|r| r.tls.as_ref())
+                        .is_some_and(|tls| !tls.protects_credentials())
                     {
                         continue;
                     }
@@ -575,19 +617,21 @@ fn bridge_route(
     p: &klav_proto::agent::ProxyProfile,
 ) -> Result<Option<BridgeRoute>, ()> {
     let (bridge, target, tls) = match (&p.bridge, &p.pg) {
-        (Some(b), None) => (b.bridge_agent_id, b.target.clone(), b.tls.clone()),
+        (Some(b), None) => {
+            if b.tls.check().is_err() {
+                return Err(());
+            }
+            let tls = RouteTls::of(&b.tls).ok_or(())?;
+            (b.bridge_agent_id, b.target.clone(), Some(tls))
+        }
         (None, Some(pg)) => match &pg.transport {
+            // Postgres keeps its own TLS (`PgProfile::tls`): the route only
+            // says where the bytes go.
             klav_proto::agent::PgTransport::Bridge {
                 bridge_agent_id,
                 target,
                 ..
-            } => (
-                *bridge_agent_id,
-                target.clone(),
-                // Postgres keeps its own TLS (`PgProfile::tls`): the route
-                // only says where the bytes go.
-                BridgeTls::Off,
-            ),
+            } => (*bridge_agent_id, target.clone(), None),
             _ => return Ok(None),
         },
         (None, None) => return Ok(None),
@@ -598,7 +642,7 @@ fn bridge_route(
         .bridges
         .iter()
         .any(|b| b.agent_id == bridge && b.serves(&target));
-    if !served || tls.check().is_err() {
+    if !served {
         return Err(());
     }
     Ok(Some(BridgeRoute {
@@ -626,6 +670,11 @@ impl Profile {
     /// The private bridge its calls go through, if any.
     pub fn bridge_id(&self) -> Option<AgentId> {
         self.bridge.as_ref().map(|b| b.bridge)
+    }
+
+    /// The private bridge and target its calls go through, if any.
+    pub(crate) fn bridge_target(&self) -> Option<crate::cuts::BridgeTarget> {
+        self.bridge.as_ref().map(|b| (b.bridge, b.target.clone()))
     }
 
     /// Its upstream as a sandbox's view and status write it: `host`, or
@@ -1110,10 +1159,19 @@ mod tests {
         );
         assert_eq!(q.item(), None);
         assert_eq!(q.bridge_id(), Some(bridge));
-        assert_eq!(q.bridge.as_ref().map(|b| &b.tls), Some(&BridgeTls::Off));
+        assert!(matches!(
+            q.bridge.as_ref().and_then(|b| b.tls.as_ref()),
+            Some(RouteTls::Off)
+        ));
         let l = profiles.get("lan").expect("credentialed");
         assert_eq!(l.item(), Some(lan));
-        assert_eq!(l.bridge.as_ref().map(|b| &b.tls), Some(&pinned));
+        let BridgeTls::PinnedSpki { sni, .. } = &pinned else {
+            panic!("pinned");
+        };
+        assert!(matches!(
+            l.bridge.as_ref().and_then(|b| b.tls.as_ref()),
+            Some(RouteTls::PinnedSpki { sni: s, .. }) if s == sni
+        ));
         let p = profiles
             .pg("db")
             .expect("a Postgres profile through the bridge");

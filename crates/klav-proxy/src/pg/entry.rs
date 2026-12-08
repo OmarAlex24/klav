@@ -43,9 +43,9 @@ pub(crate) struct Pending {
     pub(crate) ctx: Ctx,
 }
 
-/// What a session takes from the proxy, and the private bridge it goes
-/// through, if any (its cut goes with the bridge's, ADR 0058 §2.3).
-struct StateHost(Arc<ProxyState>, Option<klav_core::ids::AgentId>);
+/// What a session takes from the proxy, and the private bridge's target it
+/// goes through, if any (its cut goes with the bridge's, ADR 0058 §2.3).
+struct StateHost(Arc<ProxyState>, Option<crate::cuts::BridgeTarget>);
 
 impl Host for StateHost {
     fn take_slot(&self, sandbox: SandboxId) -> Option<Box<dyn Send>> {
@@ -55,7 +55,7 @@ impl Host for StateHost {
     }
 
     fn register_cut(&self, sandbox: SandboxId) -> CutHandle {
-        self.0.register_cut_on(Some(sandbox), self.1)
+        self.0.register_cut_on(Some(sandbox), self.1.clone())
     }
 
     fn report_extensions(&self, profile: &str, database: &str, extensions: &[String]) {
@@ -161,7 +161,7 @@ async fn accept(
             target,
             ..
         } => {
-            if state.bridges().live(*bridge_agent_id).is_none() {
+            if !state.bridges().serves(*bridge_agent_id, target) {
                 return Err(ProxyError::BridgeOffline);
             }
             Some(Arc::new(crate::bridge::PgBridge {
@@ -173,10 +173,12 @@ async fn accept(
         }
         _ => None,
     };
-    let bridge_id = match &profile.pg.transport {
+    let bridge_target = match &profile.pg.transport {
         klav_proto::agent::PgTransport::Bridge {
-            bridge_agent_id, ..
-        } => Some(*bridge_agent_id),
+            bridge_agent_id,
+            target,
+            ..
+        } => Some((*bridge_agent_id, target.clone())),
         _ => None,
     };
     let upstream = state
@@ -197,7 +199,7 @@ async fn accept(
         upstream,
         tunnels,
         bridge,
-        host: Arc::new(StateHost(Arc::clone(state), bridge_id)),
+        host: Arc::new(StateHost(Arc::clone(state), bridge_target)),
         cancels: Arc::clone(&state.pg().cancels),
         rates: Arc::clone(&state.pg().rates),
         limits: state.pg().limits(),

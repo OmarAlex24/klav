@@ -388,6 +388,14 @@ impl BridgeGrant {
         self.targets.iter().any(|t| t == target)
     }
 
+    /// Whether it serves at least one of `attached`: what a bridge's attach
+    /// needs (ADR 0058 §2.3 step 3). The bridge then serves only
+    /// `attached ∩ targets`, so a target the person took off the grant
+    /// never bricks the bridge's others.
+    pub fn serves_any(&self, attached: &[String]) -> bool {
+        attached.iter().any(|t| self.serves(t))
+    }
+
     fn check(&self) -> Result<(), String> {
         let id = self.agent_id;
         klav_core::crypto::identity::PublicIdentity::decode(self.public_identity.as_bytes())

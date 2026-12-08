@@ -19,6 +19,10 @@ use crate::Blob;
 /// `POST /_klav/bridge/attach?channel=<channel_name>` on the proxy's
 /// channel, with `Upgrade: klav-bridge/1` (ADR 0058 §2.3).
 pub const PATH_ATTACH: &str = "/_klav/bridge/attach";
+/// `GET /_klav/bridge/boot?channel=<channel_name>` on the proxy's channel:
+/// the proxy's boot ID in `X-Klav-Enclave-Boot`, without attaching (a
+/// bridge's failover probe, ADR 0058 §2.5 step 3).
+pub const PATH_BOOT: &str = "/_klav/bridge/boot";
 /// The protocol a bridge upgrades the channel connection to.
 pub const UPGRADE_PROTOCOL: &str = "klav-bridge/1";
 /// `POST /v1/agent/bridge/attached`: the proxy reports a verified attach

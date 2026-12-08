@@ -700,12 +700,13 @@ impl ProxyState {
         self.cuts.register(sandbox)
     }
 
-    /// [`Self::register_cut`] for a call through the private bridge
-    /// `bridge` (`None`: one through none): cut with the bridge too.
+    /// [`Self::register_cut`] for a call through a private bridge's target
+    /// (`None`: one through none): cut with the bridge, or with the target
+    /// when the grant stops listing it, too.
     pub(crate) fn register_cut_on(
         &self,
         sandbox: Option<klav_core::ids::SandboxId>,
-        bridge: Option<klav_core::ids::AgentId>,
+        bridge: Option<crate::cuts::BridgeTarget>,
     ) -> crate::cuts::CutHandle {
         self.cuts.register_on(sandbox, bridge)
     }
@@ -844,6 +845,13 @@ impl ProxyState {
     /// the server says it is revoked or paused (ADR 0058 §2.3): it is
     /// closed at once, every call through it cut, without waiting for the
     /// next refresh.
+    ///
+    /// The server's `agents_paused` does not say whose pause it is: the
+    /// bridge's, this proxy's, or the sandbox's issuer's. A refresh asks
+    /// (the grant's refusal for the proxy, `paused_bridges` for the bridge)
+    /// and closes the bridge only when it, or the proxy, is the one paused;
+    /// otherwise it is the issuer's, and only its sandboxes' calls are cut,
+    /// as for a public profile. The bridge stays for every other caller.
     pub(crate) async fn cut_for_call(
         &self,
         sandbox: Option<klav_core::ids::SandboxId>,
@@ -856,12 +864,16 @@ impl ProxyState {
                     self.bridges.end(self, bridge, crate::bridge::Gone::Revoked);
                     return;
                 }
-                // The pause may be the bridge's alone: only it is closed.
-                // A pause of the proxy or of the issuer is seen at the
-                // next refresh, or on the next call of a public profile.
                 ProxyError::AgentsPaused => {
-                    self.bridges.end(self, bridge, crate::bridge::Gone::Paused);
-                    return;
+                    if let Err(err) = self.refresh().await {
+                        tracing::warn!(
+                            kind = redacted_kind(&err),
+                            "could not ask the server whose pause refused a private bridge's call"
+                        );
+                    }
+                    if self.paused() || self.bridges.held(bridge) {
+                        return;
+                    }
                 }
                 _ => {}
             }
@@ -2025,7 +2037,7 @@ pub(crate) async fn forward_to(
     // call through a private bridge is cut with the bridge too.
     let cut = state
         .cuts
-        .register_on(caller.sandbox(), profile.bridge_id());
+        .register_on(caller.sandbox(), profile.bridge_target());
     let idle = Duration::from_millis(
         state
             .request_body_idle_ms

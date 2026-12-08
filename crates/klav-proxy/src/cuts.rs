@@ -10,9 +10,11 @@
 //! access.
 //!
 //! A call through a private bridge (ADR 0058 §2.3) registers with that
-//! bridge too: when the bridge is revoked, paused, removed from the grant,
-//! cloned or found dead, every call, stream, tunnel and Postgres session
-//! through it is cut at once ([`Cuts::cut_bridges`]).
+//! bridge and its target too: when the bridge is revoked, paused, removed
+//! from the grant, cloned or found dead, every call, stream, tunnel and
+//! Postgres session through it is cut at once ([`Cuts::cut_bridges`]);
+//! when the grant only stops listing one of its targets, only the calls to
+//! that target are ([`Cuts::cut_bridge_targets`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,11 +36,14 @@ pub(crate) enum CutReason {
     BridgeGone,
 }
 
+/// A private bridge and one of its targets.
+pub(crate) type BridgeTarget = (AgentId, String);
+
 /// One registered call: its sandbox (`None`: this machine), the private
-/// bridge it goes through, if any, and where its cut is said.
+/// bridge and target it goes through, if any, and where its cut is said.
 struct Entry {
     sandbox: Option<SandboxId>,
-    bridge: Option<AgentId>,
+    bridge: Option<BridgeTarget>,
     tx: watch::Sender<Option<CutReason>>,
 }
 
@@ -56,12 +61,12 @@ impl Cuts {
         self.register_on(sandbox, None)
     }
 
-    /// [`Cuts::register`] for a call through the private bridge `bridge`
+    /// [`Cuts::register`] for a call through a private bridge's target
     /// (`None`: one that goes through none).
     pub(crate) fn register_on(
         self: &Arc<Self>,
         sandbox: Option<SandboxId>,
-        bridge: Option<AgentId>,
+        bridge: Option<BridgeTarget>,
     ) -> CutHandle {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = watch::channel(None);
@@ -110,7 +115,23 @@ impl Cuts {
             return;
         }
         for e in self.lock().values() {
-            if e.bridge.is_some_and(|b| bridges.contains(&b)) {
+            if e.bridge.as_ref().is_some_and(|(b, _)| bridges.contains(b)) {
+                say(&e.tx, CutReason::BridgeGone);
+            }
+        }
+    }
+
+    /// Cuts every call to these targets of `bridge`: the grant no longer
+    /// lists them, while the bridge itself stays for its other targets.
+    pub(crate) fn cut_bridge_targets(&self, bridge: AgentId, targets: &[String]) {
+        if targets.is_empty() {
+            return;
+        }
+        for e in self.lock().values() {
+            if e.bridge
+                .as_ref()
+                .is_some_and(|(b, t)| *b == bridge && targets.contains(t))
+            {
                 say(&e.tx, CutReason::BridgeGone);
             }
         }
@@ -217,8 +238,8 @@ mod tests {
         let cuts = Arc::new(Cuts::default());
         let (one, two) = (AgentId::generate(), AgentId::generate());
         let a = SandboxId::generate();
-        let mut through_one = cuts.register_on(Some(a), Some(one));
-        let through_two = cuts.register_on(Some(a), Some(two));
+        let mut through_one = cuts.register_on(Some(a), Some((one, "qwen4".into())));
+        let through_two = cuts.register_on(Some(a), Some((two, "qwen4".into())));
         let direct = cuts.register(Some(a));
         cuts.cut_bridges(&[one]);
         assert_eq!(through_one.cut().await, CutReason::BridgeGone);
@@ -227,6 +248,25 @@ mod tests {
         cuts.cut_sandboxes(&[a]);
         assert_eq!(through_one.reason(), Some(CutReason::BridgeGone));
         assert_eq!(through_two.reason(), Some(CutReason::SandboxEnded));
+    }
+
+    /// A target the grant stops listing cuts only the calls to it: the
+    /// bridge's other targets, and the same target of another bridge, go
+    /// on (ADR 0058 §2.3).
+    #[tokio::test]
+    async fn a_target_taken_off_the_grant_cuts_only_its_calls() {
+        let cuts = Arc::new(Cuts::default());
+        let (one, two) = (AgentId::generate(), AgentId::generate());
+        let mut spare = cuts.register_on(None, Some((one, "spare".into())));
+        let qwen = cuts.register_on(None, Some((one, "qwen4".into())));
+        let other = cuts.register_on(None, Some((two, "spare".into())));
+        cuts.cut_bridge_targets(one, &["spare".into()]);
+        assert_eq!(spare.cut().await, CutReason::BridgeGone);
+        assert_eq!(qwen.reason(), None);
+        assert_eq!(other.reason(), None);
+        cuts.cut_bridges(&[one]);
+        assert_eq!(qwen.reason(), Some(CutReason::BridgeGone));
+        assert_eq!(other.reason(), None);
     }
 
     /// A handle registered after a cut is not cut by it.

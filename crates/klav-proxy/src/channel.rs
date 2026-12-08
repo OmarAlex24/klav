@@ -445,6 +445,7 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         )
         .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
         .route(crate::bridge::ROUTE, post(crate::bridge::attach))
+        .route(crate::bridge::BOOT_ROUTE, get(crate::bridge::boot))
         .fallback(call)
         // A private bridge's key on a sandbox's route, or a sandbox's on
         // the attach: `403` before any of them (ADR 0058 §2.3).
@@ -586,7 +587,7 @@ impl Admission {
     /// `key` was just bound to a sandbox, or attached a private bridge:
     /// every connection with it leaves the unbound list at once, so none of
     /// them can be evicted for a newcomer, also the one that made the claim
-    /// or the attach (review of #304, N1; ADR 0058 T337).
+    /// or the attach (review of #304, N1; ADR 0058 T349).
     pub(crate) fn bind_key(&self, key: &[u8; 32]) {
         self.lock().unbound.retain(|(_, k, _)| k != key);
     }
@@ -1137,7 +1138,9 @@ pub fn code(e: ChannelError) -> &'static str {
         ChannelError::AgentsPaused => "klav_agents_paused",
         ChannelError::ServerUnreachable => "klav_server_unreachable",
         ChannelError::Busy => "klav_rate_limited",
-        ChannelError::ServerDenied | ChannelError::ServerTooOld => "klav_not_allowed",
+        ChannelError::ServerDenied | ChannelError::ServerTooOld | ChannelError::BridgeKey => {
+            "klav_not_allowed"
+        }
         ChannelError::Store => "klav_proxy_store",
         ChannelError::BadRequest | ChannelError::TooLarge => "klav_bad_request",
     }
@@ -1181,6 +1184,11 @@ fn texts(e: ChannelError) -> (StatusCode, &'static str, &'static str) {
         ChannelError::ServerDenied => (
             StatusCode::FORBIDDEN,
             "The Klav server refused the credential proxy: the person may have revoked it.",
+            STOP,
+        ),
+        ChannelError::BridgeKey => (
+            StatusCode::FORBIDDEN,
+            "This channel key belongs to a private bridge: it never claims a sandbox.",
             STOP,
         ),
         ChannelError::ServerTooOld => (

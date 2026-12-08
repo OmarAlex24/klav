@@ -238,29 +238,7 @@ impl MockBridge {
     pub(crate) async fn attach_seq(&self, dial: &Dial, how: How, seq: u64) -> Attached {
         let (config, digest) = match how.key.clone() {
             Some(key) => key,
-            None => {
-                let signer = TlsSigner::channel_key();
-                let digest = signer.spki_sha256();
-                let mut config =
-                    klav_forward::channel::client_config(signer, dial.pin).expect("client config");
-                if how.classical {
-                    let provider = Arc::new(rustls::crypto::CryptoProvider {
-                        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519],
-                        ..rustls::crypto::aws_lc_rs::default_provider()
-                    });
-                    let pinned = klav_forward::channel::PinnedProxy::with_algorithms(
-                        dial.pin,
-                        provider.signature_verification_algorithms,
-                    );
-                    config = rustls::ClientConfig::builder_with_provider(provider)
-                        .with_protocol_versions(&[&rustls::version::TLS13])
-                        .expect("versions")
-                        .dangerous()
-                        .with_custom_certificate_verifier(Arc::new(pinned))
-                        .with_client_cert_resolver(Arc::clone(&config.client_auth_cert_resolver));
-                }
-                (Arc::new(config), digest)
-            }
+            None => channel_key(dial, how.classical),
         };
         let mut targets: Vec<String> = match &how.targets {
             Some(t) => t.clone(),
@@ -362,6 +340,31 @@ impl MockBridge {
             key: (config, digest),
         }
     }
+}
+
+/// A new channel key for `dial`'s proxy, and its SPKI digest: offering the
+/// hybrid post-quantum group, or only the classical X25519.
+pub(crate) fn channel_key(dial: &Dial, classical: bool) -> (Arc<rustls::ClientConfig>, [u8; 32]) {
+    let signer = TlsSigner::channel_key();
+    let digest = signer.spki_sha256();
+    let mut config = klav_forward::channel::client_config(signer, dial.pin).expect("client config");
+    if classical {
+        let provider = Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519],
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        });
+        let pinned = klav_forward::channel::PinnedProxy::with_algorithms(
+            dial.pin,
+            provider.signature_verification_algorithms,
+        );
+        config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(pinned))
+            .with_client_cert_resolver(Arc::clone(&config.client_auth_cert_resolver));
+    }
+    (Arc::new(config), digest)
 }
 
 /// The bridge's HTTP/2 server: Extended CONNECT on, the ADR's windows,
@@ -593,9 +596,14 @@ pub(crate) struct World {
     _server: ServerProcess,
     _dir: tempfile::TempDir,
     pub(crate) ana: Unlocked,
-    _t3: Agent,
+    pub(crate) t3: Agent,
     pub(crate) state: Arc<ProxyState>,
     pub(crate) addr: SocketAddr,
+    /// The proxy's loopback listener (a program on this machine).
+    pub(crate) local_port: u16,
+    pub(crate) proxy_id: AgentId,
+    /// The grant as last signed, but its issuers.
+    pub(crate) request: ItemGrantRequest,
     pub(crate) package: SandboxPackage,
     /// The sandbox's channel key, claimed.
     pub(crate) key: Arc<rustls::ClientConfig>,
@@ -973,22 +981,19 @@ pub(crate) async fn world(setup: Setup) -> World {
             .into_iter()
             .map(|p| Rule::new(p, Effect::Deny)),
     );
+    let signed = ItemGrantRequest {
+        items: grant.items,
+        profiles: grant.profiles,
+        policy: Policy {
+            rules,
+            expires_at: None,
+        },
+        issuers: Vec::new(),
+        local_clients: Vec::new(),
+        bridges: grant.bridges,
+    };
     let report = ana
-        .grant_items(
-            proxy_id,
-            ItemGrantRequest {
-                items: grant.items,
-                profiles: grant.profiles,
-                policy: Policy {
-                    rules,
-                    expires_at: None,
-                },
-                issuers: Vec::new(),
-                local_clients: Vec::new(),
-                bridges: grant.bridges,
-            },
-            &pairing,
-        )
+        .grant_items(proxy_id, signed.clone(), &pairing)
         .await
         .expect("grant v: 7");
     assert!(report.complete());
@@ -1065,9 +1070,12 @@ pub(crate) async fn world(setup: Setup) -> World {
         _server: server,
         _dir: dir,
         ana,
-        _t3: t3,
+        t3,
         state,
         addr,
+        local_port: port,
+        proxy_id,
+        request: signed,
         package,
         key,
         bridge,
@@ -1115,6 +1123,61 @@ impl World {
         .await
     }
 
+    /// The person signs the proxy's grant again, changed by `change`, with
+    /// the issuers it has now; the proxy takes it at once.
+    pub(crate) async fn regrant(&mut self, change: impl FnOnce(&mut ItemGrantRequest)) {
+        let proxy = self
+            .ana
+            .agent(&self.proxy_id.to_string())
+            .await
+            .expect("the proxy");
+        let mut request = self.request.clone();
+        request.issuers = proxy.grant.map(|g| g.issuers).unwrap_or_default();
+        change(&mut request);
+        let report = self
+            .ana
+            .grant_items(self.proxy_id, request.clone(), &proxy.pairing_code)
+            .await
+            .expect("the grant again");
+        assert!(report.complete());
+        request.issuers.clear();
+        self.request = request;
+        self.state.refresh().await.expect("refresh");
+    }
+
+    /// A call from a program on this machine through the loopback
+    /// listener, its head read: it stays open while its answer streams.
+    pub(crate) async fn local_stream(&self, path: &str) -> LocalStream {
+        let mut io = tokio::net::TcpStream::connect(local(self.local_port))
+            .await
+            .expect("connect");
+        io.write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\n\r\n",
+                self.local_port
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("send");
+        let mut head = Vec::new();
+        let read = async {
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if io.read(&mut b).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                head.push(b[0]);
+            }
+        };
+        tokio::time::timeout(10 * SECOND, read)
+            .await
+            .expect("a head in time");
+        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{path}: {head}");
+        LocalStream { io }
+    }
+
     /// The account's log actions, oldest first, after it verifies.
     pub(crate) async fn log(&mut self) -> Vec<klav_client::audit::LogLine> {
         self.ana.verify_audit().await.expect("the chain verifies");
@@ -1126,6 +1189,35 @@ impl World {
             .rev()
             .collect()
     }
+}
+
+/// A local caller's open answer.
+pub(crate) struct LocalStream {
+    io: tokio::net::TcpStream,
+}
+
+impl LocalStream {
+    /// Whether the proxy ended it within `wait`.
+    pub(crate) async fn closed_within(&mut self, wait: Duration) -> bool {
+        let mut buf = [0u8; 1024];
+        tokio::time::timeout(wait, async {
+            loop {
+                match self.io.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+/// How many `bridge.connected` events a log holds.
+fn connected(log: &[klav_client::audit::LogLine]) -> usize {
+    log.iter()
+        .filter(|l| l.action == "bridge.connected")
+        .count()
 }
 
 /// The `error` of an answer's body.
@@ -1142,7 +1234,7 @@ pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 // --- The tests -------------------------------------------------------------------
 
-/// ADR 0058 §2.2–§2.3, T335–T336: a bridge attaches only over the hybrid
+/// ADR 0058 §2.2–§2.3, T347–T348: a bridge attaches only over the hybrid
 /// post-quantum key exchange, with a fresh signed attach for this channel,
 /// its own grant's targets, and a key that is no sandbox's; the `101`
 /// names the proxy's boot; the server logs `bridge.connected` with both
@@ -1180,20 +1272,21 @@ async fn a_bridge_attaches_only_over_the_hybrid_group_with_a_fresh_signed_attach
         )
         .await;
     assert_eq!(as_sandbox.status, 403, "{}", as_sandbox.head);
-    // A target its grant does not list.
+    // Only targets its grant does not list (one it lists beside them is
+    // served alone: `taking_one_target_off_the_grant_cuts_only_its_streams`).
     let more = w
         .bridge
         .attach_with(
             &w.dial,
             How {
-                targets: Some(vec!["qwen4".into(), "router".into()]),
+                targets: Some(vec!["router".into()]),
                 ..How::default()
             },
         )
         .await;
     assert_eq!((more.status, more.code.as_str()), (403, "klav_not_allowed"));
     // Signed (and addressed) for another channel than the one it dialed:
-    // a stolen attach never moves to another channel (T335).
+    // a stolen attach never moves to another channel (T347).
     let elsewhere = w
         .bridge
         .attach_with(
@@ -1223,16 +1316,61 @@ async fn a_bridge_attaches_only_over_the_hybrid_group_with_a_fresh_signed_attach
         )
         .await;
     assert_eq!(attached.status, 101, "{}", attached.head);
+    let boot = w
+        .state
+        .bridges()
+        .boot_id()
+        .to_str()
+        .expect("ascii")
+        .to_owned();
     assert!(
-        attached.head.contains(&format!(
-            "x-klav-enclave-boot: {}",
-            crate::bridge::boot_id()
-        )),
+        attached
+            .head
+            .contains(&format!("x-klav-enclave-boot: {boot}")),
         "{}",
         attached.head
     );
     assert!(attached.head.contains("upgrade: klav-bridge/1"));
     w.ready().await;
+    // The failover probe (ADR 0058 §2.5 step 3): the same boot ID, read
+    // without attaching; the live bridge, the log and the server untouched.
+    let probe = |config: Arc<rustls::ClientConfig>, query: &'static str| {
+        let addr = w.addr;
+        async move {
+            let name = rustls::pki_types::ServerName::try_from(CHANNEL.to_owned()).expect("name");
+            let mut raw = Raw::named(&config, addr, name).await.expect("handshake");
+            raw.send(
+                format!("GET /_klav/bridge/boot?{query} HTTP/1.1\r\nhost: {CHANNEL}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("send");
+            raw.whole(5 * SECOND).await.expect("an answer")
+        }
+    };
+    let channel = "channel=bridge-proxy.test";
+    for config in [channel_key(&w.dial, false).0, Arc::clone(&attached.key.0)] {
+        let (status, head, body) = probe(config, channel).await;
+        assert_eq!(status, 200, "{head}{body}");
+        assert!(body.is_empty(), "{body}");
+        assert!(
+            head.contains(&format!("x-klav-enclave-boot: {boot}")),
+            "{head}"
+        );
+    }
+    let (status, _, body) = probe(channel_key(&w.dial, true).0, channel).await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (426, "klav_pq_required")
+    );
+    let (status, _, body) = probe(Arc::clone(&w.key), channel).await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed")
+    );
+    let (status, _, _) = probe(channel_key(&w.dial, false).0, "channel=other-proxy.test").await;
+    assert_eq!(status, 403);
+    assert!(w.state.bridges().is_ready(w.bridge.id));
     // The same attach again (its nonce): refused, the live one untouched.
     let replay = w
         .bridge
@@ -1258,11 +1396,7 @@ async fn a_bridge_attaches_only_over_the_hybrid_group_with_a_fresh_signed_attach
     assert_eq!(seen[0].header("authorization"), None);
     let log = w.log().await;
     let actions: Vec<&str> = log.iter().map(|l| l.action.as_str()).collect();
-    assert_eq!(
-        actions.iter().filter(|a| **a == "bridge.connected").count(),
-        1,
-        "{actions:?}"
-    );
+    assert_eq!(connected(&log), 1, "{actions:?}");
     let access = log
         .iter()
         .rfind(|l| l.action == "agent.access" && l.domain.as_deref() == Some(QWEN))
@@ -1294,7 +1428,7 @@ async fn a_bridge_attaches_only_over_the_hybrid_group_with_a_fresh_signed_attach
     );
 }
 
-/// ADR 0058 §2.3, T337: a live bridge's key reaches none of the sandbox's
+/// ADR 0058 §2.3, T349: a live bridge's key reaches none of the sandbox's
 /// routes (status, claim, view, a profile, `CONNECT`), and a flood of
 /// unbound connections never evicts the live bridge.
 #[tokio::test(flavor = "multi_thread")]
@@ -1338,14 +1472,14 @@ async fn a_bridge_key_reaches_no_sandbox_route_and_a_flood_never_evicts_it() {
     drop(attached);
 }
 
-/// ADR 0058 §3.1, T334: a credential reaches a LAN service through the
+/// ADR 0058 §3.1, T346: a credential reaches a LAN service through the
 /// bridge only inside TLS the proxy terminates: the bridge relays nothing
 /// but ciphertext (no value, header, path or body). A pin the service's key
 /// does not match, and a name the roots do not vouch for, are refused
 /// before anything is sent; `verify-full` with the roots works.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_crosses_the_bridge_only_inside_tls_the_proxy_terminates() {
-    let w = world(Setup::default()).await;
+    let mut w = world(Setup::default()).await;
     let attached = w.attach().await;
     let (status, head, body) = w.get("/lan-pinned/v1/echo").await;
     assert_eq!(status, 200, "{head}{body}");
@@ -1376,6 +1510,39 @@ async fn a_credential_crosses_the_bridge_only_inside_tls_the_proxy_terminates() 
             .iter()
             .all(|s| s.header("authorization") != Some(&format!("Bearer {WRONG_TOKEN}"))),
     );
+    // A credentialed profile whose route says `none` in memory (tampered
+    // after its load): refused before a stream opens, not a byte sent
+    // (audit A6).
+    let mut tampered = w
+        .state
+        .profiles()
+        .get("lan-pinned")
+        .expect("profile")
+        .clone();
+    let mut route = tampered.bridge.clone().expect("a bridge route");
+    route.tls = Some(crate::profiles::RouteTls::Off);
+    tampered.bridge = Some(route.clone());
+    let relayed = w.bridge.tapped().len();
+    let refused = crate::bridge::http_call(
+        &w.state,
+        &tampered,
+        &route,
+        None,
+        crate::bridge::HttpRequest {
+            method: axum::http::Method::GET,
+            target: "/v1/echo".into(),
+            headers: axum::http::HeaderMap::new(),
+            body: crate::proxy::CountedBody::empty(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        refused,
+        Err(crate::errors::ProxyError::UpstreamBlocked(
+            crate::errors::Blocked::Certificate
+        ))
+    ));
+    assert_eq!(w.bridge.tapped().len(), relayed, "not a byte sent");
     // What the bridge host saw: TLS, never a value, header, path or body.
     let tap = w.bridge.tapped();
     assert!(tap.len() > 1024, "the bridge relayed the calls");
@@ -1394,6 +1561,22 @@ async fn a_credential_crosses_the_bridge_only_inside_tls_the_proxy_terminates() 
             String::from_utf8_lossy(secret)
         );
     }
+    // A change of the credentials keeps the bridges (`held_request`): the
+    // grant signed again still lists the bridge, which stays attached and
+    // serves.
+    let prepared = w
+        .ana
+        .prepare_proxy_revoke("LAN Wrong")
+        .await
+        .expect("prepare revoke");
+    let report = w.ana.commit_proxy_change(prepared).await.expect("revoke");
+    assert!(report.granted, "{report:?}");
+    w.state.refresh().await.expect("refresh");
+    assert!(w.state.bridge_grant(w.bridge.id).await.is_some());
+    assert!(w.state.profiles().get("lan-wrong").is_none());
+    assert!(w.state.bridges().is_ready(w.bridge.id));
+    let (status, _, body) = w.get("/lan-pinned/v1/echo").await;
+    assert_eq!(status, 200, "{body}");
     // Offline: at once, never a wait.
     drop(attached);
     for _ in 0..100 {
@@ -1411,7 +1594,7 @@ async fn a_credential_crosses_the_bridge_only_inside_tls_the_proxy_terminates() 
     assert!(started.elapsed() < 2 * SECOND);
 }
 
-/// ADR 0058 §3.3, §4, T340: a credential-less profile streams SSE through
+/// ADR 0058 §3.3, §4, T352: a credential-less profile streams SSE through
 /// the bridge with keepalives only between events, never with a value of
 /// its own; its accesses carry no item and its bridge target, and a path
 /// outside its rule is refused by the server.
@@ -1465,7 +1648,7 @@ async fn a_credential_less_stream_gets_keepalives_between_events_through_the_bri
     drop(attached);
 }
 
-/// ADR 0058 §2.3, audits A4 and A11, T341: eight streams whose reader
+/// ADR 0058 §2.3, audits A4 and A11, T353: eight streams whose reader
 /// stopped, each with its 128 KiB window full, never block a ninth; a
 /// sandbox holds at most 12 of a bridge's streams, and the bridge at most
 /// its `max_streams`: one more waits the open timeout, then gets `503
@@ -1552,7 +1735,7 @@ async fn stalled_streams_never_block_another_and_a_full_bridge_is_busy() {
     drop((stalled, ninth, own, attached));
 }
 
-/// ADR 0058 §2.3 step 7, T334: the same instance reconnecting supersedes
+/// ADR 0058 §2.3 step 7, T346: the same instance reconnecting supersedes
 /// its old connection (which closes); an older `conn_seq` is refused; another
 /// instance while this one answers its ping is a clone: both close, its
 /// streams are cut, and the server logs `bridge.conflict`; another instance
@@ -1576,13 +1759,16 @@ async fn a_clone_closes_both_and_a_reconnect_or_a_dead_one_is_superseded() {
     );
     let (status, _, _) = w.get("/qwen4/v1/models").await;
     assert_eq!(status, 200);
-    // An older connection of the same instance: refused.
+    // An older connection of the same instance: refused before the
+    // server is asked, so a stale retry logs no `bridge.connected`.
+    let logged = connected(&w.log().await);
     let stale = w.bridge.attach_seq(&w.dial, How::default(), 1).await;
     assert_eq!(
         (stale.status, stale.code.as_str()),
         (409, "klav_bridge_conflict")
     );
     assert!(w.state.bridges().is_ready(w.bridge.id));
+    assert_eq!(connected(&w.log().await), logged, "nothing logged");
     // A stream in flight on the live one.
     let mut stream = Raw::with(&w.key, w.addr).await;
     stream
@@ -1656,7 +1842,7 @@ async fn a_clone_closes_both_and_a_reconnect_or_a_dead_one_is_superseded() {
     drop((other_session, third_session));
 }
 
-/// ADR 0058 §2.3, §2.5, T334, T337: pausing the bridge cuts its open
+/// ADR 0058 §2.3, §2.5, T346, T349: pausing the bridge cuts its open
 /// stream at the next refresh, and its reconnect gets `423
 /// klav_agents_paused` with `Retry-After`; revoking it cuts at once on the
 /// next call through it (the server's `bridge_revoked`), and its reconnect
@@ -1905,7 +2091,7 @@ async fn postgres_runs_over_the_bridge_with_pinned_tls_and_without() {
                 );
             }
         } else {
-            // `none`: the SQL crosses the bridge host (risk 140); the
+            // `none`: the SQL crosses the bridge host (risk 148); the
             // password never does.
             assert!(contains(&tap, b"secret_column"));
         }
@@ -1918,6 +2104,297 @@ async fn postgres_runs_over_the_bridge_with_pinned_tls_and_without() {
     if let Some(d) = db.as_mut() {
         d.drop_all().await;
     }
+}
+
+/// Audit A1 of layer 5: the bridge advertises 8 streams while its grant
+/// allows 64. With 8 held, three rounds of 12 calls at once each wait for
+/// a slot of the proxy's own and get `503 klav_bridge_busy`; none is queued
+/// in `h2` past the bridge's limit, so no reset adds up to a
+/// `GOAWAY(ENHANCE_YOUR_CALM)`: the bridge stays attached, its held
+/// streams alive, and a slot given back serves a call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_never_gets_more_streams_than_it_takes() {
+    use crate::bridge::{Kind, open};
+    let w = world(Setup {
+        max_streams: Some(64),
+        ..Setup::default()
+    })
+    .await;
+    w.bridge.serve("lan-pinned", Local::Echo);
+    let attached = w
+        .bridge
+        .attach_with(
+            &w.dial,
+            How {
+                max_streams: Some(8),
+                ..How::default()
+            },
+        )
+        .await;
+    assert_eq!(attached.status, 101, "{}", attached.head);
+    w.ready().await;
+    let mut timings = w.state.bridges().timings();
+    timings.open = Duration::from_millis(300);
+    w.state.bridges().set_timings(timings);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        held.push(
+            open(&w.state, w.bridge.id, "lan-pinned", Kind::Http, None)
+                .await
+                .expect("one of the bridge's 8"),
+        );
+    }
+    for round in 0..3 {
+        let calls = (0..12).map(|_| w.get("/qwen4/v1/models"));
+        for (status, head, body) in futures_util::future::join_all(calls).await {
+            assert_eq!(
+                (status, error_of(&body).as_str()),
+                (503, "klav_bridge_busy"),
+                "round {round}: {head}{body}"
+            );
+        }
+        assert!(
+            w.state.bridges().is_ready(w.bridge.id),
+            "round {round}: the bridge stays attached"
+        );
+        // The channel's connections of the round close before the next.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let session = attached.session.as_ref().expect("a session");
+    assert!(!session.ended(), "the bridge's connection lives");
+    held.pop();
+    let mut alive = 0;
+    for stream in &mut held {
+        let echoed = tokio::time::timeout(2 * SECOND, async {
+            stream.write_all(b"still here").await.ok()?;
+            let mut got = [0u8; 10];
+            stream.read_exact(&mut got).await.ok()?;
+            (&got == b"still here").then_some(())
+        })
+        .await;
+        if matches!(echoed, Ok(Some(()))) {
+            alive += 1;
+        }
+    }
+    assert_eq!(alive, 7, "every held stream lives");
+    let (status, _, body) = w.get("/qwen4/v1/models").await;
+    assert_eq!((status, body.as_str()), (200, "ok"));
+    drop((held, attached));
+}
+
+/// Audit A3 of layer 5: the person pauses only the issuer `t3-code`, not
+/// the bridge. Its sandbox's call through the bridge gets `423
+/// klav_agents_paused`, and only its calls are cut: the bridge stays
+/// attached, and a program on this machine keeps its stream through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_only_an_issuer_keeps_the_bridge_for_everyone_else() {
+    let mut w = world(Setup::default()).await;
+    let attached = w.attach().await;
+    let mut session = attached.session.expect("a session");
+    let mut local = w.local_stream("/qwen4/v1/sse").await;
+    let issuer = w.t3.id();
+    w.ana
+        .pause_agents(Some(issuer), real_now() + 3_600_000)
+        .await
+        .expect("pause the issuer");
+    let (status, _, body) = w.get("/qwen4/v1/models").await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (423, "klav_agents_paused"),
+        "{body}"
+    );
+    assert!(w.state.bridges().is_ready(w.bridge.id), "still attached");
+    assert!(!session.ends_within(SECOND).await, "the bridge stays");
+    assert!(
+        !local.closed_within(2 * SECOND).await,
+        "the local caller's stream goes on"
+    );
+    let (status, _, body) = w.get("/qwen4/v1/models").await;
+    assert_eq!(status, 423, "{body}");
+    w.ana.resume_agents(Some(issuer)).await.expect("resume");
+    let (status, _, body) = w.get("/qwen4/v1/models").await;
+    assert_eq!((status, body.as_str()), (200, "ok"));
+}
+
+/// A second credential-less target on the world's bridge.
+const SPARE: &str = "spare.lan.test";
+
+fn add_spare(request: &mut ItemGrantRequest, bridge: AgentId) {
+    request.bridges[0].targets.push("spare".into());
+    request.bridges[0].targets.sort();
+    request.profiles.push(ProxyProfile {
+        request_timeout_secs: Some(300),
+        ..bridge_profile("spare", None, SPARE, bridge, "spare", BridgeTls::Off)
+    });
+    request.policy.rules.push(proxy_rule(
+        Effect::Allow,
+        Scope {
+            bridge_targets: vec![BridgeTargetRef::new(bridge, "spare").expect("target")],
+            domains: domains(&[SPARE]),
+            methods: methods(&["GET"]),
+            path_prefixes: vec![PathPrefix::parse("/v1").expect("prefix")],
+            ..Scope::default()
+        },
+    ));
+}
+
+fn remove_spare(request: &mut ItemGrantRequest) {
+    request.bridges[0].targets.retain(|t| t != "spare");
+    request.profiles.retain(|p| p.name != "spare");
+    let spare = domains(&[SPARE]);
+    request.policy.rules.retain(|r| r.scope.domains != spare);
+}
+
+/// Audit A4 of layer 5 (ADR 0058 §2.3 step 3): the grant and the attach
+/// cover `qwen4` and `spare`, each with a stream open. The person takes
+/// only `spare` off the grant: its stream is cut, `qwen4`'s goes on, the
+/// bridge stays; the bridge reattaching with the same targets is accepted
+/// and serves `qwen4` but not `spare`. Taking the bridge itself off the
+/// grant cuts every stream and closes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_one_target_off_the_grant_cuts_only_its_streams() {
+    use crate::bridge::{Kind, open};
+    let mut w = world(Setup::default()).await;
+    let mut timings = w.state.bridges().timings();
+    timings.grace = Duration::from_millis(500);
+    w.state.bridges().set_timings(timings);
+    let bridge = w.bridge.id;
+    w.bridge
+        .serve("spare", Local::Tcp("http", local(w.plain.port)));
+    w.regrant(|r| add_spare(r, bridge)).await;
+    let attached = w.attach().await;
+    let mut qwen = w.local_stream("/qwen4/v1/sse").await;
+    let mut spare = w.local_stream("/spare/v1/sse").await;
+    w.regrant(remove_spare).await;
+    assert!(
+        spare.closed_within(3 * SECOND).await,
+        "spare's stream is cut"
+    );
+    assert!(!qwen.closed_within(SECOND).await, "qwen4's stream goes on");
+    assert!(w.state.bridges().is_ready(bridge), "the bridge stays");
+    assert!(w.state.bridges().serves(bridge, "qwen4"));
+    assert!(!w.state.bridges().serves(bridge, "spare"));
+    assert!(matches!(
+        open(&w.state, bridge, "spare", Kind::Http, None).await,
+        Err(crate::errors::ProxyError::BridgeOffline)
+    ));
+    // The bridge's `targets.json` still exposes `spare`: its attach names
+    // it, and is accepted for `qwen4` alone.
+    let again = w.attach().await;
+    assert!(
+        qwen.closed_within(5 * SECOND).await,
+        "the superseded connection's stream ends"
+    );
+    let (status, _, body) = w.get("/qwen4/v1/models").await;
+    assert_eq!((status, body.as_str()), (200, "ok"));
+    assert!(matches!(
+        open(&w.state, bridge, "spare", Kind::Http, None).await,
+        Err(crate::errors::ProxyError::BridgeOffline)
+    ));
+    // The bridge itself off the grant: every stream cut, the bridge
+    // closed. What stays is one public profile.
+    let mut session = again.session.expect("a session");
+    let mut qwen = w.local_stream("/qwen4/v1/sse").await;
+    let ws_item = w.request.items[0];
+    w.regrant(|r| {
+        r.issuers.clear();
+        r.bridges.clear();
+        r.items = vec![ws_item];
+        r.profiles = vec![ProxyProfile {
+            bridge: None,
+            ..bridge_profile(
+                "northflank",
+                Some(ws_item.item),
+                "upstream.test",
+                bridge,
+                "unused",
+                BridgeTls::Off,
+            )
+        }];
+        r.policy.rules = vec![
+            proxy_rule(
+                Effect::Allow,
+                Scope {
+                    items: vec![ws_item.item],
+                    domains: domains(&["upstream.test"]),
+                    methods: methods(&["GET"]),
+                    path_prefixes: vec![PathPrefix::parse("/v1").expect("prefix")],
+                    ..Scope::default()
+                },
+            ),
+            Rule::new(Permission::Reveal, Effect::Deny),
+            Rule::new(Permission::Inject, Effect::Deny),
+            Rule::new(Permission::Fill, Effect::Deny),
+        ];
+    })
+    .await;
+    assert!(qwen.closed_within(3 * SECOND).await, "its stream is cut");
+    assert!(
+        session.ends_within(3 * SECOND).await,
+        "the bridge is closed"
+    );
+    assert!(w.state.bridges().live(bridge).is_none());
+    drop(attached);
+}
+
+/// Audit A5 of layer 5: a claim and an attach with one channel key never
+/// both win it. The claim is held after its key is on record and before
+/// the server logs it; an attach with that key meanwhile is refused (the
+/// key is decided under the store's lock), and the claim then goes
+/// through. A live bridge's key never claims.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_and_an_attach_never_both_take_one_key() {
+    let mut w = world(Setup::default()).await;
+    let started = issuer_api::start(&mut w.t3, w.local_port, &request("chat-2", &PROFILES))
+        .await
+        .expect("start");
+    let second = decode_package(&started.package).expect("package");
+    let (config, digest) = channel_key(&w.dial, false);
+    let (reached, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    w.state
+        .hold_before_claim_log(Arc::clone(&reached), Arc::clone(&go));
+    let claim = async {
+        let mut raw = Raw::with(&config, w.addr).await;
+        raw.send(&claim_request(&second)).await.expect("send");
+        raw.answer(15 * SECOND).await.expect("claim answer")
+    };
+    let attach = async {
+        reached.notified().await;
+        let attached = w
+            .bridge
+            .attach_with(
+                &w.dial,
+                How {
+                    key: Some((Arc::clone(&config), digest)),
+                    ..How::default()
+                },
+            )
+            .await;
+        go.notify_one();
+        attached
+    };
+    let ((claim_status, claim_body), attached) = tokio::join!(claim, attach);
+    assert_eq!(
+        (attached.status, attached.code.as_str()),
+        (403, "klav_not_allowed"),
+        "{}",
+        attached.head
+    );
+    assert_eq!(claim_status, 200, "{claim_body}");
+    assert!(w.state.bridges().live(w.bridge.id).is_none());
+    // And the other way: a live bridge's key never claims.
+    let live = w.attach().await;
+    let mut raw = Raw::with(&live.key.0, w.addr).await;
+    raw.send(&claim_request(&w.package)).await.expect("send");
+    let (status, body) = raw.answer(5 * SECOND).await.expect("an answer");
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed")
+    );
+    assert!(w.state.bridges().is_ready(w.bridge.id));
 }
 
 /// The first approval the person has pending.

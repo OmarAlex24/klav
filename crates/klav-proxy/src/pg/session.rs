@@ -441,10 +441,10 @@ where
     // `northflank-addon`: the info call first, so the session's access
     // names the tunnel host it found, checked against the signed hosts
     // (ADR 0052 §8, T286), before any tunnel opens.
-    let route = match (&ctx.tunnels, ctx.profile.direct()) {
-        _ if bridged.is_some() => bridged.unwrap_or_else(|| unreachable!()),
-        (None, Some((host, port))) => Route::Direct(host.to_owned(), port),
-        (Some(tunnels), None) => {
+    let route = match (bridged, &ctx.tunnels, ctx.profile.direct()) {
+        (Some(bridged), _, _) => bridged,
+        (None, None, Some((host, port))) => Route::Direct(host.to_owned(), port),
+        (None, Some(tunnels), None) => {
             let found = tokio::select! {
                 biased;
                 reason = cut.cut() => {

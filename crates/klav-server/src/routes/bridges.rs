@@ -27,7 +27,8 @@
 //!   retrying), not paused, alone or with every agent (`403
 //!   agents_paused`), with the identity the grant names; the attach is in
 //!   its format, signed by that identity for this account and proxy, for
-//!   targets the grant lists, within ±5 minutes of the server's clock, and
+//!   at least one target the grant lists (the proxy serves only those),
+//!   within ±5 minutes of the server's clock, and
 //!   its nonce was never reported before (`409`), so not even a proxy can
 //!   log one attach twice.
 //!
@@ -188,13 +189,14 @@ async fn attached(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<S
         .map_err(|_| ApiError::Internal("corrupt bridge identity in a grant".into()))?;
     req.verify(&identity, auth.account_id, auth.agent_id)
         .map_err(|e| ApiError::Coded(StatusCode::FORBIDDEN, ErrorCode::Forbidden, e))?;
-    if let Some(target) = attach.targets.iter().find(|t| !listed.serves(t)) {
+    // At least one target the grant lists: the proxy serves only those
+    // (`attached ∩ granted`), so a target the person took off the grant
+    // never keeps the bridge's others from attaching.
+    if !listed.serves_any(&attach.targets) {
         return Err(ApiError::Coded(
             StatusCode::FORBIDDEN,
             ErrorCode::Forbidden,
-            format!(
-                "the bridge serves target {target}, which this proxy's grant does not list for it"
-            ),
+            "the bridge serves no target this proxy's grant lists for it".into(),
         ));
     }
     // Single use: the bridge's nonce, kept past the attach's window.

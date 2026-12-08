@@ -13,19 +13,27 @@
 //!   klav_pq_required`), the key is not a sandbox's, the bridge is in the
 //!   proxy's signed `bridges`, the attach is fresh, unseen, signed by the
 //!   bridge for this account, proxy, channel key and channel name, and for
-//!   targets the grant lists. The server logs it (`bridge.connected`)
-//!   before the `101`; a clone of a live bridge (another instance that
-//!   still answers a `PING`) closes both and is reported
-//!   (`bridge.conflict`).
+//!   at least one target the grant lists: it serves the targets it attached
+//!   with that the grant lists (`attached ∩ granted`). The server logs it
+//!   (`bridge.connected`) before the `101`; a clone of a live bridge
+//!   (another instance that still answers a `PING`) closes both and is
+//!   reported (`bridge.conflict`).
+//! - **The boot probe** ([`boot`]): `GET /_klav/bridge/boot?channel=<name>`
+//!   answers this account's proxy's boot ID, the one its `101`s carry, and
+//!   nothing else: no bridge, server call or log line is touched (ADR 0058
+//!   §2.5 step 3).
 //! - **The connection** ([`run`]): `128 KiB` per stream and `8 MiB` for the
 //!   connection (`64 × 128 KiB`, so stalled streams never block another),
 //!   a `PING` every 30 s, and the Bridge Guard every 5 s: a bridge the
-//!   server says is gone or paused, one the grant no longer lists (or whose
-//!   targets it no longer lists), or a paused proxy is closed and every
-//!   call through it cut ([`crate::cuts`]).
-//! - **A stream** ([`open`], [`BridgeStream`]): at most the grant's
-//!   `max_streams` (64) at once and 12 per sandbox, waited for 10 s at most
-//!   (`503 klav_bridge_busy`); none when the bridge is not attached (`503
+//!   server says is gone or paused, one the grant no longer lists (or none
+//!   of whose attached targets it still lists), or a paused proxy is closed
+//!   and every call through it cut ([`crate::cuts`]). A target the grant
+//!   stops listing while others stay cuts only the calls to it.
+//! - **A stream** ([`open`], [`BridgeStream`]): at most `min(the grant's
+//!   max_streams, 64, the bridge's SETTINGS_MAX_CONCURRENT_STREAMS)` at once
+//!   and 12 per sandbox, waited for 10 s at most (`503 klav_bridge_busy`),
+//!   so `h2` never queues a stream past the bridge's own limit; none when
+//!   the bridge is not attached or does not serve the target (`503
 //!   klav_bridge_offline`, at once).
 //!
 //! Nothing here is secret: the attach carries no key, the grant names
@@ -47,13 +55,12 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use hyper_util::rt::TokioIo;
 use klav_client::ClientError;
-use klav_core::bridge::BridgeTls;
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::ids::{AgentId, BridgeInstanceId, SandboxId};
 use klav_proto::Blob;
 use klav_proto::bridge::{
     ATTACH_CLOCK_SKEW_MS, BridgeAttachRequest, BridgeAttachedRequest, BridgeConflictRequest,
-    MAX_ATTACH_BODY, PATH_ATTACH, PATH_ATTACHED, PATH_CONFLICT, UPGRADE_PROTOCOL,
+    MAX_ATTACH_BODY, PATH_ATTACH, PATH_ATTACHED, PATH_BOOT, PATH_CONFLICT, UPGRADE_PROTOCOL,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -61,12 +68,14 @@ use tokio_rustls::rustls;
 
 use crate::channel::{Admission, ChannelIo, Peer, fixed};
 use crate::errors::{Blocked, NotAllowed, ProxyError};
-use crate::profiles::{BridgeRoute, Profile};
+use crate::profiles::{BridgeRoute, Profile, RouteTls};
 use crate::proxy::{CountedBody, ProxyState};
 use crate::tunnel::Outside;
 
 /// The route a bridge attaches on.
 pub const ROUTE: &str = PATH_ATTACH;
+/// The route a bridge's failover probe reads the boot ID on.
+pub const BOOT_ROUTE: &str = PATH_BOOT;
 /// The window of each stream, both ways (ADR 0058 §2.3, audit A4).
 pub const STREAM_WINDOW: u32 = 128 * 1024;
 /// The connection's window: [`MAX_STREAMS`] × [`STREAM_WINDOW`], so even
@@ -99,8 +108,8 @@ const CUT_FLUSH: Duration = Duration::from_millis(500);
 const MAX_NONCES: usize = 4096;
 /// `Retry-After` of a bridge whose account or self is paused.
 const PAUSED_RETRY_AFTER: &str = "30";
-/// The header that carries the proxy process's random boot ID on the
-/// `101` (ADR 0058 §2.5).
+/// The header that carries the account's proxy's random boot ID on the
+/// `101` and on the boot probe (ADR 0058 §2.5).
 pub const ENCLAVE_BOOT: &str = "x-klav-enclave-boot";
 /// The header naming a stream's protocol.
 pub const STREAM_KIND: &str = "x-klav-stream-kind";
@@ -115,7 +124,7 @@ pub const AUTHORITY: &str = "bridge.klav.invalid";
 type ByteCount = Arc<dyn Fn(usize) + Send + Sync>;
 
 /// What a stream carries; the bridge checks it against its target's kind
-/// (T338).
+/// (T350).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// HTTP, SSE and MCP.
@@ -207,17 +216,21 @@ impl Default for Timings {
     }
 }
 
-/// This proxy process's boot ID: 16 random bytes in hex, one per start
-/// (ADR 0058 §2.5). A bridge whose probe sees another one knows the
-/// network moved it to another proxy (a failover).
-pub fn boot_id() -> &'static str {
-    static BOOT: OnceLock<String> = OnceLock::new();
-    BOOT.get_or_init(|| {
-        klav_core::crypto::random::array::<16>()
+/// A proxy's boot ID: 16 random bytes in hex, drawn when its state is
+/// made (ADR 0058 §2.5). One per account's proxy, never shared by two
+/// accounts of an enclave, so it links nothing across them; a bridge whose
+/// probe sees another one knows the network moved it to another proxy (a
+/// failover, or a restart).
+struct BootId(HeaderValue);
+
+impl Default for BootId {
+    fn default() -> Self {
+        let hex: String = klav_core::crypto::random::array::<16>()
             .iter()
             .map(|b| format!("{b:02x}"))
-            .collect()
-    })
+            .collect();
+        Self(HeaderValue::from_str(&hex).unwrap_or_else(|_| HeaderValue::from_static("0")))
+    }
 }
 
 /// One attached bridge connection.
@@ -230,6 +243,9 @@ pub(crate) struct Live {
     pub(crate) key: [u8; 32],
     /// The targets it attached with.
     targets: Vec<String>,
+    /// Those the grant lists now (`attached ∩ granted`): the only ones a
+    /// stream opens to. Never empty while it is attached.
+    served: Mutex<Vec<String>>,
     /// The identity the grant named when it attached.
     identity: Vec<u8>,
     send: Mutex<Option<h2::client::SendRequest<Bytes>>>,
@@ -245,6 +261,24 @@ impl Live {
     /// Its sender, while it is attached and ready.
     fn sender(&self) -> Option<h2::client::SendRequest<Bytes>> {
         lock(&self.send).clone()
+    }
+
+    /// Whether it serves `target` now.
+    fn serves(&self, target: &str) -> bool {
+        lock(&self.served).iter().any(|t| t == target)
+    }
+
+    /// Serves `granted` from now on; the targets it served before and no
+    /// longer does.
+    fn narrow(&self, granted: Vec<String>) -> Vec<String> {
+        let mut served = lock(&self.served);
+        let dropped = served
+            .iter()
+            .filter(|t| !granted.contains(t))
+            .cloned()
+            .collect();
+        *served = granted;
+        dropped
     }
 
     /// Why it ended, if it did.
@@ -319,7 +353,9 @@ pub struct Bridges {
     states: Mutex<(Vec<AgentId>, Vec<AgentId>)>,
     next: AtomicU64,
     /// The TLS configuration for `verify-full` targets, built once.
-    roots: Mutex<Option<Arc<rustls::ClientConfig>>>,
+    roots: OnceLock<Arc<rustls::ClientConfig>>,
+    /// This proxy's boot ID.
+    boot: BootId,
     /// Klav Cloud's egress count.
     bytes: Mutex<Option<ByteCount>>,
 }
@@ -350,26 +386,41 @@ impl Bridges {
         *lock(&self.timings) = timings;
     }
 
-    /// The `verify-full` roots (tests: a test CA).
+    /// The `verify-full` roots (tests: a test CA, before any call).
     #[cfg(test)]
     pub(crate) fn set_roots(&self, config: Arc<rustls::ClientConfig>) {
-        *lock(&self.roots) = Some(config);
+        assert!(self.roots.set(config).is_ok(), "the roots are set once");
     }
 
     fn roots(&self) -> Result<Arc<rustls::ClientConfig>, ProxyError> {
-        let mut roots = lock(&self.roots);
-        if let Some(config) = roots.as_ref() {
+        if let Some(config) = self.roots.get() {
             return Ok(Arc::clone(config));
         }
         let config = crate::pg::upstream::tls_config()
             .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Certificate))?;
-        *roots = Some(Arc::clone(&config));
-        Ok(config)
+        Ok(Arc::clone(self.roots.get_or_init(|| config)))
+    }
+
+    /// This proxy's boot ID, as its `101`s and its boot probe write it.
+    pub(crate) fn boot_id(&self) -> &HeaderValue {
+        &self.boot.0
     }
 
     /// What the server last said of its bridges (`GET /v1/agent/me`).
     pub(crate) fn set_states(&self, gone: Vec<AgentId>, paused: Vec<AgentId>) {
         *lock(&self.states) = (gone, paused);
+    }
+
+    /// Whether the server last said `bridge` is gone or paused.
+    pub(crate) fn held(&self, bridge: AgentId) -> bool {
+        let states = lock(&self.states);
+        states.0.contains(&bridge) || states.1.contains(&bridge)
+    }
+
+    /// Whether `bridge` is attached and serves `target` now.
+    pub(crate) fn serves(&self, bridge: AgentId, target: &str) -> bool {
+        self.live(bridge)
+            .is_some_and(|l| l.ended().is_none() && l.serves(target))
     }
 
     /// The bridge `bridge`'s connection, if attached.
@@ -458,6 +509,14 @@ impl Bridges {
         };
         let live = lock(&self.live);
         live.contains_key(&bridge) || live.len() < cap
+    }
+
+    /// Whether `attach` is of the instance attached now, with its
+    /// `conn_seq` or an older one.
+    fn stale(&self, bridge: AgentId, attach: &BridgeAttachRequest) -> bool {
+        self.live(bridge).is_some_and(|old| {
+            old.instance == attach.instance_id && attach.conn_seq <= old.conn_seq
+        })
     }
 
     fn bytes(&self) -> Option<ByteCount> {
@@ -572,7 +631,7 @@ async fn accept(
         );
     }
     // Mandatory hybrid post-quantum key exchange on the bridge hop (ADR
-    // 0058 §2.2, T336): a classical TLS 1.3 connection never attaches.
+    // 0058 §2.2, T348): a classical TLS 1.3 connection never attaches.
     if peer.kx != Some(rustls::NamedGroup::X25519MLKEM768) {
         return refused(
             StatusCode::UPGRADE_REQUIRED,
@@ -629,8 +688,17 @@ async fn accept(
     {
         return not_allowed("The attach is not signed by this bridge for this channel.");
     }
-    if attach.targets.iter().any(|t| !grant.serves(t)) {
-        return not_allowed("The bridge names a target this proxy's grant does not list for it.");
+    // It serves what it attached with that the grant lists: the grant may
+    // list fewer targets than the bridge's `targets.json` exposes (a target
+    // the person took off it), but at least one.
+    let served: Vec<String> = attach
+        .targets
+        .iter()
+        .filter(|t| grant.serves(t))
+        .cloned()
+        .collect();
+    if served.is_empty() {
+        return not_allowed("The bridge names no target this proxy's grant lists for it.");
     }
     // Single use, once the signature holds: unsigned noise never fills it.
     if !state.bridges().take_nonce(bridge, attach.nonce.as_bytes()) {
@@ -638,15 +706,13 @@ async fn accept(
             "This attach was already used: a bridge signs a new nonce for each connection.",
         );
     }
+    // Refused before the server logs it, so a stale retry never logs a
+    // `bridge.connected` (checked again below, under the lock).
+    if state.bridges().stale(bridge, &attach) {
+        return stale();
+    }
     if !state.bridges().fits(bridge) {
-        let mut res = refused(
-            StatusCode::TOO_MANY_REQUESTS,
-            "klav_rate_limited",
-            "This account already has as many private bridges attached as it may at once.",
-        );
-        res.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-        return res;
+        return over_quota();
     }
     // The server logs it (`bridge.connected`), both signatures, before
     // anything is served (ADR 0058 §2.3 step 6, audit B3).
@@ -660,18 +726,20 @@ async fn accept(
     }
     let timings = state.bridges().timings();
     let _deciding = state.bridges().attaching.lock().await;
+    // Again under the lock: two attaches at once never both take the
+    // account's last bridge (Klav Cloud's quota). Refused before anything
+    // changes.
+    if !state.bridges().fits(bridge) {
+        return over_quota();
+    }
     if let Some(old) = state.bridges().live(bridge) {
         if old.instance == attach.instance_id {
             if attach.conn_seq <= old.conn_seq {
-                return refused(
-                    StatusCode::CONFLICT,
-                    "klav_bridge_conflict",
-                    "This bridge is already attached with this connection or a later one.",
-                );
+                return stale();
             }
             state.bridges().end_live(state, &old, Gone::Superseded);
         } else if old.alive(timings.conflict_ping).await {
-            // A clone (T334): both go, and the person is told.
+            // A clone (T346): both go, and the person is told.
             state.bridges().end_live(state, &old, Gone::Conflict);
             let conflict = BridgeConflictRequest {
                 bridge_agent_id: bridge,
@@ -708,10 +776,13 @@ async fn accept(
         conn_seq: attach.conn_seq,
         key: peer.key,
         targets: attach.targets.clone(),
+        served: Mutex::new(served),
         identity: grant.public_identity.as_bytes().to_vec(),
         send: Mutex::new(None),
         ready: watch::channel(false).0,
         gone: watch::channel(None).0,
+        // The bridge's own `SETTINGS_MAX_CONCURRENT_STREAMS` may lower it
+        // once they arrive ([`run`]).
         streams: Arc::new(Semaphore::new(
             usize::from(grant.max_streams()).min(MAX_STREAMS),
         )),
@@ -719,8 +790,24 @@ async fn accept(
         pings,
         ping_requests: Mutex::new(Some(ping_requests)),
     });
-    lock(&state.bridges().live).insert(bridge, Arc::clone(&live));
-    // Never evicted for unbound newcomers (T337).
+    {
+        // A sandbox's key never becomes a bridge's, nor a bridge's a
+        // sandbox's: decided under the store's lock, which a claim holds
+        // while it decides too (`claims::claim`), so the two never both
+        // win the same key.
+        let store = state.sandboxes().store.lock().await;
+        if store
+            .channels
+            .iter()
+            .any(|c| c.channel_key_sha256.as_bytes() == peer.key.as_slice())
+        {
+            return not_allowed(
+                "This channel key belongs to a sandbox: it never attaches a bridge.",
+            );
+        }
+        lock(&state.bridges().live).insert(bridge, Arc::clone(&live));
+    }
+    // Never evicted for unbound newcomers (T349).
     admission.bind_key(&peer.key);
     *lock(&slot) = Some(Pending {
         upgrade: on_upgrade,
@@ -731,7 +818,73 @@ async fn accept(
     let h = res.headers_mut();
     h.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
     h.insert(header::UPGRADE, HeaderValue::from_static(UPGRADE_PROTOCOL));
-    h.insert(ENCLAVE_BOOT, HeaderValue::from_static(boot_id()));
+    h.insert(ENCLAVE_BOOT, state.bridges().boot_id().clone());
+    res
+}
+
+/// `409`: the same instance is attached with this `conn_seq` or a later
+/// one.
+fn stale() -> Response {
+    refused(
+        StatusCode::CONFLICT,
+        "klav_bridge_conflict",
+        "This bridge is already attached with this connection or a later one.",
+    )
+}
+
+/// `429`: the account has as many bridges attached as it may.
+fn over_quota() -> Response {
+    let mut res = refused(
+        StatusCode::TOO_MANY_REQUESTS,
+        "klav_rate_limited",
+        "This account already has as many private bridges attached as it may at once.",
+    );
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    res
+}
+
+/// `GET /_klav/bridge/boot?channel=<channel_name>` (ADR 0058 §2.5 step
+/// 3): this proxy's boot ID in `X-Klav-Enclave-Boot`, the one its `101`s
+/// carry, with an empty body. A bridge's make-before-break probe compares
+/// it with its live connection's without attaching: no bridge, server call,
+/// log line or nonce is touched. The same checks as an attach's before
+/// its body: no browser, the channel's name in `Host` and the query, the
+/// hybrid key exchange, and no sandbox's key.
+pub(crate) async fn boot(
+    State(state): State<Arc<ProxyState>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    req: Request,
+) -> Response {
+    if from_a_browser(req.headers()) {
+        return not_allowed(
+            "Klav's credential proxy refuses a bridge probe that carries a browser's Origin or Sec-Fetch-Site header.",
+        );
+    }
+    let Some(name) = peer.sni.as_deref() else {
+        return not_allowed("A bridge probes only a named channel.");
+    };
+    #[cfg(feature = "enclave")]
+    if state.channel_name().is_some_and(|own| own != name) {
+        return not_allowed("This is not this account's channel.");
+    }
+    let host_ok = only(req.headers(), &header::HOST).is_some_and(|h| h == name.as_bytes());
+    if !host_ok || channel_of(req.uri().query()) != Some(name) {
+        return not_allowed("The probe's Host and channel must be the channel's name.");
+    }
+    if peer.kx != Some(rustls::NamedGroup::X25519MLKEM768) {
+        return refused(
+            StatusCode::UPGRADE_REQUIRED,
+            "klav_pq_required",
+            "A private bridge probes only over TLS 1.3 with the X25519MLKEM768 key exchange.",
+        );
+    }
+    if crate::claims::key_state(&state, &peer.key).await == crate::claims::KeyState::LiveSandbox {
+        return not_allowed("This channel key belongs to a sandbox: it never probes a bridge.");
+    }
+    let mut res = Response::new(Body::empty());
+    res.headers_mut()
+        .insert(ENCLAVE_BOOT, state.bridges().boot_id().clone());
     res
 }
 
@@ -778,7 +931,10 @@ fn klav_core_now_ms() -> i64 {
 
 /// Why the Bridge Guard closes `live` now, if it does: this proxy paused,
 /// the server saying it is gone or paused, or the grant no longer listing
-/// it with the identity and the targets it attached with.
+/// it with the identity it attached with, or any of the targets it
+/// attached with. A target the grant stops listing while another stays
+/// is no longer served, and only the calls to it are cut; one it lists
+/// again is served again.
 async fn check(state: &ProxyState, live: &Live) -> Option<Gone> {
     if state.paused() {
         return Some(Gone::Paused);
@@ -792,15 +948,24 @@ async fn check(state: &ProxyState, live: &Live) -> Option<Gone> {
             return Some(Gone::Paused);
         }
     }
-    match state.bridge_grant(live.bridge).await {
-        Some(g)
-            if g.public_identity.as_bytes() == live.identity.as_slice()
-                && live.targets.iter().all(|t| g.serves(t)) =>
-        {
-            None
-        }
-        _ => Some(Gone::Removed),
+    let Some(grant) = state.bridge_grant(live.bridge).await else {
+        return Some(Gone::Removed);
+    };
+    let granted: Vec<String> = live
+        .targets
+        .iter()
+        .filter(|t| grant.serves(t))
+        .cloned()
+        .collect();
+    if grant.public_identity.as_bytes() != live.identity.as_slice() || granted.is_empty() {
+        return Some(Gone::Removed);
     }
+    let dropped = live.narrow(granted);
+    if !dropped.is_empty() {
+        tracing::info!(bridge = %live.bridge, targets = dropped.len(), "a private bridge's targets left the grant: their calls are cut");
+        state.cuts().cut_bridge_targets(live.bridge, &dropped);
+    }
+    None
 }
 
 /// The Bridge Guard over every attached bridge, at once (after a refresh).
@@ -856,11 +1021,20 @@ pub(crate) async fn run<T>(
         }),
     )
     .await;
-    if settled != Ok(true) || conn.max_concurrent_send_streams() < 1 {
+    let peer_max = conn.max_concurrent_send_streams();
+    if settled != Ok(true) || peer_max < 1 {
         tracing::info!(bridge = %live.bridge, "a private bridge's HTTP/2 settings were refused");
         bridges.end_live(&state, &live, Gone::Dead);
         return;
     }
+    // Never more streams at once than the bridge takes: above its
+    // `SETTINGS_MAX_CONCURRENT_STREAMS`, `h2` would queue a stream, and a
+    // queued one that times out is reset, which `h2` counts toward its
+    // rapid-reset guard (`GOAWAY(ENHANCE_YOUR_CALM)`, the whole bridge).
+    // No stream is open yet: none opens before `install`.
+    let cap = live.streams.available_permits();
+    live.streams
+        .forget_permits(cap.saturating_sub(peer_max.min(cap)));
     let Some(mut pings) = conn.ping_pong() else {
         bridges.end_live(&state, &live, Gone::Dead);
         return;
@@ -953,7 +1127,8 @@ pub(crate) async fn open(
 ) -> Result<BridgeStream, ProxyError> {
     let bridges = state.bridges();
     let live = bridges.live(bridge).ok_or(ProxyError::BridgeOffline)?;
-    if live.ended().is_some() {
+    // Only to a target it attached with that the grant still lists.
+    if live.ended().is_some() || !live.serves(target) {
         return Err(ProxyError::BridgeOffline);
     }
     let deadline = tokio::time::Instant::now() + bridges.timings().open;
@@ -1252,20 +1427,27 @@ pub(crate) fn pinned_config(
     Ok(Arc::new(config))
 }
 
+/// Whether a call may go through `tls`: one that carries a credential
+/// never goes without TLS the proxy terminates (ADR 0058 §3.1), whatever a
+/// profile in memory says. The grant's check and the profiles' load refuse
+/// it already; this is the last guard, before the first byte.
+fn tls_allows(tls: &RouteTls, has_credential: bool) -> Result<(), ProxyError> {
+    if has_credential && !tls.protects_credentials() {
+        return Err(ProxyError::UpstreamBlocked(Blocked::Certificate));
+    }
+    Ok(())
+}
+
 /// `stream` with the profile's TLS on it, or as it is with `none`.
 async fn with_tls(
     state: &ProxyState,
     stream: BridgeStream,
-    tls: &BridgeTls,
+    tls: &RouteTls,
 ) -> Result<Box<dyn ChannelIo>, ProxyError> {
     let (config, sni) = match tls {
-        BridgeTls::Off => return Ok(Box::new(stream)),
-        BridgeTls::VerifyFull { sni } => (state.bridges().roots()?, sni),
-        BridgeTls::PinnedSpki { sni, spki_sha256 } => (
-            pinned_config(*spki_sha256)
-                .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Certificate))?,
-            sni,
-        ),
+        RouteTls::Off => return Ok(Box::new(stream)),
+        RouteTls::VerifyFull { sni } => (state.bridges().roots()?, sni),
+        RouteTls::PinnedSpki { sni, config } => (Arc::clone(config), sni),
     };
     let name = rustls::pki_types::ServerName::try_from(sni.clone())
         .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Certificate))?;
@@ -1339,17 +1521,25 @@ impl BridgeResponse {
 
 /// Sends `req` to `route`'s target over a new stream of `kind`, with the
 /// profile's TLS: the answer's head, its body to come. `host` is the
-/// `Host` written, when the caller has not.
+/// `Host` written, when the caller has not; `has_credential` when the
+/// request carries a value of the vault.
 async fn send(
     state: &ProxyState,
     route: &BridgeRoute,
     sandbox: Option<SandboxId>,
     kind: Kind,
     host: Option<&str>,
+    has_credential: bool,
     req: HttpRequest,
 ) -> Result<BridgeResponse, ProxyError> {
+    // HTTP and WebSocket routes always carry theirs; only Postgres has none.
+    let tls = route
+        .tls
+        .as_ref()
+        .ok_or(ProxyError::UpstreamBlocked(Blocked::Certificate))?;
+    tls_allows(tls, has_credential)?;
     let stream = open(state, route.bridge, &route.target, kind, sandbox).await?;
-    let io = with_tls(state, stream, &route.tls).await?;
+    let io = with_tls(state, stream, tls).await?;
     let unreachable = || ProxyError::UpstreamBlocked(Blocked::Unreachable);
     let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
         .handshake::<_, CountedBody>(TokioIo::new(io))
@@ -1395,17 +1585,30 @@ pub(crate) async fn http_call(
     req: HttpRequest,
 ) -> Result<BridgeResponse, ProxyError> {
     let host = profile.upstream_shown();
-    send(state, route, sandbox, Kind::Http, Some(&host), req).await
+    let has_credential = profile.item().is_some();
+    send(
+        state,
+        route,
+        sandbox,
+        Kind::Http,
+        Some(&host),
+        has_credential,
+        req,
+    )
+    .await
 }
 
-/// A WebSocket handshake through a bridge (the caller wrote its `Host`).
+/// A WebSocket handshake of `profile` through a bridge (the caller wrote
+/// its `Host`).
 pub(crate) async fn ws_call(
     state: &ProxyState,
+    profile: &Profile,
     route: &BridgeRoute,
     sandbox: Option<SandboxId>,
     req: HttpRequest,
 ) -> Result<BridgeResponse, ProxyError> {
-    send(state, route, sandbox, Kind::Ws, None, req).await
+    let has_credential = profile.item().is_some();
+    send(state, route, sandbox, Kind::Ws, None, has_credential, req).await
 }
 
 // --- Postgres (ADR 0058 §2.4) --------------------------------------------------
@@ -1451,7 +1654,8 @@ impl crate::pg::upstream::BridgeDial for PgBridge {
 
 /// Refuses a request on the channel's own routes from a key the request's
 /// route does not belong to (ADR 0058 §2.3): a live bridge's key on any
-/// sandbox, control or profile route, a live sandbox's on the attach.
+/// sandbox, control or profile route, a live sandbox's on the attach or
+/// the boot probe.
 pub(crate) async fn isolate(
     State(state): State<Arc<ProxyState>>,
     req: Request,
@@ -1460,7 +1664,7 @@ pub(crate) async fn isolate(
     let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<Peer>>().cloned() else {
         return next.run(req).await;
     };
-    let attach = req.uri().path() == ROUTE;
+    let attach = matches!(req.uri().path(), ROUTE | BOOT_ROUTE);
     let key_state = crate::claims::key_state(&state, &peer.key).await;
     let refused = match key_state {
         crate::claims::KeyState::LiveBridge => !attach,
@@ -1484,12 +1688,32 @@ mod tests {
         assert_eq!(CONNECTION_WINDOW, 8 * 1024 * 1024);
     }
 
+    /// One boot ID per account's proxy: two never share one, so it links
+    /// nothing across the accounts of an enclave.
     #[test]
-    fn the_boot_id_is_sixteen_random_bytes_once_per_process() {
-        let id = boot_id();
+    fn the_boot_id_is_sixteen_random_bytes_per_proxy() {
+        let (one, two) = (Bridges::default(), Bridges::default());
+        let id = one.boot_id().to_str().expect("ascii").to_owned();
         assert_eq!(id.len(), 32);
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(boot_id(), id);
+        assert_eq!(one.boot_id().to_str().expect("ascii"), id);
+        assert_ne!(two.boot_id(), one.boot_id());
+    }
+
+    /// A credential never goes through a route without TLS, even when a
+    /// profile in memory says so (audit A6): refused before any stream
+    /// opens, so no byte is sent.
+    #[test]
+    fn a_credential_never_goes_without_tls() {
+        assert!(matches!(
+            tls_allows(&RouteTls::Off, true),
+            Err(ProxyError::UpstreamBlocked(Blocked::Certificate))
+        ));
+        assert!(tls_allows(&RouteTls::Off, false).is_ok());
+        let full = RouteTls::VerifyFull {
+            sni: "api.lan.test".into(),
+        };
+        assert!(tls_allows(&full, true).is_ok());
     }
 
     #[test]

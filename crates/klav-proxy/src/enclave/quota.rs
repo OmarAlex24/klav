@@ -7,7 +7,7 @@
 //! | Live sandboxes (50) | [`crate::proxy::ProxyState::with_account_live_cap`] | `429 klav_rate_limited` on start |
 //! | Requests per minute (300) | [`enforce`] | `429 klav_rate_limited` with `retry_after` |
 //! | Request body (32 MiB) | [`enforce`] by `Content-Length`; the state's body limit for one sent in chunks | `413 klav_upstream_blocked` |
-//! | Egress bytes per day (10 GiB in the beta, up and down; ADR 0058 §4) | [`enforce`] | `429 klav_rate_limited` until the day rolls |
+//! | Egress bytes per day (10 GiB in the beta, up and down; ADR 0058 §4) | [`enforce`] | `429 klav_rate_limited` on a call or a new Postgres session until the day rolls |
 //! | Concurrent SSE streams (24, each ≤ 1 h; ADR 0058 §4) | [`enforce`], before the provider is called | `429 klav_rate_limited`; an open stream is never closed for a new one |
 //! | Concurrent WebSocket tunnels (32, ADR 0052 §4) | [`crate::proxy::ProxyState::with_long_lived_cap`] | `429 klav_rate_limited` on the handshake; their bytes count toward the egress |
 //! | Concurrent upstream calls (64; ADR 0058 §4) | [`crate::proxy::ProxyState::with_account_budget`] | waits its turn up to `queue_wait` (5 s), then `503 klav_proxy_backlog` |
@@ -299,6 +299,24 @@ fn is_call(path: &str) -> bool {
     !path.starts_with("/_klav/")
 }
 
+/// Whether a path opens a Postgres session (`/_klav/pg/<profile>`): its
+/// bytes count toward the egress, so an account past it opens none.
+fn is_pg_session(path: &str) -> bool {
+    path.strip_prefix("/_klav/pg/")
+        .is_some_and(|profile| !profile.is_empty())
+}
+
+/// The refusal of a call, or a session, once the day's egress is spent.
+fn egress_spent(retry_after: u64) -> Response {
+    refuse(
+        StatusCode::TOO_MANY_REQUESTS,
+        "klav_rate_limited",
+        "This account used its traffic for today through Klav Cloud's proxy.",
+        "Wait until retry_after seconds have passed, then retry.",
+        Some(retry_after),
+    )
+}
+
 /// Whether a path is one of the channel's routes a sandbox's agent drives
 /// (ADR 0053 §8): its view, exactly (`/_klav/sandboxes` is the issuer
 /// API's), and its secret requests.
@@ -327,6 +345,13 @@ pub async fn enforce(State(gate): State<Gate>, req: Request, next: Next) -> Resp
             Some(retry_after),
         );
     }
+    // A Postgres session's bytes count toward the egress (audit A7): an
+    // account that spent it opens no new one.
+    if is_pg_session(req.uri().path())
+        && let Err(retry_after) = quotas.egress_left(now)
+    {
+        return egress_spent(retry_after);
+    }
     if call {
         if let Some(len) = req
             .headers()
@@ -344,13 +369,7 @@ pub async fn enforce(State(gate): State<Gate>, req: Request, next: Next) -> Resp
             );
         }
         if let Err(retry_after) = quotas.egress_left(now) {
-            return refuse(
-                StatusCode::TOO_MANY_REQUESTS,
-                "klav_rate_limited",
-                "This account used its traffic for today through Klav Cloud's proxy.",
-                "Wait until retry_after seconds have passed, then retry.",
-                Some(retry_after),
-            );
+            return egress_spent(retry_after);
         }
         // Before the provider is called: a refused call costs nothing, and
         // no open stream is closed for it (ADR 0058 §4, audit A16). Taken
@@ -465,6 +484,49 @@ mod tests {
         ] {
             assert!(!is_agent_control(not), "{not}");
         }
+    }
+
+    /// Audit A7: once the day's egress is spent, no new Postgres session
+    /// opens; the channel's other routes are not refused for it.
+    #[tokio::test]
+    async fn a_spent_egress_refuses_a_new_postgres_session() {
+        use hyper::service::Service;
+        assert!(is_pg_session("/_klav/pg/app"));
+        assert!(!is_pg_session("/_klav/pg/"));
+        assert!(!is_pg_session("/_klav/pgx"));
+        let quotas = Arc::new(Quotas::new(limits()));
+        let router = axum::Router::new()
+            .route(
+                crate::pg::entry::ROUTE,
+                axum::routing::post(|| async { "upgraded" }),
+            )
+            .route("/_klav/status", axum::routing::get(|| async { "status" }))
+            .layer(axum::middleware::from_fn_with_state(
+                Gate::new(Arc::clone(&quotas)),
+                enforce,
+            ));
+        let service = hyper_util::service::TowerToHyperService::new(router);
+        let send = |method: &str, path: &str| {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .expect("request");
+            service.call(req)
+        };
+        let res = send("POST", "/_klav/pg/app").await.expect("answer");
+        assert_eq!(res.status(), StatusCode::OK);
+        quotas.count_egress(100);
+        let res = send("POST", "/_klav/pg/app").await.expect("answer");
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            res.headers()
+                .get(crate::errors::KLAV_ERROR)
+                .and_then(|v| v.to_str().ok()),
+            Some("klav_rate_limited")
+        );
+        let res = send("GET", "/_klav/status").await.expect("answer");
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[test]

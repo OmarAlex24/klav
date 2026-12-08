@@ -12,7 +12,8 @@
 //!   body;
 //! - every byte through a bridge counts toward the account's egress;
 //! - an account holds at most four bridges at once (a fifth distinct one
-//!   gets `429 klav_rate_limited`, a reconnect of one of the four fits);
+//!   gets `429 klav_rate_limited`, even when two attach at once; a
+//!   reconnect of one of the four fits);
 //! - a drain sends every bridge a `GOAWAY` and closes it.
 
 use super::*;
@@ -296,25 +297,38 @@ async fn bridges_attach_through_the_parent_count_egress_and_hold_the_accounts_qu
         never_on_wire(&wire, secret, &String::from_utf8_lossy(secret));
     }
 
-    // The account's quota: four distinct bridges at once.
+    // The account's quota: four distinct bridges at once. With three
+    // attached, two more at once: exactly one gets the last place, decided
+    // under the attach lock (audit A2 of layer 5).
     let mut sessions = vec![first];
-    for b in &bridges[1..4] {
+    for b in &bridges[1..3] {
         let attached = b.attach(&dial).await;
         assert_eq!(attached.status, 101, "{}", attached.head);
         sessions.push(attached);
     }
-    let fifth = bridges[4].attach(&dial).await;
+    let (fourth, fifth) = tokio::join!(bridges[3].attach(&dial), bridges[4].attach(&dial));
+    let mut outcomes = vec![
+        (fourth.status, fourth.code.clone()),
+        (fifth.status, fifth.code.clone()),
+    ];
+    outcomes.sort();
     assert_eq!(
-        (fifth.status, fifth.code.as_str()),
-        (429, "klav_rate_limited"),
-        "{}",
+        outcomes,
+        [(101, String::new()), (429, "klav_rate_limited".to_owned())],
+        "{}\n{}",
+        fourth.head,
         fifth.head
     );
+    let attached_now = || state.bridges().all().len();
+    assert_eq!(attached_now(), 4, "four distinct bridges, never five");
+    let winner = if fourth.status == 101 { 3 } else { 4 };
+    sessions.extend([fourth, fifth]);
     // A reconnect of one of the four always fits.
     let again = bridges[1].attach(&dial).await;
     assert_eq!(again.status, 101, "{}", again.head);
     sessions.push(again);
-    for b in &bridges[..4] {
+    assert_eq!(attached_now(), 4);
+    for b in [0, 1, 2, winner].map(|i| &bridges[i]) {
         for _ in 0..100 {
             if state.bridges().is_ready(b.id) {
                 break;

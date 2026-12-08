@@ -507,7 +507,7 @@ async fn handshake(
     let permit = state.take_slots(Some(sandbox)).await?;
     // Registered before the server is asked, as every call (T295), and
     // with its private bridge, if any.
-    let cut = state.register_cut_on(Some(sandbox), profile.bridge_id());
+    let cut = state.register_cut_on(Some(sandbox), profile.bridge_target());
     state.check_rates(profile, Some(sandbox))?;
     let mut headers = crate::proxy::forwarded_headers(&parts.headers, &profile.header);
     for name in &TOOL_HANDSHAKE_HEADERS {
@@ -704,6 +704,7 @@ pub(crate) async fn open_upstream(
             };
             let request = crate::bridge::ws_call(
                 state,
+                profile,
                 route,
                 caller.sandbox(),
                 crate::bridge::HttpRequest {

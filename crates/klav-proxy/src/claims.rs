@@ -192,6 +192,9 @@ pub enum ChannelError {
     BadRequest,
     /// A claim's body over [`crate::channel::MAX_CLAIM_BODY`].
     TooLarge,
+    /// The key is an attached private bridge's: it never claims a sandbox
+    /// (ADR 0058 §2.3).
+    BridgeKey,
 }
 
 /// A sandbox bound to a channel key, as a call over the channel sees it.
@@ -408,6 +411,12 @@ pub async fn claim(
         let claimed = s.claimed_at.is_some();
         if store.claiming.contains(&sandbox) {
             return Err(ChannelError::Busy);
+        }
+        // A bridge's key never becomes a sandbox's: decided under the
+        // store's lock, which an attach holds while it takes a key too
+        // (`bridge::attach`), so the two never both win the same key.
+        if state.bridges().has_key(&key) {
+            return Err(ChannelError::BridgeKey);
         }
         let record = store.channels.iter().find(|c| c.sandbox_id == sandbox);
         // One channel key, one sandbox (ADR 0036 §5: `klav-forward up`

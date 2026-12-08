@@ -314,6 +314,10 @@ Every error from the forwarder or the proxy is HTTP with a `Klav-Error` header a
 | `klav_server_unreachable` | 503 | The proxy doesn't reach the Klav server (not run) | Check the proxy host's network to `SERVER` |
 | `klav_rate_limited` | 429 | Over the sandbox's or the profile's calls per minute (not run) | Wait `retry_after` seconds |
 | `klav_upstream_blocked` | 502 | Private address, redirect, or a body the proxy can't check (not run) | Check the profile's upstream |
+| `klav_bridge_offline` | 503 | The profile goes through a private bridge that isn't attached to the proxy now, or that doesn't serve its target (the person took it off the grant, or the bridge's own targets don't list it). Answered at once, never after a wait (not run) | Check that `klav-bridge serve` runs on the LAN host and reaches the proxy, and that its targets and the grant's both name the target |
+| `klav_bridge_busy` | 503 | Every stream the bridge takes at once is in use, or the sandbox holds its 12 on that bridge, for 10 s (not run) | Wait the `Retry-After` seconds, then retry once |
+| `klav_bridge_revoked` | 403 | The person revoked the private bridge the profile goes through (not run) | Tell the person: only a new bridge, approved and granted again, brings its targets back |
+| `klav_pq_required` | 426 | Only a bridge sees it: its attach or its boot probe came over TLS without the `X25519MLKEM768` key exchange (not run) | Update `klav-bridge`; nothing to do in the sandbox |
 | `klav_approval_pending` / `klav_approval_denied` | 409 / 403 | A profile with `--ask` or `--ask-method` (not run) | Decide on the person's device. The sandbox has no way to wait for it yet (§12) |
 | `klav_proxy_backlog` | 503 | On `klav sandbox start`: too many ended sandboxes waiting for the server (not run). On Klav Cloud's hosted proxy, also on a call: the account already has as many calls or as much request data in flight as it may (ADR 0051 §3.3) | For a start, fix the proxy's connection to the server; for a call, wait `retry_after` seconds |
 | `klav_forward_not_running` | — | `klav-forward status` with no forwarder in this state directory | A new sandbox needs a new package |

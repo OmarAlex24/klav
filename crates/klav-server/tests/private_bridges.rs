@@ -876,8 +876,9 @@ async fn an_attach_is_dual_signed_fresh_listed_and_reported_once() {
         .to_bytes()
         .to_vec(),
     );
-    // A target the grant does not list for the bridge.
-    let unlisted = w.attach_at(now_ms(), &["internal-api", "ollama", "qwen4"]);
+    // Only targets the grant does not list for the bridge (one it lists
+    // beside them is accepted below: the proxy serves only that one).
+    let unlisted = w.attach_at(now_ms(), &["ollama", "router"]);
     for (what, body) in [
         ("a broken bridge signature", World::report(&bad)),
         ("another channel key", other_key),
@@ -954,6 +955,14 @@ async fn an_attach_is_dual_signed_fresh_listed_and_reported_once() {
         )
         .await;
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // A target the grant lists beside one it does not: logged, and the
+    // log verifies (ADR 0058 §2.3 step 3).
+    assert_eq!(
+        w.attached(&World::report(&w.attach_at(now_ms(), &["ollama", "qwen4"])))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
 
     // Paused: `403 agents_paused`, then it attaches again once resumed.
     w.pause(w.bridge.id, true).await;

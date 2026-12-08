@@ -1258,9 +1258,11 @@ impl Verifier<'_> {
                 .map_err(|_| fail("names a bridge whose identity in the grant is unreadable"))?;
             req.verify(&identity, self.account_id, proxy)
                 .map_err(|_| fail("carries an attach the bridge did not sign for this proxy"))?;
-            if req.attach.targets.iter().any(|t| !listed.serves(t)) {
+            // At least one the grant lists (ADR 0058 §2.3 step 3): the
+            // proxy serves only those.
+            if !listed.serves_any(&req.attach.targets) {
                 return Err(fail(
-                    "names targets that proxy's grant does not list for the bridge",
+                    "names no target that proxy's grant lists for the bridge",
                 ));
             }
             self.report.agent_signatures += 1;
@@ -6894,6 +6896,16 @@ mod tests {
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         // Three of the proxy, one of the bridge.
         assert_eq!(report.agent_signatures, 4);
+        // A target the grant does not list beside one it does: the proxy
+        // serves the one it lists (ADR 0058 §2.3 step 3).
+        let wider = w.attach_by(&b, &b.keys, w.agent, AT, &["ollama", "qwen4"]);
+        let report = w
+            .check(
+                vec![grant.clone(), w.connected(&b, &wider)],
+                &w.listed_with(&b),
+            )
+            .unwrap();
+        assert_eq!(report.agent_signatures, 2);
         // A proxy the server does not list: nothing it signed, its grant
         // included, can be checked; a warning, not a failure.
         let unchecked = w
@@ -6934,16 +6946,13 @@ mod tests {
                 "carries an attach the bridge did not sign",
             );
         }
-        // Targets the grant does not list, a bridge it does not name.
+        // No target the grant lists, a bridge it does not name.
         assert_rejected(
             check(vec![
                 grant(),
-                w.connected(
-                    &b,
-                    &w.attach_by(&b, &b.keys, w.agent, AT, &["ollama", "qwen4"]),
-                ),
+                w.connected(&b, &w.attach_by(&b, &b.keys, w.agent, AT, &["ollama"])),
             ]),
-            "names targets that proxy's grant does not list",
+            "names no target that proxy's grant lists",
         );
         assert_rejected(
             check(vec![
