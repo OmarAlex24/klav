@@ -147,10 +147,18 @@ pub enum ClientError {
     Reference(#[from] ReferenceError),
     /// The item model rejected a value.
     #[error(transparent)]
-    Model(#[from] ModelError),
+    Model(ModelError),
     /// A blob failed to decrypt or verify.
     #[error(transparent)]
-    Crypto(#[from] CryptoError),
+    Crypto(CryptoError),
+    /// A blob in a format version this build does not read, such as the
+    /// version 2 of ADR 0057: written by a newer Klav. Not corruption:
+    /// updating Klav on this device reads it. Every `CryptoError` of that
+    /// kind becomes this one ([`From<CryptoError>`]).
+    #[error(
+        "Klav on another device wrote this in a newer format (version {0}), which this version of Klav can't read. Update Klav on this device; nothing is corrupt"
+    )]
+    UnsupportedVersion(u8),
     /// Local state is unreadable.
     #[error("local state is corrupt or from another version: {0}")]
     Corrupt(String),
@@ -262,6 +270,30 @@ fn later_message_at(head: &str, verb: &str, last: i64, now: i64) -> String {
     }
 }
 
+impl From<CryptoError> for ClientError {
+    /// A newer format is "update Klav" ([`ClientError::UnsupportedVersion`]);
+    /// every other failure stays a crypto error.
+    fn from(e: CryptoError) -> Self {
+        match e {
+            CryptoError::UnsupportedVersion(version) => ClientError::UnsupportedVersion(version),
+            other => ClientError::Crypto(other),
+        }
+    }
+}
+
+impl From<ModelError> for ClientError {
+    /// A newer format inside an item (a password record, say) is "update
+    /// Klav" too.
+    fn from(e: ModelError) -> Self {
+        match e {
+            ModelError::Crypto(CryptoError::UnsupportedVersion(version)) => {
+                ClientError::UnsupportedVersion(version)
+            }
+            other => ClientError::Model(other),
+        }
+    }
+}
+
 impl ClientError {
     /// `true` for errors that mean "the server may be lying" (T7, T10,
     /// T11): rollbacks and signatures or identities that do not check out.
@@ -273,6 +305,33 @@ impl ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0057 §3.4, §5: a blob of a newer format says "update Klav",
+    /// never that the vault is corrupt.
+    #[test]
+    fn a_newer_format_asks_for_an_update() {
+        let e = ClientError::from(CryptoError::UnsupportedVersion(2));
+        assert!(matches!(e, ClientError::UnsupportedVersion(2)));
+        let text = e.to_string();
+        assert!(text.contains("Update Klav on this device"), "{text}");
+        assert!(text.contains("version 2"), "{text}");
+        assert!(text.contains("nothing is corrupt"), "{text}");
+        let from_decoder: ClientError = klav_core::crypto::identity::PublicIdentity::decode(
+            &[[0x02, 0x05].as_slice(), &[0; 1248]].concat(),
+        )
+        .map(drop)
+        .unwrap_err()
+        .into();
+        assert!(matches!(from_decoder, ClientError::UnsupportedVersion(2)));
+        assert!(matches!(
+            ClientError::from(CryptoError::Decryption),
+            ClientError::Crypto(CryptoError::Decryption)
+        ));
+        assert!(matches!(
+            ClientError::from(ModelError::Crypto(CryptoError::UnsupportedVersion(2))),
+            ClientError::UnsupportedVersion(2)
+        ));
+    }
 
     #[test]
     fn a_later_pause_says_from_when_to_decide_again() {

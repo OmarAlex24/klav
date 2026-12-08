@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 
 use super::CryptoError;
 use super::aead;
-use super::encoding::{Kind, Tuple};
+use super::encoding::{Kind, Tuple, strip_header};
 use super::keys::{KEY_LEN, LocalKey, sealed::Sealed};
 use super::local::LocalContext;
 
@@ -138,6 +138,7 @@ pub fn unwrap_local_key(
     check_point(binding.keystore_public)?;
     check_point(binding.ephemeral_public)?;
     check_shared(shared)?;
+    strip_header(blob, Kind::KeystoreWrap)?;
     if blob.len() != WRAPPED_LEN {
         return Err(CryptoError::Malformed("wrapped local key length"));
     }

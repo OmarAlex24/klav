@@ -22,7 +22,7 @@ use chacha20poly1305::aead::{KeyInit, Payload};
 use zeroize::Zeroizing;
 
 use super::context::AttachmentContext;
-use super::encoding::{FORMAT_V1, Kind, Tuple, aad};
+use super::encoding::{FORMAT_VERSION_V1, Kind, Tuple, aad, strip_header};
 use super::keys::{AttachmentKey, sealed::Sealed};
 use super::{CryptoError, random};
 
@@ -91,7 +91,7 @@ pub(crate) fn encrypt_with(
     mut writer: impl Write,
 ) -> Result<(), CryptoError> {
     let mut header = [0u8; HEADER_LEN];
-    header[0] = FORMAT_V1;
+    header[0] = FORMAT_VERSION_V1;
     header[1] = Kind::Attachment as u8;
     header[2..6].copy_from_slice(&chunk_size.to_be_bytes());
     header[6..].copy_from_slice(nonce_prefix);
@@ -142,17 +142,12 @@ pub fn decrypt_attachment(
     mut writer: impl Write,
 ) -> Result<(), CryptoError> {
     let mut header = [0u8; HEADER_LEN];
-    if read_full(&mut reader, &mut header)? != HEADER_LEN {
+    let read = read_full(&mut reader, &mut header)?;
+    // Version and kind before the length (spec §2.4): a short attachment of
+    // a newer format is `UnsupportedVersion`, not a truncated one.
+    strip_header(&header[..read], Kind::Attachment)?;
+    if read != HEADER_LEN {
         return Err(CryptoError::Malformed("attachment header truncated"));
-    }
-    if header[0] != FORMAT_V1 {
-        return Err(CryptoError::UnsupportedVersion(header[0]));
-    }
-    if header[1] != Kind::Attachment as u8 {
-        return Err(CryptoError::UnexpectedKind {
-            expected: Kind::Attachment as u8,
-            found: header[1],
-        });
     }
     let chunk_size = u32::from_be_bytes([header[2], header[3], header[4], header[5]]);
     if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {

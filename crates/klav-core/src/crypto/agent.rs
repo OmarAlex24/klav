@@ -147,10 +147,10 @@ pub fn decode_agent_secret(text: &str) -> Result<IdentityKeyPair, CryptoError> {
             .decode(body.as_bytes())
             .map_err(|_| CryptoError::Malformed("agent key is not base64url"))?,
     );
+    let keys = strip_header(&blob, Kind::AgentSecret)?;
     if blob.len() != AGENT_SECRET_LEN {
         return Err(CryptoError::Malformed("agent key length"));
     }
-    let keys = strip_header(&blob, Kind::AgentSecret)?;
     let mut x = Zeroizing::new([0u8; 32]);
     let mut ed = Zeroizing::new([0u8; 32]);
     x.copy_from_slice(&keys[..32]);
@@ -953,10 +953,10 @@ pub fn open_secret_request(
     request: SecretRequestId,
     blob: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let body = strip_header(blob, Kind::SecretRequestProposal)?;
     if blob.len() <= SECRET_REQUEST_BLOB_OVERHEAD || blob.len() > MAX_SECRET_REQUEST_BLOB_LEN {
         return Err(CryptoError::Malformed("secret request proposal length"));
     }
-    let body = strip_header(blob, Kind::SecretRequestProposal)?;
     let (enc, ciphertext) = body.split_at(ENC_LEN);
     let info = secret_request_info(account_id, agent, request, account.public());
     let plaintext = hpke_open(

@@ -18,7 +18,7 @@ use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use super::encoding::{FORMAT_V1, Kind, Tuple, strip_header};
+use super::encoding::{Kind, Tuple, strip_header};
 use super::keys::{KEY_LEN, Kek, sealed::Sealed};
 use super::opaque::OpaqueInput;
 use super::secret_key::SecretKey;
@@ -170,11 +170,10 @@ impl KdfParams {
     }
 
     fn decode_unchecked(bytes: &[u8]) -> Result<Self, CryptoError> {
+        let body = strip_header(bytes, Kind::KdfParams)?;
         if bytes.len() != ENCODED_LEN {
             return Err(CryptoError::Malformed("KDF parameters length"));
         }
-        let body = strip_header(bytes, Kind::KdfParams)?;
-        debug_assert_eq!(bytes[0], FORMAT_V1);
         let word = |i: usize| u32::from_be_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]);
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&body[12..]);

@@ -260,10 +260,10 @@ pub fn open_handoff(
     blob: &[u8],
     info: &[u8],
 ) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), CryptoError> {
+    let body = strip_header(blob, Kind::EnclaveHandoff)?;
     if blob.len() < HANDOFF_OVERHEAD || blob.len() > HANDOFF_OVERHEAD + MAX_HANDOFF_STATE {
         return Err(CryptoError::Malformed("hand-off length"));
     }
-    let body = strip_header(blob, Kind::EnclaveHandoff)?;
     let (enc, ciphertext) = body.split_at(32);
     let plaintext = hpke_open(
         &key.0.hpke_private_key(),
@@ -455,6 +455,17 @@ mod tests {
             Some(CryptoError::Decryption)
         );
         assert!(open_handoff(&joiner, &blob[..HANDOFF_OVERHEAD - 1], &info).is_err());
+        // A v2 hand-off (ADR 0057 §4.2, 1170 + n bytes) is "update", never a
+        // length error, whatever its length.
+        for len in [2, crate::crypto::v2::HANDOFF_V2_OVERHEAD + 5] {
+            let mut v2 = vec![0u8; len];
+            v2[..2].copy_from_slice(&[0x02, 0x28]);
+            assert_eq!(
+                open_handoff(&joiner, &v2, &info).err(),
+                Some(CryptoError::UnsupportedVersion(2)),
+                "{len}"
+            );
+        }
         let empty = seal_handoff(&seed(9), b"", &joiner.public(), &info).expect("seal");
         assert_eq!(
             open_handoff(&joiner, &empty, &info).expect("open").1.len(),

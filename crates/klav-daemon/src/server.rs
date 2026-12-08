@@ -6241,6 +6241,19 @@ fn finish(state: &State, session: &mut Session, result: Result<(), ClientError>)
 #[cfg(test)]
 mod tests {
 
+    /// ADR 0057 §3.4: a blob of a newer format reaches the CLI and the apps
+    /// as "update Klav", with no new wire code (the apps show the message).
+    #[test]
+    fn a_newer_format_reaches_the_wire_as_update_klav() {
+        let body = super::error_body(&klav_client::ClientError::UnsupportedVersion(2));
+        assert_eq!(body.code, super::ErrorCode::Internal);
+        assert!(
+            body.message.contains("Update Klav on this device"),
+            "{}",
+            body.message
+        );
+    }
+
     /// The `op` of a `Request` variant: `AgentPasskeyUse` → `agent_passkey_use`.
     fn op_name(variant: &str) -> String {
         let mut op = String::new();

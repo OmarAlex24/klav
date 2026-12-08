@@ -36,6 +36,7 @@ pub mod secret_key;
 pub mod share;
 pub mod sign;
 pub mod token;
+pub mod v2;
 pub mod wrap;
 
 #[cfg(test)]

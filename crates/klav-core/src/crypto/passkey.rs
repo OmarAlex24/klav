@@ -213,9 +213,7 @@ pub fn open_passkey_key(
     blob: &[u8],
 ) -> Result<PasskeyPrivateKey, CryptoError> {
     binding.validate()?;
-    if blob.len() != PASSKEY_KEY_BLOB_LEN {
-        return Err(CryptoError::Malformed("sealed passkey key length"));
-    }
+    check_sealed_passkey_key(blob)?;
     let plain = aead::open(
         vault_key.secret_bytes(),
         Kind::PasskeyKey,

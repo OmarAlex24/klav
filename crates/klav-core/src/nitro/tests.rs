@@ -775,6 +775,19 @@ fn a_peer_is_handed_the_seed_only_when_it_qualifies() {
         Err(NitroError::PublicKey)
     );
 
+    // A v2 joiner (ADR 0057 §4.2) attests a 34-byte commitment to its
+    // X-Wing key, never 32 bytes: this v1 holder must not take the digest
+    // for an X25519 key and seal the seed to it.
+    let mut v2_joiner = spec.clone();
+    v2_joiner.public_key = Some(
+        crate::crypto::v2::handoff_key_commitment_v2(&[7; crate::crypto::v2::XWING_PUBLIC_KEY_LEN])
+            .to_vec(),
+    );
+    assert_eq!(
+        check(&v2_joiner, &f.manifest, &own),
+        Err(NitroError::PublicKey)
+    );
+
     // The holder runs 0.13.0; the peer's 0.12.0 is older.
     let newer: ImageLine = (
         "0.13.0",

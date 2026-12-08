@@ -241,10 +241,10 @@ impl From<ClientError> for KlavError {
 }
 
 impl From<klav_core::crypto::CryptoError> for KlavError {
+    /// Through [`ClientError`], so a newer format says "update Klav"
+    /// (ADR 0057 §3.4) in the same words as every other path.
     fn from(e: klav_core::crypto::CryptoError) -> Self {
-        Self::Invalid {
-            message: e.to_string(),
-        }
+        Self::from(ClientError::from(e))
     }
 }
 
@@ -258,3 +258,23 @@ impl KlavError {
 
 /// Result alias.
 pub type KlavResult<T> = Result<T, KlavError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ADR 0057 §3.4: the apps get "update Klav" for a newer format, in the
+    /// existing `Invalid` case (no new Swift case to handle).
+    #[test]
+    fn a_newer_format_asks_the_app_to_update() {
+        for e in [
+            KlavError::from(klav_core::crypto::CryptoError::UnsupportedVersion(2)),
+            KlavError::from(ClientError::UnsupportedVersion(2)),
+        ] {
+            let KlavError::Invalid { message } = e else {
+                panic!("not Invalid: {e:?}");
+            };
+            assert!(message.contains("Update Klav on this device"), "{message}");
+        }
+    }
+}

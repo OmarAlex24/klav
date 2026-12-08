@@ -58,12 +58,14 @@ impl PublicIdentity {
         out
     }
 
-    /// Decodes and validates both public keys.
+    /// Decodes and validates both public keys. The header comes first: a
+    /// v2 identity (ADR 0057, 1250 bytes) is
+    /// [`CryptoError::UnsupportedVersion`], not a wrong length.
     pub fn decode(bytes: &[u8]) -> Result<Self, CryptoError> {
+        let body = strip_header(bytes, Kind::PublicIdentity)?;
         if bytes.len() != PUBLIC_IDENTITY_LEN {
             return Err(CryptoError::Malformed("public identity length"));
         }
-        let body = strip_header(bytes, Kind::PublicIdentity)?;
         let mut x25519 = [0u8; 32];
         let mut ed25519 = [0u8; 32];
         x25519.copy_from_slice(&body[..32]);

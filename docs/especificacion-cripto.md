@@ -1,6 +1,6 @@
 # Especificación criptográfica de Klav (formato v1)
 
-Estado: **borrador v1**, implementado por `crates/klav-core` (fase 1). Cualquier cambio de bytes exige subir la versión del formato o del tipo afectado, actualizar este documento y regenerar los vectores de `docs/vectores/`.
+Estado: **borrador v1**, implementado por `crates/klav-core` (fase 1). Cualquier cambio de bytes exige subir la versión del formato o del tipo afectado, actualizar este documento y regenerar los vectores de `docs/vectores/`. La §17 fija los formatos v2 del ADR [0057](decisiones/0057-post-quantum-cryptography.md), que ningún cliente escribe todavía.
 
 Este documento describe **byte a byte** lo que hace el núcleo. Otra implementación que siga esta especificación debe producir exactamente los vectores de prueba de §11. El *porqué* está en [`diseno.md`](diseno.md) §4 y en el [modelo de amenazas](modelo-de-amenazas.md).
 
@@ -112,14 +112,28 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 
 Las etiquetas de HKDF (`kdf/…`) y el contexto de OPAQUE se usan como bytes ASCII tal cual, sin `lp`, salvo `kdf/local-key` y `kdf/keystore-wrap`, que llevan contexto y van dentro de `tuple` como `server/decoy-kdf-salt`; `proxy/hosted-account`, `proxy/hosted-seed` y `proxy/hosted-service` también van dentro de `tuple`. El resto siempre va dentro de `tuple`.
 
+Etiquetas de los formatos v2 (ADR [0057](decisiones/0057-post-quantum-cryptography.md), §17; todas empiezan con `klav/v2/` y todas van dentro de `tuple`):
+
+| Etiqueta | Dónde |
+|---|---|
+| `klav/v2/identity/kem-seed` | `info` de HKDF de la semilla X-Wing de una identidad (§17.3) |
+| `klav/v2/identity/fingerprint` | huella de una identidad pública v2 (§17.4) |
+| `klav/v2/sig/identity` | la identidad v1 firma su identidad v2 (§17.5) |
+| `klav/v2/link/pk` | compromiso con `pk_N` en una oferta `KD2-` de modo A (§17.6) |
+| `klav/v2/proxy/handoff-key` | compromiso con la llave de traspaso X-Wing de un enclave que se une (§17.7) |
+
 ### 2.4 Encabezado y AAD
 Todo dato binario persistido o transmitido empieza con un encabezado de dos bytes:
 
 ```
-header = version(1) ‖ kind(1)        version = 0x01 en este documento
+header = version(1) ‖ kind(1)        version = 0x01 en este documento, 0x02 en los formatos de §17
 ```
 
-Un lector **rechaza** cualquier `version` desconocida y cualquier `kind` distinto del que espera la operación. En todo blob cifrado con AEAD:
+Un lector **rechaza** cualquier `version` desconocida y cualquier `kind` distinto del que espera la operación.
+
+**Orden de lectura** (ADR 0057 §3.4). El lector comprueba el encabezado antes que la longitud o cualquier otro campo: un blob de al menos 2 bytes cuya versión no es la que lee la operación da `UnsupportedVersion(versión)`, sea cual sea su longitud, nunca un error de longitud (un `0x02 ‖ 0x05` de 1250 bytes ante el lector de §6.2, por ejemplo). Después, otro `kind` da `UnexpectedKind`, y solo entonces se mira la longitud (`Malformed`). Un blob vacío o de 1 byte no lleva versión y es `Malformed`. Las formas de texto con versión siguen la misma regla: `KD2-…` ante el lector de `KD1-` (§16.1) es `UnsupportedVersion(2)`. Los clientes presentan `UnsupportedVersion` como «actualiza Klav en este dispositivo», nunca como datos dañados: `klav-client` lo convierte en `ClientError::UnsupportedVersion`, también cuando llega dentro de un elemento, y `klavd` y `klav-ffi` lo entregan con ese texto, sin un código de error nuevo.
+
+En todo blob cifrado con AEAD:
 
 ```
 AAD = header ‖ tuple(label, contexto…)
@@ -161,6 +175,8 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x41` | local-data | 42 + n | datos locales sellados con la llave local (caché, tokens) | §12.2 |
 | `0x42` | keystore-wrap | 74 | llave local envuelta con un secreto del almacén de la plataforma (Secure Enclave) | §12.3 |
 | `0x43` | local-outbox | 42 + n | cola de salida local, sellada con la llave local (nunca sale del dispositivo): la del historial del generador en `klavd` (ADR 0022) y la de la extensión de iOS (ADR 0020) | §14.7 |
+
+Los tamaños v2 de los tipos que cambia el ADR 0057 están en §17.1.
 
 Los valores `0x09–0x0F`, `0x17–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
 
@@ -326,7 +342,7 @@ public_identity = 0x01 ‖ 0x05 ‖ x25519_pk(32) ‖ ed25519_pk(32)            
 fingerprint     = SHA-256(tuple("klav/v1/identity/fingerprint", x25519_pk, ed25519_pk))   (32 bytes)
 ```
 
-Al decodificar se rechaza: longitud distinta de 66, encabezado incorrecto, una llave Ed25519 que no sea un punto válido o sea de orden pequeño, y una llave X25519 de puros ceros. Los demás puntos de orden pequeño de X25519 hacen fallar el encapsulado de HPKE (RFC 9180 §7.1.4).
+Al decodificar se rechaza, en este orden (§2.4): encabezado incorrecto (una identidad v2, §17.4, es `UnsupportedVersion(2)`), longitud distinta de 66, una llave Ed25519 que no sea un punto válido o sea de orden pequeño, y una llave X25519 de puros ceros. Los demás puntos de orden pequeño de X25519 hacen fallar el encapsulado de HPKE (RFC 9180 §7.1.4).
 
 La huella (`fingerprint`) entra en el `info` de HPKE (§8) y es la base del código de 6 palabras que se muestra al registrar un agente (§13.1).
 
@@ -553,12 +569,12 @@ firma   = Ed25519(identidad de la cuenta dueña, mensaje)                       
 ## 9. Firmas
 
 ```
-mensaje = tuple(label, campo1, …, campoN)        label empieza con "klav/v1/sig/" y no es solo el prefijo
+mensaje = tuple(label, campo1, …, campoN)        label empieza con "klav/v1/sig/" (o "klav/v2/sig/", §17.5) y no es solo el prefijo
 firma   = Ed25519-Sign(ed25519_seed, mensaje)    (64 bytes: R ‖ S)
 ```
 
 - Verificación **estricta** (`verify_strict` de `ed25519-dalek`): rechaza firmas maleables (S no canónico) y llaves de orden pequeño.
-- Ninguna etiqueta de AEAD, HKDF o HPKE empieza con `klav/v1/sig/`, así que una firma no puede reinterpretarse como otra construcción.
+- Ninguna etiqueta de AEAD, HKDF, HPKE o resumen empieza con `klav/v1/sig/` ni con `klav/v2/sig/`, así que una firma no puede reinterpretarse como otra construcción.
 - Las etiquetas concretas de cada objeto firmado se definen en la sección que lo introduce: la llave de bóveda (§8.3) y las peticiones de agentes, grants, aprobaciones, revocaciones, tareas y pausas (§13).
 
 ## 10. Adjuntos con STREAM (`kind = 0x30`)
@@ -620,6 +636,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `enclave-manifest.json` | manifiesto de los enclaves (ADR 0051): el mensaje firmado, manifiestos que se aceptan y que se rechazan, con llaves de prueba (§15.5). Solo con `--features nitro-attestation` |
 | `hosted-proxy-registration.json` | la marca de la llave de servicio del proxy alojado sobre el registro de un agente, como la comprueba el servidor con su llave pública Ed25519, en dos generaciones, y una marca de otra generación que hay que rechazar (§15.8). Sin feature: corre con `cargo test -p klav-core` |
 | `totp.json` | vectores oficiales de RFC 6238 (TOTP, SHA-1/256/512) y RFC 4226 (HOTP), transcritos de los RFC |
+| `pqc-v2-framing.json` | los formatos v2 del ADR 0057 sin X-Wing (§17), con `format_version: 2`: `UnsupportedVersion` de los lectores v1 ante blobs v2 de cada tipo que cambia (con sus tamaños del ADR), ante una versión futura y ante blobs demasiado cortos; la semilla X-Wing; la identidad pública v2 de 1250 bytes con su huella y sus 6 palabras; la firma cruzada `klav/v2/sig/identity` con sus casos negativos; la oferta `KD2-` de modo A con su compromiso de `pk_N`; y el compromiso de 34 bytes del traspaso de Nitro |
 
 Para regenerarlos tras un cambio **intencional** de formato: `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features pg-scram vectors` (sin la *feature*, `pg-proxy.json` no se reescribe, porque perdería las salidas del caso SCRAM-SHA-256-PLUS) y, para los dos de §15, `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features nitro-attestation nitro_vectors`.
 
@@ -1710,7 +1727,93 @@ La firma no cubre el Secret Key, así que el servidor puede guardarla en el even
 
 Los vectores están en [`docs/vectores/dispositivo.json`](vectores/dispositivo.json): ofertas de los dos modos con su texto, derivación de `link_id` y `server_hash`, palabras, mensaje y firma, y paquetes HPKE aceptados y rechazados (`link_id` interno distinto y paquete vencido).
 
-## 17. Registro de cambios
+## 17. Formatos v2 (ADR 0057): tamaños, etiquetas, firma cruzada y compromisos
+
+Estado: **fijado, sin uso en producción** (capa 03 del ADR [0057](decisiones/0057-post-quantum-cryptography.md)). En v2, el KEM de HPKE pasa a ser X-Wing híbrido (ML-KEM-768 + X25519). Esta sección fija ya, con vectores, los bytes que no dependen de X-Wing, antes de que ningún cliente escriba un blob v2. La suite HPKE v2 y sus vectores llegan con la capa 05, y las rutas que escriben v2, con las capas 06 a 10. Todo vive en `klav_core::crypto::v2`.
+
+### 17.1 Tamaños
+
+Todo blob v2 lleva `version = 0x02` como primer byte (§2.4). Con X-Wing, `enc` pasa de 32 a 1120 bytes y la llave pública de 32 a 1216:
+
+| Constante | Bytes | Qué es |
+|---|---:|---|
+| `XWING_PUBLIC_KEY_LEN` | 1216 | llave de encapsulado X-Wing: `pk_M(1184) ‖ pk_X(32)` |
+| `XWING_ENC_LEN` | 1120 | `enc` de HPKE v2: `ct_M(1088) ‖ ct_X(32)` |
+| `XWING_SEED_LEN` | 32 | semilla de la llave privada X-Wing (§17.3) |
+
+| `kind` | v1 | v2 | Forma v2 |
+|---|---:|---:|---|
+| `0x05` public-identity | 66 | 1250 | `0x02 ‖ 0x05 ‖ xwing_pk(1216) ‖ ed25519_pk(32)` (§17.4) |
+| `0x21` shared-project-key | 82 | 1170 | `header(2) ‖ enc(1120) ‖ ct(32 + 16)` |
+| `0x23` shared-item-key | 82 | 1170 | igual que `0x21` |
+| `0x22` link-payload | 50 + n, máximo 4146 | 1138 + n, máximo 5234 | el mismo tope de 4096 bytes de texto plano (§16.3) |
+| `0x25` secret-request-proposal | 50 + n, máximo 8192 | 1138 + n, máximo 9280 | el mismo tope de 8142 bytes de texto plano (§13.14) |
+| `0x28` enclave-handoff | 82 + n | 1170 + n | la semilla de 32 bytes y el estado (§15.6) |
+| `0x29` pg-statement | 50 + n | 1138 + n | el mismo tope de texto plano (§13.17) |
+| `0x08` link-offer, modo A | 59 | 59 | un compromiso en el lugar de `pk_N` (§17.6) |
+
+El `0x20` no pasa a v2: la llave de bóveda del dueño pasa a la envoltura simétrica `0x09` (ADR 0057 §2), y los `0x20` que ya existen solo se leen para migrar.
+
+### 17.2 Versión no soportada
+
+La regla de §2.4 vale para todos los lectores v1: identidad pública, parámetros de la KDF, llave de agente (`kag1_`), llaves privadas selladas, envolturas simétricas, secciones de elementos, registro de contraseñas, llave de passkey, adjuntos (también con el encabezado truncado), llaves compartidas `0x20`, `0x21` y `0x23`, ofertas (también en texto) y paquetes de enlace, propuestas de solicitud de secreto, sentencias selladas de Postgres, el traspaso del enclave y la llave local envuelta por el almacén de la plataforma. Todos comprueban versión y tipo antes de la longitud. A la inversa, los lectores v2 de esta sección dan `UnsupportedVersion(1)` ante un blob v1: quien lee las dos versiones mira primero el encabezado (`encoding::peek_header`) y elige el lector.
+
+### 17.3 Semilla X-Wing de una identidad
+
+```
+kem_seed = HKDF-SHA256(salt = ∅, ikm = x25519_sk(32) ‖ ed25519_seed(32),
+                       info = tuple("klav/v2/identity/kem-seed"), L = 32)
+```
+
+- `x25519_sk` es la llave X25519 guardada, ya clampeada, y `ed25519_seed` la semilla de §6.1: los mismos 64 bytes que sella §6.3. Una cuenta y un agente conservan una sola identidad, y el desbloqueo biométrico no cambia.
+- A diferencia de las etiquetas `kdf/…` de v1, `info` va dentro de `tuple`, es decir, `lp(etiqueta)`.
+- La llave privada se instanciará con `PrivateKey::from_bytes(kem_seed)` de `XWingRejectNonContrib`, no con `derive_keypair` (capa 05).
+- La semilla nunca sale de `klav-core`, no se guarda y se borra al soltarse (`SecretBox`).
+
+### 17.4 Identidad pública v2 y su huella
+
+```
+public_identity_v2 = 0x02 ‖ 0x05 ‖ xwing_pk(1216) ‖ ed25519_pk(32)                          (1250 bytes)
+fingerprint_v2     = SHA-256(tuple("klav/v2/identity/fingerprint", xwing_pk(1216), ed25519_pk(32)))
+```
+
+`ed25519_pk` es la misma llave de la identidad v1. Al decodificar se rechaza, en este orden: otra versión (`UnsupportedVersion`), otro tipo, una longitud distinta de 1250 y una llave Ed25519 inválida o de orden pequeño. La llave X-Wing no se valida aquí; la validará quien encapsule (capa 05). Las 6 palabras salen de `fingerprint_v2` con la regla de §13.1. En el código, la llave X-Wing va en un `Box<[u8; 1216]>` para no copiarla en la pila.
+
+### 17.5 Firma cruzada de la identidad
+
+```
+mensaje = tuple("klav/v2/sig/identity", subject_id(16), public_identity_v1(66), public_identity_v2(1250))
+firma   = Ed25519(identidad v1, mensaje)                                       (64 bytes, §9)
+```
+
+- `subject_id` es el `account_id` de una cuenta o el `agent_id` de un agente.
+- Firma la llave Ed25519 de la identidad v1, y la identidad v2 debe llevar esa misma llave (`KeyMismatch` si no).
+- Quien verifica usa la identidad v1 que ya tiene fijada (la de su identidad sellada, la del emparejamiento o la de un grant), nunca una que el servidor acaba de mandar, y verifica en modo estricto. Así el servidor no puede cambiar la mitad X-Wing ni servir una identidad v2 sin firma, y sin una firma que verifique el par sigue siendo v1: no puede hacerlo pasar por clásico solamente sin que se note.
+- Los vectores rechazan otro `subject_id`, la identidad v1 con otra llave X25519 (cambia el mensaje), otra identidad (`KeyMismatch`) y un byte cambiado en `xwing_pk`.
+
+### 17.6 Oferta `KD2-` de modo A
+
+```
+oferta_v2_A = 0x02 ‖ 0x08 ‖ 0x41 ('A') ‖ link_id(16) ‖ commitment(32) ‖ server_hash(8)     (59 bytes)
+commitment  = SHA-256(tuple("klav/v2/link/pk", pk_N(1216)))
+texto       = "KD2-" ‖ BASE32_NOPAD(oferta_v2_A)
+```
+
+`link_id` y `server_hash` son los de §16.1, y el texto se lee con las mismas reglas. El dispositivo nuevo sube su `pk_N` completo cuando reclama o espera el enlace; el que aprueba recalcula `commitment` y, si no coincide en tiempo constante con el del QR que escaneó, rechaza la oferta (`DeviceLinkMismatch`). El lector de `KD1-` da `UnsupportedVersion(2)` ante `KD2-…`, y el de `KD2-` da `UnsupportedVersion(1)` ante `KD1-…`. El modo B v2, las rutas y la subida de `pk_N` autenticada con `fetch_key` son de la capa 09.
+
+### 17.7 Compromiso de la llave de traspaso de Nitro
+
+```
+commitment = 0x02 ‖ 0x28 ‖ SHA-256(tuple("klav/v2/proxy/handoff-key", xwing_ek(1216)))     (34 bytes)
+```
+
+El enclave que se une atestigua `commitment` en el campo `public_key` del NSM, que admite como mucho 1024 bytes, y manda `xwing_ek` completo junto al documento. El que tiene la semilla comprueba, en este orden, el encabezado `0x02 ‖ 0x28`, la longitud de 34 bytes y el resumen en tiempo constante (`KeyMismatch`); solo entonces sella la semilla a `xwing_ek`. La longitud no es cosmética: un enclave v1 espera en `public_key` una llave X25519 de exactamente 32 bytes (§15.4) y rechaza los 34 bytes (`public_key`), en lugar de sellar la semilla a un resumen cuya llave privada no existe. El traspaso v2 y su despliegue son de la capa 10.
+
+### 17.8 Vectores
+
+`pqc-v2-framing.json` (§11), con `format_version: 2`. Las llaves X-Wing de los casos son relleno determinista de la longitud correcta, no llaves reales: esta capa no valida ni usa ninguna. La capa 05 añade los vectores de la suite HPKE v2 y de la derivación de la llave X-Wing con llaves reales.
+
+## 18. Registro de cambios
 
 | Fecha | Cambio |
 |---|---|
@@ -1789,3 +1892,4 @@ Los vectores están en [`docs/vectores/dispositivo.json`](vectores/dispositivo.j
 | 2026-11-29 | **ADR 0052 en código, capas 9 y 10.** §1: `pbkdf2` 0.13 y `stringprep` 0.1.5 detrás de la *feature* `pg-scram`. §2.3: etiquetas `klav/v1/proxy/pg-sql` y `klav/v1/proxy/pg-statement-seal`. §3: tipo `0x29` (`pg-statement`). §13.4: el perfil de Postgres, `Scope.sql_classes`, `Request.sql_class` y las afirmaciones `pg_*` en el grant `v: 5`, rechazados por el servidor hasta el interruptor `pg_guard`; `header` y `upstream` se leen con valor por defecto vacío solo para los perfiles de Postgres. §13.17 nueva: SCRAM-SHA-256 y `-PLUS`, el resumen `pg_sql` y la sentencia sellada. Vector nuevo `pg-proxy.json`; ningún formato ni vector existente cambia. |
 | 2026-11-29 | **ADR 0044 en código, capa 4** (la salida firmada): §2.3 y §13.13 nuevos o completados: la etiqueta `klav/v1/sig/agent-egress`, las entradas IPv4 e IPv6 y su forma canónica, y `agent.egress_pinned` en la bitácora con `networks` en el evento. Vector nuevo `agent-egress.json`; los demás no cambian. Ningún formato existente cambia. |
 | 2026-12-05 | **ADR 0056 en código, capa 1** (credenciales temporales): §7.1 y §7.4 nuevas: `expires_at_ms` opcional e idéntico en *overview* y *details*, omitido byte a byte en elementos permanentes; validación futura de 1 minuto a 365 días, TTL con `s`/`m`/`h`/`d`, límite inclusivo de caducidad y comparación exacta de la columna del servidor contra el valor autenticado. Vector nuevo `temporales.json`; ningún formato binario, etiqueta, AAD ni vector existente cambia. |
+| 2026-12-08 | **ADR 0057 en código, capa 03** (formatos v2, sin X-Wing y sin uso en producción): §2.3: etiquetas `klav/v2/…`; §2.4: el encabezado se comprueba antes que la longitud, y `UnsupportedVersion` se presenta como «actualiza Klav»; los lectores v1 que miraban antes la longitud (identidad pública, parámetros de la KDF, llave de agente, llaves compartidas, envolturas simétricas, llave de passkey, llave local envuelta, adjuntos, ofertas y paquetes de enlace, propuestas, sentencias de Postgres y el traspaso del enclave) ahora dan `UnsupportedVersion` ante otra versión, y `KD2-…` también; §9: el prefijo `klav/v2/sig/`; §17 nueva: tamaños v2, semilla X-Wing, identidad pública v2, firma cruzada, oferta `KD2-` de modo A y compromiso del traspaso de Nitro. El registro de cambios pasa a §18. Vector nuevo `pqc-v2-framing.json`; los demás no cambian. |
