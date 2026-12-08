@@ -784,9 +784,37 @@
           "why": "a pg target that also serves HTTP"
         }
       ]
+    },
+    {
+      "description": "A private bridge's own keyless grant (v: 7, ADR 0058 §2.1): only `bridge` with the proxy it attaches to (or null), and no project, item, profile, issuer, sandbox, local client, bridge or policy rule.",
+      "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}",
+      "name": "bridge-self-grant",
+      "refused_payloads": [
+        {
+          "error": "must be version 7",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":6,\"version\":1}",
+          "why": "a bridge's grant at v: 6"
+        },
+        {
+          "error": "a private bridge's grant is keyless",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge's grant with an item"
+        },
+        {
+          "error": "a private bridge's grant is keyless",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[{\"effect\":\"deny\",\"permission\":\"reveal\",\"scope\":{}}]},\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge's grant with a policy rule"
+        },
+        {
+          "error": "a private bridge cannot attach to itself",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge's grant that names itself as its proxy"
+        }
+      ],
+      "unassigned_grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":null},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}"
     }
   ],
-  "description": "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused)",
+  "description": "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
   "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
   "format_version": 1,
   "spec": "docs/especificacion-cripto.md §13.19, §13.20"

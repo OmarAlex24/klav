@@ -3847,6 +3847,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges: Vec::new(),
+                bridge: None,
             })
             .unwrap();
             let signature = agent::sign_grant(
@@ -6755,6 +6756,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges,
+                bridge: None,
             })
             .unwrap();
             let signature = agent::sign_grant(

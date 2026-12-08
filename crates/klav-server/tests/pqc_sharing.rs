@@ -112,6 +112,7 @@ fn project_grant(
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        bridge: None,
     };
     TestServer::sign_payload(s, agent, &payload)
 }
@@ -152,6 +153,7 @@ fn item_grant(
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        bridge: None,
     };
     TestServer::sign_payload(s, agent, &payload)
 }

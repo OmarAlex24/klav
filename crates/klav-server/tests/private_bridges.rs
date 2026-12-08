@@ -37,11 +37,12 @@ use klav_core::crypto::random;
 use klav_core::crypto::sign::SIGNATURE_LEN;
 use klav_core::ids::{AgentId, BridgeInstanceId, ItemId};
 use klav_core::policy::{
-    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
+    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, SqlClass,
 };
 use klav_proto::agent::{
-    AgentList, AgentMe, BridgeGrant, BridgeProfileTarget, GRANT_PAYLOAD_VERSION_BRIDGES,
-    GrantPayload, PauseAgents, PauseState, PrivateBridgesSwitch, ProxyProfile, RevokeAgent,
+    AgentList, AgentMe, BridgeGrant, BridgeProfileTarget, BridgeSelfGrant,
+    GRANT_PAYLOAD_VERSION_BRIDGES, GrantPayload, PauseAgents, PauseState, PgProfile, PgTls,
+    PgTransport, PrivateBridgesSwitch, ProxyProfile, RevokeAgent, SignedGrant,
 };
 use klav_proto::audit::{AuditEvent, AuditPage};
 use klav_proto::bridge::{
@@ -196,7 +197,21 @@ impl World {
     /// `bridge_targets` (`POST` and `GET` under `/v1`, but never
     /// `/v1/admin`).
     fn bridged(&self, version: u64) -> GrantPayload {
-        let rules = vec![
+        self.bridged_with(version, &[], Vec::new(), Vec::new(), &[])
+    }
+
+    /// [`World::bridged`], with more items shared, profiles and rules (each
+    /// before the `reveal`, `inject` and `fill` denials), and more targets
+    /// for the bridge.
+    fn bridged_with(
+        &self,
+        version: u64,
+        extra_items: &[(ItemId, &ItemKey)],
+        extra_profiles: Vec<ProxyProfile>,
+        extra_rules: Vec<Rule>,
+        extra_targets: &[&str],
+    ) -> GrantPayload {
+        let mut rules = vec![
             Rule {
                 scope: Scope {
                     items: vec![self.api.0],
@@ -234,10 +249,13 @@ impl World {
                 },
                 ..Rule::new(Permission::Proxy, Effect::Deny)
             },
+        ];
+        rules.extend(extra_rules);
+        rules.extend([
             Rule::new(Permission::Reveal, Effect::Deny),
             Rule::new(Permission::Inject, Effect::Deny),
             Rule::new(Permission::Fill, Effect::Deny),
-        ];
+        ]);
         let lan = ProxyProfile {
             bridge: Some(BridgeProfileTarget {
                 bridge_agent_id: self.bridge.id,
@@ -259,6 +277,17 @@ impl World {
             request_timeout_secs: Some(600),
             ..profile("qwen4", None, QWEN)
         };
+        let mut items = vec![
+            (&self.vault, &self.project, self.api.0, &self.api.1),
+            (&self.vault, &self.project, self.lan.0, &self.lan.1),
+        ];
+        items.extend(
+            extra_items
+                .iter()
+                .map(|(id, key)| (&self.vault, &self.project, *id, *key)),
+        );
+        let mut profiles = vec![profile("api", Some(self.api.0), API), lan, qwen];
+        profiles.extend(extra_profiles);
         let signed = TestServer::build_item_grant(
             &self.ana,
             &self.proxy,
@@ -267,19 +296,18 @@ impl World {
                 rules,
                 expires_at: None,
             },
-            &[
-                (&self.vault, &self.project, self.api.0, &self.api.1),
-                (&self.vault, &self.project, self.lan.0, &self.lan.1),
-            ],
-            vec![profile("api", Some(self.api.0), API), lan, qwen],
+            &items,
+            profiles,
         );
         let mut payload: GrantPayload =
             serde_json::from_slice(signed.payload.as_bytes()).expect("payload");
+        let mut targets = vec!["qwen4".to_owned(), "internal-api".to_owned()];
+        targets.extend(extra_targets.iter().map(|t| (*t).to_owned()));
         payload.bridges = vec![BridgeGrant {
             agent_id: self.bridge.id,
             public_identity: Blob::new(self.bridge.keys.public().encode().to_vec()),
             label: "home-lan".into(),
-            targets: vec!["qwen4".into(), "internal-api".into()],
+            targets,
             max_streams: None,
         }];
         payload.v = payload.needed_version();
@@ -309,22 +337,51 @@ impl World {
         res.json().await.expect("switch")
     }
 
-    /// The bridge approved by the person (a keyless approval is layer 7's;
-    /// any grant makes it an active agent here).
+    /// The bridge's own keyless grant (`v: 7`, ADR 0058 §2.1): no project,
+    /// item, profile or rule, only `bridge` with the proxy it attaches to.
+    fn bridge_self(&self, version: u64) -> GrantPayload {
+        let payload = GrantPayload {
+            v: GRANT_PAYLOAD_VERSION_BRIDGES,
+            account_id: self.ana.account_id,
+            agent_id: self.bridge.id,
+            version,
+            issued_at: now_ms(),
+            policy: Policy::default(),
+            projects: Vec::new(),
+            items: Vec::new(),
+            profiles: Vec::new(),
+            issuers: Vec::new(),
+            sandbox: None,
+            local_clients: Vec::new(),
+            bridges: Vec::new(),
+            bridge: Some(BridgeSelfGrant {
+                proxy: Some(self.proxy.id),
+            }),
+            released: Vec::new(),
+        };
+        assert_eq!(payload.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+        payload
+            .check_format()
+            .expect("a valid keyless bridge grant");
+        payload
+    }
+
+    async fn post_bridge(&self, payload: &GrantPayload) -> reqwest::Response {
+        let grant = TestServer::sign_payload(&self.ana, &self.bridge, payload);
+        self.server
+            .post_grant(&self.ana, &self.bridge, &grant)
+            .await
+    }
+
+    /// The bridge approved by the person with its keyless grant: it holds
+    /// no vault, project or item key (ADR 0058 §2.1).
     async fn approve_bridge(&self) {
-        let grant = TestServer::build_grant(
-            &self.ana,
-            &self.bridge,
-            1,
-            Policy::default(),
-            &[(&self.vault, &self.project)],
-        );
+        let res = self.post_bridge(&self.bridge_self(1)).await;
         assert_eq!(
-            self.server
-                .post_grant(&self.ana, &self.bridge, &grant)
-                .await
-                .status(),
-            StatusCode::OK
+            res.status(),
+            StatusCode::OK,
+            "{}",
+            res.text().await.expect("body")
         );
     }
 
@@ -1341,4 +1398,420 @@ async fn a_conflict_pushes_the_bridge_id_only() {
     for secret in ["home-lan", "qwen4", "internal-api", LAN_API, QWEN] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+}
+
+impl World {
+    /// Pauses (or resumes) every agent of the account, signed by it.
+    async fn pause_all(&self, pause: bool) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let at = now_ms();
+        let signature = sign_pause(
+            &self.ana.identity,
+            &PauseToSign {
+                account: self.ana.account_id,
+                scope: PauseScope::All,
+                pause,
+                at_ms: u64::try_from(at).expect("time"),
+                until_ms: 0,
+            },
+        );
+        let res = self
+            .server
+            .post_auth(&self.ana, "/v1/agents/pause")
+            .json(&PauseAgents {
+                state: if pause {
+                    PauseState::Pause
+                } else {
+                    PauseState::Resume
+                },
+                at,
+                until: 0,
+                signature: Blob::new(signature.to_bytes().to_vec()),
+            })
+            .send()
+            .await
+            .expect("pause");
+        assert!(res.status().is_success(), "{}", res.status());
+    }
+
+    /// `gone_bridges` and `paused_bridges` of the proxy's `/v1/agent/me`,
+    /// `None` when the answer omits the field.
+    async fn bridge_status(&self) -> (Option<Value>, Option<Value>) {
+        let me = self.me().await;
+        (
+            me.get("gone_bridges").cloned(),
+            me.get("paused_bridges").cloned(),
+        )
+    }
+
+    /// `send` answers `want` with `code` and logs nothing.
+    async fn refused_with(
+        &self,
+        what: &str,
+        want: (StatusCode, ErrorCode),
+        send: impl std::future::Future<Output = reqwest::Response>,
+    ) {
+        let before = self.server.chain_of(&self.ana).await.len();
+        let got = code(send.await).await;
+        assert_eq!(got, want, "{what}");
+        assert_eq!(
+            self.server.chain_of(&self.ana).await.len(),
+            before,
+            "{what}: nothing logged"
+        );
+    }
+}
+
+#[tokio::test]
+async fn me_tells_the_proxy_which_bridges_are_gone_or_paused() {
+    let w = world().await;
+    w.ready().await;
+    let ids = json!([w.bridge.id]);
+    // Live: both fields omitted, so the answer stays what it was.
+    let me = w.me().await;
+    assert_eq!(me["private_bridges"], json!(true));
+    assert_eq!(w.bridge_status().await, (None, None));
+    // Paused alone: paused, not gone; resumed: neither.
+    w.pause(w.bridge.id, true).await;
+    assert_eq!(w.bridge_status().await, (None, Some(ids.clone())));
+    w.pause(w.bridge.id, false).await;
+    assert_eq!(w.bridge_status().await, (None, None));
+    // Every agent paused (the proxy too, which may still read `me`).
+    w.pause_all(true).await;
+    assert_eq!(w.bridge_status().await, (None, Some(ids.clone())));
+    w.pause_all(false).await;
+    assert_eq!(w.bridge_status().await, (None, None));
+    // Revoked, even while paused: gone, not paused.
+    w.pause(w.bridge.id, true).await;
+    w.revoke(w.bridge.id).await;
+    assert_eq!(w.bridge_status().await, (Some(ids), None));
+    let me: AgentMe = serde_json::from_value(w.me().await).expect("me");
+    assert_eq!(me.gone_bridges, vec![w.bridge.id]);
+    assert!(me.paused_bridges.is_empty());
+    w.log_verifies().await;
+}
+
+#[tokio::test]
+async fn a_bridge_grant_is_keyless_and_version_7() {
+    let w = world().await;
+    // While the switch is off: `400 private_bridges_off`.
+    w.refused_with(
+        "a bridge grant before the switch",
+        (StatusCode::BAD_REQUEST, ErrorCode::PrivateBridgesOff),
+        w.post_bridge(&w.bridge_self(1)),
+    )
+    .await;
+    w.switch(Method::POST).await;
+    // Anything but `bridge` (and the proxy it names) is refused, in the
+    // format and by the server.
+    let proxy_grant = w.bridged(1);
+    let projects: GrantPayload = serde_json::from_slice(
+        TestServer::build_grant(
+            &w.ana,
+            &w.bridge,
+            1,
+            Policy::default(),
+            &[(&w.vault, &w.project)],
+        )
+        .payload
+        .as_bytes(),
+    )
+    .expect("payload");
+    let base = w.bridge_self(1);
+    let cases: Vec<(&str, GrantPayload)> = vec![
+        (
+            "projects",
+            GrantPayload {
+                projects: projects.projects,
+                ..base.clone()
+            },
+        ),
+        (
+            "items",
+            GrantPayload {
+                items: proxy_grant.items.clone(),
+                ..base.clone()
+            },
+        ),
+        (
+            "profiles",
+            GrantPayload {
+                profiles: proxy_grant.profiles.clone(),
+                ..base.clone()
+            },
+        ),
+        (
+            "policy rules",
+            GrantPayload {
+                policy: Policy {
+                    rules: vec![Rule::new(Permission::Reveal, Effect::Deny)],
+                    expires_at: None,
+                },
+                ..base.clone()
+            },
+        ),
+        (
+            "a sandbox proxy",
+            GrantPayload {
+                sandbox: Some(klav_proto::agent::IssuerGrant { proxy: None }),
+                ..base.clone()
+            },
+        ),
+        (
+            "bridges",
+            GrantPayload {
+                bridges: proxy_grant.bridges.clone(),
+                ..base.clone()
+            },
+        ),
+        (
+            "version 6",
+            GrantPayload {
+                v: 6,
+                ..base.clone()
+            },
+        ),
+        (
+            "itself as its proxy",
+            GrantPayload {
+                bridge: Some(BridgeSelfGrant {
+                    proxy: Some(w.bridge.id),
+                }),
+                ..base.clone()
+            },
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, payload) in &cases {
+        if payload.check_format().is_ok() {
+            wrong.push(format!("{what}: the format took it"));
+        }
+        w.server
+            .refused_unlogged(
+                &w.ana,
+                what,
+                StatusCode::BAD_REQUEST,
+                w.post_bridge(payload),
+                &mut wrong,
+            )
+            .await;
+    }
+    // A proxy that is no agent of this account.
+    let stranger = GrantPayload {
+        bridge: Some(BridgeSelfGrant {
+            proxy: Some(AgentId::generate()),
+        }),
+        ..base.clone()
+    };
+    stranger.check_format().expect("well formed");
+    w.server
+        .refused_unlogged(
+            &w.ana,
+            "an unknown proxy",
+            StatusCode::BAD_REQUEST,
+            w.post_bridge(&stranger),
+            &mut wrong,
+        )
+        .await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The keyless grant: taken, and the bridge is active with no key.
+    w.approve_bridge().await;
+    let info: Value = w
+        .server
+        .get_auth(&w.ana, &format!("/v1/agents/{}", w.bridge.id))
+        .send()
+        .await
+        .expect("agent")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(info["status"], json!("active"));
+    let signed: SignedGrant = serde_json::from_value(info["grant"].clone()).expect("grant");
+    let taken: GrantPayload = serde_json::from_slice(signed.payload.as_bytes()).expect("payload");
+    assert!(taken.projects.is_empty() && taken.items.is_empty() && taken.bridge.is_some());
+    // A proxy whose bridge serves only a credential-less profile needs no
+    // item or project either.
+    let mut keyless_proxy = w.bridged(1);
+    keyless_proxy.items.clear();
+    keyless_proxy.profiles.retain(|p| p.auth_none);
+    keyless_proxy
+        .policy
+        .rules
+        .retain(|r| r.scope.items.is_empty());
+    keyless_proxy.check_format().expect("a proxy with no item");
+    let res = w.post(&keyless_proxy).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "{}",
+        res.text().await.expect("body")
+    );
+    let res = w
+        .access(&w.bridge_call("qwen4", "/v1/chat/completions"))
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    w.log_verifies().await;
+}
+
+#[tokio::test]
+async fn a_postgres_write_item_through_a_bridge_stops_with_the_bridge() {
+    const DB: &str = "db.internal.lan";
+    let w = world().await;
+    w.switch(Method::POST).await;
+    let res = w
+        .server
+        .post_auth(&w.ana, "/v1/account/pg-guard")
+        .send()
+        .await
+        .expect("pg-guard");
+    assert_eq!(res.status(), StatusCode::OK);
+    let read = login_item("App DB", "app_ro", "ro-password");
+    let (read_key, _) = w
+        .server
+        .create_item(&w.ana, &w.vault, &w.project, &read)
+        .await;
+    let write = login_item("App DB (write)", "app_rw", "rw-password");
+    let (write_key, _) = w
+        .server
+        .create_item(&w.ana, &w.vault, &w.project, &write)
+        .await;
+    let pg = ProxyProfile {
+        name: "app-db".into(),
+        item_id: Some(read.id()),
+        field: None,
+        header: String::new(),
+        prefix: String::new(),
+        upstream: String::new(),
+        rate_per_minute: None,
+        mcp: None,
+        tunnel: None,
+        pg: Some(PgProfile {
+            transport: PgTransport::Bridge {
+                bridge_agent_id: w.bridge.id,
+                target: "app-db".into(),
+                host: DB.into(),
+            },
+            databases: vec!["app".into()],
+            user_field: "username".into(),
+            tls: PgTls::Off,
+            write_item_id: Some(write.id()),
+            allow_cleartext_over_tls: false,
+        }),
+        bridge: None,
+        auth_none: false,
+        request_timeout_secs: None,
+    };
+    let sql = |classes: Vec<SqlClass>, effect: Effect| Rule {
+        scope: Scope {
+            items: vec![read.id()],
+            domains: vec![host(DB)],
+            sql_classes: classes,
+            ..Scope::default()
+        },
+        ..Rule::new(Permission::Proxy, effect)
+    };
+    let payload = w.bridged_with(
+        1,
+        &[(read.id(), &read_key), (write.id(), &write_key)],
+        vec![pg],
+        vec![
+            sql(vec![SqlClass::Read], Effect::Allow),
+            sql(vec![SqlClass::Write], Effect::Ask),
+        ],
+        &["app-db"],
+    );
+    w.approve_bridge().await;
+    let res = w.post(&payload).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "{}",
+        res.text().await.expect("body")
+    );
+    // An approved write's statement access names the write item, whose
+    // profile goes through the bridge.
+    let statement = json!({
+        "item_id": write.id(), "permission": "proxy", "reason": "cleanup",
+        "claims": {"domain": DB, "pg_database": "app", "pg_class": "write",
+                   "pg_verbs": ["DELETE"], "pg_sql": "A".repeat(43)},
+    });
+    // Live: the bridge gate lets it through to the policy.
+    let res = w.access(&statement).await;
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or_default();
+    assert!(
+        body["error"] != json!("agents_paused") && body["error"] != json!("bridge_revoked"),
+        "{status} {body}"
+    );
+    // Paused, alone or with every agent but the proxy's own pause: `403
+    // agents_paused`, nothing logged.
+    w.pause(w.bridge.id, true).await;
+    w.refused_with(
+        "the write item through a paused bridge",
+        (StatusCode::FORBIDDEN, ErrorCode::AgentsPaused),
+        w.access(&statement),
+    )
+    .await;
+    w.pause(w.bridge.id, false).await;
+    // Revoked: `403 bridge_revoked`, nothing logged.
+    w.revoke(w.bridge.id).await;
+    w.refused_with(
+        "the write item through a revoked bridge",
+        (StatusCode::FORBIDDEN, ErrorCode::BridgeRevoked),
+        w.access(&statement),
+    )
+    .await;
+    w.log_verifies().await;
+}
+
+#[tokio::test]
+async fn a_refused_log_append_leaves_the_attach_nonce_unspent() {
+    let w = world().await;
+    w.ready().await;
+    let attach = w.attach();
+    w.server.refuse_audit_action("bridge.connected").await;
+    let res = w.attached(&World::report(&attach)).await;
+    assert!(res.status().is_server_error(), "{}", res.status());
+    w.server.allow_audit_action("bridge.connected").await;
+    // Rolled back with its event: the same attach is reported once, now.
+    assert_eq!(
+        w.attached(&World::report(&attach)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        w.attached(&World::report(&attach)).await.status(),
+        StatusCode::CONFLICT
+    );
+    let connected = w
+        .server
+        .chain_of(&w.ana)
+        .await
+        .iter()
+        .filter(|e| e.action == "bridge.connected")
+        .count();
+    assert_eq!(connected, 1);
+    w.log_verifies().await;
+}
+
+#[tokio::test]
+async fn concurrent_reports_of_one_attach_log_it_once() {
+    let w = world().await;
+    w.ready().await;
+    let body = World::report(&w.attach());
+    let answers = futures_util::future::join_all((0..6).map(|_| w.attached(&body))).await;
+    let mut statuses: Vec<StatusCode> = answers.iter().map(reqwest::Response::status).collect();
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [vec![StatusCode::NO_CONTENT], vec![StatusCode::CONFLICT; 5]].concat()
+    );
+    let connected = w
+        .server
+        .chain_of(&w.ana)
+        .await
+        .iter()
+        .filter(|e| e.action == "bridge.connected")
+        .count();
+    assert_eq!(connected, 1);
+    w.log_verifies().await;
 }

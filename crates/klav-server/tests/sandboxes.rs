@@ -199,6 +199,7 @@ impl World {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            bridge: None,
         };
         self.post(
             &self.issuer,
@@ -897,6 +898,7 @@ async fn an_issuer_listed_but_not_active_or_not_naming_the_proxy_is_refused() {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        bridge: None,
     };
     w.post(
         &w.issuer,
@@ -1040,6 +1042,7 @@ async fn an_issuer_that_names_no_proxy_is_gone_for_the_proxy() {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        bridge: None,
     };
     w.post(
         &w.issuer,

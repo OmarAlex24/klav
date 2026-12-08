@@ -640,6 +640,7 @@ impl Unlocked {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            bridge: None,
         });
         let mut proxy_next = proxy_payload.clone();
         proxy_next.issuers.retain(|i| i.agent_id != issuer.id);

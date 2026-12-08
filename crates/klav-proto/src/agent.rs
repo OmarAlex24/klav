@@ -264,6 +264,12 @@ pub struct GrantPayload {
     /// the server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bridges: Vec<BridgeGrant>,
+    /// On a private bridge's own grant (`v: 7`, ADR 0058 §2.1): marks the
+    /// agent as an approved private bridge. Such a grant is keyless: no
+    /// projects, items, profiles, issuers, sandbox, local clients, bridges
+    /// or policy rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<BridgeSelfGrant>,
     /// Items whose inherited protection (`origin: "protected"` rules, ADR
     /// 0032 §3.1) this grant drops on purpose: the person's client saw the
     /// person's version of the environment that left each one out. A new
@@ -418,6 +424,17 @@ impl BridgeGrant {
         }
         Ok(())
     }
+}
+
+/// What a private bridge's own keyless grant says (`v: 7`, ADR 0058 §2.1):
+/// marks the agent as an approved private bridge holding zero vault,
+/// project, or item keys, and optionally names the proxy it attaches to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeSelfGrant {
+    /// The credential proxy this bridge attaches to (`None` when unassigned,
+    /// mirroring `IssuerGrant.proxy`).
+    pub proxy: Option<AgentId>,
 }
 
 /// Where a bridge profile's requests go (ADR 0058 §3.1): one target of one
@@ -1488,10 +1505,12 @@ impl GrantPayload {
     }
 
     /// Whether the payload uses anything of `v: 7` (ADR 0058 §7): private
-    /// bridges, bridge or credential-less profiles, request timeouts, a
+    /// bridges, a bridge's own grant (`bridge`), bridge or credential-less
+    /// profiles, request timeouts, a
     /// Postgres bridge transport or rules with `bridge_targets`.
     pub fn uses_bridges(&self) -> bool {
         !self.bridges.is_empty()
+            || self.bridge.is_some()
             || self.profiles.iter().any(ProxyProfile::uses_bridges)
             || self.policy.uses_bridges()
     }
@@ -1517,6 +1536,8 @@ impl GrantPayload {
 
     /// The `v: 7` rules (ADR 0058 §2.1, §3), across the grant:
     ///
+    /// * a bridge's own grant (`bridge`) is keyless
+    ///   ([`GrantPayload::check_bridge_self`]);
     /// * bridges only on a grant with profiles (a credential proxy), at
     ///   most [`MAX_BRIDGES`], each a different agent that is neither the
     ///   proxy nor one of its issuers, with a valid identity, label, targets
@@ -1529,6 +1550,7 @@ impl GrantPayload {
     ///   upstream host.
     fn check_bridges(&self) -> Result<(), String> {
         use klav_core::policy::Effect;
+        self.check_bridge_self()?;
         if !self.bridges.is_empty() && self.profiles.is_empty() {
             return Err("only a grant with profiles (a credential proxy) has bridges".into());
         }
@@ -1617,6 +1639,34 @@ impl GrantPayload {
                     "a rule names bridge target {target}, which no bridge of the grant serves"
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// A private bridge's own grant (`bridge`, ADR 0058 §2.1) is keyless:
+    /// it carries no project, item, profile, issuer, sandbox proxy, local
+    /// client, bridge or policy rule, and never names the bridge itself as
+    /// its proxy.
+    fn check_bridge_self(&self) -> Result<(), String> {
+        let Some(own) = &self.bridge else {
+            return Ok(());
+        };
+        if !self.projects.is_empty()
+            || !self.items.is_empty()
+            || !self.profiles.is_empty()
+            || !self.issuers.is_empty()
+            || self.sandbox.is_some()
+            || !self.local_clients.is_empty()
+            || !self.bridges.is_empty()
+            || !self.policy.rules.is_empty()
+        {
+            return Err(
+                "a private bridge's grant is keyless: no projects, items, profiles, issuers, sandbox, local clients, bridges or policy rules"
+                    .into(),
+            );
+        }
+        if own.proxy == Some(self.agent_id) {
+            return Err("a private bridge cannot attach to itself".into());
         }
         Ok(())
     }
@@ -2257,6 +2307,20 @@ pub struct AgentMe {
     /// E3.3, Q-C). Older servers never send it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone_issuers: Vec<AgentId>,
+    /// Bridges named in this proxy's grant that are revoked or no longer
+    /// exist (ADR 0058 §2.3, Layer 3/5), so the proxy cuts them within
+    /// `GRANT_REFRESH` (30 s) without waiting for a proxied call. Sent only
+    /// while the account's `private_bridges` switch is on. Older servers
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone_bridges: Vec<AgentId>,
+    /// Bridges named in this proxy's grant that are currently paused
+    /// (individually or because the account's agents are paused), so the
+    /// proxy cuts active streams within `GRANT_REFRESH` (30 s). Sent only
+    /// while the account's `private_bridges` switch is on. Older servers
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused_bridges: Vec<AgentId>,
     /// `true` while the account's `mcp_gateway` switch is on (ADR 0049 §9):
     /// the runtime may send MCP claims and `local_client`. Absent while it
     /// is off, so the answer stays what it was. Older servers never send
@@ -3423,6 +3487,8 @@ mod tests {
             paused: None,
             account_delete_at: None,
             gone_issuers: Vec::new(),
+            gone_bridges: Vec::new(),
+            paused_bridges: Vec::new(),
             mcp_gateway: None,
             proxy_tunnels: None,
             pg_guard: None,
@@ -3435,6 +3501,7 @@ mod tests {
         assert!(!json.contains("sandbox_secret_requests"));
         assert!(!json.contains("formats"));
         assert!(!json.contains("private_bridges"));
+        assert!(!json.contains("gone_bridges") && !json.contains("paused_bridges"));
         let on = AgentMe {
             sandbox_secret_requests: Some(true),
             ..me
@@ -4683,6 +4750,30 @@ mod tests {
             let pg = payload.profiles.last().unwrap().pg.as_ref().unwrap();
             assert!(matches!(pg.transport, PgTransport::Bridge { .. }));
             assert_eq!(serde_json::to_value(pg.tls).unwrap(), accepted["tls"]);
+            let again: GrantPayload =
+                serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
+            assert_eq!(again, payload);
+        }
+        assert_refused_for_their_reason(&case);
+    }
+
+    /// A private bridge's own grant of `docs/vectores/bridge.json` (ADR
+    /// 0058 §2.1): keyless `v: 7`, with or without a proxy, and each refused
+    /// payload fails for its stated reason.
+    #[test]
+    fn the_bridge_self_grant_vectors_hold() {
+        let case = bridge_vector_case("bridge-self-grant");
+        for key in ["grant_payload", "unassigned_grant_payload"] {
+            let text = case[key].as_str().unwrap();
+            let payload: GrantPayload = serde_json::from_str(text).unwrap();
+            payload
+                .check_format()
+                .expect("a valid keyless bridge grant");
+            assert_eq!(payload.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+            assert!(payload.uses_bridges());
+            assert!(payload.projects.is_empty() && payload.items.is_empty());
+            let own = payload.bridge.as_ref().expect("bridge");
+            assert_eq!(own.proxy.is_some(), key == "grant_payload");
             let again: GrantPayload =
                 serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
             assert_eq!(again, payload);

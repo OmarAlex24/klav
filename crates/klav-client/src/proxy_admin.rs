@@ -2388,6 +2388,7 @@ fn check_candidate(grant: &ProxyGrant, request: &ItemGrantRequest) -> ClientResu
         local_clients: request.local_clients.clone(),
         released: Vec::new(),
         bridges: Vec::new(),
+        bridge: None,
     };
     // The `v` the signer writes: 3 while issuers remain (a candidate
     // labelled 2 with issuers was refused before any re-grant of an item).

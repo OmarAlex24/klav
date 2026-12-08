@@ -857,6 +857,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges: Vec::new(),
+                bridge: None,
             },
             keys: HashMap::new(),
             items: HashMap::from([(plain, key(plain)), (mcp, key(mcp))]),

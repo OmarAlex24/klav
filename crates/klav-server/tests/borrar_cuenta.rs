@@ -1187,10 +1187,9 @@ async fn fill(server: &TestServer, creds: &Credentials) -> (Session, TestVault) 
     // A private bridge's spent attach nonce (ADR 0058 §2.3, migration
     // 0031).
     sqlx::query(
-        "INSERT INTO bridge_attach_nonces (account_id, bridge_agent_id, nonce, expires_at) \
-         VALUES ($1, $2, 'purge-test', $3)",
+        "INSERT INTO bridge_attach_nonces (bridge_agent_id, nonce, expires_at) \
+         VALUES ($1, 'purge-test', $2)",
     )
-    .bind(creds.account_id.to_string())
     .bind(agent.id.to_string())
     .bind(now + 60_000)
     .execute(&db)

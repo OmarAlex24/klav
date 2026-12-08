@@ -15,8 +15,9 @@ ALTER TABLE accounts ADD COLUMN private_bridges_at BIGINT;
 -- included. Kept past the attach's clock window (±5 minutes) and then
 -- purged: an older attach is refused by its time anyway. An access without
 -- an item is already single-use through the proxy's own `agent_nonces`.
+-- Like `agent_nonces`, a row goes with its bridge agent, and so with the
+-- account: no `account_id` column, so no unindexed cascading key.
 CREATE TABLE bridge_attach_nonces (
-    account_id      TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     bridge_agent_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
     nonce           TEXT NOT NULL,
     expires_at      BIGINT NOT NULL,

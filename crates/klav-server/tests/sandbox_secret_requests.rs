@@ -199,6 +199,7 @@ async fn world() -> World {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        bridge: None,
     };
     w.post_ok(
         &w.issuer,

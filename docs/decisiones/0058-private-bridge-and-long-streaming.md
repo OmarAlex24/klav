@@ -126,6 +126,8 @@ A bridge is a **lightweight Klav agent** with its own Ed25519 + X25519 identity 
   - `max_streams`: optional concurrent stream cap on this bridge (default `64`, max `64` in v1).
   - **Grant size budget (audit A14):** up to 4 bridges in Klav Cloud × 1250 B (ADR 0057 v2 identity) = ~5 KiB, comfortably inside existing grant payload limits.
   - **Neither `klav-server` nor the signed grant ever contains private LAN IP addresses or ports.** Only logical target names appear in the grant and audit log.
+- **Bridge's own grant (`v: 7`, keyless):** the person approves a bridge with a grant that carries only `bridge: { proxy }` (`BridgeSelfGrant`, `deny_unknown_fields`), naming the proxy it attaches to, or `null` while it has none (mirroring `IssuerGrant.proxy`), and never the bridge itself. Such a grant carries **no** projects, items, profiles, issuers, `sandbox`, local clients, `bridges`, or policy rules, so the bridge becomes an active agent holding zero vault, project, or item keys. The server also checks that the named proxy is an agent of the account, and refuses the grant with `400 private_bridges_off` while the switch is off. A proxy grant with `bridges` needs no item or project either: one whose bridges serve only `auth_none` profiles shares none.
+- **Pause and revocation on `GET /v1/agent/me`:** while the switch is on and the proxy's grant has `bridges`, `AgentMe` carries `gone_bridges` (revoked, denied, lapsed, or no longer agents of the account) and `paused_bridges` (paused alone or with every agent), both in grant order and omitted when empty, so every other answer stays byte-identical. The proxy reads them on every `GRANT_REFRESH` (30 s) and the Bridge Guard cuts those bridges within ≤ 35 s without waiting for a proxied call.
 
 #### 2.2 Outbound TLS 1.3 handshake and PQ enforcement (Q2 (a), Q3 (a))
 1. `klav-bridge` generates an **ephemeral** Ed25519 channel key (`TlsSigner::channel_key()`) per process — its long-term agent Ed25519 key **never** signs TLS `CertificateVerify`.
@@ -340,10 +342,11 @@ Stated precisely, hop by hop:
 
 ### 7. Formats, account switch, audit backing, and version-skew compatibility (audit A12, B1–B3)
 
-- **Grant `v: 7` (`GRANT_PAYLOAD_VERSION_BRIDGES = 7`):** linear superset of `v: 6`. Adds `GrantPayload.bridges`, `ProxyProfile.bridge`, `ProxyProfile.auth_none`, `ProxyProfile.request_timeout_secs`, `PgTransport::Bridge` (with `PgTls::PinnedSpki`, only on that transport), `Scope.bridge_targets`, and `ProxyProfile.item_id: Option<ItemId>`. Older proxies and servers reject `v: 7` (`deny_unknown_fields`) and fail closed.
+- **Grant `v: 7` (`GRANT_PAYLOAD_VERSION_BRIDGES = 7`):** linear superset of `v: 6`. Adds `GrantPayload.bridges`, `GrantPayload.bridge` (a bridge's own keyless grant, §2.1), `ProxyProfile.bridge`, `ProxyProfile.auth_none`, `ProxyProfile.request_timeout_secs`, `PgTransport::Bridge` (with `PgTls::PinnedSpki`, only on that transport), `Scope.bridge_targets`, and `ProxyProfile.item_id: Option<ItemId>`. Older proxies and servers reject `v: 7` (`deny_unknown_fields`) and fail closed.
 - **Account switch `private_bridges`** (migration `0033_private_bridges.sql`, person-only, one-way, behind `--every-device-is-updated`):
   - Guards `v: 7` grants, `AccessRequest.item_id: None`, `Claims.bridge_id` / `Claims.bridge_target`, `POST /v1/agent/bridge/attached`, and the `bridge.connected` / `bridge.conflict` audit events.
   - While off, the server refuses all of these with `400 private_bridges_off` and every existing response stays byte-identical.
+  - While on, `GET /v1/agent/me` adds `private_bridges: true` and, for a proxy whose grant has `bridges`, `gone_bridges` and `paused_bridges` when non-empty (§2.1).
 - **Closed audit table (`crates/klav-client/src/audit.rs`, spec §13.7, audit B3):**
   - `bridge.connected`: `AgentRoute` backed by **both** the proxy's signed `POST /v1/agent/bridge/attached` request AND the embedded bridge-signed `klav/v1/sig/bridge-attach` payload (`klav log verify` verifies both signatures!).
   - `bridge.conflict`: `AgentRoute` backed by the proxy's signed conflict report carrying both `instance_id`s.

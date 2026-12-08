@@ -160,8 +160,16 @@ impl Grant {
     /// profile goes through a private bridge (`v: 7`, ADR 0058 §2.4, §3.1):
     /// one profile per item, so one bridge, which the call itself never
     /// names (spec §13.4: a call with an item carries no bridge claims).
+    /// A Postgres profile's `write_item_id` (ADR 0052 §8) goes through its
+    /// profile's bridge too: a statement on the write credential reaches the
+    /// same database.
     pub(crate) fn bridge_of_item(&self, item: ItemId) -> Option<BridgeTargetRef> {
-        self.profiles_of(Some(item), None)
+        self.profiles
+            .iter()
+            .filter(|p| {
+                p.item_id == Some(item)
+                    || p.pg.as_ref().and_then(|pg| pg.write_item_id) == Some(item)
+            })
             .find_map(ProxyProfile::bridge_target)
     }
 

@@ -5481,7 +5481,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "bridge",
-            description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused)",
+            description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
             spec: "§13.19, §13.20",
             inputs: bridge_inputs,
             compute: bridge_compute,
@@ -7973,7 +7973,55 @@ fn bridge_inputs() -> Vec<Value> {
             "refused_payloads": bridge_payload_refusals(),
         }),
         bridge_pg_case(),
+        bridge_self_case(),
     ]
+}
+
+/// A private bridge's own keyless grant (`v: 7`, ADR 0058 §2.1): only
+/// `bridge` with the proxy it attaches to (or `null`), and the payloads
+/// `klav-proto` refuses.
+fn bridge_self_case() -> Value {
+    let (account, proxy, bridge) = bridge_ids();
+    let payload = |proxy: Value| {
+        json!({
+            "v": 7,
+            "account_id": account.to_string(),
+            "agent_id": bridge.to_string(),
+            "version": 1,
+            "issued_at": 1_800_000_000_000_i64,
+            "policy": {"rules": []},
+            "projects": [],
+            "bridge": {"proxy": proxy},
+        })
+    };
+    let good = payload(json!(proxy.to_string()));
+    let keyless = "a private bridge's grant is keyless";
+    json!({
+        "name": "bridge-self-grant",
+        "description": "A private bridge's own keyless grant (v: 7, ADR 0058 §2.1): only `bridge` with the proxy it attaches to (or null), and no project, item, profile, issuer, sandbox, local client, bridge or policy rule.",
+        "grant_payload": serde_json::to_string(&good).expect("json"),
+        "unassigned_grant_payload": serde_json::to_string(&payload(Value::Null)).expect("json"),
+        "refused_payloads": [
+            bridge_refusal(&good, "a bridge's grant at v: 6", "must be version 7", &|p| {
+                p["v"] = json!(6);
+            }),
+            bridge_refusal(&good, "a bridge's grant with an item", keyless, &|p| {
+                p["items"] = json!([bridge_granted_item("bridge item")]);
+            }),
+            bridge_refusal(&good, "a bridge's grant with a policy rule", keyless, &|p| {
+                p["policy"]["rules"] =
+                    json!([{"permission": "reveal", "effect": "deny", "scope": {}}]);
+            }),
+            bridge_refusal(
+                &good,
+                "a bridge's grant that names itself as its proxy",
+                "a private bridge cannot attach to itself",
+                &|p| {
+                    p["bridge"]["proxy"] = json!(bridge.to_string());
+                },
+            ),
+        ],
+    })
 }
 
 fn bridge_compute(case: &Value) -> Value {
@@ -8146,7 +8194,7 @@ fn bridge_compute(case: &Value) -> Value {
             json!({"effects": effects, "errors": errors})
         }
         "bridge-grant" => sandbox_grant_compute(case),
-        "bridge-pg-grant" => json!({}),
+        "bridge-pg-grant" | "bridge-self-grant" => json!({}),
         other => panic!("unknown bridge case {other}"),
     }
 }
@@ -8386,6 +8434,16 @@ fn bridge_check(case: &Value) {
                     .expect("pg profile");
                 assert_eq!(pg["pg"]["tls"], accepted["tls"]);
                 assert!(pg["pg"]["transport"]["bridge"].is_object());
+            }
+            bridge_check_refusals(case);
+        }
+        "bridge-self-grant" => {
+            for key in ["grant_payload", "unassigned_grant_payload"] {
+                let payload: Value = serde_json::from_str(text(case, key)).expect("payload");
+                assert_eq!(payload["v"], 7);
+                assert!(payload["bridge"].is_object());
+                assert_eq!(payload["projects"], json!([]));
+                assert!(payload.get("items").is_none() && payload.get("profiles").is_none());
             }
             bridge_check_refusals(case);
         }

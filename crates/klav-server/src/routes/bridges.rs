@@ -16,8 +16,10 @@
 //! * the account's `private_bridges` switch is on (`400
 //!   private_bridges_off`, before anything else);
 //! * the proxy is still an active agent, the account is not being deleted
-//!   and the proxy is not paused (an attach only; a conflict is a warning
-//!   that is always logged);
+//!   and the proxy is not paused (an attach only). A conflict is logged
+//!   whatever the bridge's state while the proxy is active and unpaused;
+//!   while the proxy or the account is paused, `AgentAuth` refuses it with
+//!   `403 agents_paused` before it gets here;
 //! * the bridge is in the proxy's own grant (`bridges`, signed by the
 //!   account), `403` otherwise;
 //! * for an attach: the bridge is an active agent of the account (`403
@@ -202,10 +204,9 @@ async fn attached(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<S
         .execute(&mut *tx)
         .await?;
     let stored = sqlx::query(
-        "INSERT INTO bridge_attach_nonces (account_id, bridge_agent_id, nonce, expires_at) \
-         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        "INSERT INTO bridge_attach_nonces (bridge_agent_id, nonce, expires_at) \
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     )
-    .bind(auth.account_id.to_string())
     .bind(bridge.to_string())
     .bind(attach.nonce.to_text())
     .bind(now.saturating_add(ATTACH_NONCE_TTL_MS))
