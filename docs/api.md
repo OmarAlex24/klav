@@ -1165,8 +1165,11 @@ identidad v2 de la cuenta con la identidad de la cuenta que fijó, nunca la
 usa sin verificar, y sella una propuesta (`0x25`, §8.12) o una sentencia
 (`0x29`, §8.17) en v2 solo si verifica y esa versión es `2` o más. Un servidor anterior no lo manda, y un agente nunca
 le publica nada; uno actual que dice `false` la recibe del agente en ese
-momento, sin que falle `me` si no puede. Las llaves del grant (`0x21`,
-`0x23`) llegan en v1 o en v2, y el agente las abre según su encabezado.
+momento, sin que falle `me` si no puede. Solo lo recibe un agente
+`pending` o `active`: uno `denied` o `revoked` no puede publicar su
+identidad (`403`) ni sellar nada para la cuenta, y su `me` no lo lleva. Las
+llaves del grant (`0x21`, `0x23`) llegan en v1 o en v2, y el agente las
+abre según su encabezado.
 
 Un agente pendiente, denegado o revocado solo puede consultar `me`, para
 saber en qué estado está; uno pendiente también puede publicar su identidad

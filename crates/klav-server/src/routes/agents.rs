@@ -864,22 +864,28 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
     // ADR 0057: whether this agent's v2 identity is stored (layer 07), and
     // the account's v2 identity and its devices' floor (layer 08), which
     // the agent checks before it seals a proposal or a statement in v2.
-    let identity_v2: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT public_identity_v2 FROM agents WHERE id = $1")
-            .bind(auth.agent_id.to_string())
-            .fetch_one(&state.db().pool)
-            .await?;
-    let account_v2 = crate::routes::account::identity_v2(&state, auth.account_id).await?;
-    let formats = Some(AgentFormats {
-        identity_v2: identity_v2.is_some(),
-        account_public_identity_v2: account_v2.as_ref().map(|(v2, _)| v2.clone()),
-        account_public_identity_v2_signature: account_v2.map(|(_, sig)| sig),
-        oldest_device_format_version: crate::routes::devices::oldest_format_version(
-            &state,
-            auth.account_id,
-        )
-        .await?,
-    });
+    // Only to an agent that can still use them: a denied or revoked one may
+    // not publish its identity (`403`) nor seal anything for the account.
+    let formats = if matches!(auth.status, AgentStatus::Pending | AgentStatus::Active) {
+        let identity_v2: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT public_identity_v2 FROM agents WHERE id = $1")
+                .bind(auth.agent_id.to_string())
+                .fetch_one(&state.db().pool)
+                .await?;
+        let account_v2 = crate::routes::account::identity_v2(&state, auth.account_id).await?;
+        Some(AgentFormats {
+            identity_v2: identity_v2.is_some(),
+            account_public_identity_v2: account_v2.as_ref().map(|(v2, _)| v2.clone()),
+            account_public_identity_v2_signature: account_v2.map(|(_, sig)| sig),
+            oldest_device_format_version: crate::routes::devices::oldest_format_version(
+                &state,
+                auth.account_id,
+            )
+            .await?,
+        })
+    } else {
+        None
+    };
     Ok(Json(AgentMe {
         id: auth.agent_id,
         name: auth.name,
