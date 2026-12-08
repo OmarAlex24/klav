@@ -123,6 +123,8 @@ impl DaemonClient {
             notify: presence.notify,
             shown: presence.shown,
             untyped: presence.untyped,
+            // No Rust client shows a value nobody asked for.
+            quiet: false,
         };
         let mut line = Zeroizing::new(serde_json::to_vec(&envelope).map_err(internal)?);
         drop(envelope);

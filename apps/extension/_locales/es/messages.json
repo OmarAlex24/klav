@@ -340,6 +340,12 @@
   "copy_code_of": {
     "message": "Copiar código de $1"
   },
+  "show_code": {
+    "message": "Mostrar código"
+  },
+  "show_code_of": {
+    "message": "Mostrar el código de $1"
+  },
   "copy_key_hint": {
     "message": "$1 copia este código"
   },

@@ -511,9 +511,10 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Signs in or creates the account in this process (ADR 0027 §3).
     let accounts: AccountMaker
     private var timer: Timer?
-    /// An unlock of this app's own that opened its window, waiting for the
-    /// setting to say how long it lasts.
-    private var unlockedHereAt: Date?
+    /// An unlock of this app's own that `klavd` said opened its window, and
+    /// the window it opened, waiting for the setting to say how long it
+    /// lasts: never more than either.
+    private var unlockedHere: (at: Date, opened: PresenceSetting)?
     /// Ends the window at its time, then forgets when it opened.
     private var presenceWindowEnd: Task<Void, Never>?
     /// When a live code last read the setting again (`liveCode`).
@@ -981,7 +982,7 @@ final class MacModel: ObservableObject, RequestsModel {
         defer { unlocking = false }
         let shown = unlockQuestion.flatMap { $0.gate ? $0.lasts?.window : nil }
         let outcome = try await run { try $0.unlock(password: password, shown: shown) }
-        opened(outcome, typed: true, shown: shown)
+        opened(outcome, typed: true)
     }
 
     /// Reads what the lock screen's password opens, with the gate on. It
@@ -994,15 +995,17 @@ final class MacModel: ObservableObject, RequestsModel {
         unlockQuestion = try? await run { try $0.unlockQuestion() }
     }
 
-    /// `shown`: what a typed password's question said it opens.
-    private func opened(_ outcome: UnlockOutcome, typed: Bool, shown: PresenceSetting? = nil) {
+    private func opened(_ outcome: UnlockOutcome, typed: Bool) {
         unlockQuestion = nil
         // The window this unlock opened for the app's own connection (ADR
-        // 0041 §2.4): none when it found Klav already unlocked and nothing
-        // was typed (Q-N1), and none for a typed password whose question
-        // said none, since `klavd` opens only what it said.
-        if typed ? shown != nil : !outcome.alreadyUnlocked {
-            unlockedHereAt = Date()
+        // 0041 §2.4), only as `klavd` says it: none when it found Klav
+        // already unlocked and nothing was typed (Q-N1), when the question
+        // said none, or at the first unlock of a `klavd` that just started
+        // without its advisory hint (decision A). Taking the unlock alone
+        // for a window made the first live code show a second Touch ID
+        // dialog nobody asked for.
+        if let window = outcome.presenceWindowOpened {
+            unlockedHere = (at: Date(), opened: window)
             loadPresenceWindowSetting()
         }
         var said: [String] = []
@@ -1300,16 +1303,18 @@ final class MacModel: ObservableObject, RequestsModel {
     private func notePresenceSetting(_ setting: PresenceSetting) {
         if let known = presenceWindowSetting, setting.reach < known.reach { clearPresenceWindow() }
         if presenceWindowSetting != setting { presenceWindowSetting = setting }
-        if let at = unlockedHereAt {
-            unlockedHereAt = nil
-            openPresenceWindow(at: at)
+        if let here = unlockedHere {
+            unlockedHere = nil
+            openPresenceWindow(at: here.at, upTo: here.opened)
         }
     }
 
     /// Opens the window from `now`, for as long as the setting lets one
-    /// confirmation last; ends it at its time, then forgets when it opened.
-    private func openPresenceWindow(at now: Date) {
-        guard let life = CodeLife.liveFor(presenceWindowSetting) else { return }
+    /// confirmation last, and never past `upTo` (what `klavd` said it
+    /// opened); ends it at its time, then forgets when it opened.
+    private func openPresenceWindow(at now: Date, upTo cap: PresenceSetting? = nil) {
+        let setting = [presenceWindowSetting, cap].compactMap { $0 }.min { $0.reach < $1.reach }
+        guard let life = CodeLife.liveFor(setting) else { return }
         let until = life == .infinity ? Date.distantFuture : now.addingTimeInterval(life)
         presenceWindowUntil = until
         presenceWindowOpenedAt = now
@@ -1332,7 +1337,7 @@ final class MacModel: ObservableObject, RequestsModel {
     private func forgetPresenceWindow() {
         presenceWindowEnd?.cancel()
         presenceWindowEnd = nil
-        unlockedHereAt = nil
+        unlockedHere = nil
         clearPresenceWindow()
         if presenceWindowOpenedAt != nil { presenceWindowOpenedAt = nil }
         if presenceWindowSetting != nil { presenceWindowSetting = nil }

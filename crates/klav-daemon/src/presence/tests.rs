@@ -123,6 +123,7 @@ fn caller(conn: u64, key: Key) -> Caller {
         source: Some(Source::Terminal),
         notify: None,
         untyped: false,
+        quiet: false,
     }
 }
 
@@ -574,7 +575,13 @@ fn a_held_connection_reads_until_lock_with_five_minutes_and_is_never_shared() {
         false,
         clock.now(),
     );
-    assert_eq!(held, Unlocked { held: true });
+    assert_eq!(
+        held,
+        Unlocked {
+            held: true,
+            opened: Some(Window::Unlocked)
+        }
+    );
     // Closing the connection forgets both.
     p.forget_connection(app.conn);
     assert!(!p.is_held(app.conn) && !p.is_declared(app.conn));
@@ -1022,6 +1029,169 @@ fn the_unlock_prompt_says_the_window_it_opens_or_none() {
         text(Who::ATerminal, None),
         "unlock your vault (ana@example.com)"
     );
+}
+
+/// The advisory hint (Omar's decision A, amended on 2026-12-08): after a
+/// restart, the first unlock's prompt states the window the hint names,
+/// and its Touch ID opens a real window, so the first value asks nothing.
+#[test]
+fn a_cold_start_with_the_hint_opens_the_window_its_prompt_states() {
+    let clock = Clock::new();
+    let a = caller(1, session(40));
+    let p = Presence::with_hint(Some(Window::FiveMinutes));
+    let (stated, who, lasts) = unlock_window(&p, &a, false);
+    assert_eq!(
+        (stated, who, lasts),
+        (
+            Some(Window::FiveMinutes),
+            Who::Terminal("ttys003"),
+            Some(Lasts::FiveMinutes)
+        )
+    );
+    assert_eq!(status_presence(&p, &a).lasts, Some(AskLasts::FiveMinutes));
+    let unlocked = p.open(
+        GEN,
+        settings(Window::FiveMinutes),
+        &a,
+        stated,
+        true,
+        false,
+        clock.now(),
+    );
+    assert_eq!(
+        unlocked,
+        Unlocked {
+            held: false,
+            opened: Some(Window::FiveMinutes)
+        }
+    );
+    let fake = Fake::new();
+    value(&p, &a, &fake, &clock).unwrap();
+    assert_eq!(
+        fake.asked(),
+        0,
+        "the unlock's window covers the first value"
+    );
+    clock.advance(5 * 60 + 1);
+    value(&p, &a, &fake, &clock).unwrap();
+    assert_eq!(fake.asked(), 1, "and lasts 5 minutes");
+}
+
+/// A hint edited, or left stale, above the sealed setting words the prompt
+/// with more, and opens no more than `presence.bin` says: the window is
+/// `stated.min(settings.presence)`.
+#[test]
+fn a_hint_above_the_sealed_setting_is_capped_by_it() {
+    let clock = Clock::new();
+    let a = caller(1, session(40));
+    // «Until Klav locks» in the hint, 5 minutes sealed: 5 minutes.
+    let p = Presence::with_hint(Some(Window::Unlocked));
+    let (stated, _, lasts) = unlock_window(&p, &a, false);
+    assert_eq!(lasts, Some(Lasts::UntilLock));
+    let unlocked = p.open(
+        GEN,
+        settings(Window::FiveMinutes),
+        &a,
+        stated,
+        true,
+        false,
+        clock.now(),
+    );
+    assert_eq!(unlocked.opened, Some(Window::FiveMinutes));
+    let fake = Fake::new();
+    clock.advance(5 * 60 + 1);
+    value(&p, &a, &fake, &clock).unwrap();
+    assert_eq!(fake.asked(), 1, "5 minutes, not until Klav locks");
+    // A window in the hint, Always sealed: none at all.
+    let p = Presence::with_hint(Some(Window::Unlocked));
+    let (stated, _, _) = unlock_window(&p, &a, false);
+    let unlocked = p.open(
+        GEN,
+        settings(Window::Always),
+        &a,
+        stated,
+        true,
+        false,
+        clock.now(),
+    );
+    assert_eq!(unlocked, Unlocked::NOTHING);
+    let fake = Fake::new();
+    value(&p, &a, &fake, &clock).unwrap();
+    assert_eq!(fake.asked(), 1, "Always: the first value asks");
+    // The setting read at that unlock replaces the hint for the next one.
+    p.close(GEN + 1);
+    assert_eq!(unlock_window(&p, &a, false).0, None);
+}
+
+/// A hint below the sealed setting opens what the prompt said, no more
+/// (a verification lasts what its prompt said, §2.4).
+#[test]
+fn a_hint_below_the_sealed_setting_opens_what_the_prompt_said() {
+    let clock = Clock::new();
+    let a = caller(1, session(40));
+    let p = Presence::with_hint(Some(Window::FiveMinutes));
+    let (stated, _, _) = unlock_window(&p, &a, false);
+    let unlocked = p.open(
+        GEN,
+        settings(Window::Unlocked),
+        &a,
+        stated,
+        true,
+        false,
+        clock.now(),
+    );
+    assert_eq!(unlocked.opened, Some(Window::FiveMinutes));
+    // An Always hint, or none, states no window and opens none.
+    for hint in [Some(Window::Always), None] {
+        let p = Presence::with_hint(hint);
+        let (stated, _, lasts) = unlock_window(&p, &a, false);
+        assert_eq!((stated, lasts), (None, None));
+        let unlocked = p.open(
+            GEN,
+            settings(Window::Unlocked),
+            &a,
+            stated,
+            true,
+            false,
+            clock.now(),
+        );
+        assert_eq!(unlocked, Unlocked::NOTHING);
+    }
+}
+
+/// The hint on disk: written `0600` as `{"v":1,"window":…}`, read back,
+/// and anything else is no hint.
+#[test]
+fn the_hint_round_trips_and_anything_else_is_no_hint() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    assert_eq!(load_hint(&home), None, "missing");
+    save_hint(&home, Window::Unlocked);
+    let path = home.file(HINT_FILE);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        r#"{"v":1,"window":"unlocked"}"#
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(load_hint(&home), Some(Window::Unlocked));
+    save_hint(&home, Window::Always);
+    assert_eq!(load_hint(&home), Some(Window::Always));
+    for junk in [
+        r#"{"v":2,"window":"5m"}"#,
+        r#"{"v":1,"window":"forever"}"#,
+        r#"{"v":1,"window":"5m","extra":1}"#,
+        "not json",
+    ] {
+        std::fs::write(&path, junk).unwrap();
+        assert_eq!(load_hint(&home), None, "{junk}");
+    }
+    let padded = format!(r#"{{"v":1,"window":"5m"}}{}"#, " ".repeat(64));
+    std::fs::write(&path, padded).unwrap();
+    assert_eq!(load_hint(&home), None, "oversized");
 }
 
 #[test]

@@ -22,12 +22,17 @@ function hostError(error: ErrorBody): DaemonError {
 
 /**
  * The line for `request`. An unlock's `shown` (ADR 0041, own choice 34)
- * belongs to the envelope, next to `id`: klavd reads it there.
+ * and a code's `quiet` (a live code nobody clicked for) belong to the
+ * envelope, next to `id`: klavd reads them there.
  */
 export function envelope(id: number, request: Request): Record<string, unknown> {
   if (request.op === "unlock" && request.shown !== undefined) {
     const { shown, ...rest } = request;
     return { v: PROTOCOL_VERSION, id, request: rest, shown };
+  }
+  if (request.op === "totp" && request.quiet !== undefined) {
+    const { quiet, ...rest } = request;
+    return { v: PROTOCOL_VERSION, id, request: rest, ...(quiet ? { quiet } : {}) };
   }
   return { v: PROTOCOL_VERSION, id, request };
 }

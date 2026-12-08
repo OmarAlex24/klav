@@ -110,6 +110,9 @@ body { width: 360px; min-height: 200px; }
 .live-s { flex: 1; }
 .live-s .blocks { width: 150px; height: 3px; }
 .live-l .blocks { width: 220px; }
+/* No presence window: «Show code» where the digits go, asked only on a click (ADR 0041). */
+.code-reveal { align-self: flex-start; font-size: 13px; line-height: 17px; }
+.live-l .code-reveal { font-size: 14px; line-height: 30px; }
 .row-code .kbd { margin-left: auto; }
 
 /* ---------------------------------------------------------- approvals */

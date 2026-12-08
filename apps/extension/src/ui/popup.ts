@@ -244,11 +244,22 @@ async function copy(value: string): Promise<void> {
   toast(t("copied"), true);
 }
 
+/** Copies an item's code: the one on screen, else one the click asks for (ADR 0041). */
 async function copyCode(id: string): Promise<void> {
   try {
     const shown = ticker.current(id);
-    const code = shown && shown.remaining > 1 ? shown.code : (await gated<{ code: string }>({ op: "totp", query: id })).code;
+    const code = shown && shown.remaining > 1 ? shown.code : (await ticker.reveal(id)).code;
     await copy(code);
+  } catch (e) {
+    const error = errorOf(e);
+    toast(errorText(error.code, error.message));
+  }
+}
+
+/** «Show code»: the click that may ask for presence, and the row shows the code. */
+async function revealCode(id: string): Promise<void> {
+  try {
+    await ticker.reveal(id);
   } catch (e) {
     const error = errorOf(e);
     toast(errorText(error.code, error.message));
@@ -292,14 +303,28 @@ interface VaultContext {
   here?: { host: string; ids: Set<string> };
 }
 
-/** A live code: the pixel digits and the time blocks, one per second. */
+/**
+ * A live code: the pixel digits and the time blocks, one per second. With
+ * no presence window open for this browser, «Show code» in their place:
+ * only that click may ask for Touch ID or the master password (ADR 0041).
+ */
 function liveCode(id: string, title: string, size: "s" | "l"): { el: HTMLElement; stop: () => void } {
   const digits = h("span", { class: size === "l" ? "code" : "code-s" }, "··· ···");
+  const reveal = h(
+    "button",
+    { class: "btn-link code-reveal", type: "button", "aria-label": t("show_code_of", title), onclick: () => void revealCode(id) },
+    t("show_code"),
+  );
   const bar = blocks();
   const el = h("span", { class: `live live-${size}`, role: "group", "aria-label": t("live_code", title) }, digits, bar.el);
+  // One of the two in the group at a time: its text is the code, or «Show code».
+  const show = (now: HTMLElement): void => {
+    if (!now.isConnected) (now === digits ? reveal : digits).replaceWith(now);
+  };
   const stop = ticker.watch(id, (code) => {
-    if (!code) {
-      digits.textContent = "—";
+    show(code === "ask" ? reveal : digits);
+    if (code === null || code === "ask") {
+      if (code === null) digits.textContent = "—";
       bar.set(0);
       return;
     }
@@ -415,6 +440,8 @@ function hereRow(login: Suggestion, host: string, page: string, open: (id: strin
 
 async function showVault(status: DaemonStatus, query = "", filter: VaultFilter = "all"): Promise<void> {
   screen("screen-vault");
+  // Codes nobody clicked for go `quiet`, or wait for a click (ADR 0041).
+  ticker.configure(status);
   const lock = h("button", { class: "btn", type: "button" }, t("lock"));
   lock.addEventListener("click", () => {
     void daemon<DaemonStatus>({ op: "lock" }).then(
@@ -486,6 +513,15 @@ async function showVault(status: DaemonStatus, query = "", filter: VaultFilter =
       const slot = entry.target as HTMLElement;
       if (entry.isIntersecting && !stops.has(slot)) {
         const stop = ticker.watch(slot.dataset.id ?? "", (code) => {
+          if (code === "ask") {
+            // No presence window: the row stays as it is, and its click asks (`copyCode`).
+            const digits = slot.querySelector(".code-s, .code");
+            if (digits) digits.textContent = "··· ···";
+            slot.querySelectorAll(".blocks > i").forEach((b) => {
+              b.classList.remove("on");
+            });
+            return;
+          }
           if (!code) {
             visible.unobserve(slot);
             const big = slot.querySelector(".code");
@@ -910,6 +946,7 @@ function maskedValue(): { el: HTMLElement; show: (text: string) => Promise<void>
 
 /** One item, its fields masked until the person asks. */
 async function showItem(id: string, context: VaultContext): Promise<void> {
+  ticker.configure(context.status);
   let view: ItemView;
   try {
     view = await gated<ItemView>({ op: "view", query: id, reveal: false });
@@ -975,7 +1012,7 @@ async function showItem(id: string, context: VaultContext): Promise<void> {
     if (f.kind === "totp") {
       const code = liveCode(id, view.title, "l");
       stops.push(code.stop);
-      fieldRow(label, code.el, copyButton(label, async () => (await gated<{ code: string }>({ op: "totp", query: id, field: f.name })).code));
+      fieldRow(label, code.el, copyButton(label, async () => (await ticker.reveal(id, f.name)).code));
       continue;
     }
     if (!f.secret) {

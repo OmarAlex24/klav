@@ -1347,6 +1347,188 @@ async fn a_password_unlock_opens_only_what_its_question_said() {
     }
 }
 
+// ------------------------------------------------------------ the advisory hint
+
+/// Stops `klavd` and waits until it let go of the home (its lock is free),
+/// so another can start on it.
+async fn stop(klavd: Daemon, home: &Home) {
+    drop(klavd);
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(home.file("klavd.lock"))
+        .expect("klavd's lock");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while lock.try_lock().is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "klavd did not stop");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn hint(home: &Home) -> String {
+    std::fs::read_to_string(home.file("presence-hint.json")).expect("the hint")
+}
+
+/// A restarted `klavd` words its first unlock from the advisory hint, and
+/// that unlock's Touch ID opens a real window: the first value asks
+/// nothing more (Omar's decision A, amended on 2026-12-08). A hint edited
+/// above the sealed setting words the prompt with more and opens no more
+/// than `presence.bin`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_opens_the_window_the_hint_states_and_no_more_than_the_sealed_setting() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(true);
+    let keys = [session(40); 4];
+
+    // No hint yet: the first unlock opens no window, so the first value
+    // shows a second Touch ID dialog.
+    let klavd = daemon(&home, &fake, &keys, false).await;
+    let a = conn(&home).await;
+    let s: DaemonStatus = call(&a, unlock(None)).await.expect("unlock");
+    assert_eq!(s.presence_window_opened, None);
+    call::<Value>(&a, view(None)).await.expect("the value");
+    assert_eq!(fake.asked(), 2);
+    // The unlock wrote the hint: 5 minutes, the default.
+    assert_eq!(hint(&home), r#"{"v":1,"window":"5m"}"#);
+    drop(a);
+    stop(klavd, &home).await;
+
+    // Restarted: the first unlock states 5 minutes and opens them.
+    let klavd = daemon(&home, &fake, &keys, false).await;
+    let a = conn(&home).await;
+    let s: DaemonStatus = call(&a, Request::Status).await.expect("status");
+    assert_eq!(
+        s.presence.expect("gate on").lasts,
+        Some(AskLasts::FiveMinutes)
+    );
+    let s: DaemonStatus = call(&a, unlock(None)).await.expect("unlock");
+    assert_eq!(s.presence_window_opened, Some(Window::FiveMinutes));
+    assert!(fake.last().contains("for 5 minutes"), "{}", fake.last());
+    call::<Value>(&a, view(None))
+        .await
+        .expect("inside the unlock's window");
+    assert_eq!(
+        fake.asked(),
+        3,
+        "one Touch ID for the unlock, none for the value"
+    );
+    drop(a);
+    stop(klavd, &home).await;
+
+    // A hint edited to «until Klav locks»: the prompt says it, the sealed
+    // 5 minutes are what opens.
+    std::fs::write(
+        home.file("presence-hint.json"),
+        r#"{"v":1,"window":"unlocked"}"#,
+    )
+    .unwrap();
+    let klavd = daemon(&home, &fake, &keys, false).await;
+    let a = conn(&home).await;
+    let s: DaemonStatus = call(&a, unlock(None)).await.expect("unlock");
+    assert!(fake.last().contains("until Klav locks"), "{}", fake.last());
+    assert_eq!(s.presence_window_opened, Some(Window::FiveMinutes));
+    assert_eq!(hint(&home), r#"{"v":1,"window":"5m"}"#, "read back");
+    // Tightening to Always rewrites the hint.
+    call::<Value>(&a, presence_window(Some(Window::Always), None))
+        .await
+        .expect("tighten");
+    assert_eq!(hint(&home), r#"{"v":1,"window":"always"}"#);
+    drop(a);
+    stop(klavd, &home).await;
+
+    // A hint edited to 5 minutes over a sealed Always: no window at all,
+    // and the first value asks.
+    std::fs::write(home.file("presence-hint.json"), r#"{"v":1,"window":"5m"}"#).unwrap();
+    let _klavd = daemon(&home, &fake, &keys, false).await;
+    let a = conn(&home).await;
+    let s: DaemonStatus = call(&a, unlock(None)).await.expect("unlock");
+    assert!(fake.last().contains("for 5 minutes"), "{}", fake.last());
+    assert_eq!(s.presence_window_opened, None);
+    let before = fake.asked();
+    call::<Value>(&a, view(None)).await.expect("the value");
+    assert_eq!(fake.asked(), before + 1, "Always: the value asks");
+}
+
+/// One raw connection, for the envelope fields `DaemonClient` doesn't send.
+struct Raw {
+    reader: tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+    next: u64,
+}
+
+impl Raw {
+    async fn connect(home: &Home) -> Raw {
+        let stream = tokio::net::UnixStream::connect(home.socket_path())
+            .await
+            .expect("connect");
+        let (read, writer) = stream.into_split();
+        Raw {
+            reader: tokio::io::BufReader::new(read),
+            writer,
+            next: 1,
+        }
+    }
+
+    /// `request` with the envelope's `quiet`, and its answer.
+    async fn quiet(&mut self, request: Value) -> Value {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let id = self.next;
+        self.next += 1;
+        let line = serde_json::json!({ "v": 1, "id": id, "request": request, "quiet": true });
+        let mut bytes = serde_json::to_vec(&line).expect("json");
+        bytes.push(b'\n');
+        self.writer.write_all(&bytes).await.expect("write");
+        let mut answer = String::new();
+        tokio::time::timeout(Duration::from_secs(30), self.reader.read_line(&mut answer))
+            .await
+            .expect("an answer in time")
+            .expect("read");
+        let answer: Value = serde_json::from_str(&answer).expect("json line");
+        assert_eq!(answer["id"], id, "{answer}");
+        answer
+    }
+}
+
+/// A `quiet` value (the extension's live codes) never shows a dialog: no
+/// window, and it is refused with `presence_required` and nothing to answer;
+/// inside a window, it is handed out (ADR 0041, decision A as amended on
+/// 2026-12-08).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_value_never_asks_and_a_window_answers_it() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(true);
+    let _klavd = daemon(&home, &fake, &[session(40); 4], false).await;
+    let a = conn(&home).await;
+    let s: DaemonStatus = call(&a, unlock(None)).await.expect("unlock");
+    assert!(s.quiet_supported);
+    assert_eq!(s.presence_window_opened, None);
+    assert_eq!(fake.asked(), 1);
+    let value = serde_json::json!({ "op": "view", "query": "GitHub", "reveal": true });
+    let mut raw = Raw::connect(&home).await;
+    let answer = raw.quiet(value.clone()).await;
+    assert_eq!(answer["error"]["code"], "presence_required", "{answer}");
+    assert!(answer["error"].get("presence").is_none(), "{answer}");
+    assert_eq!(fake.asked(), 1, "no dialog");
+    // A click: the same value, not quiet, asks once and opens the window.
+    call::<Value>(&a, view(None)).await.expect("asked");
+    assert_eq!(fake.asked(), 2);
+    let answer = raw.quiet(value.clone()).await;
+    assert!(answer.get("ok").is_some(), "{answer}");
+    assert_eq!(fake.asked(), 2, "inside the window: no dialog");
+    // Always: every value asks, so a quiet one is always refused.
+    call::<Value>(&a, presence_window(Some(Window::Always), None))
+        .await
+        .expect("tighten");
+    let answer = raw.quiet(value).await;
+    assert_eq!(answer["error"]["code"], "presence_required", "{answer}");
+    assert_eq!(fake.asked(), 2, "no dialog");
+}
+
 // ------------------------------------------------------------ layer 3's second review
 
 /// A setting changed between the window gate's two passes leaves an ask

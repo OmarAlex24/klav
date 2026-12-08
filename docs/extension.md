@@ -1036,6 +1036,17 @@ and the extension behaves as above.
 - **In the *popup* and the field menu**, `view` with `reveal`, `totp`,
   `previous_password` and `generated_value` ask over their own page, the
   same way, and send the request again with `password`.
+- **Live codes ask nothing by themselves** (decision A as amended on
+  2026-12-08). A code the *popup* shows without a click (the site's row,
+  the list, «Codes», an open item) goes `quiet` (`docs/klavd.md` §3), so
+  with no window open for this browser `klavd` refuses it at once instead
+  of showing Touch ID or a question: after `klavd` starts, or after
+  unlocking from the Mac app or the CLI. The row then shows «Show code»
+  (a list or «Codes» row keeps `··· ···`, and its click copies), and only
+  that click asks, as above. Once the window is open, the codes go live
+  again, and when it lapses they go back to waiting, without a dialog.
+  With a `klavd` whose `status` lacks `quiet_supported` and has
+  `presence`, nothing unasked goes: every code waits for a click.
 - **Unlocking with the password.** With the gate on, `status` carries
   `presence`. The unlock form then says what the password also opens
   ("Unlocking also lets this browser use your vault for 5 minutes.") and

@@ -60,6 +60,16 @@ pub struct RequestEnvelope {
     /// before. Send it only to a `klavd` whose `status` has `presence`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untyped: bool,
+    /// With the presence gate on, for a request of the window row (ADR 0041
+    /// §3): never show a prompt for it. When no window covers the caller,
+    /// or the value asks every time (ADR 0032 §3.1), `klavd` answers
+    /// `presence_required` at once, with no `presence` and no ask kept, so
+    /// no Touch ID dialog opens and no password sent again answers it. For
+    /// a value nobody clicked for, as the extension's live codes. Ignored
+    /// by the other rows. Send it only to a `klavd` whose `status` has
+    /// `quiet_supported`: an older one refuses the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// What the client asks for.
@@ -1782,6 +1792,20 @@ pub struct DaemonStatus {
     /// Q-N1). Without `password` this unlock granted the caller nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub already_unlocked: bool,
+    /// In `unlock`'s answer only, with the presence gate on: the window
+    /// this unlock opened for the caller's key (`unlocked` too for a held
+    /// connection), at most what its prompt or the client's question said
+    /// and at most the sealed setting (ADR 0041 §2.4; decision A as amended
+    /// on 2026-12-08). Absent: it opened none (the first unlock since
+    /// `klavd` started without a hint, Always, a peer with no window, an
+    /// untyped password, `already_unlocked` without the password), or an
+    /// older `klavd`. A client must not assume a window it doesn't name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_window_opened: Option<crate::uv::Window>,
+    /// This `klavd` takes the request envelope's `quiet`. Absent from
+    /// older `klavd`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet_supported: bool,
     /// Whether the account's server accepts, enforces and purges temporary
     /// items (ADR 0056 layer 2). False on an older server, offline, or when
     /// the answer is not known yet.
@@ -2030,6 +2054,7 @@ mod tests {
             notify: false,
             shown: None,
             untyped: false,
+            quiet: false,
         })
         .unwrap();
         assert_eq!(
@@ -2098,6 +2123,7 @@ mod tests {
             notify: false,
             shown: None,
             untyped: false,
+            quiet: false,
         };
         assert_eq!(
             serde_json::to_string(&plain).unwrap(),
@@ -2107,11 +2133,12 @@ mod tests {
             notify: true,
             shown: Some(crate::uv::Window::FiveMinutes),
             untyped: true,
+            quiet: true,
             ..plain
         };
         assert_eq!(
             serde_json::to_string(&asked).unwrap(),
-            r#"{"v":1,"id":3,"request":{"op":"unlock"},"notify":true,"shown":"5m","untyped":true}"#
+            r#"{"v":1,"id":3,"request":{"op":"unlock"},"notify":true,"shown":"5m","untyped":true,"quiet":true}"#
         );
         let notice = ResponseEnvelope {
             v: 1,

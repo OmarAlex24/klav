@@ -187,8 +187,9 @@ pub struct UnlockQuestionInfo {
     /// The held connection declared `hold`.
     pub declared: bool,
     /// The window a typed master password opens; `None`: none (the first
-    /// unlock since `klavd` started, Always, or no window). The app's
-    /// question says it, and sends it back as `shown`.
+    /// unlock since `klavd` started without its advisory hint, Always, or
+    /// no window). The app's question says it, and sends it back as
+    /// `shown`.
     pub lasts: Option<PresenceLasts>,
 }
 
@@ -224,6 +225,14 @@ pub struct UnlockOutcome {
     /// `klavd` no longer reads the old passkey setting, and deleted it
     /// (Q-N3): passkeys now ask every time. Said once, by this unlock.
     pub passkey_setting_reset: bool,
+    /// The window this unlock opened for the app's connection, as `klavd`
+    /// said (`WhileUnlocked` too for a held connection); `None`: it opened
+    /// none, or an older `klavd` didn't say. Live one-time codes start only
+    /// from this, never from the unlock alone: a value with no window open
+    /// would show a second, unrequested Touch ID dialog (ADR 0041, decision
+    /// A as amended on 2026-12-08).
+    #[uniffi(default = None)]
+    pub presence_window_opened: Option<PresenceSetting>,
     /// `klavd`'s other warnings, one line each, cleaned.
     pub warnings: Vec<String>,
 }
@@ -233,7 +242,11 @@ pub struct UnlockOutcome {
 const PASSKEY_SETTING_WARNING: &str = "Klav no longer reads your old passkey setting";
 
 impl UnlockOutcome {
-    pub(crate) fn of(already_unlocked: bool, warnings: Vec<String>) -> Self {
+    pub(crate) fn of(
+        already_unlocked: bool,
+        opened: Option<Window>,
+        warnings: Vec<String>,
+    ) -> Self {
         let mut passkey_setting_reset = false;
         let warnings = warnings
             .into_iter()
@@ -247,6 +260,7 @@ impl UnlockOutcome {
         Self {
             already_unlocked,
             passkey_setting_reset,
+            presence_window_opened: opened.map(Into::into),
             warnings,
         }
     }
@@ -511,12 +525,14 @@ mod tests {
     fn the_old_passkey_warning_is_a_flag_and_the_rest_stay_lines() {
         let o = UnlockOutcome::of(
             true,
+            None,
             vec![
                 "Klav no longer reads your old passkey setting: passkeys now ask every time. Choose again in the extension's settings".into(),
                 "offline\nsecond line".into(),
             ],
         );
         assert!(o.already_unlocked && o.passkey_setting_reset);
+        assert_eq!(o.presence_window_opened, None);
         assert_eq!(o.warnings.len(), 1);
         assert!(!o.warnings[0].contains('\n'), "{:?}", o.warnings);
     }

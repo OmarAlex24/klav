@@ -204,8 +204,9 @@ pub(crate) fn grant(ask: Option<&PresenceAsk>) -> String {
 
 /// What a master password typed for `unlock` opens, from `status`'s
 /// `presence` (layer 3's review, finding 1). With no `lasts`, none: also at
-/// the first unlock since `klavd` started, when it can't read the setting
-/// (Omar's decision A of 2026-11-19), so the next value asks.
+/// the first unlock since `klavd` started without its advisory hint, when
+/// it can't name the setting (Omar's decision A, amended on 2026-12-08),
+/// so the next value asks.
 pub(crate) fn unlock_grant(presence: &StatusPresence) -> String {
     match presence.lasts {
         Some(lasts) => format!(

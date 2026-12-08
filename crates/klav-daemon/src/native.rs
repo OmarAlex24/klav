@@ -386,7 +386,8 @@ pub fn to_daemon_line(message: &[u8]) -> Result<Zeroizing<Vec<u8>>, Zeroizing<Ve
         return Err(error_message(envelope.id, ErrorCode::Denied, &why));
     }
     // The envelope's presence fields (ADR 0041, `docs/klavd.md` §3): the
-    // extension's `shown` goes through, for its password unlock. A notice
+    // extension's `shown` goes through, for its password unlock, and its
+    // `quiet`, for the live codes nobody clicked for. A notice
     // line (`notify`) is for a terminal to print its name: the extension
     // has none to print, and a line with no `ok` or `error` would settle
     // its pending request, so it never asks for one.
@@ -769,6 +770,17 @@ mod tests {
         assert_eq!(envelope.shown, Some(crate::uv::Window::Unlocked));
         assert!(!envelope.notify);
         assert!(!envelope.untyped);
+    }
+
+    /// The popup's live codes ask `quiet` (ADR 0041, decision A as amended
+    /// on 2026-12-08): the host passes it through as sent.
+    #[test]
+    fn the_host_passes_quiet() {
+        let line =
+            to_daemon_line(br#"{"v":1,"id":5,"request":{"op":"totp","query":"g"},"quiet":true}"#)
+                .expect("allowed");
+        let envelope: RequestEnvelope = serde_json::from_slice(&line).expect("envelope");
+        assert!(envelope.quiet);
     }
 
     #[test]

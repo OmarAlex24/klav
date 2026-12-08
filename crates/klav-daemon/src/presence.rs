@@ -44,6 +44,13 @@ use crate::uv::{self, FIVE_MINUTES, Window};
 /// `0x41`, purpose `presence`).
 const PRESENCE_FILE: &str = "presence.bin";
 const PRESENCE_PURPOSE: &str = "presence";
+/// The presence setting in the clear, an advisory hint that words the first
+/// `unlock` prompt since `klavd` started (ADR 0041, Omar's decision A as
+/// amended on 2026-12-08). Never what a verification grants: that is
+/// capped by the sealed [`PRESENCE_FILE`], read during the same unlock.
+const HINT_FILE: &str = "presence-hint.json";
+/// More than any hint `klavd` writes: a bigger file is no hint.
+const HINT_MAX: u64 = 64;
 /// The passkey setting, sealed the same way under its own purpose (the
 /// ADR names none: the ADR's own choice, Still open).
 const PASSKEY_FILE: &str = "passkey-window.bin";
@@ -290,6 +297,11 @@ pub(crate) struct Caller {
     /// no window and isn't the passkey verification of ADR 0020 §8 (Omar's
     /// decisions 4 and B of 2026-11-19).
     pub(crate) untyped: bool,
+    /// The envelope's `quiet`: a value request of the window row that no
+    /// window covers, or that asks every time, is refused at once with
+    /// `presence_required`, and nothing is shown or asked (a value nobody
+    /// clicked for, as the popup's live codes).
+    pub(crate) quiet: bool,
 }
 
 /// Writes [`Notice`] lines on one connection, for one request.
@@ -340,6 +352,7 @@ impl Caller {
             source,
             notify: None,
             untyped: false,
+            quiet: false,
         }
     }
 
@@ -363,6 +376,7 @@ impl Caller {
             source,
             notify: None,
             untyped: false,
+            quiet: false,
         }
     }
 
@@ -683,7 +697,8 @@ struct Inner {
     settings: Option<Settings>,
     /// The presence setting this `klavd` last read or set, kept across
     /// locks only to word the next `unlock` prompt (the ADR's own choice;
-    /// Still open). `None` until the first unlock since `klavd` started.
+    /// Still open). Until the first unlock since `klavd` started, the
+    /// advisory hint ([`load_hint`]; `None` without one).
     last_presence: Option<Window>,
     windows: HashMap<Key, Grant>,
     passkeys: HashMap<Key, PasskeyGrant>,
@@ -741,6 +756,17 @@ struct Shown {
 pub(crate) struct Unlocked {
     /// The connection is now held until Klav locks.
     pub(crate) held: bool,
+    /// What it opened for the caller: its window (`Unlocked` too for a held
+    /// connection), or `None` for nothing (the unlock's
+    /// `presence_window_opened`).
+    pub(crate) opened: Option<Window>,
+}
+
+impl Unlocked {
+    const NOTHING: Unlocked = Unlocked {
+        held: false,
+        opened: None,
+    };
 }
 
 /// The gate's state. See the module docs.
@@ -755,6 +781,17 @@ fn locked() -> ErrorBody {
     ErrorBody {
         code: ErrorCode::Locked,
         message: "klavd is locked: run `klav unlock`".into(),
+        paused: None,
+        presence: None,
+    }
+}
+
+/// The answer to a `quiet` request that would have to ask: no prompt, and
+/// no ask kept, so nothing a password sent again could answer.
+pub(crate) fn quiet() -> ErrorBody {
+    ErrorBody {
+        code: ErrorCode::PresenceRequired,
+        message: "no presence window covers this value: ask without `quiet` to confirm".into(),
         paused: None,
         presence: None,
     }
@@ -786,8 +823,17 @@ impl Presence {
             .ok_or_else(locked)
     }
 
-    /// The presence setting to word an `unlock` prompt with: `None` before
-    /// the first unlock since `klavd` started.
+    /// The gate's state at `klavd`'s start: the first `unlock` prompt is
+    /// worded from `hint`, the advisory hint ([`load_hint`]).
+    pub(crate) fn with_hint(hint: Option<Window>) -> Presence {
+        let presence = Presence::default();
+        presence.inner().last_presence = hint;
+        presence
+    }
+
+    /// The presence setting to word an `unlock` prompt with: before the
+    /// first unlock since `klavd` started, the advisory hint, and `None`
+    /// without one.
     pub(crate) fn last_presence(&self) -> Option<Window> {
         self.inner().last_presence
     }
@@ -796,7 +842,10 @@ impl Presence {
     /// the caller's window and passkey window, and on a declared
     /// connection holds it (§2.3, §1.2). `stated` is the window the unlock
     /// prompt, or the client's question, stated (`None`: it stated none,
-    /// and opens none). `passkey`: the unlock counts as the passkey
+    /// and opens none), capped by the sealed setting in `settings`: a stale
+    /// or edited hint that worded the prompt never opens more than the
+    /// setting (Omar's decision A as amended on 2026-12-08). `passkey`: the
+    /// unlock counts as the passkey
     /// verification (ADR 0020 §8), which a password the client didn't read
     /// on its terminal doesn't (Omar's decision B of 2026-11-19).
     #[allow(clippy::too_many_arguments)]
@@ -813,7 +862,7 @@ impl Presence {
         let mut inner = self.inner();
         if generation < inner.generation {
             // A lock came first: this session is already gone.
-            return Unlocked { held: false };
+            return Unlocked::NOTHING;
         }
         inner.generation = generation;
         inner.settings = Some(settings);
@@ -828,7 +877,7 @@ impl Presence {
             inner.declared.clear();
         }
         let window = stated.map_or(Window::Always, |s| s.min(settings.presence));
-        let held = inner.grant(caller, window, now);
+        let opened = inner.grant(caller, window, now);
         if passkey {
             inner.passkeys.insert(
                 caller.key,
@@ -838,7 +887,10 @@ impl Presence {
                 },
             );
         }
-        Unlocked { held }
+        Unlocked {
+            held: opened.is_some() && inner.declared.contains(&caller.conn),
+            opened,
+        }
     }
 
     /// Klav locked; `generation` is the new one. Everything of the session
@@ -890,10 +942,10 @@ impl Presence {
     ) -> Unlocked {
         let mut inner = self.inner();
         let Some(settings) = inner.settings.filter(|_| inner.generation == generation) else {
-            return Unlocked { held: false };
+            return Unlocked::NOTHING;
         };
         let window = stated.map_or(Window::Always, |s| s.min(settings.presence));
-        let held = inner.grant(caller, window, now);
+        let opened = inner.grant(caller, window, now);
         if passkey {
             inner.passkeys.insert(
                 caller.key,
@@ -903,7 +955,10 @@ impl Presence {
                 },
             );
         }
-        Unlocked { held }
+        Unlocked {
+            held: opened.is_some() && inner.declared.contains(&caller.conn),
+            opened,
+        }
     }
 
     /// Marks a prompt of `kind` open while the guard lives, or answers
@@ -1330,7 +1385,7 @@ impl Presence {
                 inner.held.insert(caller.conn);
             }
         } else {
-            inner.grant(caller, window, opening.at);
+            let _ = inner.grant(caller, window, opening.at);
         }
     }
 
@@ -1385,17 +1440,18 @@ impl Inner {
     }
 
     /// Opens `caller`'s window for `window` from `now`; on a declared
-    /// connection, holds it instead. Returns whether it is held.
-    fn grant(&mut self, caller: &Caller, window: Window, now: Instant) -> bool {
+    /// connection, holds it instead. Returns what it opened: `Unlocked` for
+    /// a held connection, else the window; `None` for nothing.
+    fn grant(&mut self, caller: &Caller, window: Window, now: Instant) -> Option<Window> {
         if window == Window::Always || matches!(caller.key, Key::NoWindow(_)) {
-            return false;
+            return None;
         }
         if self.declared.contains(&caller.conn) {
             self.held.insert(caller.conn);
-            return true;
+            return Some(Window::Unlocked);
         }
         self.windows.insert(caller.key, Grant { at: now, window });
-        false
+        Some(window)
     }
 }
 
@@ -1499,9 +1555,10 @@ pub(crate) fn unlock_window<'a>(
 /// What `status` tells `caller` with the gate on (§2.4): whether another
 /// key unlocked `klavd` (Q-N1), and what the caller's own master password
 /// at `unlock` would open, as the unlock's Touch ID prompt would say it.
-/// Before the first unlock since `klavd` started it says none: the setting
-/// is sealed, and a question never promises a window `klavd` can't name
-/// (Omar's decision A of 2026-11-19).
+/// Before the first unlock since `klavd` started, the setting is sealed:
+/// it says what the advisory hint says, and none without one (Omar's
+/// decision A, amended on 2026-12-08). The unlock opens no more than the
+/// sealed setting.
 pub(crate) fn status_presence(presence: &Presence, caller: &Caller) -> StatusPresence {
     let declared = presence.is_declared(caller.conn);
     let lasts = unlock_window(presence, caller, declared).2.map(wire_lasts);
@@ -1517,9 +1574,11 @@ pub(crate) fn status_presence(presence: &Presence, caller: &Caller) -> StatusPre
 /// The window an `unlock` with the master password opens for `caller`:
 /// the one the client said its question showed (`shown`, `always` for
 /// none), when that is what `klavd` would open now; otherwise none. Before
-/// the first unlock since `klavd` started that is none, like its Touch ID
-/// dialog's (Omar's decision A of 2026-11-19, which replaced the ADR's own
-/// choice 35). A client that sent nothing (an older one) opens none, and
+/// the first unlock since `klavd` started, what `klavd` would open is what
+/// the advisory hint says, and none without one, like its Touch ID
+/// dialog's (Omar's decision A, amended on 2026-12-08), never more than
+/// the sealed setting ([`Presence::open`]). A client that sent nothing (an
+/// older one) opens none, and
 /// so does a password the client didn't read on its terminal (`untyped`:
 /// Omar's decisions 4 and B of 2026-11-19).
 pub(crate) fn unlock_stated(
@@ -1630,6 +1689,40 @@ pub(crate) fn save(
     home.ensure()
         .and_then(|()| klav_client::home::write_private(&home.file(file), &blob))
         .map_err(|e| crate::server::error_body(&e))
+}
+
+/// The advisory hint at `klavd`'s start (Omar's decision A, amended on
+/// 2026-12-08): the presence setting in the clear, as `klavd` last read or
+/// set it. Words the first `unlock` prompt only; a missing, oversized or
+/// unreadable file, or another version, is no hint, and that prompt then
+/// states no window, as before.
+pub(crate) fn load_hint(home: &Home) -> Option<Window> {
+    use std::io::Read;
+    let mut json = Vec::new();
+    std::fs::File::open(home.file(HINT_FILE))
+        .ok()?
+        .take(HINT_MAX + 1)
+        .read_to_end(&mut json)
+        .ok()?;
+    if json.len() as u64 > HINT_MAX {
+        return None;
+    }
+    serde_json::from_slice::<Stored>(&json)
+        .ok()
+        .filter(|s| s.v == 1)
+        .map(|s| s.window)
+}
+
+/// Writes the advisory hint, `0600`, whenever `klavd` reads the sealed
+/// setting at unlock or changes it. A failure leaves the next start's first
+/// prompt worded from an older hint, or from none, never a wider grant:
+/// nothing is reported.
+pub(crate) fn save_hint(home: &Home, window: Window) {
+    if let Ok(json) = serde_json::to_vec(&Stored { v: 1, window }) {
+        let _ = home
+            .ensure()
+            .and_then(|()| klav_client::home::write_private(&home.file(HINT_FILE), &json));
+    }
 }
 
 /// At an unlock with the gate on: whether the old `passkeys.json` exists,

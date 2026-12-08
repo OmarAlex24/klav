@@ -214,6 +214,16 @@ state.
     the CLI sends it with `--password-stdin`; the Mac app and the
     extension send nothing, because the person types into their own
     window. Without the gate it is ignored.
+- **`quiet: true`** (ADR 0041, decision A as amended on 2026-12-08), on a
+  request of the gate's window row (`view` with `reveal`,
+  `previous_password`, `totp`, `generated_value`, `resolve`, `autofill`):
+  never show a prompt for it. When no window covers the caller, or the
+  value asks every time (ADR 0032), `klavd` answers `presence_required` at
+  once, with no `presence` and no ask kept, so no dialog opens and no
+  password sent again answers it; inside a window the value goes as usual.
+  The other rows ignore it. For a value nobody clicked for: the
+  extension's live codes. Send it only to a `klavd` whose `status` has
+  `quiet_supported`, since an older one answers `bad_request`.
 
 ### Operations
 
@@ -1135,16 +1145,20 @@ without `password` it granted the caller nothing; with it, the caller's own
 window opens, as for any password unlock (next). The unlock dialog says which window it opens ("unlock your
 vault for the terminal ttys003, and let it use the vault for 5 minutes");
 `klavd` can't read the sealed setting while locked, so it uses the one it
-read at its last unlock. At the first unlock since `klavd` started it says
-only "unlock your vault" and opens no window.
+read at its last unlock. At the first unlock since `klavd` started it uses
+the advisory hint (Settings, below), and without one says only "unlock
+your vault" and opens no window. What an unlock opens is never more than
+its prompt said nor than the sealed setting the same unlock reads, and
+the answer names it in `presence_window_opened` (§5).
 
 A **password `unlock`** opens what the client's question said, sent as
 `shown`, if that is what `klavd` would open now for the caller's key, and
 otherwise none; without `shown` (an older client) none. The client learns
 what to say from `status`'s `presence` (§5). The first unlock since
-`klavd` started opens no window, with a password as with Touch ID: the
-setting is sealed until then, `status` sends no `lasts`, and the first
-value asks (Omar's decision A of 2026-11-19). A password the client didn't
+`klavd` started words its question from the advisory hint, with a password
+as with Touch ID; without a hint `status` sends no `lasts`, the unlock
+opens no window and the first value asks (Omar's decision A of 2026-11-19,
+amended on 2026-12-08). A password the client didn't
 read on its terminal (`untyped`, §3's envelope; the CLI's
 `--password-stdin`) unlocks, opens no window and grants no passkey
 verification for the caller's key, also when `klavd` was already unlocked
@@ -1161,6 +1175,19 @@ locked, and `status` leaves `passkey_uv` out while locked. The old
 `passkeys.json` is never read: at the first unlock that finds it, `klavd`
 deletes it and warns once, "Klav no longer reads your old passkey setting:
 passkeys now ask every time. Choose again in the extension's settings".
+
+**The advisory hint** (ADR 0041, decision A as amended on 2026-12-08).
+`presence-hint.json` (`{"v":1,"window":"5m"}`, `0600`, written atomically)
+keeps the presence setting in the clear, as `klavd` last read it at an
+unlock or changed it. `klavd` reads it once, at start, only to word the
+first `unlock` prompt and `status`'s `lasts` until that unlock reads the
+sealed setting. It never grants: the unlock opens the window its prompt
+stated, capped by the sealed setting it opens before any window, so a hint
+a program edited upward words the prompt with more and opens no more
+(«until Klav locks» over a sealed 5 minutes opens 5 minutes; anything over
+a sealed `always` opens none). A missing, oversized or unreadable hint, or
+another version, is none. A failed write is not reported: the next start
+words its first prompt from an older hint, or from none.
 
 **The passkey window per key.** As above, with the passkey setting: an
 unlock covers the unlocking key's passkey uses, and another key's use asks.
@@ -1337,15 +1364,23 @@ one connection, that one.
 
 - **`already_unlocked`:** only in the answer to an `unlock`, `true` when another key had already unlocked `klavd` (§3, the gate).
   Missing otherwise.
+- **`presence_window_opened`:** only in the answer to an `unlock`, the
+  window it opened for the caller's key (`5m` or `unlocked`, `unlocked` too
+  for a held connection), never more than its prompt or question said nor
+  than the sealed setting. Missing when it opened none, and from an older
+  `klavd`: a client takes no window as open that this doesn't name.
+- **`quiet_supported`:** `true` when `klavd` takes the envelope's `quiet`.
+  Missing from an older `klavd`.
 - **`presence`:** how a client tells the gate is on: since layer 6
   always there (an older `klavd`, and one of layers 2–5 with its gate off,
   leave it out). What an `unlock` from the caller's key would mean now:
   `elsewhere` (`true` when `klavd` is unlocked and another key unlocked
   it), `key`, `terminal?` and `declared?` as in `presence_required`, and
   `lasts?`: the window a typed password unlock opens (`5m` or
-  `until_lock`), missing when it opens none, which includes the first
-  unlock since `klavd` started, when the setting isn't read yet. `klav
-  unlock` words its question from it and sends `shown` to match.
+  `until_lock`), missing when it opens none. Before the first unlock since
+  `klavd` started, the setting is sealed: it follows the advisory hint
+  (§3, the gate, Settings), and is missing without one. `klav unlock`
+  words its question from it and sends `shown` to match.
 
 `status` doesn't start syncs and doesn't count as use. `klav status --json`
 includes it under `klavd`. Its `temporary_items_supported` says whether the

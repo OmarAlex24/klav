@@ -152,7 +152,7 @@ fn with_the_gate_on_the_app_answers_presence_on_the_connection_that_asked() {
     let home = dir.path().join("klav");
     // An old passkey setting from before the gate (ADR 0041 §2.4, Q-N3).
     std::fs::create_dir_all(&home).expect("home");
-    let (_daemon, engine) = account(&server, &home);
+    let (daemon, engine) = account(&server, &home);
     std::fs::write(home.join("passkeys.json"), r#"{"v":1,"window":"unlocked"}"#)
         .expect("old setting");
 
@@ -161,8 +161,9 @@ fn with_the_gate_on_the_app_answers_presence_on_the_connection_that_asked() {
     // Q-N2: the setting can't be read while locked.
     assert!(matches!(engine.presence_window(), Err(KlavError::Locked)));
 
-    // The first unlock since klavd started: its question names no window
-    // (Omar's decision A), and the long connection is declared first.
+    // The first unlock since klavd started, with no advisory hint yet: its
+    // question names no window (Omar's decision A), and the long
+    // connection is declared first.
     let question = engine.unlock_question().expect("question");
     assert!(question.gate && !question.elsewhere);
     assert_eq!(question.lasts, None);
@@ -174,6 +175,8 @@ fn with_the_gate_on_the_app_answers_presence_on_the_connection_that_asked() {
     let generation = held.generation;
     let outcome = engine.unlock(Some(PASSWORD.into()), None).expect("unlock");
     assert!(!outcome.already_unlocked);
+    // klavd says it opened no window: the app shows no live code yet.
+    assert_eq!(outcome.presence_window_opened, None);
     // The old setting is said once, and deleted.
     assert!(outcome.passkey_setting_reset, "{outcome:?}");
     assert!(!home.join("passkeys.json").exists());
@@ -330,9 +333,13 @@ fn with_the_gate_on_the_app_answers_presence_on_the_connection_that_asked() {
     engine.lock().expect("lock");
     let question = engine.unlock_question().expect("question");
     assert_eq!(question.lasts, Some(PresenceLasts::FiveMinutes));
-    engine
+    let outcome = engine
         .unlock(Some(PASSWORD.into()), Some(PresenceSetting::FiveMinutes))
         .expect("unlock");
+    assert_eq!(
+        outcome.presence_window_opened,
+        Some(PresenceSetting::FiveMinutes)
+    );
     assert_eq!(
         engine
             .field_value(item.id.clone(), "password".into())
@@ -342,7 +349,8 @@ fn with_the_gate_on_the_app_answers_presence_on_the_connection_that_asked() {
     // An unlock whose question said nothing (`shown` Always) opens none.
     engine.lock().expect("lock");
     engine.unlock_question().expect("question");
-    engine.unlock(Some(PASSWORD.into()), None).expect("unlock");
+    let outcome = engine.unlock(Some(PASSWORD.into()), None).expect("unlock");
+    assert_eq!(outcome.presence_window_opened, None);
     asked(engine.field_value(item.id.clone(), "password".into()));
     engine.presence_cancel();
 
@@ -363,6 +371,28 @@ fn with_the_gate_on_the_app_answers_presence_on_the_connection_that_asked() {
     // `shutdown` drops the long connection first.
     engine.shutdown().expect("shutdown");
     assert!(!engine.held_connection().connected);
+
+    // Restarted: the first unlock's question names the window of the
+    // advisory hint, and the unlock opens it, so the first value asks
+    // nothing (Omar's decision A, amended on 2026-12-08).
+    drop(daemon);
+    let _daemon = Daemon::start(&home);
+    wait_until("klavd again", || engine.status().running);
+    let question = engine.unlock_question().expect("question");
+    assert_eq!(question.lasts, Some(PresenceLasts::FiveMinutes));
+    let outcome = engine
+        .unlock(Some(PASSWORD.into()), Some(PresenceSetting::FiveMinutes))
+        .expect("unlock");
+    assert_eq!(
+        outcome.presence_window_opened,
+        Some(PresenceSetting::FiveMinutes)
+    );
+    assert_eq!(
+        engine
+            .field_value(item.id.clone(), "password".into())
+            .expect("the first unlock's window"),
+        SECRET
+    );
 }
 
 // ---------------------------------------------------------------------------
