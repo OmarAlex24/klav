@@ -1492,6 +1492,27 @@
   "new_expiry_invalid": {
     "message": "Escríbela como viene en la tarjeta: MM/AA."
   },
+  "new_card_ok": {
+    "message": "El número parece correcto."
+  },
+  "new_card_luhn": {
+    "message": "Este número no pasa la verificación de las tarjetas: revisa que no tenga un error. Puedes guardarlo de todos modos."
+  },
+  "new_card_title": {
+    "message": "Tarjeta •••• $1"
+  },
+  "new_cvv_amex": {
+    "message": "4 dígitos, al frente"
+  },
+  "new_cvv_three": {
+    "message": "3 dígitos"
+  },
+  "new_expiry_month": {
+    "message": "El mes va del 01 al 12."
+  },
+  "new_expiry_past": {
+    "message": "Esta tarjeta venció en $1. Puedes guardarla de todos modos."
+  },
   "new_totp_key": {
     "message": "Clave de configuración o enlace otpauth://"
   },

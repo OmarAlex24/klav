@@ -49,6 +49,11 @@ targets:
       - path: ../../assets/site-icons/site-icons.json
         group: Shared/Resources
         buildPhase: resources
+      # Card networks and banks by their first digits, offline: the same
+      # table as the extension (Shared/App/CardEntry.swift).
+      - path: ../../assets/card-issuers/card-issuers.json
+        group: Shared/Resources
+        buildPhase: resources
     dependencies:
       - framework: ../../target/ios/KlavFFI.xcframework
         embed: false
@@ -121,6 +126,9 @@ targets:
         group: Shared/Generated
         optional: true
       - path: ../../assets/site-icons/site-icons.json
+        group: Shared/Resources
+        buildPhase: resources
+      - path: ../../assets/card-issuers/card-issuers.json
         group: Shared/Resources
         buildPhase: resources
     dependencies:

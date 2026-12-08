@@ -46,6 +46,9 @@ import AppKit
 ///   -KlavSheet newItem            the editor on a new login
 ///   -KlavSheet newItemTemp        the editor on a new API key with «8 hours»
 ///                                 chosen in «Expiry» (ADR 0056)
+///   -KlavSheet newCard            the editor on a new card with a made-up BBVA
+///                                 Visa typed in (its number shown), the bank's
+///                                 tag and the title it suggests
 ///   -KlavSheet editItem           the editor on `-KlavItem` (i-nf, Northflank,
 ///                                 is temporary: «Expiry» on its own date)
 ///   -KlavItem i-nf                the temporary item's strip, «Extend…» and
@@ -187,6 +190,7 @@ enum Snapshot {
             }
         case "newItem": model.editor = .create(.login)
         case "newItemTemp": model.editor = .create(.apiKey)
+        case "newCard": model.editor = .create(.card)
         case "import": model.importing = true
         case "newVault": model.creatingVault = true
         case "newProject": model.creatingProject = true
@@ -293,6 +297,14 @@ enum Snapshot {
         return true
     }
 
+    /// `-KlavSheet newCard`: the editor types a made-up card once (a BBVA
+    /// BIN and a Luhn check digit; no such card exists).
+    @MainActor static func takeCardSample() -> [String: String]? {
+        guard !cardTaken, UserDefaults.standard.string(forKey: "KlavSheet") == "newCard" else { return nil }
+        cardTaken = true
+        return ["cardholder": "Ana López", "number": "4555025260181597", "expiry": "0829", "cvv": "123"]
+    }
+
     /// `-KlavSheet fixReused`: the health pane opens the offer once.
     @MainActor static func takeFixOffer() -> Bool {
         guard !fixTaken, UserDefaults.standard.string(forKey: "KlavSheet") == "fixReused" else { return false }
@@ -305,6 +317,7 @@ enum Snapshot {
     @MainActor private static var trashTaken = false
     @MainActor private static var generatorTaken = false
     @MainActor private static var temporaryTaken = false
+    @MainActor private static var cardTaken = false
     @MainActor private static var attachTaken = false
     @MainActor private static var importFed = false
 }

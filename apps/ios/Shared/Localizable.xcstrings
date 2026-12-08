@@ -2255,12 +2255,34 @@
         }
       }
     },
+    "3 digits": {
+      "comment": "Placeholder of a card's verification code",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 dígitos"
+          }
+        }
+      }
+    },
     "30 days": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "30 días"
+          }
+        }
+      }
+    },
+    "4 digits (front)": {
+      "comment": "Placeholder of an American Express card's verification code",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 dígitos, al frente"
           }
         }
       }
@@ -4733,6 +4755,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tarjeta"
+          }
+        }
+      }
+    },
+    "Card •••• %@": {
+      "comment": "A new card's title when its network is unknown",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tarjeta •••• %@"
+          }
+        }
+      }
+    },
+    "Card: %@": {
+      "comment": "The tag under a card's number: its network and bank, for VoiceOver",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tarjeta: %@"
           }
         }
       }
@@ -11785,6 +11829,17 @@
         }
       }
     },
+    "MM/YY": {
+      "comment": "Placeholder of a card's expiry date: month and year, two digits each",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MM/AA"
+          }
+        }
+      }
+    },
     "Mac": {
       "localizations": {
         "es": {
@@ -17420,6 +17475,17 @@
         }
       }
     },
+    "Saved names:": {
+      "comment": "Before the cardholder names of the person's cards and addresses, under the cardholder field",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombres guardados:"
+          }
+        }
+      }
+    },
     "Saved to Klav and granted to the proxy. The sandbox didn’t get it, because it ended meanwhile; a new sandbox can.": {
       "localizations": {
         "es": {
@@ -20016,6 +20082,17 @@
         }
       }
     },
+    "The month goes from 01 to 12.": {
+      "comment": "Under a card's expiry date with a month that doesn't exist",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El mes va del 01 al 12."
+          }
+        }
+      }
+    },
     "The new device hasn’t read the code yet.": {
       "localizations": {
         "es": {
@@ -20084,6 +20161,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ahora vale la contraseña nueva; la anterior está en Contraseñas anteriores"
+          }
+        }
+      }
+    },
+    "The number looks right.": {
+      "comment": "Under a card's number when it passes the Luhn check",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El número parece correcto."
           }
         }
       }
@@ -20942,6 +21030,17 @@
         }
       }
     },
+    "This card expired in %@. You can still save it.": {
+      "comment": "Under a card's expiry date in the past; %@ is MM/YY",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta tarjeta venció en %@. Puedes guardarla de todos modos."
+          }
+        }
+      }
+    },
     "This code is shown by a device that’s already signed in. Scan or paste it on the new device instead.": {
       "localizations": {
         "es": {
@@ -21306,6 +21405,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este enlace dice que es de «%1$@», pero %2$@ es de %3$@. Comprueba que es el login correcto."
+          }
+        }
+      }
+    },
+    "This number doesn’t pass the card check: look for a typo. You can still save it.": {
+      "comment": "Under a card's number when it fails the Luhn check; saving is still allowed",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este número no pasa la verificación de las tarjetas: revisa que no tenga un error. Puedes guardarlo de todos modos."
           }
         }
       }
@@ -22289,6 +22399,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "APIs de destino"
+          }
+        }
+      }
+    },
+    "Use %@ as the cardholder name": {
+      "comment": "VoiceOver label of a saved name under the cardholder field",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar %@ como titular"
           }
         }
       }
@@ -23482,6 +23603,17 @@
         }
       }
     },
+    "Write the expiry date as it is on the card: MM/YY.": {
+      "comment": "A card's expiry date that isn't a month and a year, on saving",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la caducidad como viene en la tarjeta: MM/AA."
+          }
+        }
+      }
+    },
     "Write the host in its ASCII form (xn--…), so every character can be checked.": {
       "localizations": {
         "es": {
@@ -23548,16 +23680,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribiendo…"
-          }
-        }
-      }
-    },
-    "YYYY-MM": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AAAA-MM"
           }
         }
       }

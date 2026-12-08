@@ -210,7 +210,12 @@ body { width: 360px; min-height: 200px; }
 .new-textarea { height: auto; min-height: 120px; padding: 8px 10px; resize: vertical; font: inherit; line-height: 1.45; }
 .new-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .new-hint { overflow-wrap: anywhere; }
-.new-error:empty { display: none; }
+.new-hint:empty, .new-error:empty, .new-card-meta:empty { display: none; }
+/* A card's network and bank, then its Luhn check, under the number. */
+.new-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.new-card-tag { margin: 0; color: var(--tinta); border-color: var(--cruz); }
+/* The cardholder's saved names (a datalist): a quiet arrow, not a select's. */
+.new-field input[list]::-webkit-calendar-picker-indicator { opacity: 0.35; }
 .input[aria-invalid="true"] { border-color: var(--rojo); }
 .new-gen { margin-top: 6px; padding: 12px; border: 1px solid var(--linea); }
 .new-gen[hidden] { display: none; }

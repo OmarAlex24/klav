@@ -52,8 +52,10 @@ enum ItemDraft {
             return [
                 FieldSpec(name: "cardholder", label: String(localized: "Cardholder name", comment: "Field name")),
                 FieldSpec(name: "number", label: String(localized: "Number", comment: "Field name"), secret: true),
-                FieldSpec(name: "expiry", label: String(localized: "Expiry date", comment: "Field name"), placeholder: String(localized: "YYYY-MM")),
-                FieldSpec(name: "cvv", label: String(localized: "Verification code", comment: "Field name"), secret: true),
+                FieldSpec(name: "expiry", label: String(localized: "Expiry date", comment: "Field name"),
+                          placeholder: String(localized: "MM/YY", comment: "Placeholder of a card's expiry date: month and year, two digits each")),
+                FieldSpec(name: "cvv", label: String(localized: "Verification code", comment: "Field name"), secret: true,
+                          placeholder: CardEntry.cvvPlaceholder(number: "")),
             ]
         default:
             return []
@@ -72,11 +74,13 @@ enum ItemDraft {
     }
 
     /// What the editor fills in when it opens on an item: its plain
-    /// values. Secrets stay empty.
+    /// values, a card's expiry as it is printed (`MM/YY`). Secrets stay
+    /// empty.
     static func plainValues(_ detail: ItemDetail) -> [String: String] {
         var values: [String: String] = [:]
         for field in detail.fields where !field.secret {
-            values[field.name] = field.value ?? ""
+            let value = field.value ?? ""
+            values[field.name] = detail.info.kind == .card && field.name == "expiry" ? CardEntry.shownExpiry(value) : value
         }
         return values
     }
@@ -109,7 +113,7 @@ enum ItemDraft {
             kind: kind, title: title.trimmingCharacters(in: .whitespaces),
             vaultId: project?.vaultId, projectId: project?.id,
             fields: specs.compactMap { spec in
-                let value = typed[spec.name] ?? ""
+                let value = stored(spec.name, typed[spec.name] ?? "", kind: kind)
                 return value.isEmpty ? nil : FieldEdit(name: spec.name, value: value)
             },
             urls: kind == .login ? (url.map { [$0] } ?? []) : [],
@@ -125,7 +129,7 @@ enum ItemDraft {
                      site: String, notes: String, notesBefore: String?) -> ItemEdit {
         let cleanTitle = title.trimmingCharacters(in: .whitespaces)
         let set = specs.compactMap { spec -> FieldEdit? in
-            let value = typed[spec.name] ?? ""
+            let value = stored(spec.name, typed[spec.name] ?? "", kind: detail.info.kind)
             if spec.secret { return value.isEmpty ? nil : FieldEdit(name: spec.name, value: value) }
             return value == (spec.original ?? "") ? nil : FieldEdit(name: spec.name, value: value)
         }
@@ -134,6 +138,54 @@ enum ItemDraft {
             : (notes.isEmpty ? nil : notes)
         return ItemEdit(title: cleanTitle == detail.info.title ? nil : cleanTitle,
                         set: set, addUrls: normalizedSite(site).map { [$0] } ?? [], notes: newNotes)
+    }
+}
+
+// MARK: Cards
+
+extension ItemDraft {
+    /// A card's fields with what its number says: the verification code's
+    /// placeholder follows the network (four digits on the front for
+    /// American Express). A filled code keeps «Unchanged».
+    static func cardFields(_ specs: [FieldSpec], values: [String: String]) -> [FieldSpec] {
+        specs.map { spec in
+            guard spec.name == "cvv", !spec.filled else { return spec }
+            var hinted = spec
+            hinted.placeholder = CardEntry.cvvPlaceholder(number: values["number"] ?? "")
+            return hinted
+        }
+    }
+
+    /// What a card's fields show once typed: the number spaced as it is
+    /// printed, the expiry as `MM/YY` and the code in digits. `previous` is
+    /// what they showed before (deleting the expiry's slash).
+    static func cardValues(_ values: [String: String], previous: [String: String]) -> [String: String] {
+        var out = values
+        if let number = values["number"] { out["number"] = CardEntry.formatNumber(number) }
+        if let expiry = values["expiry"] {
+            out["expiry"] = CardEntry.formatExpiry(expiry, previous: previous["expiry"] ?? "")
+        }
+        if let cvv = values["cvv"] { out["cvv"] = CardEntry.formatCvv(cvv, number: out["number"] ?? "") }
+        return out
+    }
+
+    /// A value as klav-core keeps it: a card's number and code in digits,
+    /// its expiry as `YYYY-MM`; anything else as typed.
+    static func stored(_ name: String, _ value: String, kind: Kind) -> String {
+        guard kind == .card else { return value }
+        switch name {
+        case "number", "cvv": return CardEntry.digits(value)
+        case "expiry": return CardEntry.storedExpiry(value) ?? value
+        default: return value
+        }
+    }
+
+    /// Why a card can't be saved yet: an expiry that isn't a month and a
+    /// year (klav-core would refuse it). A number that fails the Luhn check
+    /// or a card that already expired is said, and saved.
+    static func cardProblem(kind: Kind, values: [String: String]) -> String? {
+        guard kind == .card, CardEntry.storedExpiry(values["expiry"] ?? "") == nil else { return nil }
+        return String(localized: "Write the expiry date as it is on the card: MM/YY.")
     }
 }
 

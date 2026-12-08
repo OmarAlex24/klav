@@ -264,6 +264,108 @@ describe("the view", () => {
     expect(h.sent.some((s) => s.includes('"kind":"card"') && s.includes('"2031-07"'))).toBe(true);
   });
 
+  it("spaces a card's number, names its network and bank, and titles the card after them", async () => {
+    const h = mount({}, "card");
+    await settle();
+    const number = input(h.root, "number") as HTMLInputElement;
+    type(h.root, "number", "4555025260181597");
+    expect(number.value).toBe("4555 0252 6018 1597");
+    const meta = h.root.querySelector(".new-card-meta");
+    expect(meta?.querySelector(".tag")?.textContent).toBe("BBVA · Visa");
+    expect(meta?.textContent).toContain("The number looks right.");
+    expect(input(h.root, "title").value).toBe("BBVA Visa •••• 1597");
+    expect((input(h.root, "cvv") as HTMLInputElement).placeholder).toBe("3 digits");
+    // The number never leaves the form: not even as an attribute.
+    expect(new XMLSerializer().serializeToString(h.root)).not.toContain("1597\"");
+    expect(h.sent.some((s) => s.includes("4555"))).toBe(false);
+    // Hidden like a password until «Show».
+    expect(number.type).toBe("password");
+    h.root.querySelector<HTMLButtonElement>('button[aria-label="Show Number"]')?.click();
+    expect(number.type).toBe("text");
+
+    type(h.root, "number", "3782 8224 6310 006");
+    expect(number.value).toBe("3782 822463 10006");
+    expect(meta?.querySelector(".tag")?.textContent).toBe("Amex");
+    expect(meta?.querySelector(".notice")?.textContent).toContain("doesn’t pass the card check");
+    expect(input(h.root, "title").value).toBe("Amex •••• 0006");
+    expect((input(h.root, "cvv") as HTMLInputElement).placeholder).toBe("4 digits (front)");
+    type(h.root, "cvv", "12a345");
+    expect(input(h.root, "cvv").value).toBe("1234");
+
+    // A title the person writes stays.
+    type(h.root, "title", "Travel card");
+    type(h.root, "number", "4242424242424242");
+    expect(input(h.root, "title").value).toBe("Travel card");
+    expect(input(h.root, "cvv").value).toBe("123");
+
+    // A number that fails the check is still saved, in digits.
+    type(h.root, "number", "4242 4242 4242 4241");
+    type(h.root, "expiry", "1231");
+    expect(input(h.root, "expiry").value).toBe("12/31");
+    await submit(h.root);
+    const create = JSON.parse(h.sent.find((s) => s.includes('"create"')) ?? "{}") as { item: { fields: { name: string; value: string }[] } };
+    expect(create.item.fields.find((f) => f.name === "number")?.value).toBe("4242424242424241");
+    expect(create.item.fields.find((f) => f.name === "expiry")?.value).toBe("2031-12");
+  });
+
+  it("keeps the caret after the same digits, and deleting a space takes the digit before it", () => {
+    const h = mount({}, "card");
+    const number = input(h.root, "number") as HTMLInputElement;
+    type(h.root, "number", "4242924242424242");
+    expect(number.value).toBe("4242 9242 4242 4242");
+    // Backspace right after the first space: the browser drops the space.
+    number.value = "42429242 4242 4242";
+    number.setSelectionRange(4, 4);
+    number.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward" }));
+    expect(number.value).toBe("4249 2424 2424 242");
+    expect(number.selectionStart).toBe(3);
+    // A digit typed in the middle keeps the caret after it.
+    number.value = "42419 2424 2424 242";
+    number.setSelectionRange(4, 4);
+    number.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "1" }));
+    expect(number.value).toBe("4241 9242 4242 4242");
+    expect(number.selectionStart).toBe(4);
+  });
+
+  it("puts the expiry's slash in and takes it out, and says a month that doesn't exist", () => {
+    const h = mount({}, "card");
+    const expiry = input(h.root, "expiry") as HTMLInputElement;
+    type(h.root, "expiry", "1");
+    type(h.root, "expiry", "12");
+    expect(expiry.value).toBe("12/");
+    type(h.root, "expiry", "12");
+    expect(expiry.value).toBe("1");
+    type(h.root, "expiry", "13");
+    expect(expiry.value).toBe("13/");
+    expect(h.root.querySelector("#new-expiry")?.parentElement?.querySelector(".new-hint")?.textContent).toBe("The month goes from 01 to 12.");
+    type(h.root, "expiry", "0120");
+    expect(h.root.textContent).toContain("This card expired in 01/20.");
+  });
+
+  it("offers the cardholder names of the person's cards and addresses", async () => {
+    const view = (id: string, kind: string, fields: { name: string; value?: string; secret: boolean }[]) => ({ ...summary(id), id, kind, fields, has_notes: false, attachments: [], revealed: false });
+    const h = mount();
+    h.answer((r) => {
+      if (r.op === "projects") return projects;
+      if (r.op === "list") return [{ ...summary("Visa"), kind: "card" }, { ...summary("Casa"), id: "id-home", kind: "identity" }, { ...summary("GitHub"), id: "id-gh" }];
+      if (r.op === "view" && r.query === "id-Visa") return view("id-Visa", "card", [{ name: "cardholder", value: "Ana López", secret: false }, { name: "number", secret: true }]);
+      if (r.op === "view" && r.query === "id-home") return view("id-home", "identity", [{ name: "first_name", value: "Luis", secret: false }, { name: "last_name", value: "Pérez", secret: false }]);
+      return null;
+    });
+    // Read once, when a card is first typed.
+    kind(h.root, "card");
+    kind(h.root, "note");
+    kind(h.root, "card");
+    expect(h.sent.filter((s) => s.includes('"list"'))).toHaveLength(1);
+    await settle();
+    await settle();
+    const options = [...h.root.querySelectorAll<HTMLOptionElement>("#new-holders option")].map((o) => o.value);
+    expect(options).toEqual(["Ana López", "Luis Pérez"]);
+    expect(input(h.root, "cardholder").getAttribute("list")).toBe("new-holders");
+    expect(h.sent.filter((s) => s.includes('"view"')).every((s) => s.includes('"reveal":false'))).toBe(true);
+    expect(h.sent.some((s) => s.includes('"id-gh"'))).toBe(false);
+  });
+
   it("checks a pasted key with klav-core and titles the item after its issuer", async () => {
     const h = mount({}, "totp");
     type(h.root, "totp", "nope");
