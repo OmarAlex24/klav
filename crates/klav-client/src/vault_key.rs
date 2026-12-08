@@ -15,16 +15,18 @@
 //!
 //! A vault key may also come as the owner's symmetric wrap (`kind = 0x09`,
 //! ADR 0057 §2), which opens with the account wrap key and no public-key
-//! cryptography. This layer only reads it: every write still makes a
-//! `0x20` until ADR 0057's stage A. A `0x09`:
+//! cryptography: beside the `0x20` in stage A ([`Vault::owner_wrap`], which
+//! this device writes for every vault of the account that lacks one,
+//! [`owner_wrap`]), or as the `shared_key` itself once stage B removes the
+//! `0x20`. Where there is one, this device uses it and not the `0x20`. A
+//! `0x09`:
 //!
-//! * must come with its generation (`shared_key_generation`) and a
-//!   signature by this account over it (`klav/v2/sig/vault-key`): never
-//!   trusted on first use;
+//! * must come with its generation and a signature by this account over it
+//!   (`klav/v2/sig/vault-key`): never trusted on first use;
 //! * may never go below the newest generation this device trusted for
 //!   that vault, and once one is trusted the vault never goes back to a
-//!   `0x20` ([`VAULT_KEYS_FILE`]). As in T7, a device that never saw the
-//!   vault cannot tell a consistent rollback before its first sync.
+//!   `0x20` alone ([`VAULT_KEYS_FILE`]). As in T7, a device that never saw
+//!   the vault cannot tell a consistent rollback before its first sync.
 
 use std::collections::BTreeMap;
 
@@ -35,10 +37,12 @@ use klav_core::crypto::keys::{AccountWrapKey, LocalKey, VaultKey};
 use klav_core::crypto::local::{LocalContext, open_local_data, seal_local_data};
 use klav_core::crypto::share::{open_shared_vault_key, verify_vault_key};
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
-use klav_core::crypto::wrap::{open_owner_vault_key, verify_owner_vault_key};
+use klav_core::crypto::wrap::{
+    open_owner_vault_key, sign_owner_vault_key, verify_owner_vault_key, wrap_owner_vault_key,
+};
 use klav_core::ids::{AccountId, VaultId};
 use klav_proto::Blob;
-use klav_proto::vault::Vault;
+use klav_proto::vault::{OwnerWrap, Vault};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ClientError, ClientResult};
@@ -55,6 +59,10 @@ pub(crate) const VAULT_KEYS_FILE: &str = "vault-keys.bin";
 const PURPOSE_VAULT_KEYS: &str = "vault-keys";
 /// Format of [`VAULT_KEYS_FILE`]'s contents.
 const VAULT_KEYS_VERSION: u32 = 1;
+/// The generation of the owner wrap stage A writes beside a `0x20` (ADR
+/// 0057 §5): the same key as the `0x20`, never rotated here. Rotations
+/// (stage B, layer 11) take it up from there.
+pub(crate) const STAGE_A_GENERATION: u32 = 1;
 
 /// Why a vault key may be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,26 +243,20 @@ impl Generations {
         self.raise(cached, home, key, ctx)
     }
 
-    /// Merges what [`VAULT_KEYS_FILE`] holds now, read under the home's
-    /// lock: another process of this device (the CLI next to `klavd`) may
-    /// have raised a generation since this one read it. Never lowers
-    /// anything and never writes.
-    pub(crate) fn refresh(
-        &mut self,
-        home: &Home,
-        key: &LocalKey,
-        ctx: &LocalContext,
-    ) -> ClientResult<()> {
-        let stored = {
-            let _lock = home.lock()?;
-            Self::load(home, key, ctx)
-        };
+    /// Merges what [`VAULT_KEYS_FILE`] holds now: another process of this
+    /// device (the CLI next to `klavd`) may have raised a generation since
+    /// this one read it. Never lowers anything and never writes. It takes
+    /// no lock: every write replaces the file whole with a rename
+    /// ([`crate::home::write_private`]), so a read sees one complete
+    /// version or the other, and an async sync never waits on another
+    /// process's lock here.
+    pub(crate) fn refresh(&mut self, home: &Home, key: &LocalKey, ctx: &LocalContext) {
+        let stored = Self::load(home, key, ctx);
         if stored.file == FileState::Newer {
             self.file = FileState::Newer;
         }
         let stored: Vec<(VaultId, u32)> = stored.trusted.into_iter().collect();
         raise_into(&mut self.trusted, &stored);
-        Ok(())
     }
 
     /// Raises the generations of `seen` (never lowers one), here and in
@@ -343,9 +345,27 @@ pub(crate) fn check(
     let pinned = generations.get(vault_id);
     match peek_header(vault.shared_key.as_bytes()) {
         Ok((FORMAT_VERSION_V1, kind)) if kind == Kind::VaultKeyWrap as u8 => {
-            check_wrap(account, &ctx, vault, pinned)
+            if vault.owner_wrap.is_some() {
+                return refused("its key is an owner wrap and comes with a second one".to_owned());
+            }
+            check_wrap(account, &ctx, &WrapParts::of(vault), pinned)
         }
         Ok((FORMAT_VERSION_V1, kind)) if kind == Kind::SharedVaultKey as u8 => {
+            // Stage A: the owner wrap beside the `0x20` is what this device
+            // uses; the `0x20` stays for devices that do not read it.
+            if let Some(wrap) = &vault.owner_wrap {
+                if vault.shared_key_generation.is_some() {
+                    return refused(
+                        "its HPKE key comes with a generation, which only an owner key wrap has"
+                            .to_owned(),
+                    );
+                }
+                // The `0x20` kept for older devices must still be this
+                // account's, as ADR 0030 §1 asks of any `0x20`: a signature
+                // the server strips after this device saw it is refused.
+                check_shared(account, &ctx, vault, marks)?;
+                return check_wrap(account, &ctx, &WrapParts::beside(wrap), pinned);
+            }
             if let Some(generation) = pinned {
                 return Err(KeyRefusal::Rollback(format!(
                     "its key went back to an HPKE share after this device trusted its owner \
@@ -405,34 +425,64 @@ fn check_shared(
     }
 }
 
+/// A `0x09` as a vault record carries it: as its `shared_key` (stage B's
+/// layout) or beside a `0x20` (stage A's, [`Vault::owner_wrap`]).
+struct WrapParts<'a> {
+    blob: &'a [u8],
+    generation: Option<u32>,
+    signature: Option<&'a Blob>,
+}
+
+impl<'a> WrapParts<'a> {
+    /// The record's `shared_key` is the wrap.
+    fn of(vault: &'a Vault) -> Self {
+        Self {
+            blob: vault.shared_key.as_bytes(),
+            generation: vault.shared_key_generation,
+            signature: vault.shared_key_signature.as_ref(),
+        }
+    }
+
+    /// The wrap beside a `0x20`.
+    fn beside(wrap: &'a OwnerWrap) -> Self {
+        Self {
+            blob: wrap.wrapped_key.as_bytes(),
+            generation: Some(wrap.generation),
+            signature: Some(&wrap.signature),
+        }
+    }
+}
+
+/// The `0x09` blob of a vault whose key [`check`] trusted as wrapped.
+fn wrap_blob(vault: &Vault) -> &[u8] {
+    vault
+        .owner_wrap
+        .as_ref()
+        .map_or(vault.shared_key.as_bytes(), |w| w.wrapped_key.as_bytes())
+}
+
 /// A `0x09` (spec §5.3, §8.3): its generation listed, signed by this
 /// account at that generation, and not below `pinned`. Never TOFU.
 fn check_wrap(
     account: &PublicIdentity,
     ctx: &VaultContext,
-    vault: &Vault,
+    wrap: &WrapParts<'_>,
     pinned: Option<u32>,
 ) -> Result<KeyTrust, KeyRefusal> {
     let refused = |why: String| KeyRefusal::Refused(why);
-    let generation = vault
-        .shared_key_generation
+    let generation = wrap
+        .generation
         .ok_or_else(|| refused("its key wrap comes without a generation".to_owned()))?;
-    let sig = vault
-        .shared_key_signature
-        .as_ref()
+    let sig = wrap
+        .signature
         .ok_or_else(|| refused("its key wrap is not signed by this account".to_owned()))?;
-    verify_owner_vault_key(
-        account,
-        ctx,
-        generation,
-        vault.shared_key.as_bytes(),
-        &signature(sig)?,
-    )
-    .map_err(|_| {
-        refused(format!(
-            "its key wrap is not signed by this account at generation {generation}"
-        ))
-    })?;
+    verify_owner_vault_key(account, ctx, generation, wrap.blob, &signature(sig)?).map_err(
+        |_| {
+            refused(format!(
+                "its key wrap is not signed by this account at generation {generation}"
+            ))
+        },
+    )?;
     match pinned {
         Some(newest) if generation < newest => Err(KeyRefusal::Rollback(format!(
             "its key wrap went back from generation {newest} to {generation}"
@@ -471,24 +521,62 @@ pub(crate) fn wrapped_in(
 }
 
 /// Opens the vault key [`check`] trusted, with the format it names: the
-/// account wrap key for a `0x09`, HPKE for a `0x20`. The context is always
-/// this account's.
+/// account wrap key for a `0x09` (the `shared_key` or the wrap beside it),
+/// HPKE for a `0x20`. The context is always this account's.
 pub(crate) fn open(
     identity: &IdentityKeyPair,
     ctx: &VaultContext,
     vault: &Vault,
     trust: KeyTrust,
 ) -> ClientResult<VaultKey> {
-    let blob = vault.shared_key.as_bytes();
     Ok(match trust {
         KeyTrust::Wrapped(generation) => open_owner_vault_key(
             &AccountWrapKey::derive(identity, ctx.account),
             ctx,
             generation,
-            blob,
+            wrap_blob(vault),
         )?,
-        KeyTrust::Signed | KeyTrust::Unsigned => open_shared_vault_key(identity, ctx, blob)?,
+        KeyTrust::Signed | KeyTrust::Unsigned => {
+            open_shared_vault_key(identity, ctx, vault.shared_key.as_bytes())?
+        }
     })
+}
+
+/// Stage A's owner wrap of `key` (ADR 0057 §5): the `0x09` at
+/// [`STAGE_A_GENERATION`] and this account's signature over it, to store
+/// beside the `0x20` of the same key.
+pub(crate) fn owner_wrap(
+    identity: &IdentityKeyPair,
+    ctx: &VaultContext,
+    key: &VaultKey,
+) -> ClientResult<OwnerWrap> {
+    let blob = wrap_owner_vault_key(
+        &AccountWrapKey::derive(identity, ctx.account),
+        ctx,
+        STAGE_A_GENERATION,
+        key,
+    );
+    let signature = sign_owner_vault_key(identity, ctx, STAGE_A_GENERATION, &blob)?;
+    Ok(OwnerWrap {
+        wrapped_key: Blob::new(blob),
+        generation: STAGE_A_GENERATION,
+        signature: Blob::new(signature.to_bytes().to_vec()),
+    })
+}
+
+/// Whether `vault` keeps an unsigned `0x20` beside its owner wrap: one
+/// created before the signature, which the signing pass still signs once
+/// (TOFU, ADR 0030 §1) for the devices that only read the `0x20`.
+pub(crate) fn unsigned_share_beside_wrap(vault: &Vault) -> bool {
+    vault.owner_wrap.is_some() && vault.shared_key_signature.is_none()
+}
+
+/// Whether this device writes stage A's owner wrap for `vault`: a vault of
+/// this account whose only key is a `0x20` that [`check`] trusts as signed
+/// by this account. An unsigned `0x20` waits for the signing pass, so the
+/// wrap always holds a key the account vouched for.
+pub(crate) fn needs_owner_wrap(trust: &Result<KeyTrust, KeyRefusal>, vault: &Vault) -> bool {
+    matches!(trust, Ok(KeyTrust::Signed)) && vault.owner_wrap.is_none()
 }
 
 /// TOFU (ADR 0030 §1): may this device sign the key of an unsigned vault?
@@ -544,6 +632,7 @@ mod tests {
             shared_key: Blob::new(shared),
             shared_key_signature: sig,
             shared_key_generation: None,
+            owner_wrap: None,
             created_at: 0,
             updated_at: 0,
             deleted_at: None,
@@ -576,6 +665,7 @@ mod tests {
             shared_key: Blob::new(blob),
             shared_key_signature: Some(Blob::new(sig.to_bytes().to_vec())),
             shared_key_generation: Some(generation),
+            owner_wrap: None,
             ..vault(owner, account_id, id, false)
         }
     }
@@ -849,6 +939,160 @@ mod tests {
         );
     }
 
+    /// The owner wrap of `key` at `generation`, signed by `signer` at
+    /// `signed_at`, as stage A stores it beside a `0x20`.
+    fn beside(
+        owner: &IdentityKeyPair,
+        signer: &IdentityKeyPair,
+        ctx: &VaultContext,
+        key: &VaultKey,
+        generation: u32,
+        signed_at: u32,
+    ) -> OwnerWrap {
+        let blob = wrap_owner_vault_key(
+            &AccountWrapKey::derive(owner, ctx.account),
+            ctx,
+            generation,
+            key,
+        );
+        let sig = sign_owner_vault_key(signer, ctx, signed_at, &blob).unwrap();
+        OwnerWrap {
+            wrapped_key: Blob::new(blob),
+            generation,
+            signature: Blob::new(sig.to_bytes().to_vec()),
+        }
+    }
+
+    /// ADR 0057 stage A: a signed `0x20` gets an owner wrap of the same
+    /// key beside it, which this device then uses; once its generation is
+    /// pinned, the vault never goes back to the `0x20` alone or to a lower
+    /// generation.
+    #[test]
+    fn stage_a_uses_the_owner_wrap_beside_the_0x20() {
+        let me = IdentityKeyPair::generate();
+        let server = IdentityKeyPair::generate();
+        let account = AccountId::generate();
+        let id = VaultId::generate();
+        let ctx = VaultContext { account, vault: id };
+        let marks = Marks::default();
+        let none = Generations::default();
+        let key = VaultKey::generate();
+        let shared = share_vault_key(me.public(), &ctx, &key).unwrap();
+        let legacy = Vault {
+            shared_key_signature: Some(Blob::new(
+                sign_vault_key(&me, &ctx, &shared)
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec(),
+            )),
+            shared_key: Blob::new(shared),
+            ..vault(&me, account, id, false)
+        };
+        let check_with = |v: &Vault, g: &Generations| check(me.public(), account, id, v, &marks, g);
+
+        // A signed `0x20` alone wants a wrap; an unsigned one waits.
+        let trust = check_with(&legacy, &none);
+        assert_eq!(trust, Ok(KeyTrust::Signed));
+        assert!(needs_owner_wrap(&trust, &legacy));
+        let unsigned = vault(&me, account, id, false);
+        assert!(!needs_owner_wrap(&check_with(&unsigned, &none), &unsigned));
+
+        // The wrap this device writes: the same key, at generation 1.
+        let opened = open(&me, &ctx, &legacy, KeyTrust::Signed).unwrap();
+        let wrap = owner_wrap(&me, &ctx, &opened).unwrap();
+        assert_eq!(wrap.generation, STAGE_A_GENERATION);
+        let dual = Vault {
+            owner_wrap: Some(wrap),
+            ..legacy.clone()
+        };
+        let trust = check_with(&dual, &none).expect("trusted");
+        assert_eq!(trust, KeyTrust::Wrapped(STAGE_A_GENERATION));
+        assert!(!needs_owner_wrap(&Ok(trust), &dual));
+        assert!(same(&open(&me, &ctx, &dual, trust).unwrap(), &key));
+        // Only the `0x09` opens it now: the `0x20` beside it is not read.
+        let mut other_share = dual.clone();
+        other_share.shared_key =
+            Blob::new(share_vault_key(me.public(), &ctx, &VaultKey::generate()).unwrap());
+        assert!(same(&open(&me, &ctx, &other_share, trust).unwrap(), &key));
+
+        // Pinned at 1: the `0x20` alone is a rollback, the pair is fine.
+        let one = pinned(id, 1);
+        assert!(matches!(
+            check_with(&legacy, &one),
+            Err(KeyRefusal::Rollback(why)) if why.contains("HPKE share")
+        ));
+        assert_eq!(check_with(&dual, &one), Ok(KeyTrust::Wrapped(1)));
+        // A wrap at generation 0, properly signed at 0, after a pin at 1.
+        let at0 = Vault {
+            owner_wrap: Some(beside(&me, &me, &ctx, &key, 0, 0)),
+            ..legacy.clone()
+        };
+        assert_eq!(check_with(&at0, &none), Ok(KeyTrust::Wrapped(0)));
+        assert!(matches!(
+            check_with(&at0, &one),
+            Err(KeyRefusal::Rollback(why)) if why.contains("from generation 1 to 0")
+        ));
+
+        // Refused, never trusted on first use: signed by someone else, at
+        // another generation, a `0x20` with a generation beside a wrap, and
+        // a `0x09` `shared_key` with a second wrap beside it.
+        let refused = |v: &Vault| match check_with(v, &none) {
+            Err(KeyRefusal::Refused(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        };
+        let forged = Vault {
+            owner_wrap: Some(beside(&me, &server, &ctx, &key, 1, 1)),
+            ..legacy.clone()
+        };
+        assert!(refused(&forged).contains("not signed"));
+        let elsewhere = Vault {
+            owner_wrap: Some(beside(&me, &me, &ctx, &key, 1, 2)),
+            ..legacy.clone()
+        };
+        assert!(refused(&elsewhere).contains("generation 1"));
+        let tagged = Vault {
+            shared_key_generation: Some(1),
+            ..dual.clone()
+        };
+        assert!(refused(&tagged).contains("only an owner key wrap has"));
+        let double = Vault {
+            owner_wrap: dual.owner_wrap.clone(),
+            ..wrapped(&me, &me, account, id, &key, 1, 1)
+        };
+        assert!(refused(&double).contains("second one"));
+
+        // The `0x20` beside the wrap keeps ADR 0030's rules: unsigned, it
+        // is fine before the signing pass (which then signs it for older
+        // devices); once this device saw it signed, a stripped signature
+        // is refused, wrap or not.
+        let stripped = Vault {
+            shared_key_signature: None,
+            ..dual.clone()
+        };
+        assert!(unsigned_share_beside_wrap(&stripped));
+        assert!(!unsigned_share_beside_wrap(&dual));
+        assert_eq!(
+            check_with(&stripped, &none),
+            Ok(KeyTrust::Wrapped(STAGE_A_GENERATION))
+        );
+        let mut seen = Marks::default();
+        seen.signed_vaults.insert(id);
+        assert!(matches!(
+            check(me.public(), account, id, &stripped, &seen, &none),
+            Err(KeyRefusal::Refused(why)) if why.contains("comes without a signature")
+        ));
+        let forged_share = Vault {
+            shared_key_signature: Some(Blob::new(
+                sign_vault_key(&server, &ctx, dual.shared_key.as_bytes())
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec(),
+            )),
+            ..dual.clone()
+        };
+        assert!(refused(&forged_share).contains("not signed by this account"));
+    }
+
     #[test]
     fn a_newer_format_asks_for_an_update() {
         let me = IdentityKeyPair::generate();
@@ -942,7 +1186,7 @@ mod tests {
         other.raise(&[(b, 7)], &home, &key, &ctx).unwrap();
         let mut long_lived = Generations::default();
         long_lived.pin_for_tests(a, 9);
-        long_lived.refresh(&home, &key, &ctx).unwrap();
+        long_lived.refresh(&home, &key, &ctx);
         assert_eq!((long_lived.get(a), long_lived.get(b)), (Some(9), Some(7)));
         // Refresh writes nothing: the file still says 4 for `a`.
         assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(4));

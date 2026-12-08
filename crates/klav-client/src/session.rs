@@ -11,6 +11,7 @@ use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::keys::{ItemKey, LocalKey, ProjectKey, VaultKey};
 use klav_core::crypto::local::LocalContext;
 use klav_core::crypto::share::{share_vault_key, sign_vault_key};
+use klav_core::crypto::v2;
 use klav_core::crypto::wrap::{
     unwrap_item_key, unwrap_project_key, wrap_item_key, wrap_project_key,
 };
@@ -25,8 +26,10 @@ use klav_core::model::{
 };
 use klav_core::totp::Totp;
 use klav_proto::Blob;
-use klav_proto::auth::{RefreshRequest, SessionTokens};
-use klav_proto::sync::{Changes, SyncState};
+use klav_proto::auth::{
+    DEVICE_FORMAT_VERSION, DeviceFormat, PublishIdentityV2, RefreshRequest, SessionTokens,
+};
+use klav_proto::sync::{AccountFormats, Changes, SyncState};
 use klav_proto::vault::{
     CreateItem, CreateProject, CreateVault, Item as WireItem, ItemHistory, ItemVersion,
     SignVaultKey, UpdateItem,
@@ -635,6 +638,11 @@ pub struct Unlocked {
     /// The newest owner-wrap generation this device trusted per vault (ADR
     /// 0057 §2), as [`vault_key::VAULT_KEYS_FILE`] keeps it.
     pub(crate) vault_key_generations: vault_key::Generations,
+    /// Where the account stands on ADR 0057's formats, as the last sync
+    /// said ([`Unlocked::formats`]); `None` before one, and with a server
+    /// that does not track them, which then never gets an owner wrap, a
+    /// format report or a v2 identity from this device.
+    formats: Option<AccountFormats>,
     /// What protected environments protect (ADR 0032 §3.1), as
     /// [`crate::environments::PROTECTION_FILE`] keeps it.
     pub(crate) protection: crate::environments::Protection,
@@ -744,6 +752,7 @@ impl Unlocked {
             audit_chain: std::sync::Mutex::new(None),
             deletion: crate::deletion::DeletionMarker::default(),
             vault_key_generations: vault_key::Generations::default(),
+            formats: None,
             protection: crate::environments::Protection::default(),
             grant_protected: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             audit_verify: tokio::sync::Mutex::new(()),
@@ -1068,7 +1077,7 @@ impl Unlocked {
         // Another process of this device (the CLI next to `klavd`) may
         // have trusted a newer owner wrap since this one read the file.
         self.vault_key_generations
-            .refresh(&self.home, &self.local_key, &self.ctx)?;
+            .refresh(&self.home, &self.local_key, &self.ctx);
         let mut cache = self.cache.clone();
         let mut report = SyncReport::default();
         let mut notices = Vec::new();
@@ -1119,6 +1128,10 @@ impl Unlocked {
         if !signed.is_empty() {
             notices.push(signed_notice(&signed));
         }
+        if let Some(formats) = &state.formats {
+            report.owner_wraps_written = self.stage_a(&mut cache, formats, &mut notices).await;
+        }
+        self.formats = state.formats.clone();
         cache.save(&self.home, &self.local_key, &self.ctx)?;
         if deletion_changed {
             deletion.save(&self.home, &self.local_key, &self.ctx)?;
@@ -1370,6 +1383,201 @@ impl Unlocked {
         }
     }
 
+    /// ADR 0057 stage A, with a server that tracks formats: reports this
+    /// build's format version if the server holds another, publishes the
+    /// account's v2 identity if it has none (and checks the one it has),
+    /// and writes the owner wrap beside the `0x20` of every vault of this
+    /// account that lacks one. Never fails the sync: what it cannot do now,
+    /// the next sync does again. Returns how many wraps it wrote.
+    async fn stage_a(
+        &mut self,
+        cache: &mut Cache,
+        formats: &AccountFormats,
+        notices: &mut Vec<String>,
+    ) -> usize {
+        if formats.device_format_version != DEVICE_FORMAT_VERSION
+            && let Err(e) = self
+                .send_empty(
+                    Method::PUT,
+                    "/v1/devices/current/format",
+                    &DeviceFormat {
+                        format_version: DEVICE_FORMAT_VERSION,
+                    },
+                )
+                .await
+        {
+            notices.push(format!(
+                "this device's format version was not reported: {e}"
+            ));
+        }
+        self.check_identity_v2(formats, notices).await;
+        self.write_owner_wraps(cache, notices).await
+    }
+
+    /// The account's v2 identity (ADR 0057 §3.3): every device derives the
+    /// same one from the account's private keys. Published with its
+    /// cross-signature when the server has none; when it has one, it must
+    /// be exactly this one and verify against the v1 identity this device
+    /// holds, never one the server chose.
+    async fn check_identity_v2(&self, formats: &AccountFormats, notices: &mut Vec<String>) {
+        let ours = self.identity.v2();
+        let subject = self.account.account_id;
+        match (
+            &formats.public_identity_v2,
+            &formats.public_identity_v2_signature,
+        ) {
+            (Some(listed), Some(signature)) => {
+                let verifies = v2::PublicIdentityV2::decode(listed.as_bytes())
+                    .ok()
+                    .zip(<[u8; 64]>::try_from(signature.as_bytes()).ok())
+                    .is_some_and(|(listed, sig)| {
+                        v2::verify_identity_v2(
+                            self.identity.public(),
+                            subject.as_bytes(),
+                            &listed,
+                            &klav_core::crypto::sign::Signature::from_bytes(sig),
+                        )
+                        .is_ok()
+                    });
+                if !verifies || listed.as_bytes() != ours.public().encode().as_slice() {
+                    notices.push(
+                        "the server lists a v2 identity for this account that this account did \
+                         not publish; this device does not use it"
+                            .to_owned(),
+                    );
+                }
+            }
+            (None, None) => {
+                let published =
+                    v2::sign_identity_v2(&self.identity, subject.as_bytes(), ours.public())
+                        .map_err(ClientError::from);
+                let result = match published {
+                    Ok(signature) => {
+                        self.send_empty(
+                            Method::PUT,
+                            "/v1/account/identity-v2",
+                            &PublishIdentityV2 {
+                                public_identity_v2: Blob::new(ours.public().encode()),
+                                signature: Blob::new(signature.to_bytes().to_vec()),
+                            },
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = result {
+                    notices.push(format!("the account's v2 identity was not published: {e}"));
+                }
+            }
+            _ => notices.push(
+                "the server lists half of a v2 identity for this account; this device does \
+                 not use it"
+                    .to_owned(),
+            ),
+        }
+    }
+
+    /// Stage A's dual write (ADR 0057 §5): for every vault of this account
+    /// whose only key is a `0x20` signed by this account, stores the owner
+    /// wrap of that same key beside it, at generation 1. The `0x20` stays
+    /// for the devices that do not read `0x09` yet; nothing is rotated.
+    /// What the server answers must be this wrap: then the record in
+    /// `cache` takes it, and the generation is trusted once the cache is
+    /// saved. A wrap another device stored first is taken at the next sync.
+    async fn write_owner_wraps(&mut self, cache: &mut Cache, notices: &mut Vec<String>) -> usize {
+        let mut written = 0;
+        let ids: Vec<VaultId> = cache.vaults.keys().copied().collect();
+        for vault_id in ids {
+            let cached = &cache.vaults[&vault_id];
+            if cached.unlisted || cached.vault.as_ref().is_none_or(|v| v.deleted_at.is_some()) {
+                continue;
+            }
+            let Some(vault) = cached.vault.clone() else {
+                continue;
+            };
+            let trust = vault_key::check(
+                self.identity.public(),
+                self.account.account_id,
+                vault_id,
+                &vault,
+                &cache.marks,
+                &self.vault_key_generations,
+            );
+            if !vault_key::needs_owner_wrap(&trust, &vault) {
+                continue;
+            }
+            let ctx = VaultContext {
+                account: self.account.account_id,
+                vault: vault_id,
+            };
+            let wrap = match vault_key::open(&self.identity, &ctx, &vault, KeyTrust::Signed)
+                .and_then(|key| vault_key::owner_wrap(&self.identity, &ctx, &key))
+            {
+                Ok(wrap) => wrap,
+                Err(e) => {
+                    notices.push(format!(
+                        "vault {vault_id}: its key could not be wrapped: {e}"
+                    ));
+                    continue;
+                }
+            };
+            let stored: ClientResult<klav_proto::vault::Vault> = self
+                .send_json(
+                    Method::PUT,
+                    &format!("/v1/vaults/{vault_id}/owner-wrap"),
+                    &wrap,
+                )
+                .await;
+            match stored {
+                Ok(stored)
+                    if stored.owner_wrap.as_ref() == Some(&wrap)
+                        && stored.shared_key.as_bytes() == vault.shared_key.as_bytes() =>
+                {
+                    if let Some(record) = cache
+                        .vaults
+                        .get_mut(&vault_id)
+                        .and_then(|c| c.vault.as_mut())
+                    {
+                        record.owner_wrap = Some(wrap);
+                    }
+                    written += 1;
+                }
+                Ok(_) => notices.push(format!(
+                    "vault {vault_id}: the server did not store this device's key wrap as sent"
+                )),
+                // Another device's wrap got there first: the next sync
+                // brings it, checked like any other.
+                Err(ClientError::Api { status: 409, .. }) => {}
+                Err(e) => {
+                    notices.push(format!(
+                        "vault {vault_id}: its key wrap was not stored: {e}"
+                    ));
+                }
+            }
+        }
+        written
+    }
+
+    /// `method` on `path` with a JSON body, for an answer without one.
+    async fn send_empty<B: Serialize>(
+        &self,
+        method: Method,
+        path: &str,
+        body: &B,
+    ) -> ClientResult<()> {
+        let res = self.authed(method, path, &Body::json(body)?).await?;
+        api::empty(res).await
+    }
+
+    /// Where the account stands on ADR 0057's formats, as the last sync
+    /// said: this device's format version, the oldest among the active
+    /// devices and how many still have to update Klav before the person's
+    /// cutover. `None` before a sync, and with a server that does not track
+    /// them.
+    pub fn formats(&self) -> Option<&AccountFormats> {
+        self.formats.as_ref()
+    }
+
     /// Signs the key of every unsigned vault this device can use, once per
     /// device (TOFU, ADR 0030 §1), and records which vaults are signed.
     /// Returns the vaults it signed and whether this device had them
@@ -1401,6 +1609,9 @@ impl Unlocked {
                 &self.vault_key_generations,
             );
             match trust {
+                // An unsigned `0x20` beside a trusted owner wrap is still
+                // signed once: older devices only read the `0x20`.
+                Ok(KeyTrust::Wrapped(_)) if vault_key::unsigned_share_beside_wrap(&vault) => {}
                 // A `0x09` is signed or refused, never signed here.
                 Ok(KeyTrust::Signed | KeyTrust::Wrapped(_)) => {
                     cache.marks.signed_vaults.insert(vault_id);
@@ -1627,6 +1838,13 @@ impl Unlocked {
         };
         let shared = share_vault_key(self.identity.public(), &ctx, &key)?;
         let signature = sign_vault_key(&self.identity, &ctx, &shared)?;
+        // Stage A (ADR 0057 §5): the `0x20` for devices that do not read
+        // `0x09` yet, and the owner wrap of the same key beside it, to a
+        // server that takes one. With any other, the sync below writes it.
+        let owner_wrap = match self.formats {
+            Some(_) => Some(vault_key::owner_wrap(&self.identity, &ctx, &key)?),
+            None => None,
+        };
         let created: klav_proto::vault::Vault = self
             .send_json(
                 Method::POST,
@@ -1636,10 +1854,11 @@ impl Unlocked {
                     meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
                     shared_key: Blob::new(shared.clone()),
                     shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
+                    owner_wrap: owner_wrap.clone(),
                 },
             )
             .await?;
-        if created.shared_key.as_bytes() != shared.as_slice() {
+        if created.shared_key.as_bytes() != shared.as_slice() || created.owner_wrap != owner_wrap {
             return Err(ClientError::Security(format!(
                 "vault {id}: the server answered with another key than the one created"
             )));
@@ -3139,6 +3358,7 @@ mod tests {
                     shared_key: Blob::new(shared),
                     shared_key_signature: Some(Blob::new(signature.to_bytes().to_vec())),
                     shared_key_generation: Some(generation),
+                    owner_wrap: None,
                     created_at: 0,
                     updated_at: 0,
                     deleted_at: None,
@@ -3221,6 +3441,7 @@ mod tests {
             shared_key: Blob::new(shared_key),
             shared_key_signature: Some(Blob::new(signature)),
             shared_key_generation: generation,
+            owner_wrap: None,
             created_at: 0,
             updated_at: 0,
             deleted_at: None,
@@ -3246,6 +3467,7 @@ mod tests {
             agent_pauses: Vec::new(),
             deletion: None,
             sandbox_state: Vec::new(),
+            formats: None,
         };
         let changes = Changes {
             vault_id,

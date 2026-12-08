@@ -7,7 +7,7 @@ use klav_core::crypto::kdf::MasterPassword;
 use klav_daemon::protocol::{
     DeviceLinkOfferStateInfo, DeviceLinkPreviewInfo, DeviceLinkSlotInfo, Request,
 };
-use klav_proto::auth::DeviceList;
+use klav_proto::auth::{DEVICE_FORMAT_V2, DeviceList};
 use serde::Serialize;
 
 use crate::backend::{Backend, call, confirmed_call};
@@ -43,6 +43,9 @@ struct DeviceRow {
     current: bool,
     revoked: bool,
     added_from_device_name: Option<String>,
+    /// The coarse format version the device reported (ADR 0057 §5): 1
+    /// until it runs a Klav that reads the post-quantum formats.
+    format_version: u32,
 }
 
 async fn list(ctx: &mut Ctx, json: JsonFlag) -> CliResult<()> {
@@ -60,13 +63,14 @@ async fn list(ctx: &mut Ctx, json: JsonFlag) -> CliResult<()> {
             current: d.current,
             revoked: d.revoked_at.is_some(),
             added_from_device_name: d.added_from_device_name.clone(),
+            format_version: d.format_version,
         })
         .collect();
     if json.json {
         return output::json(&rows);
     }
     output::table(
-        &["NAME", "KIND", "ID", "STATE", "ADDED"],
+        &["NAME", "KIND", "ID", "STATE", "KLAV", "ADDED"],
         &rows
             .iter()
             .map(|d| {
@@ -79,6 +83,11 @@ async fn list(ctx: &mut Ctx, json: JsonFlag) -> CliResult<()> {
                         (_, true) => "revoked".into(),
                         _ => "active".into(),
                     },
+                    if d.format_version >= DEVICE_FORMAT_V2 {
+                        "up to date".into()
+                    } else {
+                        "needs update".into()
+                    },
                     d.added_from_device_name
                         .as_ref()
                         .map(|n| format!("added with a code from {n}"))
@@ -87,7 +96,27 @@ async fn list(ctx: &mut Ctx, json: JsonFlag) -> CliResult<()> {
             })
             .collect::<Vec<_>>(),
     );
+    update_notice(&rows, devices.oldest_format_version);
     Ok(())
+}
+
+/// Says which active devices still have to update Klav before the
+/// post-quantum cutover (ADR 0057 §5), which only the person starts. A
+/// server that does not track formats says nothing.
+fn update_notice(rows: &[DeviceRow], oldest: Option<u32>) {
+    if oldest.is_none_or(|v| v >= DEVICE_FORMAT_V2) {
+        return;
+    }
+    let behind: Vec<&str> = rows
+        .iter()
+        .filter(|d| !d.revoked && d.format_version < DEVICE_FORMAT_V2)
+        .map(|d| d.name.as_str())
+        .collect();
+    output::info(&format!(
+        "{} active device(s) still need to update Klav before the post-quantum cutover: {}",
+        behind.len(),
+        behind.join(", ")
+    ));
 }
 
 fn preview_warnings(waiting: bool, same_network: Option<bool>) {

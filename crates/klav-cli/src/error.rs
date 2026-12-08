@@ -132,3 +132,24 @@ pub(crate) fn deleted_message(at: i64) -> String {
 pub(crate) fn usage(msg: impl Into<String>) -> CliError {
     CliError::Usage(msg.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ADR 0057 §3.4: data in a newer format asks to update Klav on this
+    /// device, never calls the vault corrupt; and a vault key that goes back
+    /// from what this device trusted (stage A's owner wrap removed) exits
+    /// as a rollback.
+    #[test]
+    fn a_newer_format_says_update_and_a_key_rollback_is_a_security_exit() {
+        let newer = CliError::Client(ClientError::UnsupportedVersion(2));
+        let message = newer.message().expect("message");
+        assert!(message.contains("Update Klav on this device"), "{message}");
+        assert!(!message.contains("corrupt"), "{message}");
+        let rollback = CliError::Client(ClientError::Rollback(
+            "vault x: its key went back to an HPKE share".into(),
+        ));
+        assert_eq!(rollback.exit_code(), EXIT_SECURITY);
+    }
+}

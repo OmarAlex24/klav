@@ -188,6 +188,13 @@ klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia 
     el dispositivo nuevo se cierra y se da de baja.
   - `klav device ls` marca `added with a code from <dispositivo>` en los
     añadidos así.
+- **La versión de formato de cada dispositivo** (ADR
+  [0057](decisiones/0057-post-quantum-cryptography.md) §5, etapa A): la columna
+  `KLAV` de `klav device ls` dice `up to date` si el dispositivo lee los formatos
+  post-cuánticos y `needs update` si no (en `--json`, `format_version`), y debajo
+  nombra los dispositivos activos que tienen que actualizar Klav antes del corte.
+  `klav sync` avisa cuando añade la envoltura del dueño (`0x09`) a una bóveda;
+  los dispositivos sin actualizar las siguen abriendo igual.
 - **El servidor** ([ADR 0028](decisiones/0028-servidor-por-defecto-klav-dev.md)):
   - Sin `--server` ni `KLAV_SERVER`, `signup` y `login` usan
     `https://api.klav.dev` (klav.dev). Está fijado en el binario: ninguna

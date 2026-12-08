@@ -245,6 +245,29 @@ pub struct AccountInfo {
     /// on older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion: Option<AccountDeletion>,
+    /// The account's version-2 public identity (kind `0x05`, 1250 bytes,
+    /// spec §17.4), once a device published it. Clients verify it against
+    /// the v1 identity they hold, never trust it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_identity_v2: Option<Blob>,
+    /// The v1 identity's `klav/v2/sig/identity` cross-signature over it
+    /// (64 bytes, spec §17.5), with the account ID as the subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_identity_v2_signature: Option<Blob>,
+}
+
+/// `PUT /v1/account/identity-v2`: a device publishes the account's v2
+/// identity, which every device derives the same from the account's
+/// private keys (ADR 0057 §3.3). The server checks the encoding, the X-Wing
+/// key and the cross-signature against the stored v1 identity; publishing
+/// the same again is a no-op and a different one is `409`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishIdentityV2 {
+    /// The v2 public identity (1250 bytes).
+    pub public_identity_v2: Blob,
+    /// `klav/v2/sig/identity` by the v1 identity (64 bytes).
+    pub signature: Blob,
 }
 
 /// A deletion of the account the person asked for (ADR 0037 §2): the
@@ -342,6 +365,27 @@ pub struct Device {
     /// Name of that device when this device was added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_from_device_name: Option<String>,
+    /// The coarse format version this device reported (ADR 0057 §5):
+    /// [`DEVICE_FORMAT_V1`] until it reports more, and from a server that
+    /// does not track it. Never inferred from silence.
+    #[serde(default = "device_format_v1")]
+    pub format_version: u32,
+}
+
+/// The coarse format version of a device that never reported one, or of
+/// any device on a server that predates the field (ADR 0057 §5).
+pub const DEVICE_FORMAT_V1: u32 = 1;
+/// The coarse format version of a device that reads every version-2
+/// format of ADR 0057 and the owner's `0x09` wrap. It means "ready for
+/// stage B", never that stage B started: only the person starts it.
+pub const DEVICE_FORMAT_V2: u32 = 2;
+/// The coarse format version this build reports.
+pub const DEVICE_FORMAT_VERSION: u32 = DEVICE_FORMAT_V2;
+/// The largest coarse format version a server stores.
+pub const MAX_DEVICE_FORMAT_VERSION: u32 = 255;
+
+fn device_format_v1() -> u32 {
+    DEVICE_FORMAT_V1
 }
 
 /// `GET /v1/devices`.
@@ -349,6 +393,21 @@ pub struct Device {
 pub struct DeviceList {
     /// All devices, newest first (revoked ones included).
     pub devices: Vec<Device>,
+    /// The lowest [`Device::format_version`] among the active devices (ADR
+    /// 0057 §5): stage B needs [`DEVICE_FORMAT_V2`]. Absent from a server
+    /// that does not track formats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_format_version: Option<u32>,
+}
+
+/// `PUT /v1/devices/current/format`: the coarse format version the calling
+/// device reads (ADR 0057 §5), from [`DEVICE_FORMAT_V1`] to
+/// [`MAX_DEVICE_FORMAT_VERSION`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceFormat {
+    /// For this build, [`DEVICE_FORMAT_VERSION`].
+    pub format_version: u32,
 }
 
 /// Where the server sends a device's push notifications (APNs).
@@ -475,6 +534,8 @@ mod tests {
                 device_id: DeviceId::generate(),
                 device_name: "iPhone".into(),
             }),
+            public_identity_v2: None,
+            public_identity_v2_signature: None,
         };
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(json["email"], "ana@example.com");

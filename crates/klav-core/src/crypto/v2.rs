@@ -261,6 +261,15 @@ impl PublicIdentityV2 {
         &self.ed25519
     }
 
+    /// Checks the X-Wing key the way every seal does before encapsulating
+    /// (spec §17.9): the ML-KEM half must pass FIPS 203's modulus check and
+    /// the X25519 half must not be a low-order point
+    /// ([`CryptoError::InvalidPublicKey`]). [`PublicIdentityV2::decode`]
+    /// does not, so a server can refuse a published identity up front.
+    pub fn check_xwing_key(&self) -> Result<(), CryptoError> {
+        suite::recipient_key(&self.xwing).map(drop)
+    }
+
     /// `SHA-256(tuple("klav/v2/identity/fingerprint", xwing_pk(1216),
     /// ed25519_pk(32)))`.
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -577,6 +586,15 @@ mod tests {
             verify_identity_v2(keys.public(), &subject, v2.public(), &sig),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_published_identitys_xwing_key_is_checked() {
+        let keys = IdentityKeyPair::generate();
+        assert_eq!(keys.v2().public().check_xwing_key(), Ok(()));
+        // Filler of the right length whose 12-bit coefficients pass 3329.
+        let filler = PublicIdentityV2::new(xwing(0xff), *keys.public().ed25519()).expect("v2");
+        assert_eq!(filler.check_xwing_key(), Err(CryptoError::InvalidPublicKey));
     }
 
     #[test]

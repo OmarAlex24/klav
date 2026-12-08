@@ -1,4 +1,5 @@
-//! The account: `GET /v1/account`, and deleting it (ADR 0037).
+//! The account: `GET /v1/account`, its v2 identity (ADR 0057 stage A),
+//! and deleting it (ADR 0037).
 //!
 //! Deleting takes the master password again, through a full OPAQUE
 //! exchange inside the person's session: `start` answers KE2 for the
@@ -14,9 +15,10 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use klav_core::crypto::opaque;
+use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
+use klav_core::crypto::{opaque, v2};
 use klav_core::ids::AccountId;
 use klav_proto::Blob;
 use klav_proto::agent::{
@@ -25,7 +27,7 @@ use klav_proto::agent::{
 };
 use klav_proto::auth::{
     AccountDeleteFinishRequest, AccountDeleteStartRequest, AccountDeleteStartResponse,
-    AccountDeletion, AccountInfo,
+    AccountDeletion, AccountInfo, PublishIdentityV2,
 };
 use sqlx::Row;
 
@@ -42,6 +44,7 @@ use crate::state::AppState;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/account", get(account))
+        .route("/v1/account/identity-v2", put(publish_identity_v2))
         .route("/v1/account/delete/start", post(delete_start))
         .route("/v1/account/delete/finish", post(delete_finish))
         .route("/v1/account/delete/cancel", post(delete_cancel))
@@ -293,10 +296,97 @@ async fn account(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Ac
     .bind(auth.account_id.to_string())
     .fetch_one(pool)
     .await?;
+    let identity = identity_v2(&state, auth.account_id).await?;
     Ok(Json(AccountInfo {
         keyset: keyset(&row)?,
         deletion: deletion::pending(pool, auth.account_id).await?,
+        public_identity_v2: identity.as_ref().map(|(v2, _)| v2.clone()),
+        public_identity_v2_signature: identity.map(|(_, sig)| sig),
     }))
+}
+
+/// The account's published v2 identity and its cross-signature, if any.
+pub(crate) async fn identity_v2(
+    state: &AppState,
+    account: AccountId,
+) -> ApiResult<Option<(Blob, Blob)>> {
+    let row = sqlx::query(
+        "SELECT public_identity_v2, public_identity_v2_signature FROM accounts WHERE id = $1",
+    )
+    .bind(account.to_string())
+    .fetch_one(&state.db().pool)
+    .await?;
+    let identity: Option<Vec<u8>> = row.try_get("public_identity_v2")?;
+    let signature: Option<Vec<u8>> = row.try_get("public_identity_v2_signature")?;
+    Ok(identity
+        .zip(signature)
+        .map(|(v2, sig)| (Blob::new(v2), Blob::new(sig))))
+}
+
+/// `PUT /v1/account/identity-v2` (ADR 0057 §3.3–§3.4, stage A): a device
+/// publishes the account's v2 identity. It must decode (1250 bytes,
+/// `0x02 ‖ 0x05`, the account's own Ed25519 key), carry a usable X-Wing key,
+/// and its cross-signature must verify with the stored v1 identity and the
+/// account ID as the subject; otherwise `400`. Every device derives the
+/// same identity, so publishing it again is a no-op, and a different one,
+/// with one already stored, is `409`: the account identity never changes.
+/// Clients still verify what they read against the v1 identity they hold.
+async fn publish_identity_v2(
+    State(state): State<AppState>,
+    auth: Auth,
+    ApiJson(req): ApiJson<PublishIdentityV2>,
+) -> ApiResult<StatusCode> {
+    let identity = v2::PublicIdentityV2::decode(req.public_identity_v2.as_bytes())
+        .map_err(|e| ApiError::bad_request(format!("public_identity_v2: {e}")))?;
+    identity
+        .check_xwing_key()
+        .map_err(|_| ApiError::bad_request("public_identity_v2: unusable X-Wing key"))?;
+    let signature: [u8; SIGNATURE_LEN] = req
+        .signature
+        .as_bytes()
+        .try_into()
+        .map_err(|_| ApiError::bad_request("signature: expected 64 bytes"))?;
+    let v1 = super::agents::account_identity(&state, auth.account_id).await?;
+    v2::verify_identity_v2(
+        &v1,
+        auth.account_id.as_bytes(),
+        &identity,
+        &Signature::from_bytes(signature),
+    )
+    .map_err(|_| ApiError::bad_request("signature does not verify with the account identity"))?;
+    let same = |stored: &Option<(Blob, Blob)>| {
+        stored.as_ref().is_some_and(|(v2, sig)| {
+            v2.as_bytes() == req.public_identity_v2.as_bytes()
+                && sig.as_bytes() == req.signature.as_bytes()
+        })
+    };
+    let stored = identity_v2(&state, auth.account_id).await?;
+    if same(&stored) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if stored.is_some() {
+        return Err(ApiError::conflict(
+            "the account already has another v2 identity",
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE accounts SET public_identity_v2 = $1, public_identity_v2_signature = $2, \
+         updated_at = $3 WHERE id = $4 AND public_identity_v2 IS NULL",
+    )
+    .bind(req.public_identity_v2.as_bytes().to_vec())
+    .bind(req.signature.as_bytes().to_vec())
+    .bind(now_ms())
+    .bind(auth.account_id.to_string())
+    .execute(&state.db().pool)
+    .await?;
+    if updated.rows_affected() != 1 && !same(&identity_v2(&state, auth.account_id).await?) {
+        // Another device published meanwhile: the same bytes are fine.
+        return Err(ApiError::conflict(
+            "the account already has another v2 identity",
+        ));
+    }
+    tracing::info!(account = %auth.account_id, "v2 identity published");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The first half of the reauthentication: KE2 for the session's account.

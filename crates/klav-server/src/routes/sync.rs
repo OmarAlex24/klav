@@ -67,11 +67,14 @@ async fn sync_state(State(state): State<AppState>, auth: Auth) -> ApiResult<Json
     // The last heartbeat of each active proxy, as signed (ADR 0036 E3.3).
     let sandbox_state =
         crate::routes::sandboxes::heartbeats(&state.db().pool, auth.account_id).await?;
+    // Where the account stands on ADR 0057's formats (stage A).
+    let formats = Some(crate::routes::devices::account_formats(&state, &auth).await?);
     Ok(Json(SyncState {
         vaults,
         agent_pauses,
         deletion,
         sandbox_state,
+        formats,
     }))
 }
 

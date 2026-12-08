@@ -130,6 +130,8 @@ After the package arrives, the new device shows the account email and server it 
 
 `klav device ls` lists your devices, and so do Settings › Devices on the iPhone and Settings › Account on the Mac. A device added this way is marked "added with a code from" the device that approved it.
 
+In the CLI, the KLAV column says whether each device runs a Klav that reads the post-quantum formats ("up to date") or still needs an update ("needs update"). Every device keeps opening your vaults either way; update the ones that need it before the post-quantum cutover, which you start yourself once it ships.
+
 ## Removing a device
 
 `klav device ls` lists the devices of your account. To stop using Klav on a device, sign out on it: `klav logout` closes its session on the server and deletes its copy of the account. Your account stays on the server.
