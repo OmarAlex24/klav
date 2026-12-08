@@ -92,9 +92,13 @@ const CLASSICAL_WARNING_EVERY: Duration = Duration::from_secs(600);
 /// The channel's key-exchange policy from `--channel-require-hybrid`
 /// (`flag`) and [`REQUIRE_HYBRID_ENV`]: either one requires the hybrid
 /// group. Unset, `0` or `false` leaves the default (prefer it); anything
-/// else but `1` or `true` is refused rather than guessed.
+/// else but `1` or `true` is refused rather than guessed. Like the flag,
+/// which needs `--channel`, the variable is refused when it requires the
+/// group of a proxy that serves no channel (`channel` false): a setting
+/// that silently does nothing would look like protection.
 pub fn kx_policy(
     flag: bool,
+    channel: bool,
     lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<ChannelKxPolicy, String> {
     let from_env = match lookup(REQUIRE_HYBRID_ENV) {
@@ -109,11 +113,15 @@ pub fn kx_policy(
             }
         },
     };
-    Ok(if flag || from_env {
-        ChannelKxPolicy::RequireHybrid
-    } else {
-        ChannelKxPolicy::PreferHybrid
-    })
+    if !(flag || from_env) {
+        return Ok(ChannelKxPolicy::PreferHybrid);
+    }
+    if !channel {
+        return Err(format!(
+            "{REQUIRE_HYBRID_ENV}=1 (or --channel-require-hybrid) requires the hybrid key exchange on the sandbox channel, and this proxy serves none: add --channel HOST:PORT, or unset it"
+        ));
+    }
+    Ok(ChannelKxPolicy::RequireHybrid)
 }
 
 /// The policy in the words of the logs.
@@ -1162,14 +1170,22 @@ mod kx_tests {
             (true, Some("0"), RequireHybrid),
         ] {
             assert_eq!(
-                kx_policy(flag, env(value)),
+                kx_policy(flag, true, env(value)),
                 Ok(expected),
                 "{flag} {value:?}"
             );
         }
         for value in ["", "yes", "on", "TRUE", "2"] {
-            let e = kx_policy(false, env(Some(value))).expect_err(value);
+            let e = kx_policy(false, true, env(Some(value))).expect_err(value);
             assert!(e.contains(REQUIRE_HYBRID_ENV), "{e}");
+        }
+        // Without a channel: preferring is the default anyway, and
+        // requiring is refused, as the flag is.
+        assert_eq!(kx_policy(false, false, env(None)), Ok(PreferHybrid));
+        assert_eq!(kx_policy(false, false, env(Some("0"))), Ok(PreferHybrid));
+        for (flag, value) in [(false, Some("1")), (true, None)] {
+            let e = kx_policy(flag, false, env(value)).expect_err("no channel");
+            assert!(e.contains("--channel HOST:PORT"), "{e}");
         }
     }
 

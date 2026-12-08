@@ -1633,7 +1633,10 @@ In all of them:
   `KLAV_PROXY_CHANNEL_REQUIRE_HYBRID=1`) accepts only `X25519MLKEM768`: every
   released `klav-forward` supports it and gets it through one extra round trip
   (a HelloRetryRequest), and a peer without it fails the handshake. It is off
-  by default during the compatibility window.
+  by default during the compatibility window. Both the option and the
+  variable need `--channel`: without it the proxy refuses to start rather
+  than ignore them. `klav-forward` has no such setting; it always prefers
+  the group.
   Calls over the channel go through the same browser check as local calls
   (`Origin`, `Sec-Fetch-Site` and a `Host` of `127.0.0.1` or `localhost`, with
   any port): the proxy enforces it, not `klav-forward`, which only forwards
