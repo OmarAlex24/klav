@@ -379,6 +379,7 @@ final class BridgeTests: XCTestCase {
         await adding.value
         XCTAssertNil(model.localBridgeProblem)
         XCTAssertEqual(engine.bridgeCalls, ["sign asked", "change auth-none"])
+        model.localBridge = LocalBridgeState(status: status)
         guard case .ready(let after) = await model.checkLocalService(LocalServiceDraft(.llm)) else {
             return XCTFail("the grant takes the next change")
         }
