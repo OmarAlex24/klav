@@ -69,13 +69,52 @@ pub(crate) enum KeyTrust {
     Wrapped(u32),
 }
 
+/// Why a vault key is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyRefusal {
+    /// It goes back from what this device already trusted: an owner wrap
+    /// of an older generation, or an HPKE share after an owner wrap (ADR
+    /// 0057 §2). The sync that brings it fails, as any rollback does (T7).
+    Rollback(String),
+    /// Anything else: another account's, unsigned, damaged or newer.
+    Refused(String),
+}
+
+impl std::fmt::Display for KeyRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rollback(why) | Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What [`VAULT_KEYS_FILE`] was when it was read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum FileState {
+    /// Read, or written since.
+    #[default]
+    Read,
+    /// There was none.
+    Missing,
+    /// It does not open or parse at this format: written again.
+    Damaged,
+    /// A later format: never written by this one.
+    Newer,
+}
+
 /// The newest `0x09` generation this device trusted per vault, as
-/// [`VAULT_KEYS_FILE`] keeps it.
+/// [`VAULT_KEYS_FILE`] keeps it, raised by the owner wraps that this
+/// device's sealed `cache.bin` holds ([`Generations::witness`]).
+///
+/// Only reads trust a generation here. When ADR 0057's layer 11 rotates
+/// vault keys, two devices could both write generation `g + 1` with
+/// different keys: the server must then compare and swap the generation,
+/// so the second writer is refused, because this floor only catches a
+/// generation going down.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Generations {
     trusted: BTreeMap<VaultId, u32>,
-    /// The file is of a later format: read as empty and never written.
-    newer: bool,
+    file: FileState,
     /// Why the file could not be used, for the vault list's warnings.
     pub(crate) warning: Option<String>,
 }
@@ -110,8 +149,8 @@ impl Generations {
 
     /// Reads [`VAULT_KEYS_FILE`] (its `v` first, so a later layout is
     /// never misread). When it cannot be used, [`Generations::warning`]
-    /// says so, and this device checks without its earlier generations, as
-    /// a new device would.
+    /// says so; [`Generations::witness`] then takes the floor from this
+    /// device's cache.
     pub(crate) fn load(home: &Home, key: &LocalKey, ctx: &LocalContext) -> Self {
         #[derive(Deserialize)]
         struct Format {
@@ -119,7 +158,12 @@ impl Generations {
         }
         let blob = match std::fs::read(home.file(VAULT_KEYS_FILE)) {
             Ok(blob) => blob,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Self {
+                    file: FileState::Missing,
+                    ..Self::default()
+                };
+            }
             Err(_) => return Self::damaged(),
         };
         let Ok(json) = open_local_data(key, ctx, PURPOSE_VAULT_KEYS, &blob) else {
@@ -128,11 +172,11 @@ impl Generations {
         match serde_json::from_slice::<Format>(&json) {
             Ok(f) if f.v > VAULT_KEYS_VERSION => {
                 return Self {
-                    newer: true,
+                    file: FileState::Newer,
                     warning: Some(format!(
                         "{VAULT_KEYS_FILE} is of a newer version of Klav (format {}): vault keys \
-                         were checked without this device's earlier generations, and the file is \
-                         left as it is. Update Klav",
+                         are checked against the owner-wrap generations in this device's cache \
+                         only, and the file is left as it is. Update Klav",
                         f.v
                     )),
                     ..Self::default()
@@ -156,12 +200,61 @@ impl Generations {
 
     fn damaged() -> Self {
         Self {
+            file: FileState::Damaged,
             warning: Some(format!(
-                "{VAULT_KEYS_FILE} cannot be read: vault keys were checked without this device's \
-                 earlier generations, which are written again"
+                "{VAULT_KEYS_FILE} cannot be read: vault keys are checked against the owner-wrap \
+                 generations in this device's cache only, and the file is written again with them"
             )),
             ..Self::default()
         }
+    }
+
+    /// At unlock, this device's sealed `cache.bin` is a second witness:
+    /// the owner wraps it holds that verify (`cached`, at generations not
+    /// below the file's) raise the floor and are written back. So a
+    /// [`VAULT_KEYS_FILE`] that is missing or damaged never resets the
+    /// floor of a vault the cache still holds, and a missing one while the
+    /// cache holds owner wraps gets its own warning.
+    pub(crate) fn witness(
+        &mut self,
+        cached: &[(VaultId, u32)],
+        home: &Home,
+        key: &LocalKey,
+        ctx: &LocalContext,
+    ) -> ClientResult<()> {
+        if cached.is_empty() {
+            return Ok(());
+        }
+        if self.file == FileState::Missing {
+            self.warning = Some(format!(
+                "{VAULT_KEYS_FILE} was missing while this device's cache held vaults with an \
+                 owner key wrap: their newest generations come from the cache and are written \
+                 again"
+            ));
+        }
+        self.raise(cached, home, key, ctx)
+    }
+
+    /// Merges what [`VAULT_KEYS_FILE`] holds now, read under the home's
+    /// lock: another process of this device (the CLI next to `klavd`) may
+    /// have raised a generation since this one read it. Never lowers
+    /// anything and never writes.
+    pub(crate) fn refresh(
+        &mut self,
+        home: &Home,
+        key: &LocalKey,
+        ctx: &LocalContext,
+    ) -> ClientResult<()> {
+        let stored = {
+            let _lock = home.lock()?;
+            Self::load(home, key, ctx)
+        };
+        if stored.file == FileState::Newer {
+            self.file = FileState::Newer;
+        }
+        let stored: Vec<(VaultId, u32)> = stored.trusted.into_iter().collect();
+        raise_into(&mut self.trusted, &stored);
+        Ok(())
     }
 
     /// Raises the generations of `seen` (never lowers one), here and in
@@ -175,13 +268,15 @@ impl Generations {
         key: &LocalKey,
         ctx: &LocalContext,
     ) -> ClientResult<()> {
-        if !raise_into(&mut self.trusted, seen) || self.newer {
+        let raised = raise_into(&mut self.trusted, seen);
+        let rewrite = matches!(self.file, FileState::Missing | FileState::Damaged);
+        if !(raised || rewrite && !self.trusted.is_empty()) || self.file == FileState::Newer {
             return Ok(());
         }
         let _lock = home.lock()?;
         let stored = Self::load(home, key, ctx);
-        if stored.newer {
-            self.newer = true;
+        if stored.file == FileState::Newer {
+            self.file = FileState::Newer;
             return Ok(());
         }
         let stored: Vec<(VaultId, u32)> = stored.trusted.into_iter().collect();
@@ -200,8 +295,9 @@ impl Generations {
         .map_err(|e| ClientError::Invalid(format!("vault key generations: {e}")))?;
         let blob = seal_local_data(key, ctx, PURPOSE_VAULT_KEYS, &json)?;
         crate::home::write_private(&home.file(VAULT_KEYS_FILE), &blob)?;
-        // Written again: whatever made it unreadable is gone.
-        self.warning = None;
+        // Written again. A warning stays for this session: the person
+        // should know the file was missing or damaged.
+        self.file = FileState::Read;
         Ok(())
     }
 }
@@ -220,7 +316,8 @@ fn raise_into(trusted: &mut BTreeMap<VaultId, u32>, seen: &[(VaultId, u32)]) -> 
 
 /// Checks the owner, the format and the signature of a vault's key, and
 /// for a `0x09` its generation against `generations`. `Err` is the reason
-/// to refuse the vault.
+/// to refuse the vault; a [`KeyRefusal::Rollback`] is also a reason to fail
+/// the sync that brought it.
 pub(crate) fn check(
     account: &PublicIdentity,
     account_id: AccountId,
@@ -228,12 +325,13 @@ pub(crate) fn check(
     vault: &Vault,
     marks: &Marks,
     generations: &Generations,
-) -> Result<KeyTrust, String> {
+) -> Result<KeyTrust, KeyRefusal> {
+    let refused = |why: String| Err(KeyRefusal::Refused(why));
     if vault.id != vault_id {
-        return Err(format!("the server answered for vault {}", vault.id));
+        return refused(format!("the server answered for vault {}", vault.id));
     }
     if vault.owner_account_id != account_id {
-        return Err(format!(
+        return refused(format!(
             "it belongs to account {}, not to this account",
             vault.owner_account_id
         ));
@@ -247,25 +345,40 @@ pub(crate) fn check(
         Ok((FORMAT_VERSION_V1, kind)) if kind == Kind::VaultKeyWrap as u8 => {
             check_wrap(account, &ctx, vault, pinned)
         }
-        Ok((FORMAT_VERSION_V1, kind)) if kind == Kind::SharedVaultKey as u8 => match pinned {
-            Some(generation) => Err(format!(
-                "its key went back to an HPKE share after this device trusted its owner wrap \
-                 at generation {generation}"
-            )),
-            None => check_shared(account, &ctx, vault, marks),
-        },
-        Ok((FORMAT_VERSION_V1, kind)) => Err(format!("its key is of kind {kind:#04x}")),
-        Ok((version, _)) => Err(ClientError::UnsupportedVersion(version).to_string()),
-        Err(_) => Err("its key is empty".to_owned()),
+        Ok((FORMAT_VERSION_V1, kind)) if kind == Kind::SharedVaultKey as u8 => {
+            if let Some(generation) = pinned {
+                return Err(KeyRefusal::Rollback(format!(
+                    "its key went back to an HPKE share after this device trusted its owner \
+                     wrap at generation {generation}"
+                )));
+            }
+            // Only an owner wrap has a generation: fail closed on a server
+            // whose answer does not hold together.
+            if vault.shared_key_generation.is_some() {
+                return refused(
+                    "its HPKE key comes with a generation, which only an owner key wrap has"
+                        .to_owned(),
+                );
+            }
+            check_shared(account, &ctx, vault, marks)
+        }
+        Ok((FORMAT_VERSION_V1, kind)) => refused(format!("its key is of kind {kind:#04x}")),
+        Ok((version, _)) => refused(
+            match klav_core::crypto::CryptoError::UnsupportedVersion(version).newer_format() {
+                Some(newer) => ClientError::UnsupportedVersion(newer).to_string(),
+                None => format!("its key is damaged (format version {version})"),
+            },
+        ),
+        Err(_) => refused("its key is empty".to_owned()),
     }
 }
 
 /// The 64 bytes of a listed signature.
-fn signature(blob: &Blob) -> Result<Signature, String> {
+fn signature(blob: &Blob) -> Result<Signature, KeyRefusal> {
     let bytes: [u8; SIGNATURE_LEN] = blob
         .as_bytes()
         .try_into()
-        .map_err(|_| "its key signature is not 64 bytes".to_owned())?;
+        .map_err(|_| KeyRefusal::Refused("its key signature is not 64 bytes".to_owned()))?;
     Ok(Signature::from_bytes(bytes))
 }
 
@@ -276,15 +389,18 @@ fn check_shared(
     ctx: &VaultContext,
     vault: &Vault,
     marks: &Marks,
-) -> Result<KeyTrust, String> {
+) -> Result<KeyTrust, KeyRefusal> {
+    let refused = |why: &str| Err(KeyRefusal::Refused(why.to_owned()));
     match &vault.shared_key_signature {
         Some(sig) => verify_vault_key(account, ctx, vault.shared_key.as_bytes(), &signature(sig)?)
-            .map(|()| KeyTrust::Signed)
-            .map_err(|_| "its key is not signed by this account".to_owned()),
+            .map_or_else(
+                |_| refused("its key is not signed by this account"),
+                |()| Ok(KeyTrust::Signed),
+            ),
         None if marks.signed_vaults.contains(&ctx.vault) => {
-            Err("its key was signed and now comes without a signature".to_owned())
+            refused("its key was signed and now comes without a signature")
         }
-        None if marks.vault_keys_signed => Err("its key is not signed by this account".to_owned()),
+        None if marks.vault_keys_signed => refused("its key is not signed by this account"),
         None => Ok(KeyTrust::Unsigned),
     }
 }
@@ -296,14 +412,15 @@ fn check_wrap(
     ctx: &VaultContext,
     vault: &Vault,
     pinned: Option<u32>,
-) -> Result<KeyTrust, String> {
+) -> Result<KeyTrust, KeyRefusal> {
+    let refused = |why: String| KeyRefusal::Refused(why);
     let generation = vault
         .shared_key_generation
-        .ok_or_else(|| "its key wrap comes without a generation".to_owned())?;
+        .ok_or_else(|| refused("its key wrap comes without a generation".to_owned()))?;
     let sig = vault
         .shared_key_signature
         .as_ref()
-        .ok_or_else(|| "its key wrap is not signed by this account".to_owned())?;
+        .ok_or_else(|| refused("its key wrap is not signed by this account".to_owned()))?;
     verify_owner_vault_key(
         account,
         ctx,
@@ -312,14 +429,45 @@ fn check_wrap(
         &signature(sig)?,
     )
     .map_err(|_| {
-        format!("its key wrap is not signed by this account at generation {generation}")
+        refused(format!(
+            "its key wrap is not signed by this account at generation {generation}"
+        ))
     })?;
     match pinned {
-        Some(newest) if generation < newest => Err(format!(
-            "its key wrap went back from generation {newest} to {generation}: refused as a rollback"
-        )),
+        Some(newest) if generation < newest => Err(KeyRefusal::Rollback(format!(
+            "its key wrap went back from generation {newest} to {generation}"
+        ))),
         _ => Ok(KeyTrust::Wrapped(generation)),
     }
+}
+
+/// The owner wraps among `cache`'s vault records that [`check`] trusts
+/// against `generations`, with their generations: what a sync raises the
+/// floor to, and the witness of the sealed cache at unlock.
+pub(crate) fn wrapped_in(
+    account: &PublicIdentity,
+    account_id: AccountId,
+    cache: &crate::state::Cache,
+    generations: &Generations,
+) -> Vec<(VaultId, u32)> {
+    cache
+        .vaults
+        .iter()
+        .filter_map(|(vault_id, cached)| {
+            let vault = cached.vault.as_ref()?;
+            match check(
+                account,
+                account_id,
+                *vault_id,
+                vault,
+                &cache.marks,
+                generations,
+            ) {
+                Ok(KeyTrust::Wrapped(generation)) => Some((*vault_id, generation)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Opens the vault key [`check`] trusted, with the format it names: the
@@ -604,7 +752,11 @@ mod tests {
         let key = VaultKey::generate();
         let none = Generations::default();
         let marks = Marks::default();
-        let refused = |v: &Vault| check(me.public(), account, id, v, &marks, &none).unwrap_err();
+        // Refused, and never as a rollback: none of these is one.
+        let refused = |v: &Vault| match check(me.public(), account, id, v, &marks, &none) {
+            Err(KeyRefusal::Refused(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        };
 
         let good = wrapped(&me, &me, account, id, &key, 2, 2);
         // Unsigned, even before the signing pass.
@@ -667,10 +819,22 @@ mod tests {
         let check_at = |v: &Vault| check(me.public(), account, id, v, &marks, &trusted);
         assert_eq!(check_at(&at(1)), Ok(KeyTrust::Wrapped(1)));
         assert_eq!(check_at(&at(2)), Ok(KeyTrust::Wrapped(2)));
-        let back = check_at(&at(0)).unwrap_err();
+        let Err(KeyRefusal::Rollback(back)) = check_at(&at(0)) else {
+            panic!("not a rollback");
+        };
         assert!(back.contains("from generation 1 to 0"), "{back}");
-        let shared = check_at(&vault(&me, account, id, true)).unwrap_err();
+        let Err(KeyRefusal::Rollback(shared)) = check_at(&vault(&me, account, id, true)) else {
+            panic!("not a rollback");
+        };
         assert!(shared.contains("went back to an HPKE share"), "{shared}");
+        // An HPKE key with a generation (only owner wraps have one), even
+        // before any pin: inconsistent, refused.
+        let mut tagged = vault(&me, account, id, true);
+        tagged.shared_key_generation = Some(0);
+        assert!(matches!(
+            check(me.public(), account, id, &tagged, &marks, &Generations::default()),
+            Err(KeyRefusal::Refused(why)) if why.contains("only an owner key wrap has")
+        ));
         // Another vault's pin says nothing about this one.
         assert_eq!(
             check(
@@ -702,8 +866,86 @@ mod tests {
             &Marks::default(),
             &Generations::default(),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(why.contains("Update Klav on this device"), "{why}");
+        // A zeroed version byte is damage, not a newer Klav.
+        let mut bytes = v.shared_key.as_bytes().to_vec();
+        bytes[0] = 0x00;
+        v.shared_key = Blob::new(bytes);
+        let why = check(
+            me.public(),
+            account,
+            id,
+            &v,
+            &Marks::default(),
+            &Generations::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(why.contains("damaged"), "{why}");
+        assert!(!why.contains("Update Klav"), "{why}");
+    }
+
+    /// 163-1: the sealed cache is a second witness. A `vault-keys.bin`
+    /// that is missing or damaged at unlock takes the floor from the cache
+    /// and is written again, with a warning; one that another process
+    /// raised is merged by `refresh`.
+    #[test]
+    fn the_cache_witnesses_a_missing_or_damaged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().to_path_buf());
+        let key = LocalKey::generate();
+        let ctx = LocalContext {
+            account: AccountId::generate(),
+            device: klav_core::ids::DeviceId::generate(),
+        };
+        let (a, b) = (VaultId::generate(), VaultId::generate());
+
+        // Missing, and the cache holds nothing wrapped: nothing to say.
+        let mut quiet = Generations::load(&home, &key, &ctx);
+        quiet.witness(&[], &home, &key, &ctx).unwrap();
+        assert_eq!(quiet.warning, None);
+        assert!(!home.file(VAULT_KEYS_FILE).exists());
+
+        // Missing while the cache holds an owner wrap: warned, raised,
+        // written.
+        let mut missing = Generations::load(&home, &key, &ctx);
+        missing.witness(&[(a, 4)], &home, &key, &ctx).unwrap();
+        assert_eq!(missing.get(a), Some(4));
+        assert!(missing.warning.as_deref().unwrap().contains("was missing"));
+        assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(4));
+
+        // Damaged: the cache's floor is kept and written back.
+        std::fs::write(home.file(VAULT_KEYS_FILE), [0u8; 40]).unwrap();
+        let mut damaged = Generations::load(&home, &key, &ctx);
+        assert_eq!(damaged.get(a), None);
+        damaged.witness(&[(a, 4)], &home, &key, &ctx).unwrap();
+        assert_eq!(damaged.get(a), Some(4));
+        assert!(
+            damaged
+                .warning
+                .as_deref()
+                .unwrap()
+                .contains("cannot be read")
+        );
+        assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(4));
+
+        // The witness never lowers what the file holds.
+        let mut read = Generations::load(&home, &key, &ctx);
+        read.witness(&[(a, 1)], &home, &key, &ctx).unwrap();
+        assert_eq!(read.get(a), Some(4));
+        assert_eq!(read.warning, None);
+
+        // Another process raises `b`; refresh merges it, never lowers `a`.
+        let mut other = Generations::load(&home, &key, &ctx);
+        other.raise(&[(b, 7)], &home, &key, &ctx).unwrap();
+        let mut long_lived = Generations::default();
+        long_lived.pin_for_tests(a, 9);
+        long_lived.refresh(&home, &key, &ctx).unwrap();
+        assert_eq!((long_lived.get(a), long_lived.get(b)), (Some(9), Some(7)));
+        // Refresh writes nothing: the file still says 4 for `a`.
+        assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(4));
     }
 
     #[test]
@@ -717,7 +959,10 @@ mod tests {
         };
         let (a, b) = (VaultId::generate(), VaultId::generate());
         let mut generations = Generations::load(&home, &key, &ctx);
-        assert_eq!(generations, Generations::default());
+        assert_eq!(
+            (generations.get(a), generations.warning.clone()),
+            (None, None)
+        );
         generations
             .raise(&[(a, 2), (b, 0)], &home, &key, &ctx)
             .unwrap();
@@ -747,8 +992,10 @@ mod tests {
                 .contains("cannot be read")
         );
         damaged.raise(&[(a, 3)], &home, &key, &ctx).unwrap();
-        assert_eq!(damaged.warning, None);
+        // Written again; the warning stays for this session.
+        assert!(damaged.warning.is_some());
         assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(3));
+        assert_eq!(Generations::load(&home, &key, &ctx).warning, None);
         // A later format: read as none and never written.
         let later = seal_local_data(&key, &ctx, PURPOSE_VAULT_KEYS, br#"{"v":2}"#).unwrap();
         std::fs::write(home.file(VAULT_KEYS_FILE), &later).unwrap();

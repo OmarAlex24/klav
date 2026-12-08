@@ -515,7 +515,8 @@ vault_id)`.
 §2) es la generación de un `shared_key` que sea la envoltura simétrica del
 dueño (`kind = 0x09`, §5.3 de la especificación), la que atan su AAD y su
 firma. Ningún servidor lo manda todavía, ni guarda un `0x09`: llega con la
-etapa A (capa 06). Los clientes ya lo leen, y no usan un `0x09` sin él.
+etapa A (capa 06). Los clientes ya lo leen: no usan un `0x09` sin él, y rechazan un
+`0x20` que lo traiga.
 
 `shared_key_signature` es la firma Ed25519 de la cuenta dueña sobre
 `shared_key` (64 bytes, etiqueta `klav/v1/sig/vault-key`, §8.3 de la
