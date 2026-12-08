@@ -841,6 +841,8 @@ export type Request =
    */
   | { op: "unlock"; password?: string; passkey_flow?: boolean; shown?: PasskeyUv }
   | { op: "lock" }
+  /** The person's own input in the popup or a page: puts off klavd's idle lock (T31), nothing else. */
+  | { op: "activity" }
   | { op: "sync" }
   | { op: "vaults" }
   | { op: "projects"; vault?: string }

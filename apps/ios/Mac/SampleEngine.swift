@@ -522,6 +522,13 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func lock() throws { mutex.lock(); unlocked = false; windowUntil = .distantPast; mutex.unlock() }
 
+    /// How many times the app said the person is using it, as klavd would
+    /// count them: only while unlocked.
+    var activityNotes: Int { mutex.lock(); defer { mutex.unlock() }; return activityCount }
+    private var activityCount = 0
+
+    func noteActivity() throws { try locked { activityCount += 1 } }
+
     // MARK: Presence (ADR 0041)
 
     func presenceWindow() throws -> PresenceSetting {

@@ -566,6 +566,61 @@ fn an_older_klavd_refuses_hold_and_the_long_connection_goes_on() {
     );
 }
 
+/// `note_activity` (T31) goes on a short connection of its own, never the
+/// held one, which keeps only what the values sent.
+#[test]
+fn activity_goes_on_a_connection_of_its_own() {
+    let klavd = Scripted::start(|_, e| match op(e) {
+        "hold" => ok(json!({ "declared": true, "held": false })),
+        "status" => status(true, Some(the_ask())),
+        "view" => view(SECRET),
+        "activity" => ok(json!({})),
+        _ => error("internal", "unexpected"),
+    });
+    let engine = DaemonEngine::new(klavd.home.clone()).expect("engine");
+    assert_eq!(
+        engine
+            .field_value(ITEM.into(), "password".into())
+            .expect("value"),
+        SECRET
+    );
+    engine.note_activity().expect("activity");
+
+    let log = klavd.log();
+    let on = |what: &str| {
+        log.iter()
+            .find(|(_, e)| op(e) == what)
+            .map(|(c, _)| *c)
+            .unwrap_or_else(|| panic!("{what} not sent"))
+    };
+    let long = on("hold");
+    let activity = on("activity");
+    assert_ne!(activity, long);
+    assert_eq!(klavd.ops_on(activity), ["activity"]);
+    assert_eq!(klavd.ops_on(long), ["hold", "view"]);
+}
+
+/// Locked, `note_activity` says so; a `klavd` older than `activity`
+/// refuses it as malformed, and the app hears nothing of it.
+#[test]
+fn activity_while_locked_is_locked_and_an_older_klavd_is_no_error() {
+    let klavd = Scripted::start(|_, e| match op(e) {
+        "activity" => error("locked", "klavd is locked: run `klav unlock`"),
+        _ => error("internal", "unexpected"),
+    });
+    let engine = DaemonEngine::new(klavd.home.clone()).expect("engine");
+    assert!(matches!(engine.note_activity(), Err(KlavError::Locked)));
+
+    let older = Scripted::start(|_, e| match op(e) {
+        "activity" => Some(
+            json!({ "id": 0, "error": { "code": "bad_request", "message": "malformed request" } }),
+        ),
+        _ => error("internal", "unexpected"),
+    });
+    let engine = DaemonEngine::new(older.home.clone()).expect("engine");
+    engine.note_activity().expect("an older klavd");
+}
+
 #[test]
 fn the_password_goes_only_where_it_was_asked_for() {
     let klavd = Scripted::start(|conn, e| match op(e) {

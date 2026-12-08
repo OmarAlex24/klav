@@ -65,7 +65,9 @@ export type PageMessage =
   /** In the field menu, while the page waits for a passkey (conditional mediation): sign in with `item`'s. */
   | { type: "menu_passkey"; menuId: string; item: string }
   /** In the field menu: the browser's own passkeys instead. */
-  | { type: "menu_passkey_browser"; menuId: string };
+  | { type: "menu_passkey_browser"; menuId: string }
+  /** The person pressed a key, clicked, typed or scrolled in the popup (`background/activity.ts`). */
+  | { type: "activity" };
 
 /** Messages from content scripts (inside web pages) to the background. */
 export type ContentMessage =
@@ -115,7 +117,9 @@ export type ContentMessage =
    */
   | { type: "passkey_request"; call: PasskeyCall; same_origin_as_top: boolean }
   /** The page aborted the call (`AbortSignal`). */
-  | { type: "passkey_cancel"; id: string };
+  | { type: "passkey_cancel"; id: string }
+  /** The person pressed a key or clicked in this frame (an `isTrusted` event; `background/activity.ts`). */
+  | { type: "activity" };
 
 /** The steps after the first one of a sign-in in several steps. */
 export type StepRole = "password" | "otp";

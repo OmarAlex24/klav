@@ -853,6 +853,18 @@ impl DaemonEngine {
         Ok(())
     }
 
+    /// The person is using the app right now: puts off `klavd`'s idle lock
+    /// (`activity`, T31) and does nothing else. Call it only after the
+    /// person's own input in one of the app's windows, at most once a
+    /// minute, never from a timer or a poll. On a short connection of its
+    /// own, never the held one. `Locked` while locked: it never unlocks.
+    /// An older `klavd`, which doesn't know `activity`, answers it as
+    /// malformed: that is `Ok` here, and its idle lock runs as before.
+    pub fn note_activity(&self) -> KlavResult<()> {
+        self.call_new::<serde::de::IgnoredAny>(Request::Activity)?;
+        Ok(())
+    }
+
     /// Stops `klavd` (after an update, ADR 0027 §4.1: the LaunchAgent then
     /// starts the new one). The long connection goes first.
     pub fn shutdown(&self) -> KlavResult<()> {

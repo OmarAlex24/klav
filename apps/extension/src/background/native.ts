@@ -49,6 +49,9 @@ interface Pending {
 /** A line from klavd that is not a response: an event (agents layer). */
 export type EventHandler = (event: Record<string, unknown>) => void;
 
+/** What klavd answered to a request of operation `op`: its `ok` value, or the error. Only the `op`: never a request's values. */
+export type AnswerHandler = (op: Request["op"], answer: { ok: unknown } | { error: DaemonError }) => void;
+
 /**
  * One long-lived native messaging port to `klav-native-host`. The port is
  * opened on the first call and again after it closes; while it is open,
@@ -60,9 +63,15 @@ export class NativeBridge {
   private readonly pending = new Map<number, Pending>();
   private readonly eventHandlers: EventHandler[] = [];
   private readonly disconnectHandlers: ((error: DaemonError) => void)[] = [];
+  private readonly answerHandlers: AnswerHandler[] = [];
 
   onEvent(handler: EventHandler): void {
     this.eventHandlers.push(handler);
+  }
+
+  /** Called with every answer to `call`, whoever made it (what klavd says about itself). */
+  onAnswer(handler: AnswerHandler): void {
+    this.answerHandlers.push(handler);
   }
 
   /** Called when the port closes (klavd or the host went away). */
@@ -113,7 +122,7 @@ export class NativeBridge {
   call<T>(request: Request): Promise<T> {
     const port = this.connect();
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
+    const answer = new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new DaemonError("timeout", "klavd did not answer in time"));
@@ -127,6 +136,18 @@ export class NativeBridge {
         reject(new DaemonError("disconnected", "the connection to klavd closed"));
       }
     });
+    if (this.answerHandlers.length > 0) {
+      const { op } = request;
+      answer.then(
+        (ok) => {
+          for (const handler of this.answerHandlers) handler(op, { ok });
+        },
+        (error: unknown) => {
+          if (error instanceof DaemonError) for (const handler of this.answerHandlers) handler(op, { error });
+        },
+      );
+    }
+    return answer;
   }
 
   /** Sends a line that expects no answer of its own (event replies). */

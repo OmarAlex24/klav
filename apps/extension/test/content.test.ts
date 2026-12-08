@@ -114,6 +114,16 @@ describe("saving", () => {
   });
 });
 
+describe("the person's own input (T31)", () => {
+  it("reports no input a page's own script makes", () => {
+    const before = sent.length;
+    byId("u").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    byId("u").dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    byId("go").click();
+    expect(sent.slice(before).filter((m) => m.type === "activity")).toEqual([]);
+  });
+});
+
 describe("binding fills to this document", () => {
   it("fills from the popup only into the document it was told about", () => {
     byId("u").value = "";

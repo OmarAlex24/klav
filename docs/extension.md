@@ -153,6 +153,7 @@ The *host* only lets these `klavd` operations through; the others answer
 | `op` | What for |
 |---|---|
 | `status`, `unlock`, `lock`, `sync` | State and unlocking (Touch ID, or `password`) |
+| `activity` | The person's own input in the *popup* or a page puts off `klavd`'s idle lock (T31, "The idle lock" below). It hands out nothing and never unlocks |
 | `vaults`, `projects`, `list`, `view` | *Popup*: search and view items |
 | `suggest` | What to offer on a page (metadata only): `logins` in `relation` order and, separately, `parent` with its `site` (§4), and `codes`, the codes on their own that name the page's domain (§7, "Codes") |
 | `autofill` | An item's values for a page; `klavd` checks the site. A `parent` login only with `chosen: true` (§4). A standalone code with confirmed URLs follows the login rule; without them, its title or issuer must name the page unless the person explicitly picks it there |
@@ -199,6 +200,36 @@ from the menu, the bar or the search (Touch ID or the password, which
 is typed on the extension's page, not the site's). Filling,
 saving and the rest go through their own messages that the *background*
 checks (`menu_fill`, `save_do`…), not through `daemon`.
+
+### The idle lock
+
+`klavd` locks after 15 minutes without use ([klavd.md](klavd.md) §2,
+T31). While the person uses the browser, the extension keeps it open
+with `activity`, which counts as use and does nothing else:
+
+- **What counts:** a key, a click, typing or the wheel in the *popup*
+  (`pointerdown`, `keydown`, `input`, `wheel`; not `scroll`, which also
+  fires when the popup's own code scrolls), and a key or a click in a
+  page (`pointerdown`, `keydown`), heard by the *content script*'s
+  listeners that already tell the person's own submits. Only events the
+  browser marks `isTrusted` count: a page's own script can't make them.
+  Each page tells the *background* (an `activity` message) at most once
+  every 10 s (`shared/activity.ts`).
+- **What the *background* sends** (`background/activity.ts`): one
+  `activity` a minute at most, for every page and the *popup* together,
+  and only while it knows `klavd` is unlocked: from the last `status`,
+  `unlock`, `lock` or `activity` answer it saw, whoever asked, or, when it
+  doesn't know (just started, or the port closed), from a `status` of its
+  own, one a minute at most too. A `locked` answer stops it until `klavd`
+  says it is unlocked again.
+- **What never counts:** nothing runs on a timer. A tab nobody touches, a
+  page that reloads itself or a video that plays sends nothing. No new
+  permission was needed (§9).
+
+A page whose process is compromised can send the *content script*'s
+`activity` message without the person and keep an unlocked `klavd` from
+locking while it stays open; it can't unlock it or get anything else
+(residual risk 146). Sleep and the screen lock still lock at once.
 
 ## 4. Site matching (anti-*phishing*)
 
@@ -1348,7 +1379,9 @@ policy in [privacidad.md](privacidad.md).
   each kind, the errors on their field and that the values are cleared). Since layer 09, also the *content
   script* and the *background* with a fake `chrome`: visible fields,
   the person's submits, fills bound to the document, covered frames,
-  operations per page and saving per tab and site.
+  operations per page and saving per tab and site. The idle lock's
+  `activity` (`activity.test.ts`): at most one a minute, none while
+  locked, none without a trusted event.
 - **Rust** (`cargo test --workspace`): the native *host* (message framing,
   allowed IDs, list of operations) and `klavd`'s event channel
   with a simulated extension.
@@ -1367,7 +1400,8 @@ policy in [privacidad.md](privacidad.md).
   (`presencia.spec.ts`: a `klavd` with Touch ID off, the master
   password in Klav's frame, and a second browser connection where
   neither, one or both report focus, also changing right before the
-  fill). Each run uses its own temporary
+  fill), and the idle lock (`activity.spec.ts`: a click in a page puts it
+  off in `klavd`, the page's own events don't). Each run uses its own temporary
   directory, deleted when it ends, also if it fails. Each
   `*.spec.ts` file brings up its own stack (server on a free port, `KLAV_HOME`,
   Chromium profile and the *host*'s manifest), so in CI four

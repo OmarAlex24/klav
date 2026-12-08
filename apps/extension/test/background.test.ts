@@ -14,6 +14,7 @@ let daemon: Handler = () => null;
 vi.mock("../src/background/native", () => ({
   NativeBridge: class {
     onEvent(): void {}
+    onAnswer(): void {}
     onDisconnect(): void {}
     call(request: Request): Promise<unknown> {
       calls.push(request);
@@ -171,6 +172,46 @@ describe("what each page may ask klavd", () => {
     await value({ type: "daemon", request: { op: "unlock", passkey_flow: true } }, page("popup.html"));
     expect(calls.map(flow)).toEqual([true, false, false]);
     expect(calls[0]).toMatchObject({ op: "unlock", password: "pw" });
+  });
+});
+
+describe("the person's own input (T31)", () => {
+  it("puts off klavd's idle lock at most once a minute, only while it is unlocked", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    try {
+      let open = false;
+      daemon = (r) => {
+        if (r.op === "status") return { ...unlocked, unlocked: open };
+        if (r.op === "activity") {
+          if (!open) throw new DaemonError("locked", "klavd is locked");
+          return {};
+        }
+        return null;
+      };
+      // Locked: it asks once, and sends nothing.
+      expect(await value({ type: "activity" }, content(3))).toBeNull();
+      await flush();
+      expect(await value({ type: "activity" }, page("popup.html"))).toBeNull();
+      await flush();
+      expect(calls.map((c) => c.op)).toEqual(["status"]);
+      // Unlocked: one `activity` for any number of reports in a minute.
+      open = true;
+      now += 61_000;
+      for (let i = 0; i < 5; i++) {
+        await value({ type: "activity" }, content(3));
+        await value({ type: "activity" }, page("popup.html"));
+        await flush();
+      }
+      expect(calls.map((c) => c.op)).toEqual(["status", "status", "activity"]);
+      now += 61_000;
+      await value({ type: "activity" }, page("popup.html"));
+      await flush();
+      expect(calls.map((c) => c.op)).toEqual(["status", "status", "activity", "activity"]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

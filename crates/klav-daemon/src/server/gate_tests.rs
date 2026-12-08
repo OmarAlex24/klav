@@ -627,6 +627,59 @@ async fn another_key_is_told_already_unlocked_and_gets_no_window() {
     assert_eq!(fake.asked(), 0);
 }
 
+/// `activity` (T31) only puts off the idle lock. Locked, it answers
+/// `locked` and unlocks nothing; unlocked, it moves the clock that
+/// `locks_in_secs` reads, which polling doesn't, and it opens no presence
+/// window on its key.
+#[tokio::test(flavor = "multi_thread")]
+async fn activity_puts_off_the_idle_lock_and_opens_no_window() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(false);
+    let _klavd = daemon(&home, &fake, &[session(40)], false).await;
+    let a = conn(&home).await;
+    let locks_in = |s: DaemonStatus| s.locks_in_secs;
+
+    assert_eq!(code(&a, Request::Activity).await, ErrorCode::Locked);
+    let s: DaemonStatus = call(&a, Request::Status).await.expect("status");
+    assert!(!s.unlocked && s.locks_in_secs.is_none());
+
+    // The first unlock since klavd started opens no window (Omar's
+    // decision A of 2026-11-19).
+    unlock_shown(&a, PERSON).await.expect("unlock");
+    assert_eq!(code(&a, view(None)).await, ErrorCode::PresenceRequired);
+
+    // Polling moves nothing.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    call::<Value>(
+        &a,
+        Request::List {
+            filter: klav_client::ItemFilter::default(),
+        },
+    )
+    .await
+    .expect("list");
+    let before = locks_in(call(&a, Request::Status).await.expect("status")).expect("unlocked");
+    assert!(before <= 598, "{before} s left after polling");
+
+    let answer: Value = call(&a, Request::Activity).await.expect("activity");
+    assert_eq!(answer, serde_json::json!({}));
+    let after = locks_in(call(&a, Request::Status).await.expect("status")).expect("unlocked");
+    assert!(after > before, "{before} s → {after} s");
+
+    // Still no window on that key, and nothing asked.
+    assert_eq!(code(&a, view(None)).await, ErrorCode::PresenceRequired);
+    assert_eq!(fake.asked(), 0);
+
+    // Locked again: refused, and it unlocks nothing.
+    call::<DaemonStatus>(&a, Request::Lock).await.expect("lock");
+    assert_eq!(code(&a, Request::Activity).await, ErrorCode::Locked);
+    let s: DaemonStatus = call(&a, Request::Status).await.expect("status");
+    assert!(!s.unlocked);
+}
+
 /// The passkey window is per key (§2.5), through `passkey_create` and
 /// `passkey_get`.
 #[tokio::test(flavor = "multi_thread")]

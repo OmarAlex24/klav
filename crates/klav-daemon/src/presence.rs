@@ -159,6 +159,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::Status
         | Request::Unlock { .. }
         | Request::Lock
+        | Request::Activity
         | Request::Sync
         | Request::ResetCache
         | Request::Vaults

@@ -40,9 +40,18 @@ import { agentSites } from "./agentsites";
 import type { PasswordHistoryView } from "../shared/protocol";
 import type { TotpInfo } from "./newitem";
 import { unlockOpens } from "../shared/presence";
+import { inputReporter } from "../shared/activity";
 
 localizePage();
 const app = document.getElementById("app") as HTMLElement;
+// The person's own input here puts off klavd's idle lock (T31). The wheel,
+// not `scroll`, which also fires when the popup's own code scrolls.
+const reportInput = inputReporter(() => {
+  void ask({ type: "activity" } satisfies PageMessage).catch(() => undefined);
+});
+for (const type of ["pointerdown", "keydown", "input", "wheel"] as const) {
+  document.addEventListener(type, reportInput, { capture: true, passive: true });
+}
 const ticker = new CodeTicker();
 const isMac = navigator.platform.toLowerCase().includes("mac");
 const COPY_KEY = isMac ? "⌘C" : "Ctrl+C";
