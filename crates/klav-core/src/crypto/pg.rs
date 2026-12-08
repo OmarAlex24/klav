@@ -160,7 +160,7 @@ impl PgStatement<'_> {
 
     /// The sealed plaintext: `lp(database) ‖ lp(statement) ‖ lp(formats) ‖
     /// params`. It parses back to exactly the digest's inputs.
-    fn plaintext(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    pub(crate) fn plaintext(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         self.check()?;
         let formats = self.formats_bytes();
         let params = self.params_bytes();
@@ -235,7 +235,7 @@ impl OpenedPgStatement {
         .digest(proxy, item)
     }
 
-    fn parse(plaintext: &[u8]) -> Result<Self, CryptoError> {
+    pub(crate) fn parse(plaintext: &[u8]) -> Result<Self, CryptoError> {
         let bad = || CryptoError::Malformed("sealed pg statement");
         let mut reader = Reader(plaintext);
         let database = reader.field().ok_or_else(bad)?.to_vec();

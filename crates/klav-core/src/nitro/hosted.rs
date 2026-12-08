@@ -28,6 +28,7 @@ use crate::crypto::identity::{IdentityKeyPair, PublicIdentity};
 use crate::crypto::random;
 use crate::crypto::share::{hpke_open, hpke_seal};
 use crate::crypto::sign::{self, Signature};
+use crate::crypto::v2::{self, HANDOFF_V2_OVERHEAD, XWING_PUBLIC_KEY_LEN, XWingKeyPair};
 use crate::ids::{AccountId, AgentId};
 
 /// HKDF `info` label of an account's derived proxy keys.
@@ -36,6 +37,8 @@ pub const LABEL_HOSTED_ACCOUNT: &str = "klav/v1/proxy/hosted-account";
 pub const LABEL_ENCLAVE_BINDING: &str = "klav/v1/proxy/enclave-binding";
 /// HPKE `info` label of the seed handed from one enclave to another.
 pub const LABEL_ENCLAVE_HANDOFF: &str = "klav/v1/proxy/enclave-handoff";
+/// The same in v2 (ADR 0057 §4.2), defined with the other v2 labels.
+pub use crate::crypto::v2::LABEL_ENCLAVE_HANDOFF_V2;
 /// Signature label of an account's request to enroll in the hosted proxy.
 pub const LABEL_HOSTED_PROXY_ENROLL: &str = "klav/v1/sig/hosted-proxy-enroll";
 /// HKDF `info` label that mixes the NSM's entropy into a new seed.
@@ -238,12 +241,7 @@ pub(crate) fn seal_handoff_with_rng(
     info: &[u8],
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<u8>, CryptoError> {
-    if state.len() > MAX_HANDOFF_STATE {
-        return Err(CryptoError::Malformed("hand-off state too large"));
-    }
-    let mut plaintext = Zeroizing::new(Vec::with_capacity(SEED_LEN + state.len()));
-    plaintext.extend_from_slice(seed.expose());
-    plaintext.extend_from_slice(state);
+    let plaintext = handoff_plaintext(seed, state)?;
     let header = Kind::EnclaveHandoff.header();
     let (enc, ciphertext) = hpke_seal(joiner_x25519, info, &header, &plaintext, rng)?;
     let mut blob = Vec::with_capacity(2 + enc.len() + ciphertext.len());
@@ -272,10 +270,83 @@ pub fn open_handoff(
         &Kind::EnclaveHandoff.header(),
         ciphertext,
     )?;
+    split_handoff(&plaintext)
+}
+
+/// `seed(32) ‖ state`, in v1 and v2.
+fn handoff_plaintext(seed: &HostedSeed, state: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    if state.len() > MAX_HANDOFF_STATE {
+        return Err(CryptoError::Malformed("hand-off state too large"));
+    }
+    let mut plaintext = Zeroizing::new(Vec::with_capacity(SEED_LEN + state.len()));
+    plaintext.extend_from_slice(seed.expose());
+    plaintext.extend_from_slice(state);
+    Ok(plaintext)
+}
+
+fn split_handoff(plaintext: &[u8]) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), CryptoError> {
     let (seed, state) = plaintext
         .split_first_chunk::<SEED_LEN>()
         .ok_or(CryptoError::Malformed("hand-off without a seed"))?;
     Ok((HostedSeed::from_bytes(seed), Zeroizing::new(state.to_vec())))
+}
+
+/// The holder seals the seed and its state in v2 (kind `0x28`, ADR 0057
+/// §4.2) to the joiner's X-Wing key `joiner_xwing_ek`, which the joiner
+/// sent beside its attestation document. The 34-byte commitment the
+/// document attested (`attested_public_key`) is checked first
+/// ([`v2::check_handoff_key_commitment_v2`]), so nothing is ever sealed to
+/// a key the attestation does not vouch for:
+/// `0x02 ‖ 0x28 ‖ enc(1120) ‖ HPKE(seed(32) ‖ state) ‖ tag(16)`, with
+/// `info` = [`handoff_info_v2`] and `aad = header`. Only call it after
+/// [`super::verify_handoff_peer`] accepted the joiner.
+pub fn seal_handoff_v2(
+    seed: &HostedSeed,
+    state: &[u8],
+    attested_public_key: &[u8],
+    joiner_xwing_ek: &[u8; XWING_PUBLIC_KEY_LEN],
+    info: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    seal_handoff_v2_with_rng(
+        seed,
+        state,
+        attested_public_key,
+        joiner_xwing_ek,
+        info,
+        &mut hpke::rand_core::UnwrapErr(getrandom::SysRng),
+    )
+}
+
+pub(crate) fn seal_handoff_v2_with_rng(
+    seed: &HostedSeed,
+    state: &[u8],
+    attested_public_key: &[u8],
+    joiner_xwing_ek: &[u8; XWING_PUBLIC_KEY_LEN],
+    info: &[u8],
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<u8>, CryptoError> {
+    v2::check_handoff_key_commitment_v2(attested_public_key, joiner_xwing_ek)?;
+    let plaintext = handoff_plaintext(seed, state)?;
+    v2::seal_blob_v2(joiner_xwing_ek, Kind::EnclaveHandoff, info, &plaintext, rng)
+}
+
+/// The joiner opens what [`seal_handoff_v2`] sealed to its one-time X-Wing
+/// key: the seed and the state.
+pub fn open_handoff_v2(
+    key: &XWingKeyPair,
+    blob: &[u8],
+    info: &[u8],
+) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), CryptoError> {
+    let plaintext = v2::open_blob_v2(
+        key,
+        Kind::EnclaveHandoff,
+        info,
+        blob,
+        HANDOFF_V2_OVERHEAD,
+        HANDOFF_V2_OVERHEAD + MAX_HANDOFF_STATE,
+        "hand-off v2 length",
+    )?;
+    split_handoff(&plaintext)
 }
 
 /// What an attestation's `user_data` must equal for `account`'s hosted
@@ -315,7 +386,40 @@ pub fn handoff_info(
     holder_document_nonce: &[u8],
     joiner_document_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut tuple = Tuple::new(LABEL_ENCLAVE_HANDOFF);
+    handoff_tuple(
+        LABEL_ENCLAVE_HANDOFF,
+        holder_pcr0,
+        joiner_pcr0,
+        holder_document_nonce,
+        joiner_document_nonce,
+    )
+}
+
+/// [`handoff_info`] in v2: the same fields under
+/// `klav/v2/proxy/enclave-handoff` (spec §17.10).
+pub fn handoff_info_v2(
+    holder_pcr0: &Pcr,
+    joiner_pcr0: &Pcr,
+    holder_document_nonce: &[u8],
+    joiner_document_nonce: &[u8],
+) -> Vec<u8> {
+    handoff_tuple(
+        LABEL_ENCLAVE_HANDOFF_V2,
+        holder_pcr0,
+        joiner_pcr0,
+        holder_document_nonce,
+        joiner_document_nonce,
+    )
+}
+
+fn handoff_tuple(
+    label: &str,
+    holder_pcr0: &Pcr,
+    joiner_pcr0: &Pcr,
+    holder_document_nonce: &[u8],
+    joiner_document_nonce: &[u8],
+) -> Vec<u8> {
+    let mut tuple = Tuple::new(label);
     tuple
         .push(holder_pcr0)
         .push(joiner_pcr0)
@@ -422,6 +526,70 @@ mod tests {
             verify_hosted_registration(impostor.public(), account, agent, keys.public(), 0, &sig),
             Err(CryptoError::Signature)
         );
+    }
+
+    #[test]
+    fn a_v2_handoff_checks_the_commitment_and_opens_only_with_its_key_and_info() {
+        let joiner = XWingKeyPair::generate();
+        let commitment = v2::handoff_key_commitment_v2(joiner.public_key());
+        let info = handoff_info_v2(&[1; 48], &[2; 48], b"nonce h", b"nonce j");
+        assert_ne!(
+            info,
+            handoff_info(&[1; 48], &[2; 48], b"nonce h", b"nonce j")
+        );
+        let blob = seal_handoff_v2(&seed(9), b"state", &commitment, joiner.public_key(), &info)
+            .expect("seal");
+        assert_eq!(blob.len(), HANDOFF_V2_OVERHEAD + 5);
+        assert_eq!(&blob[..2], &[0x02, 0x28]);
+        let (opened, state) = open_handoff_v2(&joiner, &blob, &info).expect("open");
+        assert_eq!(opened.expose(), seed(9).expose());
+        assert_eq!(state.as_slice(), b"state");
+
+        // Never sealed to a key the attested commitment does not cover, nor
+        // to a 32-byte value a v1 enclave attested.
+        let stranger = XWingKeyPair::generate();
+        assert_eq!(
+            seal_handoff_v2(
+                &seed(9),
+                b"state",
+                &commitment,
+                stranger.public_key(),
+                &info
+            )
+            .err(),
+            Some(CryptoError::KeyMismatch)
+        );
+        assert!(
+            seal_handoff_v2(
+                &seed(9),
+                b"state",
+                &commitment[2..],
+                joiner.public_key(),
+                &info
+            )
+            .is_err()
+        );
+        assert_eq!(
+            open_handoff_v2(&stranger, &blob, &info).err(),
+            Some(CryptoError::Decryption)
+        );
+        let other_info = handoff_info_v2(&[1; 48], &[3; 48], b"nonce h", b"nonce j");
+        assert_eq!(
+            open_handoff_v2(&joiner, &blob, &other_info).err(),
+            Some(CryptoError::Decryption)
+        );
+        // Each reader refuses the other version as "update", not "corrupt".
+        assert_eq!(
+            open_handoff(&HandoffKey::generate(), &blob, &info).err(),
+            Some(CryptoError::UnsupportedVersion(2))
+        );
+        let v1 = seal_handoff(&seed(9), b"state", &HandoffKey::generate().public(), &info)
+            .expect("seal v1");
+        assert_eq!(
+            open_handoff_v2(&joiner, &v1, &info).err(),
+            Some(CryptoError::UnsupportedVersion(1))
+        );
+        assert!(open_handoff_v2(&joiner, &blob[..HANDOFF_V2_OVERHEAD - 1], &info).is_err());
     }
 
     #[test]

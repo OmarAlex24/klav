@@ -890,7 +890,7 @@ impl DeviceLinkPayload {
             .map_err(|_| CryptoError::Malformed("device link payload JSON"))
     }
 
-    fn from_plaintext(plaintext: &[u8]) -> Result<Self, CryptoError> {
+    pub(crate) fn from_plaintext(plaintext: &[u8]) -> Result<Self, CryptoError> {
         if plaintext.is_empty() || plaintext.len() > MAX_PAYLOAD_PLAINTEXT_LEN {
             return Err(CryptoError::Malformed("device link payload length"));
         }
@@ -1021,7 +1021,20 @@ pub fn open_device_link_payload(
         ciphertext,
     )?;
     let payload = DeviceLinkPayload::from_plaintext(&plaintext)?;
-    if payload.link_id != offer.link_id() {
+    check_opened_payload(&payload, offer.link_id(), expected_server, now_ms)?;
+    Ok(payload)
+}
+
+/// The binding checks of an opened package (ADR 0029 §5.2), in v1 and v2:
+/// the offer's `link_id`, the canonical server used for the claim, and not
+/// expired at `now_ms`.
+pub(crate) fn check_opened_payload(
+    payload: &DeviceLinkPayload,
+    link_id: LinkId,
+    expected_server: &str,
+    now_ms: u64,
+) -> Result<(), CryptoError> {
+    if payload.link_id != link_id {
         return Err(CryptoError::DeviceLinkMismatch("link_id"));
     }
     let expected_server = canonical_server_url(expected_server)?;
@@ -1031,7 +1044,7 @@ pub fn open_device_link_payload(
     if now_ms >= payload.expires_at_ms {
         return Err(CryptoError::DeviceLinkExpired);
     }
-    Ok(payload)
+    Ok(())
 }
 
 /// Verifies the account signature embedded in an opened payload against the
