@@ -2810,6 +2810,61 @@ async fn the_account_caps_trip_deterministically_and_release() {
     drop(h.person);
 }
 
+/// Review of layer 4, N1, on Klav Cloud: the account's body budget counts
+/// a body its provider answered without reading, until the provider reads
+/// it or the caller leaves; a provider that reads first never holds it
+/// for its stream ([`crate::e2e_tests::an_unread_body_stays_counted`],
+/// through the sandbox's forwarder).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_body_holds_the_accounts_budget_until_it_is_sent() {
+    const BUDGET: usize = 32 * 1024 * 1024;
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let limits = QuotaLimits {
+        buffer_bytes: BUDGET,
+        max_body: BUDGET,
+        ..QuotaLimits::default()
+    };
+    let enclave = world.enclave_with(&img, &server.url, limits);
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let addr = channel(&enclave).await;
+    let upstream = Upstream::start().await;
+    let h = enroll_and_start(
+        &server,
+        &dir,
+        &enclave,
+        &api_base,
+        "ana@example.com",
+        "tok_live_unread_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let (fwd, local) = forwarder(&h.package, addr, sni(&h.channel)).await;
+    fwd.claim(&h.package).await.expect("claim");
+    let state = enclave.state_of(h.account_id).await.expect("state");
+    assert_eq!(state.free_buffer(), BUDGET);
+    crate::e2e_tests::an_unread_body_stays_counted(
+        &format!("http://127.0.0.1:{local}/northflank"),
+        &upstream,
+        &state,
+        BUDGET,
+        45 * SECOND,
+    )
+    .await;
+    eventually("every call slot came back", || {
+        state.free_slots() == QuotaLimits::default().upstream_calls
+    })
+    .await;
+    drop(h.person);
+}
+
 // ----------------------------------------------------- the person's side --
 
 /// A manifest like [`manifest_with`], for the accounts of `server` (a

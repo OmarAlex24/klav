@@ -2943,7 +2943,7 @@ async fn a_signed_timeout_waits_and_an_older_forwarder_is_held_shorter() {
     slots_back(&c).await;
 }
 
-/// ADR 0058 §4 (T340), end to end: a provider's silent stream gets `: \n\n`
+/// ADR 0058 §4 (T352), end to end: a provider's silent stream gets `: \n\n`
 /// between events, from this machine and through a current forwarder; never
 /// inside an event, the value still redacted, and the events the caller
 /// parses are the provider's.
@@ -3111,7 +3111,7 @@ async fn a_self_hosted_proxy_holds_bodies_within_its_budget() {
 }
 
 /// Review of layer 4, A2: a request body's share of the budget comes back
-/// once its provider's answer headers come, not when the answer ends. A
+/// once the body is sent, not when the answer ends. A
 /// 40 KiB POST answered by a stream that stays open leaves the whole 64
 /// KiB free, so a 30 KiB POST next to it gets `200`, never `503
 /// klav_proxy_backlog`.
@@ -3154,6 +3154,104 @@ async fn a_stream_never_holds_its_request_bodys_budget() {
     drop(stream);
     slots_back(&c).await;
     assert_eq!(c.state.free_buffer(), BUDGET);
+}
+
+/// Review of layer 4, N1: a self-hosted proxy's body budget counts a body
+/// its provider answered without reading, until the provider reads it or
+/// the caller leaves ([`crate::e2e_tests::an_unread_body_stays_counted`]).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_body_holds_the_self_hosted_budget_until_it_is_sent() {
+    const BUDGET: usize = 32 * 1024 * 1024;
+    let c = calls_configured(ChannelLimits::default(), 1000, |s| {
+        s.with_body_buffer_budget(BUDGET)
+    })
+    .await;
+    crate::e2e_tests::an_unread_body_stays_counted(
+        &format!("http://127.0.0.1:{}/northflank", c.port),
+        &c.upstream,
+        &c.state,
+        BUDGET,
+        std::time::Duration::from_secs(10),
+    )
+    .await;
+    slots_back(&c).await;
+}
+
+/// Review of layer 4, A6, at the route: a claim whose `relay_idle_secs` is
+/// outside a minute to a day gets `400 klav_bad_request` before its secret
+/// is looked at, so the same secret still claims afterwards, from another
+/// key, as a first claim; a minute, 660 s and a day are kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_with_an_absurd_idle_limit_spends_nothing() {
+    let mut c = calls(ChannelLimits::default()).await;
+    let started = issuer_api::start(&mut c.t3, c.port, &request("chat-2", &["northflank"]))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    for secs in [0, 59, 86_401] {
+        let mut raw = Raw::connect(package.proxy_pin, c.addr).await;
+        raw.send(&claim_request_with(&package, secs))
+            .await
+            .expect("send");
+        let (status, body) = raw.answer(5 * SECOND).await.expect("an answer");
+        assert_eq!(status, 400, "{secs}: {body}");
+        assert!(body.contains("klav_bad_request"), "{secs}: {body}");
+    }
+    // The same secret, from another key: a first claim, never theft. The
+    // agent may keep two sandboxes live: each one is stopped once its
+    // limit is checked.
+    let mut package = package;
+    for (secs, next) in [(60, Some("chat-3")), (660, Some("chat-4")), (86_400, None)] {
+        let mut raw = Raw::connect(package.proxy_pin, c.addr).await;
+        raw.send(&claim_request_with(&package, secs))
+            .await
+            .expect("send");
+        assert_eq!(
+            raw.answer(5 * SECOND).await.map(|a| a.0),
+            Some(200),
+            "{secs}"
+        );
+        {
+            let store = c.state.sandboxes().store.lock().await;
+            assert_eq!(
+                store
+                    .channels
+                    .iter()
+                    .find(|ch| ch.sandbox_id == package.sandbox_id)
+                    .map(|ch| ch.relay_idle_secs),
+                Some(Some(secs))
+            );
+        }
+        let Some(label) = next else { break };
+        assert!(
+            issuer_api::stop(&c.t3, c.port, package.sandbox_id)
+                .await
+                .expect("stop")
+        );
+        let started = issuer_api::start(&mut c.t3, c.port, &request(label, &["northflank"]))
+            .await
+            .expect("start");
+        package = decode_package(&started.package).expect("package");
+    }
+    let actions = actions(&mut c.ana).await;
+    assert!(!actions.iter().any(|a| a.contains("theft")), "{actions:?}");
+}
+
+/// [`claim_request`], saying `relay_idle_secs`.
+fn claim_request_with(package: &SandboxPackage, relay_idle_secs: u64) -> Vec<u8> {
+    let body = serde_json::to_vec(&serde_json::json!({
+        "sandbox_id": package.sandbox_id,
+        "secret": Blob::new(package.secret.expose().to_vec()).to_text(),
+        "relay_idle_secs": relay_idle_secs,
+    }))
+    .expect("json");
+    let mut claim = format!(
+        "POST /_klav/claim HTTP/1.1\r\nhost: klav-proxy\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    claim.extend_from_slice(&body);
+    claim
 }
 
 /// Review of layer 4, A3: a self-hosted proxy's body budget is never less

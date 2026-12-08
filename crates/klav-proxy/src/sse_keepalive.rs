@@ -1,5 +1,5 @@
 //! Keepalives for a stream (`text/event-stream`) whose caller gets nothing
-//! (ADR 0058 §4, T340): a comment, `: \n\n`, every
+//! (ADR 0058 §4, T352): a comment, `: \n\n`, every
 //! [`crate::proxy::SSE_KEEPALIVE`] without bytes for the caller, so every
 //! hop on the way (the forwarder, a load balancer, NAT) sees bytes while a
 //! model thinks.

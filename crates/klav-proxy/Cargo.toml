@@ -59,6 +59,10 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 # The channel's own HTTP/1.1 loop, with a timer for the head and idle
 # deadlines that `axum::serve` does not set (both already locked through
 # axum and reqwest).
+# The request body on its way upstream holds its share of the body budget
+# until hyper has taken its last bytes ([`crate::proxy::CountedBody`]);
+# already locked through axum, hyper and reqwest.
+http-body = "1"
 hyper = { version = "1.12", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 # `user` for the key file's owner; `resource`, `mman` and `process` for the
@@ -111,9 +115,8 @@ klav-core = { workspace = true, features = ["insecure-test-kdf"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tempfile = "3"
 proptest = "1.12"
-# A provider's body in pieces, for the body tests (both already locked
-# through reqwest and axum).
-http-body = "1"
+# A provider's body in pieces, for the body tests (already locked through
+# reqwest and axum).
 http-body-util = "0.1"
 
 [lints]

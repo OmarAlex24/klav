@@ -49,8 +49,9 @@ pub const DEFAULT_MAX_BODY: usize = 32 * 1024 * 1024;
 /// [`DEFAULT_MAX_BODY`] would be 1 GiB. Never less than `--max-body`, so
 /// one body of that size always fits an idle proxy
 /// ([`ProxyState::with_max_body`]). Each piece of a body takes its bytes
-/// as it arrives and gives them back once the provider's answer headers
-/// come; a body that does not fit gets `503 klav_proxy_backlog`. Klav Cloud's proxy has
+/// as it arrives and gives them back once the body is sent or its call
+/// ends ([`CountedBody`]); a body that does not fit gets `503
+/// klav_proxy_backlog`. Klav Cloud's proxy has
 /// the account's own budget instead ([`ProxyState::with_account_budget`]).
 pub const DEFAULT_BODY_BUFFER_BUDGET: usize = 128 * 1024 * 1024;
 /// Longest a call to the provider may take, answer included. For a stream
@@ -338,8 +339,8 @@ pub struct ProxyState {
 ///
 /// Both are taken only once the call is known to come from a sandbox bound
 /// to its key. A call's slot is given back when its answer ends, or when
-/// the caller goes away first; its body's bytes once the provider's answer
-/// headers come (or the call fails first).
+/// the caller goes away first; its body's bytes once the body is sent (or
+/// the call ends first, [`CountedBody`]).
 struct AccountBudget {
     queue_wait: Duration,
 }
@@ -1257,7 +1258,8 @@ impl ProxyState {
         Ok(Slots {
             _all: all,
             _own: own,
-            _buffer: None,
+            buffer: None,
+            sending: None,
         })
     }
 
@@ -1893,8 +1895,8 @@ pub(crate) async fn forward_to(
         return Err(ProxyError::NotAllowed(NotAllowed::Malformed));
     }
     // The slots are held until the answer ends (they bound the redactors
-    // holding the value), the body's bytes until the provider's headers
-    // come ([`send_upstream`]). Taken, and the body read, before the
+    // holding the value), the body's bytes until the body is sent
+    // ([`CountedBody`]). Taken, and the body read, before the
     // rates: a call refused for a slot, or for a body that stalls, never
     // spends a rate (review of #306, N3).
     let mut permit = state.take_slots(caller.sandbox()).await?;
@@ -2113,6 +2115,19 @@ pub(crate) async fn send_upstream(
     // [`respond`] unless the answer is a stream: the profile's, bounded by
     // what the caller's forwarder keeps open (ADR 0058 §4).
     let timeout = state.request_timeout_for(profile, caller);
+    // The body holds its share of the budget until hyper has taken its
+    // last bytes or the call ends, not until the answer's headers: a
+    // provider may answer before it reads the body, and the body stays in
+    // memory as long as it does not (review of layer 4, N1). Sent with its
+    // exact length, never chunked; nothing resends it (no redirects, no
+    // retries).
+    let body = if body.is_empty() {
+        permit.drop_body();
+        reqwest::Body::from(body)
+    } else {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+        reqwest::Body::wrap(permit.send_body(body))
+    };
     let request = state
         .client
         .request(upstream_method, url)
@@ -2127,9 +2142,6 @@ pub(crate) async fn send_upstream(
         () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
         answer = tokio::time::timeout_at(started + timeout, request) => answer,
     };
-    // The body went with the request: its share of the budget goes back
-    // now, not when the answer ends (a stream may last an hour).
-    permit.release_body();
     let res = match answer {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
@@ -2250,29 +2262,111 @@ pub(crate) fn is_event_stream(headers: &HeaderMap) -> bool {
 }
 
 /// What a request holds until its answer ends; its body's share of the
-/// body budget only until the provider's answer headers come (or the call
-/// fails first).
+/// body budget only until the body is sent ([`CountedBody`]).
 pub(crate) struct Slots {
     _all: tokio::sync::OwnedSemaphorePermit,
     _own: Option<tokio::sync::OwnedSemaphorePermit>,
     /// The bytes of the body budget the request's body holds while it is
-    /// in memory.
-    _buffer: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// read and checked.
+    buffer: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The body on its way upstream, emptied when the call ends.
+    sending: Option<SendingGuard>,
+}
+
+/// Bytes of a request body handed to hyper at once: a copy, so what hyper
+/// still has queued never keeps the whole body alive.
+const BODY_PIECE: usize = 64 * 1024;
+
+/// A body on its way upstream and its share of the body budget, until it
+/// is sent or its call ends.
+type SendingSlot = Arc<Mutex<Option<(Bytes, Option<tokio::sync::OwnedSemaphorePermit>)>>>;
+
+/// Empties the [`SendingSlot`] when the call ends: hyper's connection may
+/// outlive the call while a provider that never reads keeps it open, and
+/// the body must not.
+struct SendingGuard(SendingSlot);
+
+impl Drop for SendingGuard {
+    fn drop(&mut self) {
+        drop(self.0.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+}
+
+/// A request body on its way upstream ([`Slots::send_body`]), holding its
+/// share of the body budget while it is in memory: until hyper has taken
+/// its last piece, or the call ends. A provider that answers before it
+/// reads the body, and then never reads it, keeps it counted while the
+/// call lasts (review of layer 4, N1); one that reads it first gives it
+/// back before its stream begins. The body goes in copied pieces of
+/// [`BODY_PIECE`] bytes, and hyper takes the next only when its write
+/// buffer has room, so after the last one only those few pieces remain
+/// uncounted, never the body itself.
+pub(crate) struct CountedBody {
+    slot: SendingSlot,
+    sent: usize,
+    len: usize,
+}
+
+impl http_body::Body for CountedBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        let this = &mut *self;
+        if this.sent >= this.len {
+            return std::task::Poll::Ready(None);
+        }
+        let mut slot = this.slot.lock().unwrap_or_else(|e| e.into_inner());
+        // The call ended before the body was sent: never a short body.
+        let Some((body, _)) = slot.as_ref() else {
+            return std::task::Poll::Ready(Some(Err(std::io::Error::other("the call ended"))));
+        };
+        let end = this.len.min(this.sent.saturating_add(BODY_PIECE));
+        let piece = Bytes::copy_from_slice(body.get(this.sent..end).unwrap_or_default());
+        this.sent = end;
+        if this.sent >= this.len {
+            // The last piece is taken: the body leaves memory with its
+            // share of the budget.
+            drop(slot.take());
+        }
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.sent >= self.len
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        let left = self.len.saturating_sub(self.sent);
+        http_body::SizeHint::with_exact(u64::try_from(left).unwrap_or(u64::MAX))
+    }
 }
 
 impl Slots {
     /// Keeps the body's share of the body budget (the self-hosted proxy's,
     /// or the account's on Klav Cloud's) while the body is in memory:
-    /// until [`Slots::release_body`].
+    /// until [`Slots::send_body`] hands it to the body on its way.
     pub(crate) fn hold(&mut self, buffer: Option<tokio::sync::OwnedSemaphorePermit>) {
-        self._buffer = buffer;
+        self.buffer = buffer;
     }
 
-    /// Gives the body's share of the budget back: the provider answered
-    /// (its headers came) or the call failed, so the body is no longer in
-    /// memory. A stream's answer never holds it (ADR 0058 §4).
-    pub(crate) fn release_body(&mut self) {
-        self._buffer = None;
+    /// The body that goes upstream, with its share of the budget: both go
+    /// once hyper has taken its last bytes, or when the call ends first
+    /// (it failed, was cut, its caller left, or its answer ended), never
+    /// when a stream's answer ends an hour later (ADR 0058 §4).
+    pub(crate) fn send_body(&mut self, body: Bytes) -> CountedBody {
+        let len = body.len();
+        let slot: SendingSlot = Arc::new(Mutex::new(Some((body, self.buffer.take()))));
+        self.sending = Some(SendingGuard(Arc::clone(&slot)));
+        CountedBody { slot, sent: 0, len }
+    }
+
+    /// Gives the body's share of the budget back: there is no body to send.
+    pub(crate) fn drop_body(&mut self) {
+        self.buffer = None;
     }
 
     /// A slot of its own (tests).
@@ -2283,7 +2377,8 @@ impl Slots {
                 .try_acquire_owned()
                 .expect("permit"),
             _own: None,
-            _buffer: None,
+            buffer: None,
+            sending: None,
         }
     }
 }
@@ -3664,7 +3759,7 @@ pub(crate) mod tests {
         events
     }
 
-    /// ADR 0058 §4 (T340): a silent provider's stream gets `: \n\n` only
+    /// ADR 0058 §4 (T352): a silent provider's stream gets `: \n\n` only
     /// between two events: before the first byte, and after an event ended
     /// in any line end (LF, CR LF split over two chunks, CR); never after a
     /// field line whose event is still open. The value is redacted as
@@ -3831,6 +3926,33 @@ pub(crate) mod tests {
         const STREAM: &[u8] = b"\xEF\xBB\xBFevent: message_start\ndata: {\"n\":1}\n\ndata: two\n\n";
         let (feed, res) = live_upstream();
         let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let (early, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(&early);
+        assert!(rest.is_empty() && n >= 2, "{early:?}");
+        for piece in [&STREAM[..1], &STREAM[1..2], &STREAM[2..3], &STREAM[3..]] {
+            feed.send(piece).expect("feed");
+        }
+        drop(feed);
+        let (got, broken) = sent_during(&mut body, Duration::from_secs(5)).await;
+        assert!(!broken);
+        let (rest, _) = after_keepalives(&got);
+        assert_eq!(rest, &STREAM[3..]);
+        let mut all = early;
+        all.extend_from_slice(&got);
+        assert_eq!(sse_events(&all), sse_events(STREAM));
+        assert_eq!(sse_events(STREAM).len(), 2);
+    }
+
+    /// Review of layer 4, A7, for a profile with no credential to redact
+    /// (`auth_none`): its redactor holds no value and passes each piece on
+    /// as it comes, and a BOM split a byte a chunk after early keepalives
+    /// is still dropped.
+    #[tokio::test]
+    async fn a_split_bom_after_early_keepalives_is_dropped_with_no_value_to_redact() {
+        const STREAM: &[u8] = b"\xEF\xBB\xBFdata: {\"n\":1}\n\ndata: two\n\n";
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values(std::iter::empty()));
         let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
         let (early, _) = sent_during(&mut body, PAUSE).await;
         let (rest, n) = after_keepalives(&early);

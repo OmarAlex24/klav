@@ -32,8 +32,9 @@
 //! only once the call is known to come from a sandbox bound to its channel
 //! key, so a connection that only knows the account's channel name and pin
 //! (which are no secret) can't hold them. A call's slot is given back when
-//! its answer ends or the caller goes away; its body's bytes as soon as the
-//! provider's answer headers come, so a stream never holds them.
+//! its answer ends or the caller goes away; its body's bytes once the body
+//! has been sent ([`crate::proxy::CountedBody`]), so a stream never holds
+//! them after its provider read the body.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

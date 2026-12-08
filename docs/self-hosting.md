@@ -1853,8 +1853,10 @@ Errors carry the `Klav-Error` header and JSON with `error`, `message` and
   `--max-body`), and the bodies of all calls in flight together take at most
   128 MiB, or `--max-body` when that is larger, so one body of that size
   always fits: a body that would go over it gets `503 klav_proxy_backlog`. A
-  body counts only until the provider's answer headers arrive, so a stream
-  that stays open never holds it. The response body is streamed.
+  body counts until it has been sent to the provider (or the call ends), so
+  a stream that stays open after the provider read the body never holds it,
+  and a provider that answers without reading the body keeps it counted. The
+  response body is streamed.
 - **An API that puts the credential in the path** is not supported: the path is
   stored unredacted in the audit log and in approvals.
 - **Redaction replaces only the whole value** (ADR 0036 E9): that way an
