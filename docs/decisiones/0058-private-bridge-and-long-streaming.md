@@ -1,0 +1,446 @@
+# 0058 · Private outbound bridge (`klav-bridge`), long-running LLM SSE streaming, and verified binary distribution
+
+- Status: accepted (2026-12-07). Omar approved the recommended option `(a)` on all decisions (Q1–Q7, Q11–Q12 of the 2026-12-07 architecture review), recorded under "Omar's answers" below. Hardened on 2026-12-07 after an adversarial review by Claude Fable 5.2 (`high`) against `c7646eb3` (closing findings A3–A7, A11–A17, B1–B4, B6–B9; see "Adversarial review resolutions").
+- Date: 2026-12-07
+- Read on: `main` at `c7646eb3` (8 commits after tag `v0.16.0`, 2026-12-07). File paths and line numbers below are from that commit.
+- Amends:
+  - [ADR 0036](0036-sandboxes-de-agentes.md) §2 and §7 (allows a credential-less bridge profile with `auth_none: true` and `item_id: None`, raises streaming/header timeouts with per-profile bounds and event-boundary SSE keepalives).
+  - [ADR 0051](0051-hosted-nitro-enclave-proxy.md) §1.2, §3.3, and §18 (keeps AWS parent egress strictly public-only while routing private targets over an authenticated outbound bridge tunnel; enables `connection_termination = true` and `tcp_idle_timeout_seconds = 660` on the channel NLB target group/listener; updates beta quotas and admits SSE streams before calling upstream rather than evicting the oldest stream).
+  - [ADR 0052](0052-websocket-tunnels-and-postgres-sql-guard.md) §7–§8 (adds `PgTransport::Bridge` and WebSocket tunnels over a bridge stream, reusing SCRAM and the SQL guard unchanged).
+- Builds on and does not replace:
+  - the pinned TLS 1.3 RFC 7250 channel (`klav_forward::channel`, ADR 0036 §6),
+  - Klav Cloud Sentinel's Nitro Enclave attestation and SNI routing (ADR 0051, ADR 0055),
+  - `cuts.rs` teardown, `StreamRedactor::by_lines`, and the MCP gateway (ADR 0036, ADR 0049),
+  - the account-switch pattern for backwards-safe server rollouts (ADR 0049 §9, ADR 0052 §10, ADR 0053 §9),
+  - post-quantum hybrid transport (`X25519MLKEM768`, [ADR 0057](0057-post-quantum-cryptography.md) §1).
+- Coordinated with: [ADR 0059](0059-oauth2-profiles-and-orchestrator-callers.md) (OAuth2 profiles with auto-refresh and orchestrator caller profiles). **Separate grant versions:** ADR 0058 allocates **`GrantPayload` `v: 7`**; ADR 0059 allocates **`GrantPayload` `v: 8`** (linear supersets, each gated by its own account switch; if merge order reverses, swap the two numbers at merge).
+
+## Context
+
+### The gap in daily use today
+Connecting a cloud sandbox (for example, a Boat VM managed by an external orchestrator such as `OmarAlex24/t3-boat-sentinel`) to private services on a person's LAN, Mac, or VPC — such as a local LLM proxy (`cliproxy` at `192.168.1.248:8317`), a local inference server (`Splash/Qwen4` at `192.168.1.211:8012`, Ollama at `127.0.0.1:11434`), a private PostgreSQL database, or an internal API — currently forces the user to bolt on external networking infrastructure:
+
+1. **Tailscale** requires managing OAuth clients, ACL `tagOwners`, ephemeral auth keys, `tailscaled` inside sandboxes, and manual LAN routing (ADR 0042).
+2. **Cloudflare Tunnel** decrypts TLS at Cloudflare's edge (rejected in ADR 0036 §6), adds a third-party account, and requires configuring tunnel tokens and Access rules.
+3. **Custom Boat template snapshots** are required just to place a verified `klav-forward` binary inside each sandbox, because `klav-forward` is not published as a signed release asset on `klav.dev`.
+
+### What the code at `c7646eb3` does (verified against the repository)
+
+1. **Private addresses and plain HTTP are blocked everywhere (by design for public egress):**
+   - `crates/klav-proxy/src/net.rs:37-87,186` rejects all non-public IPs (RFC 1918, loopback, CGNAT `100.64.0.0/10`, link-local `169.254.0.0/16`, IPv6 outside `2000::/3`, etc.) and hardcodes `.https_only(true)`.
+   - `crates/klav-proxy/src/parent.rs:42,47,107` restricts Klav Cloud's parent egress to public IPs and ports `443` / `5432`.
+   - `crates/klav-proxy/src/profiles.rs:17-35` hardcodes `https://` in `Upstream::origin()`.
+   - `crates/klav-core/src/policy.rs:1209,1473-1481` requires every allow/ask `Proxy` rule to name at least one `item_id`, forbids IP literals in `Scope.domains`, and treats empty `Scope.items` as unconstrained.
+   - `crates/klav-proto/src/agent.rs:665-706,1969-1972` requires `item_id: ItemId` on every `ProxyProfile` and `AccessRequest`, preventing credential-less private services (Ollama, LAN Qwen4) without dummy vault items.
+2. **Hardcoded timeouts and concurrency limits break long-running LLM SSE streams** (e.g., Claude Opus `xhigh` extended thinking or local Qwen4 prefill with TTFT > 60–120 s):
+   - `crates/klav-proxy/src/proxy.rs:46,1945`: `DEFAULT_REQUEST_TIMEOUT = 120s` bounds waiting for upstream response headers (TTFB). A slow prefill or delayed-header response > 120 s aborts with `502 klav_upstream_blocked`.
+   - `crates/klav-proxy/src/proxy.rs:50,53`: `STREAM_MAX = 15 min` and `STREAM_IDLE = 120s` (2 min). **Confirmed mismatch:** `crates/klav-proxy/src/enclave/quota.rs:80` sets `sse_max = 60 min`, but `crates/klav-proxy/src/enclave/engine.rs:458-485` never overrides `ProxyState`'s `stream_limits`, so the 15-minute `ProxyState` cap and 2-minute idle cap silently win in production.
+   - `crates/klav-forward/src/forward.rs:58`: `RELAY_IDLE = 240s` (4 min), with zero `SO_KEEPALIVE` configuration anywhere in the workspace (`grep -rn SO_KEEPALIVE crates` = 0 matches).
+   - `crates/klav-proxy/src/parent.rs:55` and `crates/klav-proxy/src/enclave/run.rs:40`: `RELAY_IDLE = 300s` and `EGRESS_IDLE = 300s` (5 min).
+   - **AWS NLB configuration (`deploy/nitro/terraform/nlb.tf:36-44,55-59`):** the channel listener is a **TCP** listener (`protocol = "TCP"`), where AWS's default idle timeout is **350 s** (and *is* configurable via `tcp_idle_timeout_seconds`, unlike TLS listeners where 350 s is fixed), and `aws_lb_target_group.channel` currently sets `deregistration_delay = 60` with **no `connection_termination = true`**, meaning persistent bridge flows stay pinned to a drained standby enclave after failover!
+   - `crates/klav-proxy/src/proxy.rs:71`: `SANDBOX_IN_FLIGHT = 4`; `crates/klav-proxy/src/enclave/quota.rs:78,178-182,303-319`: `sse_streams = 8`, checked *after* `next.run`, where opening a 9th SSE stream **silently closes the oldest live stream**.
+   - `crates/klav-proxy/src/enclave/quota.rs:76-77,81`: the enclave already uses `max_body = 32 MiB`, `upstream_calls = 32`, and `egress_bytes_per_day = 2 GiB`; self-hosted `ProxyState` defaults to `DEFAULT_MAX_BODY = 10 MiB` (`proxy.rs:43`) and `MAX_IN_FLIGHT = 16` (`proxy.rs:58`) with no total buffer budget.
+3. **Channel eviction guard and account start budget:**
+   - `crates/klav-proxy/src/channel.rs:104-125,464,659-773`: `ChannelLimits::unbound_deadline = 30s` and `max_unbound = 32` close any channel connection whose key is not bound to a live sandbox. `KeyState` only models sandboxes (`Live`, `Ended`, `Unbound`).
+   - `crates/klav-proxy/src/enclave/engine.rs:82,421-430`: `SERVES_PER_MINUTE = 12` counts every channel connection attempt to an account whose proxy cannot start (e.g., while paused). Aggressive sub-second reconnect loops would exhaust this budget and block sandboxes when the pause ends.
+4. **Release distribution gap:**
+   - `.github/workflows/release-linux.yml:14-17` builds `klav-sandbox-linux-x86_64.tar.gz` (`klav-forward` + `klav-proxy`) only for `linux/amd64` as a 1-day CI artifact, not as a GitHub Release asset.
+   - `apps/web/server.mjs:55-62` has no `/download/forward-*` or `/download/bridge-*` route and no signature over `SHA256SUMS`.
+
+### Goals
+- Reach private LAN/Mac/VPC services (HTTP/SSE, WebSockets, MCP, and Postgres with SQL guard) from cloud sandboxes through Sentinel (Klav Cloud Nitro Enclave or self-hosted `klav-proxy`) with **zero open inbound ports**, zero Cloudflare Tunnel, and zero Tailscale setup.
+- Enforce **strict double-barrier SSRF protection** and keep **zero vault keys and zero plaintext vault secrets** in `klav-bridge`.
+- Support long-running LLM SSE streams (TTFT up to 5–10 min, silent thinking pauses, 60-minute total stream duration, high parallel agent concurrency) without corrupting SSE events or dropping connections across `klav-forward`, AWS NLB, `klav-nitro-parent`, the enclave, and `klav-bridge`.
+- Ship **1-click Mac app integration** (LaunchAgent toggle "Share local services with my sandboxes") and **Linux/LXC `systemd` daemon mode**, with instant revocation from iPhone/Mac and signed audit logging.
+- Distribute `klav-forward` and `klav-bridge` (`linux-x86_64` and `linux-arm64`) from `klav.dev` with SHA-256 + Ed25519 release-authority verification and minimum-version rollback enforcement.
+- Require **post-quantum hybrid TLS 1.3 (`X25519MLKEM768`)** on the `klav-bridge ↔ Sentinel` hop from day 1 (ADR 0057) and add **zero new crates** to `Cargo.lock` (with explicit `AGENTS.md` approvals for newly promoted direct dependencies).
+
+### Non-goals
+- General-purpose L3 VPN, raw UDP forwarding, or arbitrary port-range/CIDR tunneling into a user's LAN.
+- Letting sandboxes discover or enumerate LAN hosts or services not explicitly exposed and signed into the grant.
+- Active-active multi-zone enclave replication (ADR 0051 §16/§18 remains 1 active + 1 standby; bridges re-attach to the new active zone on failover via NLB `connection_termination` + periodic probe).
+- Item-less `ask` approval cards for `auth_none` bridge profiles in v1 (`auth_none` rules support `allow` and `deny` only, §3).
+- OAuth2 auto-refresh and orchestrator caller profiles (designed in [ADR 0059](0059-oauth2-profiles-and-orchestrator-callers.md)).
+
+---
+
+## Decision
+
+### 1. Topology and terminology
+
+To avoid colliding with existing glossary terms ("egress bridge" in ADR 0051 §16), this feature is named **private bridge** (`klav-bridge`, CLI `klav bridge`) in `docs/glossary.md`.
+
+```text
+  Cloud Sandbox (Boat)             Klav Cloud Sentinel (Nitro Enclave)           User's LAN / Mac / LXC
+ ┌────────────────────┐  TLS 1.3  ┌─────────────────────────────────────┐  TLS 1.3  ┌─────────────────────────┐
+ │ klav-forward       │═(RFC7250,▶│ klav-proxy --enclave (account A)    │◀═(RFC7250,│ klav-bridge             │
+ │ 127.0.0.1:8790/…   │  PQ pref, │ • SNI: a<agent_id>.proxy.klav.dev   │  PQ MAND.,│ • dials OUT to :443     │
+ │ 127.0.0.1:15432 pg │  SO_KA)   │ • verifies sandbox grant + policy   │  outbound)│ • verifies proxy pin    │
+ └────────────────────┘           │ • injects secret (over TLS/SCRAM)   │           │ • never talks to api.*  │
+                                  │   or auth_none (LAN HTTP opt-in)    │  H2 mux   │ • H2 server (h2 crate)  │
+   AWS NLB (:443 TCP passthrough, │ • event-boundary SSE keepalive      │  RFC 8441 │ • STRICT local target   │
+   tcp_idle_timeout=660s,         │ • WS frame relay / PG SQL guard     │  CONNECT  │   allowlist (read-only  │
+   connection_termination=true)   │ • H2 client over klav-bridge/1      │  /<target>│   root-owned/MAC'd)     │
+   + klav-nitro-parent (SO_KA)    │ • api.klav.dev audit + cuts.rs      │           │ • blocks unsafe/IMDS    │
+                                  └─────────────────────────────────────┘           └───────────┬─────────────┘
+                                                                                                │ LAN / loopback
+                                                                                                ▼
+                                                                                     cliproxy  (192.168.1.248:8317)
+                                                                                     qwen4     (192.168.1.211:8012)
+                                                                                     ollama    (127.0.0.1:11434)
+                                                                                     pg-lan    (192.168.1.50:5432)
+```
+
+- **Same binary, both Sentinels:** `klav-bridge` works identically against **Klav Cloud Sentinel** (Nitro Enclave at `a<agent_id>.proxy.klav.dev:443`) and a **self-hosted `klav-proxy`** (`klav-proxy serve --channel`).
+- **Minimal NLB changes (updated after audit A6, A12):** `klav-bridge` reuses the existing TCP-passthrough channel NLB on port `443` and `klav-nitro-parent` (no new NLB, no TLS termination on parent, public-only egress refusal list untouched). `deploy/nitro/terraform/nlb.tf` makes two targeted settings on the existing channel NLB: `tcp_idle_timeout_seconds = 660` on `aws_lb_listener.channel` and `connection_termination = true` on `aws_lb_target_group.channel`.
+- **All Klav security enforcement stays inside `klav-proxy`:** `klav-bridge` multiplexes **raw L4 TCP streams per logical `target_name`** and never parses HTTP, WebSockets, or Postgres. `klav-proxy` remains the single engine that parses HTTP, terminates TLS toward credentialed targets, strips `DROPPED_REQUEST_HEADERS`, blocks redirects, runs `StreamRedactor::by_lines`, enforces MCP JSON-RPC tool rules, relays WebSocket frames with detect-and-cut, and runs Postgres SCRAM-SHA-256 + the SQL guard.
+
+---
+
+### 2. `klav-bridge`: identity, zero-server-talk architecture, and transport protocol
+
+#### 2.1 Bridge identity and clean dependency boundary (Q4 (a), Q7 (a), audit A13)
+A bridge is a **lightweight Klav agent** with its own Ed25519 + X25519 identity (local secret file `kag1_`, blob `kind = 0x07`; public identity in the grant is `kind = 0x05`, 66 bytes in v1 / 1250 bytes in ADR 0057 v2) and **zero vault, project, or item keys** — the same trust separation as a `SandboxIssuer` (ADR 0036 §4).
+
+**Key simplification (closing audit A13):** **`klav-bridge` never talks to `api.klav.dev` in steady state and never verifies grants itself.**
+- **Pairing (`klav bridge setup` on the person's device, or Mac app 1-click):**
+  1. `klav-bridge init` generates its Ed25519 keypair locally (`0600` file or macOS Keychain) and outputs a public pairing descriptor (`bridge_agent_id`, `public_identity` `0x05`, and 6 verification words). For headless Linux setups where the person runs `klav-bridge init` on the LXC host, either:
+     - `klav bridge pair` on the person's device registers the bridge agent with `api.klav.dev` (or imports the descriptor), verifies the 6 words with Touch ID / Face ID, signs the proxy's grant `v: 7` with `bridges[]`, and emits a non-secret **bridge connection descriptor** (`kbr1_`, containing `account_id`, `proxy_agent_id`, `bridge_agent_id`, `proxy_url`, and `proxy_pin` — identical in spirit to `ksb1_`, carrying zero secrets); **or**
+     - on the Mac app, the app runs `klav-bridge` locally as a LaunchAgent, auto-verifies the words (ADR 0033 §3.1), signs the grant, and writes the descriptor automatically.
+  2. `klav-bridge serve` reads only its local `kag1_` key, its `kbr1_` descriptor (`proxy_url`, `proxy_pin`, IDs), and its read-only local target allowlist (`targets.json`, §3).
+  3. **`klav-proxy` is the sole verifier** against the account-signed `grant.bridges[]` and `api.klav.dev` (checking bridge active/not-paused/not-revoked state on attach and every `GRANT_REFRESH` = 30 s).
+- **Resulting compile-time isolation:** `crates/klav-bridge` needs **zero `reqwest`**, **zero `klav-client`**, **zero `klav-sdk`**, **zero `klav-server`**, **zero `klav-daemon`**, and **zero `klav-proxy`** — enforced by a unit test parsing `Cargo.toml` (mirroring `crates/klav-forward/src/lib.rs:29-53`). It depends only on `klav-core`, `klav-forward` (its `channel` module), `h2`, `rustls`, `tokio-rustls`, `socket2`, `tokio`, `clap`, `serde`, `serde_json`, `zeroize`, and `nix`.
+- **Proxy's grant (`v: 7`):** Adds optional top-level `bridges: Vec<BridgeGrant>`:
+  ```json
+  "bridges": [
+    {
+      "agent_id": "<uuid>",
+      "public_identity": "<base64url 0x05 (v1 66 B or v2 1250 B)>",
+      "label": "home-lan",
+      "targets": ["cliproxy", "qwen4", "pg-lan"],
+      "max_streams": 64
+    }
+  ]
+  ```
+  - `targets`: 1–32 logical target names, each 1–32 lowercase ASCII `[a-z0-9-]`, starting with a letter (`bridge_target_name_ok`, same grammar as `profile_name_ok`).
+  - `max_streams`: optional concurrent stream cap on this bridge (default `64`, max `64` in v1).
+  - **Grant size budget (audit A14):** up to 4 bridges in Klav Cloud × 1250 B (ADR 0057 v2 identity) = ~5 KiB, comfortably inside existing grant payload limits.
+  - **Neither `klav-server` nor the signed grant ever contains private LAN IP addresses or ports.** Only logical target names appear in the grant and audit log.
+
+#### 2.2 Outbound TLS 1.3 handshake and PQ enforcement (Q2 (a), Q3 (a))
+1. `klav-bridge` generates an **ephemeral** Ed25519 channel key (`TlsSigner::channel_key()`) per process — its long-term agent Ed25519 key **never** signs TLS `CertificateVerify`.
+2. `klav-bridge` opens an outbound TCP connection with `SO_KEEPALIVE` (`60 s` idle, `15 s` interval via `socket2`) and performs a TLS 1.3 RFC 7250 handshake via `klav_forward::channel`:
+   - Verifies the proxy's raw public key against `proxy_pin` (`PinnedProxy`);
+   - Sends the channel's SNI (`a<proxy_agent_id>.proxy.klav.dev`);
+   - Presents its ephemeral channel raw public key.
+3. **Mandatory Post-Quantum hybrid key exchange on the bridge hop:** Both `klav-bridge` (before sending the attach request) and `klav-proxy` (before accepting `/_klav/bridge/attach`) check `conn.negotiated_key_exchange_group().map(|g| g.name()) == Some(NamedGroup::X25519MLKEM768)` (the exact `rustls 0.23.46` API already used in `crates/klav-proxy/src/pg/upstream.rs:844`). A classical-only TLS 1.3 connection fails closed (`426 Upgrade Required`, `klav_pq_required`).
+
+#### 2.3 Signed attach handshake and upgrade to reversed HTTP/2 (`klav-bridge/1`)
+Over the established TLS 1.3 connection, `klav-bridge` sends:
+
+```http
+POST /_klav/bridge/attach?channel=<channel_name> HTTP/1.1
+Host: <channel_name>
+Connection: upgrade
+Upgrade: klav-bridge/1
+Content-Type: application/json
+Content-Length: <n>
+```
+
+*(Note from audit A17: Layer 5 verifies `POST` + JSON body + `Upgrade` handling on `hyper 1.12` first; if `hyper`'s HTTP/1.1 upgrade path forbids a request body, the signed attach JSON moves cleanly to a dedicated `X-Klav-Bridge-Attach` base64url header ≤ 4 KiB on a body-less `POST` with zero protocol logic change.)*
+
+Body (strict JSON, `deny_unknown_fields`, max 8 KiB):
+```json
+{
+  "v": 1,
+  "bridge_agent_id": "<uuid>",
+  "instance_id": "<uuid-v4-per-process>",
+  "conn_seq": 1,
+  "at_ms": 1796600000000,
+  "nonce": "<base64url 16 random bytes>",
+  "targets": ["cliproxy", "qwen4", "pg-lan"],
+  "signature": "<base64url 64-byte Ed25519>"
+}
+```
+
+**Signature (`klav-core`, new labels in spec §2.3):**
+```text
+targets_digest = SHA-256(tuple("klav/v1/bridge/targets", target_1, ..., target_k))  // sorted lexicographically, deduplicated
+message = tuple(
+    "klav/v1/sig/bridge-attach",
+    account_id(16),
+    proxy_agent_id(16),
+    bridge_agent_id(16),
+    channel_key_digest(32),     // SHA-256 of the bridge's live TLS client raw SPKI
+    channel_name,               // exact SNI / Host name
+    instance_id(16),
+    u64_be(conn_seq),
+    u64_be(at_ms),
+    nonce(16),
+    targets_digest(32)
+)
+```
+
+**What `klav-proxy` verifies before answering `101 Switching Protocols`:**
+1. Browser guard (`from_a_page`), `Host == channel_name`, query `channel == channel_name`, and negotiated TLS group is `X25519MLKEM768`.
+2. `peer.key` is not bound to any sandbox or caller (`403 klav_not_allowed`).
+3. `bridge_agent_id` is in the proxy's current signed `grant.bridges`.
+4. `at_ms` is within ±5 minutes of the proxy's clock and `nonce` is unused in the proxy's nonce cache (reusing ADR 0051 §19's replay guard).
+5. `signature` verifies under `BridgeGrant.public_identity` over the live `peer.key` (`channel_key_digest`).
+6. The proxy calls `POST /v1/agent/bridge/attached` on `klav-server` (signed as the proxy, forwarding the bridge's signed attach payload so `klav log verify` checks **both** signatures, audit B3). The server checks the `private_bridges` switch, verifies `bridge_agent_id` is in `grant.bridges`, is `active`, not revoked, and neither the account nor the bridge agent is paused; records `bridge.connected` in the audit chain. If the bridge is revoked, the proxy answers **`403 klav_bridge_revoked`** (telling `klav-bridge` to stop retrying, audit A15).
+7. **Concurrent / clone handling (within the active enclave):**
+   - Same `instance_id` with higher `conn_seq`: cleanly supersede the old H2 connection (`GOAWAY` to old).
+   - Different `instance_id`: proxy sends an H2 `PING` (2 s timeout) to the existing connection. If dead, supersede; if alive, refuse newcomer with `409 klav_bridge_conflict`, close both connections, emit `bridge.conflict` (signed by proxy, carrying both `instance_id`s) + push alert to iPhone/Mac. *(Honest limit per audit A6: cross-enclave conflict detection is not achievable while two zones lack continuous replication.)*
+8. **Response & upgrade (`101 Switching Protocols`):**
+   - `101` carries header `X-Klav-Enclave-Boot: <random 16-byte boot_id hex>` (allowing make-before-break failover detection, §2.5).
+   - `channel.rs` extends `KeyState` to `LiveSandbox | LiveBridge | LiveCaller | Ended | Unbound` (audit A17), calls `admission.bind_key(&peer.key)` (leaving `max_unbound` immediately so 32 rogue unbound connections cannot evict a live bridge), and hands the connection to the **Bridge Guard** (checking every 5 s against `grant.bridges`, pause/revocation refreshed every `GRANT_REFRESH = 30s`, `cuts.rs`, and H2 `PING`).
+   - **Revocation latency (stated honestly, audit A17):** revoking or pausing a bridge from iPhone/Mac is detected within `GRANT_REFRESH` (30 s) + Bridge Guard (5 s) ≤ 35 s (or immediately on the next proxied call's `POST /v1/agent/access`), and immediately wired into `cuts.rs` to tear down the H2 tunnel and every in-flight stream/WS/Postgres session on that bridge.
+   - **Reversed HTTP/2 (`h2` 0.4.20) with anti-stall flow control (audit A4, A11):**
+     - `klav-proxy` runs `h2::client::handshake(upgraded)`; `klav-bridge` runs `h2::server::handshake(tls_stream)`.
+     - **Window sizing (fixes audit A4):** `initial_window_size = 128 KiB` per stream and `initial_connection_window_size = 8 MiB` (`= 64 × 128 KiB`, guaranteeing **`connection_window >= max_concurrent_streams × stream_window`** so even all 64 streams stalled simultaneously can never block another stream or Postgres session!).
+     - **Proxy-side concurrency cap (fixes audit A11):** Because `SETTINGS_MAX_CONCURRENT_STREAMS` is controlled by the H2 server (`klav-bridge`) and `h2` silently queues above it, `klav-proxy` enforces `min(BridgeGrant.max_streams, 64)` with its own **`tokio::sync::Semaphore`** before calling `send_request`, plus a per-sandbox cap of `SANDBOX_BRIDGE_STREAMS = 12`, and wraps opening each stream in a `10 s` timeout mapping to `503 klav_bridge_busy`. If `klav-bridge` advertises `max_concurrent_streams < 1`, `klav-proxy` rejects the connection.
+     - `klav-proxy` sends an H2 `PING` every **30 s** (`10 s` timeout), keeping traffic moving well under NLB/parent idle limits and detecting half-open drops in ≤ 40 s.
+     - Slow-reader protection: per-stream read buffers are bounded (`128 KiB`); a stream whose sandbox stops draining past `STREAM_IDLE` is reset with `RST_STREAM(CANCEL)`.
+
+#### 2.4 Opening a stream to a private target (RFC 8441 Extended CONNECT, audit B9)
+To stay 100 % compliant with RFC 9113 §8.5 and RFC 8441 (`h2 0.4.20` supports `h2::ext::Protocol` natively):
+1. `klav-bridge` enables Extended CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`) in its H2 server settings.
+2. `klav-proxy` opens each stream with an RFC 8441 Extended CONNECT request:
+   - `:method = CONNECT`
+   - `:protocol = klav-bridge`
+   - `:scheme = https`
+   - `:authority = bridge.klav.invalid`
+   - `:path = /<target_name>`
+   - `x-klav-stream-kind = http | ws | pg`
+   *(Validated strictly in `klav-bridge` with `bridge_target_name_ok`, rejecting uppercase, underscores, slashes, or unknown names.)*
+3. `klav-bridge` checks:
+   - `<target_name>` is valid, exists in its local read-only `targets.json`, and is `enabled: true`;
+   - `x-klav-stream-kind` matches the target's `kind` (`http` allows `http` and `ws`; `pg` allows `pg` only — preventing cross-protocol smuggling, T350);
+   - Per-target stream cap is not exceeded;
+   - Target address passes the full unsafe-address deny-list (§3);
+   - Connects via TCP (`10 s` connect timeout, `TCP_NODELAY`), answers H2 `200 OK`, and pipes raw bytes bidirectionally.
+4. On refusal, `klav-bridge` answers H2 `403` / `502` with `klav-bridge-error: unknown_target | protocol_mismatch | address_refused | unreachable | busy` and closes the stream.
+5. Inside `klav-proxy`, the H2 `SendStream` + `RecvStream` pair is adapted into `BridgeStream: crate::transport::Io` (`AsyncRead + AsyncWrite + Unpin + Send + 'static`):
+   - **HTTP / SSE / MCP bridge profiles:** `klav-proxy` introduces a thin `UpstreamResponse` adapter in `proxy.rs` (unifying `reqwest::Response` for public upstreams and `hyper::Response<hyper::body::Incoming>` for `BridgeStream`, audit B4), running `hyper::client::conn::http1::handshake` over `BridgeStream` (wrapped in `tokio-rustls` whenever `BridgeTls` is `VerifyFull` or `PinnedSpki`). Header stripping, redirect refusal, `Accept-Encoding: identity`, `StreamRedactor::by_lines`, MCP JSON-RPC filtering, and `cuts.rs` teardown run identically.
+   - **WebSocket tunnels over bridge:** `tokio_tungstenite::client_async` runs over `BridgeStream` (with optional `tokio-rustls`), keeping frame relay, extension stripping, pings, and detect-and-cut unchanged.
+   - **Postgres over bridge (`PgTransport::Bridge`):** `crates/klav-proxy/src/pg/upstream.rs` adds `Dialer::Bridge(BridgeHandle)`, returning `BridgeStream`. Postgres startup, TLS (`verify-full` / `pinned-spki` / `none` over the encrypted bridge tunnel), SCRAM-SHA-256, Layer A, Layer B SQL guard, and `0x29` HPKE write approvals run completely unchanged.
+
+#### 2.5 Reconnection, failover, and `SERVES_PER_MINUTE` hygiene (audit A6, A15)
+- **Backoff floor (fixes audit A15):** `klav-bridge` starts reconnect backoff at **`5 s`** (full-jitter `5 s → 10 s → 20 s → 60 s`), honors `Retry-After` headers, and **halts retries permanently** on `403 klav_bridge_revoked`. This prevents 4 bridges from burning the enclave's `SERVES_PER_MINUTE = 12` account start budget while an account is paused.
+- **Zero-hang failover across AWS NLB (fixes audit A6):**
+  1. `deploy/nitro/terraform/nlb.tf` sets **`connection_termination = true`** on `aws_lb_target_group.channel` (so deregistering zone A terminates lingering bridge flows after `deregistration_delay`, freeing zone A's account proxy/heartbeat per ADR 0051 §18).
+  2. On graceful drain / `SIGTERM`, `klav-proxy enclave` sends H2 `GOAWAY` to all connected bridges and closes them after `shutdown_grace`.
+  3. **Periodic make-before-break probe:** every **10 minutes** (or after any `GOAWAY`), `klav-bridge` opens a quick probe TLS connection to `a<agent_id>.proxy.klav.dev:443`. If the `101` `X-Klav-Enclave-Boot` header differs from its current connection's boot ID (meaning NLB shifted to the other zone!), `klav-bridge` migrates immediately to the new connection and drains the old one; if identical, it closes the probe.
+  4. `deploy/nitro/runbook.md` §7 documents both the NLB setting and bridge drain step.
+- **Offline fast-fail:** calls to a profile on an offline bridge fail immediately with `503 klav_bridge_offline`.
+
+---
+
+### 3. Double-barrier SSRF protection, credential isolation, and `auth_none` (Q4 (a), Q5 (a), audit A5, A7, B2)
+
+#### 3.1 Strict TLS ownership and zero plaintext credentials on `klav-bridge` (fixes audit A5)
+- **Single TLS owner:** **`klav-proxy` (inside the enclave) is the ONLY component that terminates TLS to the LAN target.** `klav-bridge` is strictly an L4 byte pipe and never terminates or re-encrypts TLS.
+- **`BridgeTls` on `ProxyProfile.bridge` (signed in grant `v: 7`):**
+  - `VerifyFull { sni: String }` — enclave runs TLS 1.3/1.2 over `BridgeStream` using system/webpki roots against `sni`.
+  - `PinnedSpki { sni: String, spki_sha256: [u8; 32] }` — enclave runs TLS over `BridgeStream` verifying the LAN service's self-signed or private-CA leaf certificate against the account-signed SPKI SHA-256 pin (reusing `spki_matches_pin` in `klav-core`, zero new crypto!). This lets any LAN HTTPS service (e.g., Caddy local TLS, internal API) receive injected Klav vault secrets **end-to-end encrypted through the bridge**, so even a compromised `klav-bridge` host **never sees any vault credential in plaintext**.
+  - `Off` — plaintext HTTP on the final LAN hop. **Permitted ONLY when `auth_none: true` (zero vault secret injected)!** Any grant combining `item_id: Some(...)` with `BridgeTls::Off` is **rejected at signing, server validation, and proxy runtime** (closing audit A5 completely: a compromised `klav-bridge` host can NEVER steal a Klav vault secret!).
+  - *(For Postgres `PgTransport::Bridge`, SCRAM-SHA-256 never sends the password on the wire, and `PgTls::VerifyFull` / `PinnedSpki` is recommended whenever the LAN Postgres supports TLS.)*
+
+#### 3.2 Hardened local target allowlist (`targets.json`) and SSRF deny-list (audit A5, A17)
+Stored at `/etc/klav-bridge/targets.json` (Linux) or `~/Library/Application Support/Klav/bridge/targets.json` (macOS):
+```json
+{
+  "v": 1,
+  "targets": [
+    { "name": "cliproxy", "kind": "http", "addr": "192.168.1.248:8317", "enabled": true, "max_streams": 32 },
+    { "name": "qwen4",    "kind": "http", "addr": "192.168.1.211:8012", "enabled": true, "max_streams": 16 },
+    { "name": "pg-lan",   "kind": "pg",   "addr": "192.168.1.50:5432",  "enabled": true, "max_streams": 8 }
+  ]
+}
+```
+- **Read-only to `klav-bridge` (fixes audit A5):**
+  - **Linux (`systemd`):** `targets.json` is owned by `root:klav-bridge` with mode **`0640`** (read-only to the `klav-bridge` service user). `klav-bridge` refuses symlinks, world-readable/writable files, or a file writable by its own UID (unless `--allow-user-config` is explicitly passed in local dev mode). Adding/editing targets requires `sudo klav-bridge expose …`.
+  - **macOS (LaunchAgent):** `targets.json` is accompanied by an HMAC-SHA256 tag (`targets.json.mac`) computed with a Keychain-held key protected by Touch ID (`biometryCurrentSet`) and written only by `klavd` after Touch ID presence; `klav-bridge` verifies the MAC before loading.
+- **IP literals by default (closes LAN DNS spoofing, audit A5):** `addr` **must** be an IP literal (`IPv4:port` or `[IPv6]:port`). A hostname in `addr` is rejected unless the target marks `"require_tls": true` (and the proxy's profile uses `VerifyFull` or `PinnedSpki`, so DNS spoofing fails TLS verification inside the enclave!).
+- **Full unsafe-address deny-list (parity with `net.rs`, audit A17):** `klav-bridge` unwraps IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`), and 6to4 (`2002::/16`) addresses and **unconditionally refuses**:
+  - `0.0.0.0/8`, `169.254.0.0/16` (AWS/GCP/Azure link-local IMDS), `100.100.100.200/32` (Alibaba IMDS), `224.0.0.0/4` (multicast), `240.0.0.0/4` (reserved/broadcast),
+  - `::/128`, `fe80::/10`, `ff00::/8` (IPv6 multicast), `fd00:ec2::254/128` (AWS IPv6 IMDS),
+  - its own loopback/management sockets (no self-dial loop, no `klavd` Unix socket).
+  Private RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), ULA (`fc00::/7` except `fd00:ec2::254`), loopback (`127.0.0.0/8`, `::1`), and CGNAT (`100.64/10` except `100.100.100.200`) are permitted **only** when explicitly listed in `targets.json`.
+
+#### 3.3 Credential-less bridge profiles (`auth_none`) — strict bidirectional policy & wire touchpoints (audit A7, B2)
+- **`ProxyProfile` (`v: 7`):** `item_id: Option<ItemId>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`). `item_id: None` is valid **only** when `bridge.is_some()`, `auth_none: true`, `header.is_empty()`, `prefix.is_empty()`, `pg.is_none()`, and (in `v: 8`) `oauth.is_none()`. All existing `v: 2..6` grants carry `item_id: Some(id)` and remain byte-identical.
+- **Bidirectional `Scope.bridge_targets` isolation (fixes audit A7):**
+  - `Scope` gains `bridge_targets: Vec<BridgeTargetRef>` (canonical `"<bridge_id_hex>/<target>"`, up to 16 entries).
+  - **`Policy::check_proxy()` forbids mixing `items` and `bridge_targets` in the same rule.**
+  - **`Scope::matches` is strict in BOTH directions:**
+    - A rule with non-empty `bridge_targets` matches **ONLY** requests carrying a matching `request.bridge_target` (it **never** matches an item-bearing request, even if `rule.scope.items` is empty!).
+    - A request with `item: None` and `bridge_target: Some(t)` matches **ONLY** rules with non-empty `bridge_targets` containing `t`, OR a `Deny` rule with both `items` and `bridge_targets` empty (strict deny-only isolation).
+  - **Effects for `auth_none` rules:** only `allow` and `deny` are valid in v1 (`ask` is rejected by `Policy::check_proxy()` because `ApprovalRequest` requires `vault_id` and `project_id`; item-less approvals are left for a future ADR).
+- **All six `item_id: Option<ItemId>` wire touchpoints (fixes audit B2):**
+  1. `klav-proto::agent::AccessRequest.item_id`: `Option<ItemId>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`, byte-identical for `Some`). Accepted by `klav-server` **only** when `private_bridges` is on, `permission == Permission::Proxy`, and `Claims.bridge_id`/`bridge_target` match an `auth_none` profile in `grant.bridges`.
+  2. `klav-proto::agent::AccessGranted`: `item: Option<Item>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`); returns `item: None` (HTTP `200 { "decision": "allow", "access_id": "…" }`) for `auth_none` bridge calls.
+  3. `crates/klav-server/src/routes/agent_access.rs`: adds an explicit `auth_none` branch before `granted_proxy_item` that verifies the bridge is in `grant.bridges`, active, and not paused, evaluates `Policy` with `item: None, bridge_target: Some(...)`, and logs `audit_events` with `item_id = NULL` (already nullable in SQLite and Postgres).
+  4. `local_client_may_use` and `check_tunnel_target`: accept `Option<ItemId>` + `Option<&BridgeTargetRef>`, checking profile ownership for both item-backed and `auth_none` bridge profiles.
+  5. `klav-proxy`'s `seen` / `profiles` maps: key by `ProfileResource::Item(ItemId) | ProfileResource::BridgeTarget(AgentId, String)`.
+  6. `crates/klav-client/src/audit.rs` (`klav log verify`): accepts `req.item_id == None` **only** on `agent.access` when `Claims.bridge_id` and `Claims.bridge_target` are set, checking `e.item_id == req.item_id` (`None == None`).
+
+---
+
+### 4. Long-running LLM SSE streaming, timeouts, and quotas (Q6 (a), audit A3, A12, A16, A17, B8)
+
+| Layer / Knob | Before (`c7646eb3`) | After (ADR 0058) | Why |
+|---|---|---|---|
+| `ProxyProfile.request_timeout_secs` (signed, optional) | Fixed `120s` (`proxy.rs:46`) | Default `120s` (REST); **`300s`** LLM/bridge presets; max signed **`600s`** (clamped to `200s` for legacy `klav-forward` without capability, audit A12) | Covers slow prefill / TTFT > 120 s on Claude Opus `xhigh` & Qwen4 without hanging REST calls or stranding old forwarders |
+| `ProxyState` `STREAM_MAX` & `STREAM_IDLE` | `15m` / `120s` (`proxy.rs:50-53`), overriding enclave `sse_max = 60m` | **`60 min`** (`enclave/engine.rs` aligns `ProxyState` with `QuotaLimits.sse_max`) / **`300s`** (up to `600s` on streaming profiles). `mcp::PENDING_TTL` stays explicitly decoupled (`mcp/mod.rs:65`, audit A17) | Fixes real 15-min mismatch bug and survives silent thinking pauses |
+| Event-boundary SSE keepalive (`klav-proxy`, fixes audit A3) | None | Dedicated **2-state SSE Event-Boundary Tracker** (`AtBoundary` vs `InEvent`) operating **after** `StreamRedactor` and **after** MCP `BodyTransform` on emitted bytes. Emits static `b": \n\n"` every **`30s`** of upstream silence **ONLY when `state == AtBoundary`** (start of body or immediately after `\n\n` / `\r\n\r\n` / `\r\r`). **Never resets upstream `STREAM_IDLE` timer** | 100 % WHATWG SSE compliant; never splits `event:`/`data:` pairs, never corrupts `auth_none` mid-line chunks, never interferes with MCP JSON-RPC framing |
+| `klav-forward` `RELAY_IDLE` + `SO_KEEPALIVE` + capability | `240s`, no keepalive | **`660s`** + `SO_KEEPALIVE` (`60s` idle, `15s` intvl via `socket2`) + advertises `relay_idle_secs: 660` in `POST /_klav/claim` | Protects pre-header TTFB up to 600 s; backwards-safe with old forwarders (clamped to 200 s) |
+| AWS NLB channel listener (`deploy/nitro/terraform/nlb.tf`) | Default `350s` TCP idle, no `connection_termination` | **`tcp_idle_timeout_seconds = 660`**, **`connection_termination = true`** on `aws_lb_target_group.channel` | Protects pre-header TTFB up to 600 s without relying solely on keepalives, and fixes failover pinning (audit A6, A12) |
+| `klav-nitro-parent` `RELAY_IDLE` (`parent.rs:55`) & `enclave/run.rs` `EGRESS_IDLE` | `300s`, no keepalive | **`660s`** (both); `SO_KEEPALIVE` (`60s` idle) on `klav-nitro-parent`'s **TCP** sockets only (never vsock, audit B8) | Matches NLB and `klav-forward` |
+| Concurrency & self-hosted memory budget (audit A17) | `SANDBOX_IN_FLIGHT = 4`; self-hosted `MAX_IN_FLIGHT = 16`, `DEFAULT_MAX_BODY = 10 MiB` (no buffer budget); enclave `upstream_calls = 32`, `max_body = 32 MiB` | `SANDBOX_IN_FLIGHT = 12`; self-hosted `MAX_IN_FLIGHT = 32`, `DEFAULT_MAX_BODY = 32 MiB` **with a `128 MiB` total request-body buffer budget** (preventing `32 × 32 MiB = 1 GiB` RAM spike on small VPSs!); enclave `upstream_calls = 64` (keeps `max_body = 32 MiB`, `buffer_bytes = 64 MiB`) | Supports parallel subagents + large multimodal prompts without OOM |
+| Enclave `sse_streams` admission (fixes audit A16) | `8` (checked *after* `next.run`, silently evicts oldest!) | **`24`** per account, **admitted BEFORE calling upstream** (reserving a slot whenever the request carries `Accept: text/event-stream` or targets a streaming/LLM profile, releasing immediately if the response is not `text/event-stream`), refusing excess with **`429 klav_rate_limited`** | Never wastes a billed upstream LLM call and never silently kills an active Claude Opus generation |
+| Enclave beta quotas (`enclave/quota.rs`) | `egress_bytes_per_day = 2 GiB`; no bridge quota | **`10 GiB`/day** in invite-only beta; **`4` concurrent bridges** per account; bridge bytes count toward daily egress; aggregate per-account metrics (no content) calibrate future Sentinel pricing (Q12 (a)) | Sized for daily multi-sandbox LLM + LAN dogfooding |
+
+---
+
+### 5. Packaging, Mac app 1-click UX, and verified binary distribution (Q7 (a), Q11 (a))
+
+#### 5.1 `klav-bridge` binary, Mac LaunchAgent, and Linux `systemd`
+- **Standalone crate `crates/klav-bridge`** with zero vault/server/SDK/HTTP-client code (§2.1).
+- **Commands:**
+  - `klav-bridge init --name <name>` (generates `kag1_`, prints pairing descriptor + 6 words)
+  - `sudo klav-bridge expose <name> <http|pg>://<ip:port>` (writes `0640` `root:klav-bridge` `targets.json` on Linux) / `unexpose` / `ls` / `status [--json]` / `serve`
+  - `klav bridge setup|pair|expose|ls|revoke|reconnect` on the person's CLI.
+- **Mac app 1-click UX (ADR 0055):** Sentinel › Setup gains a **Local services (Bridge)** card with a 1-click toggle **"Share local services with my sandboxes"** managing `dev.klav.bridge` LaunchAgent (bundled in `Klav.app/Contents/Helpers/`). Quick presets: **Ollama** (`127.0.0.1:11434`), **Local OpenAI/Anthropic-compatible LLM**, **Local Postgres** (`127.0.0.1:5432`), and **Custom** — Touch ID required to add or widen any target (`targets.json.mac` signed via Keychain). iPhone & Mac show live bridge status with instant **Pause** and **Revoke** (no biometrics to revoke).
+- **Linux `systemd` unit (`deploy/bridge/klav-bridge.service`):** dedicated `klav-bridge` user, `root:klav-bridge` `0640` `targets.json`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `MemoryDenyWriteExecute=yes`, `ReadOnlyPaths=/etc/klav-bridge`.
+
+#### 5.2 Verified binary distribution from `klav.dev` (Q11 (a), audit A17)
+1. **`.github/workflows/release-linux.yml`:** builds `klav-forward` and `klav-bridge` for both `linux/amd64` (`x86_64`) and `linux/arm64` (`aarch64`) (glibc 2.36 floor, verified by `glibc.txt`), promoted to official GitHub Release assets (`klav-forward-linux-{x86_64,aarch64}.tar.gz`, `klav-bridge-linux-{x86_64,aarch64}.tar.gz`) included in `SHA256SUMS`.
+2. **Offline Ed25519 signature (`SHA256SUMS.sig`):** signed on the release authority's device with Klav's pinned Ed25519 release-authority key (`RELEASE_AUTHORITY_KEYS`, ADR 0051 §14) over:
+   ```text
+   tuple("klav/v1/sig/release-checksums", release_tag, SHA-256(sha256sums_bytes))
+   ```
+3. **Rollback protection & verifying command (fixes audit A17):** `klav release verify-download --tag <tag> --min-version <semver> --file <tarball> --checksums SHA256SUMS --sig SHA256SUMS.sig` (and an equivalent standalone `scripts/release/verify-download.sh` using `openssl pkeyutl` + pinned public key for clean sandboxes without `klav`) verifies the Ed25519 signature, checks `release_tag >= min_version` (stopping downgrade attacks on `/latest` redirects), and checks the tarball's SHA-256.
+4. **`apps/web/server.mjs`:** serves `/download/forward-linux-{amd64,arm64}`, `/download/bridge-linux-{amd64,arm64}`, `/download/checksums`, and `/download/checksums.sig`, gated by `KLAV_WEB_OPEN` (`linux`).
+
+---
+
+### 6. Post-Quantum Cryptography scope (ADR 0057, audit A14)
+
+Stated precisely, hop by hop:
+- **`klav-bridge ↔ Sentinel` hop:** **mandatory `X25519MLKEM768`** hybrid TLS 1.3 from day 1 (fail-closed; no legacy bridges exist).
+- **`klav-forward ↔ Sentinel` hop:** prefers `X25519MLKEM768` today (ADR 0057 Layer 01) and becomes mandatory in `pqc/02-channel-hybrid`. Until `pqc/02` lands, traffic over a bridge profile has mandatory PQ on the bridge hop and preferred PQ on the sandbox hop.
+- **Bridge identity (`0x05`) and item grants (`0x23`):** `bridges[].public_identity` carries `0x05` v1 (66 bytes) today and upgrades to `0x05` v2 (1250 bytes) in `pqc/07-sharing-v2` alongside `0x23` X-Wing v2 re-grants.
+- **Release checksums signature (`SHA256SUMS.sig`):** Ed25519 (online authentication, outside HNDL; upgrades uniformly with Phase 3 hybrid signatures in ADR 0057 §6).
+- **Final LAN hop (`klav-bridge → LAN target`):** plaintext (`auth_none`) or LAN TLS — documented as residual risk 149 (analogous to Postgres TLS 1.2 in ADR 0057 §1 / risk 137).
+
+---
+
+### 7. Formats, account switch, audit backing, and version-skew compatibility (audit A12, B1–B3)
+
+- **Grant `v: 7` (`GRANT_PAYLOAD_VERSION_BRIDGES = 7`):** linear superset of `v: 6`. Adds `GrantPayload.bridges`, `ProxyProfile.bridge`, `ProxyProfile.auth_none`, `ProxyProfile.request_timeout_secs`, `PgTransport::Bridge`, `Scope.bridge_targets`, and `ProxyProfile.item_id: Option<ItemId>`. Older proxies and servers reject `v: 7` (`deny_unknown_fields`) and fail closed.
+- **Account switch `private_bridges`** (migration `0033_private_bridges.sql`, person-only, one-way, behind `--every-device-is-updated`):
+  - Guards `v: 7` grants, `AccessRequest.item_id: None`, `Claims.bridge_id` / `Claims.bridge_target`, `POST /v1/agent/bridge/attached`, and the `bridge.connected` / `bridge.conflict` audit events.
+  - While off, the server refuses all of these with `400 private_bridges_off` and every existing response stays byte-identical.
+- **Closed audit table (`crates/klav-client/src/audit.rs`, spec §13.7, audit B3):**
+  - `bridge.connected`: `AgentRoute` backed by **both** the proxy's signed `POST /v1/agent/bridge/attached` request AND the embedded bridge-signed `klav/v1/sig/bridge-attach` payload (`klav log verify` verifies both signatures!).
+  - `bridge.conflict`: `AgentRoute` backed by the proxy's signed conflict report carrying both `instance_id`s.
+  - `agent.access` with `item_id: None` + `Claims.bridge_id`/`bridge_target`: verified only when `private_bridges` is enabled.
+- **New cryptographic labels (spec §2.3):** `klav/v1/bridge/targets`, `klav/v1/sig/bridge-attach`, `klav/v1/sig/release-checksums`. Vectors in `docs/vectores/bridge.json`.
+
+| Server | Proxy / Enclave | Forwarder | Devices | Result |
+|---|---|---|---|---|
+| Older | New | Any | Any | `private_bridges` off; bridge attach refused (`400`); existing profiles unchanged |
+| New, switch off | New | Any | Any | Byte-identical to `c7646eb3` |
+| New, switch on | Older | Any | New | Older proxy refuses `v: 7` grant (fails closed) |
+| New, switch on | New | Older (no `relay_idle_secs` in claim) | New | Proxy clamps `request_timeout_secs` to `200 s` so old forwarder never cuts a running upstream call; bridge profiles work |
+| New, switch on | New | New (`relay_idle_secs: 660`) | One older left | Older device fails `klav log verify` on first bridge event (warned by switch sheet) |
+| New, switch on | New | New | All updated | Full `klav-bridge` + 600 s TTFT + 60 m SSE |
+
+---
+
+### 8. Dependencies and `AGENTS.md` approvals (audit B4)
+
+Verified against `Cargo.lock` at `c7646eb3`: **0 new crates added to `Cargo.lock`**, **0 new cryptographic crates**, **0 `unsafe` blocks**. Because four already-locked crates enter new normal build graphs (including the enclave image), Layer 1 adds explicit approval entries to `AGENTS.md` (following the 2026-11-11 `hyper` precedent):
+
+| Need | Crate / Feature | `Cargo.lock` delta | Approval note for `AGENTS.md` |
+|---|---|---|---|
+| Reversed H2 mux (`klav-proxy` client + `klav-bridge` server) | `h2 = "0.4.20"` | **0 new crates** | New direct dep of `klav-proxy` (enters enclave image) and `klav-bridge`; transport framing only, never `klav-core` or `klav-wasm` |
+| HTTP/1.1 client over `BridgeStream` in `klav-proxy` | `hyper = { version = "1.12", features = ["server", "client", "http1"] }` + `http-body-util = "0.1"` | **0 new crates** | Extends approved `hyper` in `klav-proxy` with `client`, promotes `http-body-util` from dev-dep to normal dep |
+| TCP `SO_KEEPALIVE` in `klav-forward`, `klav-bridge`, `klav-nitro-parent` | `socket2 = "0.6.5"` (default features: `with_time` + `with_interval`; `all` only if Layer 4 confirms probe-count is needed) | **0 new crates** | New direct non-crypto transport dep for `SO_KEEPALIVE` on TCP sockets |
+| Mandatory PQ TLS 1.3 (`X25519MLKEM768`) | `rustls` workspace (`prefer-post-quantum`, `aws_lc_rs`) + `tokio-rustls` | **0 new crates** | Already approved (ADR 0011, ADR 0057) |
+
+---
+
+### 9. Threats and residual risks
+
+Threat model §5.32, numbered from `T344` and risk `148` (aligned after current `main` numbered through `T343` and residual risk `147`):
+
+| ID | Threat | Mitigation |
+|---|---|---|
+| T344 | Compromised enclave or malicious server attempts SSRF into the user's LAN (Proxmox `:8006`, router, SSH, cloud IMDS) through `klav-bridge` | Enclave sends only logical `:path = /<target_name>`; `klav-bridge` enforces read-only local `targets.json` and unconditionally blocks all unsafe/metadata ranges (§3.2) |
+| T345 | DNS rebinding or LAN DNS spoofing redirects `klav-bridge` to a metadata IP or attacker server | IP literals required by default in `targets.json`; hostnames allowed only with enclave-verified TLS (`VerifyFull`/`PinnedSpki`), plus per-dial unsafe-range check on the resolved IP (§3.2) |
+| T346 | Compromised `klav-bridge` host or stolen `kag1_` attempts to steal Klav vault secrets injected by Sentinel | `BridgeTls::Off` (`tls: none`) is **forbidden** on credentialed profiles; Sentinel terminates TLS (`VerifyFull`/`PinnedSpki`) or Postgres SCRAM inside the enclave over `BridgeStream`. Same-host clone triggers H2 `PING` conflict + `bridge.conflict` teardown + push alert; iPhone revocation cuts the tunnel in ≤ 35 s via `cuts.rs` (§2.3, §3.1) |
+| T347 | Stolen `bridge-attach` signature replayed on another TLS connection or another account's channel | Signature binds `account_id`, `proxy_agent_id`, `bridge_agent_id`, live `channel_key_digest`, `channel_name`, `instance_id`, `conn_seq`, `at_ms` (±5 m), and single-use `nonce` (§2.3) |
+| T348 | Downgrade of `klav-bridge ↔ Sentinel` tunnel to classical-only TLS 1.3 (HNDL on recorded WAN bridge traffic) | Both ends require `NamedGroup::X25519MLKEM768` and fail closed (`426 klav_pq_required`) on classical TLS 1.3 (§2.2, §6) |
+| T349 | Flood of 32 unbound connections evicts a live `klav-bridge` tunnel (`max_unbound`), or reconnect loops exhaust `SERVES_PER_MINUTE` during pause | Authenticated attach calls `admission.bind_key(&peer.key)` + Bridge Guard; reconnect backoff starts at `5 s`, honors `Retry-After`, and halts permanently on `403 klav_bridge_revoked` (§2.3, §2.5) |
+| T350 | Cross-protocol confusion: sandbox uses an HTTP bridge profile to smuggle raw Postgres bytes (or vice versa) | `x-klav-stream-kind` verified against target `kind` in `klav-bridge`; `klav-proxy` only opens `pg` streams from `PgTransport::Bridge` (§2.4) |
+| T351 | Same-UID malware on bridge host edits `targets.json` to hijack a target | Linux `targets.json` is `root:klav-bridge` `0640` (read-only to bridge UID); macOS `targets.json` is MAC-authenticated with a Touch ID Keychain key; symlinks and loose modes refused (§3.2) |
+| T352 | SSE keepalive (`: \n\n`) corrupts mid-event or mid-line SSE chunks (especially on `auth_none` profiles or MCP `BodyTransform`) | Dedicated 2-state event-boundary tracker placed *after* `StreamRedactor` and `BodyTransform`; injects `: \n\n` only when `state == AtBoundary`; never resets `STREAM_IDLE` (§4) |
+| T353 | Slow sandbox readers stall the whole bridge via H2 connection-window exhaustion, or 25th stream aborts an active LLM turn | `initial_connection_window_size (8 MiB) >= max_concurrent_streams (64) × initial_window_size (128 KiB)`; proxy enforces semaphore cap + `SANDBOX_BRIDGE_STREAMS = 12`; enclave admits SSE slots *before* calling upstream and returns `429` without evicting oldest (§2.3, §4) |
+| T354 | Supply-chain tampering or downgrade of downloaded `klav-forward` / `klav-bridge` binaries | Verified against `SHA256SUMS` + offline Ed25519 `SHA256SUMS.sig` signed by pinned release-authority key, with `release_tag >= min_version` rollback check (§5.2) |
+| T355 | Credential-less `auth_none` bridge rule accidentally widens item-bearing profiles or lets sandboxes abuse local GPUs | `Scope.bridge_targets` is strictly bidirectional (forbids mixing with `items`; never matches item-bearing requests); enforces methods, paths, rates, per-call `POST /v1/agent/access` audit, and instant revocation (§3.3) |
+
+**Residual risks (148–153):**
+- **148. A compromised `klav-bridge` host sees traffic on `auth_none` plaintext LAN targets** (T346): no Klav vault secret travels on `BridgeTls::Off` profiles, but prompts/responses for `auth_none` local LLMs (`cliproxy`, `qwen4`) pass through the bridge host in clear. Use `PinnedSpki`/`VerifyFull` to hide payloads too.
+- **149. Plaintext or classical TLS on the final LAN hop, and preferred (not yet mandatory) PQ on the sandbox hop until `pqc/02`** (T348, ADR 0057): stated honestly; running `klav-bridge` on loopback closes the LAN network hop.
+- **150. AWS parent sees bridge timing, sizes, source IP, and account SNI** (ADR 0051 §1.1, risk 110): unchanged; never sees target names, headers, tokens, or bodies.
+- **151. Enclave failover / rolling upgrade window and no cross-enclave conflict detection:** in-flight streams on a draining zone end after `shutdown_grace`; bridges migrate to the new active zone via NLB `connection_termination` + periodic probe; revocation latency is ≤ 35 s (`GRANT_REFRESH` + guard).
+- **152. `bridge-attach` clock skew:** bridge hosts drifting > ±5 min from the enclave fail closed until NTP syncs.
+- **153. Upstream ignoring `Accept-Encoding: identity`:** compressed LAN responses are refused (`Blocked::Encoded`) until compression is disabled on that service.
+
+---
+
+### 10. Not verified (checked at its layer; stop rules)
+
+| Claim | Checked at | Stop rule if false |
+|---|---|---|
+| `hyper 1.12` HTTP/1.1 `POST` with JSON body + `Upgrade: klav-bridge/1` succeeds cleanly | Layer 5 | Move attach JSON to `X-Klav-Bridge-Attach` base64url header (≤ 4 KiB) on a body-less `POST` |
+| `h2 0.4.20` RFC 8441 Extended CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL`, `ext::Protocol`) interoperates cleanly between `h2::client` and `h2::server` with `128 KiB` / `8 MiB` windows | Layer 5 | Fall back to standard `CONNECT` with synthetic `target.bridge.invalid:443` authority + strict target validation |
+| `socket2 0.6.5` default features provide `TcpKeepalive::with_time` and `with_interval` on Linux and macOS without `features = ["all"]` | Layer 4 | Request explicit `socket2` `all` feature approval if probe count is required |
+| `cliproxy` (`192.168.1.248:8317`) and `Splash/Qwen4` (`192.168.1.211:8012`) honor `Accept-Encoding: identity` and stream cleanly through `hyper` client + event-boundary `: \n\n` keepalive | Layer 9 (hand test) | Document required upstream flag or design bounded decompression in a separate ADR |
+| `Klav.dmg` stays within the 26 MB cap (ADR 0051 §17) with `klav-bridge` bundled | Layer 7 (Mac app) | Ask Omar to raise cap or invoke bridge entry point from `klav-proxy` on macOS only |
+
+---
+
+### 11. Rejected alternatives
+- **Tailscale or Cloudflare Tunnel as the built-in connector:** third-party ACLs/OAuth/root daemon in sandboxes (ADR 0042) or edge TLS termination (ADR 0036 §6).
+- **`klav-bridge` talking to `api.klav.dev` directly:** duplicates `klav-sdk` TOFU/grant-verification code or pulls `klav-client`/`klav-daemon` into a minimal binary (audit A13).
+- **Allowing `BridgeTls::Off` on credentialed profiles:** lets a compromised bridge host or same-UID malware exfiltrate Klav vault secrets in plaintext (audit A5).
+- **Sharing Grant `v: 7` with ADR 0059:** breaks older `v: 7` devices/verifiers with `deny_unknown_fields` tampering errors (audit B1).
+- **Evicting oldest SSE stream on quota overflow or checking SSE quota after `next.run`:** kills active Claude Opus generations or wastes billed upstream LLM calls (audit A16).
+- **`yamux` or per-request dial-back TLS connections:** unnecessary new crate or extra handshake latency / parent per-IP rate pressure.
+
+---
+
+### 12. Plan in layers (`gh stack`) and LXC `101` Phase 1 migration
+
+| Layer | Branch | Scope | Verification |
+|---|---|---|---|
+| 1 | `bridge/01-docs` | ADRs 0058 & 0059 accepted, threat model §5.32–5.33, glossary (`private bridge`, `orchestrator caller`), roadmap, `AGENTS.md` approvals (§8) | Links, leak grep, `docs` CI task |
+| 2 | `bridge/02-core-proto` | `klav-core`: `Scope.bridge_targets` (strict bidirectional matching, forbid mixing with `items`, `allow`/`deny` only), `Policy::check_proxy`, `BridgeTls::{VerifyFull, PinnedSpki, Off}`, labels + vectors (`docs/vectores/bridge.json`); `klav-proto`: `GrantPayload` `v: 7`, `bridges`, `ProxyProfile.{bridge, auth_none, request_timeout_secs}`, `item_id: Option<ItemId>`, `AccessRequest.item_id: Option<ItemId>`, `AccessGranted.item: Option<Item>`, `PgTransport::Bridge`, `Claims.bridge_*` | Unit + negative vectors (bidirectional isolation, credentialed+`Off` rejected); `v: 1..6` bytes unchanged |
+| 3 | `bridge/03-server` | `klav-server`: migration `0033_private_bridges.sql`, `private_bridges` switch, `POST /v1/agent/bridge/attached`, `auth_none` access path (`item_id: NULL`), `bridge.connected` (dual-signature checked) & `bridge.conflict` in `AgentRoute` / `klav log verify` | "Safe with older clients" review; SQLite + `test (postgres)` |
+| 4 | `bridge/04-streaming-limits` | `klav-proxy`, `klav-forward`, `klav-nitro-parent`, `deploy/nitro/terraform/nlb.tf`: per-profile `request_timeout_secs` (clamped to `200s` for legacy forwarders), align enclave `STREAM_MAX = 60m` / `STREAM_IDLE = 300s`, 2-state post-transform event-boundary SSE keepalive, `RELAY_IDLE = 660s` + `socket2` `SO_KEEPALIVE` on TCP sockets, `tcp_idle_timeout_seconds = 660` & `connection_termination = true` in `nlb.tf`, `SANDBOX_IN_FLIGHT = 12`, self-hosted `128 MiB` body budget, pre-upstream SSE admission (`24`, `429`), beta egress `10 GiB` | Streaming & SSE parser E2E tests (mid-event, `auth_none`, MCP `BodyTransform`, slow TTFT >150 s, legacy forwarder clamp, 25th stream rejected *before* upstream call) |
+| 5 | `bridge/05-proxy-bridge` | `klav-proxy`: `POST /_klav/bridge/attach` (`Upgrade: klav-bridge/1`), mandatory `X25519MLKEM768`, `KeyState::LiveBridge` + `admission.bind_key` + Bridge Guard, conflict `PING` detection, `h2` client (`128 KiB` stream / `8 MiB` conn window, semaphore cap, RFC 8441 Extended CONNECT), `UpstreamResponse` adapter + `hyper` HTTP/1.1 client (+ `VerifyFull`/`PinnedSpki` TLS), WS & `PgTransport::Bridge`, `4` bridges/account quota, `GOAWAY` on drain | E2E tests through `klav-nitro-parent` tap (zero LAN targets/headers leaked to parent; 8 stalled streams do NOT block 9th; conflict kills both; revoke cuts active streams via `cuts.rs`) |
+| 6 | `bridge/06-klav-bridge` | New crate `crates/klav-bridge`: `init`, `expose`, `unexpose`, `ls`, `status`, `serve`, `kbr1_` descriptor (zero `api.klav.dev` calls!), mandatory `X25519MLKEM768`, `h2` server (RFC 8441), `0640` root-owned / Keychain-MAC'd `targets.json`, full unsafe-address SSRF blocker, IP-literal default, `5 s..60 s` backoff + stop on `403`, make-before-break boot-ID failover probe, compile-time dependency boundary test, `deploy/bridge/klav-bridge.service` | SSRF negative suite (`169.254.169.254`, `100.100.100.200`, `ff00::/8`, `240/4`, 6to4, symlink/writable config, unknown target, protocol mismatch); full sandbox → enclave → bridge → HTTP/SSE/WS/PG E2E |
+| 7 | `bridge/07-cli-mac-ios` | `klav-client`, `klavd`, `klav-cli` (`klav bridge setup/pair/expose/ls/revoke/reconnect`, `klav proxy grant --bridge ...`), `klav-ffi`, Mac app 1-click LaunchAgent toggle + quick presets + Touch ID MAC signing + iPhone/Mac instant revoke | Unit + FFI + Mac tests; DMG size check |
+| 8 | `bridge/08-release-dist` | `.github/workflows/release-linux.yml` (`amd64` + `arm64` for `klav-forward` & `klav-bridge`), `SHA256SUMS.sig` offline signing + `klav release verify-download` / `verify-download.sh` with `--min-version`, `apps/web/server.mjs` `/download/*`, `apps/docs` & `setup.md` | Release kit + web server + rollback-rejection tests |
+| 9 | `bridge/09-handtest-lxc101` | Rebuild Nitro EIF + publish manifest + apply `nlb.tf`; live hand test on `pve-home` LXC `101`: deploy `klav-bridge.service` exposing `cliproxy` (`192.168.1.248:8317`) and `Splash/Qwen4` (`192.168.1.211:8012`), run a real Boat sandbox streaming Claude Opus `xhigh` and `pi` on Qwen4 through Klav Cloud Sentinel with zero Cloudflare Tunnel / Tailscale, test failover cutover + instant iPhone revoke + `klav log verify` | Evidence recorded in PR; LXC `101` stays parallel with `standalone` until ADR 0059 completes `secretsMode: klav` cutover |
+
+---
+
+## Adversarial review resolutions (2026-12-07, Claude Fable 5.2 `high`)
+All findings audited against `c7646eb3` were incorporated: **A3** (dedicated post-transform SSE event-boundary tracker; keepalive never resets `STREAM_IDLE`), **A4** (`128 KiB` stream × `64` = `8 MiB` conn window + per-sandbox bridge cap), **A5** (`BridgeTls::Off` restricted to `auth_none`; enclave-terminated `PinnedSpki`/`VerifyFull` for credentialed targets; root-owned `0640` / Keychain-MAC'd `targets.json`; IP literals by default), **A6** (`connection_termination = true` on NLB + `GOAWAY` drain + make-before-break boot-ID probe), **A7 & B2** (strict bidirectional `Scope.bridge_targets`, forbid mixing with `items`, `allow`/`deny` only, all 6 `item_id: Option<ItemId>` wire touchpoints specified), **A11** (proxy-side semaphore + 10 s open timeout), **A12** (corrected NLB TCP `tcp_idle_timeout_seconds = 660`, legacy forwarder capability & `200 s` clamp), **A13** (`klav-bridge` never calls `api.klav.dev`, uses `kbr1_` descriptor), **A14** (honest hop-by-hop PQ scope & v2 identity size budget), **A15** (`5 s` backoff floor + halt on `403`), **A16** (pre-upstream SSE admission), **A17** (`KeyState`, `128 MiB` self-hosted buffer budget, `mcp::PENDING_TTL` decoupled, full deny-list parity, release `--min-version` rollback check, ≤ 35 s revocation latency, `POST`+body+`Upgrade` stop rule), **B1** (split Grant `v: 7` vs `v: 8`), **B3** (dual-signed `bridge.connected` + `AgentRoute`), **B4** (explicit `AGENTS.md` approvals + `UpstreamResponse` adapter), **B8–B9** (RFC 8441 Extended CONNECT, citations & glossary terms).
+
+## Omar's answers (2026-12-07)
+Omar approved the recommended option `(a)` on all questions: **Q1 (a)** two coordinated ADRs (`0058` + `0059`), **Q2 (a)** PQ-native from day 1, **Q3 (a)** existing SNI `:443` + `Upgrade: klav-bridge/1` + reversed `h2` L4 mux, **Q4 (a)** lightweight bridge agent + double-barrier SSRF + instant iPhone revoke, **Q5 (a)** optional `auth_none` + LAN HTTP opt-in, **Q6 (a)** aligned streaming timeouts + SSE keepalive + expanded beta quotas, **Q7 (a)** standalone `klav-bridge` binary + Mac LaunchAgent + Linux systemd, **Q11 (a)** verified Release assets + `SHA256SUMS.sig` on `klav.dev`, **Q12 (a)** free in invite-only beta with aggregate metrics for future Sentinel pricing.
