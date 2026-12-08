@@ -2047,6 +2047,16 @@
         }
       }
     },
+    "* under «Allowed» lets every tool through, also the ones the server adds later. Only «Denied» and «Asks you» narrow it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "* en «Permitidas» deja pasar todas las herramientas, también las que el servidor añada después. Solo «Denegadas» y «Te preguntan» lo acotan."
+          }
+        }
+      }
+    },
     "* under «Asks you» also catches the tools you allow, so they would ask too: the strictest rule wins. Name the tools that ask instead, or leave «Allowed» empty.": {
       "localizations": {
         "es": {
@@ -2215,6 +2225,26 @@
         }
       }
     },
+    "127.0.0.1:11434, no credential.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "127.0.0.1:11434, sin credencial."
+          }
+        }
+      }
+    },
+    "127.0.0.1:5432, with a database credential you share afterwards.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "127.0.0.1:5432, con una credencial de base de datos que compartes después."
+          }
+        }
+      }
+    },
     "15 min": {
       "localizations": {
         "es": {
@@ -2288,6 +2318,16 @@
         }
       }
     },
+    "3. Private bridges": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. Puentes privados"
+          }
+        }
+      }
+    },
     "30 days": {
       "localizations": {
         "es": {
@@ -2305,6 +2345,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "4 dígitos, al frente"
+          }
+        }
+      }
+    },
+    "64 hex digits": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64 dígitos hexadecimales"
           }
         }
       }
@@ -2355,6 +2405,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Una credencial lleva como mucho 4 métodos. Quita uno."
+          }
+        }
+      }
+    },
+    "A credential never crosses the last hop in clear: have Sentinel check the service’s certificate.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una credencial nunca cruza el último tramo en claro: haz que Sentinel compruebe el certificado del servicio."
           }
         }
       }
@@ -2415,6 +2475,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Una versión más nueva de Klav escribió el registro de los cambios de llave pendientes, y esta no puede leerlo. Actualiza Klav para ver qué falta."
+          }
+        }
+      }
+    },
+    "A pinned key is the SHA-256 of the certificate’s public key: 64 hex digits.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una llave fijada es el SHA-256 de la llave pública del certificado: 64 dígitos hexadecimales."
+          }
+        }
+      }
+    },
+    "A private bridge lets your sandboxes reach services on your network, like a local model or a database, through Sentinel, with no open port and no credential on the machine it runs on. Pausing or revoking one asks nothing.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un puente privado deja que tus sandboxes lleguen a servicios de tu red, como un modelo local o una base de datos, a través de Sentinel, sin abrir ningún puerto y sin ninguna credencial en la máquina donde corre. Pausarlo o revocarlo no pide nada."
           }
         }
       }
@@ -2681,6 +2761,16 @@
         }
       }
     },
+    "Add %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir %@"
+          }
+        }
+      }
+    },
     "Add %@ to %@?": {
       "localizations": {
         "es": {
@@ -2748,6 +2838,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Añade un servidor MCP remoto a tu proxy. Los clientes de este Mac se conectan a él en 127.0.0.1 por klav-proxy y nunca ven su llave."
+          }
+        }
+      }
+    },
+    "Add a service": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un servicio"
           }
         }
       }
@@ -3016,6 +3116,16 @@
         }
       }
     },
+    "Adding or turning on a service asks for Touch ID, naming it and its address. Turning one off or removing it asks nothing.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir o activar un servicio pide Touch ID, con su nombre y su dirección. Desactivarlo o quitarlo no pide nada."
+          }
+        }
+      }
+    },
     "Address": {
       "comment": "Field name\nKind of item, short, before the vault",
       "localizations": {
@@ -3023,6 +3133,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dirección"
+          }
+        }
+      }
+    },
+    "Address on this Mac or your network": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dirección en este Mac o en tu red"
           }
         }
       }
@@ -3404,6 +3524,16 @@
         }
       }
     },
+    "Allow Klav in System Settings › General › Login Items & Extensions to start the bridge.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para que arranque el puente, permite Klav en Ajustes del Sistema › General › Ítems de inicio y extensiones."
+          }
+        }
+      }
+    },
     "Allow a credential in %@": {
       "comment": "Sentinel › Map: «+» on the account's proxy",
       "localizations": {
@@ -3456,6 +3586,7 @@
         }
       }
     },
+    "Allow in my sandboxes": null,
     "Allow in sandboxes…": {
       "comment": "Opens a sandbox issuer's profiles with this credential's or MCP server's profile checked",
       "localizations": {
@@ -3721,6 +3852,16 @@
         }
       }
     },
+    "An OpenAI- or Anthropic-compatible server on this Mac, no credential.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un servidor compatible con OpenAI o Anthropic en este Mac, sin credencial."
+          }
+        }
+      }
+    },
     "An agent": {
       "comment": "An agent whose name this device doesn't know",
       "localizations": {
@@ -3930,6 +4071,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Otro proxy"
+          }
+        }
+      }
+    },
+    "Any HTTP or Postgres service on this Mac or your network.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cualquier servicio HTTP o Postgres de este Mac o de tu red."
           }
         }
       }
@@ -4629,6 +4780,16 @@
         }
       }
     },
+    "Bridge": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puente"
+          }
+        }
+      }
+    },
     "Bring logins, cards and one-time codes from Bitwarden, 1Password, a browser or Google Authenticator.": {
       "localizations": {
         "es": {
@@ -4864,6 +5025,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tarjetas"
+          }
+        }
+      }
+    },
+    "Certificate’s host": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host del certificado"
           }
         }
       }
@@ -5140,26 +5311,6 @@
                 }
               }
             },
-            "signatures": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg signature"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg signatures"
-                    }
-                  }
-                }
-              }
-            },
             "heads": {
               "argNum": 3,
               "formatSpecifier": "lld",
@@ -5175,6 +5326,26 @@
                     "stringUnit": {
                       "state": "translated",
                       "value": "%arg heads"
+                    }
+                  }
+                }
+              }
+            },
+            "signatures": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg signature"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg signatures"
                     }
                   }
                 }
@@ -5208,26 +5379,6 @@
                 }
               }
             },
-            "signatures": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg firma"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg firmas"
-                    }
-                  }
-                }
-              }
-            },
             "heads": {
               "argNum": 3,
               "formatSpecifier": "lld",
@@ -5243,6 +5394,26 @@
                     "stringUnit": {
                       "state": "translated",
                       "value": "%arg cabezas"
+                    }
+                  }
+                }
+              }
+            },
+            "signatures": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg firma"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg firmas"
                     }
                   }
                 }
@@ -6190,6 +6361,16 @@
         }
       }
     },
+    "Connected to Sentinel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado a Sentinel."
+          }
+        }
+      }
+    },
     "Connected, according to the proxy": {
       "localizations": {
         "es": {
@@ -6206,6 +6387,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Conectado. Aprueba a %@ en Solicitudes."
+          }
+        }
+      }
+    },
+    "Connecting to Sentinel…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectando con Sentinel…"
           }
         }
       }
@@ -6545,12 +6736,42 @@
         }
       }
     },
+    "Couldn’t start %@: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo arrancar %1$@: %2$@"
+          }
+        }
+      }
+    },
     "Couldn’t unpack the extension archive.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo descomprimir el archivo de la extensión."
+          }
+        }
+      }
+    },
+    "Couldn’t write %@ in %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo escribir %1$@ en %2$@."
+          }
+        }
+      }
+    },
+    "Couldn’t write %@ in %@: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo escribir %1$@ en %2$@: %3$@"
           }
         }
       }
@@ -7673,6 +7894,16 @@
         }
       }
     },
+    "Every device and klav-proxy of my account runs an updated Klav": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los dispositivos y el klav-proxy de mi cuenta usan un Klav actualizado"
+          }
+        }
+      }
+    },
     "Every device and klav-proxy runs a Klav with sandbox issuers": {
       "localizations": {
         "es": {
@@ -8727,6 +8958,16 @@
         }
       }
     },
+    "HTTP": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP"
+          }
+        }
+      }
+    },
     "Has a klav entry Klav didn’t write": {
       "localizations": {
         "es": {
@@ -9645,6 +9886,16 @@
         }
       }
     },
+    "It needs a credential from my vault": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Necesita una credencial de mi bóveda"
+          }
+        }
+      }
+    },
     "It runs %@, the first one on the PATH this app gives klav. If your terminal finds another one first, connect from there.": {
       "localizations": {
         "es": {
@@ -9691,6 +9942,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se queda"
+          }
+        }
+      }
+    },
+    "It stops at once: Sentinel cuts it within 35 seconds and sandboxes reach none of its services. Credentials that went through it keep their keys, since the bridge never saw them. To share that machine’s services again, set up a new bridge.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se detiene al momento: Sentinel lo corta en 35 segundos como mucho y los sandboxes dejan de llegar a sus servicios. Las credenciales que pasaban por él conservan sus llaves, porque el puente nunca las vio. Para volver a compartir los servicios de esa máquina, configura un puente nuevo."
           }
         }
       }
@@ -9828,6 +10089,7 @@
         }
       }
     },
+    "Its proxy address is unknown; manage it from the agent’s page first.": null,
     "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.": {
       "comment": "Allow for sandbox issuers: an issuer whose own grant names no address for the proxy, which the share can't give the profile to",
       "localizations": {
@@ -9856,6 +10118,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se puede leer su archivo de configuración"
+          }
+        }
+      }
+    },
+    "Its words": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sus palabras"
           }
         }
       }
@@ -10785,6 +11057,16 @@
         }
       }
     },
+    "Klav made this bridge on this Mac a moment ago and checked these words against its key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav acaba de crear este puente en este Mac y comprobó estas palabras con su llave."
+          }
+        }
+      }
+    },
     "Klav makes a Secret Key on this Mac. Together with your master password, it is the only way into your vault: nobody can reset either of them.": {
       "localizations": {
         "es": {
@@ -11418,6 +11700,16 @@
         }
       }
     },
+    "Let one to four methods through.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deja pasar de uno a cuatro métodos."
+          }
+        }
+      }
+    },
     "Let read sessions open on %@ for 15 minutes": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
       "localizations": {
@@ -11425,6 +11717,27 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dejar que se abran sesiones de lectura en %@ durante 15 minutos"
+          }
+        }
+      }
+    },
+    "Let this Mac’s bridge reach %@ (%@)": {
+      "comment": "Password sheet reason: a local service's name and its address",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que el puente de este Mac llegue a %1$@ (%2$@)"
+          }
+        }
+      }
+    },
+    "Let your sandboxes use %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que tus sandboxes usen %@"
           }
         }
       }
@@ -11646,6 +11959,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Local"
+          }
+        }
+      }
+    },
+    "Local LLM": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LLM local"
+          }
+        }
+      }
+    },
+    "Local Postgres": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Postgres local"
           }
         }
       }
@@ -12383,12 +12716,42 @@
         }
       }
     },
+    "Name the host the service’s certificate is for.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe el host para el que es el certificado del servicio."
+          }
+        }
+      }
+    },
     "Name the profile with lower-case letters, digits and hyphens, starting with a letter.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Ponle al perfil un nombre en minúsculas, con dígitos y guiones, que empiece por una letra."
+          }
+        }
+      }
+    },
+    "Name the service by its IP address, or have Sentinel check its certificate.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indica el servicio por su dirección IP, o haz que Sentinel compruebe su certificado."
+          }
+        }
+      }
+    },
+    "Name the service with lower-case letters, digits and hyphens, starting with a letter (up to 32).": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ponle al servicio un nombre en minúsculas, con dígitos y guiones, que empiece por una letra (hasta 32)."
           }
         }
       }
@@ -12783,6 +13146,7 @@
         }
       }
     },
+    "No issuer will be updated.": null,
     "No item matches.": {
       "localizations": {
         "es": {
@@ -12917,6 +13281,16 @@
         }
       }
     },
+    "No pairing words: Klav checks the enclave’s attestation again right before sharing, and shares nothing if it doesn’t check out.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin palabras de emparejamiento: Klav vuelve a comprobar la atestación del enclave justo antes de compartir, y no comparte nada si no cuadra."
+          }
+        }
+      }
+    },
     "No passkey or login is for %@.": {
       "localizations": {
         "es": {
@@ -13026,6 +13400,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Todavía no hay ningún emisor de sandboxes. Registra como agente la máquina u orquestador que arranca los sandboxes y luego dale los perfiles que puede usar."
+          }
+        }
+      }
+    },
+    "No service in the proxy’s grant": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún servicio en el grant del proxy"
           }
         }
       }
@@ -13227,6 +13611,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se aplicó: el servidor ya tiene una detención posterior de este sandbox."
+          }
+        }
+      }
+    },
+    "Not attached to a Sentinel yet": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía sin conectar a un Sentinel"
           }
         }
       }
@@ -13454,6 +13848,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin configurar"
+          }
+        }
+      }
+    },
+    "Not shared: sandboxes reach nothing on this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin compartir: los sandboxes no llegan a nada de este Mac."
           }
         }
       }
@@ -13847,6 +14251,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Más vieja"
+          }
+        }
+      }
+    },
+    "Ollama": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ollama"
           }
         }
       }
@@ -14973,6 +15387,56 @@
         }
       }
     },
+    "Pair": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincular"
+          }
+        }
+      }
+    },
+    "Pair the bridge “%@”": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincular el puente «%@»"
+          }
+        }
+      }
+    },
+    "Pair this Mac’s bridge": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincular el puente de este Mac"
+          }
+        }
+      }
+    },
+    "Pairing this Mac’s bridge…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vinculando el puente de este Mac…"
+          }
+        }
+      }
+    },
+    "Pairing turns private bridges on for your account. They can’t be turned off.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincularlo activa los puentes privados en tu cuenta. No se pueden desactivar."
+          }
+        }
+      }
+    },
     "Pairing words": {
       "localizations": {
         "es": {
@@ -15309,6 +15773,16 @@
         }
       }
     },
+    "Pausing or revoking a bridge asks nothing. Resuming one asks, as resuming any agent.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausar o revocar un puente no pide nada. Reanudarlo sí, como reanudar cualquier agente."
+          }
+        }
+      }
+    },
     "Pausing…": {
       "localizations": {
         "es": {
@@ -15445,6 +15919,16 @@
         }
       }
     },
+    "Pinned key": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Llave fijada"
+          }
+        }
+      }
+    },
     "Point the camera at each QR code on the other phone’s Transfer accounts screen. Klav adds every one it reads.": {
       "localizations": {
         "es": {
@@ -15473,6 +15957,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Código postal"
+          }
+        }
+      }
+    },
+    "Postgres": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Postgres"
+          }
+        }
+      }
+    },
+    "Postgres always goes with a database credential.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Postgres siempre va con una credencial de base de datos."
           }
         }
       }
@@ -15543,6 +16047,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Política de privacidad"
+          }
+        }
+      }
+    },
+    "Private bridges": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puentes privados"
           }
         }
       }
@@ -15906,6 +16420,16 @@
         }
       }
     },
+    "Ready. Add a service for your sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo. Añade un servicio para tus sandboxes."
+          }
+        }
+      }
+    },
     "Receives MCP calls through the proxy with only its own credential added. It never sees your vault or other MCP credentials.": {
       "comment": "Development › Map trust inspector (docs/macos.md §13)",
       "localizations": {
@@ -16057,6 +16581,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Quitada"
+          }
+        }
+      }
+    },
+    "Removed from this Mac, but the proxy’s grant still lists it: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se quitó de este Mac, pero el grant del proxy todavía lo incluye: %@"
           }
         }
       }
@@ -16333,6 +16867,16 @@
         }
       }
     },
+    "Resume %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reanudar %@"
+          }
+        }
+      }
+    },
     "Resume every agent": {
       "localizations": {
         "es": {
@@ -16583,6 +17127,16 @@
         }
       }
     },
+    "Revoke the bridge “%@”?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Revocar el puente «%@»?"
+          }
+        }
+      }
+    },
     "Revoke “%@”": {
       "localizations": {
         "es": {
@@ -16712,6 +17266,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se revocó «%@» en Sentinel."
+          }
+        }
+      }
+    },
+    "Revoked “%@”. Sentinel cuts it within 35 seconds.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» está revocado. Sentinel lo corta en 35 segundos como mucho."
+          }
+        }
+      }
+    },
+    "Revoked “%@”. The proxy’s grant still lists it: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%1$@» está revocado. El grant del proxy todavía lo incluye: %2$@"
           }
         }
       }
@@ -17007,6 +17581,16 @@
         }
       }
     },
+    "Revoked: this bridge stopped for good.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revocado: este puente se detuvo para siempre."
+          }
+        }
+      }
+    },
     "Revoke…": {
       "localizations": {
         "es": {
@@ -17198,6 +17782,16 @@
         }
       }
     },
+    "SHA-256 of its public key": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 de su llave pública"
+          }
+        }
+      }
+    },
     "SQL statement": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
       "localizations": {
@@ -17281,6 +17875,7 @@
         }
       }
     },
+    "Sandbox issuers": null,
     "Sandbox issuers always run on your own infrastructure — for example, an always-on mini PC on your home network (like an orchestrator) or a CI runner. They start sandboxes and connect them to Sentinel.": {
       "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 2, what a sandbox issuer is",
       "localizations": {
@@ -17339,6 +17934,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "Los sandboxes y los servidores MCP remotos pueden usarla a través de Sentinel sin ver nunca el valor."
+          }
+        }
+      }
+    },
+    "Sandboxes call it at http://127.0.0.1:8790/%@/…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes lo llaman en http://127.0.0.1:8790/%@/…"
+          }
+        }
+      }
+    },
+    "Sandboxes can reach %@ once you share its credential: klav proxy grant ITEM --bridge %@ --bridge-tls %@": {
+      "comment": "Private bridge (ADR 0058): after a service that needs a credential. Keep the command and its flags; ITEM is a placeholder",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes llegarán a %1$@ cuando compartas su credencial: klav proxy grant ITEM --bridge %2$@ --bridge-tls %3$@"
+          }
+        }
+      }
+    },
+    "Sandboxes can reach %@ once you share its database credential: klav proxy grant ITEM --preset postgres --bridge %@ --pg-database DATABASE": {
+      "comment": "Private bridge (ADR 0058): after a Postgres service. Keep the command and its flags; ITEM and DATABASE are placeholders",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes llegarán a %1$@ cuando compartas su credencial de base de datos: klav proxy grant ITEM --preset postgres --bridge %2$@ --pg-database DATABASE"
+          }
+        }
+      }
+    },
+    "Sandboxes can use %@ through this Mac’s bridge.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes ya pueden usar %@ a través del puente de este Mac."
           }
         }
       }
@@ -18166,6 +18803,26 @@
         }
       }
     },
+    "Sentinel checks its TLS": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel comprueba su TLS"
+          }
+        }
+      }
+    },
+    "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel todavía no está aprobado. Apruébalo en Solicitudes y vuelve a añadir el servicio."
+          }
+        }
+      }
+    },
     "Sentinel isn’t set up yet. Set it up first, then allow the credentials your sandboxes and MCP servers need.": {
       "comment": "Mac, Sentinel (ADR 0055 §3.2)",
       "localizations": {
@@ -18173,6 +18830,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sentinel todavía no está configurado. Configúralo primero y luego permite las credenciales que necesitan tus sandboxes y servidores MCP."
+          }
+        }
+      }
+    },
+    "Sentinel lets it attach and your sandboxes reach the services you add here. It holds no credential and no key of your vault.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel lo deja conectarse y tus sandboxes llegan a los servicios que añadas aquí. No guarda ninguna credencial ni ninguna llave de tu bóveda."
           }
         }
       }
@@ -18285,6 +18952,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configurar Sentinel"
+          }
+        }
+      }
+    },
+    "Set up Sentinel first (step 1): the bridge attaches to it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configura primero Sentinel (paso 1): el puente se conecta a él."
           }
         }
       }
@@ -18421,6 +19098,27 @@
         }
       }
     },
+    "Share %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir %@"
+          }
+        }
+      }
+    },
+    "Share local services with my sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir servicios locales con mis sandboxes"
+          }
+        }
+      }
+    },
+    "Share “%@” with %@": null,
     "Show": {
       "localizations": {
         "es": {
@@ -19099,6 +19797,17 @@
         }
       }
     },
+    "Speaks": {
+      "comment": "Private bridge: the protocol a local service speaks (HTTP or Postgres)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocolo"
+          }
+        }
+      }
+    },
     "Standby": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -19299,6 +20008,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Detenido en el servidor: el sandbox ya no tiene acceso y sus solicitudes vencen."
+          }
+        }
+      }
+    },
+    "Stopped: another copy of this bridge is connected.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detenido: otra copia de este puente está conectada."
           }
         }
       }
@@ -20384,6 +21103,16 @@
         }
       }
     },
+    "The proxy already holds this item. This replaces how it’s used.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proxy ya tiene este elemento. Esto cambia cómo lo usa."
+          }
+        }
+      }
+    },
     "The proxy on this Mac can’t be asked: %@": {
       "localizations": {
         "es": {
@@ -20879,6 +21608,16 @@
         }
       }
     },
+    "They’re the words klav-bridge init showed: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son las palabras que mostró klav-bridge init: %@"
+          }
+        }
+      }
+    },
     "This API key has no value to copy yet.": {
       "localizations": {
         "es": {
@@ -20957,6 +21696,16 @@
         }
       }
     },
+    "This Mac already shares a service named %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac ya comparte un servicio llamado %@."
+          }
+        }
+      }
+    },
     "This Mac can’t read its grant, so it can’t tell which projects’ keys it held. It may have held some.": {
       "localizations": {
         "es": {
@@ -20993,6 +21742,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este Mac aún no ha verificado la bitácora"
+          }
+        }
+      }
+    },
+    "This Mac lists %@, but sandboxes can’t use it until you add it to Sentinel: remove it and add it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac incluye %@, pero los sandboxes no pueden usarlo hasta que lo añadas a Sentinel: quítalo y vuelve a añadirlo."
+          }
+        }
+      }
+    },
+    "This Mac lists %@, but sandboxes can’t use it yet: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac incluye %1$@, pero los sandboxes todavía no pueden usarlo: %2$@"
           }
         }
       }
@@ -21038,6 +21807,16 @@
         }
       }
     },
+    "This Mac’s bridge is paired. Add a service for your sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El puente de este Mac está vinculado. Añade un servicio para tus sandboxes."
+          }
+        }
+      }
+    },
     "This Mac’s name": {
       "localizations": {
         "es": {
@@ -21055,6 +21834,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "El proxy de este Mac"
+          }
+        }
+      }
+    },
+    "This Mac’s targets.json isn’t one Klav can read. Remove it to start again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no puede leer el targets.json de este Mac. Bórralo para empezar de nuevo."
           }
         }
       }
@@ -21186,6 +21975,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este código lo muestra un dispositivo con la sesión ya iniciada. Escanéalo o pégalo en el dispositivo nuevo."
+          }
+        }
+      }
+    },
+    "This copy of Klav has no bridge. Download Klav again from klav.dev.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta copia de Klav no trae el puente. Vuelve a bajar Klav de klav.dev."
           }
         }
       }
@@ -21620,6 +22419,7 @@
         }
       }
     },
+    "This share also adds the profile to its issuer grant.": null,
     "This statement can’t be approved that way. Nothing was approved.": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
       "localizations": {
@@ -21658,6 +22458,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esta versión de Klav todavía no puede verificarlo."
+          }
+        }
+      }
+    },
+    "Through %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A través de %@"
           }
         }
       }
@@ -21967,6 +22777,16 @@
         }
       }
     },
+    "Turn off %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivar %@"
+          }
+        }
+      }
+    },
     "Turn off Face ID for Klav": {
       "localizations": {
         "es": {
@@ -21993,6 +22813,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Activar"
+          }
+        }
+      }
+    },
+    "Turn on %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar %@"
           }
         }
       }
@@ -22466,6 +23296,16 @@
         }
       }
     },
+    "Update Klav on every device first, then add the service again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualiza Klav en todos tus dispositivos y vuelve a añadir el servicio."
+          }
+        }
+      }
+    },
     "Update Klav to check it": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -22918,6 +23758,16 @@
         }
       }
     },
+    "Verify": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificar"
+          }
+        }
+      }
+    },
     "Verify now": {
       "localizations": {
         "es": {
@@ -23107,6 +23957,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esperando el reclamo"
+          }
+        }
+      }
+    },
+    "Waiting to connect to Sentinel again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando para volver a conectarse a Sentinel."
           }
         }
       }
@@ -23349,6 +24209,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Qué hace revocar"
+          }
+        }
+      }
+    },
+    "What sandboxes may do": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que pueden hacer los sandboxes"
           }
         }
       }
@@ -23743,6 +24613,16 @@
         }
       }
     },
+    "Write the address as IP:port, [IPv6]:port or host:port.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la dirección como IP:puerto, [IPv6]:puerto o host:puerto."
+          }
+        }
+      }
+    },
     "Write the expiry date as it is on the card: MM/YY.": {
       "comment": "A card's expiry date that isn't a month and a year, on saving",
       "localizations": {
@@ -23820,6 +24700,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribiendo…"
+          }
+        }
+      }
+    },
+    "YYYY-MM": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AAAA-MM"
           }
         }
       }
@@ -24211,6 +25101,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu token de GitHub como bearer, a cualquier ruta de api.github.com. GET, POST y PATCH pasan, y cada DELETE te pregunta antes. Usa un token de acceso personal de granularidad fina limitado a los repositorios que quieras."
+          }
+        }
+      }
+    },
+    "Your Klav server is older than private bridges. Update it first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu servidor de Klav es anterior a los puentes privados. Actualízalo primero."
           }
         }
       }
@@ -25931,6 +26831,26 @@
         }
       }
     },
+    "klav-bridge answered something this app doesn’t understand. Update Klav.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klav-bridge respondió algo que esta app no entiende. Actualiza Klav."
+          }
+        }
+      }
+    },
+    "klav-bridge ended with code %d.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klav-bridge terminó con el código %d."
+          }
+        }
+      }
+    },
     "klav-proxy": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -26075,6 +26995,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS no quitó el proxy de credenciales de Ítems de inicio: %@"
+          }
+        }
+      }
+    },
+    "macOS didn’t take the private bridge off Login Items: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS no quitó el puente privado de Ítems de inicio: %@"
           }
         }
       }
@@ -26469,6 +27399,7 @@
     },
     "pg-class-unknown": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
+      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -26482,8 +27413,7 @@
             "value": "Desconocida"
           }
         }
-      },
-      "extractionState": "manual"
+      }
     },
     "pinned where an agent may connect": {
       "localizations": {
@@ -27153,6 +28083,5 @@
         }
       }
     }
-  },
-  "version": "1.0"
+  }
 }

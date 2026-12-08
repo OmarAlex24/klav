@@ -3935,9 +3935,15 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::SecretRequestIssuerOff { password, .. }
         | Request::PrivateBridgesOn { password, .. }
         | Request::BridgePair { password, .. }
-        | Request::BridgeTargetsMac { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
+        // A file that only takes targets away asks nothing, and only the
+        // handler knows (it verifies the previous file's MAC): one that
+        // names a previous file counts as one that may not ask, and is
+        // `behind` if it asks after all.
+        Request::BridgeTargetsMac {
+            previous, password, ..
+        } => previous.is_none() && password.is_none(),
         // Only a change that widens asks (ADR 0058 §5.1): taking targets,
         // profiles or the bridge away never does.
         Request::BridgeChangeApply {
@@ -5927,6 +5933,7 @@ async fn dispatch(
         Request::BridgeRevoke { bridge } => ok(u.revoke_bridge(bridge).await.map_err(e)?, warnings),
         Request::BridgeTargetsMac {
             targets_json,
+            previous,
             password,
         } => {
             // Refused before any prompt where there is nothing to sign
@@ -5934,7 +5941,21 @@ async fn dispatch(
             crate::bridge_mac::available().map_err(|m| not_supported(&m))?;
             let shown = crate::bridge_mac::targets_shown(&targets_json)
                 .map_err(|m| e(ClientError::Invalid(m)))?;
-            confirm(Prompt::BridgeTargetsMac { targets: &shown }, password)?;
+            // Only what widens asks (ADR 0058 §3.3): a file that only takes
+            // targets away from one this key signed is signed at once.
+            let narrows = match &previous {
+                Some(p) => crate::bridge_mac::narrows(
+                    &crate::bridge_mac::Keychain,
+                    &p.targets_json,
+                    p.mac.as_bytes(),
+                    &targets_json,
+                )
+                .map_err(|m| e(ClientError::Invalid(m)))?,
+                None => false,
+            };
+            if !narrows {
+                confirm(Prompt::BridgeTargetsMac { targets: &shown }, password)?;
+            }
             let mac =
                 crate::bridge_mac::sign(&crate::bridge_mac::Keychain, targets_json.as_bytes())
                     .map_err(|m| e(ClientError::Invalid(m)))?;

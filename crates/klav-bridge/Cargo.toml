@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Of Klav's crates, only these three (a test checks it, ADR 0058 §2.1,
-# audit A13): the key, the descriptor, the attach's signature and the
+# audit A13), and klav-touchid on a Mac (below): the key, the descriptor, the attach's signature and the
 # targets MAC live in `klav-core`; the attach's body in `klav-proto`; the
 # pinned channel and TCP keepalive in `klav-forward`. Never `klav-client`,
 # `klav-sdk`, `klav-server`, `klav-daemon` or `klav-proxy`, and no HTTP
@@ -52,6 +52,15 @@ nix = { version = "0.31", default-features = false, features = ["process", "reso
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = "1.9"
+
+# The Mac's login keychain, where the Klav app's klavd keeps the key of
+# targets.json.mac (ADR 0058 §3.2, layer 7): `serve --targets-mac-keychain`
+# reads it without writing it to a file. A crate of this workspace whose
+# only dependency is `zeroize`; its Swift shim holds the FFI's `unsafe`
+# (allowed there, ADR 0013). No crate added to Cargo.lock, and nothing on
+# Linux (the systemd unit, the enclave).
+[target.'cfg(target_os = "macos")'.dependencies]
+klav-touchid.workspace = true
 
 [dev-dependencies]
 # The end-to-end tests run a real klav-server (its binary), a real

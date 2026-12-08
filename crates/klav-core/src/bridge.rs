@@ -28,6 +28,13 @@ pub const MAX_BRIDGE_TARGETS: usize = 32;
 pub const MAX_SCOPE_BRIDGE_TARGETS: usize = 16;
 /// Length of the SPKI pin of [`BridgeTls::PinnedSpki`].
 pub const SPKI_PIN_LEN: usize = 32;
+/// Where a Mac keeps the key of its bridge's `targets.json.mac` (ADR 0058
+/// §3.2): a generic password of the login keychain, made by `klavd` the
+/// first time it signs and read by `klav-bridge serve
+/// --targets-mac-keychain`. Names only, never the key.
+pub const TARGETS_MAC_KEYCHAIN_SERVICE: &str = "dev.klav.bridge.targets-mac";
+/// Its account: one key per Mac user.
+pub const TARGETS_MAC_KEYCHAIN_ACCOUNT: &str = "targets-mac-key";
 /// Length of the bridge ID part of a [`BridgeTargetRef`]: the agent ID's 16
 /// bytes in lower-case hex, as in a channel name (ADR 0051 §3.4).
 const BRIDGE_HEX_LEN: usize = 32;

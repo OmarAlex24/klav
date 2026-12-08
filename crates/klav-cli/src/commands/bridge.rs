@@ -827,6 +827,7 @@ async fn sign_targets(ctx: &mut Ctx, args: BridgeSignTargetsArgs) -> CliResult<(
     }
     let signed: BridgeTargetsMac = with_presence(ctx, |password| Request::BridgeTargetsMac {
         targets_json: text.clone(),
+        previous: None,
         password,
     })
     .await

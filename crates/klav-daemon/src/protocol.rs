@@ -791,11 +791,15 @@ pub enum Request {
     /// Signs the exact bytes of a bridge's local `targets.json` for the
     /// Mac's LaunchAgent (ADR 0058 §3.2): `0x01 ‖ HMAC-SHA256` with this
     /// Mac's bridge key, made on first use and kept in the login keychain.
-    /// Asks for presence, naming every enabled target and its address. On
-    /// another system: `not_supported` (a Linux bridge's file is root's).
-    /// Answer: [`BridgeTargetsMac`].
+    /// Asks for presence, naming every enabled target and its address,
+    /// unless `previous` is the file it replaces, signed by this key, and
+    /// the new one only takes targets away from it (disabled, removed,
+    /// fewer streams: ADR 0058 §3.3). On another system: `not_supported` (a
+    /// Linux bridge's file is root's). Answer: [`BridgeTargetsMac`].
     BridgeTargetsMac {
         targets_json: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<SignedTargets>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
     },
@@ -1734,6 +1738,18 @@ pub enum ErrorCode {
 }
 
 /// `bridge_targets_mac`'s answer (ADR 0058 §3.2): the bytes to write as
+/// A bridge's `targets.json` as it was signed, and its `targets.json.mac`:
+/// what a [`Request::BridgeTargetsMac`] that only takes targets away names.
+/// Not secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedTargets {
+    /// Its exact bytes.
+    pub targets_json: String,
+    /// Its `targets.json.mac` (33 bytes).
+    pub mac: klav_proto::Blob,
+}
+
 /// `targets.json.mac` next to the file that was signed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

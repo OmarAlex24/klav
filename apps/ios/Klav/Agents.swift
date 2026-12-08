@@ -66,8 +66,9 @@ enum AgentsRoute: Hashable {
 
 /// Agents (ADR 0033 §9): «Pause agents» on top, then every agent of the
 /// account with its state and its pause, as in the Mac's Development ›
-/// Agents. A row opens the agent's timeline; Activity is the whole log.
-/// No clients or skill here: no agent client runs on an iPhone.
+/// Agents, and the private bridges (ADR 0058 §5.1). A row opens the
+/// agent's timeline; Activity is the whole log. No clients or skill here:
+/// no agent client runs on an iPhone.
 struct AgentsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -93,6 +94,7 @@ struct AgentsView: View {
                         group("Waiting for you", waiting)
                         group("With access", active)
                         group("Denied or revoked", others)
+                        BridgesSection()
                         if !model.agentList.isEmpty {
                             Text("To change what an agent can do, or to revoke it: klav agent approve and klav agent revoke in the terminal.")
                                 .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
@@ -108,6 +110,7 @@ struct AgentsView: View {
                 .refreshable {
                     await model.sync(force: true)
                     await model.loadRequests()
+                    await model.loadBridges()
                 }
             }
             .background(Palette.papel)
@@ -119,7 +122,10 @@ struct AgentsView: View {
                 }
             }
         }
-        .task { await model.loadRequests() }
+        .task {
+            await model.loadRequests()
+            await model.loadBridges()
+        }
         .sheet(item: $reviewing) { agent in
             AgentReviewView<AppModel>(agent: agent).environmentObject(model)
         }

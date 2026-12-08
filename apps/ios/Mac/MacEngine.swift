@@ -105,6 +105,21 @@ protocol MacEngine: VaultEngine {
     // Revoking asks nothing and only takes access away (E2.3).
     func localProxy() -> LocalProxyState
     func localProxyRevoke(sandboxId: String?) throws -> LocalRevokeInfo
+    // Private bridges (ADR 0058 §5.1, layer 7): the account's bridges, and
+    // pairing this Mac's own, changing the proxy's grant for one and
+    // signing this Mac's `targets.json`, with Touch ID in klavd or the
+    // master password only when it widens; pausing (`pauseAgents`),
+    // narrowing and revoking ask nothing.
+    func bridges() throws -> BridgeListInfo
+    func bridgePairPreview(input: BridgePairInput) throws -> BridgePairPreviewInfo
+    func pairBridgeWithPassword(input: BridgePairInput, everyDeviceUpdated: Bool,
+                                password: String?) throws -> BridgePairResultInfo
+    func bridgeChangePreview(change: BridgeChangeInput) throws -> BridgeChangePreviewInfo
+    func applyBridgeChangeWithPassword(change: BridgeChangeInput, baseVersion: UInt64, everyDeviceUpdated: Bool,
+                                       shownWords: String?, password: String?) throws -> BridgeChangeResultInfo
+    func revokeBridge(bridgeId: String) throws -> BridgeRevokeInfo
+    func signBridgeTargetsWithPassword(targetsJson: String, previousJson: String?, previousMac: Data?,
+                                       password: String?) throws -> BridgeTargetsMacInfo
 
     // Adding a device with a QR code (ADR 0029 §7, §9): klavd checks the
     // words again and asks for Touch ID; where it can't, the master

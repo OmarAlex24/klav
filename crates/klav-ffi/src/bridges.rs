@@ -885,15 +885,28 @@ mod engine {
         /// Signs the exact bytes of the LaunchAgent bridge's
         /// `targets.json` with this Mac's bridge key (ADR 0058 §3.2):
         /// `klavd` asks for Touch ID naming each enabled target and its
-        /// address. The app writes `mac` as `targets.json.mac`.
+        /// address, unless `previous_json` and `previous_mac` are the file
+        /// it replaces and its MAC, and the new file only takes targets
+        /// away (ADR 0058 §3.3). The app writes `mac` as
+        /// `targets.json.mac`.
         pub fn sign_bridge_targets_with_password(
             &self,
             targets_json: String,
+            previous_json: Option<String>,
+            previous_mac: Option<Vec<u8>>,
             password: Option<String>,
         ) -> KlavResult<BridgeTargetsMacInfo> {
+            let previous = match (previous_json, previous_mac) {
+                (Some(targets_json), Some(mac)) => Some(klav_daemon::protocol::SignedTargets {
+                    targets_json,
+                    mac: klav_proto::Blob::new(mac),
+                }),
+                _ => None,
+            };
             let signed: Option<klav_daemon::protocol::BridgeTargetsMac> =
                 self.call_new(Request::BridgeTargetsMac {
                     targets_json,
+                    previous,
                     password: password.map(SecretText::new),
                 })?;
             signed

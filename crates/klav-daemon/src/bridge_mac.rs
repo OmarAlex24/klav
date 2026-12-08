@@ -6,20 +6,29 @@
 //! approved with Touch ID in `klavd`.
 //!
 //! The key is this Mac's: 32 random bytes made on first use and kept in
-//! the login keychain ([`Keychain`]). Elsewhere there is no keychain and
+//! the login keychain ([`Keychain`]), where `klav-bridge serve
+//! --targets-mac-keychain` reads it. Elsewhere there is no keychain and
 //! nothing is signed: a Linux bridge's `targets.json` is root's (`0640
 //! root:klav-bridge`), which needs no tag. The store is a trait so the
 //! signing is tested without a keychain.
+//!
+//! Signing asks for presence, except a file that only takes away from one
+//! this key already signed ([`narrows`]): disabling or removing a target
+//! never asks (ADR 0058 §3.3).
 
+use klav_core::bridge::{TARGETS_MAC_KEYCHAIN_ACCOUNT, TARGETS_MAC_KEYCHAIN_SERVICE};
 use klav_core::crypto::bridge::{
-    MAX_TARGETS_FILE, TARGETS_MAC_KEY_LEN, TARGETS_MAC_LEN, sign_targets_mac,
+    MAX_TARGETS_FILE, TARGETS_MAC_KEY_LEN, TARGETS_MAC_LEN, sign_targets_mac, verify_targets_mac,
 };
+use serde_json::Value;
 use zeroize::Zeroizing;
 
-/// The keychain item of the key.
-const KEYCHAIN_SERVICE: &str = "dev.klav.bridge.targets-mac";
+/// The keychain item of the key (`klav-bridge` reads the same one).
+const KEYCHAIN_SERVICE: &str = TARGETS_MAC_KEYCHAIN_SERVICE;
 /// Its account (one key per Mac user).
-const KEYCHAIN_ACCOUNT: &str = "targets-mac-key";
+const KEYCHAIN_ACCOUNT: &str = TARGETS_MAC_KEYCHAIN_ACCOUNT;
+/// `max_streams` when a target does not say (`klav-bridge`'s default).
+const DEFAULT_MAX_STREAMS: u64 = 32;
 /// Most targets a file lists (`klav-bridge`'s limit).
 const MAX_TARGETS: usize = 32;
 
@@ -97,6 +106,90 @@ pub(crate) fn targets_shown(targets_json: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(shown)
+}
+
+/// One enabled target, as far as widening goes.
+struct Served<'a> {
+    name: &'a str,
+    kind: &'a str,
+    addr: &'a str,
+    require_tls: bool,
+    max_streams: u64,
+}
+
+/// The enabled targets of a targets file (`enabled` absent is on, as
+/// `klav-bridge` reads it), or `None` for what is not one.
+fn served(file: &Value) -> Option<Vec<Served<'_>>> {
+    if file.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for t in file.get("targets")?.as_array()? {
+        if t.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        out.push(Served {
+            name: t.get("name")?.as_str()?,
+            kind: t.get("kind")?.as_str()?,
+            addr: t.get("addr")?.as_str()?,
+            require_tls: t
+                .get("require_tls")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            max_streams: t
+                .get("max_streams")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_MAX_STREAMS),
+        });
+    }
+    Some(out)
+}
+
+/// Whether `targets_json` only takes away from `previous_json`, a file the
+/// key in `store` signed (`previous_mac` verifies under it): every target
+/// it enables is enabled there too, with the same name, kind, address and
+/// TLS requirement and at most as many streams. Then signing it asks for
+/// nothing (ADR 0058 §3.3). `false` whenever that is not shown: no key yet,
+/// a MAC that does not verify, a file that is not a targets file, a target
+/// added, re-enabled, moved or given more streams.
+///
+/// It vouches for nothing a person did not sign already: any file the key
+/// signed keeps its MAC, so what this signs could have been put back from
+/// that file.
+pub(crate) fn narrows(
+    store: &dyn KeyStore,
+    previous_json: &str,
+    previous_mac: &[u8],
+    targets_json: &str,
+) -> Result<bool, String> {
+    let Some(bytes) = store.load()? else {
+        return Ok(false);
+    };
+    let Ok(key) = <[u8; TARGETS_MAC_KEY_LEN]>::try_from(bytes.as_slice()) else {
+        return Ok(false);
+    };
+    let key = Zeroizing::new(key);
+    if verify_targets_mac(&key, previous_json.as_bytes(), previous_mac).is_err() {
+        return Ok(false);
+    }
+    let (Ok(before), Ok(after)) = (
+        serde_json::from_str::<Value>(previous_json),
+        serde_json::from_str::<Value>(targets_json),
+    ) else {
+        return Ok(false);
+    };
+    let (Some(before), Some(after)) = (served(&before), served(&after)) else {
+        return Ok(false);
+    };
+    Ok(after.iter().all(|t| {
+        before.iter().any(|b| {
+            b.name == t.name
+                && b.kind == t.kind
+                && b.addr == t.addr
+                && b.require_tls == t.require_tls
+                && t.max_streams <= b.max_streams
+        })
+    }))
 }
 
 /// `0x01 ‖ HMAC-SHA256(key, tuple(label, targets_json))` with the key in
@@ -181,6 +274,73 @@ mod tests {
         ] {
             assert!(targets_shown(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Disabling or removing a target, or lowering its streams, signs
+    /// without presence; anything a person did not already sign asks.
+    #[test]
+    fn only_taking_away_from_a_signed_file_narrows() {
+        let store = Memory::default();
+        let unsigned = [0u8; TARGETS_MAC_LEN];
+        assert!(
+            !narrows(&store, FILE, &unsigned, FILE).expect("no key"),
+            "no key yet: nothing was signed"
+        );
+        let mac = sign(&store, FILE.as_bytes()).expect("sign");
+        let two = r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","enabled":true,"max_streams":16},{"name":"llm","kind":"http","addr":"127.0.0.1:8080","enabled":true}]}"#;
+        let mac_two = sign(&store, two.as_bytes()).expect("sign");
+        let narrower = [
+            // Disabled, removed, fewer streams, the same file again.
+            two.replace(r#""addr":"127.0.0.1:8080","enabled":true"#, r#""addr":"127.0.0.1:8080","enabled":false"#),
+            r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","max_streams":16}]}"#.to_owned(),
+            two.replace(r#""max_streams":16"#, r#""max_streams":8"#),
+            r#"{"v":1,"targets":[]}"#.to_owned(),
+            two.to_owned(),
+        ];
+        for after in &narrower {
+            assert!(
+                narrows(&store, two, &mac_two, after).expect("narrows"),
+                "{after}"
+            );
+        }
+        let wider = [
+            // Another target, another address, another kind, TLS no
+            // longer required, more streams, a disabled one turned on.
+            two.replace(
+                r#"{"name":"llm""#,
+                r#"{"name":"pg","kind":"pg","addr":"127.0.0.1:5432"},{"name":"llm""#,
+            ),
+            two.replace("127.0.0.1:8080", "127.0.0.1:8081"),
+            two.replace(
+                r#""kind":"http","addr":"127.0.0.1:8080""#,
+                r#""kind":"pg","addr":"127.0.0.1:8080""#,
+            ),
+            two.replace(r#""max_streams":16"#, r#""max_streams":17"#),
+            FILE.replace(r#""enabled":false"#, r#""enabled":true"#),
+            "not json".to_owned(),
+        ];
+        for after in &wider[..4] {
+            assert!(
+                !narrows(&store, two, &mac_two, after).expect("asks"),
+                "{after}"
+            );
+        }
+        assert!(!narrows(&store, FILE, &mac, &wider[4]).expect("re-enabled"));
+        assert!(!narrows(&store, FILE, &mac, &wider[5]).expect("not a file"));
+        // A previous file the key did not sign proves nothing.
+        assert!(!narrows(&store, two, &mac, r#"{"v":1,"targets":[]}"#).expect("other mac"));
+        let required = r#"{"v":1,"targets":[{"name":"api","kind":"http","addr":"api.lan:443","require_tls":true}]}"#;
+        let mac_required = sign(&store, required.as_bytes()).expect("sign");
+        assert!(
+            !narrows(
+                &store,
+                required,
+                &mac_required,
+                &required.replace(r#","require_tls":true"#, "")
+            )
+            .expect("tls"),
+            "dropping require_tls widens"
+        );
     }
 
     #[test]

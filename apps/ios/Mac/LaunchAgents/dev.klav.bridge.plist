@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The private bridge on this Mac as a LaunchAgent (ADR 0058 §5.1, layer
+  7), next to klavd and the credential proxy, registered by the app with
+  SMAppService.agent(plistName:) only when the person turns on «Share
+  local services with my sandboxes» in Sentinel › Setup.
+
+  The program is the bundle's klav: started as "klav-bridge" (argv[0]) it
+  is klav-bridge, so the app ships no helper of its own for it and stays
+  within ADR 0027 §5's budget. Updating the app updates it.
+
+  `serve` with its Mac defaults: its state in ~/Library/Application
+  Support/Klav/bridge (from HOME, which launchd sets) and targets.json
+  there, accepted only with a targets.json.mac that the key klavd keeps in
+  the login keychain verifies (the targets-mac-keychain flag, ADR 0058
+  §3.2). Until the app has paired the bridge and signed a target, the
+  if-configured flag makes it exit 0, and KeepAlive does not start it
+  again. (No double hyphen in this comment: XML forbids it.)
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.klav.bridge</string>
+	<key>BundleProgram</key>
+	<string>Contents/Helpers/klav</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>klav-bridge</string>
+		<string>serve</string>
+		<string>--if-configured</string>
+		<string>--targets-mac-keychain</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>dev.klav.mac</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Standard</string>
+</dict>
+</plist>

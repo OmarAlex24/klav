@@ -99,7 +99,8 @@ trap 'rm -rf "$work"' EXIT
 # Argon2id/BLAKE2 at 3), without symbols and with link-time optimization
 # across crates, so Klav.app and the DMG stay within ADR 0027 §5's budget.
 # klav is also the credential proxy when started as `klav-proxy` (its
-# LaunchAgent, ADR 0036 layer 11): no helper of its own.
+# LaunchAgent, ADR 0036 layer 11) and the private bridge when started as
+# `klav-bridge` (ADR 0058 layer 7): no helper of their own.
 if [[ "${KLAV_SKIP_CARGO:-0}" != 1 ]]; then
   step "helpers (cargo build --release)"
   cargo build --release --locked -p klav-cli -p klav-daemon \
@@ -188,7 +189,7 @@ for name in klav klav-native-host klavd.app; do
   codesign --force ${timestamp[@]+"${timestamp[@]}"} --options runtime --identifier "dev.klav.${name%.app}" \
     --sign "$identity" "$app/Contents/Helpers/$name"
 done
-for plist in dev.klav.klavd.plist dev.klav.proxy.plist; do
+for plist in dev.klav.klavd.plist dev.klav.proxy.plist dev.klav.bridge.plist; do
   [[ -f "$app/Contents/Library/LaunchAgents/$plist" ]] || { echo "missing LaunchAgents/$plist" >&2; exit 1; }
 done
 [[ "$(readlink "$app/Contents/Helpers/klavd")" == klavd.app/Contents/MacOS/klavd ]] || {

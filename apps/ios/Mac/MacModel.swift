@@ -404,6 +404,24 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var sharingItemId: String?
     /// «Revoke…» on one of Sentinel's credentials: its sheet is open.
     @Published var revokingCredential: ProxyCredentialRowInfo?
+    /// Private bridges (ADR 0058 §5.1, layer 7): the account's, as `klavd`
+    /// last listed them, and why they couldn't be read.
+    @Published var bridgeList: BridgeListInfo?
+    @Published var bridgeProblem: String?
+    /// This Mac's own bridge, from its files and `klav-bridge status`;
+    /// nil before it is read or where the app can't run its helper.
+    @Published var localBridge: LocalBridgeState?
+    /// What «Share local services with my sandboxes» is doing now, and
+    /// what stopped it.
+    @Published var localBridgeBusy = false
+    @Published var localBridgeProblem: String?
+    /// What to do next after a service added for a credential: the
+    /// command that shares one through it.
+    @Published var localBridgeNote: String?
+    /// The pairing of this Mac's bridge, before Touch ID: its sheet is open.
+    @Published var pairingLocalBridge: LocalBridgePairing?
+    /// «Add a service…»: its sheet is open on this preset.
+    @Published var addingLocalService: LocalServicePreset?
     /// «Link repo…» is open over the window (`linkRepo`).
     @Published var linkingRepo: LinkRepoRequest?
     /// «Manage sandbox profiles…» open on this issuer (ADR 0036 §4).
@@ -1491,6 +1509,36 @@ final class MacModel: ObservableObject, RequestsModel {
         }
         done(value)
         changed()
+    }
+
+    /// `withPresenceResult` for a flow that goes on after the answer (a
+    /// private bridge's files, then its grant): Touch ID in klavd, or the
+    /// master password over `host`. Throws `CancellationError` when the
+    /// password sheet goes without an answer, so the flow never waits on a
+    /// prompt nobody sees.
+    func presenceResult<T: Sendable>(_ reason: String, host: PromptHost? = nil,
+                                     _ action: @escaping @Sendable (MacEngine, String?) throws -> T) async throws -> T {
+        do {
+            let value = try await run { try action($0, nil) }
+            changed()
+            return value
+        } catch let error as KlavError where error.wantsPassword {
+            return try await withCheckedThrowingContinuation { continuation in
+                let waiting = Waiting(continuation)
+                let id = UUID()
+                passwordPrompt = PasswordPrompt(id: id, reason: reason, host: host,
+                                                withdrawn: { waiting.resume(.failure(CancellationError())) }) { [weak self] password in
+                    guard let self else { return }
+                    guard self.passwordPrompt?.id == id else { throw CancellationError() }
+                    let value = try await self.run { try action($0, password) }
+                    // Answered before the prompt closes: closing it
+                    // withdraws it, which must find nothing left to cancel.
+                    waiting.resume(.success(value))
+                    if self.passwordPrompt?.id == id { self.passwordPrompt = nil }
+                    self.changed()
+                }
+            }
+        }
     }
 
     var waitingForPresence: String {

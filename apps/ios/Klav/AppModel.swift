@@ -163,6 +163,10 @@ final class AppModel: ObservableObject {
     /// sync left, or this iPhone's own decision (ADR 0033 §7, §9). One that
     /// ended is dropped at the next read, offline too.
     @Published private(set) var pauses: [PauseInfo] = []
+    /// The account's private bridges (ADR 0058 §5.1, layer 7), read with
+    /// Agents, and why they couldn't be.
+    @Published private(set) var bridgeList: BridgeListInfo?
+    @Published private(set) var bridgeProblem: String?
     /// The key changes this iPhone owes after revoking an agent, from its
     /// sealed record (ADR 0033, amendment of 2026-11-10, P10): read with
     /// the requests. The iPhone has no `klavd`: its own steps change the
@@ -1306,6 +1310,39 @@ final class AppModel: ObservableObject {
         keep(left)
         show(Toast(text: String(localized: "Agents can use Klav again.")))
         await loadRequests()
+        await loadBridges()
+    }
+
+    // MARK: Private bridges (ADR 0058 §5.1, layer 7)
+
+    /// The account's bridges, their proxy, what they serve and their state.
+    func loadBridges() async {
+        guard let service, phase == .unlocked, !readOnly else { return }
+        do {
+            let list = try await service.run { core, _ in try core.bridges() }
+            guard phase == .unlocked else { return }
+            bridgeList = list
+            bridgeProblem = nil
+        } catch {
+            bridgeProblem = describe(error)
+        }
+    }
+
+    /// «Pause» on a bridge: the agents' pause, at once and with nothing
+    /// asked; the proxy cuts it within 35 seconds.
+    func pauseBridge(_ bridge: BridgeInfo) async throws {
+        try await pauseAgents(agentId: bridge.id, minutes: nil)
+        await loadBridges()
+    }
+
+    /// «Revoke…»: at once, no Face ID (ADR 0058 §3.3): it only takes access
+    /// away. The proxy's grant loses it and every profile through it.
+    func revokeBridge(_ bridge: BridgeInfo) async throws {
+        guard let service else { return }
+        let id = bridge.id, name = bridge.name
+        let report = try await service.run { core, _ in try core.revokeBridge(bridgeId: id) }
+        show(Toast(text: BridgeListWords.revoked(report, name: name), seconds: 6))
+        await loadBridges()
     }
 
     // MARK: Adding a device with a QR code (ADR 0029)

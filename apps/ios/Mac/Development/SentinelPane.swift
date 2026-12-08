@@ -192,11 +192,13 @@ struct SentinelCredentialsPane: View {
 }
 
 /// Sentinel › Setup (ADR 0055 §3.2): what is set up once or rarely, in
-/// its two steps. 1, where Sentinel runs: the account's proxy with its
+/// its steps. 1, where Sentinel runs: the account's proxy with its
 /// heartbeat, Klav Cloud Sentinel's row and the proxy on this Mac; while
 /// there is none, the choice between Klav Cloud Sentinel and a self-hosted
 /// klav-proxy. 2, the sandbox issuers, always the person's own, with the
-/// profiles each may use. The agent's setup prompt until both are done.
+/// profiles each may use. 3, once there is a Sentinel, the private bridges
+/// (ADR 0058 §5.1): this Mac's local services and every bridge of the
+/// account. The agent's setup prompt until 1 and 2 are done.
 /// What Sentinel holds is in Credentials. Names and hosts only, never a
 /// value.
 struct ProxiesPane: View {
@@ -235,6 +237,9 @@ struct ProxiesPane: View {
                             LocalProxyRow().padding(.top, 20)
                         }
                         IssuersBlock()
+                        if !model.sentinelNotSetUp {
+                            BridgesBlock()
+                        }
                         if model.sentinelSetupUnfinished {
                             SentinelAgentPromptCard().padding(.top, 28)
                         }

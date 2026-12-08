@@ -109,6 +109,9 @@ import AppKit
 ///                                 invite-only beta, with
 ///                                 `-KlavSampleSandboxes none`)
 ///   -KlavSampleIssuers none       the account's proxy has no sandbox issuer
+///   -KlavSampleBridges none       no private bridge (Sentinel › Setup, step 3);
+///                                 by default this Mac's, a paused one on the
+///                                 home network and a revoked one (ADR 0058)
 ///   -KlavSampleOwnProxy pending   the own proxy waiting for its first one
 ///   -KlavSheet presenceValue      with `-KlavSamplePresence YES`
 ///                                 `-KlavSampleNoTouchID YES`, the master

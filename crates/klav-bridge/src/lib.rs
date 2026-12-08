@@ -34,10 +34,13 @@
 //!   `Retry-After`, stops for good on `klav_bridge_revoked` or
 //!   `klav_bridge_conflict`, probes the proxy's boot ID every 10 minutes
 //!   and moves to a new enclave make-before-break, and drains on `SIGTERM`.
+//! - [`cli`]: the command line, which both the `klav-bridge` binary and
+//!   `klav` started as `klav-bridge` run (the Mac app's LaunchAgent).
 //!
 //! [ADR 0058 §3.1]: ../../docs/decisiones/0058-private-bridge-and-long-streaming.md
 
 pub mod addr;
+pub mod cli;
 pub mod daemon;
 pub mod files;
 pub mod memory;
@@ -67,13 +70,18 @@ pub mod exit {
 
 #[cfg(test)]
 mod tests {
-    /// Every crate a manifest's `[dependencies]` brings in, by every name it
-    /// can go by: the keys of `[dependencies]` (`name = …`,
-    /// `name.workspace = …`), the names of `[dependencies.<name>]`
+    /// The one platform-specific table the bridge may have: the Mac's
+    /// keychain shim, for the targets MAC key the Klav app's `klavd` keeps
+    /// there (ADR 0058 §3.2, layer 7).
+    const MAC_TABLE: &str = "target.'cfg(target_os = \"macos\")'.dependencies";
+
+    /// Every crate a manifest's `table` (`dependencies`, or [`MAC_TABLE`])
+    /// brings in, by every name it can go by: the keys of `[table]`
+    /// (`name = …`, `name.workspace = …`), the names of `[table.<name>]`
     /// subtables, and every `package = "<crate>"` rename in either.
-    /// Development dependencies are not the bridge's; platform-specific
-    /// tables are refused on their own.
-    fn runtime_dependencies(manifest: &str) -> Vec<String> {
+    /// Development dependencies are not the bridge's; other
+    /// platform-specific tables are refused on their own.
+    fn runtime_dependencies(manifest: &str, table: &str) -> Vec<String> {
         fn unquote(s: &str) -> &str {
             s.trim().trim_matches(|c| c == '"' || c == '\'')
         }
@@ -100,9 +108,12 @@ mod tests {
             }
             if let Some(header) = line.strip_prefix('[') {
                 let header = header.trim_start_matches('[').trim_end_matches(']').trim();
-                section = if header == "dependencies" {
+                section = if header == table {
                     Section::Table
-                } else if let Some(name) = header.strip_prefix("dependencies.") {
+                } else if let Some(name) = header
+                    .strip_prefix(table)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                {
                     names.push(unquote(name).to_owned());
                     Section::Subtable
                 } else {
@@ -128,6 +139,7 @@ mod tests {
     fn the_dependency_parser_sees_subtables_and_renames() {
         let names = runtime_dependencies(
             "[package]\nname = \"x\"\n\n[dependencies]\nklav-core.workspace = true\nh2 = \"0.4\"\nweb = { version = \"0.13\", package = \"reqwest\" } # a rename\n\n[dependencies.reqwest]\nversion = \"0.13\"\n\n[dependencies.http-client]\nversion = \"1\"\npackage = \"hyper\"\n\n[dev-dependencies]\naxum = \"0.8\"\n",
+            "dependencies",
         );
         assert_eq!(
             names,
@@ -159,7 +171,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
         )
         .expect("manifest");
-        let names = runtime_dependencies(&manifest);
+        let names = runtime_dependencies(&manifest, "dependencies");
         assert!(names.iter().any(|n| n == "h2"), "the parser found them");
         let klav: Vec<&str> = names
             .iter()
@@ -185,11 +197,21 @@ mod tests {
                 "{forbidden} is a dependency of klav-bridge"
             );
         }
-        // And the targets of the dependency table end before the next
-        // section: a `[target.….dependencies]` table would escape the check.
-        assert!(
-            !manifest.contains(".dependencies]") && !manifest.contains(".dependencies."),
-            "no platform-specific dependency tables"
+        // On a Mac, the keychain shim alone (layer 7): `klav-touchid`, a
+        // crate of this workspace with no crate behind it but `zeroize`.
+        assert_eq!(runtime_dependencies(&manifest, MAC_TABLE), ["klav-touchid"]);
+        // And no other platform-specific table, which would escape these
+        // checks.
+        let platform: Vec<&str> = manifest
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or("").trim())
+            .filter(|line| line.starts_with('[') && line.contains("dependencies"))
+            .filter(|line| !matches!(*line, "[dependencies]" | "[dev-dependencies]"))
+            .collect();
+        assert_eq!(
+            platform,
+            [format!("[{MAC_TABLE}]")],
+            "one platform-specific table"
         );
     }
 }
