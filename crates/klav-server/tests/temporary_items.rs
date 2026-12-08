@@ -216,7 +216,7 @@ async fn expiry_is_inclusive_for_human_agent_proxy_and_attachment_reads() {
     };
     let profile = ProxyProfile {
         name: "example".into(),
-        item_id: item.id(),
+        item_id: Some(item.id()),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -225,6 +225,9 @@ async fn expiry_is_inclusive_for_human_agent_proxy_and_attachment_reads() {
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     };
     let proxy_grant = TestServer::build_item_grant(
         &ana,

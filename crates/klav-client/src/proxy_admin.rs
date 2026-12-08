@@ -1541,7 +1541,7 @@ impl Unlocked {
                                 "--pg-write-item names the profile's own item: give it a second item, whose role may write".into(),
                             ));
                         }
-                        if request.profiles.iter().any(|p| p.item_id == w.item) {
+                        if request.profiles.iter().any(|p| p.item_id == Some(w.item)) {
                             return Err(ClientError::Invalid(
                                 "--pg-write-item names an item another profile of the proxy uses: give it an item of its own".into(),
                             ));
@@ -1565,6 +1565,13 @@ impl Unlocked {
                             ))
                         })?,
                     PgTransport::Direct { .. } => Vec::new(),
+                    // Private bridges (ADR 0058) arrive in this client
+                    // with their own commands; refused until then.
+                    PgTransport::Bridge { .. } => {
+                        return Err(ClientError::Invalid(
+                            "a Postgres profile through a private bridge needs `klav bridge`, which this Klav does not have yet".into(),
+                        ));
+                    }
                 };
                 let (profile, rules) =
                     pg_credential(loc.item, spec, pg, write_loc.map(|w| w.item), &via_hosts)?;
@@ -2380,6 +2387,7 @@ fn check_candidate(grant: &ProxyGrant, request: &ItemGrantRequest) -> ClientResu
         sandbox: None,
         local_clients: request.local_clients.clone(),
         released: Vec::new(),
+        bridges: Vec::new(),
     };
     // The `v` the signer writes: 3 while issuers remain (a candidate
     // labelled 2 with issuers was refused before any re-grant of an item).
@@ -2408,7 +2416,7 @@ pub fn credential_profile(
 ) -> ClientResult<(ProxyProfile, Vec<Rule>)> {
     let profile = ProxyProfile {
         name: spec.profile.clone(),
-        item_id: item,
+        item_id: Some(item),
         field: spec.field.clone(),
         header: spec.header.trim().to_ascii_lowercase(),
         prefix: spec.prefix.clone(),
@@ -2421,6 +2429,9 @@ pub fn credential_profile(
         tunnel: spec.tunnel.as_ref().map(tunnel_profile).transpose()?,
         // Postgres profiles come with `--preset postgres` (ADR 0052, layer 15).
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     };
     let (upstream_host, _) = profile.upstream_host().ok_or_else(|| {
         ClientError::Invalid(format!(
@@ -2545,10 +2556,15 @@ pub fn pg_credential(
                     .map_err(|e| ClientError::Invalid(e.to_string()))
             })
             .collect::<ClientResult<Vec<_>>>()?,
+        PgTransport::Bridge { .. } => {
+            return Err(ClientError::Invalid(
+                "a Postgres profile through a private bridge needs `klav bridge`, which this Klav does not have yet".into(),
+            ));
+        }
     };
     let profile = ProxyProfile {
         name: spec.profile.clone(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: String::new(),
         prefix: String::new(),
@@ -2564,6 +2580,9 @@ pub fn pg_credential(
             write_item_id: write_item,
             allow_cleartext_over_tls: pg.allow_cleartext,
         }),
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     };
     let rule = |effect, classes: Vec<SqlClass>| Rule {
         permission: Permission::Proxy,
@@ -2983,7 +3002,7 @@ fn strip_item(request: &mut ItemGrantRequest, item: ItemId) {
     let writes: Vec<ItemId> = request
         .profiles
         .iter()
-        .filter(|p| p.item_id == item)
+        .filter(|p| p.item_id == Some(item))
         .filter_map(|p| p.pg.as_ref().and_then(|pg| pg.write_item_id))
         .collect();
     for p in &mut request.profiles {
@@ -2997,10 +3016,10 @@ fn strip_item(request: &mut ItemGrantRequest, item: ItemId) {
     let gone: Vec<String> = request
         .profiles
         .iter()
-        .filter(|p| p.item_id == item)
+        .filter(|p| p.item_id == Some(item))
         .map(|p| p.name.clone())
         .collect();
-    request.profiles.retain(|p| p.item_id != item);
+    request.profiles.retain(|p| p.item_id != Some(item));
     // An issuer loses the profiles that went with the item, and an issuer
     // left with none goes too: nothing it could start would work.
     for issuer in &mut request.issuers {
@@ -3321,7 +3340,7 @@ fn credential_view(
     ProxyCredentialView {
         item_id: item,
         title,
-        profile: profiles.iter().find(|p| p.item_id == item).cloned(),
+        profile: profiles.iter().find(|p| p.item_id == Some(item)).cloned(),
         rules: policy
             .rules
             .iter()
@@ -3400,6 +3419,7 @@ mod tests {
             upgrade: None,
             sql_class: None,
             now: 0,
+            bridge_target: None,
         }
     }
 

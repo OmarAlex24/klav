@@ -377,6 +377,14 @@ async fn check_grant(
             "grant payload: wrong account or agent",
         ));
     }
+    // A grant with private bridges (`v: 7`, ADR 0058 §7) only while the
+    // account's `private_bridges` switch is on, which this server does not
+    // offer yet: refused, so an older device never meets one.
+    if payload.uses_bridges() {
+        return Err(ApiError::bad_request(
+            "grant payload: private bridges (version 7) need the account's private_bridges switch, which this server does not offer yet",
+        ));
+    }
     // A grant that uses the Postgres proxy (`v: 5`, ADR 0052 §10) only
     // while the account's `pg_guard` switch is on, whatever `proxy_tunnels`
     // says: an older device can't read it, and the person turns the switch

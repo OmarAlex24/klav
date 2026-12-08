@@ -665,6 +665,7 @@ impl Unlocked {
             sandbox,
             local_clients: Vec::new(),
             released: Vec::new(),
+            bridges: Vec::new(),
         };
         payload.v = payload.version_after(slot.floor);
         self.upload_grant(id, recipient, payload).await

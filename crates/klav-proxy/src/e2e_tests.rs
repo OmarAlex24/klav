@@ -380,7 +380,7 @@ async fn add(ana: &mut Unlocked, title: &str, value: &str) -> ItemLocation {
 fn profile(name: &str, item: ItemId, upstream: String, rate: u32) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -389,6 +389,9 @@ fn profile(name: &str, item: ItemId, upstream: String, rate: u32) -> ProxyProfil
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 

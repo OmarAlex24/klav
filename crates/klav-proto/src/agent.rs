@@ -12,6 +12,9 @@
 //! agent's Ed25519 key over method, path, time, nonce and body digest
 //! (spec §13.3), in the `Klav-*` headers below.
 
+use klav_core::bridge::{
+    BridgeTargetRef, BridgeTls, MAX_BRIDGE_TARGETS as MAX_TARGETS_PER_BRIDGE, bridge_target_name_ok,
+};
 use klav_core::ids::{AccountId, AgentId, ApprovalId, ItemId, ProjectId, TaskId, VaultId};
 use klav_core::policy::{PathPrefix, Permission, Policy, SqlClass, TunnelHost, Upgrade};
 use serde::{Deserialize, Serialize};
@@ -206,6 +209,13 @@ pub const GRANT_PAYLOAD_VERSION_TUNNELS: u32 = 5;
 /// grant. A superset of version 5. Older runtimes and servers reject it:
 /// they fail closed.
 pub const GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS: u32 = 6;
+/// Version of the grant payload with private bridges (ADR 0058 §7): the
+/// proxy's `bridges`, bridge profiles (`ProxyProfile::bridge`), profiles
+/// without a credential (`auth_none`, `item_id` absent), signed request
+/// timeouts, `PgTransport::Bridge` and rules with `bridge_targets`. A
+/// superset of version 6. Older runtimes and servers reject it: they fail
+/// closed.
+pub const GRANT_PAYLOAD_VERSION_BRIDGES: u32 = 7;
 
 /// What an agent may do (the signed part of a grant).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +258,12 @@ pub struct GrantPayload {
     /// the loopback listener, each with its token's digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_clients: Vec<LocalClient>,
+    /// On the credential proxy's grant (`v: 7`, ADR 0058 §2.1): the private
+    /// bridges that may attach to it, each with the targets it serves. The
+    /// proxy checks a bridge's attach with this identity, never one from
+    /// the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<BridgeGrant>,
     /// Items whose inherited protection (`origin: "protected"` rules, ADR
     /// 0032 §3.1) this grant drops on purpose: the person's client saw the
     /// person's version of the environment that left each one out. A new
@@ -315,6 +331,114 @@ pub struct SandboxIssuer {
     /// its bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret_requests: bool,
+}
+
+/// Most private bridges one proxy's grant may carry (ADR 0058 §2.1). Klav
+/// Cloud attaches at most four of an account at once (its quota); the
+/// grant may name a few more so a bridge can be replaced before the old
+/// one is removed.
+pub const MAX_BRIDGES: usize = 8;
+/// Longest label of a bridge, in characters.
+pub const MAX_BRIDGE_LABEL: usize = 64;
+/// Concurrent streams on a bridge without `max_streams`, and the most it
+/// may allow (ADR 0058 §2.3).
+pub const MAX_BRIDGE_STREAMS: u16 = 64;
+/// Seconds the proxy waits for an upstream's response headers on a profile
+/// without `request_timeout_secs` (ADR 0058 §4).
+pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 120;
+/// The longest `request_timeout_secs` a profile may sign (ADR 0058 §4).
+pub const MAX_REQUEST_TIMEOUT_SECS: u64 = 600;
+
+/// A private bridge, as the account signed it into the proxy's grant (ADR
+/// 0058 §2.1): a light agent with no vault, project or item key, which
+/// dials out to the proxy and serves the logical targets listed here. Its
+/// addresses stay in its own `targets.json`: the grant never carries one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeGrant {
+    /// The bridge agent.
+    pub agent_id: AgentId,
+    /// Its public identity (kind `0x05`), the one the person approved:
+    /// the proxy verifies every attach with it.
+    pub public_identity: Blob,
+    /// The person's label, such as `home-lan`: 1–64 characters, no spaces
+    /// around it and no hidden characters.
+    pub label: String,
+    /// 1–32 distinct target names ([`bridge_target_name_ok`]).
+    pub targets: Vec<String>,
+    /// Most concurrent streams the proxy opens on it, 1–64 (default 64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_streams: Option<u16>,
+}
+
+impl BridgeGrant {
+    /// The concurrent streams the proxy may open on it.
+    pub fn max_streams(&self) -> u16 {
+        self.max_streams.unwrap_or(MAX_BRIDGE_STREAMS)
+    }
+
+    /// Whether it serves `target`.
+    pub fn serves(&self, target: &str) -> bool {
+        self.targets.iter().any(|t| t == target)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let id = self.agent_id;
+        klav_core::crypto::identity::PublicIdentity::decode(self.public_identity.as_bytes())
+            .map_err(|_| format!("bridge {id}: invalid public identity"))?;
+        let label = self.label.as_str();
+        if label.is_empty()
+            || label.trim() != label
+            || label.chars().count() > MAX_BRIDGE_LABEL
+            || label.chars().any(klav_core::text::is_hidden)
+        {
+            return Err(format!(
+                "bridge {id}: the label must be 1–{MAX_BRIDGE_LABEL} characters, with no spaces around it and no control or invisible characters"
+            ));
+        }
+        if self.targets.is_empty() || self.targets.len() > MAX_TARGETS_PER_BRIDGE {
+            return Err(format!(
+                "bridge {id}: a bridge serves 1–{MAX_TARGETS_PER_BRIDGE} targets"
+            ));
+        }
+        for (i, target) in self.targets.iter().enumerate() {
+            if !bridge_target_name_ok(target) || self.targets[..i].contains(target) {
+                return Err(format!(
+                    "bridge {id}: target {target:?} is repeated or not a target name (1–32 lower-case letters, digits or -, starting with a letter)"
+                ));
+            }
+        }
+        if self
+            .max_streams
+            .is_some_and(|n| n == 0 || n > MAX_BRIDGE_STREAMS)
+        {
+            return Err(format!(
+                "bridge {id}: max_streams must be 1–{MAX_BRIDGE_STREAMS}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where a bridge profile's requests go (ADR 0058 §3.1): one target of one
+/// bridge of the grant, and how the proxy protects the last hop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeProfileTarget {
+    /// A bridge of the grant's `bridges`.
+    pub bridge_agent_id: AgentId,
+    /// One of that bridge's `targets`.
+    pub target: String,
+    /// TLS toward the target, terminated by the proxy: `none` only on a
+    /// profile without a credential (`auth_none`).
+    pub tls: BridgeTls,
+}
+
+impl BridgeProfileTarget {
+    /// The target as a policy rule names it.
+    pub fn target_ref(&self) -> Option<BridgeTargetRef> {
+        BridgeTargetRef::new(self.bridge_agent_id, &self.target).ok()
+    }
 }
 
 /// A profile's name: 1 to [`MAX_PROFILE_NAME`] lower-case letters, digits
@@ -600,6 +724,33 @@ pub enum PgTransport {
         /// The addon's port, never 0.
         port: u16,
     },
+    /// A database on a private network, through a `pg` target of one of
+    /// the grant's bridges (`v: 7`, ADR 0058 §2.4). SCRAM never sends the
+    /// password; the bridge passes bytes.
+    Bridge {
+        /// A bridge of the grant's `bridges`.
+        bridge_agent_id: AgentId,
+        /// One of that bridge's `targets`.
+        target: String,
+        /// The database's host name ([`klav_core::policy::normalize_host`],
+        /// never an IP address): what the session rules match, as on
+        /// `direct`. The bridge, not this name, decides where the bytes go.
+        host: String,
+    },
+}
+
+impl PgTransport {
+    /// The bridge target this transport goes through, if any.
+    pub fn bridge_target(&self) -> Option<BridgeTargetRef> {
+        match self {
+            Self::Bridge {
+                bridge_agent_id,
+                target,
+                ..
+            } => BridgeTargetRef::new(*bridge_agent_id, target).ok(),
+            _ => None,
+        }
+    }
 }
 
 /// TLS toward the database (ADR 0052 §7).
@@ -667,8 +818,11 @@ pub struct ProxyProfile {
     /// starting with a letter. In mode (a) it is the first segment of the
     /// local URL.
     pub name: String,
-    /// The item whose value it uses (one of the grant's `items`).
-    pub item_id: ItemId,
+    /// The item whose value it uses (one of the grant's `items`). Absent
+    /// only on a bridge profile without a credential (`auth_none`, `v: 7`,
+    /// ADR 0058 §3.3); written exactly as before when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<ItemId>,
     /// The field holding the value; absent: the item's main secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
@@ -703,9 +857,52 @@ pub struct ProxyProfile {
     /// tunnel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pg: Option<PgProfile>,
+    /// A bridge profile (`v: 7`, ADR 0058 §3): requests go to a target of
+    /// one of the grant's private bridges instead of the internet. Its
+    /// `upstream` still names the host the rules match and the `Host` the
+    /// proxy writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<BridgeProfileTarget>,
+    /// A bridge profile that injects no credential (`v: 7`, ADR 0058 §3.3):
+    /// no item, header, prefix or field. Only `proxy` rules with
+    /// `bridge_targets` reach it. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auth_none: bool,
+    /// Seconds the proxy waits for the upstream's response headers (`v: 7`,
+    /// ADR 0058 §4), 1–600 (default [`DEFAULT_REQUEST_TIMEOUT_SECS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_secs: Option<u64>,
 }
 
 impl ProxyProfile {
+    /// Seconds the proxy waits for the upstream's response headers.
+    pub fn request_timeout_secs(&self) -> u64 {
+        self.request_timeout_secs
+            .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS)
+    }
+
+    /// The bridge target the profile goes through, if any: its `bridge`, or
+    /// a Postgres profile's `bridge` transport.
+    pub fn bridge_target(&self) -> Option<BridgeTargetRef> {
+        match (&self.bridge, &self.pg) {
+            (Some(bridge), _) => bridge.target_ref(),
+            (None, Some(pg)) => pg.transport.bridge_target(),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether the profile uses anything of `v: 7` (ADR 0058 §7).
+    pub fn uses_bridges(&self) -> bool {
+        self.item_id.is_none()
+            || self.auth_none
+            || self.bridge.is_some()
+            || self.request_timeout_secs.is_some()
+            || self
+                .pg
+                .as_ref()
+                .is_some_and(|pg| matches!(pg.transport, PgTransport::Bridge { .. }))
+    }
+
     /// The host and port of `upstream`, if it is well formed.
     pub fn upstream_host(&self) -> Option<(String, u16)> {
         parse_upstream(&self.upstream)
@@ -723,29 +920,42 @@ impl ProxyProfile {
                 self.name
             ));
         }
-        if let Some(pg) = &self.pg {
-            return self.check_pg(pg);
-        }
-        if !settable_header(&self.header) {
-            return Err(format!(
-                "profile {}: header {:?} is not a lower-case header name the proxy may set",
-                self.name, self.header
-            ));
-        }
-        if self.prefix.len() > MAX_PROFILE_PREFIX
-            || !self.prefix.bytes().all(|b| (0x20..0x7f).contains(&b))
+        if self
+            .request_timeout_secs
+            .is_some_and(|s| s == 0 || s > MAX_REQUEST_TIMEOUT_SECS)
         {
             return Err(format!(
-                "profile {}: the prefix must be visible ASCII, at most 64 characters",
+                "profile {}: request_timeout_secs must be 1–{MAX_REQUEST_TIMEOUT_SECS}",
                 self.name
             ));
         }
-        if let Some(field) = &self.field
-            && (field.trim().is_empty()
-                || field.chars().count() > MAX_PROFILE_FIELD
-                || field.chars().any(klav_core::text::is_hidden))
-        {
-            return Err(format!("profile {}: invalid field name", self.name));
+        if let Some(pg) = &self.pg {
+            return self.check_pg(pg);
+        }
+        if self.auth_none || self.item_id.is_none() {
+            self.check_auth_none()?;
+        } else {
+            if !settable_header(&self.header) {
+                return Err(format!(
+                    "profile {}: header {:?} is not a lower-case header name the proxy may set",
+                    self.name, self.header
+                ));
+            }
+            if self.prefix.len() > MAX_PROFILE_PREFIX
+                || !self.prefix.bytes().all(|b| (0x20..0x7f).contains(&b))
+            {
+                return Err(format!(
+                    "profile {}: the prefix must be visible ASCII, at most 64 characters",
+                    self.name
+                ));
+            }
+            if let Some(field) = &self.field
+                && (field.trim().is_empty()
+                    || field.chars().count() > MAX_PROFILE_FIELD
+                    || field.chars().any(klav_core::text::is_hidden))
+            {
+                return Err(format!("profile {}: invalid field name", self.name));
+            }
         }
         if self.upstream_host().is_none() {
             return Err(format!(
@@ -768,6 +978,61 @@ impl ProxyProfile {
         if let Some(tunnel) = &self.tunnel {
             self.check_tunnel(tunnel)?;
         }
+        if let Some(bridge) = &self.bridge {
+            self.check_bridge(bridge)?;
+        }
+        Ok(())
+    }
+
+    /// A profile without a credential (`auth_none`, ADR 0058 §3.3): no item
+    /// and `auth_none` go together, through a bridge, with no header,
+    /// prefix or field to fill, and no MCP or tunnel (their rules name
+    /// items). Its bridge's TLS may be `none`: there is nothing to steal.
+    fn check_auth_none(&self) -> Result<(), String> {
+        let name = &self.name;
+        if !self.auth_none || self.item_id.is_some() {
+            return Err(format!(
+                "profile {name}: a profile without an item is auth_none, and an auth_none profile has no item"
+            ));
+        }
+        if self.bridge.is_none() {
+            return Err(format!(
+                "profile {name}: only a bridge profile goes without a credential (auth_none)"
+            ));
+        }
+        if !self.header.is_empty()
+            || !self.prefix.is_empty()
+            || self.field.is_some()
+            || self.mcp.is_some()
+            || self.tunnel.is_some()
+        {
+            return Err(format!(
+                "profile {name}: an auth_none profile has no header, prefix, field, MCP or tunnel"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A bridge profile (ADR 0058 §3.1): a valid target name and TLS server
+    /// name, and never `tls: none` on a profile that injects an item's
+    /// value, so the bridge host never sees a credential in clear.
+    fn check_bridge(&self, bridge: &BridgeProfileTarget) -> Result<(), String> {
+        let name = &self.name;
+        if !bridge_target_name_ok(&bridge.target) {
+            return Err(format!(
+                "profile {name}: bridge target {:?} is not a target name (1–32 lower-case letters, digits or -, starting with a letter)",
+                bridge.target
+            ));
+        }
+        bridge
+            .tls
+            .check()
+            .map_err(|e| format!("profile {name}: {e}"))?;
+        if self.item_id.is_some() && !bridge.tls.protects_credentials() {
+            return Err(format!(
+                "profile {name}: a profile with an item reaches its bridge target only over TLS the proxy terminates (verify-full or pinned-spki), never none"
+            ));
+        }
         Ok(())
     }
 
@@ -784,9 +1049,16 @@ impl ProxyProfile {
             || self.rate_per_minute.is_some()
             || self.mcp.is_some()
             || self.tunnel.is_some()
+            || self.bridge.is_some()
+            || self.request_timeout_secs.is_some()
         {
             return Err(format!(
-                "profile {name}: a Postgres profile has no header, prefix, field, upstream, rate, MCP or tunnel"
+                "profile {name}: a Postgres profile has no header, prefix, field, upstream, rate, MCP, tunnel, bridge or request timeout"
+            ));
+        }
+        if self.auth_none || self.item_id.is_none() {
+            return Err(format!(
+                "profile {name}: a Postgres profile always has an item: its password"
             ));
         }
         match &pg.transport {
@@ -829,6 +1101,21 @@ impl ProxyProfile {
                     ));
                 }
             }
+            PgTransport::Bridge { target, host, .. } => {
+                if !bridge_target_name_ok(target)
+                    || klav_core::policy::normalize_host(host).as_deref() != Some(host.as_str())
+                    || klav_core::policy::is_ip_literal(host)
+                {
+                    return Err(format!(
+                        "profile {name}: the bridge transport names a target name and a normalized host name (not an IP address)"
+                    ));
+                }
+                if pg.allow_cleartext_over_tls {
+                    return Err(format!(
+                        "profile {name}: cleartext passwords only over a direct transport with verify-full TLS"
+                    ));
+                }
+            }
         }
         if pg.databases.is_empty() || pg.databases.len() > MAX_PG_DATABASES {
             return Err(format!(
@@ -848,7 +1135,7 @@ impl ProxyProfile {
         {
             return Err(format!("profile {name}: invalid user field name"));
         }
-        if pg.write_item_id == Some(self.item_id) {
+        if pg.write_item_id.is_some() && pg.write_item_id == self.item_id {
             return Err(format!(
                 "profile {name}: the write item is another item than the profile's"
             ));
@@ -1005,6 +1292,12 @@ impl GrantPayload {
                     .into(),
             );
         }
+        if self.v < GRANT_PAYLOAD_VERSION_BRIDGES && self.uses_bridges() {
+            return Err(
+                "a grant with private bridges, bridge or credential-less profiles, request timeouts or bridge rules must be version 7"
+                    .into(),
+            );
+        }
         match self.v {
             GRANT_PAYLOAD_VERSION => {
                 if !self.items.is_empty() || !self.profiles.is_empty() || self.policy.needs_v2() {
@@ -1063,6 +1356,15 @@ impl GrantPayload {
                 }
                 self.check_sandboxes()?;
             }
+            GRANT_PAYLOAD_VERSION_BRIDGES => {
+                if !self.uses_bridges() {
+                    return Err(
+                        "a version 7 grant carries private bridges, bridge or credential-less profiles, request timeouts or bridge rules"
+                            .into(),
+                    );
+                }
+                self.check_sandboxes()?;
+            }
             v => return Err(format!("unsupported grant payload version {v}")),
         }
         self.policy.check_proxy().map_err(|e| e.to_string())?;
@@ -1097,13 +1399,18 @@ impl GrantPayload {
             if !names.insert(profile.name.as_str()) {
                 return Err(format!("profile {} appears twice", profile.name));
             }
-            if !profiled.insert(profile.item_id) {
+            // A profile without a credential (`auth_none`, `v: 7`):
+            // `check_bridges` checks its bridge and how its rules reach it.
+            let Some(item_id) = profile.item_id else {
+                continue;
+            };
+            if !profiled.insert(item_id) {
                 return Err(format!(
-                    "profile {}: item {} already has a profile (one profile per item)",
-                    profile.name, profile.item_id
+                    "profile {}: item {item_id} already has a profile (one profile per item)",
+                    profile.name
                 ));
             }
-            if !items.contains(&profile.item_id) {
+            if !items.contains(&item_id) {
                 return Err(format!(
                     "profile {} uses an item the grant does not share",
                     profile.name
@@ -1122,7 +1429,7 @@ impl GrantPayload {
                     && r.effect != klav_core::policy::Effect::Deny
                     && !r.scope.uses_upgrades()
                     && !r.scope.uses_sql()
-                    && r.scope.items.contains(&profile.item_id)
+                    && r.scope.items.contains(&item_id)
                     && r.scope.domains.iter().any(|d| d.matches(&host))
             });
             if !reachable {
@@ -1137,7 +1444,7 @@ impl GrantPayload {
                         && r.effect != klav_core::policy::Effect::Deny
                         && !r.scope.uses_upgrades()
                         && !r.scope.uses_sql()
-                        && r.scope.items.contains(&profile.item_id)
+                        && r.scope.items.contains(&item_id)
                         && r.scope.domains.iter().any(|d| d.matches(&host))
                         && r.scope
                             .path_prefixes
@@ -1154,7 +1461,142 @@ impl GrantPayload {
         }
         self.check_mcp()?;
         self.check_tunnels()?;
-        self.check_pg()
+        self.check_pg()?;
+        self.check_bridges()
+    }
+
+    /// Whether the payload uses anything of `v: 7` (ADR 0058 §7): private
+    /// bridges, bridge or credential-less profiles, request timeouts, a
+    /// Postgres bridge transport or rules with `bridge_targets`.
+    pub fn uses_bridges(&self) -> bool {
+        !self.bridges.is_empty()
+            || self.profiles.iter().any(ProxyProfile::uses_bridges)
+            || self.policy.uses_bridges()
+    }
+
+    /// The bridge `agent` of this grant, if any.
+    pub fn bridge(&self, agent: AgentId) -> Option<&BridgeGrant> {
+        self.bridges.iter().find(|b| b.agent_id == agent)
+    }
+
+    /// Whether `target` is a target of one of this grant's bridges.
+    pub fn has_bridge_target(&self, target: &BridgeTargetRef) -> bool {
+        self.bridge(target.bridge())
+            .is_some_and(|b| b.serves(target.target()))
+    }
+
+    /// The credential-less profile (`auth_none`) of `target`, if any: what
+    /// the server checks a credential-less `AccessRequest` against.
+    pub fn auth_none_profile(&self, target: &BridgeTargetRef) -> Option<&ProxyProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.auth_none && p.bridge_target().as_ref() == Some(target))
+    }
+
+    /// The `v: 7` rules (ADR 0058 §2.1, §3), across the grant:
+    ///
+    /// * bridges only on a grant with profiles (a credential proxy), at
+    ///   most [`MAX_BRIDGES`], each a different agent that is neither the
+    ///   proxy nor one of its issuers, with a valid identity, label, targets
+    ///   and stream cap;
+    /// * every bridge profile and bridge transport names a target of one of
+    ///   those bridges, and a target serves HTTP or Postgres, never both;
+    /// * every `bridge_targets` of a rule names such a target;
+    /// * a credential-less profile is the only one of its target, and a
+    ///   `proxy` rule with `bridge_targets` that allows lets it reach its
+    ///   upstream host.
+    fn check_bridges(&self) -> Result<(), String> {
+        use klav_core::policy::Effect;
+        if !self.bridges.is_empty() && self.profiles.is_empty() {
+            return Err("only a grant with profiles (a credential proxy) has bridges".into());
+        }
+        if self.bridges.len() > MAX_BRIDGES {
+            return Err(format!("at most {MAX_BRIDGES} bridges"));
+        }
+        let mut agents = std::collections::HashSet::new();
+        for bridge in &self.bridges {
+            let id = bridge.agent_id;
+            if id == self.agent_id
+                || self.issuers.iter().any(|i| i.agent_id == id)
+                || !agents.insert(id)
+            {
+                return Err(format!(
+                    "bridge {id} appears twice, is the proxy itself or is one of its issuers"
+                ));
+            }
+            bridge.check()?;
+        }
+        // Each target is reached over HTTP or Postgres, never both: a
+        // bridge target has one kind (ADR 0058 §2.4).
+        let mut kinds: std::collections::HashMap<BridgeTargetRef, bool> =
+            std::collections::HashMap::new();
+        let mut credential_less = std::collections::HashSet::new();
+        for profile in &self.profiles {
+            let through_bridge = profile.bridge.is_some()
+                || profile
+                    .pg
+                    .as_ref()
+                    .is_some_and(|pg| matches!(pg.transport, PgTransport::Bridge { .. }));
+            let Some(target) = profile.bridge_target() else {
+                // `ProxyProfile::check` already refused a bridge whose
+                // target is not a name; never skip one that slipped past.
+                if through_bridge {
+                    return Err(format!(
+                        "profile {}: its bridge target is not a target name",
+                        profile.name
+                    ));
+                }
+                continue;
+            };
+            if !self.has_bridge_target(&target) {
+                return Err(format!(
+                    "profile {}: bridge target {target} is not a target of the grant's bridges",
+                    profile.name
+                ));
+            }
+            let pg = profile.pg.is_some();
+            if *kinds.entry(target.clone()).or_insert(pg) != pg {
+                return Err(format!(
+                    "profile {}: bridge target {target} serves both HTTP and Postgres profiles",
+                    profile.name
+                ));
+            }
+            if !profile.auth_none {
+                continue;
+            }
+            if !credential_less.insert(target.clone()) {
+                return Err(format!(
+                    "profile {}: bridge target {target} already has a credential-less profile (one per target)",
+                    profile.name
+                ));
+            }
+            let (host, _) = profile.upstream_host().unwrap_or_default();
+            let reachable = self.policy.rules.iter().any(|r| {
+                r.permission == Permission::Proxy
+                    && r.effect != Effect::Deny
+                    && r.scope.bridge_targets.contains(&target)
+                    && r.scope.domains.iter().any(|d| d.matches(&host))
+            });
+            if !reachable {
+                return Err(format!(
+                    "profile {}: no proxy rule with bridge_targets lets {target} reach {host}",
+                    profile.name
+                ));
+            }
+        }
+        for rule in &self.policy.rules {
+            if let Some(target) = rule
+                .scope
+                .bridge_targets
+                .iter()
+                .find(|t| !self.has_bridge_target(t))
+            {
+                return Err(format!(
+                    "a rule names bridge target {target}, which no bridge of the grant serves"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the payload uses anything of `v: 6` (ADR 0053 §9, Q3 (a)):
@@ -1197,7 +1639,7 @@ impl GrantPayload {
             .profiles
             .iter()
             .filter(|p| p.pg.is_some())
-            .map(|p| p.item_id)
+            .filter_map(|p| p.item_id)
             .collect();
         for rule in self.policy.rules.iter() {
             if rule.scope.uses_sql() {
@@ -1220,7 +1662,7 @@ impl GrantPayload {
             }
         }
         let profile_items: std::collections::HashSet<ItemId> =
-            self.profiles.iter().map(|p| p.item_id).collect();
+            self.profiles.iter().filter_map(|p| p.item_id).collect();
         let mut write_items = std::collections::HashSet::new();
         for profile in &self.profiles {
             let Some(pg) = &profile.pg else {
@@ -1241,12 +1683,12 @@ impl GrantPayload {
                     r.permission == Permission::Proxy
                         && r.effect != Effect::Deny
                         && r.scope.sql_classes.contains(&SqlClass::Read)
-                        && r.scope.items.contains(&profile.item_id)
+                        && profile.item_id.is_some_and(|i| r.scope.items.contains(&i))
                         && r.scope.domains.iter().any(covers)
                 })
             };
             match &pg.transport {
-                PgTransport::Direct { host, .. } => {
+                PgTransport::Direct { host, .. } | PgTransport::Bridge { host, .. } => {
                     if !session(&|d| d.matches(host)) {
                         return Err(format!(
                             "profile {name}: no proxy rule with sql_classes [read] lets its item reach {host}"
@@ -1293,7 +1735,7 @@ impl GrantPayload {
             .profiles
             .iter()
             .filter(|p| p.tunnel.is_some())
-            .map(|p| p.item_id)
+            .filter_map(|p| p.item_id)
             .collect();
         for rule in self.policy.rules.iter().filter(|r| r.scope.uses_upgrades()) {
             if rule.scope.items.is_empty()
@@ -1334,7 +1776,7 @@ impl GrantPayload {
                     r.permission == Permission::Proxy
                         && r.effect != klav_core::policy::Effect::Deny
                         && r.scope.uses_upgrades()
-                        && r.scope.items.contains(&profile.item_id)
+                        && profile.item_id.is_some_and(|i| r.scope.items.contains(&i))
                         && r.scope.domains.iter().any(|d| host.covered_by(d))
                         && (r.scope.path_prefixes.is_empty()
                             || r.scope
@@ -1408,7 +1850,7 @@ impl GrantPayload {
             .profiles
             .iter()
             .filter(|p| p.mcp.is_some())
-            .map(|p| p.item_id)
+            .filter_map(|p| p.item_id)
             .collect();
         for rule in self.policy.rules.iter().filter(|r| r.scope.uses_mcp()) {
             if rule.scope.items.is_empty()
@@ -1557,13 +1999,15 @@ impl GrantPayload {
             .max(previous.min(GRANT_PAYLOAD_VERSION_ITEMS))
     }
 
-    /// The `v` this payload needs: 6 with an issuer whose sandboxes may
-    /// request secrets, 5 with anything of the WebSocket tunnels or the
-    /// Postgres proxy, 4 with anything of the MCP gateway, 3 with sandbox
-    /// issuers or a sandbox proxy, 2 with items, profiles or proxy rules,
-    /// else 1.
+    /// The `v` this payload needs: 7 with anything of private bridges, 6
+    /// with an issuer whose sandboxes may request secrets, 5 with anything
+    /// of the WebSocket tunnels or the Postgres proxy, 4 with anything of
+    /// the MCP gateway, 3 with sandbox issuers or a sandbox proxy, 2 with
+    /// items, profiles or proxy rules, else 1.
     pub fn needed_version(&self) -> u32 {
-        if self.uses_sandbox_secret_requests() {
+        if self.uses_bridges() {
+            GRANT_PAYLOAD_VERSION_BRIDGES
+        } else if self.uses_sandbox_secret_requests() {
             GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS
         } else if self.uses_tunnels() || self.uses_pg() {
             GRANT_PAYLOAD_VERSION_TUNNELS
@@ -1959,9 +2403,49 @@ pub struct Claims {
     /// server never sees the SQL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pg_sql: Option<String>,
+    /// The bridge of a credential-less bridge call (`proxy` with no item,
+    /// ADR 0058 §3.3), with `bridge_target`. Only while the account's
+    /// `private_bridges` switch is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_id: Option<AgentId>,
+    /// The target of that call ([`klav_core::bridge::bridge_target_name_ok`]),
+    /// with `bridge_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_target: Option<String>,
 }
 
 impl Claims {
+    /// Whether the claims name anything of a private bridge.
+    pub fn uses_bridge(&self) -> bool {
+        self.bridge_id.is_some() || self.bridge_target.is_some()
+    }
+
+    /// The bridge target the claims name (`policy::Request::bridge_target`),
+    /// when both fields are there and the name is valid.
+    pub fn bridge_target_ref(&self) -> Option<BridgeTargetRef> {
+        BridgeTargetRef::new(self.bridge_id?, self.bridge_target.as_deref()?).ok()
+    }
+
+    /// Whether the bridge claims keep their grammar (ADR 0058 §3.3).
+    /// Without them, always. With them: `proxy` only, both fields and a
+    /// valid target name, the HTTP request the proxy builds (host, method
+    /// and path), and no tags, MCP, upgrade or Postgres claims.
+    pub fn bridge_fields_ok(&self, permission: Permission) -> bool {
+        if !self.uses_bridge() {
+            return true;
+        }
+        permission == Permission::Proxy
+            && self.bridge_target_ref().is_some()
+            && self.domain.is_some()
+            && self.method.is_some()
+            && self.path.is_some()
+            && self.tags.is_empty()
+            && self.mcp_tool.is_none()
+            && self.mcp_args.is_none()
+            && self.upgrade.is_none()
+            && !self.uses_pg()
+    }
+
     /// Whether the claims name anything of the Postgres proxy.
     pub fn uses_pg(&self) -> bool {
         self.pg_database.is_some()
@@ -2022,8 +2506,11 @@ impl Claims {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessRequest {
-    /// The item.
-    pub item_id: ItemId,
+    /// The item. Absent only on a credential-less bridge call (`proxy`,
+    /// `auth_none`, ADR 0058 §3.3), which names its bridge target in
+    /// `claims` instead; written exactly as before when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<ItemId>,
     /// What for.
     pub permission: Permission,
     /// Why (mandatory, shown to the person and kept in the audit log).
@@ -2065,6 +2552,27 @@ pub struct AccessRequest {
     pub items: Vec<ItemId>,
 }
 
+impl AccessRequest {
+    /// Whether the request names its target one way (ADR 0058 §3.3): an
+    /// item and no bridge claims, or no item and a credential-less bridge
+    /// call ([`Claims::bridge_fields_ok`]) with nothing that only an item
+    /// has: no approval, task, attachments, other items or local client.
+    pub fn target_shape_ok(&self) -> bool {
+        match self.item_id {
+            Some(_) => !self.claims.uses_bridge(),
+            None => {
+                self.claims.uses_bridge()
+                    && self.claims.bridge_fields_ok(self.permission)
+                    && self.approval_id.is_none()
+                    && self.task_id.is_none()
+                    && !self.include_attachments
+                    && self.local_client.is_none()
+                    && self.items.is_empty()
+            }
+        }
+    }
+}
+
 /// Most items one approval covers besides its own (ADR 0032 §3.1).
 pub const MAX_APPROVAL_ITEMS: usize = 64;
 
@@ -2089,8 +2597,11 @@ pub struct PasskeyAccess {
 /// `POST /v1/agent/access` → `200`: the item with its details.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessGranted {
-    /// The item, details included.
-    pub item: crate::vault::Item,
+    /// The item, details included. Absent only for a credential-less
+    /// bridge call (ADR 0058 §3.3): there is no item; written exactly as
+    /// before when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<crate::vault::Item>,
     /// Its attachments, when asked for with `include_attachments`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AgentAttachment>,
@@ -2930,7 +3441,7 @@ mod tests {
         // Seven profiles, each on its own item (one profile per item) that
         // the proxy rules let reach the upstream.
         let (profile, item) = (proxy.profiles[0].clone(), proxy.items[0].clone());
-        let first = profile.item_id;
+        let first = profile.item_id.expect("an item");
         for n in 0..MAX_ISSUER_PROFILES {
             let item_id = ItemId::generate();
             proxy.items.push(GrantedItem {
@@ -2939,7 +3450,7 @@ mod tests {
             });
             proxy.profiles.push(ProxyProfile {
                 name: format!("p{n}"),
-                item_id,
+                item_id: Some(item_id),
                 ..profile.clone()
             });
             for rule in &mut proxy.policy.rules {
@@ -3031,7 +3542,9 @@ mod tests {
         assert!(bad(&|p| p.rate_per_minute = Some(0)));
         assert!(bad(&|p| p.rate_per_minute = Some(MAX_PROFILE_RATE + 1)));
         assert!(bad(&|p| p.field = Some(" ".into())));
-        assert!(bad(&|p| p.item_id = ItemId::generate()));
+        assert!(bad(&|p| p.item_id = Some(ItemId::generate())));
+        // No item: only a credential-less bridge profile, in `v: 7`.
+        assert!(bad(&|p| p.item_id = None));
         // A port is fine when the rule's host matches.
         let mut payload = vector();
         payload.profiles[0].upstream = "https://backboard.railway.app:8443".into();
@@ -3219,7 +3732,7 @@ mod tests {
         both.items.push(extra.clone());
         let mut profile = payload.profiles[0].clone();
         profile.name = "railway-tunnel".into();
-        profile.item_id = extra.item_id;
+        profile.item_id = Some(extra.item_id);
         profile.upstream = "https://api.railway.app".into();
         both.profiles.push(profile);
         for rule in payload
@@ -3447,7 +3960,7 @@ mod tests {
     fn pg_profile() -> ProxyProfile {
         ProxyProfile {
             name: "postgres".into(),
-            item_id: pg_item(0),
+            item_id: Some(pg_item(0)),
             field: None,
             header: String::new(),
             prefix: String::new(),
@@ -3466,6 +3979,9 @@ mod tests {
                 write_item_id: Some(pg_item(1)),
                 allow_cleartext_over_tls: false,
             }),
+            bridge: None,
+            auth_none: false,
+            request_timeout_secs: None,
         }
     }
 
@@ -3668,7 +4184,7 @@ mod tests {
         assert!(
             bad(&|p| {
                 let railway = p.profiles[0].item_id;
-                pg(p).write_item_id = Some(railway);
+                pg(p).write_item_id = railway;
             })
             .is_some()
         );
@@ -3688,7 +4204,7 @@ mod tests {
         // SQL rules name only Postgres profiles' items.
         assert!(
             bad(&|p| {
-                let railway = p.profiles[0].item_id;
+                let railway = p.profiles[0].item_id.expect("an item");
                 p.policy.rules[1].scope.items.push(railway);
             })
             .is_some()
@@ -4031,5 +4547,548 @@ mod tests {
             p.profiles[0].mcp = None;
             p.policy.rules.pop();
         }));
+    }
+
+    // ------------------------------------------------- private bridges --
+
+    fn bridge_vector() -> serde_json::Value {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/vectores/bridge.json"
+        ))
+        .expect("vector file");
+        let file: serde_json::Value = serde_json::from_str(&text).expect("json");
+        file["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "bridge-grant")
+            .expect("bridge-grant case")
+            .clone()
+    }
+
+    /// The signed `v: 7` grant of `docs/vectores/bridge.json`.
+    fn bridge_grant() -> GrantPayload {
+        let case = bridge_vector();
+        serde_json::from_str(case["grant_payload"].as_str().unwrap()).expect("a GrantPayload")
+    }
+
+    /// The `v: 7` grant of `docs/vectores/bridge.json` is valid, and every
+    /// payload it lists as refused is refused (ADR 0058 §3, audit A5, A7).
+    #[test]
+    fn the_bridge_grant_vector_is_a_valid_version_7_payload() {
+        let payload = bridge_grant();
+        payload.check_format().expect("valid v7");
+        assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_BRIDGES);
+        assert_eq!(payload.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+        assert!(payload.uses_bridges());
+        let qwen = &payload.profiles[1];
+        assert!(qwen.auth_none && qwen.item_id.is_none());
+        assert_eq!(qwen.request_timeout_secs(), 600);
+        let target = qwen.bridge_target().expect("a bridge target");
+        assert_eq!(
+            payload.auth_none_profile(&target).map(|p| p.name.as_str()),
+            Some("qwen4")
+        );
+        let api = &payload.profiles[2];
+        assert!(matches!(
+            api.bridge.as_ref().unwrap().tls,
+            BridgeTls::PinnedSpki { .. }
+        ));
+        assert!(
+            payload
+                .auth_none_profile(&api.bridge_target().unwrap())
+                .is_none()
+        );
+        assert_eq!(
+            payload.profiles[0].request_timeout_secs(),
+            DEFAULT_REQUEST_TIMEOUT_SECS
+        );
+        assert_eq!(payload.bridges[0].max_streams(), 32);
+        let again: GrantPayload =
+            serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
+        assert_eq!(again, payload);
+        for refused in bridge_vector()["refused_payloads"].as_array().unwrap() {
+            let why = refused["why"].as_str().unwrap();
+            let parsed =
+                serde_json::from_str::<GrantPayload>(refused["grant_payload"].as_str().unwrap());
+            assert!(
+                parsed.map_or(true, |p| p.check_format().is_err()),
+                "accepted: {why}"
+            );
+        }
+    }
+
+    /// `v: 1..6` grants keep their meaning and bytes: the vectors of every
+    /// earlier version read and write back to the same payload, need no
+    /// `v: 7`, and gain none of its fields (an item stays an `item_id`).
+    #[test]
+    fn older_grants_keep_their_bytes_with_bridges_known() {
+        let files = [
+            ("item-grant.json", "item-grant"),
+            ("sandbox-grant.json", ""),
+            ("tunnel-grant.json", "tunnel-grant"),
+        ];
+        let mut seen = 0;
+        for (file, only) in files {
+            let text = std::fs::read_to_string(format!(
+                "{}/../../docs/vectores/{file}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap();
+            let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for case in file["cases"].as_array().unwrap() {
+                let Some(text) = case["grant_payload"].as_str() else {
+                    continue;
+                };
+                if !only.is_empty() && case["name"] != only {
+                    continue;
+                }
+                let payload: GrantPayload = serde_json::from_str(text).unwrap();
+                payload.check_format().expect("still valid");
+                assert!(payload.v < GRANT_PAYLOAD_VERSION_BRIDGES);
+                assert!(!payload.uses_bridges());
+                assert!(payload.needed_version() < GRANT_PAYLOAD_VERSION_BRIDGES);
+                // Written back, it says the same and gains no `v: 7` key.
+                let written = serde_json::to_string(&payload).unwrap();
+                let again: GrantPayload = serde_json::from_str(&written).unwrap();
+                assert_eq!(again, payload);
+                for key in [
+                    "\"bridges\"",
+                    "\"bridge\"",
+                    "\"auth_none\"",
+                    "\"request_timeout_secs\"",
+                    "\"bridge_targets\"",
+                ] {
+                    assert!(!written.contains(key), "{key} in {written}");
+                }
+                assert_eq!(
+                    written.matches("\"item_id\"").count(),
+                    text.matches("\"item_id\"").count()
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 4, "{seen}");
+    }
+
+    #[test]
+    fn bridge_profiles_follow_their_rules() {
+        let bad = |edit: &dyn Fn(&mut GrantPayload)| {
+            let mut payload = bridge_grant();
+            edit(&mut payload);
+            payload.check_format().err()
+        };
+        fn bridge(p: &mut ProxyProfile) -> &mut BridgeProfileTarget {
+            p.bridge.as_mut().unwrap()
+        }
+        assert_eq!(bad(&|_| ()), None);
+        // Credential-less: no item, auth_none, a bridge, nothing to fill.
+        assert!(bad(&|p| p.profiles[1].auth_none = false).is_some());
+        assert!(bad(&|p| p.profiles[1].bridge = None).is_some());
+        assert!(bad(&|p| p.profiles[1].prefix = "Bearer ".into()).is_some());
+        assert!(bad(&|p| p.profiles[1].field = Some("password".into())).is_some());
+        assert!(
+            bad(&|p| {
+                p.profiles[1].mcp = Some(McpProfile {
+                    endpoint: "/mcp".into(),
+                    headers: Vec::new(),
+                })
+            })
+            .is_some()
+        );
+        assert!(
+            bad(
+                &|p| p.profiles[1].tunnel = p.profiles[0].tunnel.clone().or(Some(TunnelProfile {
+                    hosts: vec!["tunnel.qwen4.lan".parse().unwrap()],
+                    path_prefix: "/ws".parse().unwrap(),
+                    idle_secs: None,
+                    max_secs: None,
+                }))
+            )
+            .is_some()
+        );
+        // An item and auth_none never go together; an item never goes
+        // with tls none, while a credential-less profile may use any TLS.
+        assert!(bad(&|p| p.profiles[2].auth_none = true).is_some());
+        assert!(bad(&|p| bridge(&mut p.profiles[2]).tls = BridgeTls::Off).is_some());
+        assert_eq!(
+            bad(&|p| {
+                bridge(&mut p.profiles[2]).tls = BridgeTls::VerifyFull {
+                    sni: "api.internal.lan".into(),
+                }
+            }),
+            None
+        );
+        assert_eq!(
+            bad(&|p| {
+                bridge(&mut p.profiles[1]).tls = BridgeTls::VerifyFull {
+                    sni: "qwen4.lan".into(),
+                }
+            }),
+            None
+        );
+        assert!(
+            bad(&|p| {
+                bridge(&mut p.profiles[2]).tls = BridgeTls::VerifyFull {
+                    sni: "10.0.0.1".into(),
+                }
+            })
+            .is_some()
+        );
+        // The target is one of a bridge of the grant, by a valid name.
+        assert!(bad(&|p| bridge(&mut p.profiles[1]).target = "ollama".into()).is_some());
+        assert!(bad(&|p| bridge(&mut p.profiles[1]).target = "Qwen4".into()).is_some());
+        assert!(
+            bad(&|p| bridge(&mut p.profiles[1]).bridge_agent_id = AgentId::generate()).is_some()
+        );
+        // Timeouts 1–600.
+        assert!(bad(&|p| p.profiles[1].request_timeout_secs = Some(0)).is_some());
+        assert!(bad(&|p| p.profiles[1].request_timeout_secs = Some(601)).is_some());
+        assert_eq!(bad(&|p| p.profiles[0].request_timeout_secs = Some(1)), None);
+        // A bridge profile with an item still needs an item rule to its
+        // upstream; a credential-less one a bridge rule.
+        assert!(
+            bad(&|p| p.policy.rules[2].scope.domains = vec!["x.lan".parse().unwrap()]).is_some()
+        );
+        assert!(
+            bad(&|p| p.policy.rules[1].scope.domains = vec!["x.lan".parse().unwrap()]).is_some()
+        );
+        // Two credential-less profiles for one target, or a target used by
+        // HTTP and Postgres profiles.
+        assert!(
+            bad(&|p| {
+                let mut twin = p.profiles[1].clone();
+                twin.name = "twin".into();
+                p.profiles.push(twin);
+            })
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn bridges_follow_their_rules() {
+        let bad = |edit: &dyn Fn(&mut GrantPayload)| {
+            let mut payload = bridge_grant();
+            edit(&mut payload);
+            payload.check_format().err()
+        };
+        assert!(bad(&|p| p.bridges[0].label = String::new()).is_some());
+        assert!(bad(&|p| p.bridges[0].label = " home".into()).is_some());
+        assert!(bad(&|p| p.bridges[0].label = "home\u{202e}".into()).is_some());
+        assert!(bad(&|p| p.bridges[0].label = "h".repeat(MAX_BRIDGE_LABEL + 1)).is_some());
+        assert!(bad(&|p| p.bridges[0].max_streams = Some(0)).is_some());
+        assert!(bad(&|p| p.bridges[0].max_streams = Some(65)).is_some());
+        assert_eq!(bad(&|p| p.bridges[0].max_streams = None), None);
+        assert!(bad(&|p| p.bridges[0].public_identity = Blob::new(vec![1; 66])).is_some());
+        assert!(bad(&|p| p.bridges[0].targets.push("qwen4".into())).is_some());
+        assert!(bad(&|p| p.bridges[0].targets.push("Qwen5".into())).is_some());
+        assert!(
+            bad(&|p| p.bridges[0].targets = (0..33).map(|i| format!("t{i}")).collect()).is_some()
+        );
+        assert!(bad(&|p| p.bridges[0].agent_id = p.agent_id).is_some());
+        assert!(
+            bad(&|p| {
+                let twin = p.bridges[0].clone();
+                p.bridges.push(twin);
+            })
+            .is_some()
+        );
+        assert!(
+            bad(&|p| {
+                let mut other = p.bridges[0].clone();
+                for n in 0..MAX_BRIDGES {
+                    other.agent_id = AgentId::from_bytes([0x40 + n as u8; 16]);
+                    p.bridges.push(other.clone());
+                }
+            })
+            .is_some()
+        );
+        // A bridge's rule names only targets of the grant's bridges.
+        assert!(
+            bad(&|p| {
+                let other: BridgeTargetRef =
+                    BridgeTargetRef::new(p.bridges[0].agent_id, "ollama").unwrap();
+                p.policy.rules[3].scope.bridge_targets = vec![other];
+            })
+            .is_some()
+        );
+        // Bridges only on a proxy's grant.
+        assert!(
+            bad(&|p| {
+                p.profiles.clear();
+                p.policy.rules.retain(|r| r.permission != Permission::Proxy);
+            })
+            .is_some()
+        );
+    }
+
+    /// `v: 7` content in an older version, or a `v: 7` grant without it,
+    /// is refused; the version is what the content needs.
+    #[test]
+    fn version_7_is_needed_exactly_for_bridges() {
+        let payload = bridge_grant();
+        for v in 1..GRANT_PAYLOAD_VERSION_BRIDGES {
+            let older = GrantPayload {
+                v,
+                ..payload.clone()
+            };
+            assert!(older.check_format().is_err(), "v: {v}");
+        }
+        let plain = vector();
+        let as_7 = GrantPayload {
+            v: GRANT_PAYLOAD_VERSION_BRIDGES,
+            ..plain.clone()
+        };
+        assert!(as_7.check_format().is_err());
+        assert_eq!(plain.version_after(GRANT_PAYLOAD_VERSION_BRIDGES), 2);
+        // Each `v: 7` field alone asks for version 7.
+        let mut timeout = plain.clone();
+        timeout.profiles[0].request_timeout_secs = Some(300);
+        assert_eq!(timeout.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+        let mut no_item = plain.clone();
+        no_item.profiles[0].item_id = None;
+        assert_eq!(no_item.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+        assert!(no_item.check_format().is_err());
+        let mut rule = plain;
+        rule.policy.rules[0].scope.bridge_targets =
+            vec![BridgeTargetRef::new(AgentId::generate(), "qwen4").unwrap()];
+        assert_eq!(rule.needed_version(), GRANT_PAYLOAD_VERSION_BRIDGES);
+        assert!(rule.check_format().is_err());
+    }
+
+    /// `PgTransport::Bridge` (ADR 0058 §2.4): a `pg` target of a bridge of
+    /// the grant, a host the session rules match, and never cleartext.
+    #[test]
+    fn a_postgres_profile_reaches_its_database_through_a_bridge() {
+        use klav_core::policy::Effect;
+        let mut payload = bridge_grant();
+        let bridge = payload.bridges[0].agent_id;
+        payload.bridges[0].targets.push("pg-lan".into());
+        let pg_item = pg_item(0);
+        payload.items.push(GrantedItem {
+            item_id: pg_item,
+            ..payload.items[0].clone()
+        });
+        payload.profiles.push(ProxyProfile {
+            name: "pg-lan".into(),
+            item_id: Some(pg_item),
+            field: None,
+            header: String::new(),
+            prefix: String::new(),
+            upstream: String::new(),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: Some(PgProfile {
+                transport: PgTransport::Bridge {
+                    bridge_agent_id: bridge,
+                    target: "pg-lan".into(),
+                    host: "db.home.lan".into(),
+                },
+                databases: vec!["app".into()],
+                user_field: "username".into(),
+                tls: PgTls::Off,
+                write_item_id: None,
+                allow_cleartext_over_tls: false,
+            }),
+            bridge: None,
+            auth_none: false,
+            request_timeout_secs: None,
+        });
+        payload
+            .policy
+            .rules
+            .push(sql_rule(Effect::Allow, &[SqlClass::Read], "db.home.lan"));
+        payload.check_format().expect("valid");
+        let profile = payload.profiles.last().unwrap();
+        assert_eq!(
+            profile.bridge_target(),
+            BridgeTargetRef::new(bridge, "pg-lan").ok()
+        );
+        let bad = |edit: &dyn Fn(&mut ProxyProfile, &mut GrantPayload)| {
+            let mut p = payload.clone();
+            let mut profile = p.profiles.pop().unwrap();
+            edit(&mut profile, &mut p);
+            p.profiles.push(profile);
+            p.check_format().err()
+        };
+        fn transport(p: &mut ProxyProfile) -> &mut PgTransport {
+            &mut p.pg.as_mut().unwrap().transport
+        }
+        assert_eq!(
+            bad(&|p, _| p.pg.as_mut().unwrap().tls = PgTls::VerifyFull),
+            None
+        );
+        assert!(bad(&|p, _| p.pg.as_mut().unwrap().allow_cleartext_over_tls = true).is_some());
+        assert!(
+            bad(&|p, _| {
+                if let PgTransport::Bridge { target, .. } = transport(p) {
+                    *target = "pg-other".into();
+                }
+            })
+            .is_some()
+        );
+        assert!(
+            bad(&|p, _| {
+                if let PgTransport::Bridge { host, .. } = transport(p) {
+                    *host = "192.168.1.50".into();
+                }
+            })
+            .is_some()
+        );
+        assert!(
+            bad(&|p, _| {
+                if let PgTransport::Bridge { host, .. } = transport(p) {
+                    *host = "other.home.lan".into();
+                }
+            })
+            .is_some()
+        );
+        // A Postgres profile never goes without its item or with an HTTP
+        // bridge, and a target serves HTTP or Postgres, never both.
+        assert!(bad(&|p, _| p.item_id = None).is_some());
+        assert!(bad(&|p, g| p.bridge = g.profiles[1].bridge.clone()).is_some());
+        assert!(bad(&|p, _| p.request_timeout_secs = Some(30)).is_some());
+        assert!(
+            bad(&|p, _| {
+                if let PgTransport::Bridge { target, .. } = transport(p) {
+                    *target = "qwen4".into();
+                }
+            })
+            .is_some()
+        );
+        // Older versions do not know the transport.
+        let mut older = payload.clone();
+        older.v = GRANT_PAYLOAD_VERSION_TUNNELS;
+        assert!(older.check_format().is_err());
+    }
+
+    /// The wire touchpoints of `item_id: Option` (ADR 0058 §3.3, audit B2)
+    /// keep their bytes with an item, and a credential-less call has one
+    /// shape.
+    #[test]
+    fn access_without_an_item_has_one_shape() {
+        let item = ItemId::generate();
+        let with_item: AccessRequest = serde_json::from_value(serde_json::json!({
+            "item_id": item,
+            "permission": "proxy",
+            "reason": "deploy",
+            "claims": {"domain": "api.example.com", "method": "GET", "path": "/v1"},
+        }))
+        .unwrap();
+        assert_eq!(with_item.item_id, Some(item));
+        assert!(with_item.target_shape_ok());
+        let wire = serde_json::to_value(&with_item).unwrap();
+        assert_eq!(wire["item_id"], serde_json::json!(item));
+        assert!(wire["claims"].get("bridge_id").is_none());
+        let bridge = AgentId::generate();
+        let claims = Claims {
+            domain: Some("qwen4.lan".into()),
+            method: Some("POST".into()),
+            path: Some("/v1/chat/completions".into()),
+            bridge_id: Some(bridge),
+            bridge_target: Some("qwen4".into()),
+            ..Claims::default()
+        };
+        let credential_less = AccessRequest {
+            item_id: None,
+            claims: claims.clone(),
+            ..with_item.clone()
+        };
+        assert!(credential_less.target_shape_ok());
+        let wire = serde_json::to_value(&credential_less).unwrap();
+        assert!(wire.get("item_id").is_none());
+        assert_eq!(
+            claims.bridge_target_ref(),
+            BridgeTargetRef::new(bridge, "qwen4").ok()
+        );
+        // An item and bridge claims never go together; no item needs them.
+        assert!(
+            !AccessRequest {
+                claims: claims.clone(),
+                ..with_item.clone()
+            }
+            .target_shape_ok()
+        );
+        assert!(
+            !AccessRequest {
+                item_id: None,
+                ..with_item.clone()
+            }
+            .target_shape_ok()
+        );
+        let broken = [
+            Claims {
+                bridge_id: None,
+                ..claims.clone()
+            },
+            Claims {
+                bridge_target: Some("Qwen4".into()),
+                ..claims.clone()
+            },
+            Claims {
+                method: None,
+                ..claims.clone()
+            },
+            Claims {
+                tags: vec!["prod".into()],
+                ..claims.clone()
+            },
+            Claims {
+                upgrade: Some(Upgrade::Websocket),
+                ..claims.clone()
+            },
+            Claims {
+                mcp_tool: Some("get_x".into()),
+                ..claims.clone()
+            },
+            Claims {
+                pg_database: Some("app".into()),
+                ..claims.clone()
+            },
+        ];
+        for claims in broken {
+            assert!(!claims.bridge_fields_ok(Permission::Proxy), "{claims:?}");
+            assert!(
+                !AccessRequest {
+                    item_id: None,
+                    claims,
+                    ..with_item.clone()
+                }
+                .target_shape_ok()
+            );
+        }
+        assert!(!claims.bridge_fields_ok(Permission::Inject));
+        for extra in [
+            AccessRequest {
+                approval_id: Some(ApprovalId::generate()),
+                ..credential_less.clone()
+            },
+            AccessRequest {
+                task_id: Some(TaskId::generate()),
+                ..credential_less.clone()
+            },
+            AccessRequest {
+                local_client: Some("claude-code".into()),
+                ..credential_less.clone()
+            },
+            AccessRequest {
+                items: vec![item],
+                ..credential_less.clone()
+            },
+        ] {
+            assert!(!extra.target_shape_ok());
+        }
+        // `AccessGranted` without an item writes no `item`.
+        let granted: AccessGranted =
+            serde_json::from_value(serde_json::json!({"approval_id": null})).unwrap();
+        assert!(granted.item.is_none());
+        assert!(
+            serde_json::to_value(&granted)
+                .unwrap()
+                .get("item")
+                .is_none()
+        );
     }
 }

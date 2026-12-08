@@ -787,6 +787,7 @@ async fn judge(state: &ProxyState, profile: &Profile, endpoint: &str) -> ToolJud
         mcp_tool: None,
         upgrade: None,
         sql_class: None,
+        bridge_target: None,
     });
     ToolJudge {
         policy: grant.payload.policy.clone(),
@@ -1285,6 +1286,7 @@ mod tests {
                 mcp_tool: None,
                 upgrade: None,
                 sql_class: None,
+                bridge_target: None,
             }),
         };
         let mcp = Arc::new(McpState::default());

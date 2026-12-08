@@ -1374,6 +1374,13 @@ fn pg_lines(title: &str, p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
             "      database  Northflank addon {}{project}/{addon}, port {port}, through the tunnel of profile {profile}",
             team.as_deref().map(|t| format!("{t}/")).unwrap_or_default()
         ),
+        PgTransport::Bridge {
+            bridge_agent_id,
+            target,
+            host,
+        } => format!(
+            "      database  {host} through target {target} of private bridge {bridge_agent_id}"
+        ),
     });
     lines.push(format!("      names     {}", pg.databases.join(", ")));
     lines.push(format!(
@@ -1388,8 +1395,16 @@ fn pg_lines(title: &str, p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
                 PgTransport::NorthflankAddon { .. } => {
                     "verify-full (inside the tunnel, checked for the addon instance's internal host name)"
                 }
+                PgTransport::Bridge { .. } => {
+                    "verify-full (through the bridge, host name checked by the proxy)"
+                }
             },
-            PgTls::Off => "none (only the tunnel's TLS protects the hop)",
+            PgTls::Off => match pg.transport {
+                PgTransport::Bridge { .. } => {
+                    "none (the bridge host and its network see the session; SCRAM still keeps the password off the wire)"
+                }
+                _ => "none (only the tunnel's TLS protects the hop)",
+            },
         },
         if pg.allow_cleartext_over_tls {
             "; a cleartext password request is answered inside it"

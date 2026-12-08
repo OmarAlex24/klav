@@ -475,7 +475,7 @@ pub(crate) async fn world(setup: Setup) -> World {
     let mut items = vec![loc];
     let mut profiles = vec![ProxyProfile {
         name: "northflank".into(),
-        item_id: loc.item,
+        item_id: Some(loc.item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -492,13 +492,16 @@ pub(crate) async fn world(setup: Setup) -> World {
             max_secs: None,
         }),
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }];
     let mut sandbox_profiles = vec!["northflank"];
     if let Some(pg) = pg_loc {
         items.push(pg);
         profiles.push(ProxyProfile {
             name: "postgres".into(),
-            item_id: pg.item,
+            item_id: Some(pg.item),
             field: None,
             header: String::new(),
             prefix: String::new(),
@@ -520,6 +523,9 @@ pub(crate) async fn world(setup: Setup) -> World {
                 write_item_id: None,
                 allow_cleartext_over_tls: false,
             }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         });
         sandbox_profiles.push("postgres");
     }

@@ -63,7 +63,7 @@ fn get_on(item: ItemId, host: &str, prefix: &str) -> Scope {
 fn profile(item: ItemId) -> ProxyProfile {
     ProxyProfile {
         name: "northflank".into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -72,6 +72,9 @@ fn profile(item: ItemId) -> ProxyProfile {
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 
@@ -573,7 +576,7 @@ async fn postgres_grants_and_claims_wait_for_pg_guard_not_tunnels() {
         );
         let pg = ProxyProfile {
             name: "postgres".into(),
-            item_id: db_item.id(),
+            item_id: Some(db_item.id()),
             field: None,
             header: String::new(),
             prefix: String::new(),
@@ -592,6 +595,9 @@ async fn postgres_grants_and_claims_wait_for_pg_guard_not_tunnels() {
                 write_item_id: None,
                 allow_cleartext_over_tls: false,
             }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         };
         let signed = TestServer::build_item_grant(
             &w.ana,

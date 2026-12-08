@@ -6849,7 +6849,7 @@ mod tests {
         let profile =
             |upstream: &str, header: &str, field: Option<&str>| klav_proto::agent::ProxyProfile {
                 name: "api".into(),
-                item_id: ItemId::from_bytes([2; 16]),
+                item_id: Some(ItemId::from_bytes([2; 16])),
                 field: field.map(str::to_owned),
                 header: header.into(),
                 prefix: "Bearer ".into(),
@@ -6858,6 +6858,9 @@ mod tests {
                 mcp: None,
                 tunnel: None,
                 pg: None,
+                auth_none: false,
+                bridge: None,
+                request_timeout_secs: None,
             };
         let credential = view.credential.as_mut().expect("credential");
         credential.profile = Some(profile("https://api.example.com", "authorization", None));
@@ -7316,6 +7319,9 @@ impl GrantShown {
                         klav_proto::agent::PgTransport::NorthflankAddon {
                             project, addon, ..
                         } => format!("Northflank {project}/{addon}"),
+                        klav_proto::agent::PgTransport::Bridge { target, host, .. } => {
+                            format!("{host} through private bridge target {target}")
+                        }
                     },
                     databases: pg.databases.clone(),
                     read_only: credential.rules.iter().any(|r| {

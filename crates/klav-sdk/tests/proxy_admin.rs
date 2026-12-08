@@ -102,7 +102,7 @@ async fn proxied(session: &Session, item: ItemId) -> Result<Item, ClientError> {
             Method::POST,
             "/v1/agent/access",
             Some(&AccessRequest {
-                item_id: item,
+                item_id: Some(item),
                 permission: Permission::Proxy,
                 reason: "deploy".into(),
                 claims: Claims {
@@ -125,7 +125,7 @@ async fn proxied(session: &Session, item: ItemId) -> Result<Item, ClientError> {
         .items
         .get(&item)
         .ok_or_else(|| ClientError::NotFound("item key".into()))?;
-    let wire = granted.item;
+    let wire = granted.item.expect("an item");
     Ok(open_item(
         &key.key,
         &key.ctx,

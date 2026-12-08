@@ -130,7 +130,8 @@ impl Addon {
                 team: team.clone(),
                 port: *port,
             }),
-            klav_proto::agent::PgTransport::Direct { .. } => None,
+            klav_proto::agent::PgTransport::Direct { .. }
+            | klav_proto::agent::PgTransport::Bridge { .. } => None,
         }
     }
 

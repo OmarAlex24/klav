@@ -347,7 +347,7 @@ fn tool_rules(item: ItemId) -> Vec<Rule> {
 fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -359,6 +359,9 @@ fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
         }),
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 

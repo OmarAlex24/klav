@@ -293,6 +293,7 @@ impl Unlocked {
             sandbox: None,
             local_clients: request.local_clients,
             released: Vec::new(),
+            bridges: Vec::new(),
         };
         // At least 2 (it is a per-item grant), 3 only while it carries
         // issuers.

@@ -1840,6 +1840,14 @@ fn no_mcp_claims(entry: &Entry, claims: &klav_proto::agent::Claims) -> AuditResu
     if claims.uses_pg() {
         return Err(pg_refused(entry));
     }
+    // Bridge claims only on a credential-less `access` (ADR 0058 §3.3),
+    // which the server refuses on every route before it logs.
+    if claims.uses_bridge() {
+        return Err(tampered(format!(
+            "event {} ({}): bridge claims on a route that never takes them",
+            entry.seq, entry.event.action
+        )));
+    }
     Ok(())
 }
 
@@ -1899,9 +1907,19 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
                         entry.seq, e.action
                     )));
                 }
+                // A call without an item or with bridge claims is a private
+                // bridge's credential-less call (ADR 0058 §3.3): no server
+                // logs one before the account's `private_bridges` switch,
+                // which no server offers yet.
+                let Some(item) = req.item_id.filter(|_| !req.claims.uses_bridge()) else {
+                    return Err(tampered(format!(
+                        "event {} ({}): an access without an item or with bridge claims, which no server logs before the private_bridges switch",
+                        entry.seq, e.action
+                    )));
+                };
                 http = (req.claims.method, req.claims.path);
                 (
-                    Some(req.item_id),
+                    Some(item),
                     Some(req.permission),
                     req.reason,
                     req.claims.domain,
@@ -3644,6 +3662,7 @@ mod tests {
                 sandbox: None,
                 local_clients: Vec::new(),
                 released: Vec::new(),
+                bridges: Vec::new(),
             })
             .unwrap();
             let signature = agent::sign_grant(

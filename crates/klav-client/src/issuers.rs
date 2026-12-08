@@ -147,7 +147,7 @@ pub struct PreparedIssuerChange {
 
 /// The issuer's new grant: a change of the one it has, or its first.
 enum IssuerNext {
-    Change(GrantPayload),
+    Change(Box<GrantPayload>),
     First {
         policy: Policy,
         sandbox: IssuerGrant,
@@ -343,7 +343,7 @@ impl Unlocked {
                 next.sandbox = Some(sandbox);
                 next.policy = policy;
                 (next.sandbox != current.sandbox || next.policy != current.policy)
-                    .then_some(IssuerNext::Change(next))
+                    .then(|| IssuerNext::Change(Box::new(next)))
             }
             None => Some(IssuerNext::First { policy, sandbox }),
         };
@@ -639,6 +639,7 @@ impl Unlocked {
             sandbox: None,
             local_clients: Vec::new(),
             released: Vec::new(),
+            bridges: Vec::new(),
         });
         let mut proxy_next = proxy_payload.clone();
         proxy_next.issuers.retain(|i| i.agent_id != issuer.id);
@@ -658,7 +659,7 @@ impl Unlocked {
                 } else {
                     None
                 };
-                IssuerNext::Change(next)
+                IssuerNext::Change(Box::new(next))
             })
         });
         if proxy_next.is_none() && issuer_next.is_none() {
@@ -955,7 +956,7 @@ impl Unlocked {
     ) -> ClientResult<AgentView> {
         let recipient = self.agent_recipient(id, public).await?;
         match next {
-            IssuerNext::Change(payload) => self.reissue_grant(id, &recipient, payload).await,
+            IssuerNext::Change(payload) => self.reissue_grant(id, &recipient, *payload).await,
             IssuerNext::First { policy, sandbox } => {
                 self.issue_grant(
                     id,

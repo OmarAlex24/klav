@@ -1901,6 +1901,7 @@ mod tests {
             upgrade: None,
             sql_class: None,
             now: 1_800_000_000,
+            bridge_target: None,
         };
         // A grant with defaults only, and one with an explicit rule.
         for before in [

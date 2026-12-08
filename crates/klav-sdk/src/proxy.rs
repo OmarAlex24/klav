@@ -137,6 +137,7 @@ impl Session {
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 upgrade: call.upgrade,
                 sql_class: call.pg.map(|pg| pg.sql_class()),
+                bridge_target: None,
             },
         )
     }
@@ -177,7 +178,7 @@ impl Session {
         // Asked even when the policy here denies, so that the server logs
         // the denial (and alerts); nothing is decrypted then.
         let body = AccessRequest {
-            item_id: call.item,
+            item_id: Some(call.item),
             permission: Permission::Proxy,
             reason: call.reason.trim().to_owned(),
             claims: Claims {
@@ -192,6 +193,8 @@ impl Session {
                 pg_class: call.pg.and_then(|pg| pg.class),
                 pg_verbs: call.pg.map(|pg| pg.verbs.to_vec()).unwrap_or_default(),
                 pg_sql: call.pg.and_then(|pg| pg.sql.map(str::to_owned)),
+                bridge_id: None,
+                bridge_target: None,
             },
             approval_id: None,
             task_id: None,
@@ -251,7 +254,13 @@ impl Session {
                 if decision.effect == Effect::Ask {
                     self.proxy_backed(call, granted.approval_id).await?;
                 }
-                let wire = &granted.item;
+                // An answer without the item is for a call without one,
+                // which this call is not: the server is wrong or lying.
+                let Some(wire) = granted.item.as_ref() else {
+                    return Err(ClientError::Security(
+                        "the server granted the call without the item it is for".into(),
+                    ));
+                };
                 if wire.id != call.item
                     || wire.vault_id != granted_key.ctx.vault
                     || wire.project_id != granted_key.ctx.project

@@ -276,7 +276,7 @@ mod tests {
                 title: "Maple".into(),
                 profile: Some(ProxyProfile {
                     name: "maple".into(),
-                    item_id: item,
+                    item_id: Some(item),
                     field: None,
                     header: "authorization".into(),
                     prefix: "Bearer ".into(),
@@ -288,6 +288,9 @@ mod tests {
                     }),
                     tunnel: None,
                     pg: None,
+                    auth_none: false,
+                    bridge: None,
+                    request_timeout_secs: None,
                 }),
                 rules: vec![
                     rule(Effect::Allow, &[]),

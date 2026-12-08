@@ -335,7 +335,7 @@ impl World {
 /// What the agent asks for: `passkey` on `item` at `host`, under `task`.
 fn asked(item: ItemId, host: &str, task: TaskId) -> AccessRequest {
     AccessRequest {
-        item_id: item,
+        item_id: Some(item),
         permission: Permission::Passkey,
         reason: "check the order".into(),
         claims: Claims {

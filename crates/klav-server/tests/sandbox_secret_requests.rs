@@ -136,7 +136,7 @@ async fn world() -> World {
         &[(&vault, &project, railway.id(), &key)],
         vec![ProxyProfile {
             name: "railway".into(),
-            item_id: railway.id(),
+            item_id: Some(railway.id()),
             field: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
@@ -145,6 +145,9 @@ async fn world() -> World {
             mcp: None,
             tunnel: None,
             pg: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         }],
     );
     let proxy_v2: GrantPayload = serde_json::from_slice(signed.payload.as_bytes()).expect("grant");
@@ -195,6 +198,7 @@ async fn world() -> World {
         }),
         local_clients: Vec::new(),
         released: Vec::new(),
+        bridges: Vec::new(),
     };
     w.post_ok(
         &w.issuer,

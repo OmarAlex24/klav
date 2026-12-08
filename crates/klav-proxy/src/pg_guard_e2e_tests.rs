@@ -59,7 +59,7 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
                 items: vec![loc],
                 profiles: vec![ProxyProfile {
                     name: "postgres".into(),
-                    item_id: loc.item,
+                    item_id: Some(loc.item),
                     field: None,
                     header: String::new(),
                     prefix: String::new(),
@@ -78,6 +78,9 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
                         write_item_id: None,
                         allow_cleartext_over_tls: false,
                     }),
+                    auth_none: false,
+                    bridge: None,
+                    request_timeout_secs: None,
                 }],
                 policy: Policy {
                     rules,

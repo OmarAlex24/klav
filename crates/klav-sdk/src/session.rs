@@ -480,6 +480,7 @@ impl Session {
                 mcp_tool: None,
                 upgrade: None,
                 sql_class: None,
+                bridge_target: None,
             },
         )
     }
@@ -525,6 +526,7 @@ impl Session {
                 mcp_tool: None,
                 upgrade: None,
                 sql_class: None,
+                bridge_target: None,
             },
         );
         Ok((granted.ctx.vault, decision))
@@ -715,7 +717,7 @@ impl Session {
         };
         let task_id = self.task_for(item, permission, domain);
         let body = AccessRequest {
-            item_id: item,
+            item_id: Some(item),
             permission,
             reason: reason.trim().to_owned(),
             claims: Claims {
@@ -748,6 +750,10 @@ impl Session {
             }
             _ => {
                 let granted: AccessGranted = klav_client::api::json(res).await?;
+                // An access to an item answers with it; only a private
+                // bridge's credential-less call has none (ADR 0058 §3.3),
+                // and this is not one.
+                item_of(&granted)?;
                 // The policy here says `ask`: the server must have used an
                 // approval this runtime verifies, or a verified task
                 // (ADR 0030 §3), before anything is decrypted.
@@ -798,12 +804,13 @@ impl Session {
                 let confirmed = self.confirmed_of(item, &granted, &opened);
                 self.confirmed.insert(item, confirmed);
                 self.last_approval = granted.approval_id.or(approval_id);
-                self.last_by_person = granted.item.author_agent_id.is_none();
+                let wire = item_of(&granted)?;
+                self.last_by_person = wire.author_agent_id.is_none();
                 // Remember the version read (for a following update), and
                 // what it really says (title, tags and URLs).
                 if let Some(entry) = self.items.get_mut(&item) {
-                    entry.version = granted.item.version;
-                    if let Some(key) = &granted.item.wrapped_key {
+                    entry.version = wire.version;
+                    if let Some(key) = &wire.wrapped_key {
                         entry.wrapped_key = key.as_bytes().to_vec();
                     }
                     entry.overview = opened.overview();
@@ -847,8 +854,7 @@ impl Session {
             .get(&entry.project)
             .ok_or_else(|| ClientError::NotFound("project key".into()))?;
         let ctx = item_ctx(&granted_key.ctx, item);
-        let wrapped = granted
-            .item
+        let wrapped = item_of(granted)?
             .wrapped_key
             .as_ref()
             .map_or(entry.wrapped_key.as_slice(), |b| b.as_bytes());
@@ -912,7 +918,11 @@ impl Session {
     /// (`person_version`, opened with the project key; none if missing or
     /// if it does not open).
     fn confirmed_of(&self, item: ItemId, granted: &AccessGranted, opened: &Item) -> Vec<String> {
-        let author = granted.item.author_agent_id;
+        // Without the item there is no author to trust: nothing confirmed.
+        let Some(wire) = granted.item.as_ref() else {
+            return Vec::new();
+        };
+        let author = wire.author_agent_id;
         if author.is_none()
             || (granted.sole_author
                 && author == Some(self.agent().id())
@@ -966,7 +976,7 @@ impl Session {
     }
 
     fn decrypt(&self, item: ItemId, granted: &AccessGranted) -> ClientResult<Item> {
-        let wire = &granted.item;
+        let wire = item_of(granted)?;
         if wire.id != item {
             return Err(ClientError::Security(
                 "the server returned another item".into(),
@@ -1296,7 +1306,11 @@ impl Session {
         let delivered = opened
             .environment()
             .is_none_or(klav_core::model::environment::Environment::protected);
-        if granted.item.author_agent_id.is_none() {
+        // Without the item there is no author to trust: protected.
+        let Some(wire) = granted.item.as_ref() else {
+            return true;
+        };
+        if wire.author_agent_id.is_none() {
             return delivered;
         }
         let Some(found) = &granted.person_version else {
@@ -1740,6 +1754,15 @@ pub(crate) fn item_ctx(
     }
 }
 
+/// The item an access answer carries. An access to an item always gets it
+/// back; only a private bridge's credential-less call has none (ADR 0058
+/// §3.3), which this runtime never makes: an answer without it is the
+/// server's error or lie, and nothing is decrypted.
+fn item_of(granted: &AccessGranted) -> ClientResult<&klav_proto::vault::Item> {
+    granted.item.as_ref().ok_or_else(|| {
+        ClientError::Security("the server granted the access without the item it is for".into())
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

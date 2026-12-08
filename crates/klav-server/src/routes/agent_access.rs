@@ -146,7 +146,7 @@ impl Grant {
         let tunnel = self
             .profiles
             .iter()
-            .filter(|p| p.item_id == item)
+            .filter(|p| p.item_id == Some(item))
             .filter_map(|p| p.tunnel.as_ref())
             .find(|t| t.host_for(domain).is_some());
         match (claims.upgrade, tunnel) {
@@ -179,7 +179,7 @@ impl Grant {
     fn local_client_may_use(&self, name: &str, item: ItemId) -> bool {
         self.profiles
             .iter()
-            .filter(|p| p.item_id == item && p.mcp.is_some())
+            .filter(|p| p.item_id == Some(item) && p.mcp.is_some())
             .any(|p| {
                 self.local_clients
                     .iter()
@@ -218,6 +218,14 @@ pub(crate) const MAX_CLAIMED_TAG: usize = 128;
 /// start, which normalizes it and runs the rest after, and `passkey`,
 /// which refuses one not in normal form.
 pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    // A private bridge's credential-less call (ADR 0058 §3.3) needs the
+    // account's `private_bridges` switch, which this server does not offer
+    // yet: refused on every route before anything is evaluated or logged.
+    if claims.uses_bridge() {
+        return Err(ApiError::bad_request(
+            "claims.bridge_id and claims.bridge_target need the account's private_bridges switch, which this server does not offer yet",
+        ));
+    }
     check_pg_claims(permission, claims)?;
     check_upgrade_claims(permission, claims)?;
     let http = claims.method.is_some() || claims.path.is_some();
@@ -548,6 +556,10 @@ fn policy_request(action: &Action<'_>, now: i64) -> policy::Request {
         // Only while the account's `pg_guard` switch is on, in its grammar
         // (`check_pg_claims`); a class the policy judges deny-only.
         sql_class: action.claims.sql_class(),
+        // Refused before this (`check_http_claims`) until the account's
+        // `private_bridges` switch exists (ADR 0058 §7); with an item, a
+        // rule never lets it through.
+        bridge_target: action.claims.bridge_target_ref(),
         now: now_secs(now),
     }
 }
@@ -1866,6 +1878,15 @@ async fn passkey_access(
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
+    // A call without an item is a private bridge's credential-less call
+    // (ADR 0058 §3.3): it needs the account's `private_bridges` switch,
+    // which this server does not offer yet. Refused before anything is
+    // evaluated or logged.
+    let Some(item_id) = req.item_id else {
+        return Err(ApiError::bad_request(
+            "item_id is mandatory: a call without an item needs the account's private_bridges switch, which this server does not offer yet",
+        ));
+    };
     if !matches!(
         req.permission,
         Permission::List
@@ -1956,19 +1977,19 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
     // A local client the proxy's grant does not have for this item's MCP
     // profile is refused (`400`), never evaluated or logged (ADR 0049 §3.2).
     if let Some(name) = req.local_client.as_deref()
-        && !grant.local_client_may_use(name, req.item_id)
+        && !grant.local_client_may_use(name, item_id)
     {
         return Err(ApiError::bad_request(
             "local_client is not a local client of this proxy's grant for this item's MCP profile",
         ));
     }
     if req.permission == Permission::Proxy {
-        grant.check_tunnel_target(req.item_id, &req.claims)?;
+        grant.check_tunnel_target(item_id, &req.claims)?;
     }
     let item = if req.permission == Permission::Proxy {
-        granted_proxy_item(&state, &grant, req.item_id).await?
+        granted_proxy_item(&state, &grant, item_id).await?
     } else {
-        granted_item(&state, &grant, req.item_id).await?
+        granted_item(&state, &grant, item_id).await?
     };
     if req.permission == Permission::Passkey {
         return passkey_access(&state, &auth, &grant, &item, &req, &reason).await;
@@ -2037,7 +2058,7 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
                 && person_version.is_none()
                 && sole_author(&state, item.id, auth.agent_id, item.version).await?;
             Ok(Json(AccessGranted {
-                item,
+                item: Some(item),
                 attachments,
                 approval_id: approval,
                 person_version,

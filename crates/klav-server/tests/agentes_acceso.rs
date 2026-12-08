@@ -133,15 +133,20 @@ async fn the_server_enforces_the_policy() {
         .await;
     assert_eq!(res.status(), StatusCode::OK);
     let granted: klav_proto::agent::AccessGranted = res.json().await.expect("item");
-    let opened = common::vault::decrypt(&w.vault, &w.project, &granted.item);
+    let opened = common::vault::decrypt(
+        &w.vault,
+        &w.project,
+        granted.item.as_ref().expect("an item"),
+    );
     assert_eq!(common::vault::field(&opened, "password"), "hunter2");
 
     // list gives the metadata, never the details.
     let res = w.access(w.item, "list", json!({})).await;
     assert_eq!(res.status(), StatusCode::OK);
     let listed: klav_proto::agent::AccessGranted = res.json().await.expect("item");
-    assert!(listed.item.details.is_none());
-    assert!(listed.item.overview.is_some());
+    let listed = listed.item.expect("an item");
+    assert!(listed.details.is_none());
+    assert!(listed.overview.is_some());
 
     // reveal is denied by default; other projects do not exist for it.
     assert_eq!(
@@ -1795,6 +1800,7 @@ async fn an_agent_with_reveal_cannot_open_a_passkey_key() {
     let res = w.access(item.id(), "reveal", json!({})).await;
     assert_eq!(res.status(), StatusCode::OK);
     let granted: klav_proto::agent::AccessGranted = res.json().await.expect("item");
+    let granted_item = granted.item.expect("an item");
     let project_ctx = w.vault.project_ctx(w.project.id);
     let shared =
         share_project_key(w.agent.keys.public(), &project_ctx, &w.project.key).expect("share");
@@ -1804,8 +1810,7 @@ async fn an_agent_with_reveal_cannot_open_a_passkey_key() {
     let item_key = unwrap_item_key(
         &agent_project_key,
         &ctx,
-        granted
-            .item
+        granted_item
             .wrapped_key
             .as_ref()
             .expect("wrapped key")
@@ -1815,17 +1820,15 @@ async fn an_agent_with_reveal_cannot_open_a_passkey_key() {
     let seen = open_item(
         &item_key,
         &ctx,
-        granted.item.version,
+        granted_item.version,
         &SealedItem {
-            overview: granted
-                .item
+            overview: granted_item
                 .overview
                 .as_ref()
                 .expect("overview")
                 .as_bytes()
                 .to_vec(),
-            details: granted
-                .item
+            details: granted_item
                 .details
                 .as_ref()
                 .expect("details")

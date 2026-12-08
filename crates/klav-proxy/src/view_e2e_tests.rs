@@ -117,7 +117,7 @@ fn rule(effect: Effect, scope: Scope) -> Rule {
 fn http(name: &str, item: &ItemLocation, upstream: &str) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item.item,
+        item_id: Some(item.item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -126,6 +126,9 @@ fn http(name: &str, item: &ItemLocation, upstream: &str) -> ProxyProfile {
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 
@@ -328,7 +331,7 @@ async fn world() -> World {
     });
     let delta = ProxyProfile {
         name: "delta".into(),
-        item_id: november.item,
+        item_id: Some(november.item),
         field: None,
         header: String::new(),
         prefix: String::new(),
@@ -347,6 +350,9 @@ async fn world() -> World {
             write_item_id: Some(papa.item),
             allow_cleartext_over_tls: false,
         }),
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     };
     let profiles = vec![
         http("alpha", &kilo, "https://alpha.test:8443"),

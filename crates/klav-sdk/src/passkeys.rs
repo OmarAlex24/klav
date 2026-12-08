@@ -127,7 +127,7 @@ impl Session {
             .call_proved(
                 ACCESS_PATH,
                 &AccessRequest {
-                    item_id: item,
+                    item_id: Some(item),
                     permission: Permission::Passkey,
                     reason: reason.trim().to_owned(),
                     claims: Claims {

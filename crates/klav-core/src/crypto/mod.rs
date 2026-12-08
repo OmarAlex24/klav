@@ -7,6 +7,7 @@ pub mod aead;
 pub mod agent;
 pub mod attachment;
 pub mod audit;
+pub mod bridge;
 pub mod channel;
 pub mod context;
 pub mod device;
@@ -27,6 +28,7 @@ pub mod passkey;
 pub mod pg;
 pub mod random;
 pub mod record;
+pub mod release;
 pub mod sandbox;
 #[cfg(feature = "sandbox-ca")]
 pub mod sandbox_ca;

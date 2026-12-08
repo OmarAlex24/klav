@@ -299,9 +299,20 @@ impl Profiles {
         let mut by_name = HashMap::new();
         let mut pg_by_name = HashMap::new();
         for p in &grant.payload.profiles {
-            if !grant.items.contains_key(&p.item_id) {
+            // A profile through a private bridge, or without an item (ADR
+            // 0058), is served only once this proxy speaks to bridges:
+            // until then it is left out, never sent over the internet to
+            // the host its upstream names.
+            if p.bridge.is_some()
+                || p.pg.as_ref().is_some_and(|pg| {
+                    matches!(pg.transport, klav_proto::agent::PgTransport::Bridge { .. })
+                })
+            {
                 continue;
             }
+            let Some(item) = p.item_id.filter(|i| grant.items.contains_key(i)) else {
+                continue;
+            };
             // A Postgres profile (ADR 0052 §7) serves no HTTP: it is kept
             // apart, for the channel's Postgres upgrade ([`crate::pg`]),
             // never by its empty upstream or header failing to parse. One
@@ -315,7 +326,7 @@ impl Profiles {
                         p.name.clone(),
                         crate::pg::PgTarget {
                             name: p.name.clone(),
-                            item: p.item_id,
+                            item,
                             pg: pg.clone(),
                         },
                     );
@@ -342,7 +353,7 @@ impl Profiles {
                 p.name.clone(),
                 Profile {
                     name: p.name.clone(),
-                    item: p.item_id,
+                    item,
                     field: p.field.clone(),
                     header,
                     prefix: p.prefix.clone(),
@@ -373,6 +384,8 @@ impl Profiles {
                 klav_proto::agent::PgTransport::NorthflankAddon { profile, .. } => {
                     by_name.get(profile).map(reached_by).unwrap_or_default()
                 }
+                // Left out above (ADR 0058): never in `pg_by_name`.
+                klav_proto::agent::PgTransport::Bridge { .. } => continue,
             };
             // A non-read statement's access names the write item when
             // there is one (ADR 0052 §9.3): its rules are this profile's.
@@ -794,6 +807,9 @@ mod tests {
             mcp,
             tunnel: None,
             pg: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         };
         let key = |item| GrantedItemKey {
             ctx: ItemContext {
@@ -815,10 +831,10 @@ mod tests {
                 projects: Vec::new(),
                 items: Vec::new(),
                 profiles: vec![
-                    profile("rest", plain, None),
+                    profile("rest", Some(plain), None),
                     profile(
                         "maple",
-                        mcp,
+                        Some(mcp),
                         Some(McpProfile {
                             endpoint: "/mcp".into(),
                             headers: vec![klav_proto::agent::McpHeader {
@@ -829,7 +845,7 @@ mod tests {
                     ),
                     profile(
                         "broken",
-                        mcp,
+                        Some(mcp),
                         Some(McpProfile {
                             endpoint: "/a/../mcp".into(),
                             headers: Vec::new(),
@@ -840,6 +856,7 @@ mod tests {
                 sandbox: None,
                 local_clients: Vec::new(),
                 released: Vec::new(),
+                bridges: Vec::new(),
             },
             keys: HashMap::new(),
             items: HashMap::from([(plain, key(plain)), (mcp, key(mcp))]),
@@ -869,7 +886,7 @@ mod tests {
                 write_item_id: None,
                 allow_cleartext_over_tls: false,
             }),
-            ..profile("postgres", plain, None)
+            ..profile("postgres", Some(plain), None)
         }];
         let profiles = Profiles::from_grant(&grant);
         assert!(profiles.is_empty());

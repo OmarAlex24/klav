@@ -340,7 +340,7 @@ mod tests {
                 items: vec![],
                 profiles: vec![ProxyProfile {
                     name: "northflank".into(),
-                    item_id: ItemId::generate(),
+                    item_id: Some(ItemId::generate()),
                     field: None,
                     header: "authorization".into(),
                     prefix: "Bearer ".into(),
@@ -349,6 +349,9 @@ mod tests {
                     mcp: None,
                     tunnel: None,
                     pg: None,
+                    auth_none: false,
+                    bridge: None,
+                    request_timeout_secs: None,
                 }],
                 policy: Policy::default(),
                 v: 3,
