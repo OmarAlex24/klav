@@ -14,7 +14,11 @@
 //! - `serve`: the bridge itself, until a signal, a revocation or a clone.
 //!   On a Mac, `--targets-mac-keychain` takes the key of `targets.json.mac`
 //!   from the login keychain, where `klavd` keeps it, and `--if-configured`
-//!   exits 0 while there is nothing to serve (the Mac app's LaunchAgent).
+//!   (the Mac app's LaunchAgent) exits 0 while there is nothing to serve
+//!   and when it stops for good (revoked, a clone, refused files), so
+//!   launchd's `KeepAlive { SuccessfulExit: false }` doesn't start it again
+//!   every 30 seconds; without it those keep their codes (3, 5 and 78), which
+//!   the Linux unit's `RestartPreventExitStatus` reads.
 //!
 //! What it prints holds no secret: never the key, never a credential (none
 //! reaches the bridge).
@@ -130,9 +134,9 @@ enum Command {
         json: bool,
     },
     /// Serves: dials out to the proxy and relays its streams to the
-    /// targets. Exit codes: 0 stopped (or, with --if-configured, nothing to
-    /// serve yet), 3 another instance of this bridge is attached, 5
-    /// revoked, 78 its files are missing or refused.
+    /// targets. Exit codes: 0 stopped, 3 another instance of this bridge is
+    /// attached, 5 revoked, 78 its files are missing or refused; with
+    /// --if-configured, 0 for all of these (the reason goes to status.json).
     Serve {
         /// Accept a targets file this user owns (local development only:
         /// the bridge's own user could change what it serves).
@@ -150,6 +154,9 @@ enum Command {
         /// Exit 0 at once while there is nothing to serve: no identity, no
         /// descriptor, no enabled target or, with --targets-mac-keychain,
         /// no key yet (a LaunchAgent the Klav app set up before pairing).
+        /// Exit 0 too when it stops for good (revoked, another instance,
+        /// files missing or refused), after recording why in status.json:
+        /// launchd must not start it again until the app does.
         #[arg(long)]
         if_configured: bool,
         /// Tests: the shortest backoff, in ms.
@@ -560,19 +567,58 @@ fn status(state: &StateDir, targets_path: &Path, json: bool) -> Result<u8, Fail>
 }
 
 fn serve(state: &StateDir, targets_path: &Path, options: ServeOptions<'_>) -> Result<u8, Fail> {
-    tracing_subscriber::fmt()
+    // `try_init`: a test may run `serve` more than once in one process.
+    let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("KLAV_BRIDGE_LOG")
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
-        .init();
+        .try_init();
     if matches!(options.mac_key, MacKey::Keychain) && !cfg!(target_os = "macos") {
         return Err(Fail(exit::USAGE, KEYCHAIN_ON_A_MAC.into()));
     }
     // Before the key is read (ADR 0044 §3.1).
     crate::memory::harden().map_err(failure)?;
+    let if_configured = options.if_configured;
+    let outcome = run_serve(state, targets_path, options);
+    settle(outcome, if_configured, &state.file(STATUS_FILE))
+}
+
+/// What `serve` exits with. Without `--if-configured`, its outcome as is:
+/// `3`, `5` and `78` are what the Linux unit never restarts
+/// (`RestartPreventExitStatus=3 5 78`). With it (the Mac app's LaunchAgent,
+/// `KeepAlive { SuccessfulExit: false }`), `0` for every outcome that
+/// starting again cannot change: revoked and conflict (`status.json`
+/// already says so), and files missing or refused, after writing why to
+/// `status.json` (state `refused`) and to standard error. The app starts it
+/// again when the person changes something. Other failures (`1`) keep
+/// their code: launchd tries again after its throttle.
+fn settle(outcome: Result<u8, Fail>, if_configured: bool, status: &Path) -> Result<u8, Fail> {
+    if !if_configured {
+        return outcome;
+    }
+    match outcome {
+        Ok(code @ (exit::REVOKED | exit::CONFLICT)) => {
+            tracing::info!(
+                code,
+                "stopped for good; exiting 0 so launchd doesn't start it again"
+            );
+            Ok(0)
+        }
+        Err(Fail(exit::CONFIG, message)) => {
+            eprintln!("klav-bridge: {message}");
+            crate::status::refused(status.to_owned(), &message);
+            tracing::info!("refused its files; exiting 0 until the Klav app starts it again");
+            Ok(0)
+        }
+        other => other,
+    }
+}
+
+/// `serve` once the process is hardened: the files, the key, then the loop.
+fn run_serve(state: &StateDir, targets_path: &Path, options: ServeOptions<'_>) -> Result<u8, Fail> {
     if options.if_configured
         && let Some(why) = nothing_to_serve(state, targets_path)
     {
@@ -723,6 +769,134 @@ mod tests {
     use klav_core::ids::{AccountId, AgentId};
 
     use super::*;
+
+    /// A paired bridge in `dir` with one enabled target in `targets.json`
+    /// and a targets MAC key file: what `serve` needs but the MAC.
+    fn configured(dir: &Path) -> (StateDir, PathBuf, PathBuf) {
+        let state = StateDir::at(dir.join("bridge"));
+        let made = state.init("this-mac", false).expect("init");
+        state
+            .pair(&BridgeDescriptor {
+                account: AccountId::generate(),
+                proxy: AgentId::generate(),
+                bridge: made.info.agent_id,
+                proxy_pin: proxy_pin(IdentityKeyPair::generate().public()),
+                proxy_url: "tls://proxy.example:443".into(),
+            })
+            .expect("pair");
+        let path = dir.join("bridge/targets.json");
+        let file = TargetsFile {
+            v: targets::TARGETS_VERSION,
+            targets: vec![Target {
+                name: "ollama".into(),
+                kind: Kind::Http,
+                addr: "127.0.0.1:11434".into(),
+                enabled: true,
+                max_streams: targets::DEFAULT_MAX_STREAMS,
+                require_tls: false,
+            }],
+        };
+        targets::save(&path, &file, None).expect("save");
+        let key = dir.join("mac.key");
+        files::write_atomic(
+            &key,
+            format!("{}\n", "07".repeat(32)).as_bytes(),
+            0o600,
+            files::Existing::Keep,
+            None,
+        )
+        .expect("key");
+        (state, path, key)
+    }
+
+    fn options(key: &Path, if_configured: bool) -> ServeOptions<'_> {
+        ServeOptions {
+            allow_user_config: false,
+            mac_key: MacKey::File(key),
+            if_configured,
+            timing: Timing::default(),
+        }
+    }
+
+    /// Finding 1.5 of the layer-7 review: a `targets.json` with no MAC, or
+    /// one that doesn't match, is refused before anything is dialed. Under
+    /// `--if-configured` (launchd's `KeepAlive { SuccessfulExit: false }`)
+    /// it exits 0, with why in `status.json`, instead of `78` every 30
+    /// seconds; without it, still `78` (the Linux unit).
+    #[test]
+    fn if_configured_exits_0_on_a_missing_or_refused_mac_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (state, path, key) = configured(dir.path());
+        let status = state.file(STATUS_FILE);
+
+        let plain = settle(
+            run_serve(&state, &path, options(&key, false)),
+            false,
+            &status,
+        );
+        assert!(matches!(plain, Err(Fail(exit::CONFIG, _))), "78 without it");
+        assert!(crate::status::read(&status).is_none(), "nothing recorded");
+
+        let outcome = settle(run_serve(&state, &path, options(&key, true)), true, &status);
+        assert!(matches!(outcome, Ok(0)), "no MAC: exits 0");
+        let recorded = crate::status::read(&status).expect("status.json");
+        assert_eq!(recorded.state, crate::status::State::Refused);
+        let why = recorded.last_error.expect("why");
+        assert!(why.contains("targets.json.mac"), "{why}");
+
+        // A MAC made with another key: refused, and 0 again.
+        targets::save(
+            &path,
+            &targets::read(&path, None).expect("read"),
+            Some(&[8u8; 32]),
+        )
+        .expect("signed with another key");
+        let outcome = settle(run_serve(&state, &path, options(&key, true)), true, &status);
+        assert!(
+            matches!(outcome, Ok(0)),
+            "a MAC that doesn't match: exits 0"
+        );
+        let why = crate::status::read(&status)
+            .and_then(|s| s.last_error)
+            .expect("why");
+        assert!(why.contains("does not match"), "{why}");
+        let plain = settle(
+            run_serve(&state, &path, options(&key, false)),
+            false,
+            &status,
+        );
+        assert!(
+            matches!(plain, Err(Fail(exit::CONFIG, _))),
+            "still 78 without it"
+        );
+    }
+
+    /// A revoked or cloned bridge stops for good (`daemon::run` already
+    /// wrote `revoked` or `conflict` to `status.json`): `5` and `3` for the
+    /// Linux unit, `0` under `--if-configured`. A plain failure keeps `1`,
+    /// so launchd tries again.
+    #[test]
+    fn if_configured_exits_0_when_revoked_or_cloned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let status = dir.path().join("status.json");
+        for code in [exit::REVOKED, exit::CONFLICT] {
+            assert!(matches!(settle(Ok(code), false, &status), Ok(c) if c == code));
+            assert!(matches!(settle(Ok(code), true, &status), Ok(0)), "{code}");
+        }
+        assert!(matches!(settle(Ok(0), true, &status), Ok(0)));
+        assert!(matches!(
+            settle(Err(Fail(exit::FAILURE, "x".into())), true, &status),
+            Err(Fail(exit::FAILURE, _))
+        ));
+        assert!(matches!(
+            settle(Err(Fail(exit::CONFIG, "refused".into())), false, &status),
+            Err(Fail(exit::CONFIG, _))
+        ));
+        assert!(
+            crate::status::read(&status).is_none(),
+            "nothing written for these"
+        );
+    }
 
     /// `--if-configured` (the Mac app's LaunchAgent) waits for an identity,
     /// a descriptor and one enabled target, and leaves the rest to `serve`.

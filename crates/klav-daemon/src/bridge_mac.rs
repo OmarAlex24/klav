@@ -1,36 +1,55 @@
 //! The tag of a private bridge's local targets on a Mac (ADR 0058 §3.2):
 //! `targets.json.mac`, `0x01 ‖ HMAC-SHA256` over the exact bytes of
 //! `targets.json` (`klav_core::crypto::bridge::sign_targets_mac`), so the
-//! bridge's LaunchAgent, which runs as the person and could otherwise be
-//! fed any file by malware of the same user, loads only targets the person
-//! approved with Touch ID in `klavd`.
+//! bridge's LaunchAgent loads only targets the person confirmed with Touch
+//! ID here, and an accidental or naive edit of the file is refused.
 //!
-//! The key is this Mac's: 32 random bytes made on first use and kept in
-//! the login keychain ([`Keychain`]), where `klav-bridge serve
+//! The key is this Mac's: 32 random bytes made on first use and kept in the
+//! login keychain ([`Keychain`]), where `klav-bridge serve
 //! --targets-mac-keychain` reads it. Elsewhere there is no keychain and
 //! nothing is signed: a Linux bridge's `targets.json` is root's (`0640
 //! root:klav-bridge`), which needs no tag. The store is a trait so the
 //! signing is tested without a keychain.
 //!
-//! Signing asks for presence, except a file that only takes away from one
-//! this key already signed ([`narrows`]): disabling or removing a target
-//! never asks (ADR 0058 §3.3).
+//! **Defense in depth, not a boundary against the person's own user**
+//! (T339, residual risk 153): the login keychain lets any program of the
+//! same user delete the item and add another, and `klav-bridge` runs as that
+//! user with its key in a `0600` file, so same-UID malware can put back a
+//! pair this key signed before, or read the bridge's key. The OS-level
+//! isolation of T339 is the Linux service's `root:klav-bridge` `0640` file.
+//!
+//! One owner of the format: the file is read with `klav_bridge::targets`
+//! (`TargetsFile::check`, the deny-list included), so `klavd` refuses
+//! before any prompt exactly what `klav-bridge` would refuse to serve.
+//!
+//! What it signs is compared with the file it replaces, which `klavd` reads
+//! itself from the bridge's folder ([`Disk`]), never from the caller: a
+//! caller cannot name an older signed file to skip the prompt. Signing asks
+//! for presence, naming every target it adds, moves or turns on, in full;
+//! with no verified file before it, every enabled target, and it says when
+//! the file on disk could not be verified. Only a file that strictly takes
+//! away from a verified one asks nothing ([`narrows`]: disabling, removing,
+//! fewer streams; ADR 0058 §3.3).
 
+use std::path::{Path, PathBuf};
+
+use klav_bridge::files::FileError;
+use klav_bridge::targets::{Target, TargetsFile};
 use klav_core::bridge::{TARGETS_MAC_KEYCHAIN_ACCOUNT, TARGETS_MAC_KEYCHAIN_SERVICE};
 use klav_core::crypto::bridge::{
     MAX_TARGETS_FILE, TARGETS_MAC_KEY_LEN, TARGETS_MAC_LEN, sign_targets_mac, verify_targets_mac,
 };
-use serde_json::Value;
 use zeroize::Zeroizing;
+
+use crate::prompt::{Prompt, ShownTarget, TargetsBefore};
 
 /// The keychain item of the key (`klav-bridge` reads the same one).
 const KEYCHAIN_SERVICE: &str = TARGETS_MAC_KEYCHAIN_SERVICE;
 /// Its account (one key per Mac user).
 const KEYCHAIN_ACCOUNT: &str = TARGETS_MAC_KEYCHAIN_ACCOUNT;
-/// `max_streams` when a target does not say (`klav-bridge`'s default).
-const DEFAULT_MAX_STREAMS: u64 = 32;
-/// Most targets a file lists (`klav-bridge`'s limit).
-const MAX_TARGETS: usize = 32;
+/// Where the Klav app's bridge keeps `targets.json`, under `HOME`: the
+/// default of `klav-bridge` on a Mac, where its LaunchAgent reads it.
+const MAC_TARGETS: &str = "Library/Application Support/Klav/bridge/targets.json";
 
 /// Where the key lives.
 pub(crate) trait KeyStore {
@@ -59,6 +78,63 @@ impl KeyStore for Keychain {
     }
 }
 
+/// The bridge's files as they are now: `None` for one that is not there.
+#[derive(Debug, Default)]
+pub(crate) struct OnDisk {
+    pub(crate) targets: Option<Vec<u8>>,
+    pub(crate) mac: Option<Vec<u8>>,
+}
+
+/// Where `klavd` reads the files a new `targets.json` replaces.
+pub(crate) trait Disk {
+    /// `targets.json` and `targets.json.mac`; an error for one that is
+    /// there but refused (a symlink, too large, unreadable).
+    fn read(&self) -> Result<OnDisk, String>;
+}
+
+/// The files themselves, read as `klav-bridge` reads them: never through a
+/// symlink (`O_NOFOLLOW`), only a regular file, at most their size.
+pub(crate) struct Files {
+    targets: PathBuf,
+}
+
+impl Files {
+    /// The Klav app's bridge: `KLAV_BRIDGE_TARGETS` when set (the variable
+    /// `klav-bridge` reads too), else `targets.json` in
+    /// `~/Library/Application Support/Klav/bridge`.
+    pub(crate) fn mac() -> Result<Self, String> {
+        if let Some(path) = std::env::var_os("KLAV_BRIDGE_TARGETS").filter(|p| !p.is_empty()) {
+            return Ok(Self::at(PathBuf::from(path)));
+        }
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .ok_or("HOME is not set: klavd can't find the private bridge's targets.json")?;
+        Ok(Self::at(PathBuf::from(home).join(MAC_TARGETS)))
+    }
+
+    /// `targets` and its `targets.json.mac`.
+    pub(crate) fn at(targets: PathBuf) -> Self {
+        Self { targets }
+    }
+}
+
+impl Disk for Files {
+    fn read(&self) -> Result<OnDisk, String> {
+        let read = |path: &Path, max: usize| match klav_bridge::files::read_guarded(path, max) {
+            Ok((bytes, _)) => Ok(Some(bytes)),
+            Err(FileError::Missing) => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        };
+        Ok(OnDisk {
+            targets: read(&self.targets, MAX_TARGETS_FILE)?,
+            mac: read(
+                &klav_bridge::targets::mac_path(&self.targets),
+                TARGETS_MAC_LEN,
+            )?,
+        })
+    }
+}
+
 /// Whether this `klavd` can sign: only on a Mac.
 pub(crate) fn available() -> Result<(), String> {
     if cfg!(target_os = "macos") {
@@ -68,128 +144,141 @@ pub(crate) fn available() -> Result<(), String> {
     }
 }
 
-/// What the presence prompt names: each enabled target of `targets_json`
-/// as `name (address)`, read without trusting the file further (the bridge
-/// checks the rest before it loads it). Refuses what is not a targets file.
-pub(crate) fn targets_shown(targets_json: &str) -> Result<Vec<String>, String> {
-    if targets_json.len() > MAX_TARGETS_FILE {
+/// Reads `bytes` as `klav-bridge` does: strict JSON and every rule of the
+/// format (`TargetsFile::check`: the version, at most 32 targets, unique
+/// valid names, the streams, and an address the deny-list allows, a host
+/// name only with `require_tls`).
+pub(crate) fn parse(bytes: &[u8]) -> Result<TargetsFile, String> {
+    if bytes.len() > MAX_TARGETS_FILE {
         return Err(format!(
             "targets.json is larger than {MAX_TARGETS_FILE} bytes"
         ));
     }
-    let value: serde_json::Value =
-        serde_json::from_str(targets_json).map_err(|e| format!("targets.json is not JSON: {e}"))?;
-    if value.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
-        return Err("targets.json is not version 1".into());
+    let file: TargetsFile =
+        serde_json::from_slice(bytes).map_err(|e| format!("targets.json: {e}"))?;
+    file.check().map_err(|e| format!("targets.json: {e}"))?;
+    Ok(file)
+}
+
+/// The file a new one replaces, as `klavd` found it on disk.
+#[derive(Debug)]
+pub(crate) enum Before {
+    /// No `targets.json` yet: the first one.
+    Nothing,
+    /// A valid `targets.json` whose `targets.json.mac` this Mac's key
+    /// verifies.
+    Verified(TargetsFile),
+    /// A `targets.json` that could not be verified, and why.
+    Unverified(String),
+}
+
+impl Before {
+    fn shown(&self) -> TargetsBefore {
+        match self {
+            Self::Nothing => TargetsBefore::Nothing,
+            Self::Verified(_) => TargetsBefore::Verified,
+            Self::Unverified(_) => TargetsBefore::Unverified,
+        }
     }
-    let targets = value
-        .get("targets")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "targets.json has no targets list".to_owned())?;
-    if targets.len() > MAX_TARGETS {
-        return Err(format!(
-            "targets.json lists more than {MAX_TARGETS} targets"
+}
+
+/// The key in `store`, if there is one. A key of the wrong length is an
+/// error: nothing can be signed with it.
+fn key(store: &dyn KeyStore) -> Result<Option<Zeroizing<[u8; TARGETS_MAC_KEY_LEN]>>, String> {
+    let Some(bytes) = store.load()? else {
+        return Ok(None);
+    };
+    let key: [u8; TARGETS_MAC_KEY_LEN] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "the bridge's key in the keychain has the wrong length".to_owned())?;
+    Ok(Some(Zeroizing::new(key)))
+}
+
+/// What is on `disk` now, verified with the key in `store`. A file there
+/// that does not verify, or cannot be read, is [`Before::Unverified`]: it
+/// proves nothing, and the person sees every target again.
+pub(crate) fn before(store: &dyn KeyStore, disk: &dyn Disk) -> Result<Before, String> {
+    let on_disk = match disk.read() {
+        Ok(on_disk) => on_disk,
+        Err(why) => return Ok(Before::Unverified(why)),
+    };
+    let Some(targets) = on_disk.targets else {
+        return Ok(Before::Nothing);
+    };
+    let Some(mac) = on_disk.mac else {
+        return Ok(Before::Unverified("it has no targets.json.mac".into()));
+    };
+    let Some(key) = key(store)? else {
+        return Ok(Before::Unverified(
+            "this Mac has no bridge key to verify it".into(),
+        ));
+    };
+    if verify_targets_mac(&key, &targets, &mac).is_err() {
+        return Ok(Before::Unverified(
+            "its targets.json.mac doesn't match it".into(),
         ));
     }
-    let mut shown = Vec::new();
-    for t in targets {
-        let name = t.get("name").and_then(serde_json::Value::as_str);
-        let addr = t.get("addr").and_then(serde_json::Value::as_str);
-        let (Some(name), Some(addr)) = (name, addr) else {
-            return Err("every target of targets.json has a name and an address".into());
-        };
-        if !klav_core::bridge::bridge_target_name_ok(name) {
-            return Err(format!("target {name:?} is not a target name"));
-        }
-        if t.get("enabled").and_then(serde_json::Value::as_bool) != Some(false) {
-            shown.push(format!("{name} ({addr})"));
-        }
-    }
-    Ok(shown)
+    Ok(match parse(&targets) {
+        Ok(file) => Before::Verified(file),
+        Err(why) => Before::Unverified(why),
+    })
 }
 
-/// One enabled target, as far as widening goes.
-struct Served<'a> {
-    name: &'a str,
-    kind: &'a str,
-    addr: &'a str,
-    require_tls: bool,
-    max_streams: u64,
+/// Whether `before` already let the bridge do everything `target` lets it:
+/// listed there by the same name with the same kind, address and TLS
+/// requirement and at least as many streams, and enabled there if it is
+/// enabled here. A disabled target counts too: adding one, or moving one,
+/// is not taking away.
+fn covered(before: &TargetsFile, target: &Target) -> bool {
+    before.targets.iter().any(|b| {
+        b.name == target.name
+            && b.kind == target.kind
+            && b.addr == target.addr
+            && b.require_tls == target.require_tls
+            && target.max_streams <= b.max_streams
+            && (b.enabled || !target.enabled)
+    })
 }
 
-/// The enabled targets of a targets file (`enabled` absent is on, as
-/// `klav-bridge` reads it), or `None` for what is not one.
-fn served(file: &Value) -> Option<Vec<Served<'_>>> {
-    if file.get("v")?.as_u64()? != 1 {
-        return None;
-    }
-    let mut out = Vec::new();
-    for t in file.get("targets")?.as_array()? {
-        if t.get("enabled").and_then(Value::as_bool) == Some(false) {
-            continue;
-        }
-        out.push(Served {
-            name: t.get("name")?.as_str()?,
-            kind: t.get("kind")?.as_str()?,
-            addr: t.get("addr")?.as_str()?,
-            require_tls: t
-                .get("require_tls")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            max_streams: t
-                .get("max_streams")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_MAX_STREAMS),
-        });
-    }
-    Some(out)
-}
-
-/// Whether `targets_json` only takes away from `previous_json`, a file the
-/// key in `store` signed (`previous_mac` verifies under it): every target
-/// it enables is enabled there too, with the same name, kind, address and
-/// TLS requirement and at most as many streams. Then signing it asks for
-/// nothing (ADR 0058 §3.3). `false` whenever that is not shown: no key yet,
-/// a MAC that does not verify, a file that is not a targets file, a target
-/// added, re-enabled, moved or given more streams.
+/// Whether `after` strictly takes away from `before`: `before` is a valid
+/// file this Mac's key verified, and every target of `after` is
+/// [`covered`] by it (disabled, removed or with fewer streams, nothing
+/// else). Then signing it asks for nothing (ADR 0058 §3.3).
 ///
-/// It vouches for nothing a person did not sign already: any file the key
-/// signed keeps its MAC, so what this signs could have been put back from
-/// that file.
-pub(crate) fn narrows(
-    store: &dyn KeyStore,
-    previous_json: &str,
-    previous_mac: &[u8],
-    targets_json: &str,
-) -> Result<bool, String> {
-    let Some(bytes) = store.load()? else {
-        return Ok(false);
-    };
-    let Ok(key) = <[u8; TARGETS_MAC_KEY_LEN]>::try_from(bytes.as_slice()) else {
-        return Ok(false);
-    };
-    let key = Zeroizing::new(key);
-    if verify_targets_mac(&key, previous_json.as_bytes(), previous_mac).is_err() {
-        return Ok(false);
+/// It vouches for nothing a person did not sign already, and no more than
+/// the login keychain allows (residual risk 153): any file the key signed
+/// keeps its MAC, so what it signs could have been put back from that file.
+pub(crate) fn narrows(before: &Before, after: &TargetsFile) -> bool {
+    match before {
+        Before::Verified(old) => after.targets.iter().all(|t| covered(old, t)),
+        Before::Nothing | Before::Unverified(_) => false,
     }
-    let (Ok(before), Ok(after)) = (
-        serde_json::from_str::<Value>(previous_json),
-        serde_json::from_str::<Value>(targets_json),
-    ) else {
-        return Ok(false);
+}
+
+fn shown(target: &Target) -> ShownTarget {
+    ShownTarget {
+        name: target.name.clone(),
+        addr: target.addr.clone(),
+        enabled: target.enabled,
+    }
+}
+
+/// What the prompt names for `after`: after a verified file, every target
+/// it adds, moves, turns on or gives more streams (disabled ones too, as
+/// such); otherwise every enabled target. Sorted by name, all of them.
+pub(crate) fn named(before: &Before, after: &TargetsFile) -> Vec<ShownTarget> {
+    let mut named: Vec<ShownTarget> = match before {
+        Before::Verified(old) => after
+            .targets
+            .iter()
+            .filter(|t| !covered(old, t))
+            .map(shown)
+            .collect(),
+        Before::Nothing | Before::Unverified(_) => after.enabled().into_iter().map(shown).collect(),
     };
-    let (Some(before), Some(after)) = (served(&before), served(&after)) else {
-        return Ok(false);
-    };
-    Ok(after.iter().all(|t| {
-        before.iter().any(|b| {
-            b.name == t.name
-                && b.kind == t.kind
-                && b.addr == t.addr
-                && b.require_tls == t.require_tls
-                && t.max_streams <= b.max_streams
-        })
-    }))
+    named.sort_by(|a, b| a.name.cmp(&b.name));
+    named
 }
 
 /// `0x01 ‖ HMAC-SHA256(key, tuple(label, targets_json))` with the key in
@@ -198,13 +287,8 @@ pub(crate) fn sign(
     store: &dyn KeyStore,
     targets_json: &[u8],
 ) -> Result<[u8; TARGETS_MAC_LEN], String> {
-    let key: Zeroizing<[u8; TARGETS_MAC_KEY_LEN]> = match store.load()? {
-        Some(bytes) => Zeroizing::new(
-            bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| "the bridge's key in the keychain has the wrong length".to_owned())?,
-        ),
+    let key = match key(store)? {
+        Some(key) => key,
         None => {
             let key = Zeroizing::new(klav_core::crypto::random::array::<TARGETS_MAC_KEY_LEN>());
             store.store(key.as_slice())?;
@@ -214,11 +298,48 @@ pub(crate) fn sign(
     sign_targets_mac(&key, targets_json).map_err(|e| format!("signing targets.json: {e}"))
 }
 
+/// `bridge_targets_mac` (ADR 0058 §3.2), apart from the socket so it is
+/// tested: refuses what `klav-bridge` would refuse, before any prompt
+/// (`invalid`); reads the file it replaces from `disk` and verifies it with
+/// the key in `store`; asks with `confirm` unless the new file
+/// [`narrows`] the verified one; then signs.
+pub(crate) fn sign_targets<E>(
+    store: &dyn KeyStore,
+    disk: &dyn Disk,
+    targets_json: &str,
+    invalid: impl Fn(String) -> E,
+    confirm: impl FnOnce(Prompt<'_>) -> Result<(), E>,
+) -> Result<crate::protocol::BridgeTargetsMac, E> {
+    let file = parse(targets_json.as_bytes()).map_err(&invalid)?;
+    let before = before(store, disk).map_err(&invalid)?;
+    if !narrows(&before, &file) {
+        let targets = named(&before, &file);
+        confirm(Prompt::BridgeTargetsMac {
+            targets: &targets,
+            before: before.shown(),
+        })?;
+    }
+    let mac = sign(store, targets_json.as_bytes()).map_err(&invalid)?;
+    Ok(crate::protocol::BridgeTargetsMac {
+        mac: klav_proto::Blob::new(mac.to_vec()),
+        targets: file
+            .enabled()
+            .iter()
+            .map(|t| format!("{} ({})", t.name, t.addr))
+            .collect(),
+        unverified: match before {
+            Before::Unverified(why) => Some(why),
+            Before::Nothing | Before::Verified(_) => None,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
+    use crate::prompt::Lang;
 
     #[derive(Default)]
     struct Memory(RefCell<Option<Vec<u8>>>);
@@ -233,7 +354,70 @@ mod tests {
         }
     }
 
+    /// The bridge's folder in memory, or one that cannot be read.
+    #[derive(Default)]
+    struct Folder {
+        targets: Option<String>,
+        mac: Option<Vec<u8>>,
+        refused: bool,
+    }
+
+    impl Folder {
+        fn signed(store: &Memory, json: &str) -> Self {
+            Self {
+                targets: Some(json.to_owned()),
+                mac: Some(sign(store, json.as_bytes()).expect("sign").to_vec()),
+                refused: false,
+            }
+        }
+    }
+
+    impl Disk for Folder {
+        fn read(&self) -> Result<OnDisk, String> {
+            if self.refused {
+                return Err("targets.json: it is a symlink".into());
+            }
+            Ok(OnDisk {
+                targets: self.targets.clone().map(String::into_bytes),
+                mac: self.mac.clone(),
+            })
+        }
+    }
+
     const FILE: &str = r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","enabled":true},{"name":"pg-lan","kind":"pg","addr":"192.168.1.50:5432","enabled":false}]}"#;
+    const TWO: &str = r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","enabled":true,"max_streams":16},{"name":"llm","kind":"http","addr":"127.0.0.1:8080","enabled":true}]}"#;
+
+    fn file(json: &str) -> TargetsFile {
+        parse(json.as_bytes()).expect("a targets file")
+    }
+
+    /// What `sign_targets` did: the prompt's English text when it asked,
+    /// the MAC it made, and why the file on disk was not verified.
+    struct Signed {
+        asked: Option<String>,
+        mac: Vec<u8>,
+        unverified: Option<String>,
+    }
+
+    /// `sign_targets` with `json` over `folder`, recording the prompt.
+    fn run(store: &Memory, folder: &Folder, json: &str) -> Result<Signed, String> {
+        let asked = RefCell::new(None);
+        let signed = sign_targets(
+            store,
+            folder,
+            json,
+            |m| m,
+            |prompt: Prompt<'_>| {
+                *asked.borrow_mut() = Some(prompt.reason(Lang::En, None));
+                Ok(())
+            },
+        )?;
+        Ok(Signed {
+            asked: asked.into_inner(),
+            mac: signed.mac.as_bytes().to_vec(),
+            unverified: signed.unverified,
+        })
+    }
 
     #[test]
     fn the_key_is_made_once_and_the_tag_verifies_with_it() {
@@ -246,101 +430,256 @@ mod tests {
             .expect("kept")
             .try_into()
             .expect("32 bytes");
-        klav_core::crypto::bridge::verify_targets_mac(&key, FILE.as_bytes(), &first)
-            .expect("verifies with the kept key");
+        verify_targets_mac(&key, FILE.as_bytes(), &first).expect("verifies with the kept key");
         assert_eq!(
             sign(&store, FILE.as_bytes()).expect("again"),
             first,
             "same key"
         );
         let edited = FILE.replace("11434", "11435");
-        assert!(
-            klav_core::crypto::bridge::verify_targets_mac(&key, edited.as_bytes(), &first).is_err()
-        );
+        assert!(verify_targets_mac(&key, edited.as_bytes(), &first).is_err());
     }
 
+    /// One owner of the format: `klavd` refuses, before any prompt, what
+    /// `klav-bridge` would never serve, the deny-list included.
     #[test]
-    fn the_prompt_names_each_enabled_target_and_refuses_other_files() {
-        assert_eq!(
-            targets_shown(FILE).expect("shown"),
-            ["ollama (127.0.0.1:11434)"]
-        );
+    fn klavd_refuses_what_the_bridge_refuses_before_asking() {
+        let store = Memory::default();
         for bad in [
             "not json",
             r#"{"v":2,"targets":[]}"#,
             r#"{"v":1}"#,
-            r#"{"v":1,"targets":[{"name":"Bad_Name","addr":"127.0.0.1:1"}]}"#,
+            r#"{"v":1,"targets":[],"extra":1}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80","port":1}]}"#,
+            r#"{"v":1,"targets":[{"name":"Bad_Name","kind":"http","addr":"127.0.0.1:1"}]}"#,
             r#"{"v":1,"targets":[{"name":"ok"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"tcp","addr":"10.0.0.1:80"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80"},{"name":"a","kind":"pg","addr":"10.0.0.2:5432"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80","max_streams":65}]}"#,
+            // The deny-list: this network, the cloud metadata services,
+            // multicast, link-local IPv6 and AWS's IPv6 metadata service.
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"0.0.0.0:8080"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"169.254.169.254:80"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"100.100.100.200:80"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"224.0.0.1:80"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"[fe80::1]:80"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"[fd00:ec2::254]:80"}]}"#,
+            // Not an address, port 0, a host name without require_tls.
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"not an address"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:0"}]}"#,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"api.lan:443"}]}"#,
         ] {
-            assert!(targets_shown(bad).is_err(), "{bad}");
+            let asked = Cell::new(false);
+            let refused = sign_targets(
+                &store,
+                &Folder::default(),
+                bad,
+                |m| m,
+                |_prompt: Prompt<'_>| {
+                    asked.set(true);
+                    Ok::<(), String>(())
+                },
+            );
+            assert!(refused.is_err(), "{bad}");
+            assert!(!asked.get(), "refused before any prompt: {bad}");
+        }
+        assert!(store.0.borrow().is_none(), "nothing signed, no key made");
+        // A host name with require_tls is a target.
+        parse(br#"{"v":1,"targets":[{"name":"api","kind":"http","addr":"api.lan:443","require_tls":true}]}"#)
+            .expect("a host name with require_tls");
+    }
+
+    /// The first file asks, naming every enabled target; a file that only
+    /// takes away from the verified one on disk asks nothing.
+    #[test]
+    fn the_prompt_is_skipped_only_for_strict_narrowing_of_the_verified_file() {
+        let store = Memory::default();
+        // The first file: no file before it.
+        let Signed {
+            asked, unverified, ..
+        } = run(&store, &Folder::default(), FILE).expect("first");
+        assert_eq!(unverified, None, "no file before it: nothing to verify");
+        assert_eq!(
+            asked.as_deref(),
+            Some("let the private bridge on this Mac reach ollama (127.0.0.1:11434)")
+        );
+        let on_disk = Folder::signed(&store, TWO);
+        let narrower = [
+            // Disabled, removed, fewer streams, the same file again, none.
+            TWO.replace(
+                r#""addr":"127.0.0.1:8080","enabled":true"#,
+                r#""addr":"127.0.0.1:8080","enabled":false"#,
+            ),
+            r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","max_streams":16}]}"#.to_owned(),
+            TWO.replace(r#""max_streams":16"#, r#""max_streams":8"#),
+            r#"{"v":1,"targets":[]}"#.to_owned(),
+            TWO.to_owned(),
+        ];
+        for after in &narrower {
+            let Signed {
+                asked,
+                mac,
+                unverified,
+            } = run(&store, &on_disk, after).expect("narrows");
+            assert_eq!(unverified, None);
+            assert_eq!(asked, None, "{after}");
+            assert_eq!(mac, sign(&store, after.as_bytes()).expect("sign").to_vec());
         }
     }
 
-    /// Disabling or removing a target, or lowering its streams, signs
-    /// without presence; anything a person did not already sign asks.
+    /// Widening asks and names exactly what widens, in full: a target
+    /// added, moved, turned on, given another kind, more streams, or its
+    /// TLS requirement dropped, and a disabled target added or moved.
     #[test]
-    fn only_taking_away_from_a_signed_file_narrows() {
+    fn widening_names_each_added_moved_or_re_enabled_target() {
         let store = Memory::default();
-        let unsigned = [0u8; TARGETS_MAC_LEN];
-        assert!(
-            !narrows(&store, FILE, &unsigned, FILE).expect("no key"),
-            "no key yet: nothing was signed"
+        let on_disk = Folder::signed(&store, TWO);
+        let cases = [
+            (
+                TWO.replace(
+                    r#"{"name":"llm""#,
+                    r#"{"name":"pg","kind":"pg","addr":"127.0.0.1:5432"},{"name":"llm""#,
+                ),
+                "pg (127.0.0.1:5432)",
+            ),
+            (
+                TWO.replace("127.0.0.1:8080", "127.0.0.1:8081"),
+                "llm (127.0.0.1:8081)",
+            ),
+            (
+                TWO.replace(
+                    r#""kind":"http","addr":"127.0.0.1:8080""#,
+                    r#""kind":"pg","addr":"127.0.0.1:8080""#,
+                ),
+                "llm (127.0.0.1:8080)",
+            ),
+            (
+                TWO.replace(r#""max_streams":16"#, r#""max_streams":17"#),
+                "ollama (127.0.0.1:11434)",
+            ),
+            (
+                TWO.replace(
+                    r#"{"name":"llm""#,
+                    r#"{"name":"pg","kind":"pg","addr":"10.0.0.5:5432","enabled":false},{"name":"llm""#,
+                ),
+                "pg (10.0.0.5:5432, turned off)",
+            ),
+        ];
+        for (after, named) in &cases {
+            let Signed { asked, .. } = run(&store, &on_disk, after).expect("asks");
+            assert_eq!(
+                asked.as_deref(),
+                Some(format!("let the private bridge on this Mac reach {named}").as_str()),
+                "{after}"
+            );
+        }
+        // A disabled target turned on.
+        let off = Folder::signed(&store, FILE);
+        let on = FILE.replace(r#""enabled":false"#, r#""enabled":true"#);
+        let Signed { asked, .. } = run(&store, &off, &on).expect("re-enabled");
+        assert_eq!(
+            asked.as_deref(),
+            Some("let the private bridge on this Mac reach pg-lan (192.168.1.50:5432)")
         );
-        let mac = sign(&store, FILE.as_bytes()).expect("sign");
-        let two = r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","enabled":true,"max_streams":16},{"name":"llm","kind":"http","addr":"127.0.0.1:8080","enabled":true}]}"#;
-        let mac_two = sign(&store, two.as_bytes()).expect("sign");
-        let narrower = [
-            // Disabled, removed, fewer streams, the same file again.
-            two.replace(r#""addr":"127.0.0.1:8080","enabled":true"#, r#""addr":"127.0.0.1:8080","enabled":false"#),
-            r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","max_streams":16}]}"#.to_owned(),
-            two.replace(r#""max_streams":16"#, r#""max_streams":8"#),
-            r#"{"v":1,"targets":[]}"#.to_owned(),
-            two.to_owned(),
-        ];
-        for after in &narrower {
-            assert!(
-                narrows(&store, two, &mac_two, after).expect("narrows"),
-                "{after}"
-            );
+        // A disabled target moved, while still off.
+        let moved = FILE.replace("192.168.1.50:5432", "192.168.1.51:5432");
+        assert!(run(&store, &off, &moved).expect("moved").asked.is_some());
+        // Dropping require_tls.
+        let required = r#"{"v":1,"targets":[{"name":"api","kind":"http","addr":"10.0.0.9:443","require_tls":true}]}"#;
+        let tls = Folder::signed(&store, required);
+        let Signed { asked, .. } = run(
+            &store,
+            &tls,
+            &required.replace(r#","require_tls":true"#, ""),
+        )
+        .expect("tls");
+        assert_eq!(
+            asked.as_deref(),
+            Some("let the private bridge on this Mac reach api (10.0.0.9:443)")
+        );
+    }
+
+    /// A file on disk that does not verify proves nothing, whatever it
+    /// says: the prompt names every enabled target and says the file
+    /// couldn't be verified. A caller can no longer name an older signed
+    /// file: `klavd` reads what is on disk.
+    #[test]
+    fn an_unverified_file_on_disk_asks_with_every_enabled_target() {
+        let store = Memory::default();
+        let narrower = r#"{"v":1,"targets":[{"name":"ollama","kind":"http","addr":"127.0.0.1:11434","max_streams":16}]}"#;
+        let note = "let the private bridge on this Mac reach ollama (127.0.0.1:11434) (its targets file on this Mac couldn’t be verified, so every service it reaches is named)";
+        // No key yet, though a file and a tag are there.
+        let other = Memory::default();
+        let foreign = Folder::signed(&other, TWO);
+        assert_eq!(
+            run(&store, &foreign, narrower)
+                .expect("no key")
+                .asked
+                .as_deref(),
+            Some(note)
+        );
+        // Another key's tag, a tampered file, no tag, a file the key
+        // signed but that isn't valid, a folder that can't be read.
+        sign(&store, b"{}").expect("make the key");
+        let mut tampered = Folder::signed(&store, TWO);
+        tampered.targets = Some(TWO.replace("127.0.0.1:8080", "127.0.0.1:8081"));
+        let mut untagged = Folder::signed(&store, TWO);
+        untagged.mac = None;
+        let invalid = Folder::signed(
+            &store,
+            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"169.254.169.254:80"}]}"#,
+        );
+        let refused = Folder {
+            refused: true,
+            ..Folder::default()
+        };
+        for folder in [&foreign, &tampered, &untagged, &invalid, &refused] {
+            let before = before(&store, folder).expect("read");
+            assert!(matches!(before, Before::Unverified(_)), "{before:?}");
+            assert!(!narrows(&before, &file(narrower)));
+            let Signed {
+                asked, unverified, ..
+            } = run(&store, folder, narrower).expect("asks");
+            assert_eq!(asked.as_deref(), Some(note));
+            assert!(unverified.is_some(), "the app is told why");
         }
-        let wider = [
-            // Another target, another address, another kind, TLS no
-            // longer required, more streams, a disabled one turned on.
-            two.replace(
-                r#"{"name":"llm""#,
-                r#"{"name":"pg","kind":"pg","addr":"127.0.0.1:5432"},{"name":"llm""#,
-            ),
-            two.replace("127.0.0.1:8080", "127.0.0.1:8081"),
-            two.replace(
-                r#""kind":"http","addr":"127.0.0.1:8080""#,
-                r#""kind":"pg","addr":"127.0.0.1:8080""#,
-            ),
-            two.replace(r#""max_streams":16"#, r#""max_streams":17"#),
-            FILE.replace(r#""enabled":false"#, r#""enabled":true"#),
-            "not json".to_owned(),
-        ];
-        for after in &wider[..4] {
-            assert!(
-                !narrows(&store, two, &mac_two, after).expect("asks"),
-                "{after}"
-            );
-        }
-        assert!(!narrows(&store, FILE, &mac, &wider[4]).expect("re-enabled"));
-        assert!(!narrows(&store, FILE, &mac, &wider[5]).expect("not a file"));
-        // A previous file the key did not sign proves nothing.
-        assert!(!narrows(&store, two, &mac, r#"{"v":1,"targets":[]}"#).expect("other mac"));
-        let required = r#"{"v":1,"targets":[{"name":"api","kind":"http","addr":"api.lan:443","require_tls":true}]}"#;
-        let mac_required = sign(&store, required.as_bytes()).expect("sign");
-        assert!(
-            !narrows(
-                &store,
-                required,
-                &mac_required,
-                &required.replace(r#","require_tls":true"#, "")
+        // With nothing enabled, it still asks, and says so.
+        let Signed { asked, .. } = run(&store, &tampered, r#"{"v":1,"targets":[]}"#).expect("none");
+        assert_eq!(
+            asked.as_deref(),
+            Some(
+                "sign the targets of the private bridge on this Mac, which reach no service (its targets file on this Mac couldn’t be verified, so every service it reaches is named)"
             )
-            .expect("tls"),
-            "dropping require_tls widens"
         );
+    }
+
+    /// The real files: read with `O_NOFOLLOW`, a symlink refused (so
+    /// unverified), a missing file the first one.
+    #[test]
+    fn files_on_disk_are_read_without_following_a_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Memory::default();
+        let path = dir.path().join("targets.json");
+        let files = Files::at(path.clone());
+        assert!(matches!(
+            before(&store, &files).expect("none"),
+            Before::Nothing
+        ));
+        std::fs::write(&path, TWO).expect("write");
+        let mac = sign(&store, TWO.as_bytes()).expect("sign");
+        std::fs::write(klav_bridge::targets::mac_path(&path), mac).expect("write");
+        assert!(matches!(
+            before(&store, &files).expect("verified"),
+            Before::Verified(f) if f == file(TWO)
+        ));
+        let real = dir.path().join("real.json");
+        std::fs::rename(&path, &real).expect("move");
+        std::os::unix::fs::symlink(&real, &path).expect("symlink");
+        assert!(matches!(
+            before(&store, &files).expect("symlink"),
+            Before::Unverified(why) if why.contains("targets.json")
+        ));
     }
 
     #[test]

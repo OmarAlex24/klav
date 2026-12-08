@@ -10,9 +10,12 @@ import SwiftUI
 // `targets.json`, which klavd signs into `targets.json.mac` with the key it
 // keeps in the login keychain: adding or turning one on asks for Touch ID,
 // naming the service and its address; turning one off or removing it never
-// asks (klavd checks the new file only takes away from the signed one).
-// The proxy's grant follows: a model's endpoint gets a profile without a
-// credential, a database is exposed for a credential shared later.
+// asks (klavd reads the file on disk itself, verifies it and checks the new
+// one only takes away from it). The proxy's grant is checked before
+// anything is signed, then follows: a model's endpoint gets a profile
+// without a credential, a database is exposed for a credential shared
+// later. On a Mac this is defense in depth: the login keychain doesn't stop
+// another program of the same user (ADR 0058 §3.2, residual risk 153).
 //
 // Every bridge of the account, this Mac's and those on other machines
 // (`klav-bridge` under systemd), with its state, its proxy and what it
@@ -129,8 +132,9 @@ struct BridgeStatusReport: Decodable, Equatable, Sendable {
 
     /// What `serve` last recorded (`status.json`).
     struct Serve: Decodable, Equatable, Sendable {
-        /// `connecting`, `attached`, `waiting`, `revoked`, `conflict` or
-        /// `stopped`.
+        /// `connecting`, `attached`, `waiting`, `revoked`, `conflict`,
+        /// `stopped` or `refused` (its files are missing or refused; then
+        /// `lastError` says why).
         let state: String
         let sinceMs: UInt64
         let lastError: String?
@@ -142,6 +146,12 @@ struct BridgeStatusReport: Decodable, Equatable, Sendable {
         }
     }
 
+    /// What `status` read of `targets.json` (its format, not its MAC).
+    struct Targets: Decodable, Equatable, Sendable {
+        /// Why the bridge can't read it, in `klav-bridge`'s words.
+        let error: String?
+    }
+
     let bridgeAgentId: String
     let name: String
     let publicIdentity: String
@@ -149,12 +159,13 @@ struct BridgeStatusReport: Decodable, Equatable, Sendable {
     let paired: Bool
     let descriptor: Descriptor?
     let serve: Serve?
+    var targets: Targets? = nil
 
     enum CodingKeys: String, CodingKey {
         case bridgeAgentId = "bridge_agent_id"
         case name
         case publicIdentity = "public_identity"
-        case words, paired, descriptor, serve
+        case words, paired, descriptor, serve, targets
     }
 }
 
@@ -162,12 +173,14 @@ struct BridgeStatusReport: Decodable, Equatable, Sendable {
 struct LocalBridgeState: Equatable, Sendable {
     /// `klav-bridge status`; nil before `init`.
     var status: BridgeStatusReport?
-    /// `targets.json`; empty before the first service.
+    /// `targets.json`, what changes start from; empty before the first
+    /// service, and empty when the file on disk can't be trusted
+    /// (`targetsIssue`): never merged into what the person signs next.
     var targets = BridgeTargetsFile()
-    /// The file's bytes on disk and its `targets.json.mac`: what a change
-    /// that only takes away names, so klavd signs it without asking.
-    var signedJson: String?
-    var signedMac: Data?
+    /// Why the file on disk isn't what changes start from: unreadable, or
+    /// with no `targets.json.mac` (the bridge serves none of it either).
+    /// klavd verifies a file that has one, and says when it doesn't match.
+    var targetsIssue: String?
 
     var bridgeId: String? { status?.bridgeAgentId }
     var paired: Bool { status?.paired ?? false }
@@ -241,19 +254,28 @@ struct BridgeTools: Sendable {
         let _: Paired = try run(["pair", "--descriptor", descriptor])
     }
 
-    /// Everything Setup shows of this Mac's bridge.
+    /// Everything Setup shows of this Mac's bridge. A `targets.json` the
+    /// app can't read, or one with no `targets.json.mac`, is never what a
+    /// change starts from: the bridge serves none of it, and nothing here
+    /// vouches for it, so the next change starts a new file with only what
+    /// the person confirms. One with a MAC is read as is: only klavd can
+    /// verify it, and it does before it signs (naming every service when
+    /// it can't).
     func read() throws -> LocalBridgeState {
         var state = LocalBridgeState()
         let fm = FileManager.default
         guard fm.fileExists(atPath: stateDir.appendingPathComponent("bridge.json").path) else { return state }
         state.status = try run(["status"], as: BridgeStatusReport.self)
         if let data = fm.contents(atPath: targetsFile.path) {
-            guard let file = try? JSONDecoder().decode(BridgeTargetsFile.self, from: data) else {
-                throw SetupError.failed(String(localized: "This Mac’s targets.json isn’t one Klav can read. Remove it to start again."))
+            if let file = try? JSONDecoder().decode(BridgeTargetsFile.self, from: data) {
+                if (try? fm.attributesOfItem(atPath: macFile.path)) != nil {
+                    state.targets = file
+                } else {
+                    state.targetsIssue = BridgeWords.unsigned
+                }
+            } else {
+                state.targetsIssue = BridgeWords.unreadable
             }
-            state.targets = file
-            state.signedJson = String(decoding: data, as: UTF8.self)
-            state.signedMac = fm.contents(atPath: macFile.path)
         }
         return state
     }
@@ -412,6 +434,86 @@ struct LocalServiceDraft: Equatable, Sendable {
         return inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1
     }
 
+    /// Why `klav-bridge` never dials `host`, an IP literal, whatever
+    /// `targets.json` says (`addr.rs`'s deny-list, ADR 0058 §3.2): nil for
+    /// one a target may name. IPv4 inside IPv6 (mapped, NAT64, 6to4) is
+    /// judged as IPv4; what the bridge can't unwrap is refused.
+    static func refusal(_ host: String) -> String? {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            let b = withUnsafeBytes(of: &v4) { Array($0) }
+            return refusalV4(b[0], b[1], b[2], b[3])
+        }
+        var v6 = in6_addr()
+        guard inet_pton(AF_INET6, host, &v6) == 1 else { return nil }
+        let b = withUnsafeBytes(of: &v6) { Array($0) }
+        let s: [UInt16] = (0..<8).map { (i: Int) -> UInt16 in (UInt16(b[2 * i]) << 8) | UInt16(b[2 * i + 1]) }
+        func embedded(_ hi: UInt16, _ lo: UInt16) -> String? {
+            refusalV4(UInt8(hi >> 8), UInt8(hi & 0xff), UInt8(lo >> 8), UInt8(lo & 0xff))
+        }
+        if s[0..<4].allSatisfy({ $0 == 0 }) {
+            if s[4] == 0 && s[5] == 0xffff { return embedded(s[6], s[7]) }
+            if s[4..<7].allSatisfy({ $0 == 0 }) && s[7] == 1 { return nil }
+            if s.allSatisfy({ $0 == 0 }) { return String(localized: ":: (unspecified)") }
+            return String(localized: "::/64 but ::1 (IPv4-compatible or translated)")
+        }
+        if Array(s[0..<6]) == [0x64, 0xff9b, 0, 0, 0, 0] { return embedded(s[6], s[7]) }
+        if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1 { return String(localized: "64:ff9b:1::/48 (local-use NAT64)") }
+        if s[0] == 0x2001 && s[1] < 0x0200 { return String(localized: "2001::/23 (Teredo and other IETF protocol assignments)") }
+        if s[0] == 0x2002 { return embedded(s[1], s[2]) }
+        if s[0] & 0xffc0 == 0xfe80 { return String(localized: "fe80::/10 (link-local)") }
+        if s[0] & 0xff00 == 0xff00 { return String(localized: "ff00::/8 (multicast)") }
+        if s == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254] { return String(localized: "fd00:ec2::254 (AWS’s IPv6 metadata service)") }
+        return nil
+    }
+
+    private static func refusalV4(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> String? {
+        if a == 0 { return String(localized: "0.0.0.0/8 (this network)") }
+        if a == 169 && b == 254 { return String(localized: "169.254.0.0/16 (link-local: the cloud metadata service)") }
+        if (a, b, c, d) == (100, 100, 100, 200) { return String(localized: "100.100.100.200 (Alibaba Cloud’s metadata service)") }
+        if (224..<240).contains(a) { return String(localized: "224.0.0.0/4 (multicast)") }
+        if a >= 240 { return String(localized: "240.0.0.0/4 (reserved and broadcast)") }
+        return nil
+    }
+
+    /// An IP literal's one spelling, as `klav-bridge` writes it back
+    /// (`inet_ntop`: lower case, the longest run of zeros compressed).
+    static func canonicalIP(_ host: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            return inet_ntop(AF_INET, &v4, &buffer, socklen_t(buffer.count)).map { String(cString: $0) }
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            return inet_ntop(AF_INET6, &v6, &buffer, socklen_t(buffer.count)).map { String(cString: $0) }
+        }
+        return nil
+    }
+
+    /// A host name `klav-bridge` takes (`host_name_ok`): lower-case labels
+    /// of `a-z`, `0-9` and `-`, 1–63 bytes each, not starting or ending
+    /// with `-`, at most 253 bytes, and a last label that isn't a number
+    /// (`2130706433` and `0x7f000001` are `127.0.0.1` to the resolver).
+    static func hostNameOK(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
+        guard labels.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 63 && !$0.hasPrefix("-") && !$0.hasSuffix("-")
+            && $0.allSatisfy(allowed.contains) }) else { return false }
+        let last = labels.last ?? ""
+        let digits = !last.isEmpty && last.allSatisfy(\.isASCII) && last.allSatisfy(\.isNumber)
+        let hex = last.hasPrefix("0x") && last.dropFirst(2).allSatisfy(\.isHexDigit)
+        return !digits && !hex
+    }
+
+    /// Picks what the service speaks. Postgres always goes with a database
+    /// credential (shared afterwards): never a profile without one.
+    mutating func setKind(_ kind: String) {
+        self.kind = kind
+        if kind == "pg" { credential = true }
+    }
+
     /// The target `targets.json` gets.
     var target: BridgeTarget {
         let host = hostAndPort?.host ?? ""
@@ -466,8 +568,20 @@ struct LocalServiceDraft: Equatable, Sendable {
         guard let host = hostAndPort?.host else {
             return String(localized: "Write the address as IP:port, [IPv6]:port or host:port.")
         }
-        if !Self.isIPLiteral(host) && tls == .none {
-            return String(localized: "Name the service by its IP address, or have Sentinel check its certificate.")
+        if Self.isIPLiteral(host) {
+            if let why = Self.refusal(host) {
+                return String(localized: "The bridge never reaches \(host): \(why).")
+            }
+            if let canonical = Self.canonicalIP(host), canonical != host {
+                return String(localized: "Write the address as \(canonical), its one spelling.")
+            }
+        } else {
+            if !Self.hostNameOK(host) {
+                return String(localized: "Write a lower-case host name or an IP address.")
+            }
+            if tls == .none {
+                return String(localized: "Name the service by its IP address, or have Sentinel check its certificate.")
+            }
         }
         if kind == "pg" && !credential {
             return String(localized: "Postgres always goes with a database credential.")
@@ -496,6 +610,14 @@ struct LocalServiceDraft: Equatable, Sendable {
     }
 }
 
+/// What the proxy's grant says of «Add» before anything is signed
+/// (`bridge_change_preview`).
+enum LocalServiceCheck: Equatable, Sendable {
+    case checking
+    case ready(BridgeChangePreviewInfo)
+    case refused(String)
+}
+
 /// The pairing of this Mac's bridge as its sheet shows it, before Touch ID.
 struct LocalBridgePairing: Identifiable, Equatable, Sendable {
     let input: BridgePairInput
@@ -518,30 +640,62 @@ enum BridgeWords {
     /// The toggle.
     static let share = String(localized: "Share local services with my sandboxes")
 
-    /// What the bridge on this Mac is doing, from `status.json` and its
-    /// LaunchAgent.
+    /// What the bridge on this Mac is doing, from `status.json`, what
+    /// `status` read of `targets.json`, and its LaunchAgent. A failure says
+    /// what failed, never «Starting…».
     static func serving(_ local: LocalBridgeState?, agent: AgentState) -> String {
+        let serve = local?.status?.serve
         switch agent {
         case .requiresApproval:
             return String(localized: "Allow Klav in System Settings › General › Login Items & Extensions to start the bridge.")
         case .notFound:
             return String(localized: "This copy of Klav has no bridge. Download Klav again from klav.dev.")
         case .notRegistered:
-            return String(localized: "Not shared: sandboxes reach nothing on this Mac.")
+            // Klav takes the LaunchAgent off when the bridge stopped for good.
+            switch serve?.state {
+            case "revoked"?: return revoked
+            case "conflict"?: return conflict
+            default: return String(localized: "Not shared: sandboxes reach nothing on this Mac.")
+            }
         case .enabled:
             break
         }
         guard let local, local.paired else { return String(localized: "Pairing this Mac’s bridge…") }
+        if let error = local.status?.targets?.error {
+            return String(localized: "Not serving: \(error)")
+        }
         if local.targets.enabled.isEmpty { return String(localized: "Ready. Add a service for your sandboxes.") }
-        switch local.status?.serve?.state {
+        switch serve?.state {
         case "attached"?: return String(localized: "Connected to Sentinel.")
         case "connecting"?: return String(localized: "Connecting to Sentinel…")
-        case "waiting"?: return String(localized: "Waiting to connect to Sentinel again.")
-        case "revoked"?: return String(localized: "Revoked: this bridge stopped for good.")
-        case "conflict"?: return String(localized: "Stopped: another copy of this bridge is connected.")
+        case "waiting"?:
+            if let why = serve?.lastError { return String(localized: "Waiting to connect to Sentinel again: \(why)") }
+            return String(localized: "Waiting to connect to Sentinel again.")
+        case "revoked"?: return revoked
+        case "conflict"?: return conflict
+        case "refused"?:
+            return String(localized: "Not serving: \(serve?.lastError ?? String(localized: "its files were refused."))")
         default: return String(localized: "Starting…")
         }
     }
+
+    static let revoked = String(localized: "Revoked: this bridge stopped for good.")
+    static let conflict = String(localized: "Stopped: another copy of this bridge is connected.")
+
+    /// A `targets.json` with no `targets.json.mac`.
+    static let unsigned = String(localized: "This Mac’s targets.json isn’t signed, so the bridge serves none of it. The next service you add starts a new file with only what you confirm.")
+
+    /// A `targets.json` this app can't read.
+    static let unreadable = String(localized: "This Mac’s targets.json isn’t one Klav can read, so the bridge serves none of it. The next service you add starts a new file with only what you confirm.")
+
+    /// klavd couldn't verify the file it replaced (`why`, in its words).
+    static func unverified(_ why: String) -> String {
+        String(localized: "Klav couldn’t verify this Mac’s previous targets file (\(why)), so Touch ID named every service the bridge now reaches.")
+    }
+
+    /// What Touch ID on a Mac does and doesn't stop (ADR 0058 §3.2,
+    /// residual risk 153).
+    static let sameUser = String(localized: "On a Mac, Touch ID confirms every service the bridge may reach, but another program running as you could still change its files. For a bridge walled off from your user, run klav-bridge as a service on Linux.")
 
     /// One local service, in a line: what it speaks and where.
     static func target(_ target: BridgeTarget) -> String {
@@ -601,10 +755,28 @@ extension MacModel {
             return
         }
         do {
-            localBridge = try await Task.detached(priority: .userInitiated) { try tools.read() }.value
+            let local = try await Task.detached(priority: .userInitiated) { try tools.read() }.value
+            localBridge = local
+            await stopIfStoppedForGood(local, installer)
         } catch {
             localBridgeProblem = describe(error)
         }
+    }
+
+    /// Takes the LaunchAgent off once this Mac's bridge stopped for good:
+    /// the account revoked it (or denied it), or `serve` recorded
+    /// `revoked` or `conflict` since the app last started it (an older
+    /// `status.json` says nothing about the run that followed). Turning
+    /// «Share…» on again makes a new bridge or starts it.
+    func stopIfStoppedForGood(_ local: LocalBridgeState, _ installer: Installer) async {
+        guard installer.bridgeAgent == .enabled, let id = local.bridgeId else { return }
+        let account = bridgeList?.bridges.first { $0.id == id }.map { $0.state == .revoked || $0.state == .denied } ?? false
+        var recorded = false
+        if let serve = local.status?.serve, serve.state == "revoked" || serve.state == "conflict" {
+            let since = Date(timeIntervalSince1970: TimeInterval(serve.sinceMs) / 1000)
+            recorded = installer.bridgeStartedAt.map { since > $0 } ?? true
+        }
+        if account || recorded { await installer.stopBridge() }
     }
 
     /// Whether `bridge` is this Mac's own.
@@ -622,9 +794,13 @@ extension MacModel {
     }
 
     /// «Revoke…»: at once, nothing asked; the proxy's grant loses it too.
-    func revokeBridge(_ bridge: BridgeInfo) async throws {
+    /// This Mac's own bridge also loses its LaunchAgent: it would only be
+    /// refused.
+    func revokeBridge(_ bridge: BridgeInfo, _ installer: Installer? = nil) async throws {
         let id = bridge.id, name = bridge.name
+        let local = isLocal(bridge)
         let report = try await run { try $0.revokeBridge(bridgeId: id) }
+        if local, let installer { await installer.stopBridge() }
         show(Toast(text: BridgeListWords.revoked(report, name: name), seconds: 6))
         changed()
     }
@@ -721,40 +897,69 @@ extension MacModel {
         changed()
     }
 
-    /// «Add»: the service in this Mac's `targets.json` (klavd asks for
-    /// Touch ID naming it and its address, and signs the file), then in
-    /// the proxy's grant (Touch ID again: a profile without a credential,
-    /// or the target alone for a credential shared afterwards), then the
-    /// bridge started again so it serves it.
-    func addLocalService(_ draft: LocalServiceDraft, _ installer: Installer) async {
+    /// «Add»'s check, while its sheet is open and again before anything is
+    /// signed: what adding `draft` would sign in the proxy's grant. Refused
+    /// while Sentinel has no grant yet; the preview says whether every
+    /// device and proxy must be updated first.
+    func checkLocalService(_ draft: LocalServiceDraft) async -> LocalServiceCheck {
+        guard let bridgeId = localBridge?.bridgeId else {
+            return .refused(String(localized: "Pair this Mac’s bridge first."))
+        }
+        let change = draft.change(bridgeId: bridgeId)
+        do {
+            let preview = try await run { try $0.bridgeChangePreview(change: change) }
+            if preview.first {
+                return .refused(String(localized: "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service."))
+            }
+            return .ready(preview)
+        } catch {
+            return .refused(describe(error))
+        }
+    }
+
+    /// «Add»: the proxy's grant checked first (nothing is signed or written
+    /// if it would refuse, or while every device must be updated and the
+    /// person hasn't said so), then the service in this Mac's
+    /// `targets.json` (klavd asks for Touch ID naming it and its address,
+    /// and signs the file), then in the proxy's grant (Touch ID again: a
+    /// profile without a credential, or the target alone for a credential
+    /// shared afterwards), then the bridge started again so it serves it.
+    func addLocalService(_ draft: LocalServiceDraft, everyDeviceUpdated: Bool, _ installer: Installer) async {
         addingLocalService = nil
         localBridgeNote = nil
+        localBridgeProblem = nil
         guard let local = localBridge, local.paired, let bridgeId = local.bridgeId else { return }
+        localBridgeBusy = true
+        let checked = await checkLocalService(draft)
+        localBridgeBusy = false
+        guard case .ready(let preview) = checked else {
+            if case .refused(let why) = checked { localBridgeProblem = why }
+            return
+        }
+        if preview.needsEveryDeviceUpdated && !everyDeviceUpdated {
+            localBridgeProblem = String(localized: "Confirm that every device and proxy is updated, then add the service.")
+            return
+        }
         var file = local.targets
         let target = draft.target
         file.upsert(target)
-        guard await changeTargets(file, from: local, reason: BridgeWords.signReason(target), installer) else { return }
+        guard await changeTargets(file, reason: BridgeWords.signReason(target), installer) else { return }
         localBridgeBusy = true
         defer { localBridgeBusy = false }
         do {
             let change = draft.change(bridgeId: bridgeId)
-            let preview = try await run { try $0.bridgeChangePreview(change: change) }
-            if preview.first {
-                throw SetupError.failed(String(localized: "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service again."))
-            }
-            if preview.needsEveryDeviceUpdated {
-                throw SetupError.failed(String(localized: "Update Klav on every device first, then add the service again."))
-            }
             let base = preview.baseVersion
             let result = try await presenceResult(BridgeWords.profileReason(draft.trimmedName)) { engine, password in
-                try engine.applyBridgeChangeWithPassword(change: change, baseVersion: base, everyDeviceUpdated: false,
+                try engine.applyBridgeChangeWithPassword(change: change, baseVersion: base,
+                                                         everyDeviceUpdated: everyDeviceUpdated,
                                                          shownWords: nil, password: password)
             }
             if let failed = result.failed { throw SetupError.failed(failed) }
             if draft.authNone {
                 show(Toast(text: String(localized: "Sandboxes can use \(draft.trimmedName) through this Mac’s bridge.")))
             } else {
-                localBridgeNote = BridgeWords.credentialNext(draft, bridge: bridgeId)
+                let next = BridgeWords.credentialNext(draft, bridge: bridgeId)
+                localBridgeNote = [localBridgeNote, next].compactMap { $0 }.joined(separator: "\n\n")
             }
         } catch is CancellationError {
             localBridgeProblem = String(localized: "This Mac lists \(draft.trimmedName), but sandboxes can’t use it until you add it to Sentinel: remove it and add it again.")
@@ -775,7 +980,7 @@ extension MacModel {
         var turned = target
         turned.enabled = enabled
         file.upsert(turned)
-        await changeTargets(file, from: local, reason: BridgeWords.signReason(target), installer)
+        await changeTargets(file, reason: BridgeWords.signReason(target), installer)
         changed()
     }
 
@@ -785,7 +990,7 @@ extension MacModel {
         guard let local = localBridge, let bridgeId = local.bridgeId else { return }
         var file = local.targets
         file.remove(target.name)
-        guard await changeTargets(file, from: local, reason: BridgeWords.signReason(target), installer) else { return }
+        guard await changeTargets(file, reason: BridgeWords.signReason(target), installer) else { return }
         let granted = bridgeList?.bridges.first { $0.id == bridgeId }?.targets.contains(target.name) ?? false
         if granted {
             do {
@@ -804,12 +1009,12 @@ extension MacModel {
         changed()
     }
 
-    /// Signs `file` (klavd decides whether it asks: it never does when
-    /// `file` only takes away from the signed one), writes it and its MAC,
-    /// and starts the bridge again. Whether it was written.
+    /// Signs `file` (klavd decides whether it asks: it reads the file on
+    /// disk it replaces and verifies it itself, and never asks when `file`
+    /// only takes away from it), writes it and its MAC, and starts the
+    /// bridge again. Whether it was written.
     @discardableResult
-    func changeTargets(_ file: BridgeTargetsFile, from local: LocalBridgeState, reason: String,
-                       _ installer: Installer) async -> Bool {
+    func changeTargets(_ file: BridgeTargetsFile, reason: String, _ installer: Installer) async -> Bool {
         localBridgeBusy = true
         localBridgeProblem = nil
         defer { localBridgeBusy = false }
@@ -818,14 +1023,12 @@ extension MacModel {
         do {
             let data = try file.bytes()
             let json = String(decoding: data, as: UTF8.self)
-            // The file on disk and its MAC, together or not at all.
-            let previous = local.signedJson.flatMap { text in local.signedMac.map { (text, $0) } }
             let signed = try await presenceResult(reason) { engine, password in
-                try engine.signBridgeTargetsWithPassword(targetsJson: json, previousJson: previous?.0,
-                                                         previousMac: previous?.1, password: password)
+                try engine.signBridgeTargetsWithPassword(targetsJson: json, password: password)
             }
             try await Task.detached { try tools.write(targets: data, mac: signed.mac) }.value
             written = true
+            if let why = signed.unverified { localBridgeNote = BridgeWords.unverified(why) }
             await installer.startBridge()
         } catch is CancellationError {
             // The password sheet closed: nothing was signed or written.
@@ -927,6 +1130,9 @@ private struct LocalServicesCard: View {
                     Notice(text: note, tone: .info).textSelection(.enabled)
                 }
                 if sharing, let local = model.localBridge, local.paired {
+                    if let issue = local.targetsIssue {
+                        Notice(text: issue)
+                    }
                     services(local)
                     presets
                 }
@@ -992,7 +1198,10 @@ private struct LocalServicesCard: View {
                     .fixedSize()
                 }
             }
-            Text("Adding or turning on a service asks for Touch ID, naming it and its address. Turning one off or removing it asks nothing.")
+            Text("Adding a service asks for Touch ID twice: once for this Mac’s list, naming it and its address, then once for Sentinel’s grant. Turning one on asks once; turning one off or removing it asks nothing.")
+                .font(.ui(11.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: BridgeWords.sameUser)
                 .font(.ui(11.5)).foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -1013,6 +1222,7 @@ private struct LocalServicesCard: View {
 /// «Revoke…».
 private struct BridgeRow: View {
     @EnvironmentObject private var model: MacModel
+    @EnvironmentObject private var installer: Installer
     let bridge: BridgeInfo
     @State private var confirmingRevoke = false
     @State private var busy = false
@@ -1052,7 +1262,7 @@ private struct BridgeRow: View {
         .padding(.vertical, 10)
         .confirmationDialog(BridgeListWords.revokeTitle(bridge.name), isPresented: $confirmingRevoke,
                             titleVisibility: .visible) {
-            Button("Revoke", role: .destructive) { Task { await act { try await model.revokeBridge(bridge) } } }
+            Button("Revoke", role: .destructive) { Task { await act { try await model.revokeBridge(bridge, installer) } } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(verbatim: BridgeListWords.revokeMessage)
@@ -1209,13 +1419,18 @@ struct PairLocalBridgeSheet: View {
     }
 }
 
-/// «Add a service…»: a preset's fields, filled, or Custom's. «Add» closes
-/// it, then Touch ID names the service and its address.
+/// «Add a service…»: a preset's fields, filled, or Custom's, and what the
+/// proxy's grant says of it (checked as the fields change): refused while
+/// Sentinel has no grant, and «Every device and proxy is updated» to tick
+/// when the change needs it. «Add» closes it, then Touch ID names the
+/// service and its address.
 struct AddLocalServiceSheet: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
     @Environment(\.dismiss) private var dismiss
     @State private var draft: LocalServiceDraft
+    @State private var check = LocalServiceCheck.checking
+    @State private var everyDeviceUpdated = false
     @FocusState private var focus: String?
 
     init(preset: LocalServicePreset) {
@@ -1226,6 +1441,15 @@ struct AddLocalServiceSheet: View {
 
     /// The profile's segment of the local URL, while it has no name yet.
     private var urlName: String { draft.trimmedName.isEmpty ? "name" : draft.trimmedName }
+
+    private var problem: String? { draft.problem(listed: listed) }
+
+    /// «Add» once the fields are right, the grant takes the change, and the
+    /// person said every device is updated when it must be.
+    private var canAdd: Bool {
+        guard problem == nil, case .ready(let preview) = check else { return false }
+        return !preview.needsEveryDeviceUpdated || everyDeviceUpdated
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1245,7 +1469,7 @@ struct AddLocalServiceSheet: View {
                     }
                     if draft.preset == .custom {
                         labelled("Speaks") {
-                            Picker("", selection: $draft.kind) {
+                            Picker("", selection: Binding(get: { draft.kind }, set: { draft.setKind($0) })) {
                                 Text("HTTP").tag("http")
                                 Text("Postgres").tag("pg")
                             }
@@ -1294,8 +1518,10 @@ struct AddLocalServiceSheet: View {
                         labelled("Paths") { input($draft.paths, key: "paths", prompt: "/v1") }
                             .padding(.top, 10)
                     }
-                    if let problem = draft.problem(listed: listed), !draft.trimmedName.isEmpty || draft.preset != .custom {
+                    if let problem, !draft.trimmedName.isEmpty || draft.preset != .custom {
                         Notice(text: problem, tone: .info).padding(.top, 16)
+                    } else if problem == nil {
+                        grant.padding(.top, 16)
                     }
                 }
                 .padding(28)
@@ -1308,13 +1534,13 @@ struct AddLocalServiceSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
                 Button("Add") {
-                    let draft = draft
+                    let draft = draft, updated = everyDeviceUpdated
                     dismiss()
-                    Task { await model.addLocalService(draft, installer) }
+                    Task { await model.addLocalService(draft, everyDeviceUpdated: updated, installer) }
                 }
                 .buttonStyle(PrimaryButtonStyle(compact: true))
                 .keyboardShortcut(.defaultAction)
-                .disabled(draft.problem(listed: listed) != nil)
+                .disabled(!canAdd)
                 .fixedSize()
             }
             .padding(.horizontal, 20)
@@ -1323,6 +1549,42 @@ struct AddLocalServiceSheet: View {
         }
         .frame(width: 500, height: 600)
         .background(Palette.papel)
+        // The grant's answer for these fields, a moment after they settle.
+        .task(id: draft) {
+            check = .checking
+            guard draft.problem(listed: listed) == nil else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let answer = await model.checkLocalService(draft)
+            if !Task.isCancelled { check = answer }
+        }
+    }
+
+    /// What the proxy's grant says of the change: checking, refused (why),
+    /// or the confirmation it needs before «Add».
+    @ViewBuilder
+    private var grant: some View {
+        switch check {
+        case .checking:
+            ProgressView().controlSize(.small)
+        case .refused(let why):
+            Notice(text: why)
+        case .ready(let preview):
+            if preview.needsEveryDeviceUpdated {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Sentinel’s grant changes to a format older Klav apps and proxies can’t read.")
+                        .font(.ui(12.5)).foregroundStyle(Palette.tinta)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle(isOn: $everyDeviceUpdated) {
+                        Text("Every device and proxy is updated")
+                            .font(.ui(13)).foregroundStyle(Palette.tinta)
+                    }
+                    .toggleStyle(SquareToggleStyle())
+                    .accessibilityIdentifier("bridge-every-device-updated")
+                }
+            }
+            ForEach(preview.warnings, id: \.self) { Notice(text: $0, tone: .info) }
+        }
     }
 
     private func toggle(_ method: String) {

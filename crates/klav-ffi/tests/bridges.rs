@@ -1,22 +1,24 @@
 //! Private bridges from the iPhone (`KlavCore`, ADR 0058 layer 7), against
-//! a real `klav-server`: the switch (refused without «every device is
-//! updated» while the account has another device and a proxy), pairing a
-//! bridge with its words (wrong words refused) into a `kbr1_` descriptor, a
-//! profile with no credential as the proxy's first grant (its words, no
-//! item), the list, pause and resume, and revoking it with no Face ID.
+//! a real `klav-server`. The bridge is paired and shared through from the
+//! laptop with `klav-client`, as `klav bridge pair` and `klav proxy grant
+//! --auth-none --bridge` do (the iPhone only lists, pauses and revokes):
+//! the list with its profile, pause and resume through the agents' pause,
+//! revoking it with no Face ID, and revoking an agent that is not a
+//! private bridge (the proxy) refused, with the proxy left as it was.
 
 mod common;
 
 use common::ServerProcess;
+use klav_client::bridges::{AuthNoneSpec, BridgeChange, BridgePairing};
+use klav_client::proxy_admin::PairingCheck;
 use klav_client::{Home, SignupRequest};
+use klav_core::bridge::BridgeTls;
 use klav_core::crypto::bridge::BridgeDescriptor;
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::ids::AgentId;
-use klav_ffi::{
-    AuthNoneProfileInput, BridgeChangeInput, BridgePairInput, BridgeStateInfo, BridgeTlsInput,
-    KlavCore,
-};
+use klav_ffi::{BridgeStateInfo, KlavCore};
+use klav_proto::agent::AgentStatus;
 use klav_proto::auth::DeviceKind;
 use klav_sdk::{Agent, KeyStore, Registration};
 use secrecy::ExposeSecret;
@@ -26,14 +28,14 @@ const EMAIL: &str = "ana@example.com";
 const PROXY_URL: &str = "tls://proxy.example.net:9443";
 
 #[test]
-fn the_phone_pairs_shares_through_and_revokes_a_bridge() {
+fn the_phone_lists_pauses_and_revokes_a_bridge_but_never_a_proxy() {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
-    let (secret_key, proxy_words) = rt.block_on(async {
+    let (mut laptop, secret_key, proxy_id, proxy_words) = rt.block_on(async {
         let (mut laptop, kit) = klav_client::signup(
             &Home::at(dir.path().join("laptop")),
             SignupRequest {
@@ -67,7 +69,9 @@ fn the_phone_pairs_shares_through_and_revokes_a_bridge() {
             .expect("use");
         laptop.commit_proxy_use(prepared).await.expect("use");
         (
+            laptop,
             kit.secret_key().to_text().expose_secret().to_owned(),
+            proxy.id(),
             proxy.pairing_code(),
         )
     });
@@ -76,6 +80,55 @@ fn the_phone_pairs_shares_through_and_revokes_a_bridge() {
         "{}",
         server.url
     );
+
+    // A bridge `klav-bridge init` made, paired from the laptop with its
+    // words, then a profile with no credential through it: the proxy's
+    // first grant, with the proxy's words.
+    let keys = IdentityKeyPair::generate();
+    let bridge_id = AgentId::generate();
+    let pairing = BridgePairing {
+        agent_id: bridge_id,
+        name: "home-lan".into(),
+        public_identity: serde_json::to_value(klav_proto::Blob::new(
+            keys.public().encode().to_vec(),
+        ))
+        .expect("base64url")
+        .as_str()
+        .expect("text")
+        .to_owned(),
+        words: klav_core::crypto::agent::pairing_code(keys.public()),
+        targets: Vec::new(),
+        label: None,
+        proxy_url: Some(PROXY_URL.into()),
+    };
+    rt.block_on(async {
+        let prepared = laptop.prepare_bridge_pair(&pairing).await.expect("preview");
+        prepared.require_updated_devices(true).expect("updated");
+        let paired = laptop.commit_bridge_pair(prepared).await.expect("pair");
+        let descriptor =
+            BridgeDescriptor::decode(&paired.descriptor.descriptor).expect("a kbr1_ descriptor");
+        assert_eq!(descriptor.bridge, bridge_id);
+        assert_eq!(descriptor.proxy_url, PROXY_URL);
+        let change = BridgeChange::AuthNone(AuthNoneSpec {
+            profile: "qwen4".into(),
+            bridge: bridge_id,
+            target: "qwen4".into(),
+            tls: BridgeTls::Off,
+            upstream: "https://qwen4.lan".into(),
+            methods: vec!["POST".into()],
+            path_prefixes: vec!["/v1".into()],
+            rate_per_minute: None,
+            request_timeout_secs: Some(300),
+        });
+        let prepared = laptop
+            .prepare_bridge_change(&change, PairingCheck::Typed(Some(&proxy_words)))
+            .await
+            .expect("change");
+        prepared.require_updated_devices(true).expect("updated");
+        let done = laptop.commit_bridge_change(prepared).await.expect("signed");
+        assert!(done.granted && done.complete(), "{done:?}");
+    });
+
     let core = KlavCore::new(dir.path().join("phone").display().to_string()).expect("core");
     core.sign_in(
         server.url.clone(),
@@ -87,92 +140,13 @@ fn the_phone_pairs_shares_through_and_revokes_a_bridge() {
     )
     .expect("sign in");
 
-    // The switch: another device and a proxy of the person's own.
-    let info = core.private_bridges().expect("switch");
-    assert_eq!(info.on, Some(false));
-    assert!(info.needs_update_warning);
-    assert!(core.turn_private_bridges_on(false).is_err());
-    assert!(core.turn_private_bridges_on(true).expect("on"));
-    assert_eq!(core.private_bridges().expect("switch").on, Some(true));
-
-    // A bridge `klav-bridge init` made, as the person brings it.
-    let keys = IdentityKeyPair::generate();
-    let bridge_id = AgentId::generate();
-    let words = klav_core::crypto::agent::pairing_code(keys.public());
-    let input = |words: &str| BridgePairInput {
-        agent_id: bridge_id.to_string(),
-        name: "home-lan".into(),
-        public_identity: serde_json::to_value(klav_proto::Blob::new(
-            keys.public().encode().to_vec(),
-        ))
-        .expect("base64url")
-        .as_str()
-        .expect("text")
-        .to_owned(),
-        words: words.into(),
-        targets: Vec::new(),
-        label: None,
-        proxy_url: Some(PROXY_URL.into()),
-    };
-    assert!(
-        core.bridge_pair_preview(input("abandon ability able about above absent"))
-            .is_err(),
-        "wrong words"
-    );
-    let preview = core.bridge_pair_preview(input(&words)).expect("preview");
-    assert!(preview.registers);
-    assert_eq!(preview.pairing_words, words);
-    assert_eq!(preview.proxy, "klav-proxy");
-    assert_eq!(preview.proxy_url, PROXY_URL);
-    let paired = core.pair_bridge(input(&words), false).expect("pair");
-    assert_eq!(paired.bridge_id, bridge_id.to_string());
-    let descriptor =
-        BridgeDescriptor::decode(&paired.descriptor.descriptor).expect("a kbr1_ descriptor");
-    assert_eq!(descriptor.bridge, bridge_id);
-    assert_eq!(descriptor.proxy_url, PROXY_URL);
-    assert_eq!(
-        core.bridge_descriptor(bridge_id.to_string(), Some(PROXY_URL.into()))
-            .expect("again")
-            .descriptor,
-        paired.descriptor.descriptor
-    );
-
     let list = core.bridges().expect("list");
-    assert_eq!(list.bridges.len(), 1);
-    assert_eq!(list.bridges[0].state, BridgeStateInfo::Active);
-    assert!(!list.bridges[0].listed, "not in the proxy's grant yet");
-
-    // A profile with no credential: the proxy's first grant, its words.
-    let change = BridgeChangeInput::AuthNone {
-        profile: AuthNoneProfileInput {
-            profile: "qwen4".into(),
-            bridge_id: bridge_id.to_string(),
-            target: "qwen4".into(),
-            tls: BridgeTlsInput::None,
-            upstream: "https://qwen4.lan".into(),
-            methods: vec!["POST".into()],
-            path_prefixes: vec!["/v1".into()],
-            rate_per_minute: None,
-            request_timeout_secs: Some(300),
-        },
-    };
-    let shown = core.bridge_change_preview(change.clone()).expect("preview");
-    assert!(shown.first && shown.widens);
-    assert_eq!(shown.pairing_words, proxy_words);
-    assert_eq!(shown.targets_after, ["qwen4"]);
-    assert_eq!(shown.profile_host.as_deref(), Some("qwen4.lan"));
-    assert!(
-        core.apply_bridge_change(change.clone(), shown.base_version, true, None)
-            .is_err(),
-        "the proxy's first grant needs its words"
-    );
-    let done = core
-        .apply_bridge_change(change, shown.base_version, true, Some(proxy_words))
-        .expect("signed");
-    assert!(done.granted && done.complete, "{done:?}");
-
-    let list = core.bridges().expect("list");
+    assert_eq!(list.private_bridges, Some(true));
+    assert_eq!(list.proxy_id, Some(proxy_id.to_string()));
+    assert_eq!(list.bridges.len(), 1, "a proxy is not a bridge");
     let b = &list.bridges[0];
+    assert_eq!(b.id, bridge_id.to_string());
+    assert_eq!(b.state, BridgeStateInfo::Active);
     assert!(b.listed);
     assert_eq!(b.targets, ["qwen4"]);
     assert_eq!(b.profiles.len(), 1);
@@ -192,6 +166,31 @@ fn the_phone_pairs_shares_through_and_revokes_a_bridge() {
     assert_eq!(
         core.bridges().expect("list").bridges[0].state,
         BridgeStateInfo::Active
+    );
+
+    // «Revoke…» names a bridge: the proxy's ID is refused, and the proxy
+    // is left as it was (as `klav bridge revoke`, which finds only bridges).
+    let refused = core
+        .revoke_bridge(proxy_id.to_string())
+        .expect_err("the proxy is not a bridge");
+    assert!(
+        refused.to_string().contains("not a private bridge"),
+        "{refused}"
+    );
+    let proxy_status = rt.block_on(async {
+        laptop
+            .agents()
+            .await
+            .expect("agents")
+            .into_iter()
+            .find(|a| a.id == proxy_id)
+            .expect("the proxy")
+            .status
+    });
+    assert_ne!(
+        proxy_status,
+        AgentStatus::Revoked,
+        "the proxy is not revoked"
     );
 
     // Revoke: at once. The proxy held only this bridge's profile, and an

@@ -809,8 +809,12 @@ async fn reconnect(ctx: &mut Ctx, args: BridgeReconnectArgs) -> CliResult<()> {
     Ok(())
 }
 
-/// `klav bridge sign-targets FILE` (a Mac): `klavd` signs the exact bytes
-/// after Touch ID, and `FILE.mac` is written next to the file (`0600`).
+/// `klav bridge sign-targets FILE` (a Mac): `klavd` checks the file as
+/// `klav-bridge` would, compares it with the bridge's `targets.json` it
+/// reads and verifies itself, signs the exact bytes after Touch ID (naming
+/// every target added, moved or turned on, or every enabled one when the
+/// file on disk does not verify, as after an edit in place), and
+/// `FILE.mac` is written next to the file (`0600`).
 async fn sign_targets(ctx: &mut Ctx, args: BridgeSignTargetsArgs) -> CliResult<()> {
     let path = &args.file;
     let mut bytes = Vec::new();
@@ -827,7 +831,6 @@ async fn sign_targets(ctx: &mut Ctx, args: BridgeSignTargetsArgs) -> CliResult<(
     }
     let signed: BridgeTargetsMac = with_presence(ctx, |password| Request::BridgeTargetsMac {
         targets_json: text.clone(),
-        previous: None,
         password,
     })
     .await

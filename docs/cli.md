@@ -3334,11 +3334,18 @@ klav proxy grant ELEMENTO --preset postgres --bridge PUENTE/DESTINO [--pg-bridge
   valor (el proxy termina el TLS); `klav proxy revoke ELEMENTO` la quita.
 - **`reconnect`** vuelve a dar el descriptor de un puente activo (si su
   equipo cambió o lo perdió). No cambia nada.
-- **`sign-targets`**, en un Mac: `klavd` firma los bytes exactos del
-  `targets.json` del puente del LaunchAgent con la llave de puente de este
-  Mac (en el llavero) tras Touch ID, nombrando cada destino y su dirección,
-  y escribe `ARCHIVO.mac` (0600). En Linux el archivo es de root y no lleva
-  etiqueta.
+- **`sign-targets`**, en un Mac: `klavd` comprueba el archivo como lo haría
+  `klav-bridge` (formato, nombres, direcciones y la lista de rangos
+  prohibidos) antes de preguntar nada, lo compara con el `targets.json` del
+  puente del LaunchAgent, que lee él mismo del disco (sin seguir enlaces) y
+  verifica con la llave de puente de este Mac (en el llavero), y firma los
+  bytes exactos tras Touch ID. El mensaje nombra completos, sin recortar,
+  cada destino que se añade, cambia de dirección o se vuelve a activar; si
+  el archivo del disco no se pudo verificar (por ejemplo, tras editarlo a
+  mano), nombra todos los destinos activos y lo dice. Solo un archivo que
+  únicamente desactiva o quita destinos, o les baja `max_streams`, se firma
+  sin preguntar. Escribe `ARCHIVO.mac` (0600). En Linux el archivo es de
+  root y no lleva etiqueta.
 - **`klav proxy grant --bridge`**: con un elemento, el proxy inyecta la
   credencial dentro de un TLS que él termina (`verify` o `pinned-spki`);
   `--bridge-tls none` con un elemento se rechaza antes de firmar. Con

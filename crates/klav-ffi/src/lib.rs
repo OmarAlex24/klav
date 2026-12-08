@@ -76,7 +76,7 @@ pub use bridges::{
     AuthNoneProfileInput, BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo,
     BridgeDescriptorInfo, BridgeInfo, BridgeListInfo, BridgePairInput, BridgePairPreviewInfo,
     BridgePairResultInfo, BridgeProfileInfo, BridgeProfileInput, BridgeRevokeInfo, BridgeStateInfo,
-    BridgeTlsInput, PrivateBridgesInfo,
+    BridgeTlsInput,
 };
 pub use codes::{CodeLink, CodeLinkInfo, CodeSaveOutcome, CodeState, CodeTarget, NewCodeLogin};
 #[cfg(feature = "daemon")]

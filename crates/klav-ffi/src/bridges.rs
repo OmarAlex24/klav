@@ -1,16 +1,16 @@
-//! Private bridges in the apps (ADR 0058 §5.1, layer 7): the account's
-//! `private_bridges` switch, the bridges and what each serves, pairing one
-//! (its `kbr1_` descriptor), the proxy's grant changes for a bridge
-//! (targets, profiles without a credential), pausing through the agents'
-//! pause, revoking, and, on a Mac through `klavd`, signing a local bridge's
-//! `targets.json`.
+//! Private bridges in the apps (ADR 0058 §5.1, layer 7): the bridges and
+//! what each serves, and revoking one, on the iPhone and the Mac; on the
+//! Mac through `klavd`, also pairing this Mac's bridge (its `kbr1_`
+//! descriptor), the proxy's grant changes for it (targets, profiles without
+//! a credential) and signing its `targets.json`. Pausing goes through the
+//! agents' pause.
 //!
 //! Every check is `klav-client`'s: the iPhone runs it on its own unlocked
-//! account (`KlavCore`, after Face ID), the Mac through `klavd`
-//! (`DaemonEngine`), which asks for Touch ID itself before anything that
-//! widens. Pausing and revoking never ask. Nothing crossing is a secret:
-//! names, targets, hosts, pins and the descriptor (account, proxy and
-//! bridge IDs, the proxy's pin and address).
+//! account (`KlavCore`), the Mac through `klavd` (`DaemonEngine`), which
+//! asks for Touch ID itself before anything that widens. Pausing and
+//! revoking never ask. Nothing crossing is a secret: names, targets, hosts,
+//! pins and the descriptor (account, proxy and bridge IDs, the proxy's pin
+//! and address).
 
 // Without `daemon` (the iOS slices), the engine's helpers are unused.
 #![cfg_attr(not(feature = "daemon"), allow(dead_code))]
@@ -21,22 +21,12 @@ use klav_client::bridges::{
     BridgeState, BridgeView,
 };
 use klav_client::item_grants::ItemGrantReport;
-use klav_client::proxy_admin::PairingCheck;
 use klav_core::bridge::BridgeTls;
 use klav_proto::agent::BridgeProfileTarget;
 
+use crate::KlavCore;
 use crate::error::{KlavError, KlavResult};
 use crate::pause::agent_id;
-use crate::{KlavCore, MasterPassword};
-
-/// The account's private bridges switch (ADR 0058 §7).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PrivateBridgesInfo {
-    /// `None`: the server is older than private bridges.
-    pub on: Option<bool>,
-    /// Turning it on needs «update every device first».
-    pub needs_update_warning: bool,
-}
 
 /// Where a bridge stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -406,8 +396,12 @@ pub struct BridgeRevokeInfo {
 pub struct BridgeTargetsMacInfo {
     /// The 33 bytes of `targets.json.mac`.
     pub mac: Vec<u8>,
-    /// The enabled targets the prompt named (`name (address)`).
+    /// The enabled targets the signed file serves (`name (address)`).
     pub targets: Vec<String>,
+    /// Why `klavd` could not verify the file it replaced on disk: Touch ID
+    /// then named every enabled target. `None` after a verified file or
+    /// none.
+    pub unverified: Option<String>,
 }
 
 fn text(s: &str) -> String {
@@ -563,184 +557,38 @@ pub(crate) fn revoke_info(r: &BridgeRevokeReport) -> BridgeRevokeInfo {
     }
 }
 
-/// The iPhone (and the Mac without `klavd`): the same checks on this
-/// device's unlocked account. The app checks Face ID before what widens
-/// (pairing, the switch, `apply_bridge_change` when the preview's
-/// `widens`); pausing (`pause_agents`) and revoking never ask.
+/// The iPhone: the account's bridges, and revoking one, on this device's
+/// unlocked account. Pausing goes through `pause_agents`; neither asks.
 #[uniffi::export]
 impl KlavCore {
-    /// The account's private bridges switch (ADR 0058 §7).
-    pub fn private_bridges(&self) -> KlavResult<PrivateBridgesInfo> {
-        self.with(|u| {
-            let on = self.runtime.block_on(u.private_bridges_state())?;
-            let needs_update_warning = on == Some(false)
-                && self
-                    .runtime
-                    .block_on(u.may_hold_older_than_private_bridges());
-            Ok(PrivateBridgesInfo {
-                on,
-                needs_update_warning,
-            })
-        })
-    }
-
-    /// Turns the account's private bridges on, after «update every device
-    /// first» when the info says so (checked again here). Nothing turns
-    /// it off.
-    pub fn turn_private_bridges_on(&self, every_device_updated: bool) -> KlavResult<bool> {
-        self.with(|u| {
-            match self.runtime.block_on(u.private_bridges_state())? {
-                None => {
-                    return Err(KlavError::invalid(
-                        "this Klav server is older than private bridges: update the server first",
-                    ));
-                }
-                Some(true) => return Ok(true),
-                Some(false) => {}
-            }
-            if !every_device_updated
-                && self
-                    .runtime
-                    .block_on(u.may_hold_older_than_private_bridges())
-            {
-                return Err(KlavError::invalid(
-                    klav_client::bridges::OLDER_CLIENTS_BRIDGES,
-                ));
-            }
-            Ok(self
-                .runtime
-                .block_on(u.turn_private_bridges_on())?
-                .private_bridges)
-        })
-    }
-
     /// The account's bridges, their proxy, targets, profiles and state.
     pub fn bridges(&self) -> KlavResult<BridgeListInfo> {
         self.with(|u| Ok(list_info(&self.runtime.block_on(u.bridges())?)))
     }
 
-    /// What pairing a bridge would do: the words of the key it brings
-    /// (refused when `input.words` do not match it), the proxy and where
-    /// the bridge reaches it. Changes nothing.
-    pub fn bridge_pair_preview(&self, input: BridgePairInput) -> KlavResult<BridgePairPreviewInfo> {
-        let pairing = pairing(&input)?;
-        self.with(|u| {
-            let prepared = self.runtime.block_on(u.prepare_bridge_pair(&pairing))?;
-            Ok(pair_preview_info(prepared.view()))
-        })
-    }
-
-    /// Pairs the bridge (after Face ID): registers it if needed, approves
-    /// it for the account's proxy, adds its targets when the proxy holds a
-    /// profile, and answers its descriptor.
-    pub fn pair_bridge(
-        &self,
-        input: BridgePairInput,
-        every_device_updated: bool,
-    ) -> KlavResult<BridgePairResultInfo> {
-        let pairing = pairing(&input)?;
-        self.with(|u| {
-            let prepared = self.runtime.block_on(u.prepare_bridge_pair(&pairing))?;
-            prepared.require_updated_devices(every_device_updated)?;
-            let report = self.runtime.block_on(u.commit_bridge_pair(prepared))?;
-            Ok(pair_result_info(&report))
-        })
-    }
-
-    /// A paired bridge's descriptor again. Changes nothing.
-    pub fn bridge_descriptor(
-        &self,
-        bridge_id: String,
-        proxy_url: Option<String>,
-    ) -> KlavResult<BridgeDescriptorInfo> {
-        let id = agent_id(&bridge_id)?;
-        self.with(|u| {
-            let d = self
-                .runtime
-                .block_on(u.bridge_descriptor(id, proxy_url.as_deref()))?;
-            Ok(descriptor_info(&d))
-        })
-    }
-
-    /// What a bridge change would sign. Changes nothing.
-    pub fn bridge_change_preview(
-        &self,
-        change: BridgeChangeInput,
-    ) -> KlavResult<BridgeChangePreviewInfo> {
-        let change = bridge_change(&change)?;
-        self.with(|u| {
-            let prepared = self
-                .runtime
-                .block_on(u.prepare_bridge_change(&change, PairingCheck::InPrompt))?;
-            Ok(change_preview_info(prepared.view()))
-        })
-    }
-
-    /// Signs a bridge change as the preview showed: refused if the
-    /// proxy's grant version changed, or, with no grant yet, unless
-    /// `shown_words` are its words. The app checks Face ID first when the
-    /// preview `widens`.
-    pub fn apply_bridge_change(
-        &self,
-        change: BridgeChangeInput,
-        base_version: u64,
-        every_device_updated: bool,
-        shown_words: Option<String>,
-    ) -> KlavResult<BridgeChangeResultInfo> {
-        let change = bridge_change(&change)?;
-        self.with(|u| {
-            let prepared = self.runtime.block_on(
-                u.prepare_bridge_change(&change, PairingCheck::Typed(shown_words.as_deref())),
-            )?;
-            if prepared.view().base_version != base_version {
-                return Err(KlavError::invalid(
-                    "the proxy's grant changed since it was shown: look at it again",
-                ));
-            }
-            prepared.require_updated_devices(every_device_updated)?;
-            let report = self.runtime.block_on(u.commit_bridge_change(prepared))?;
-            Ok(change_result_info(&report))
-        })
-    }
-
     /// Revokes a bridge now and takes it out of the proxy's grant. No
-    /// Face ID: it only takes access away.
+    /// Face ID: it only takes access away. Refused for an agent that is
+    /// not a private bridge.
     pub fn revoke_bridge(&self, bridge_id: String) -> KlavResult<BridgeRevokeInfo> {
         let id = agent_id(&bridge_id)?;
         self.with(|u| Ok(revoke_info(&self.runtime.block_on(u.revoke_bridge(id))?)))
-    }
-
-    /// `pair_bridge` with the master password, where there is no Face ID:
-    /// a wrong one is `WrongCredentials` and nothing is signed.
-    pub fn pair_bridge_with_password(
-        &self,
-        input: BridgePairInput,
-        every_device_updated: bool,
-        password: String,
-    ) -> KlavResult<BridgePairResultInfo> {
-        let password = zeroize::Zeroizing::new(password);
-        klav_client::unlock_with_password(&self.home, &MasterPassword::new(password.as_str()))
-            .map(drop)?;
-        self.pair_bridge(input, every_device_updated)
     }
 }
 
 #[cfg(feature = "daemon")]
 mod engine {
     use klav_client::bridges::{
-        BridgeChangeView, BridgeDescriptorView, BridgeList, BridgePairReport, BridgePairView,
-        BridgeRevokeReport,
+        BridgeChangeView, BridgeList, BridgePairReport, BridgePairView, BridgeRevokeReport,
     };
     use klav_client::item_grants::ItemGrantReport;
     use klav_client::ops::SecretText;
     use klav_daemon::protocol::Request;
 
     use super::{
-        BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo, BridgeDescriptorInfo,
-        BridgeListInfo, BridgePairInput, BridgePairPreviewInfo, BridgePairResultInfo,
-        BridgeRevokeInfo, BridgeTargetsMacInfo, PrivateBridgesInfo, bridge_change,
-        change_preview_info, change_result_info, descriptor_info, list_info, pair_preview_info,
-        pair_result_info, pairing, revoke_info,
+        BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo, BridgeListInfo,
+        BridgePairInput, BridgePairPreviewInfo, BridgePairResultInfo, BridgeRevokeInfo,
+        BridgeTargetsMacInfo, bridge_change, change_preview_info, change_result_info, list_info,
+        pair_preview_info, pair_result_info, pairing, revoke_info,
     };
     use crate::daemon::DaemonEngine;
     use crate::error::{KlavError, KlavResult};
@@ -755,35 +603,6 @@ mod engine {
 
     #[uniffi::export]
     impl DaemonEngine {
-        /// The account's private bridges switch (ADR 0058 §7).
-        pub fn private_bridges(&self) -> KlavResult<PrivateBridgesInfo> {
-            let on: Option<bool> = self
-                .call_new::<Option<bool>>(Request::PrivateBridges)?
-                .flatten();
-            let needs_update_warning = on == Some(false)
-                && self
-                    .call_new::<bool>(Request::PrivateBridgesOlder)?
-                    .unwrap_or(true);
-            Ok(PrivateBridgesInfo {
-                on,
-                needs_update_warning,
-            })
-        }
-
-        /// Turns the account's private bridges on: `klavd` checks again
-        /// and asks for Touch ID unless `password`. Nothing turns it off.
-        pub fn turn_private_bridges_on_with_password(
-            &self,
-            every_device_updated: bool,
-            password: Option<String>,
-        ) -> KlavResult<bool> {
-            self.call_new(Request::PrivateBridgesOn {
-                every_device_updated,
-                password: password.map(SecretText::new),
-            })?
-            .ok_or_else(update_klavd)
-        }
-
         /// The account's bridges, their proxy, targets, profiles and state.
         pub fn bridges(&self) -> KlavResult<BridgeListInfo> {
             let list: Option<BridgeList> = self.call_new(Request::Bridges)?;
@@ -821,19 +640,6 @@ mod engine {
                 .as_ref()
                 .map(pair_result_info)
                 .ok_or_else(update_klavd)
-        }
-
-        /// A paired bridge's descriptor again. Changes nothing.
-        pub fn bridge_descriptor(
-            &self,
-            bridge_id: String,
-            proxy_url: Option<String>,
-        ) -> KlavResult<BridgeDescriptorInfo> {
-            let d: Option<BridgeDescriptorView> = self.call_new(Request::BridgeDescriptor {
-                bridge: agent_id(&bridge_id)?,
-                proxy_url,
-            })?;
-            d.as_ref().map(descriptor_info).ok_or_else(update_klavd)
         }
 
         /// What a bridge change would sign. Changes nothing.
@@ -883,36 +689,28 @@ mod engine {
         }
 
         /// Signs the exact bytes of the LaunchAgent bridge's
-        /// `targets.json` with this Mac's bridge key (ADR 0058 §3.2):
-        /// `klavd` asks for Touch ID naming each enabled target and its
-        /// address, unless `previous_json` and `previous_mac` are the file
-        /// it replaces and its MAC, and the new file only takes targets
-        /// away (ADR 0058 §3.3). The app writes `mac` as
-        /// `targets.json.mac`.
+        /// `targets.json` with this Mac's bridge key (ADR 0058 §3.2).
+        /// `klavd` refuses a file `klav-bridge` would refuse, compares it
+        /// with the file on disk it replaces (read and verified by `klavd`
+        /// itself, never named here) and asks for Touch ID naming every
+        /// target added, moved or turned on, unless the new file only takes
+        /// targets away from the verified one (ADR 0058 §3.3). The app
+        /// writes `mac` as `targets.json.mac`.
         pub fn sign_bridge_targets_with_password(
             &self,
             targets_json: String,
-            previous_json: Option<String>,
-            previous_mac: Option<Vec<u8>>,
             password: Option<String>,
         ) -> KlavResult<BridgeTargetsMacInfo> {
-            let previous = match (previous_json, previous_mac) {
-                (Some(targets_json), Some(mac)) => Some(klav_daemon::protocol::SignedTargets {
-                    targets_json,
-                    mac: klav_proto::Blob::new(mac),
-                }),
-                _ => None,
-            };
             let signed: Option<klav_daemon::protocol::BridgeTargetsMac> =
                 self.call_new(Request::BridgeTargetsMac {
                     targets_json,
-                    previous,
                     password: password.map(SecretText::new),
                 })?;
             signed
                 .map(|s| BridgeTargetsMacInfo {
                     mac: s.mac.as_bytes().to_vec(),
                     targets: s.targets,
+                    unverified: s.unverified,
                 })
                 .ok_or_else(update_klavd)
         }

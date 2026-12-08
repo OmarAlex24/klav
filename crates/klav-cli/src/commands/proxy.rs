@@ -1281,7 +1281,6 @@ fn issuers_lines(issuers: &[ProxyIssuerView]) -> Vec<String> {
     lines
 }
 
-/// The lines that describe a credential: its profile and rules.
 /// Where a bridge profile goes and how long it waits (ADR 0058 §3, §4).
 fn bridge_lines(p: &klav_proto::agent::ProxyProfile) -> Vec<String> {
     let mut lines = Vec::new();
@@ -1334,6 +1333,7 @@ fn auth_none_lines(view: &klav_client::proxy_admin::AuthNoneView) -> Vec<String>
     lines
 }
 
+/// The lines that describe a credential: its profile and rules.
 fn credential_lines(credential: &ProxyCredentialView) -> Vec<String> {
     let title = if credential.title.is_empty() {
         format!("item {}", credential.item_id)

@@ -3937,13 +3937,10 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::BridgePair { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
-        // A file that only takes targets away asks nothing, and only the
-        // handler knows (it verifies the previous file's MAC): one that
-        // names a previous file counts as one that may not ask, and is
-        // `behind` if it asks after all.
-        Request::BridgeTargetsMac {
-            previous, password, ..
-        } => previous.is_none() && password.is_none(),
+        // A file that only takes targets away from the verified one on
+        // disk asks nothing, and only the handler knows (it reads and
+        // verifies that file): counted as one that may.
+        Request::BridgeTargetsMac { password, .. } => password.is_none(),
         // Only a change that widens asks (ADR 0058 §5.1): taking targets,
         // profiles or the bridge away never does.
         Request::BridgeChangeApply {
@@ -5933,39 +5930,21 @@ async fn dispatch(
         Request::BridgeRevoke { bridge } => ok(u.revoke_bridge(bridge).await.map_err(e)?, warnings),
         Request::BridgeTargetsMac {
             targets_json,
-            previous,
             password,
         } => {
             // Refused before any prompt where there is nothing to sign
-            // with, and for a file that is not a targets file.
+            // with. The rest is `bridge_mac::sign_targets`: the format,
+            // the file on disk it replaces, the prompt, the signature.
             crate::bridge_mac::available().map_err(|m| not_supported(&m))?;
-            let shown = crate::bridge_mac::targets_shown(&targets_json)
-                .map_err(|m| e(ClientError::Invalid(m)))?;
-            // Only what widens asks (ADR 0058 §3.3): a file that only takes
-            // targets away from one this key signed is signed at once.
-            let narrows = match &previous {
-                Some(p) => crate::bridge_mac::narrows(
-                    &crate::bridge_mac::Keychain,
-                    &p.targets_json,
-                    p.mac.as_bytes(),
-                    &targets_json,
-                )
-                .map_err(|m| e(ClientError::Invalid(m)))?,
-                None => false,
-            };
-            if !narrows {
-                confirm(Prompt::BridgeTargetsMac { targets: &shown }, password)?;
-            }
-            let mac =
-                crate::bridge_mac::sign(&crate::bridge_mac::Keychain, targets_json.as_bytes())
-                    .map_err(|m| e(ClientError::Invalid(m)))?;
-            ok(
-                crate::protocol::BridgeTargetsMac {
-                    mac: klav_proto::Blob::new(mac.to_vec()),
-                    targets: shown,
-                },
-                warnings,
-            )
+            let disk = crate::bridge_mac::Files::mac().map_err(|m| e(ClientError::Invalid(m)))?;
+            let signed = crate::bridge_mac::sign_targets(
+                &crate::bridge_mac::Keychain,
+                &disk,
+                &targets_json,
+                |m| e(ClientError::Invalid(m)),
+                |prompt| confirm(prompt, password),
+            )?;
+            ok(signed, warnings)
         }
         Request::SecretRequestIssuerOff { request, password } => {
             let all = u.secret_requests(true).await.map_err(e)?;

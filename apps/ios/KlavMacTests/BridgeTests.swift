@@ -3,7 +3,9 @@ import XCTest
 
 /// Private bridges on the Mac (ADR 0058 §5.1, layer 7): the LaunchAgent the
 /// bundle carries and how the app manages it, `klav` started as
-/// `klav-bridge`, this Mac's `targets.json` and its presets, signing only
+/// `klav-bridge`, this Mac's `targets.json` and its presets, the deny-list
+/// the bridge applies, the proxy's grant checked before anything is signed
+/// (and «every device is updated» for the first service), signing only
 /// what widens with presence, and pausing and revoking with nothing asked.
 /// Over the sample engine and `SampleSystem`: no klavd, no LaunchAgent, no
 /// keychain; the bundle's real `klav` only where the test says so.
@@ -109,9 +111,24 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(state.bridgeId, made.bridgeAgentId)
         XCTAssertFalse(state.paired)
         XCTAssertTrue(state.targets.targets.isEmpty)
+        XCTAssertNil(state.targetsIssue)
         let mode = try FileManager.default.attributesOfItem(atPath: tools.stateDir.path)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o700)
         XCTAssertTrue(system.argv0Runs.contains { $0.hasPrefix("klav-bridge init --name") })
+
+        // A file with no MAC, or one the app can't read, is never what the
+        // next change starts from: the bridge serves none of it.
+        var file = BridgeTargetsFile()
+        file.upsert(BridgeTarget(name: "ssh", kind: "http", addr: "192.168.1.1:22"))
+        try BridgeTools.writePrivate(try file.bytes(), to: tools.targetsFile)
+        let unsigned = try tools.read()
+        XCTAssertEqual(unsigned.targetsIssue, BridgeWords.unsigned)
+        XCTAssertTrue(unsigned.targets.targets.isEmpty, "not merged")
+        try BridgeTools.writePrivate(Data("not json".utf8), to: tools.targetsFile)
+        let unreadable = try tools.read()
+        XCTAssertEqual(unreadable.targetsIssue, BridgeWords.unreadable)
+        XCTAssertTrue(unreadable.targets.targets.isEmpty)
+        XCTAssertTrue(unreadable.status?.targets?.error?.isEmpty == false, "status says why the bridge can't read it")
     }
 
     // MARK: This Mac's targets.json
@@ -176,6 +193,23 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotNil(custom.problem(listed: []), "Postgres goes with a credential")
     }
 
+    /// Finding 1.7: Custom switched to Postgres takes a credential at once,
+    /// so it can be added; its grant change exposes the target alone.
+    func testCustomPostgresTakesACredential() {
+        var custom = LocalServiceDraft(.custom)
+        custom.name = "pg-lan"
+        custom.address = "192.168.1.50:5432"
+        XCTAssertFalse(custom.credential)
+        custom.setKind("pg")
+        XCTAssertEqual(custom.kind, "pg")
+        XCTAssertTrue(custom.credential)
+        XCTAssertFalse(custom.authNone)
+        XCTAssertNil(custom.problem(listed: []))
+        XCTAssertEqual(custom.change(bridgeId: "b1"), .expose(bridgeId: "b1", targets: ["pg-lan"], label: nil))
+        custom.setKind("http")
+        XCTAssertEqual(custom.kind, "http")
+    }
+
     func testAddressesAreReadAsTheBridgeReadsThem() {
         func parsed(_ text: String) -> String? {
             var draft = LocalServiceDraft(.custom)
@@ -192,6 +226,62 @@ final class BridgeTests: XCTestCase {
         XCTAssertFalse(LocalServiceDraft.isIPLiteral("nas.lan"))
         XCTAssertEqual(MacModel.bridgeName("\n "), "Mac")
         XCTAssertEqual(MacModel.bridgeName(String(repeating: "a", count: 80)).count, 64)
+    }
+
+    /// Finding 1.6: the addresses `klav-bridge` never dials (`addr.rs`) are
+    /// refused here too, before Touch ID, with IPv4 inside IPv6 unwrapped.
+    func testTheBridgesDenyListIsRefusedBeforeSigning() {
+        for refused in ["0.0.0.0", "0.1.2.3", "169.254.169.254", "169.254.0.1", "100.100.100.200",
+                        "224.0.0.1", "239.255.255.255", "240.0.0.1", "255.255.255.255",
+                        "::", "::2", "::0.0.0.2", "fe80::1", "febf::1", "ff00::1", "ff02::1", "fd00:ec2::254",
+                        "2001::1", "2001:1ff:ffff::1", "64:ff9b:1::1",
+                        "::ffff:169.254.169.254", "::ffff:0.0.0.0", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1"] {
+            XCTAssertNotNil(LocalServiceDraft.refusal(refused), refused)
+        }
+        for allowed in ["127.0.0.1", "10.0.0.5", "172.16.0.1", "192.168.1.50", "100.64.0.1", "100.100.100.199",
+                        "::1", "fd00::1", "fd00:ec2::253", "fc00::1", "2001:200::1", "2001:db8::1",
+                        "::ffff:192.168.1.50", "64:ff9b::a00:5", "2002:c0a8:132::1"] {
+            XCTAssertNil(LocalServiceDraft.refusal(allowed), allowed)
+        }
+        func problem(_ address: String) -> String? {
+            var draft = LocalServiceDraft(.custom)
+            draft.name = "svc"
+            draft.address = address
+            draft.methods = ["GET"]
+            return draft.problem(listed: [])
+        }
+        for address in ["0.0.0.0:8080", "169.254.169.254:80", "100.100.100.200:80", "224.0.0.1:80",
+                        "[::]:80", "[fe80::1]:80", "[ff00::1]:80", "[fd00:ec2::254]:80", "[2001::1]:80"] {
+            let why = problem(address)
+            XCTAssertNotNil(why, address)
+            XCTAssertTrue(why?.contains("never reaches") == true, "\(address): \(why ?? "")")
+        }
+        XCTAssertNil(problem("192.168.1.20:8080"))
+        XCTAssertNil(problem("[fd12::7]:443"))
+        XCTAssertTrue(problem("[fd00:0:0::1]:80")?.contains("fd00::1") == true, "its one spelling")
+        XCTAssertNotNil(problem("not an address"))
+        XCTAssertNotNil(problem("10.0.0.5"), "no port")
+        XCTAssertNotNil(problem("10.0.0.5:0"), "port 0")
+    }
+
+    /// `klav-bridge`'s rule for a host name (`host_name_ok`).
+    func testHostNamesAreTheBridges() {
+        for good in ["nas.lan", "api.home.lan", "a", "x-1.example.com"] {
+            XCTAssertTrue(LocalServiceDraft.hostNameOK(good), good)
+        }
+        for bad in ["", "NAS.lan", "a..b", "-a.lan", "a-.lan", "a_b.lan", "2130706433", "0x7f000001",
+                    "0x7f.1", "host.123", "fe80::1%en0", String(repeating: "a", count: 64) + ".lan",
+                    Array(repeating: "abcdefgh", count: 32).joined(separator: ".")] {
+            XCTAssertFalse(LocalServiceDraft.hostNameOK(bad), bad)
+        }
+        var draft = LocalServiceDraft(.custom)
+        draft.name = "api"
+        draft.address = "API.lan:443"
+        draft.tls = .verify
+        draft.sni = "api.lan"
+        XCTAssertNotNil(draft.problem(listed: []), "upper case")
+        draft.address = "api.lan:443"
+        XCTAssertNil(draft.problem(listed: []))
     }
 
     // MARK: Signing, pausing and revoking
@@ -216,7 +306,7 @@ final class BridgeTests: XCTestCase {
                                         descriptor: nil, serve: nil)
         model.localBridge = LocalBridgeState(status: status)
 
-        let adding = Task { await model.addLocalService(LocalServiceDraft(.ollama), installer) }
+        let adding = Task { await model.addLocalService(LocalServiceDraft(.ollama), everyDeviceUpdated: false, installer) }
         try await settle { model.passwordPrompt != nil }
         try await XCTUnwrap(model.passwordPrompt).retry("sample")
         try await settle { model.passwordPrompt != nil }
@@ -232,14 +322,129 @@ final class BridgeTests: XCTestCase {
         let json = try String(contentsOf: tools.targetsFile, encoding: .utf8)
         XCTAssertTrue(json.contains("127.0.0.1:11434"))
 
-        let mac = try Data(contentsOf: tools.macFile)
         let file = try JSONDecoder().decode(BridgeTargetsFile.self, from: Data(json.utf8))
-        model.localBridge = LocalBridgeState(status: status, targets: file, signedJson: json, signedMac: mac)
+        model.localBridge = LocalBridgeState(status: status, targets: file)
         await model.removeLocalService(try XCTUnwrap(file.targets.first), installer)
         XCTAssertNil(model.passwordPrompt, "removing asks nothing")
         XCTAssertNil(model.localBridgeProblem)
         XCTAssertEqual(engine.bridgeCalls, ["sign asked", "change auth-none", "sign narrowed", "change unexpose"])
         XCTAssertFalse(try String(contentsOf: tools.targetsFile, encoding: .utf8).contains("ollama"))
+    }
+
+    /// Finding 1.4: the first service of an account whose proxy's grant
+    /// lists no bridge yet makes it a grant older apps can't read. The
+    /// sheet's check says so before anything is signed; «Add» without the
+    /// person's word signs and writes nothing; with it, both prompts and
+    /// the grant.
+    func testTheFirstServiceNeedsEveryDeviceUpdatedBeforeAnythingIsSigned() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        engine.sampleBridges = engine.sampleBridges.map { bridge in
+            var unlisted = bridge
+            unlisted.listed = false
+            unlisted.targets = []
+            unlisted.profiles = []
+            return unlisted
+        }
+        let model = MacModel.sample(engine)
+        model.refresh()
+        try await settle { model.phase == .unlocked }
+        await model.loadBridges()
+        let system = SampleSystem()
+        let installer = installer(system)
+        let tools = BridgeTools(paths: paths, system: system)
+        try FileManager.default.createDirectory(at: tools.stateDir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let status = BridgeStatusReport(bridgeAgentId: BridgeSamples.mac, name: "Ana’s MacBook Pro",
+                                        publicIdentity: "AQ", words: ["a", "b", "c", "d", "e", "f"], paired: true,
+                                        descriptor: nil, serve: nil)
+        model.localBridge = LocalBridgeState(status: status)
+        let draft = LocalServiceDraft(.ollama)
+
+        guard case .ready(let preview) = await model.checkLocalService(draft) else {
+            return XCTFail("the grant takes the change")
+        }
+        XCTAssertTrue(preview.needsEveryDeviceUpdated, "the first bridge service")
+
+        await model.addLocalService(draft, everyDeviceUpdated: false, installer)
+        XCTAssertNotNil(model.localBridgeProblem)
+        XCTAssertNil(model.passwordPrompt, "nothing asked")
+        XCTAssertEqual(engine.bridgeCalls, [], "nothing signed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tools.targetsFile.path), "nothing written")
+
+        let adding = Task { await model.addLocalService(draft, everyDeviceUpdated: true, installer) }
+        try await settle { model.passwordPrompt != nil }
+        try await XCTUnwrap(model.passwordPrompt).retry("sample")
+        try await settle { model.passwordPrompt != nil }
+        try await XCTUnwrap(model.passwordPrompt).retry("sample")
+        await adding.value
+        XCTAssertNil(model.localBridgeProblem)
+        XCTAssertEqual(engine.bridgeCalls, ["sign asked", "change auth-none"])
+        guard case .ready(let after) = await model.checkLocalService(LocalServiceDraft(.llm)) else {
+            return XCTFail("the grant takes the next change")
+        }
+        XCTAssertFalse(after.needsEveryDeviceUpdated, "only the first")
+    }
+
+    /// klavd reads the file it replaces from disk; when it doesn't verify,
+    /// Touch ID names every service, and the app says why.
+    func testAnUnverifiedFileOnDiskIsSaid() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        let model = MacModel.sample(engine)
+        model.refresh()
+        try await settle { model.phase == .unlocked }
+        let system = SampleSystem()
+        let installer = installer(system)
+        let tools = BridgeTools(paths: paths, system: system)
+        try FileManager.default.createDirectory(at: tools.stateDir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let status = BridgeStatusReport(bridgeAgentId: BridgeSamples.mac, name: "Mac", publicIdentity: "AQ",
+                                        words: ["a", "b", "c", "d", "e", "f"], paired: true, descriptor: nil, serve: nil)
+        var file = BridgeTargetsFile()
+        file.upsert(BridgeTarget(name: "ollama", kind: "http", addr: "127.0.0.1:11434", enabled: false))
+        model.localBridge = LocalBridgeState(status: status, targets: file)
+        engine.targetsOnDiskUnverified = true
+        let turning = Task { await model.setLocalService(file.targets[0], enabled: true, installer) }
+        try await settle { model.passwordPrompt != nil }
+        try await XCTUnwrap(model.passwordPrompt).retry("sample")
+        await turning.value
+        XCTAssertEqual(engine.bridgeCalls, ["sign asked unverified"])
+        XCTAssertTrue(model.localBridgeNote?.contains("couldn’t verify") == true, model.localBridgeNote ?? "")
+    }
+
+    /// Finding 1.5: revoking this Mac's own bridge, or seeing it stopped for
+    /// good since the app started it, takes its LaunchAgent off; an older
+    /// `status.json` doesn't.
+    func testAStoppedForGoodBridgeLosesItsLaunchAgent() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        let model = MacModel.sample(engine)
+        model.refresh()
+        try await settle { model.phase == .unlocked }
+        await model.loadBridges()
+        let system = SampleSystem()
+        let installer = installer(system)
+        func status(_ state: String?, sinceMs: UInt64) -> BridgeStatusReport {
+            BridgeStatusReport(bridgeAgentId: BridgeSamples.mac, name: "Mac", publicIdentity: "AQ",
+                               words: ["a", "b", "c", "d", "e", "f"], paired: true, descriptor: nil,
+                               serve: state.map { BridgeStatusReport.Serve(state: $0, sinceMs: sinceMs, lastError: nil) })
+        }
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+
+        await installer.startBridge()
+        await model.stopIfStoppedForGood(LocalBridgeState(status: status("conflict", sinceMs: now - 60_000)), installer)
+        XCTAssertEqual(installer.bridgeAgent, .enabled, "a conflict from before the app started it")
+        await model.stopIfStoppedForGood(LocalBridgeState(status: status("attached", sinceMs: now + 5_000)), installer)
+        XCTAssertEqual(installer.bridgeAgent, .enabled)
+        await model.stopIfStoppedForGood(LocalBridgeState(status: status("conflict", sinceMs: now + 5_000)), installer)
+        XCTAssertEqual(installer.bridgeAgent, .notRegistered, "another copy is connected: stopped")
+
+        await installer.startBridge()
+        model.localBridge = LocalBridgeState(status: status(nil, sinceMs: 0))
+        let mine = try XCTUnwrap(model.bridgeList?.bridges.first { $0.id == BridgeSamples.mac })
+        XCTAssertTrue(model.isLocal(mine))
+        try await model.revokeBridge(mine, installer)
+        XCTAssertNil(model.passwordPrompt, "revoking asks nothing")
+        XCTAssertEqual(installer.bridgeAgent, .notRegistered, "this Mac's bridge stops with it")
+        XCTAssertEqual(system.bridgeAgentState(), .notRegistered)
     }
 
     /// Pausing and revoking a bridge ask nothing (no Touch ID here, so any
@@ -278,12 +483,16 @@ final class BridgeTests: XCTestCase {
         before.upsert(BridgeTarget(name: "ollama", kind: "http", addr: "127.0.0.1:11434"))
         before.upsert(BridgeTarget(name: "postgres", kind: "pg", addr: "127.0.0.1:5432"))
         let old = String(decoding: try before.bytes(), as: UTF8.self)
+        func text(_ file: BridgeTargetsFile) throws -> String { String(decoding: try file.bytes(), as: UTF8.self) }
         var off = before
         off.upsert(BridgeTarget(name: "postgres", kind: "pg", addr: "127.0.0.1:5432", enabled: false))
-        XCTAssertTrue(SampleEngine.narrows(from: old, to: String(decoding: try off.bytes(), as: UTF8.self)))
+        XCTAssertTrue(SampleEngine.narrows(from: old, to: try text(off)))
         var moved = before
         moved.upsert(BridgeTarget(name: "postgres", kind: "pg", addr: "127.0.0.1:5433"))
-        XCTAssertFalse(SampleEngine.narrows(from: old, to: String(decoding: try moved.bytes(), as: UTF8.self)))
+        XCTAssertFalse(SampleEngine.narrows(from: old, to: try text(moved)))
+        var addedOff = before
+        addedOff.upsert(BridgeTarget(name: "nas", kind: "http", addr: "192.168.1.9:80", enabled: false))
+        XCTAssertFalse(SampleEngine.narrows(from: old, to: try text(addedOff)), "a disabled target added")
     }
 
     // MARK: Words
@@ -298,5 +507,33 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(es.localizedString(forKey: "Share local services with my sandboxes", value: "∅", table: nil),
                        "Compartir servicios locales con mis sandboxes")
         XCTAssertEqual(es.localizedString(forKey: "3. Private bridges", value: "∅", table: nil), "3. Puentes privados")
+        XCTAssertEqual(es.localizedString(forKey: "Every device and proxy is updated", value: "∅", table: nil),
+                       "Todos los dispositivos y proxies están actualizados")
+    }
+
+    /// Finding 1.5: what the bridge says when it can't serve is the
+    /// failure, never «Starting…»; revoking says the grant's note.
+    func testAFailureIsSaidNotStarting() {
+        func local(serve: BridgeStatusReport.Serve?, targetsError: String? = nil) -> LocalBridgeState {
+            var file = BridgeTargetsFile()
+            file.upsert(BridgeTarget(name: "ollama", kind: "http", addr: "127.0.0.1:11434"))
+            let status = BridgeStatusReport(bridgeAgentId: "b", name: "Mac", publicIdentity: "AQ", words: [],
+                                            paired: true, descriptor: nil, serve: serve,
+                                            targets: BridgeStatusReport.Targets(error: targetsError))
+            return LocalBridgeState(status: status, targets: file)
+        }
+        let refused = BridgeStatusReport.Serve(state: "refused", sinceMs: 1,
+                                               lastError: "targets.json has no targets.json.mac")
+        XCTAssertEqual(BridgeWords.serving(local(serve: refused), agent: .enabled),
+                       "Not serving: targets.json has no targets.json.mac")
+        XCTAssertEqual(BridgeWords.serving(local(serve: nil, targetsError: "targets.json has mode 0644"), agent: .enabled),
+                       "Not serving: targets.json has mode 0644")
+        XCTAssertEqual(BridgeWords.serving(local(serve: nil), agent: .enabled), "Starting…")
+        let revoked = BridgeStatusReport.Serve(state: "revoked", sinceMs: 1, lastError: nil)
+        XCTAssertEqual(BridgeWords.serving(local(serve: revoked), agent: .notRegistered), BridgeWords.revoked)
+
+        let note = BridgeRevokeInfo(bridgeId: "b", revoked: true, removedFromGrant: false, profilesRemoved: [],
+                                    grantError: nil, grantNote: "the proxy's grant holds nothing but this bridge's profiles")
+        XCTAssertTrue(BridgeListWords.revoked(note, name: "home-lan").contains("holds nothing but"))
     }
 }

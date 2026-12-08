@@ -135,6 +135,91 @@ mod tests {
         names
     }
 
+    /// The first segment of a dotted TOML key or table name (`target` in
+    /// `target.'cfg(unix)'.dependencies`, `"target" . x` or `[[target.x]]`),
+    /// unquoted.
+    fn first_segment(key: &str) -> &str {
+        let key = key.trim().trim_start_matches('[').trim_start();
+        let end = match key.chars().next() {
+            Some(q @ ('"' | '\'')) => key[1..].find(q).map_or(key.len(), |i| i + 2),
+            _ => key
+                .find(|c: char| c == '.' || c == '=' || c == ']' || c.is_whitespace())
+                .unwrap_or(key.len()),
+        };
+        key[..end].trim_matches(|c| c == '"' || c == '\'')
+    }
+
+    /// Everything in `manifest` that could bring a dependency in outside
+    /// `[dependencies]` (and its subtables), `[dev-dependencies]` and the one
+    /// Mac table: a key outside any table (TOML's root, where
+    /// `target.'cfg(windows)'.dependencies.klav-sdk = …` or
+    /// `dependencies.x = …` would land), any other `[target…]` header
+    /// (`[target]`, `[target.'cfg(windows)']` with dotted keys under it, a
+    /// subtable of the Mac table, an array of tables), and
+    /// `[build-dependencies]`. Conservative: a comment or a string that
+    /// looks like one is flagged too.
+    fn stray_dependency_tables(manifest: &str) -> Vec<String> {
+        let mut stray = Vec::new();
+        let mut in_table = false;
+        for line in manifest.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                in_table = true;
+                let header = line.trim_start_matches('[').trim_end_matches(']').trim();
+                let first = first_segment(header);
+                let allowed = match first {
+                    "target" => line == format!("[{MAC_TABLE}]"),
+                    "build-dependencies" => false,
+                    _ => true,
+                };
+                if !allowed {
+                    stray.push(line.to_owned());
+                }
+                continue;
+            }
+            if !in_table {
+                stray.push(line.to_owned());
+            }
+        }
+        stray
+    }
+
+    #[test]
+    fn every_other_way_to_name_a_platform_dependency_is_caught() {
+        let base = "[package]\nname = \"x\"\n\n[dependencies]\nklav-core.workspace = true\n\n[target.'cfg(target_os = \"macos\")'.dependencies]\nklav-touchid.workspace = true\n\n[dev-dependencies]\nklav-sdk.workspace = true\n";
+        assert!(
+            stray_dependency_tables(base).is_empty(),
+            "the allowed shape"
+        );
+        for extra in [
+            // A dotted key at TOML's root, before any table.
+            "target.'cfg(windows)'.dependencies.klav-sdk = { workspace = true }\n",
+            "dependencies.klav-sdk.workspace = true\n",
+            " \"target\" . 'cfg(unix)' . dependencies . reqwest = \"0.13\"\n",
+        ] {
+            let manifest = format!("{extra}{base}");
+            assert_eq!(stray_dependency_tables(&manifest).len(), 1, "{manifest}");
+        }
+        for extra in [
+            "[target.'cfg(windows)'.dependencies]\nklav-sdk.workspace = true\n",
+            "[target.'cfg(windows)'.dependencies.klav-sdk]\nworkspace = true\n",
+            "[target.'cfg(windows)']\ndependencies.klav-sdk.workspace = true\n",
+            "[target]\n'cfg(windows)'.dependencies.klav-sdk.workspace = true\n",
+            "[ target . \"cfg(unix)\" . dependencies ]\nreqwest = \"0.13\"\n",
+            "[\"target\".'cfg(unix)'.dependencies]\nreqwest = \"0.13\"\n",
+            "[[target.x]]\ny = 1\n",
+            "[target.'cfg(target_os = \"macos\")'.dependencies.reqwest]\nversion = \"0.13\"\n",
+            "[target.'cfg(target_os = \"macos\")'.build-dependencies]\nreqwest = \"0.13\"\n",
+            "[build-dependencies]\nreqwest = \"0.13\"\n",
+        ] {
+            let manifest = format!("{base}\n{extra}");
+            assert_eq!(stray_dependency_tables(&manifest).len(), 1, "{manifest}");
+        }
+    }
+
     #[test]
     fn the_dependency_parser_sees_subtables_and_renames() {
         let names = runtime_dependencies(
@@ -200,18 +285,17 @@ mod tests {
         // On a Mac, the keychain shim alone (layer 7): `klav-touchid`, a
         // crate of this workspace with no crate behind it but `zeroize`.
         assert_eq!(runtime_dependencies(&manifest, MAC_TABLE), ["klav-touchid"]);
-        // And no other platform-specific table, which would escape these
-        // checks.
-        let platform: Vec<&str> = manifest
-            .lines()
-            .map(|line| line.split('#').next().unwrap_or("").trim())
-            .filter(|line| line.starts_with('[') && line.contains("dependencies"))
-            .filter(|line| !matches!(*line, "[dependencies]" | "[dev-dependencies]"))
-            .collect();
+        // And nothing that would escape these checks: no other `target`
+        // table in any spelling, no dotted key at the root, no build
+        // dependencies.
         assert_eq!(
-            platform,
-            [format!("[{MAC_TABLE}]")],
-            "one platform-specific table"
+            stray_dependency_tables(&manifest),
+            Vec::<String>::new(),
+            "only [dependencies], [dev-dependencies] and the one Mac table"
+        );
+        assert!(
+            manifest.contains(&format!("\n[{MAC_TABLE}]\n")),
+            "the Mac table, as checked"
         );
     }
 }

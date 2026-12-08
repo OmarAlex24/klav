@@ -304,7 +304,6 @@ fn every_operation_of_the_table_has_its_row() {
         },
         Request::BridgeTargetsMac {
             targets_json: "{}".into(),
-            previous: None,
             password: None,
         },
         Request::BridgeChangeApply {

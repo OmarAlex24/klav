@@ -118,8 +118,8 @@ protocol MacEngine: VaultEngine {
     func applyBridgeChangeWithPassword(change: BridgeChangeInput, baseVersion: UInt64, everyDeviceUpdated: Bool,
                                        shownWords: String?, password: String?) throws -> BridgeChangeResultInfo
     func revokeBridge(bridgeId: String) throws -> BridgeRevokeInfo
-    func signBridgeTargetsWithPassword(targetsJson: String, previousJson: String?, previousMac: Data?,
-                                       password: String?) throws -> BridgeTargetsMacInfo
+    // klavd reads and verifies the file on disk it replaces itself.
+    func signBridgeTargetsWithPassword(targetsJson: String, password: String?) throws -> BridgeTargetsMacInfo
 
     // Adding a device with a QR code (ADR 0029 §7, §9): klavd checks the
     // words again and asks for Touch ID; where it can't, the master

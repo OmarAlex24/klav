@@ -72,6 +72,9 @@ final class Installer: ObservableObject {
     @Published private(set) var proxyAgent: AgentState = .notRegistered
     /// The private bridge's LaunchAgent (ADR 0058 §5.1, layer 7).
     @Published private(set) var bridgeAgent: AgentState = .notRegistered
+    /// When this app last started the bridge: a `status.json` older than
+    /// that is about a run before it.
+    private(set) var bridgeStartedAt: Date?
     /// «Open Klav at login»: what macOS says of the app as a login item,
     /// read again on each refresh and when the app comes to the front (the
     /// person may change it in System Settings). Off by default.
@@ -725,6 +728,7 @@ final class Installer: ObservableObject {
     func startBridge() async {
         await step(.bridge) {
             let system = system
+            bridgeStartedAt = Date()
             try await Task.detached {
                 if system.bridgeAgentState() == .enabled {
                     try system.restartBridgeAgent()

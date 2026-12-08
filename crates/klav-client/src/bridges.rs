@@ -1647,7 +1647,17 @@ impl Unlocked {
     /// it. The revocation alone cuts it: the proxy reads it within 35 s
     /// (`gone_bridges`) or at the next call through it. Taking it out of
     /// the grant is best effort and said in the report when it fails.
+    ///
+    /// Only a private bridge of the account, as [`Self::bridges`] lists
+    /// them (`klav bridge revoke` finds one the same way): the proxy or any
+    /// other agent is refused before anything changes, since revoking one
+    /// of those has its own preview (`klav agent revoke`).
     pub async fn revoke_bridge(&mut self, bridge: AgentId) -> ClientResult<BridgeRevokeReport> {
+        if !self.bridges().await?.bridges.iter().any(|b| b.id == bridge) {
+            return Err(ClientError::Invalid(format!(
+                "{bridge} is not a private bridge of this account (`klav bridge ls` lists them); revoke another agent with `klav agent revoke`"
+            )));
+        }
         let revoke = self.revoke_agent(bridge, false).await?;
         let payload = self.current_proxy().await.ok().and_then(|p| p.payload);
         let listed = payload

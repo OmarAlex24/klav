@@ -218,6 +218,16 @@
         }
       }
     },
+    "%@ didn’t finish within %lld seconds and was stopped.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ no terminó en %2$lld segundos y se detuvo."
+          }
+        }
+      }
+    },
     "%@ for %@": {
       "comment": "VoiceOver: a permission for an item on a task card",
       "localizations": {
@@ -2121,6 +2131,16 @@
         }
       }
     },
+    "0.0.0.0/8 (this network)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0.0.0.0/8 (esta red)"
+          }
+        }
+      }
+    },
     "09:00": {
       "comment": "Placeholder: a start time, 24 h",
       "localizations": {
@@ -2225,6 +2245,16 @@
         }
       }
     },
+    "100.100.100.200 (Alibaba Cloud’s metadata service)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100.100.100.200 (el servicio de metadatos de Alibaba Cloud)"
+          }
+        }
+      }
+    },
     "127.0.0.1:11434, no credential.": {
       "localizations": {
         "es": {
@@ -2251,6 +2281,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "15 min"
+          }
+        }
+      }
+    },
+    "169.254.0.0/16 (link-local: the cloud metadata service)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "169.254.0.0/16 (enlace local: el servicio de metadatos de la nube)"
           }
         }
       }
@@ -2287,12 +2327,42 @@
         }
       }
     },
+    "2001::/23 (Teredo and other IETF protocol assignments)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2001::/23 (Teredo y otras asignaciones de protocolo del IETF)"
+          }
+        }
+      }
+    },
+    "224.0.0.0/4 (multicast)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "224.0.0.0/4 (multidifusión)"
+          }
+        }
+      }
+    },
     "24 hours": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "24 horas"
+          }
+        }
+      }
+    },
+    "240.0.0.0/4 (reserved and broadcast)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "240.0.0.0/4 (reservada y de difusión)"
           }
         }
       }
@@ -2359,6 +2429,16 @@
         }
       }
     },
+    "64:ff9b:1::/48 (local-use NAT64)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64:ff9b:1::/48 (NAT64 de uso local)"
+          }
+        }
+      }
+    },
     "7 days": {
       "localizations": {
         "es": {
@@ -2375,6 +2455,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "8 horas"
+          }
+        }
+      }
+    },
+    ":: (unspecified)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ":: (sin especificar)"
+          }
+        }
+      }
+    },
+    "::/64 but ::1 (IPv4-compatible or translated)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "::/64 salvo ::1 (IPv4 compatible o traducida)"
           }
         }
       }
@@ -3116,12 +3216,12 @@
         }
       }
     },
-    "Adding or turning on a service asks for Touch ID, naming it and its address. Turning one off or removing it asks nothing.": {
+    "Adding a service asks for Touch ID twice: once for this Mac’s list, naming it and its address, then once for Sentinel’s grant. Turning one on asks once; turning one off or removing it asks nothing.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añadir o activar un servicio pide Touch ID, con su nombre y su dirección. Desactivarlo o quitarlo no pide nada."
+            "value": "Añadir un servicio pide Touch ID dos veces: una para la lista de este Mac, con su nombre y su dirección, y otra para el grant de Sentinel. Activarlo lo pide una vez; desactivarlo o quitarlo no pide nada."
           }
         }
       }
@@ -6049,6 +6149,16 @@
         }
       }
     },
+    "Confirm that every device and proxy is updated, then add the service.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirma que todos los dispositivos y proxies están actualizados y luego añade el servicio."
+          }
+        }
+      }
+    },
     "Confirm the sites the agent added": {
       "localizations": {
         "es": {
@@ -6736,12 +6846,12 @@
         }
       }
     },
-    "Couldn’t start %@: %@": {
+    "Couldn’t start %@: %@ failed: %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudo arrancar %1$@: %2$@"
+            "value": "No se pudo arrancar %1$@: falló %2$@: %3$@"
           }
         }
       }
@@ -6752,6 +6862,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo descomprimir el archivo de la extensión."
+          }
+        }
+      }
+    },
+    "Couldn’t wait for %@: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo esperar a %1$@: %2$@"
           }
         }
       }
@@ -7910,6 +8030,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Todos los dispositivos y klav-proxy ejecutan un Klav con emisores de sandboxes"
+          }
+        }
+      }
+    },
+    "Every device and proxy is updated": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los dispositivos y proxies están actualizados"
           }
         }
       }
@@ -10731,6 +10861,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav no pudo verificar la lista de sandboxes, así que no muestra la última lista que leyó, que puede ya no ser cierta."
+          }
+        }
+      }
+    },
+    "Klav couldn’t verify this Mac’s previous targets file (%@), so Touch ID named every service the bridge now reaches.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo verificar el archivo de destinos anterior de este Mac (%@), así que Touch ID nombró todos los servicios a los que ahora llega el puente."
           }
         }
       }
@@ -13841,6 +13981,16 @@
         }
       }
     },
+    "Not serving: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No está sirviendo: %@"
+          }
+        }
+      }
+    },
     "Not set up": {
       "comment": "Mac, an item's «Sentinel» row (ADR 0055 §3.2)",
       "localizations": {
@@ -14291,6 +14441,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "El %1$@ se borró del servidor todo lo de %2$@. Este iPhone todavía guarda una copia cifrada."
+          }
+        }
+      }
+    },
+    "On a Mac, Touch ID confirms every service the bridge may reach, but another program running as you could still change its files. For a bridge walled off from your user, run klav-bridge as a service on Linux.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En un Mac, Touch ID confirma cada servicio al que puede llegar el puente, pero otro programa que corra con tu usuario aún podría cambiar sus archivos. Para un puente aislado de tu usuario, corre klav-bridge como servicio en Linux."
           }
         }
       }
@@ -15413,6 +15573,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Vincular el puente de este Mac"
+          }
+        }
+      }
+    },
+    "Pair this Mac’s bridge first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Primero vincula el puente de este Mac."
           }
         }
       }
@@ -17280,6 +17450,16 @@
         }
       }
     },
+    "Revoked “%@”. Sentinel cuts it within 35 seconds. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%1$@» está revocado. Sentinel lo corta en 35 segundos como mucho. %2$@"
+          }
+        }
+      }
+    },
     "Revoked “%@”. The proxy’s grant still lists it: %@": {
       "localizations": {
         "es": {
@@ -18813,12 +18993,12 @@
         }
       }
     },
-    "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service again.": {
+    "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sentinel todavía no está aprobado. Apruébalo en Solicitudes y vuelve a añadir el servicio."
+            "value": "Sentinel todavía no está aprobado. Apruébalo en Solicitudes y luego añade el servicio."
           }
         }
       }
@@ -18871,6 +19051,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sentinel recibe solo esta credencial (cifrada para la llave de tu klav-proxy) y la inyecta para el host y las reglas de abajo. Los sandboxes nunca ven el valor."
+          }
+        }
+      }
+    },
+    "Sentinel’s grant changes to a format older Klav apps and proxies can’t read.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El grant de Sentinel pasa a un formato que las apps y los proxies de Klav antiguos no leen."
           }
         }
       }
@@ -20570,6 +20760,16 @@
         }
       }
     },
+    "The bridge never reaches %@: %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El puente nunca llega a %1$@: %2$@."
+          }
+        }
+      }
+    },
     "The browser saves a .csv file.": {
       "localizations": {
         "es": {
@@ -21838,12 +22038,22 @@
         }
       }
     },
-    "This Mac’s targets.json isn’t one Klav can read. Remove it to start again.": {
+    "This Mac’s targets.json isn’t one Klav can read, so the bridge serves none of it. The next service you add starts a new file with only what you confirm.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav no puede leer el targets.json de este Mac. Bórralo para empezar de nuevo."
+            "value": "Klav no puede leer el targets.json de este Mac, así que el puente no sirve nada de él. El próximo servicio que añadas empieza un archivo nuevo solo con lo que confirmes."
+          }
+        }
+      }
+    },
+    "This Mac’s targets.json isn’t signed, so the bridge serves none of it. The next service you add starts a new file with only what you confirm.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El targets.json de este Mac no está firmado, así que el puente no sirve nada de él. El próximo servicio que añadas empieza un archivo nuevo solo con lo que confirmes."
           }
         }
       }
@@ -23296,16 +23506,6 @@
         }
       }
     },
-    "Update Klav on every device first, then add the service again.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actualiza Klav en todos tus dispositivos y vuelve a añadir el servicio."
-          }
-        }
-      }
-    },
     "Update Klav to check it": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -23971,6 +24171,16 @@
         }
       }
     },
+    "Waiting to connect to Sentinel again: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando para volver a conectarse a Sentinel: %@"
+          }
+        }
+      }
+    },
     "Waiting…": {
       "localizations": {
         "es": {
@@ -24593,6 +24803,16 @@
         }
       }
     },
+    "Write a lower-case host name or an IP address.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe un nombre de host en minúsculas o una dirección IP."
+          }
+        }
+      }
+    },
     "Write exact tool names, names ending in * (get_*), or * alone, separated by commas. When a tool matches more than one lane, the strictest wins. By default every tool asks you first.": {
       "localizations": {
         "es": {
@@ -24609,6 +24829,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribe de una a tres rutas que empiecen por /, separadas por comas."
+          }
+        }
+      }
+    },
+    "Write the address as %@, its one spelling.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la dirección como %@, su única forma válida."
           }
         }
       }
@@ -26263,6 +26493,36 @@
         }
       }
     },
+    "fd00:ec2::254 (AWS’s IPv6 metadata service)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fd00:ec2::254 (el servicio de metadatos IPv6 de AWS)"
+          }
+        }
+      }
+    },
+    "fe80::/10 (link-local)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fe80::/10 (enlace local)"
+          }
+        }
+      }
+    },
+    "ff00::/8 (multicast)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ff00::/8 (multidifusión)"
+          }
+        }
+      }
+    },
     "fields added": {
       "localizations": {
         "es": {
@@ -26710,6 +26970,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "elementos con la etiqueta %@"
+          }
+        }
+      }
+    },
+    "its files were refused.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "se rechazaron sus archivos."
           }
         }
       }

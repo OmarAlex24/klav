@@ -29,6 +29,11 @@ pub enum State {
     Conflict,
     /// Stopped (a signal).
     Stopped,
+    /// Never started serving: its key, descriptor, targets or their MAC are
+    /// missing or refused (`last_error` says which). Under
+    /// `--if-configured` (the Mac app's LaunchAgent) it then exits 0 and
+    /// waits for the app to start it again.
+    Refused,
 }
 
 /// `status.json`.
@@ -135,6 +140,19 @@ impl Reporter {
             tracing::warn!(path = %path.display(), error = %e, "cannot write the bridge's status file; serving on");
         }
     }
+}
+
+/// Records that `serve` stopped before serving, and why (`Refused`), for
+/// `status` and the Mac app. Best effort, as every status write: a state
+/// directory that cannot be written is only logged.
+pub fn refused(path: PathBuf, why: &str) {
+    Reporter::new(Some(path), BridgeInstanceId::generate(), "", Vec::new()).set(
+        State::Refused,
+        None,
+        None,
+        None,
+        Some(why.to_owned()),
+    );
 }
 
 /// Reads `status.json`, if there is one.

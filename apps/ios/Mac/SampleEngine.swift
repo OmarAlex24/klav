@@ -127,10 +127,16 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// The bridges paused alone (the sample's pauses list only agents).
     var pausedBridges: Set<String> = [BridgeSamples.homeLan]
     /// What each bridge call was asked, in order: `revoke <id>`,
-    /// `change <case>`, `pair <id>`, and `sign asked|narrowed`.
+    /// `change <case>`, `pair <id>`, and `sign asked`, `sign asked
+    /// unverified` (the file on disk didn't verify) or `sign narrowed`.
     private(set) var bridgeCalls: [String] = []
-    /// The last `targets.json` signed, and its MAC, as klavd keeps none.
-    private var signedTargets: [Data: String] = [:]
+    /// The `targets.json` the sample signed last, which the app writes next
+    /// to its MAC: what klavd reads from disk and verifies, never anything
+    /// the app sends. `nil` before the first one.
+    private var targetsOnDisk: String?
+    /// Tests: the file on disk doesn't verify (edited after it was signed,
+    /// another key, no MAC), so signing names every enabled target.
+    var targetsOnDiskUnverified = false
     private var agentList: [AgentItem]
     private var breachCheck = false
     private let touchID: Bool
@@ -3142,6 +3148,12 @@ extension SampleEngine {
         }
     }
 
+    /// As klav-client's gate: the first bridge in the proxy's grant makes
+    /// it a `v: 7` grant older Klav apps can't read, so a change that
+    /// widens needs the person's word that every device and proxy is
+    /// updated. The sample has another device, so it always may.
+    private var bridgesFirst: Bool { !sampleBridges.contains(where: \.listed) }
+
     func bridgeChangePreview(change: BridgeChangeInput) throws -> BridgeChangePreviewInfo {
         try locked {
             let (bridgeId, after, profile) = sampleChange(change)
@@ -3151,17 +3163,22 @@ extension SampleEngine {
                 baseVersion: 7, bridgeId: bridgeId, bridge: sampleBridges.first { $0.id == bridgeId }?.name,
                 targetsBefore: before, targetsAfter: after ?? before, profile: profile, profileHost: profile.map { "\($0).localhost" },
                 profilesRemoved: [], itemsRemoved: [], issuersLosing: [], widens: Self.widens(change),
-                turnsPrivateBridgesOn: false, needsEveryDeviceUpdated: false, warnings: [])
+                turnsPrivateBridgesOn: false, needsEveryDeviceUpdated: Self.widens(change) && bridgesFirst, warnings: [])
         }
     }
 
     func applyBridgeChangeWithPassword(change: BridgeChangeInput, baseVersion: UInt64, everyDeviceUpdated: Bool,
                                        shownWords: String?, password: String?) throws -> BridgeChangeResultInfo {
+        let first = try locked { Self.widens(change) && bridgesFirst }
+        if first && !everyDeviceUpdated {
+            throw KlavError.Invalid(message: "older Klav apps can't read a grant with private bridges. Then confirm that every device is updated")
+        }
         try presence(Self.widens(change), password)
         return try locked {
             let (bridgeId, after, _) = sampleChange(change)
             if let index = sampleBridges.firstIndex(where: { $0.id == bridgeId }), let after {
                 sampleBridges[index].targets = after
+                sampleBridges[index].listed = !after.isEmpty
             }
             bridgeCalls.append("change \(Self.name(change))")
             return BridgeChangeResultInfo(granted: true, complete: true, grantVersion: baseVersion + 1, failed: nil)
@@ -3186,21 +3203,24 @@ extension SampleEngine {
         }
     }
 
-    /// As klavd: Touch ID, unless `previous` is a file it signed and the
-    /// new one only takes targets away from it.
-    func signBridgeTargetsWithPassword(targetsJson: String, previousJson: String?, previousMac: Data?,
-                                       password: String?) throws -> BridgeTargetsMacInfo {
-        let narrows = try locked { () -> Bool in
-            guard let previousJson, let previousMac, signedTargets[previousMac] == previousJson else { return false }
-            return Self.narrows(from: previousJson, to: targetsJson)
+    /// As klavd: Touch ID, unless the file it reads on disk verifies and
+    /// the new one strictly takes targets away from it. The app names no
+    /// previous file.
+    func signBridgeTargetsWithPassword(targetsJson: String, password: String?) throws -> BridgeTargetsMacInfo {
+        let (narrows, unverified) = try locked { () -> (Bool, String?) in
+            if targetsOnDiskUnverified { return (false, "its targets.json.mac doesn't match it") }
+            guard let onDisk = targetsOnDisk else { return (false, nil) }
+            return (Self.narrows(from: onDisk, to: targetsJson), nil)
         }
         try presence(!narrows, password)
         return try locked {
-            bridgeCalls.append(narrows ? "sign narrowed" : "sign asked")
-            let mac = BridgeSamples.tag(targetsJson)
-            signedTargets[mac] = targetsJson
+            bridgeCalls.append(narrows ? "sign narrowed" : unverified == nil ? "sign asked" : "sign asked unverified")
+            targetsOnDisk = targetsJson
+            targetsOnDiskUnverified = false
             let file = try? JSONDecoder().decode(BridgeTargetsFile.self, from: Data(targetsJson.utf8))
-            return BridgeTargetsMacInfo(mac: mac, targets: (file?.enabled ?? []).map { "\($0.name) (\($0.addr))" })
+            return BridgeTargetsMacInfo(mac: BridgeSamples.tag(targetsJson),
+                                        targets: (file?.enabled ?? []).map { "\($0.name) (\($0.addr))" },
+                                        unverified: unverified)
         }
     }
 
@@ -3239,16 +3259,17 @@ extension SampleEngine {
         }
     }
 
-    /// klavd's rule (`bridge_mac::narrows`): every target the new file
-    /// turns on is on in the old one, the same, with no more streams.
+    /// klavd's rule (`bridge_mac::narrows`): every target of the new file
+    /// is in the old one, the same, with no more streams, and on there if
+    /// it is on here. Only disabling, removing or fewer streams narrows.
     static func narrows(from previous: String, to next: String) -> Bool {
         let decoder = JSONDecoder()
         guard let before = try? decoder.decode(BridgeTargetsFile.self, from: Data(previous.utf8)),
               let after = try? decoder.decode(BridgeTargetsFile.self, from: Data(next.utf8)) else { return false }
-        return after.enabled.allSatisfy { t in
-            before.enabled.contains { b in
+        return after.targets.allSatisfy { t in
+            before.targets.contains { b in
                 b.name == t.name && b.kind == t.kind && b.addr == t.addr && b.requireTls == t.requireTls
-                    && t.maxStreams <= b.maxStreams
+                    && t.maxStreams <= b.maxStreams && (b.enabled || !t.enabled)
             }
         }
     }

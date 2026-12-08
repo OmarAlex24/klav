@@ -284,26 +284,50 @@ func runTool(_ tool: URL, _ arguments: [String], environment: [String: String]) 
                       errors: String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
+/// What a program printed on one stream, read on its own thread so a
+/// full pipe on the other never blocks it.
+private final class Drained: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func set(_ value: Data) { lock.lock(); data = value; lock.unlock() }
+    var value: Data { lock.lock(); defer { lock.unlock() }; return data }
+}
+
 /// `runTool` with `argv0` as the program's `argv[0]`, which `Process`
 /// always sets to the path: the bundle's `klav` is `klav-bridge` that way
 /// (ADR 0058 §5.1), as launchd starts it from `dev.klav.bridge.plist`.
 /// Only the three standard streams reach the program; its output stays in
-/// memory (`klav-bridge` never prints a secret).
-func runTool(_ tool: URL, argv0: String, _ arguments: [String], environment: [String: String]) throws -> ToolResult {
+/// memory (`klav-bridge` never prints a secret). Standard output and
+/// standard error are read at the same time, so a program that fills one
+/// pipe while the other is read never deadlocks, and a program still
+/// running after `timeout` seconds is killed and reported. Every
+/// `posix_spawn` call is checked: a failure throws, with nothing started.
+func runTool(_ tool: URL, argv0: String, _ arguments: [String], environment: [String: String],
+             timeout: TimeInterval = 60) throws -> ToolResult {
+    let name = tool.lastPathComponent
+    func check(_ code: Int32, _ call: String) throws {
+        guard code == 0 else {
+            throw SetupError.failed(String(localized: "Couldn’t start \(name): \(call) failed: \(String(cString: strerror(code)))"))
+        }
+    }
     var env = ProcessInfo.processInfo.environment
     for (key, value) in environment { env[key] = value }
     let out = Pipe(), err = Pipe()
     var actions: posix_spawn_file_actions_t?
-    posix_spawn_file_actions_init(&actions)
+    try check(posix_spawn_file_actions_init(&actions), "posix_spawn_file_actions_init")
     defer { posix_spawn_file_actions_destroy(&actions) }
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-    posix_spawn_file_actions_adddup2(&actions, out.fileHandleForWriting.fileDescriptor, 1)
-    posix_spawn_file_actions_adddup2(&actions, err.fileHandleForWriting.fileDescriptor, 2)
+    try check(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0),
+              "posix_spawn_file_actions_addopen")
+    try check(posix_spawn_file_actions_adddup2(&actions, out.fileHandleForWriting.fileDescriptor, 1),
+              "posix_spawn_file_actions_adddup2")
+    try check(posix_spawn_file_actions_adddup2(&actions, err.fileHandleForWriting.fileDescriptor, 2),
+              "posix_spawn_file_actions_adddup2")
     var attributes: posix_spawnattr_t?
-    posix_spawnattr_init(&attributes)
+    try check(posix_spawnattr_init(&attributes), "posix_spawnattr_init")
     defer { posix_spawnattr_destroy(&attributes) }
     // None of the app's own descriptors: only the three above.
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+    try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)), "posix_spawnattr_setflags")
     let argv: [UnsafeMutablePointer<CChar>?] = ([argv0] + arguments).map { strdup($0) } + [nil]
     let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
     defer {
@@ -316,18 +340,40 @@ func runTool(_ tool: URL, argv0: String, _ arguments: [String], environment: [St
     // end when it exits.
     try? out.fileHandleForWriting.close()
     try? err.fileHandleForWriting.close()
-    guard spawned == 0 else {
-        throw SetupError.failed(String(localized: "Couldn’t start \(tool.lastPathComponent): \(String(cString: strerror(spawned)))"))
-    }
-    let output = out.fileHandleForReading.readDataToEndOfFile()
-    let errors = err.fileHandleForReading.readDataToEndOfFile()
+    try check(spawned, "posix_spawn")
+    let output = Drained(), errors = Drained()
+    let reading = DispatchGroup()
+    let outHandle = out.fileHandleForReading, errHandle = err.fileHandleForReading
+    DispatchQueue.global(qos: .userInitiated).async(group: reading) { output.set(outHandle.readDataToEndOfFile()) }
+    DispatchQueue.global(qos: .userInitiated).async(group: reading) { errors.set(errHandle.readDataToEndOfFile()) }
+    // Wait for it, at most `timeout`; then kill it and reap it.
     var status: Int32 = 0
-    while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+    var timedOut = false
+    let deadline = Date().addingTimeInterval(timeout)
+    while true {
+        let reaped = waitpid(pid, &status, WNOHANG)
+        if reaped == pid { break }
+        if reaped == -1 && errno != EINTR {
+            throw SetupError.failed(String(localized: "Couldn’t wait for \(name): \(String(cString: strerror(errno)))"))
+        }
+        if Date() >= deadline {
+            timedOut = true
+            kill(pid, SIGKILL)
+            while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+            break
+        }
+        usleep(20_000)
+    }
+    // Its pipes close with it; a descendant holding them is not waited for.
+    _ = reading.wait(timeout: .now() + 5)
+    if timedOut {
+        throw SetupError.failed(String(localized: "\(name) didn’t finish within \(Int(timeout)) seconds and was stopped."))
+    }
     // WIFEXITED and WEXITSTATUS, macros Swift doesn't import: a signal is
     // 128 plus its number, as a shell says.
     let code = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-    return ToolResult(status: code, output: output,
-                      errors: String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    return ToolResult(status: code, output: output.value,
+                      errors: String(decoding: errors.value, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
 /// `proc_pidpath`: the executable of a process of this user.

@@ -38,11 +38,16 @@ enum BridgeListWords {
     /// credential behind it keeps its key.
     static let revokeMessage = String(localized: "It stops at once: Sentinel cuts it within 35 seconds and sandboxes reach none of its services. Credentials that went through it keep their keys, since the bridge never saw them. To share that machine’s services again, set up a new bridge.")
 
-    /// What revoking did.
+    /// What revoking did: the grant's failure, or why the grant was left
+    /// as it was on purpose (`grantNote`: it held only this bridge's
+    /// profiles, and an empty grant is never signed).
     static func revoked(_ report: BridgeRevokeInfo, name: String) -> String {
         let shown = AgentText.line(name, max: 40)
         if let error = report.grantError {
             return String(localized: "Revoked “\(shown)”. The proxy’s grant still lists it: \(error)")
+        }
+        if let note = report.grantNote {
+            return String(localized: "Revoked “\(shown)”. Sentinel cuts it within 35 seconds. \(note)")
         }
         return String(localized: "Revoked “\(shown)”. Sentinel cuts it within 35 seconds.")
     }
