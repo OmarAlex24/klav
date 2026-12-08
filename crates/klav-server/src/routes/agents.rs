@@ -377,13 +377,12 @@ async fn check_grant(
             "grant payload: wrong account or agent",
         ));
     }
-    // A grant with private bridges (`v: 7`, ADR 0058 §7) only while the
-    // account's `private_bridges` switch is on, which this server does not
-    // offer yet: refused, so an older device never meets one.
+    // A grant that uses private bridges (`v: 7`, ADR 0058 §7) only while
+    // the account's `private_bridges` switch is on: an older device can't
+    // read it, and the person turns the switch on only after updating every
+    // device.
     if payload.uses_bridges() {
-        return Err(ApiError::bad_request(
-            "grant payload: private bridges (version 7) need the account's private_bridges switch, which this server does not offer yet",
-        ));
+        crate::routes::account::require_private_bridges(&state.db().pool, auth.account_id).await?;
     }
     // A grant that uses the Postgres proxy (`v: 5`, ADR 0052 §10) only
     // while the account's `pg_guard` switch is on, whatever `proxy_tunnels`
@@ -460,6 +459,13 @@ async fn check_grant(
     }
     // Shared keys in v1 (82 bytes) or v2 (1170 bytes, ADR 0057 layer 07).
     let mut v2_keys = false;
+    // The private bridges a `v: 7` grant names (ADR 0058 §2.1): active
+    // agents of this account, each with the identity it registered, the one
+    // the person approved. The proxy checks every attach with the grant's
+    // copy, never the server's, so the two must be the same key.
+    for bridge in &payload.bridges {
+        check_bridge(state, auth.account_id, bridge).await?;
+    }
     // An item in the trash may stay in a grant: a grant re-issued after a
     // new item key keeps every item it had (ADR 0036 §18), and a trashed
     // item is not reachable through `access` anyway. Purged items, and
@@ -549,6 +555,46 @@ async fn check_grant(
     )
     .map_err(|_| ApiError::bad_request("grant signature does not verify"))?;
     Ok(payload)
+}
+
+/// A private bridge of a grant `v: 7` (ADR 0058 §2.1): an active agent of
+/// `account` whose registered identity is the grant's, byte for byte
+/// (`400` otherwise). A revoked or denied bridge leaves the grant: the
+/// person's client drops it before reissuing.
+async fn check_bridge(
+    state: &AppState,
+    account: AccountId,
+    bridge: &klav_proto::agent::BridgeGrant,
+) -> ApiResult<()> {
+    let id = bridge.agent_id;
+    let row = sqlx::query(
+        "SELECT public_identity, status, expires_at FROM agents WHERE id = $1 AND account_id = $2",
+    )
+    .bind(id.to_string())
+    .bind(account.to_string())
+    .fetch_optional(&state.db().pool)
+    .await?
+    .ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "grant: bridge {id} is not an agent of this account"
+        ))
+    })?;
+    let status = effective_status(
+        &row.try_get::<String, _>("status")?,
+        row.try_get("expires_at")?,
+        now_ms(),
+    )?;
+    if status != AgentStatus::Active {
+        return Err(ApiError::bad_request(format!(
+            "grant: bridge {id} is not an active agent of this account (approve it first, or leave it out)"
+        )));
+    }
+    if row.try_get::<Vec<u8>, _>("public_identity")? != bridge.public_identity.as_bytes() {
+        return Err(ApiError::bad_request(format!(
+            "grant: bridge {id}'s public identity is not the one it registered"
+        )));
+    }
+    Ok(())
 }
 
 /// Approves a pending agent, or replaces the grant of an active one.
@@ -852,6 +898,12 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         crate::routes::account::sandbox_secret_requests_since(&state.db().pool, auth.account_id)
             .await?
             .map(|_| true);
+    // Private bridges (ADR 0058 §7): said only while the switch is on, as
+    // `mcp_gateway`.
+    let private_bridges =
+        crate::routes::account::private_bridges_since(&state.db().pool, auth.account_id)
+            .await?
+            .map(|_| true);
     // Klav Cloud's hosted proxy (ADR 0051 §3.5): said only to the agents it
     // registered, so every other agent's answer stays byte for byte.
     let hosted: i64 = sqlx::query_scalar("SELECT hosted FROM agents WHERE id = $1")
@@ -909,6 +961,7 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         proxy_tunnels,
         pg_guard,
         sandbox_secret_requests,
+        private_bridges,
         hosted_proxy,
         formats,
     }))

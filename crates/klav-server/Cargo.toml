@@ -42,6 +42,9 @@ rustls.workspace = true
 bytes = "1"
 futures-util = { version = "0.3", default-features = false }
 klav-core = { workspace = true, features = ["insecure-test-kdf"] }
+# `klav log verify`'s own code checks every chain the tests leave
+# (tests/private_bridges.rs): the server never logs what it refuses.
+klav-client.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }

@@ -45,12 +45,14 @@ SQL, rutas de archivos, trazas):
 | 403 | `not_issuer` | El emisor que nombra el proxy de credenciales no está en su grant, o ya no es un agente activo cuyo grant nombra a ese proxy (§8.8) |
 | 403 | `profile_not_allowed` | El sandbox pide un perfil que su emisor no tiene (§8.8) |
 | 403 | `sandbox_revoked` | El sandbox está revocado o vencido, o su emisor ya no lo es; también al registrar su fin por segunda vez (§8.8) |
+| 403 | `bridge_revoked` | El puente privado que nombra el proxy (o por el que va el perfil de la llamada) está revocado o denegado, o ya no es un agente de la cuenta (§8.18). El proxy le responde al puente `403 klav_bridge_revoked`, y el puente deja de reintentar |
 | 403 | `invite_invalid` | Servidor en modo `invite`: el código no sirve para ese correo ahora (no existe, está revocado, venció, se agotó o está ligado a otro correo). Una sola respuesta para todos los motivos, que nunca dice si el correo tiene cuenta (§2.2, ADR [0048](decisiones/0048-invite-beta-and-distribution.md) §1.3) |
 | 403 | `quota_exceeded` | La escritura pasaría a la cuenta por encima de una cuota (adjuntos, datos de la bóveda, elementos o bóvedas); el mensaje dice cuál, cuánto se usa y el máximo (§7, ADR 0048 §3.2). No es `413`: aquí `413` es un cuerpo demasiado grande |
 | 400 | `mcp_gateway_off` | La petición trae `claims.mcp_tool`, `claims.mcp_args` o `local_client` y el interruptor `mcp_gateway` de la cuenta está apagado (§8.13, ADR [0049](decisiones/0049-mcp-gateway.md) §9). Solo lo recibe un agente nuevo: uno anterior no manda esos campos |
 | 400 | `proxy_tunnels_off` | La petición trae `claims.upgrade` (el *handshake* de un túnel WebSocket), o el grant que se sube usa túneles (`v: 5`), y el interruptor `proxy_tunnels` de la cuenta está apagado (§8.16, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
 | 400 | `pg_guard_off` | La petición trae una afirmación `claims.pg_*` (el proxy de Postgres), o el grant que se sube tiene un perfil de Postgres o una regla con `sql_classes`, y el interruptor `pg_guard` de la cuenta está apagado (§8.17, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
 | 400 | `sandbox_secret_requests_off` | La petición es una solicitud de secreto con `sandbox` (un proxy a nombre de uno de sus sandboxes), una decisión con `attach_sandbox`, o el grant que se sube es `v: 6` (un emisor con `secret_requests`), y el interruptor `sandbox_secret_requests` de la cuenta está apagado (§8.12, ADR [0053](decisiones/0053-sandbox-mcp.md) §9). Solo lo recibe un cliente, proxy o agente nuevo |
+| 400 | `private_bridges_off` | El grant que se sube es `v: 7`, la petición es un acceso sin `item_id`, trae `claims.bridge_id` o `claims.bridge_target`, o es un informe de un puente (`POST /v1/agent/bridge/attached` o `/conflict`), y el interruptor `private_bridges` de la cuenta está apagado (§8.18, ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) §7). Solo lo recibe un cliente o proxy nuevo |
 | 404 | `not_found` | No existe **o no eres miembro** (no se distingue a propósito) |
 | 404 | `sandbox_not_found` | Las rutas de §8.8 no conocen ese sandbox: este proxy nunca registró su `sandbox.issued`. Solo este código le dice al proxy que puede olvidar el fin pendiente de un sandbox; el `not_found` genérico de una ruta que el servidor no tiene no dice nada de él. Los servidores anteriores responden `not_found` |
 | 409 | `conflict` | Versión vieja, ID repetido, estado incompatible (p. ej. editar algo en la papelera) |
@@ -2065,6 +2067,40 @@ La parte 2 del [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-gua
 
 **La bitácora.** El evento `agent.access` de una sesión o de una sentencia guarda el cuerpo firmado con sus afirmaciones; `klav log verify` las acepta solo en la gramática de arriba, y da por manipulado un cuerpo o una aprobación con afirmaciones `pg_*` fuera de ella, en una ruta que no es `access`, o una aprobación con permiso por un tiempo sobre `admin` o `unknown`.
 
+### 8.18 Puentes privados (ADR 0058, capa 3)
+
+El [ADR 0058](decisiones/0058-private-bridge-and-long-streaming.md) añade el grant `v: 7` (los `bridges` del proxy, los perfiles de puente y los `auth_none`, especificación §13.4), las afirmaciones `claims.bridge_id` y `claims.bridge_target`, y dos informes del proxy sobre sus puentes (§13.19). El servidor conoce todo eso desde la capa 3; el proxy los sirve desde la capa 5 y `klav-bridge` llega con la capa 6. El puente nunca habla con el servidor: el proxy verifica su `attach` y lo reenvía firmado.
+
+**El interruptor de la cuenta.** El grant `v: 7`, los accesos sin elemento y los informes de los puentes rompen el lector de grants y el `klav log verify` de un dispositivo anterior, así que van detrás de un interruptor por cuenta, `private_bridges`, apagado por defecto en toda cuenta, vieja o nueva (migración `0033_private_bridges.sql`):
+
+| Método y ruta | Quién | Respuesta |
+|---|---|---|
+| `GET /v1/account/private-bridges` | la persona (sesión) | `{ private_bridges, since? }`; un servidor anterior responde `404` |
+| `POST /v1/account/private-bridges` | la persona (sesión) | Lo enciende y responde como el `GET`. Repetirlo conserva el primer `since`. No hay ruta para apagarlo, y encenderlo no deja evento en la bitácora. La app y la CLI piden antes «actualiza todos los dispositivos» (`--every-device-is-updated`) |
+
+- **Apagado:** el servidor rechaza con `400 private_bridges_off`, antes de guardar, evaluar o registrar nada, un `POST /v1/agents/{id}/grant` `v: 7`, todo `POST /v1/agent/access` sin `item_id` o con `claims.bridge_*` (con cualquier permiso; también en las demás rutas del agente que llevan `claims`), y los dos informes de abajo. Toda otra respuesta es la de antes byte a byte: `GET /v1/agent/me` no trae `private_bridges`, y ningún evento trae `bridge_id` ni `bridge_target`.
+- **Encendido:** `GET /v1/agent/me` trae `private_bridges: true`, y el servidor acepta lo de abajo.
+
+**El grant `v: 7`.** Además de las reglas del formato (§13.4), cada puente de `bridges` tiene que ser un agente **activo** de la cuenta, con la identidad pública que registró, byte a byte (`400` si no): el proxy verifica cada `attach` con la copia del grant, nunca con la del servidor. Un puente revocado o denegado sale del grant; un puente pendiente se aprueba antes (cómo, sin llaves de bóveda, lo decide la capa 7).
+
+**Los informes del proxy**, firmados por el proxy como toda petición de agente (§8.2) y registrados con su cuerpo:
+
+| Método y ruta | Cuerpo | Respuesta | Evento |
+|---|---|---|---|
+| `POST /v1/agent/bridge/attached` | `{ attach, channel_name, channel_key_sha256 }` (el `attach` del puente tal cual, §13.19) | `204` | `bridge.connected` |
+| `POST /v1/agent/bridge/conflict` | `{ bridge_agent_id, live_instance_id, new_instance_id }` | `204` | `bridge.conflict` |
+
+- **`attached`**, todo bajo el bloqueo de la cuenta: un cuerpo que no es un objeto JSON o no sigue su formato es `400`; un `at_ms` a más de 5 min del reloj del servidor, `400`; el proxy tiene que seguir activo y sin pausa, y la cuenta sin borrado pedido; el puente tiene que estar en los `bridges` del grant vigente del proxy (`403`), ser un agente activo de la cuenta (`403 bridge_revoked`) y no estar en pausa, solo o con todos (`403 agents_paused`); la firma del puente tiene que verificar con la identidad del grant, para esta cuenta y este proxy (`403`), y cada destino del `attach` tiene que estar en los del grant para ese puente (`403`). El *nonce* del `attach` es de un solo uso por puente (tabla `bridge_attach_nonces`, guardado 10 min y purgado después): uno repetido es `409`, así que ni el proxy puede registrar dos veces el mismo `attach`. El evento lleva `agent_id` (el proxy), `bridge_id` y la petición firmada con el cuerpo, que trae la firma del puente: `klav log verify` comprueba las dos.
+- **`conflict`**: dos instancias distintas (`400` si no), de un puente del grant del proxy y de la cuenta (`403` si no). Se registra aunque el puente esté en pausa o revocado (es un aviso), y manda a los teléfonos de la persona una notificación `bridge` con el ID del puente y nada más: ni la etiqueta, ni los destinos, ni direcciones.
+
+**Las llamadas por un puente** (`POST /v1/agent/access`, solo `proxy`):
+
+- **Con elemento**, por un perfil cuyo `bridge` (o transporte `PgTransport::Bridge`) nombra un destino de un puente: la petición no lleva `claims.bridge_*` (un elemento con ellas es `400`) y se juzga por su elemento, como siempre. Antes de evaluar nada, el servidor exige que el puente del perfil siga activo (`403 bridge_revoked`) y sin pausa (`403 agents_paused`), y lo comprueba otra vez bajo el bloqueo de la cuenta al registrar una llamada permitida. El evento no cambia.
+- **Sin elemento** (perfil `auth_none`): `claims.bridge_id` y `claims.bridge_target` juntos, con el host, el método y la ruta, y sin etiquetas, MCP, *upgrade*, Postgres, `approval_id`, `task_id`, adjuntos, `items` ni `local_client` (`400` si no). El grant tiene que tener ese puente, ese destino entre los suyos y un perfil `auth_none` para él (`404` si no, como un elemento que el grant no tiene), y el puente tiene que estar activo y sin pausa, como arriba. La política se evalúa sin elemento, bóveda ni proyecto y con `Request::bridge_target`: solo `allow` o `deny`, nunca `ask` ni una aprobación. Se registra `agent.access` con `item_id`, `vault_id` y `project_id` vacíos, `bridge_id`, `bridge_target`, el resultado y la petición firmada. Permitida responde `200 {}` (sin `item`); denegada, `403`.
+- La regla con `bridge_targets` nunca deja pasar una llamada con elemento, aunque nombre su host y su ruta; la llamada se registra como denegada.
+
+**La bitácora** (§9, especificación §13.7): `bridge.connected` y `bridge.conflict` llevan `agent_id` (el proxy) y `bridge_id`, y nada de elemento, permiso, razón, host ni resultado. `klav log verify` exige que el puente esté en los `bridges` del último grant del proxy que avaló la firma de la cuenta; en `bridge.connected`, además, la firma del puente con la identidad de ese grant, un `at_ms` a no más de 5 min del evento, destinos del grant y un *nonce* que ningún `attach` anterior de ese puente usó. Un `agent.access` sin elemento solo vale como la llamada de arriba, y su `bridge_id` y `bridge_target` tienen que ser los firmados. `bridge_id` o `bridge_target` en cualquier otra acción es manipulación. Un `klav log verify` anterior falla ante el primero de estos eventos, como advierte la hoja del interruptor.
+
 ## 9. Bitácora
 
 Cada cuenta tiene una cadena de eventos con hash (especificación §13.7). El
@@ -2089,8 +2125,11 @@ registrado.
     `item.restored`, `item.purged`, `project.rotated`, `passkey.used`,
     `agents.paused`, `agents.resumed`, `sandbox.issued`, `sandbox.claimed`,
     `sandbox.revoked`, `sandbox.revoke_requested`, `sandbox.store_reset`,
-    `secret_request.created`, `secret_request.decided` o `device.linked`;
+    `secret_request.created`, `secret_request.decided`, `device.linked`,
+    `bridge.connected` o `bridge.conflict`;
   - `vault_id?`, `project_id?`, `item_id?`, `permission?`;
+  - `bridge_id?` y `bridge_target?` (solo en los informes de un puente y en
+    el `agent.access` sin elemento de un perfil `auth_none`, §8.18);
   - `outcome?`: `allow`, `ask` o `deny` (la política), o `approve`/`deny`
     (una decisión);
   - `reason?` y `domain?` (lo que declaró el agente), `method?` y `path?`

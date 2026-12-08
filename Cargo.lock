@@ -2203,6 +2203,7 @@ dependencies = [
  "bytes",
  "data-encoding",
  "futures-util",
+ "klav-client",
  "klav-core",
  "klav-proto",
  "reqwest",

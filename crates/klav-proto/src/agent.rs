@@ -2281,6 +2281,12 @@ pub struct AgentMe {
     /// stays what it was. Older servers never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_secret_requests: Option<bool>,
+    /// `true` while the account's `private_bridges` switch is on (ADR 0058
+    /// §7): the server takes grants `v: 7`, calls without an item and the
+    /// bridge reports. Absent while it is off, so the answer stays what it
+    /// was. Older servers never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_bridges: Option<bool>,
     /// Only for an agent Klav Cloud's hosted proxy registered (ADR 0051
     /// §3.5): whether the account is still entitled to it. Absent for
     /// every other agent, so their answer stays what it was. Older servers
@@ -2963,6 +2969,19 @@ pub struct SandboxSecretRequestsSwitch {
     pub since: Option<i64>,
 }
 
+/// `GET /v1/account/private-bridges` and `POST /v1/account/private-bridges`
+/// (ADR 0058 §7): the account's switch for private bridges (grants `v: 7`,
+/// calls without an item, `claims.bridge_*` and the bridge reports). `POST`
+/// turns it on, and nothing turns it off. An older server answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateBridgesSwitch {
+    /// Whether the switch is on.
+    pub private_bridges: bool,
+    /// When it was turned on (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
 /// The blob kind a pending approval waits for before the person's devices
 /// see it, from its claims (ADR 0052 §9.6, the generic form of ADR 0041
 /// §5.3): `0x29` (a sealed Postgres statement) for one statement's access,
@@ -3408,12 +3427,14 @@ mod tests {
             proxy_tunnels: None,
             pg_guard: None,
             sandbox_secret_requests: None,
+            private_bridges: None,
             hosted_proxy: None,
             formats: None,
         };
         let json = serde_json::to_string(&me).expect("json");
         assert!(!json.contains("sandbox_secret_requests"));
         assert!(!json.contains("formats"));
+        assert!(!json.contains("private_bridges"));
         let on = AgentMe {
             sandbox_secret_requests: Some(true),
             ..me

@@ -14829,6 +14829,42 @@
         }
       }
     },
+    "PUSH_BRIDGE_CONFLICT_BODY": {
+      "comment": "Private bridge conflict push (ADR 0058 §2.3)",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav disconnected both. Open Klav to check the bridge, and revoke it if you don’t recognize it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav desconectó las dos. Abre Klav para revisar el puente y revócalo si no lo reconoces."
+          }
+        }
+      }
+    },
+    "PUSH_BRIDGE_CONFLICT_TITLE": {
+      "comment": "Private bridge conflict push (ADR 0058 §2.3): the server sends only this key",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Two copies of a bridge tried to connect"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dos copias de un puente intentaron conectarse"
+          }
+        }
+      }
+    },
     "PUSH_DEVICE_BODY": {
       "comment": "Device added with a QR code push (ADR 0029 §7): the server sends only this key",
       "extractionState": "manual",

@@ -54,6 +54,13 @@ const TASK_PUSHES_PER_HOUR: usize = 30;
 const SECRET_REQUEST_PUSHES_PER_HOUR: usize = 30;
 /// At most this many new-device pushes per account and hour (ADR 0029 §7).
 const DEVICE_PUSHES_PER_HOUR: usize = 10;
+/// At most this many bridge-conflict pushes per account and hour (ADR 0058
+/// §2.3): the proxy closes both instances on each conflict, so a clone
+/// that keeps reconnecting must not flood the person's phones.
+const BRIDGE_PUSHES_PER_HOUR: usize = 10;
+/// A bridge conflict is worth seeing for an hour: after that, the bridge's
+/// state in the app says more than an old notice.
+const BRIDGE_PUSH_TTL_SECS: i64 = 60 * 60;
 /// At most this many pushes of each account-deletion kind per account and
 /// hour (asking is already limited to 3 a week; canceling is not).
 const ACCOUNT_PUSHES_PER_HOUR: usize = 10;
@@ -76,6 +83,10 @@ pub(crate) enum PushKind {
     /// A device was added with a QR code (ADR 0029 §7; the ID is the new
     /// device's).
     Device,
+    /// Two live instances of one private bridge attached to the credential
+    /// proxy, which closed both (ADR 0058 §2.3; the ID is the bridge
+    /// agent's). Never a target name, an address or a host.
+    BridgeConflict,
     /// The person asked to delete the account (ADR 0037 §5.4; no ID).
     AccountDeletion,
     /// The deletion was canceled (no ID).
@@ -93,6 +104,7 @@ impl PushKind {
             Self::Task => "task",
             Self::SecretRequest => "secret_request",
             Self::Device => "device",
+            Self::BridgeConflict => "bridge",
             Self::AccountDeletion | Self::AccountCanceled | Self::AccountDeleted => "account",
         }
     }
@@ -113,6 +125,7 @@ impl PushKind {
             Self::Task => TASK_PUSHES_PER_HOUR,
             Self::SecretRequest => SECRET_REQUEST_PUSHES_PER_HOUR,
             Self::Device => DEVICE_PUSHES_PER_HOUR,
+            Self::BridgeConflict => BRIDGE_PUSHES_PER_HOUR,
             Self::AccountDeletion | Self::AccountCanceled | Self::AccountDeleted => {
                 ACCOUNT_PUSHES_PER_HOUR
             }
@@ -126,6 +139,7 @@ impl PushKind {
             Self::Task => ("PUSH_TASK_TITLE", "PUSH_TASK_BODY"),
             Self::SecretRequest => ("PUSH_SECRET_REQUEST_TITLE", "PUSH_SECRET_REQUEST_BODY"),
             Self::Device => ("PUSH_DEVICE_TITLE", "PUSH_DEVICE_BODY"),
+            Self::BridgeConflict => ("PUSH_BRIDGE_CONFLICT_TITLE", "PUSH_BRIDGE_CONFLICT_BODY"),
             Self::AccountDeletion => ("PUSH_ACCOUNT_DELETION_TITLE", "PUSH_ACCOUNT_DELETION_BODY"),
             Self::AccountCanceled => ("PUSH_ACCOUNT_CANCELED_TITLE", "PUSH_ACCOUNT_CANCELED_BODY"),
             Self::AccountDeleted => ("PUSH_ACCOUNT_DELETED_TITLE", "PUSH_ACCOUNT_DELETED_BODY"),
@@ -507,6 +521,7 @@ async fn send_one(
                     PushKind::SecretRequest => SECRET_REQUEST_TTL_MS / 1000,
                     PushKind::Device => PENDING_TTL_MS / 1000,
                     PushKind::Agent => PENDING_TTL_MS / 1000,
+                    PushKind::BridgeConflict => BRIDGE_PUSH_TTL_SECS,
                     PushKind::AccountDeletion
                     | PushKind::AccountCanceled
                     | PushKind::AccountDeleted => ACCOUNT_PUSH_TTL_SECS,
@@ -586,6 +601,22 @@ mod tests {
         assert_eq!(sr["aps"]["alert"]["loc-key"], "PUSH_SECRET_REQUEST_BODY");
         assert!(sr["aps"]["alert"].get("body").is_none());
         assert!(sr["aps"]["alert"].get("title").is_none());
+        // ADR 0058 §2.3: the bridge's ID only, never a target or address.
+        let bridge = payload(PushKind::BridgeConflict, "0196-bridge");
+        assert_eq!(
+            bridge["klav"],
+            json!({ "type": "bridge", "id": "0196-bridge" })
+        );
+        assert_eq!(bridge["aps"]["thread-id"], "bridge");
+        assert_eq!(
+            bridge["aps"]["alert"]["title-loc-key"],
+            "PUSH_BRIDGE_CONFLICT_TITLE"
+        );
+        assert_eq!(
+            bridge["aps"]["alert"]["loc-key"],
+            "PUSH_BRIDGE_CONFLICT_BODY"
+        );
+        assert!(bridge["aps"]["alert"].get("body").is_none());
         for (kind, title, body) in [
             (
                 PushKind::AccountDeletion,
@@ -633,6 +664,7 @@ mod tests {
             PushKind::Approval,
             PushKind::Task,
             PushKind::SecretRequest,
+            PushKind::BridgeConflict,
             PushKind::AccountDeletion,
             PushKind::AccountCanceled,
             PushKind::AccountDeleted,

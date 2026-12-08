@@ -22,7 +22,7 @@ use klav_core::crypto::{opaque, v2};
 use klav_core::ids::AccountId;
 use klav_proto::Blob;
 use klav_proto::agent::{
-    HostedProxyStatus, McpGatewaySwitch, PgGuardSwitch, ProxyTunnelsSwitch,
+    HostedProxyStatus, McpGatewaySwitch, PgGuardSwitch, PrivateBridgesSwitch, ProxyTunnelsSwitch,
     SandboxSecretRequestsSwitch,
 };
 use klav_proto::auth::{
@@ -60,6 +60,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/v1/account/sandbox-secret-requests",
             get(sandbox_secret_requests).post(sandbox_secret_requests_on),
+        )
+        .route(
+            "/v1/account/private-bridges",
+            get(private_bridges).post(private_bridges_on),
         )
         .route("/v1/account/hosted-proxy", get(hosted_proxy))
 }
@@ -283,6 +287,73 @@ async fn sandbox_secret_requests_on(
     let since = sandbox_secret_requests_since(pool, auth.account_id).await?;
     Ok(Json(SandboxSecretRequestsSwitch {
         sandbox_secret_requests: since.is_some(),
+        since,
+    }))
+}
+
+/// When the account's `private_bridges` switch was turned on (Unix ms), or
+/// `None` while it is off (ADR 0058 §7).
+pub(crate) async fn private_bridges_since<'e, E>(
+    db: E,
+    account: AccountId,
+) -> ApiResult<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let since: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT private_bridges_at FROM accounts WHERE id = $1")
+            .bind(account.to_string())
+            .fetch_optional(db)
+            .await?;
+    Ok(since.flatten())
+}
+
+/// `400 private_bridges_off` unless the account's `private_bridges` switch
+/// is on (ADR 0058 §7).
+pub(crate) async fn require_private_bridges<'e, E>(db: E, account: AccountId) -> ApiResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    match private_bridges_since(db, account).await? {
+        Some(_) => Ok(()),
+        None => Err(ApiError::private_bridges_off()),
+    }
+}
+
+/// `GET /v1/account/private-bridges`: the switch, for the person's sheet.
+/// An older server answers `404`, and the sheet says it can't do this yet.
+async fn private_bridges(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<PrivateBridgesSwitch>> {
+    let since = private_bridges_since(&state.db().pool, auth.account_id).await?;
+    Ok(Json(PrivateBridgesSwitch {
+        private_bridges: since.is_some(),
+        since,
+    }))
+}
+
+/// `POST /v1/account/private-bridges`: turns the switch on (ADR 0058 §7),
+/// only in the person's session, after the sheet's "update every device
+/// first" (`--every-device-is-updated`), as `sandbox_secret_requests` and
+/// `pg_guard`. Nothing turns it off: the grants signed and the events
+/// logged with it stay as they were. Turning it on again keeps its first
+/// time. It writes no audit event.
+async fn private_bridges_on(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<PrivateBridgesSwitch>> {
+    let pool = &state.db().pool;
+    sqlx::query(
+        "UPDATE accounts SET private_bridges_at = $1 WHERE id = $2 AND private_bridges_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(auth.account_id.to_string())
+    .execute(pool)
+    .await?;
+    let since = private_bridges_since(pool, auth.account_id).await?;
+    Ok(Json(PrivateBridgesSwitch {
+        private_bridges: since.is_some(),
         since,
     }))
 }

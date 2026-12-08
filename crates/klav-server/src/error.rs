@@ -121,6 +121,29 @@ impl ApiError {
         )
     }
 
+    /// `400 private_bridges_off` (ADR 0058 §7): a grant `v: 7`, an access
+    /// without an item, a `claims.bridge_*` claim or a bridge report while
+    /// the account's `private_bridges` switch is off: an older device's
+    /// grant reader and `klav log verify` reject those bytes.
+    pub(crate) fn private_bridges_off() -> Self {
+        Self::Coded(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::PrivateBridgesOff,
+            "private bridges are off for this account (grants v: 7, calls without an item, claims.bridge_* and bridge reports): the person turns the private_bridges switch on once every device runs a Klav that knows them".into(),
+        )
+    }
+
+    /// `403 bridge_revoked` (ADR 0058 §2.3, §2.5): the private bridge is
+    /// revoked, denied or gone. The proxy answers the bridge
+    /// `403 klav_bridge_revoked`, which stops its retries for good.
+    pub(crate) fn bridge_revoked() -> Self {
+        Self::Coded(
+            StatusCode::FORBIDDEN,
+            ErrorCode::BridgeRevoked,
+            "this private bridge is no longer an active agent of the account".into(),
+        )
+    }
+
     /// `403 forbidden` to a hosted registration (ADR 0051 §8): one answer
     /// for every reason (no service key configured, a signature that
     /// doesn't verify, an unknown e-mail, another account, a deletion
