@@ -3,24 +3,30 @@ import AppKit
 /// When the app tells `klavd` the person is using it (`activity`, which
 /// puts off its idle lock, T31; docs/klavd.md §2): only after the person's
 /// own input, while Klav is unlocked and the app is in front, and at most
-/// once every `interval`. Nothing here runs on a timer: the status poll and
-/// the vault's reads never come here.
+/// once every `interval(idleLockSecs:)`. Nothing here runs on a timer: the
+/// status poll and the vault's reads never come here.
 struct ActivityThrottle {
-    /// At most one `activity` a minute.
+    /// At most one `activity` a minute, and one a minute while the idle
+    /// lock isn't known.
     static let minute: TimeInterval = 60
+    /// The shortest gap between two, whatever the idle lock.
+    static let shortest: TimeInterval = 5
 
-    let interval: TimeInterval
-    private(set) var sentAt: Date?
-
-    init(interval: TimeInterval = ActivityThrottle.minute) {
-        self.interval = interval
+    /// How often for an idle lock of `idleLockSecs` (`status`; 0 while
+    /// `klavd` isn't running): a third of it, so a short `--idle-lock`
+    /// doesn't lock a person who keeps typing, between 5 s and a minute.
+    static func interval(idleLockSecs: UInt64) -> TimeInterval {
+        guard idleLockSecs > 0 else { return minute }
+        return min(minute, max(shortest, TimeInterval(idleLockSecs / 3)))
     }
 
-    /// Whether this input sends one now. When it does, the next waits
-    /// `interval`; input that sends nothing moves nothing.
-    mutating func shouldSend(at now: Date, unlocked: Bool, appActive: Bool) -> Bool {
+    private(set) var sentAt: Date?
+
+    /// Whether this input sends one now. When it does, the next waits the
+    /// interval for `idleLockSecs`; input that sends nothing moves nothing.
+    mutating func shouldSend(at now: Date, unlocked: Bool, appActive: Bool, idleLockSecs: UInt64) -> Bool {
         guard unlocked, appActive else { return false }
-        if let sentAt, now.timeIntervalSince(sentAt) < interval { return false }
+        if let sentAt, now.timeIntervalSince(sentAt) < Self.interval(idleLockSecs: idleLockSecs) { return false }
         sentAt = now
         return true
     }
@@ -37,6 +43,10 @@ enum ActivityMonitor {
     /// the key window (the menu bar's panel can be key without activating
     /// the app). A scroll over a window of the app in the background is not.
     static func inFront(_ event: NSEvent) -> Bool {
-        NSApp.isActive || event.window?.isKeyWindow == true
+        inFront(appActive: NSApp.isActive, windowIsKey: event.window?.isKeyWindow == true)
+    }
+
+    static func inFront(appActive: Bool, windowIsKey: Bool) -> Bool {
+        appActive || windowIsKey
     }
 }

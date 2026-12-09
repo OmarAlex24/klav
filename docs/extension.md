@@ -214,22 +214,44 @@ with `activity`, which counts as use and does nothing else:
   listeners that already tell the person's own submits. Only events the
   browser marks `isTrusted` count: a page's own script can't make them.
   Each page tells the *background* (an `activity` message) at most once
-  every 10 s (`shared/activity.ts`).
+  every 5 s (`shared/activity.ts`). Of the extension's own pages, only the
+  *popup* may send it: the *background* refuses it from the frames it
+  draws inside web pages and from the import tab.
 - **What the *background* sends** (`background/activity.ts`): one
-  `activity` a minute at most, for every page and the *popup* together,
-  and only while it knows `klavd` is unlocked: from the last `status`,
-  `unlock`, `lock` or `activity` answer it saw, whoever asked, or, when it
-  doesn't know (just started, or the port closed), from a `status` of its
-  own, one a minute at most too. A `locked` answer stops it until `klavd`
-  says it is unlocked again.
+  `activity` for every page and the *popup* together, at most once every
+  third of `klavd`'s idle lock (`idle_lock_secs`, from the last `status`
+  or `unlock` it saw), between 5 s and a minute, and once a minute while it
+  doesn't know it: a 30 s `--idle-lock` gets one every 10 s, a 60 s one
+  every 20 s, the default 15 minutes one a minute. Only while it knows
+  `klavd` is unlocked: from the last `status`, `unlock`, `lock` or
+  `activity` answer it saw, whoever asked, or, when it doesn't know (just
+  started, or the port closed), from a `status` of its own, no more often
+  than it would send `activity`. A `locked` answer stops it until `klavd`
+  says it is unlocked again. What it learns from other answers comes
+  through `NativeBridge.onState`, which hands observers only whether
+  `klavd` is unlocked and its idle lock, and only from `status`, `unlock`,
+  `lock` and `activity` (and `locked` errors): never an answer's values.
 - **What never counts:** nothing runs on a timer. A tab nobody touches, a
   page that reloads itself or a video that plays sends nothing. No new
   permission was needed (§9).
 
-A page whose process is compromised can send the *content script*'s
-`activity` message without the person and keep an unlocked `klavd` from
-locking while it stays open; it can't unlock it or get anything else
-(residual risk 146). Sleep and the screen lock still lock at once.
+`activity` opens no presence window and doesn't move a timed one, but a
+window that lasts until Klav locks (the presence gate's "While unlocked"
+and the passkey verification's "While Klav is unlocked") stays open as
+long as the lock is put off, as with any other use.
+
+Two things keep an unlocked `klavd` from locking without the person
+there; neither can unlock it or get anything else (residual risk 147):
+
+- **Browser automation.** An agent that drives the browser through CDP
+  or WebDriver (Playwright, Puppeteer, Selenium, an automation
+  extension's debugger) makes input the browser marks `isTrusted`, so an
+  unattended browser agent keeps `klavd` open while it works. Whoever
+  drives the browser already sees what it shows (T102).
+- **A compromised page process** can send the *content script*'s
+  `activity` message without the person, while it stays open.
+
+Sleep and the screen lock still lock at once.
 
 ## 4. Site matching (anti-*phishing*)
 
@@ -876,7 +898,7 @@ Klav's button in the browser's toolbar opens the *popup*:
     from `list` and `view` without `reveal`), and the title follows the
     number ("BBVA Visa •••• 4242") until the person types one: overview
     metadata that agents with `list` see, accepted in the threat model
-    (risk 146).
+    (risk 147).
   - **Code:** paste the setup key or the `otpauth://` link.
     `totpCheck` from `klav-wasm` reads it with `klav-core`'s `Totp::from_field_value`,
     the same as `klavd` when creating, and only returns what the key
@@ -1380,8 +1402,11 @@ policy in [privacidad.md](privacidad.md).
   script* and the *background* with a fake `chrome`: visible fields,
   the person's submits, fills bound to the document, covered frames,
   operations per page and saving per tab and site. The idle lock's
-  `activity` (`activity.test.ts`): at most one a minute, none while
-  locked, none without a trusted event.
+  `activity` (`activity.test.ts`, `popup.test.ts`): at most one every
+  third of the idle lock, so ten minutes of typing keep a 30 s and a 60 s
+  idle lock open, none while locked, none without a trusted event, only
+  from the *popup* among the extension's pages, and `NativeBridge`'s
+  observers never see a value (`native.test.ts`).
 - **Rust** (`cargo test --workspace`): the native *host* (message framing,
   allowed IDs, list of operations) and `klavd`'s event channel
   with a simulated extension.

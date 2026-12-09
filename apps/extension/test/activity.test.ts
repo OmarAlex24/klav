@@ -1,8 +1,9 @@
 // klavd's idle lock and the person's own input (T31): the background sends
-// `activity` at most once a minute, only while it knows klavd is unlocked,
-// and only after a page or the popup reported a trusted event.
+// `activity` at most once every third of the idle lock (a minute at most),
+// only while it knows klavd is unlocked, and only after a page or the
+// popup reported a trusted event.
 import { describe, expect, it } from "vitest";
-import { ACTIVITY_MS, ActivityHeartbeat } from "../src/background/activity";
+import { ACTIVITY_MS, ActivityHeartbeat, activityEvery } from "../src/background/activity";
 import { inputReporter, REPORT_MS } from "../src/shared/activity";
 import { DaemonError, type Request } from "../src/shared/protocol";
 
@@ -77,23 +78,30 @@ describe("the activity heartbeat", () => {
 
   it("learns from what klavd tells anyone: an unlock lets it send at once, a lock stops it", async () => {
     const { heartbeat, ops, klavd, clock } = setUp(false);
-    heartbeat.observe("status", { ok: { unlocked: false } });
+    heartbeat.observe({ unlocked: false });
     await heartbeat.interaction();
     expect(ops, "klavd just said it is locked").toEqual([]);
     klavd.open = true;
-    heartbeat.observe("unlock", { ok: { unlocked: true } });
+    heartbeat.observe({ unlocked: true, idleLockSecs: 900 });
     await heartbeat.interaction();
     expect(ops).toEqual(["activity"]);
     clock.now += ACTIVITY_MS;
     klavd.open = false;
-    heartbeat.observe("lock", { ok: { unlocked: false } });
+    heartbeat.observe({ unlocked: false });
     await heartbeat.interaction();
     expect(ops).toEqual(["activity"]);
-    // A `locked` answer to anything, too.
-    const other = setUp(true);
-    other.heartbeat.observe("view", { error: new DaemonError("locked", "klavd is locked") });
-    await other.heartbeat.interaction();
-    expect(other.ops).toEqual([]);
+  });
+
+  it("sends as often as a short idle lock needs, from what klavd said", async () => {
+    const { heartbeat, ops, clock } = setUp(true);
+    heartbeat.observe({ unlocked: true, idleLockSecs: 30 });
+    await heartbeat.interaction();
+    clock.now += 9_000;
+    await heartbeat.interaction();
+    expect(ops).toEqual(["activity"]);
+    clock.now += 1_000;
+    await heartbeat.interaction();
+    expect(ops).toEqual(["activity", "activity"]);
   });
 
   it("asks a klavd that isn't there at most once a minute", async () => {
@@ -104,6 +112,81 @@ describe("the activity heartbeat", () => {
       clock.now += 1_000;
     }
     expect(ops).toEqual(["status"]);
+  });
+});
+
+describe("how often, for klavd's idle lock", () => {
+  it("is a third of it, between a page's reports and a minute, and a minute while not known", () => {
+    expect(activityEvery(undefined)).toBe(ACTIVITY_MS);
+    expect(activityEvery(0)).toBe(ACTIVITY_MS);
+    expect(activityEvery(900)).toBe(60_000);
+    expect(activityEvery(180)).toBe(60_000);
+    expect(activityEvery(60)).toBe(20_000);
+    expect(activityEvery(30)).toBe(10_000);
+    expect(activityEvery(10)).toBe(REPORT_MS);
+    expect(activityEvery(2)).toBe(REPORT_MS);
+  });
+
+  /**
+   * A person who types without a break in one page for ten minutes, a key
+   * every quarter of a second, against a klavd that locks as `server.rs`
+   * does: every 2 s, once `idleSecs` passed since the last use (when it
+   * locks, the run stops). Only `activity` is use here: `status` isn't.
+   * `told` is the idle lock its `status` gives (none: a client that
+   * doesn't know it).
+   */
+  async function typing(idleSecs: number, told: number | undefined): Promise<{ lockedAfterMs: number | undefined; activities: number }> {
+    const clock = { now: 1_000_000 };
+    const start = clock.now;
+    let lastUse = clock.now;
+    let activities = 0;
+    const call = (request: Request): Promise<unknown> => {
+      if (request.op === "status") return Promise.resolve({ logged_in: true, unlocked: true, ...(told === undefined ? {} : { idle_lock_secs: told }) });
+      if (request.op !== "activity") return Promise.reject(new Error(`unexpected ${request.op}`));
+      activities++;
+      lastUse = clock.now;
+      return Promise.resolve({});
+    };
+    const heartbeat = new ActivityHeartbeat(call, () => clock.now);
+    let sent: Promise<void> = Promise.resolve();
+    const report = inputReporter(
+      () => {
+        sent = heartbeat.interaction();
+      },
+      REPORT_MS,
+      () => clock.now,
+    );
+    for (let at = 0; at < 10 * ACTIVITY_MS; at += 250) {
+      report({ isTrusted: true });
+      await sent;
+      if (at % 2_000 === 0 && clock.now - lastUse >= idleSecs * 1_000) return { lockedAfterMs: clock.now - start, activities };
+      clock.now += 250;
+    }
+    return { lockedAfterMs: undefined, activities };
+  }
+
+  it("keeps a 30 s idle lock open while the person types", async () => {
+    const { lockedAfterMs, activities } = await typing(30, 30);
+    expect(lockedAfterMs).toBeUndefined();
+    // One every 10 s, not one per key.
+    expect(activities).toBe(60);
+  });
+
+  it("keeps a 60 s idle lock open while the person types", async () => {
+    const { lockedAfterMs, activities } = await typing(60, 60);
+    expect(lockedAfterMs).toBeUndefined();
+    expect(activities).toBe(30);
+  });
+
+  it("keeps the default 15 minutes open with one a minute", async () => {
+    const { lockedAfterMs, activities } = await typing(900, 900);
+    expect(lockedAfterMs).toBeUndefined();
+    expect(activities).toBe(10);
+  });
+
+  it("would lock a 30 s idle lock at one a minute: why it reads the idle lock", async () => {
+    const { lockedAfterMs } = await typing(30, undefined);
+    expect(lockedAfterMs).toBeDefined();
   });
 });
 

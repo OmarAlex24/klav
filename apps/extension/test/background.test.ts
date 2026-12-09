@@ -14,7 +14,7 @@ let daemon: Handler = () => null;
 vi.mock("../src/background/native", () => ({
   NativeBridge: class {
     onEvent(): void {}
-    onAnswer(): void {}
+    onState(): void {}
     onDisconnect(): void {}
     call(request: Request): Promise<unknown> {
       calls.push(request);
@@ -212,6 +212,15 @@ describe("the person's own input (T31)", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("takes the input of the popup, never of the extension's other pages", async () => {
+    daemon = (r) => (r.op === "status" ? unlocked : r.op === "activity" ? {} : null);
+    for (const name of ["menu.html#m", "find.html#f", "save.html#s", "passkey.html#p", "card.html#c", "notice.html#n", "import.html"]) {
+      const reply = await send({ type: "activity" }, page(name));
+      expect(reply, name).toMatchObject({ ok: false, error: { code: "denied" } });
+    }
+    expect(calls).toEqual([]);
   });
 });
 

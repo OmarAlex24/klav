@@ -156,9 +156,16 @@ one-time code it shows, and the extension's popup while it is open.
 `activity` is how a person who is reading or typing, but not yet saving
 anything, keeps `klavd` open: it does nothing but count as use. It
 answers `locked` while locked and never unlocks, hands out nothing, and
-opens or extends no presence window (§3, «The presence gate», its «No
-value» row). The clients send it only after the person's own input, at
-most once a minute, and never from a timer or a poll:
+opens no presence window nor moves a timed one (§3, «The presence gate»,
+its «No value» row). A window that lasts until Klav locks (the presence
+gate's "While unlocked", `until_lock`, and the passkey verification's
+"While Klav is unlocked", ADR 0020 §8) does stay open longer, because it
+puts off the lock, as any other use does. The clients send it only after
+the person's own input, at most once every third of `--idle-lock`
+(`idle_lock_secs` in `status`), a gap they keep between 5 s and a minute
+(a minute while they don't know it), and never from a timer or a poll, so
+a short `--idle-lock` (30 s, 60 s) doesn't lock a person who keeps typing
+either:
 
 - **The Mac app:** a key, a click or a scroll in one of its windows or in
   the menu bar's panel, while Klav is unlocked and the app is in front (or
@@ -169,8 +176,9 @@ most once a minute, and never from a timer or a poll:
   browser marks `isTrusted`; a page's own script can't make those). The
   *background* sends it only when it knows `klavd` is unlocked: from the
   last `status`, `unlock`, `lock` or `activity` answer it saw, or, when it
-  doesn't know, from a `status` it asks for, at most once a minute too. A tab nobody touches,
-  a page that reloads itself or a video that plays sends nothing.
+  doesn't know, from a `status` it asks for, no more often than it would
+  send `activity`. A tab nobody touches, a page that reloads itself or a
+  video that plays sends nothing.
 
 Any process of the person's user could already keep `klavd` unlocked
 with a request that counts (`sync`, `view` without `reveal`); `activity`
@@ -178,6 +186,14 @@ gives it no more (T32). What it changes is T31's: a person who keeps using
 the Mac app or the browser is no longer locked out at the 15th minute,
 and a Mac and a browser nobody touches still lock after `--idle-lock`.
 Sleep and the screen lock still lock at once.
+
+"Nobody touches" means no input the browser marks `isTrusted`, and
+browser automation makes those: an agent that drives the browser through
+CDP or WebDriver (Playwright, Puppeteer, Selenium, an automation
+extension's debugger) clicks and types like the person does, so an
+unattended browser agent keeps an already unlocked `klavd` open while it
+works. It still can't unlock it, and whoever drives the browser already
+sees what the browser shows (T102, residual risk 147).
 
 ## 3. Protocol, version 1
 
@@ -270,7 +286,7 @@ padding.
 | `device_link_approve` | `qr_text`, `words`, `password?` | `{ok: true}`. Re-reads the slot, refuses changed words (`security`), then asks for Touch ID (or the master password) before sealing and uploading the package (ADR 0029 §7). The browser extension can never send the device-link operations | no |
 | `unlock` | `password?`, `passkey_flow?` | `DaemonStatus` (without `password`: Touch ID, §6). Only the extension's *background* sets `passkey_flow`, for the passkey frame (verification window, below) | yes |
 | `lock` | — | `DaemonStatus` | yes |
-| `activity` | — | `{}`. Counts as use for the idle lock (§2) and does nothing else: the Mac app and the extension send it after the person's own input, at most once a minute. Locked, it answers `locked` and unlocks nothing | no |
+| `activity` | — | `{}`. Counts as use for the idle lock (§2) and does nothing else: the Mac app and the extension send it after the person's own input, at most once every third of `--idle-lock` (between 5 s and a minute). Locked, it answers `locked` and unlocks nothing | no |
 | `shutdown` | — | `{}` and the daemon exits | yes |
 | `sync` | — | `SyncReport` | no |
 | `reset_cache` | — | `SyncReport`. Forgets the local copy and the *rollback* marks and downloads everything again (`klav sync --reset-cache`). Keeps the revocations and the vault key signatures | no |

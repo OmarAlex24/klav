@@ -58,7 +58,7 @@ import { GUARDED_IN_MENU, mayCall, pageOf } from "./surfaces";
 const bridge = new NativeBridge();
 // The person's own input in the popup or a page puts off klavd's idle lock (T31).
 const heartbeat = new ActivityHeartbeat((request) => bridge.call(request));
-bridge.onAnswer(heartbeat.observe);
+bridge.onState(heartbeat.observe);
 bridge.onDisconnect(() => {
   heartbeat.forget();
 });
@@ -773,6 +773,8 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
       if (pageOf(sender.url) !== "passkey.html") throw new DaemonError("denied", "this part of the extension cannot do that");
       return presenceLoad(message.presenceId, sender.tab?.id);
     case "activity":
+      // Only the popup reports its input this way; the frames inside web pages never do.
+      if (pageOf(sender.url) !== "popup.html") throw new DaemonError("denied", "this part of the extension cannot do that");
       void heartbeat.interaction();
       return null;
     case "presence_answer":

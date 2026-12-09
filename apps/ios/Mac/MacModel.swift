@@ -750,11 +750,13 @@ final class MacModel: ObservableObject, RequestsModel {
     }
 
     /// The person is using the app: tells klavd, which puts off its idle
-    /// lock (T31), at most once a minute and only while unlocked and in
-    /// front. Fire and forget, off the main thread, on a short connection
-    /// of its own: never the held one, and nothing waits on it.
+    /// lock (T31), at most once every third of that lock (a minute at most)
+    /// and only while unlocked and in front. Fire and forget, off the main
+    /// thread, on a short connection of its own: never the held one, and
+    /// nothing waits on it.
     func noteUserInput(appActive: Bool, at now: Date = Date()) {
-        guard activityThrottle.shouldSend(at: now, unlocked: phase == .unlocked, appActive: appActive) else { return }
+        guard activityThrottle.shouldSend(at: now, unlocked: phase == .unlocked, appActive: appActive,
+                                          idleLockSecs: info?.idleLockSecs ?? 0) else { return }
         let engine = engine
         Task.detached(priority: .utility) { _ = try? engine.noteActivity() }
     }
