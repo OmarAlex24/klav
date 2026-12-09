@@ -5971,15 +5971,17 @@ async fn dispatch(
                 warnings,
             )
         }
-        Request::PqcStatus => ok(u.pqc_status().await.map_err(e)?, warnings),
-        Request::PqcInventory => ok(u.pqc_inventory().await.map_err(e)?, warnings),
+        // Boxed, as `fulfill_secret_request`: inline, the cutover's futures
+        // take `dispatch` past a 2 MiB worker stack in debug builds.
+        Request::PqcStatus => ok(Box::pin(u.pqc_status()).await.map_err(e)?, warnings),
+        Request::PqcInventory => ok(Box::pin(u.pqc_inventory()).await.map_err(e)?, warnings),
         Request::PqcCutover { password } => {
             // Checked here, before presence: a cutover that cannot start
             // asks for nothing. Then presence every time, whatever this
             // status said: the cutover reads the account again, and what
             // it finds then (a vault rotated back by a restore, a new
             // device's work) is not what was checked here.
-            let status = u.pqc_status().await.map_err(e)?;
+            let status = Box::pin(u.pqc_status()).await.map_err(e)?;
             if !status.complete && !status.blockers.is_empty() {
                 return Err(e(ClientError::Invalid(format!(
                     "the post-quantum cutover cannot start: {}",
@@ -5987,7 +5989,7 @@ async fn dispatch(
                 ))));
             }
             confirm(Prompt::PqcCutover, password)?;
-            ok(u.pqc_cutover().await.map_err(e)?, warnings)
+            ok(Box::pin(u.pqc_cutover()).await.map_err(e)?, warnings)
         }
         Request::SecretRequestIssuerOff { request, password } => {
             let all = u.secret_requests(true).await.map_err(e)?;
