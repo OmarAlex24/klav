@@ -216,7 +216,7 @@ The rule lives in `klav-core::site`, and the SDK, `klavd` and the extension
   (the item's `www.` is ignored); an IP only matches itself;
 - no *Public Suffix List* (ADR 0006): `github.com` doesn't match
   `github.com.evil.example`, `evilgithub.com` or `github.co`, and
-  `accounts.example.com` doesn't match `mail.example.com` (it is only
+  `accounts.google.com` doesn't match `mail.google.com` (it is only
   offered there as a related site, on the person's pick: below);
 - international domains are compared in *punycode*: `gіthub.com` (with
   a Cyrillic `і`) isn't `github.com`.

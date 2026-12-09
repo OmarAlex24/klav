@@ -265,6 +265,7 @@ pub const EQUIVALENT_DOMAINS: &[DomainGroup] = &[
             "usercontent.google.com",
             // Cloud Storage objects, through the console's sign-in.
             "storage.cloud.google.com",
+            "storage.mtls.cloud.google.com",
             // Looker Studio reports, and its old name.
             "lookerstudio.google.com",
             "datastudio.google.com",
@@ -295,7 +296,7 @@ pub const EQUIVALENT_DOMAINS: &[DomainGroup] = &[
             "office365.com",
             "microsoft365.com",
             "cloud.microsoft",
-            "azure.com",
+            "portal.azure.com",
             "xbox.com",
         ],
         user_content: &[
@@ -934,6 +935,8 @@ mod tests {
             ("icloud.com", "idmsa.apple.com"),
             ("me.com", "apple.com"),
             ("login.live.com", "login.microsoftonline.com"),
+            ("login.microsoftonline.com", "portal.azure.com"),
+            ("portal.azure.com", "login.microsoftonline.com"),
             ("login.microsoftonline.com", "m365.cloud.microsoft"),
             ("outlook.cloud.microsoft", "account.microsoft.com"),
             ("outlook.com", "portal.azure.com"),
@@ -969,6 +972,20 @@ mod tests {
             ("facebook.com", "twitter.com"),
             ("claude.ai", "chatgpt.com"),
             ("login.live.com", "evil.microsoft"),
+            ("login.microsoftonline.com", "evil.alb.azure.com"),
+            ("evil.alb.azure.com", "login.microsoftonline.com"),
+            ("login.microsoftonline.com", "evil.openai.azure.com"),
+            ("evil.openai.azure.com", "login.microsoftonline.com"),
+            ("login.microsoftonline.com", "evil.grafana.azure.com"),
+            ("evil.grafana.azure.com", "login.microsoftonline.com"),
+            (
+                "login.microsoftonline.com",
+                "evil.cognitiveservices.azure.com",
+            ),
+            (
+                "evil.cognitiveservices.azure.com",
+                "login.microsoftonline.com",
+            ),
         ] {
             assert_eq!(host_relation(page, &urls(&[item])), None, "{item} {page}");
         }
@@ -995,6 +1012,7 @@ mod tests {
             "script.google.com",
             "drive.usercontent.google.com",
             "storage.cloud.google.com",
+            "storage.mtls.cloud.google.com",
             "lookerstudio.google.com",
             "datastudio.google.com",
             "lh3.googleusercontent.com",
@@ -1029,6 +1047,7 @@ mod tests {
         // Nor the other way round: a login saved on one reaches no other
         // host of the company.
         for (item, page) in [
+            ("storage.mtls.cloud.google.com", "accounts.google.com"),
             ("docs.google.com", "mail.google.com"),
             ("lookerstudio.google.com", "accounts.google.com"),
             ("forms.office.com", "login.live.com"),
