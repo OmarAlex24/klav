@@ -33,9 +33,11 @@ struct KlavMacApp: App {
         // scrolling (docs/macos.md §13); the minimum stays MainWindow's.
         .defaultSize(width: 1200, height: 780)
         .windowResizability(.contentMinSize)
+        // SwiftUI never opens it on its own: the app delegate decides at
+        // launch (LaunchPolicy). Opened at login, no window opens, and
+        // macOS doesn't bring this one or Settings back from the last
+        // session; opened from Spotlight or Finder, it opens.
         .defaultLaunchBehavior(.suppressed)
-        // Opened at login, no window opens: not at launch, and macOS
-        // doesn't bring this one or Settings back from the last session.
         .restorationBehavior(.disabled)
         .commands { KlavCommands(model: model, updates: updates) }
 
@@ -64,6 +66,13 @@ struct KlavMacApp: App {
 enum WindowID {
     static let main = "main"
     static let menuPreview = "menu-preview"
+
+    /// The main window (SwiftUI names it `main` or `main-AppWindow-…`),
+    /// also minimized; never the menu bar's panel, an alert or Settings.
+    static func isMain(_ window: NSWindow) -> Bool {
+        guard !(window is NSPanel), let id = window.identifier?.rawValue else { return false }
+        return id == Self.main || id.hasPrefix("\(Self.main)-")
+    }
 }
 
 /// Which engine: `klavd` of this Mac's `KLAV_HOME`, or the sample vault
@@ -99,6 +108,7 @@ enum Engines {
     static var sample: Bool { UserDefaults.standard.bool(forKey: "KlavSample") }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -106,6 +116,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #if DEBUG
         Snapshot.configure()
         #endif
+        // Here and synchronously: the launch's Apple event is current only
+        // while this runs.
+        if LaunchPolicy.opensMainWindow() { MainWindowOpener.shared.request() }
+    }
+
+    /// Opened again while it runs (Spotlight, Finder, Applications, the
+    /// Dock icon): the window comes up, closed, minimized or behind other
+    /// apps. The menu bar icon may be hidden behind the notch, so this is
+    /// the way in. `false`: the window is handled, AppKit does nothing more.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainWindowOpener.shared.request()
+        return false
     }
 
     /// Closing the window leaves Klav in the menu bar.
@@ -117,20 +139,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// A request's notification, or its «Review», opens the window on the
-    /// requests. The menu bar's label does it: it is there from launch,
-    /// also when the window was never opened.
+    /// requests, also when it launched Klav (MainWindowOpener).
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        await MainActor.run {
-            NotificationCenter.default.post(name: .klavOpenMain, object: OpenMain.requests)
+        MainWindowOpener.shared.request(section: OpenMain.requests)
+    }
+}
+
+/// Whether a launch opens the window. The window's scene is
+/// `.defaultLaunchBehavior(.suppressed)`: SwiftUI never opens it by itself,
+/// and the app delegate asks this once, at launch.
+enum LaunchPolicy {
+    /// Opened by the person (Spotlight, Finder, Applications, Launchpad,
+    /// `open -a Klav`): yes. Not at login («Open Klav at login»), not as
+    /// the unit tests' host, and not for screenshots (debug builds with
+    /// `-KlavSample` or `-KlavOpen`), which open only what `-KlavOpen` names.
+    static func shouldOpenMainWindowOnLaunch(isLoginItem: Bool, isXCTest: Bool, isSample: Bool,
+                                             hasSnapshotOpen: Bool) -> Bool {
+        !isLoginItem && !isXCTest && !isSample && !hasSnapshotOpen
+    }
+
+    /// macOS opened the app as a login item: its «open application» event
+    /// says so in `keyAEPropData`.
+    static func isLaunchedAsLoginItem(event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass),
+              event.eventID == AEEventID(kAEOpenApplication) else { return false }
+        let propData = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))
+        return propData?.enumCodeValue == DescType(keyAELaunchedAsLogInItem)
+    }
+
+    /// This launch. Only from `applicationDidFinishLaunching`.
+    static func opensMainWindow() -> Bool {
+        #if DEBUG
+        let sample = Engines.sample
+        let snapshot = UserDefaults.standard.string(forKey: "KlavOpen") != nil
+        #else
+        let sample = false
+        let snapshot = false
+        #endif
+        return shouldOpenMainWindowOnLaunch(
+            isLoginItem: isLaunchedAsLoginItem(event: NSAppleEventManager.shared().currentAppleEvent),
+            isXCTest: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil,
+            isSample: sample,
+            hasSnapshotOpen: snapshot)
+    }
+}
+
+/// Opens the window from outside SwiftUI: a launch, a reopen or a
+/// notification. Only a view has `openWindow`, and the menu bar's label,
+/// there from launch, does it. The launch may ask before the label
+/// listens, so the request waits here until the label takes it, and each
+/// request opens the window once.
+@MainActor
+final class MainWindowOpener {
+    static let shared = MainWindowOpener()
+
+    struct Request: Equatable {
+        /// `OpenMain.requests`, or nil: the section it was on.
+        var section: String?
+    }
+
+    private var pending: Request?
+    private let center: NotificationCenter
+
+    init(center: NotificationCenter = .default) {
+        self.center = center
+    }
+
+    /// Asks for the window, and wakes the label if it listens already. A
+    /// request without a section keeps the waiting one's: a notification's
+    /// «Review» still lands on the requests.
+    func request(section: String? = nil) {
+        pending = Request(section: section ?? pending?.section)
+        center.post(name: .klavOpenMain, object: nil)
+    }
+
+    /// The waiting request, once: the label's `.task` and `.onReceive` both
+    /// ask, and only the first gets it.
+    func take() -> Request? {
+        defer { pending = nil }
+        return pending
+    }
+
+    /// Shows the window on `section` and brings it to the front: closed,
+    /// minimized or behind other apps. Every way into the window from
+    /// outside it goes through here.
+    static func present(section: String?, model: MacModel, openWindow: OpenWindowAction) {
+        // After the deletion only the vault is left (ADR 0037 D-C).
+        if section == OpenMain.requests, !model.accountDeleted { model.section = .requests }
+        NSApp.setActivationPolicy(.regular)
+        openWindow(id: WindowID.main)
+        // A closed window is SwiftUI's to show; one minimized or behind
+        // other apps is brought up here.
+        for window in NSApp.windows where WindowID.isMain(window) && (window.isVisible || window.isMiniaturized) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
         }
+        activate()
+    }
+
+    /// Gives Klav the focus, except for screenshots (`-KlavOpen`): the
+    /// person may be typing in another app.
+    static func activate() {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "KlavOpen") != nil { return }
+        #endif
+        NSApp.activate()
     }
 }
 
 extension Notification.Name {
+    /// Wakes the menu bar's label to take `MainWindowOpener`'s request.
     static let klavOpenMain = Notification.Name("dev.klav.mac.open-main")
 }
 
-/// Where `klavOpenMain` opens the window (its `object`); nil: where it was.
+/// Where `MainWindowOpener` opens the window; nil: where it was.
 enum OpenMain {
     static let requests = "requests"
 }
@@ -141,12 +263,7 @@ struct DockWhileOpen: ViewModifier {
         content
             .onAppear {
                 NSApp.setActivationPolicy(.regular)
-                #if DEBUG
-                // Screenshots (`-KlavOpen`) never take the focus: the person
-                // may be typing in another app.
-                if UserDefaults.standard.string(forKey: "KlavOpen") != nil { return }
-                #endif
-                NSApp.activate()
+                MainWindowOpener.activate()
             }
             .onDisappear {
                 NSApp.setActivationPolicy(.accessory)
@@ -171,7 +288,7 @@ struct KlavCommands: Commands {
                 .disabled(model.phase != .unlocked)
             Divider()
             Button("Uninstall Klav from this Mac…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.uninstalling = true
             }
         }
@@ -179,18 +296,18 @@ struct KlavCommands: Commands {
         // an open sheet (the model checks it too).
         CommandGroup(replacing: .newItem) {
             Button("New Item") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newItem()
             }
             .keyboardShortcut("n", modifiers: [.command])
             .disabled(!model.canChangeItems || model.sheetOpen)
             Button("New Environment") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newEnvironment()
             }
             .disabled(!model.canChangeItems || model.sheetOpen)
             Button("Edit Item") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.editSelected()
             }
             .keyboardShortcut("e", modifiers: [.command])
@@ -198,18 +315,18 @@ struct KlavCommands: Commands {
             // What the CLI does, in the app too (ADR 0055, layer 2).
             Divider()
             Button("New Vault…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newVault()
             }
             .disabled(!model.canChangeItems || model.sheetOpen)
             Button("New Project…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.newProject()
             }
             .disabled(!model.canChangeItems || model.sheetOpen)
             Divider()
             Button("Import…") {
-                openWindow(id: WindowID.main)
+                MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
                 model.startImport()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])

@@ -23,12 +23,11 @@ struct MenuBarLabel: View {
             Snapshot.apply(to: model)
             Snapshot.openWindows({ openWindow(id: $0) }, settings: { openSettings() })
             #endif
+            // The launch, a reopen or a notification may ask before this
+            // label listens (MainWindowOpener).
+            openRequestedWindow()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .klavOpenMain)) { note in
-            // After the deletion only the vault is left (ADR 0037 D-C).
-            if (note.object as? String) == OpenMain.requests, !model.accountDeleted { model.section = .requests }
-            openWindow(id: WindowID.main)
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .klavOpenMain)) { _ in openRequestedWindow() }
         // Another klav on the PATH older than this app's, whether klavd
         // runs or not (docs/macos.md §3).
         .task { await installer.checkCLIs() }
@@ -53,6 +52,12 @@ struct MenuBarLabel: View {
                 await model.checkClientsAtLaunch(installer)
             }
         }
+    }
+
+    /// The window, if the launch, a reopen or a notification asked for it.
+    private func openRequestedWindow() {
+        guard let request = MainWindowOpener.shared.take() else { return }
+        MainWindowOpener.present(section: request.section, model: model, openWindow: openWindow)
     }
 
     private var label: Text {
@@ -485,8 +490,7 @@ struct MenuBarView: View {
     // MARK: Actions
 
     private func open() {
-        openWindow(id: WindowID.main)
-        NSApp.activate()
+        MainWindowOpener.present(section: nil, model: model, openWindow: openWindow)
         dismiss()
     }
 

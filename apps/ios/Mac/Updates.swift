@@ -61,8 +61,8 @@ final class UpdatePresenter: NSObject, SPUStandardUserDriverDelegate {
     }
 
     func standardUserDriverWillFinishUpdateSession() {
-        // Back to the menu bar only, unless the main window is open.
-        let windowOpen = NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue.contains("main") == true }
+        // Back to the menu bar only, unless the main window is open (or minimized).
+        let windowOpen = NSApp.windows.contains { ($0.isVisible || $0.isMiniaturized) && WindowID.isMain($0) }
         if !windowOpen { NSApp.setActivationPolicy(.accessory) }
     }
 }
