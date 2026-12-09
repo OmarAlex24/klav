@@ -156,7 +156,12 @@ nombra un interruptor de `OPENABLE`, tal como lo lee `renderPage`.
 | `/download/extension/chromium` | `chromium` | `…/klav-extension-chromium.zip` | `302` a `/#download` |
 | `/download/extension/firefox` | `firefox` | `…/klav-extension-firefox.xpi`, el `.xpi` que firmó Mozilla | `302` a `/#download` |
 | `/download/linux` | `linux` | `…/klav-linux-x86_64.tar.gz` | `302` a `/#download` |
-| `/download/checksums` | cualquiera de los cuatro anteriores | `…/SHA256SUMS` | `302` a `/#download` |
+| `/download/forward-linux-amd64` | `linux` | `…/klav-forward-linux-x86_64.tar.gz` | `302` a `/#download` |
+| `/download/forward-linux-arm64` | `linux` | `…/klav-forward-linux-aarch64.tar.gz` | `302` a `/#download` |
+| `/download/bridge-linux-amd64` | `linux` | `…/klav-bridge-linux-x86_64.tar.gz` | `302` a `/#download` |
+| `/download/bridge-linux-arm64` | `linux` | `…/klav-bridge-linux-aarch64.tar.gz` | `302` a `/#download` |
+| `/download/checksums.sig` | `linux` | `…/SHA256SUMS.sig` | `302` a `/#download` |
+| `/download/checksums` | cualquiera de `mac`, `chromium`, `firefox` o `linux` | `…/SHA256SUMS` | `302` a `/#download` |
 | `/download/iphone` | `iphone` y `KLAV_WEB_TESTFLIGHT_URL` | el enlace público de TestFlight | `302` a `/#download` |
 | `/download`, `/download/` | — | `/#download` | `/#download` |
 

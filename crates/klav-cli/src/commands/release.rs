@@ -6,8 +6,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+#[cfg(debug_assertions)]
 use data_encoding::HEXLOWER;
-use klav_core::crypto::release::{RELEASE_AUTHORITY_KEYS, sha256_hex, verify_release_checksums};
+use klav_core::crypto::release::{
+    MAX_RELEASE_TAG, RELEASE_AUTHORITY_KEYS, sha256_hex, verify_release_checksums,
+};
 
 use crate::cli::ReleaseVerifyDownloadArgs;
 use crate::error::{CliError, CliResult, EXIT_SECURITY, EXIT_USAGE};
@@ -162,6 +165,7 @@ fn parse_checksums(bytes: &[u8]) -> Result<Vec<(String, String)>, CliError> {
     Ok(entries)
 }
 
+#[cfg(debug_assertions)]
 fn release_keys(overrides: &[String]) -> CliResult<Vec<[u8; 32]>> {
     if overrides.is_empty() {
         return Ok(RELEASE_AUTHORITY_KEYS.to_vec());
@@ -169,21 +173,27 @@ fn release_keys(overrides: &[String]) -> CliResult<Vec<[u8; 32]>> {
     overrides
         .iter()
         .map(|hex| {
-            let raw = HEXLOWER
-                .decode(hex.as_bytes())
-                .map_err(|_| usage("--release-key must be 32 bytes in lowercase hex"))?;
-            <[u8; 32]>::try_from(raw.as_slice())
-                .map_err(|_| usage("--release-key must be 32 bytes in lowercase hex"))
+            let raw = HEXLOWER.decode(hex.as_bytes()).map_err(|_| {
+                usage("--unsafe-test-release-key is malformed: expected exactly 64 lowercase hexadecimal characters")
+            })?;
+            <[u8; 32]>::try_from(raw.as_slice()).map_err(|_| {
+                usage("--unsafe-test-release-key is malformed: expected exactly 64 lowercase hexadecimal characters")
+            })
         })
         .collect()
 }
 
 pub(crate) async fn verify_download_cmd(args: ReleaseVerifyDownloadArgs) -> CliResult<()> {
+    if args.tag.len() > MAX_RELEASE_TAG {
+        return Err(usage(format!(
+            "--tag must be at most {MAX_RELEASE_TAG} bytes, including its leading v"
+        )));
+    }
     let Some(tag_text) = args.tag.strip_prefix('v') else {
         return Err(usage("--tag must be a release tag such as v0.17.0"));
     };
     let tag = parse_semver(tag_text).map_err(|_| {
-        usage("--tag must be strict semver after its v, such as v0.17.0 or v0.17.0-beta.1")
+        usage("--tag must be strict semver after its v, with no leading zeroes, empty identifiers or trailing dots")
     })?;
     let minimum = parse_semver(&args.min_version).map_err(|_| {
         usage("--min-version must be strict semver without the leading v, such as 0.17.0")
@@ -203,9 +213,25 @@ pub(crate) async fn verify_download_cmd(args: ReleaseVerifyDownloadArgs) -> CliR
         .as_slice()
         .try_into()
         .map_err(|_| security("SHA256SUMS.sig is not exactly one raw 64-byte Ed25519 signature"))?;
-    let keys = release_keys(&args.release_key)?;
+    #[cfg(debug_assertions)]
+    let test_key_override = !args.unsafe_test_release_key.is_empty();
+    #[cfg(not(debug_assertions))]
+    let test_key_override = false;
+    #[cfg(debug_assertions)]
+    let keys = release_keys(&args.unsafe_test_release_key)?;
+    #[cfg(not(debug_assertions))]
+    let keys = RELEASE_AUTHORITY_KEYS.to_vec();
+    if test_key_override {
+        eprintln!(
+            "[UNPINNED TEST KEY] verification is not using the pinned release authority keys"
+        );
+    }
     verify_release_checksums(&keys, &args.tag, &checksums, signature).map_err(|_| {
-        security("SHA256SUMS.sig does not verify for this tag with a pinned release authority key")
+        if test_key_override {
+            security("SHA256SUMS.sig does not verify for this tag with the unsafe test release key override (not the pinned release authority keys)")
+        } else {
+            security("SHA256SUMS.sig does not verify for this tag with a pinned release authority key")
+        }
     })?;
 
     let entries = parse_checksums(&checksums)?;
@@ -226,10 +252,17 @@ pub(crate) async fn verify_download_cmd(args: ReleaseVerifyDownloadArgs) -> CliR
             "{file_name} does not match its signed SHA-256: expected {expected}, got {actual}"
         )));
     }
-    println!(
-        "verified {file_name} for {} (minimum {}, sha256 {actual})",
-        args.tag, args.min_version
-    );
+    if test_key_override {
+        println!(
+            "[UNPINNED TEST KEY] verified {file_name} for {} (minimum {}, sha256 {actual})",
+            args.tag, args.min_version
+        );
+    } else {
+        println!(
+            "verified {file_name} for {} (minimum {}, sha256 {actual})",
+            args.tag, args.min_version
+        );
+    }
     Ok(())
 }
 
@@ -237,8 +270,64 @@ pub(crate) async fn verify_download_cmd(args: ReleaseVerifyDownloadArgs) -> CliR
 mod tests {
     use super::*;
 
+    const NEGATIVE_CORPUS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/release/test/verify-download-negative-corpus.json"
+    ));
+
     fn ver(text: &str) -> Version {
         parse_semver(text).unwrap()
+    }
+
+    fn corpus() -> serde_json::Value {
+        serde_json::from_str(NEGATIVE_CORPUS).expect("negative corpus JSON")
+    }
+
+    #[test]
+    fn checksums_accept_the_kit_format() {
+        let digest = "a".repeat(64);
+        let text = format!("{digest}  klav-forward-linux-x86_64.tar.gz\n");
+        let entries = parse_checksums(text.as_bytes()).expect("valid SHA256SUMS");
+        assert_eq!(
+            entries,
+            vec![("klav-forward-linux-x86_64.tar.gz".to_owned(), digest)]
+        );
+    }
+
+    #[test]
+    fn checksums_reject_the_shared_negative_corpus() {
+        let corpus = corpus();
+        for case in corpus["checksums"].as_array().expect("checksum cases") {
+            let bytes = HEXLOWER
+                .decode(case["hex"].as_str().expect("hex").as_bytes())
+                .expect("case hex");
+            assert!(
+                parse_checksums(&bytes).is_err(),
+                "{}",
+                case["name"].as_str().expect("name")
+            );
+        }
+    }
+
+    #[test]
+    fn tags_and_minimums_reject_the_shared_negative_corpus() {
+        let corpus = corpus();
+        for case in corpus["tags"].as_array().expect("tag cases") {
+            let tag = case["tag"].as_str().expect("tag");
+            let accepted = tag.len() <= MAX_RELEASE_TAG
+                && tag
+                    .strip_prefix('v')
+                    .is_some_and(|bare| parse_semver(bare).is_ok());
+            assert!(!accepted, "{}: {tag}", case["name"].as_str().expect("name"));
+        }
+        for case in corpus["min_versions"].as_array().expect("minimum cases") {
+            let min = case["min"].as_str().expect("min");
+            assert!(
+                parse_semver(min).is_err(),
+                "{}: {min}",
+                case["name"].as_str().expect("name")
+            );
+        }
     }
 
     #[test]

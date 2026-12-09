@@ -1436,8 +1436,8 @@ ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) §5.2. Funcione
 mensaje = tuple("klav/v1/sig/release-checksums", etiqueta, SHA-256(sha256sums))
 ```
 
-- **La llave** es la de la autoridad de publicación (`nitro::RELEASE_AUTHORITY_KEYS`, ADR 0051 §11.5: la activa y la de respaldo), en Ed25519; `verify_release_checksums` recibe las llaves públicas en bruto de 32 bytes en esa forma y acepta la firma de cualquiera de ellas, con verificación estricta (sin firmas maleables ni llaves de orden pequeño). La firma se hace sin conexión (`SHA256SUMS.sig`, 64 bytes).
-- **`etiqueta`** sigue la gramática de `scripts/release/kit.mjs`: `vMAYOR.MENOR.PARCHE`, cada uno decimal, y opcionalmente `-` y un sufijo de letras, dígitos y puntos ASCII (`v0.17.0`, `v0.17.0-beta.1`), como mucho 64 bytes. Va dentro del mensaje, así que la firma de una versión nunca avala los archivos de otra. Exigir una etiqueta no menor que `--min-version` es del que verifica (capa 8).
+- **La llave** es la de la autoridad de publicación (`crypto::release::RELEASE_AUTHORITY_KEYS`, ADR 0051 §11.5: la activa y la de respaldo), en Ed25519; `verify_release_checksums` recibe las llaves públicas en bruto de 32 bytes en esa forma y acepta la firma de cualquiera de ellas, con verificación estricta (sin firmas maleables ni llaves de orden pequeño). La firma se hace sin conexión (`SHA256SUMS.sig`, 64 bytes).
+- **`etiqueta`** sigue la gramática estricta de `scripts/release/kit.mjs`: semver estricto con la `v` inicial (`vMAYOR.MENOR.PARCHE`), sin ceros iniciales en los números, y opcionalmente `-` con identificadores ASCII alfanuméricos separados por puntos, ninguno vacío y sin ceros iniciales en los numéricos (`v0.17.0`, `v0.17.0-beta.1`), como mucho 64 bytes incluida la `v`. Va dentro del mensaje, así que la firma de una versión nunca avala los archivos de otra. Exigir una etiqueta no menor que `--min-version` es del que verifica (capa 8).
 - `sha256sums` son los bytes exactos del archivo, como mucho 1 MiB.
 
 ## 14. Passkeys

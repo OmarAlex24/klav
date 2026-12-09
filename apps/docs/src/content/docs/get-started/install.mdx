@@ -114,13 +114,31 @@ The download doesn't update itself. For a new release, download it again and rep
 
 `https://klav.dev/download/checksums` gives `SHA256SUMS`, the SHA-256 of every file in the release, and `https://klav.dev/download/checksums.sig` gives its release-authority signature. The signature is a raw 64-byte Ed25519 signature over `tuple("klav/v1/sig/release-checksums", release_tag, SHA-256(SHA256SUMS))`.
 
-In the folder with your download, the strong check is:
+Before Klav is installed, use the copy of `scripts/release/verify-download.sh` from a verified checkout of Klav's repository (not a copy downloaded beside the release). It needs bash 4.4 or later, OpenSSL 3 or later, and standard Unix tools. In the folder with your download, the strong check is:
 
 ```sh
-scripts/release/verify-download.sh   --tag vX.Y.Z --min-version X.Y.Z   --file klav-forward-linux-x86_64.tar.gz   --checksums SHA256SUMS --sig SHA256SUMS.sig
+scripts/release/verify-download.sh \
+  --tag vX.Y.Z \
+  --min-version <known-min> \
+  --file klav-forward-linux-x86_64.tar.gz \
+  --checksums SHA256SUMS \
+  --sig SHA256SUMS.sig
 ```
 
-Use the release's exact tag and the file you downloaded. `scripts/release/verify-download.sh` is in Klav's repository and needs only OpenSSL and standard Linux tools, so it works before Klav is installed. Once `klav` is installed, `klav release verify-download` takes the same arguments. Both reject a tampered tarball or checksum file, a signature for another key or tag, a missing checksum entry, a renamed file, malformed tags and a release older than `--min-version`.
+Replace `vX.Y.Z` with the exact tag of the release you downloaded, as the release notes or GitHub release names it; the signature is valid only for that tag. Replace `<known-min>` with the oldest release you have decided to accept, such as the minimum approved for the machine or image you are updating. It is a rollback floor you choose, not a value read from the download.
+
+Once `klav` is installed, the same verification is:
+
+```sh
+klav release verify-download \
+  --tag vX.Y.Z \
+  --min-version <known-min> \
+  --file klav-forward-linux-x86_64.tar.gz \
+  --checksums SHA256SUMS \
+  --sig SHA256SUMS.sig
+```
+
+Use the file you downloaded in place of `klav-forward-linux-x86_64.tar.gz`. Both verifiers reject a tampered tarball or checksum file, a signature for another key or tag, a missing checksum entry, a renamed file, malformed tags and a release older than `--min-version`.
 
 For a quick checksum-only check, `grep klav-linux-x86_64.tar.gz SHA256SUMS | shasum -a 256 -c` prints the file's name and `OK` (on Linux, `sha256sum -c` works the same). The checksum alone does not authenticate the checksum file; the signature check above does.
 

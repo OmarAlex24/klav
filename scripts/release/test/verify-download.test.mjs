@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ const dir = mkdtempSync(join(TARGET, "verify-download-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const vector = JSON.parse(readFileSync(join(ROOT, "docs/vectores/bridge.json"), "utf8")).cases.find((c) => c.name === "release-checksums");
+const corpus = JSON.parse(readFileSync(join(ROOT, "scripts/release/test/verify-download-negative-corpus.json"), "utf8"));
 const SCRIPT = join(ROOT, "scripts/release/verify-download.sh");
 const SIGNER = join(ROOT, "scripts/release/sign-checksums.sh");
 const KEY = vector.release_public_key;
@@ -33,7 +34,38 @@ const privateKey = () => createPrivateKey({
   type: "pkcs8",
 });
 const signSums = (sumsPath, sigPath, tagText = tag) => writeFileSync(sigPath, sign(null, messageFor(readFileSync(sumsPath), tagText), privateKey()));
-const run = (args) => spawnSync(SCRIPT, args, { encoding: "utf8" });
+
+// Production execution has no key override. Tests source the script, replace
+// the key array afterwards, and call main themselves, exactly as a test-only
+// seam; the shipped script's own CLI stays pinned-only.
+const HARNESS = join(dir, "run-verify.sh");
+writeFileSync(HARNESS, `source "$1"
+shift
+RELEASE_AUTHORITY_KEYS=("$1")
+shift
+main "$@"
+`);
+const COMPARATOR_HARNESS = join(dir, "run-verify-comparator.sh");
+writeFileSync(COMPARATOR_HARNESS, `source "$1"
+shift
+RELEASE_AUTHORITY_KEYS=("$1")
+shift
+mode=$1
+shift
+semver_cmp() {
+  if [ "$mode" = empty ]; then
+    :
+  elif [ "$mode" = status ]; then
+    return 2
+  else
+    printf '%s\\n' "$mode"
+  fi
+}
+main "$@"
+`);
+const run = (args) => spawnSync("bash", [HARNESS, SCRIPT, KEY, ...args], { encoding: "utf8" });
+const runComparator = (args, mode) => spawnSync("bash", [COMPARATOR_HARNESS, SCRIPT, KEY, mode, ...args], { encoding: "utf8" });
+const runDirect = (args, env = process.env) => spawnSync(SCRIPT, args, { encoding: "utf8", env });
 
 function fixture() {
   const d = mkdtempSync(join(dir, "case-"));
@@ -43,7 +75,7 @@ function fixture() {
   writeFileSync(sums, `${createHash("sha256").update(readFileSync(file)).digest("hex")}  klav-forward-linux-x86_64.tar.gz\n`);
   const sig = join(d, "SHA256SUMS.sig");
   signSums(sums, sig);
-  const args = (extra = {}) => ["--tag", extra.tag ?? tag, "--min-version", extra.min ?? "0.17.0", "--file", extra.file ?? file, "--checksums", extra.sums ?? sums, "--sig", extra.sig ?? sig, "--release-key", extra.key ?? KEY];
+  const args = (extra = {}) => ["--tag", extra.tag ?? tag, "--min-version", extra.min ?? "0.17.0", "--file", extra.file ?? file, "--checksums", extra.sums ?? sums, "--sig", extra.sig ?? sig];
   return { d, file, sums, sig, args };
 }
 
@@ -61,7 +93,8 @@ describe("verify-download.sh", () => {
     const sig = join(dir, "vector-SHA256SUMS.sig");
     writeFileSync(sums, vector.sha256sums);
     writeFileSync(sig, Buffer.from(vector.signature, "hex"));
-    const out = execFileSync("bash", ["-c", `source ${JSON.stringify(SCRIPT)}; build_message ${JSON.stringify(join(dir, "vector-message"))} ${tag} ${JSON.stringify(sums)}; xxd -p -c 1000 ${JSON.stringify(join(dir, "vector-message"))}; verify_signature ${JSON.stringify(join(dir, "vector-message"))} ${JSON.stringify(sig)} ${KEY}`], { encoding: "utf8" });
+    const message = join(dir, "vector-message");
+    const out = execFileSync("bash", ["-c", `source ${JSON.stringify(SCRIPT)}; build_message ${JSON.stringify(message)} ${tag} ${JSON.stringify(sums)}; od -An -v -tx1 ${JSON.stringify(message)} | tr -d ' \\n'; verify_signature ${JSON.stringify(message)} ${JSON.stringify(sig)} ${KEY}`], { encoding: "utf8" });
     assert.equal(out.trim(), vector.message);
     // And the offline signer reproduces the vector byte for byte.
     const pem = join(dir, "vector-key.pem");
@@ -99,6 +132,115 @@ describe("verify-download.sh", () => {
     signSums(f.sums, f.sig);
     assert.notEqual(run(f.args()).status, 0);
     assert.ok(existsSync(f.sig));
+  });
+
+  test("production execution has no release-key override and trusts only the pinned keys", () => {
+    const f = fixture();
+    const pinned = runDirect(f.args());
+    assert.notEqual(pinned.status, 0);
+    assert.match(pinned.stderr, /with a pinned release authority key/);
+    assert.doesNotMatch(pinned.stderr + pinned.stdout, /UNPINNED TEST KEY/);
+    const text = readFileSync(SCRIPT, "utf8");
+    assert.doesNotMatch(text, /--release-key/);
+    const overridden = runDirect([...f.args(), "--release-key", KEY]);
+    assert.notEqual(overridden.status, 0);
+    assert.match(overridden.stderr, /usage:/);
+  });
+
+  test("the shared negative checksum corpus fails after a valid signature", () => {
+    for (const c of corpus.checksums) {
+      const f = fixture();
+      writeFileSync(f.sums, Buffer.from(c.hex, "hex"));
+      signSums(f.sums, f.sig);
+      const out = run(f.args());
+      assert.notEqual(out.status, 0, `${c.name} unexpectedly accepted`);
+    }
+  });
+
+  test("the shared negative tag and minimum corpus fails even when the signature matches", () => {
+    for (const c of corpus.tags) {
+      const f = fixture();
+      signSums(f.sums, f.sig, c.tag);
+      const out = run(f.args({ tag: c.tag }));
+      assert.notEqual(out.status, 0, `${c.name} unexpectedly accepted`);
+    }
+    for (const c of corpus.min_versions) {
+      const f = fixture();
+      const out = run(f.args({ min: c.min }));
+      assert.notEqual(out.status, 0, `${c.name} unexpectedly accepted`);
+    }
+  });
+
+  test("missing option values are explicit in both release shell tools", () => {
+    for (const c of corpus.arguments) {
+      const out = runDirect(c.argv);
+      assert.notEqual(out.status, 0, c.name);
+      assert.match(out.stderr, /needs a value/, `${c.name}: ${out.stderr}`);
+    }
+    const signer = spawnSync(SIGNER, ["--tag"], { encoding: "utf8" });
+    assert.notEqual(signer.status, 0);
+    assert.match(signer.stderr, /--tag needs a value/);
+  });
+
+  test("a backslash in the tarball's path does not change its hash", () => {
+    const f = fixture();
+    const weird = join(f.d, "back\\slash");
+    mkdirSync(weird);
+    const file = join(weird, "klav-forward-linux-x86_64.tar.gz");
+    copyFileSync(f.file, file);
+    const out = run(f.args({ file }));
+    assert.equal(out.status, 0, out.stderr);
+  });
+
+  test("the rollback comparison fails closed unless it is exactly 0 or 1", () => {
+    const f = fixture();
+    assert.equal(runComparator(f.args(), "0").status, 0);
+    for (const mode of ["-1", "empty", "bogus", "2", "status"]) {
+      const out = runComparator(f.args(), mode);
+      assert.notEqual(out.status, 0, `comparator ${mode} unexpectedly accepted`);
+    }
+  });
+
+  test("sign-checksums uses the same strict tag grammar and a clear malformed-key error", () => {
+    const f = fixture();
+    const pem = join(dir, "strict-key.pem");
+    writeFileSync(pem, privateKey().export({ format: "pem", type: "pkcs8" }));
+    for (const c of corpus.tags) {
+      const out = spawnSync(SIGNER, ["--tag", c.tag, "--checksums", f.sums, "--key-file", pem, "--release-key", KEY, "--out", join(f.d, "x.sig")], { encoding: "utf8" });
+      assert.notEqual(out.status, 0, `${c.name} unexpectedly signed`);
+    }
+    const malformed = spawnSync(SIGNER, ["--tag", tag, "--checksums", f.sums, "--key-file", pem, "--release-key", "abc"], { encoding: "utf8" });
+    assert.notEqual(malformed.status, 0);
+    assert.match(malformed.stderr, /--release-key is malformed: expected exactly 64 lowercase hexadecimal characters/);
+  });
+
+  test("OpenSSL 1.x is an explicit tool error, not a signature failure", () => {
+    const fakebin = mkdtempSync(join(dir, "fake-openssl-"));
+    const fake = join(fakebin, "openssl");
+    writeFileSync(fake, "#!/usr/bin/env bash\nif [ \"${1-}\" = version ]; then echo 'OpenSSL 1.1.1w  11 Sep 2023'; exit 0; fi\nexit 99\n");
+    chmodSync(fake, 0o755);
+    const env = { ...process.env, PATH: `${fakebin}:${process.env.PATH}` };
+    const f = fixture();
+    const verify = runDirect(f.args(), env);
+    assert.notEqual(verify.status, 0);
+    assert.match(verify.stderr, /OpenSSL 3 or later is required/);
+    assert.doesNotMatch(verify.stderr, /does not verify/);
+    const pem = join(dir, "openssl-version-key.pem");
+    writeFileSync(pem, privateKey().export({ format: "pem", type: "pkcs8" }));
+    const signOut = spawnSync(SIGNER, ["--tag", tag, "--checksums", f.sums, "--key-file", pem, "--release-key", KEY], { encoding: "utf8", env });
+    assert.notEqual(signOut.status, 0);
+    assert.match(signOut.stderr, /OpenSSL 3 or later is required/);
+  });
+
+  test("shasum is the fallback when sha256sum is absent", () => {
+    const tools = join(dir, "no-sha256sum-bin");
+    mkdirSync(tools);
+    for (const tool of ["env", "bash", "openssl", "od", "tr", "awk", "tail", "wc", "mktemp", "shasum", "rm", "mv"]) {
+      symlinkSync(`/usr/bin/${tool}`, join(tools, tool));
+    }
+    const f = fixture();
+    const out = spawnSync("bash", [HARNESS, SCRIPT, KEY, ...f.args()], { encoding: "utf8", env: { ...process.env, PATH: tools } });
+    assert.equal(out.status, 0, out.stderr);
   });
 
   test("orders prereleases as strict semver", () => {

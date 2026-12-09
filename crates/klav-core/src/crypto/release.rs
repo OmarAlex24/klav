@@ -48,10 +48,11 @@ pub const RELEASE_AUTHORITY_KEYS: &[[u8; 32]] = &[
     ],
 ];
 
-/// Whether `tag` is a release tag: `vMAJOR.MINOR.PATCH`, each a decimal
-/// number, optionally followed by `-` and a suffix of ASCII letters, digits
-/// and dots (`v0.17.0`, `v0.17.0-beta.1`), at most [`MAX_RELEASE_TAG`]
-/// bytes. The grammar of `scripts/release/kit.mjs`.
+/// Whether `tag` is a release tag: strict semver with a leading `v`, at most
+/// [`MAX_RELEASE_TAG`] bytes. Numeric fields and numeric prerelease
+/// identifiers have no leading zeroes; prerelease identifiers are ASCII
+/// letters or digits, separated by dots and never empty (`v0.17.0`,
+/// `v0.17.0-beta.1`). The grammar of `scripts/release/kit.mjs`.
 pub fn release_tag_ok(tag: &str) -> bool {
     if tag.len() > MAX_RELEASE_TAG {
         return false;
@@ -64,12 +65,22 @@ pub fn release_tag_ok(tag: &str) -> bool {
         None => (rest, None),
     };
     let numbers: Vec<&str> = version.split('.').collect();
+    let number = |n: &str| {
+        !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+            && (n.len() == 1 || !n.starts_with('0'))
+    };
     numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && numbers.iter().all(|n| number(n))
         && suffix.is_none_or(|s| {
-            !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+            !s.is_empty()
+                && !s.contains('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+                && s.split('.').all(|id| {
+                    !id.is_empty()
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                        && (!id.bytes().all(|b| b.is_ascii_digit()) || number(id))
+                })
         })
 }
 
@@ -180,6 +191,11 @@ mod tests {
             "v0.17.0-",
             "v0.17.0-beta_1",
             "v0.17.0-beta/1",
+            "v0.17.0-beta.",
+            "v0.17.0-beta..1",
+            "v0.17.0-01",
+            "v01.17.0",
+            "v0.17.00",
             "V0.17.0",
             "v0..0",
             "v0.17.0 ",

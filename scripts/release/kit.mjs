@@ -69,7 +69,9 @@ import { gunzipSync, inflateRawSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TARGET = resolve(process.env.CARGO_TARGET_DIR || join(ROOT, "target"));
-const TAG = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
+const SEMVER_ID = "(?:0|[1-9]\\d*|[0-9A-Za-z]*[A-Za-z][0-9A-Za-z]*)";
+const TAG = new RegExp(`^v((?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${SEMVER_ID}(?:\\.${SEMVER_ID})*)?)$`);
+const MAX_RELEASE_TAG = 64;
 const FIREFOX_ID = "klav@klav.dev";
 const XCCONFIG = join(ROOT, "apps", "ios", "Config", "Base.xcconfig");
 
@@ -96,9 +98,10 @@ export const ASSETS = {
   sums_sig: "SHA256SUMS.sig",
 };
 
-// klav_core::crypto::release::RELEASE_AUTHORITY_KEYS, byte for byte. The
-// release verifier tests compare these values with the implementation and
-// docs/vectores/bridge.json; never edit one place without the other.
+// klav_core::crypto::release::RELEASE_AUTHORITY_KEYS, byte for byte.
+// pinned-keys.test.mjs compares these values with klav-core,
+// verify-download.sh and Dockerfile.enclave; docs/vectores/bridge.json uses
+// test keys instead, so never edit one production pin without the others.
 export const RELEASE_AUTHORITY_KEYS = [
   "a8aa68a51a5d6cee7b2c2789cea049ac1c6a2f80d98d1416ddc49fcf074abc45",
   "b25c2385c2179b8fd404e12b513ab512aa2048ec14b4b03bfb62d08c0e189e88",
@@ -352,8 +355,9 @@ export function parseArgs(argv) {
 }
 
 function tagOf(opts) {
-  const m = String(opts.tag ?? "").match(TAG);
-  if (!m) fail("--tag must look like v0.9.0 (or v0.9.0-beta.1)");
+  const text = String(opts.tag ?? "");
+  const m = text.length <= MAX_RELEASE_TAG ? text.match(TAG) : null;
+  if (!m) fail("--tag must be strict semver with its leading v, at most 64 bytes, without leading zeroes or empty prerelease identifiers (v0.9.0 or v0.9.0-beta.1)");
   return { tag: opts.tag, version: m[1] };
 }
 
@@ -605,6 +609,14 @@ function edVerifies(publicKey, data, signature) {
   return sig !== null && verify(null, data, key, sig);
 }
 
+/** The runbook's offline signing command: the key crosses one fifo once and never touches the disk. */
+function logChecksumSigningCommand(log, tag, sumsPath) {
+  log("  d=$(mktemp -d)");
+  log(`  klav inject -r 'klav://Personal/General/klav-release-authority-active/key' --fifo -o "$d/k.pem" --ttl 2m &`);
+  log(`  scripts/release/sign-checksums.sh --tag ${q(tag)} --checksums ${q(sumsPath)} --key-file "$d/k.pem" --release-key ${RELEASE_AUTHORITY_KEYS[0]}`);
+  log(`  rm -rf "$d"`);
+}
+
 export function seal(opts, log = console.log, ctx = {}) {
   const { repo, sparklePublicKey, releaseAuthorityKeys } = { ...defaults(), ...ctx };
   const { tag, version } = tagOf(opts);
@@ -657,8 +669,7 @@ export function seal(opts, log = console.log, ctx = {}) {
   log(sums.replace(/^/gm, "  ").trimEnd());
   if (!hasChecksumsSig) {
     log(`\n${ASSETS.sums} is final. Sign it offline (docs/releasing.md, "Publish"), then run seal again:`);
-    log(`  klav item get "klav://Personal/Release/Release authority Ed25519/api_key" --reveal \\`);
-    log(`    | scripts/release/sign-checksums.sh --tag ${q(tag)} --checksums ${q(join(out, ASSETS.sums))} --key-file - --release-key ${RELEASE_AUTHORITY_KEYS[0]}`);
+    logChecksumSigningCommand(log, tag, join(out, ASSETS.sums));
     return { out, commit, files: [...files, ASSETS.sums], signed: false };
   }
   log(`\nThe owner's steps (docs/releasing.md, "Publish"): nothing here runs them. Write the notes in NOTES.md first.`);
@@ -708,14 +719,14 @@ export function addFirefox(opts, log = console.log, ctx = {}) {
   if (inside(xpi, out)) fail(`${xpi} is inside the kit: keep the downloaded .xpi elsewhere`);
   checkXpi(xpi, firefoxZip);
   copyFileSync(xpi, join(out, ASSETS.firefox));
+  rmSync(join(out, ASSETS.sums_sig), { force: true });
   const info = readFileSync(join(out, ASSETS.info), "utf8").replace(/^ {2}firefox: .*$/m, firefoxLine(xpi, firefoxZip));
   writeFileSync(join(out, ASSETS.info), info);
   const { sums } = writeSums(out);
   log(`Added ${ASSETS.firefox} to ${out}:`);
   log(sums.replace(/^/gm, "  ").trimEnd());
   log(`\n${ASSETS.sums} changed, so sign it offline again before uploading: nothing here runs these steps.`);
-  log(`  klav item get "klav://Personal/Release/Release authority Ed25519/api_key" --reveal \\`);
-  log(`    | scripts/release/sign-checksums.sh --tag ${q(tag)} --checksums ${q(join(out, ASSETS.sums))} --key-file - --release-key ${RELEASE_AUTHORITY_KEYS[0]}`);
+  logChecksumSigningCommand(log, tag, join(out, ASSETS.sums));
   log("  Do not run the upload until the signing command exits 0; the old signature is invalid now.");
   log(`  gh release upload ${q(tag)} --repo ${q(repo)} --clobber \\`);
   log(`    ${[ASSETS.firefox, ASSETS.info, ASSETS.sums, ASSETS.sums_sig].map((f) => q(join(out, f))).join(" \\\n    ")}`);

@@ -69,7 +69,9 @@ ADR 0051 §11.5 calls for two Ed25519 keys: the **active** key, a Klav vault ite
    ```
 3. **Backup key:** do the same with the title `klav-release-authority-backup`. Then move it out of the everyday vault: export its PEM once to two encrypted offline media (an encrypted USB drive in a safe, and a paper printout of the PEM in a separate place), and delete the item from the Mac's vault. The backup signs only if the active key is lost or stolen. It must not live on the same machine.
 4. **Pin both public keys in one PR** (ADR 0051 §14), done for the current keys:
-   - `crates/klav-core/src/nitro/manifest.rs`: `RELEASE_AUTHORITY_KEYS = &[active, backup]`;
+   - `crates/klav-core/src/crypto/release.rs`: `RELEASE_AUTHORITY_KEYS = &[active, backup]`;
+   - `scripts/release/verify-download.sh`: the same `[active, backup]` public keys;
+   - `scripts/release/kit.mjs`: the same `[active, backup]` public keys;
    - `deploy/nitro/Dockerfile.enclave`: `ENV KLAV_ENCLAVE_RELEASE_KEYS="<active hex>,<backup hex>"`.
 
    Both are part of the image, and so of PCR0 and PCR2. Only images built from that commit onward can start. The pinned keys:

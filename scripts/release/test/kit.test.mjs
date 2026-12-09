@@ -430,7 +430,12 @@ describe("seal", () => {
   test("writes SHA256SUMS once both signatures verify, and prints a tag on the recorded commit", () => {
     const i = ready();
     writeFileSync(join(i.out, ASSETS.appcast), appcast({ dmg: i.dmgBytes }));
-    seal({ tag: TAG, out: i.out }, quiet, CTX);
+    const unsignedLines = [];
+    seal({ tag: TAG, out: i.out }, (l) => unsignedLines.push(l), CTX);
+    const unsignedText = unsignedLines.join("\n");
+    assert.match(unsignedText, /klav inject -r 'klav:\/\/Personal\/General\/klav-release-authority-active\/key' --fifo -o "\$d\/k\.pem" --ttl 2m &/);
+    assert.match(unsignedText, /--key-file "\$d\/k\.pem" --release-key /);
+    assert.doesNotMatch(unsignedText, /klav item get|--key-file -/);
     signReleaseSums(i.out);
     const lines = [];
     const { files, commit } = seal({ tag: TAG, out: i.out }, (l) => lines.push(l), CTX);
@@ -594,7 +599,13 @@ describe("firefox", () => {
     seal({ tag: TAG, out: i.out }, quiet, CTX);
     signReleaseSums(i.out);
     seal({ tag: TAG, out: i.out }, quiet, CTX);
-    addFirefox({ tag: TAG, xpi: i.xpi, extension: i.ext, out: i.out }, quiet, CTX);
+    const firefoxLines = [];
+    addFirefox({ tag: TAG, xpi: i.xpi, extension: i.ext, out: i.out }, (l) => firefoxLines.push(l), CTX);
+    assert.equal(existsSync(join(i.out, ASSETS.sums_sig)), false, "the stale pre-Firefox signature must be removed");
+    const firefoxText = firefoxLines.join("\n");
+    assert.match(firefoxText, /klav inject -r 'klav:\/\/Personal\/General\/klav-release-authority-active\/key' --fifo -o "\$d\/k\.pem" --ttl 2m &/);
+    assert.match(firefoxText, /--key-file "\$d\/k\.pem" --release-key /);
+    assert.doesNotMatch(firefoxText, /klav item get|--key-file -/);
     assert.deepEqual(readFileSync(join(i.out, ASSETS.firefox)), readFileSync(i.xpi));
     assert.match(readFileSync(join(i.out, ASSETS.info), "utf8"), /firefox: klav-extension-firefox\.xpi \(signed/);
     const names = readFileSync(join(i.out, ASSETS.sums), "utf8").trim().split("\n").map((l) => l.split("  ")[1]);

@@ -1322,9 +1322,10 @@ pub(crate) struct ReleaseVerifyDownloadArgs {
     /// Downloaded raw 64-byte SHA256SUMS.sig.
     #[arg(long, value_name = "SHA256SUMS.sig")]
     pub(crate) sig: PathBuf,
-    /// Test-only release authority public key override (32 bytes, lowercase hex).
+    /// Debug-build-only test release authority public key override (32 bytes, lowercase hex).
+    #[cfg(debug_assertions)]
     #[arg(long, hide = true, value_name = "HEX")]
-    pub(crate) release_key: Vec<String>,
+    pub(crate) unsafe_test_release_key: Vec<String>,
 }
 
 /// `klav bridge …` (ADR 0058 §5.1): the person's side of private bridges.

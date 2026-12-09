@@ -45,8 +45,9 @@ const STATIC = {
  * What KLAV_WEB_OPEN can switch on, each on its own day: `repo` (links to
  * the repository, once it is public), `docs` (links to the docs site at
  * docs.klav.dev, once it is served there), `mac` (the DMG and the appcast),
- * `chromium` (the extension zip), `firefox` (the signed .xpi), `linux` (the CLI tarball)
- * and `iphone` (the TestFlight public link, KLAV_WEB_TESTFLIGHT_URL).
+ * `chromium` (the extension zip), `firefox` (the signed .xpi), `linux` (the CLI,
+ * forwarder and bridge tarballs, and `checksums.sig`) and `iphone` (the
+ * TestFlight public link, KLAV_WEB_TESTFLIGHT_URL).
  */
 export const OPENABLE = ["repo", "docs", "mac", "chromium", "firefox", "linux", "iphone"];
 /** Where the release files live; the names are scripts/release/kit.mjs's ASSETS. */
