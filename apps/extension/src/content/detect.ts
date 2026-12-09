@@ -359,6 +359,21 @@ export function groupsFor(field: Field, all: Field[]): Group[] {
   return groups.has("card") ? ["identity", "card"] : ["identity"];
 }
 
+/**
+ * Whether a focused field takes an email address on its own (ADR 0025 §6):
+ * a username or e-mail box in a form without a password box (a step that
+ * asks only for the account), or one that says it wants an e-mail
+ * (`type=email`, `autocomplete=email`). Klav offers the saved addresses
+ * there, and types only the one the person picks.
+ */
+export function takesEmail(field: Field, all: Field[]): boolean {
+  if (field.role !== "username" && field.role !== "email") return false;
+  const el = field.el;
+  const tokens = (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/);
+  const saysEmail = (el instanceof HTMLInputElement && el.type === "email") || tokens.includes("email");
+  return saysEmail || !all.some((f) => f.role === "current-password" || f.role === "new-password");
+}
+
 /** The deepest focused element, through open shadow roots. */
 export function deepActiveElement(doc: Document): Element | null {
   let active = doc.activeElement;

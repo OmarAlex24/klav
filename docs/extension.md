@@ -216,11 +216,12 @@ The rule lives in `klav-core::site`, and the SDK, `klavd` and the extension
   (the item's `www.` is ignored); an IP only matches itself;
 - no *Public Suffix List* (ADR 0006): `github.com` doesn't match
   `github.com.evil.example`, `evilgithub.com` or `github.co`, and
-  `accounts.example.com` doesn't match `mail.example.com`;
+  `accounts.google.com` doesn't match `mail.google.com` (it is only
+  offered there as a related site, on the person's pick: below);
 - international domains are compared in *punycode*: `gіthub.com` (with
   a Cyrillic `і`) isn't `github.com`.
 
-### The order and the "Saved for a subdomain" group (ADR 0025)
+### The order, "Saved for a subdomain" and "Related sites" (ADR 0025)
 
 `klav-core::site::host_relation` says how the page relates to a
 login, with the best of the item's hosts:
@@ -234,38 +235,96 @@ login, with the best of the item's hosts:
    (`mail.example.com` doesn't get the one for `accounts.example.com`), an IP
    is never a parent and the page's `www.` isn't removed: `www.1password.com`
    is a sibling of `my.1password.com`. No PSL.
+4. **Related** (ADR 0025 §5): the page and the item's host are both under
+   the domains of one group of `site::EQUIVALENT_DOMAINS`, a curated offline
+   table of the domains one company signs in to with the same account (a
+   `gmail.com` or `accounts.google.com` login on `mail.google.com`,
+   `youtube.com` or `aistudio.google.com`; `live.com` on
+   `login.microsoftonline.com`), and neither is one of that group's known
+   user-content hosts (`docs.google.com`, `sites.google.com`,
+   `drive.usercontent.google.com`, `storage.cloud.google.com`,
+   `lookerstudio.google.com`, `forms.office.com`, `forms.cloud.microsoft`,
+   `customervoice.microsoft.com`, `cloudapp.azure.com`,
+   `logic.azure.com`…). It fails closed: a domain outside the table relates
+   to nothing, so a `login.example.com` login is nothing to
+   `app.example.com`, in either direction.
 
 `suggest` returns the exact ones in `logins` and then the subdomain ones, and by
 title within each. That order wins over any other: on
 `my.1password.com`, the `my.1password.com` login comes before the
 `1password.com` one even if its title sorts later. The **parent** ones come
-separately, in `parent`, each with `relation` and the saved host (`site`).
+separately, in `parent`, and the **related** ones in `related`, each with
+`relation` and the saved host (`site`).
 
-- **The menu, the search and the *popup*** show them in their own group,
-  "Saved for a subdomain", with "Saved for my.1password.com"
-  under the username. The menu doesn't say "No Klav login is for…" if there is one there.
-  Only in the top frame: in an `iframe` the group doesn't show.
+- **The menu, the search and the *popup*** show them in their own groups,
+  "Saved for a subdomain" and then "Related sites", with "Saved for
+  my.1password.com" (or "Saved for accounts.google.com") before the
+  username, so a long username never cuts the saved host off. The menu doesn't say "No Klav login is for…" if there is one
+  there. Only in the top frame: in an `iframe` the groups don't show.
+  The search lists them once: a related login isn't repeated under
+  "Other logins".
 - **Only with the person's click.** The sign-in card and everything that is
   filled without choosing use only `logins`, so the first thing offered
-  is never a parent one. When one is chosen, the *background* checks that `klavd`
-  offered it as `parent` for that page and that `klav-wasm`
-  (`hostRelation`) says the same about the item's URLs. Then it asks for
-  `autofill` with `chosen: true`: `klavd` fills a parent login only with
-  that mark and refuses it without it. An `autofill` without `chosen`, that of an
-  older extension for example, keeps the strict rule. It doesn't press
-  buttons or follow the steps, doesn't type the code on its own and doesn't remember the
-  login for the code's page.
+  is never a parent or related one. When one is chosen, the *background*
+  checks that `klavd` offered it as `parent` (or `related`) for that page
+  and that `klav-wasm` (`hostRelation`) says the same about the item's
+  URLs. Then it asks for `autofill` with `chosen: true`: `klavd` fills a
+  parent or related login only with that mark and refuses it without it.
+  An `autofill` without `chosen`, that of an older extension for example,
+  keeps the strict rule. It doesn't press buttons or follow the steps,
+  doesn't type the code on its own and doesn't remember the login for the
+  code's page.
 - **"Add this site".** After filling it, the save bar asks
   "Add 1password.com to this item?". "Add this site" is a
   normal edit (`edit` with `add_urls`, the page's origin), and from
   then on the login matches exactly. "Not now" closes it.
 - **Agents:** `fill_login`, the SDK, `klav mcp` and the assisted change still
-  use `host_matches` and `page_matches`, which never accept **parent** (T21,
-  T61).
+  use `host_matches` and `page_matches`, which never accept **parent** or
+  **related** (T21, T61).
+- **iOS** doesn't offer related sites yet: `klav-ffi` maps them to no
+  relation and refuses them even with `chosen` (ADR 0025 §5).
 
 | The group in the menu | "Add this site" |
 |---|---|
 | ![The "Saved for a subdomain" group in the menu](img/extension/menu-subdominio.png) | ![The bar that offers to add the site](img/extension/anadir-sitio.png) |
+
+| "Related sites" in the menu |
+|---|
+| ![The "Related sites" group in the menu](img/extension/menu-relacionados.png) |
+
+### Saved email addresses (ADR 0025 §6)
+
+On a field that takes the account, the menu also offers the email addresses
+saved in the vault, after every login group, under "Saved email addresses",
+each with "Email only, no password":
+
+- `suggest` returns them in `emails`: the usernames of logins that look like
+  an address (wherever those logins are for) and the `email` of identities,
+  as they were saved, each once whatever its case (the casing first seen is
+  kept), the most used first, at most five. A page Klav never fills gets
+  none.
+- Only in the top frame or a frame of its own site: the *background*
+  (`suggestionsFor`) gives a frame the addresses only when its host is the
+  top page's host, a subdomain of it or its parent domain (`hostRelation`,
+  no PSL). Someone else's frame inside the page (an ad's form from
+  `ads.tracker.example` inside `news.example`) gets `emails: []`, and
+  `menu_email` from it finds nothing to type.
+- The content script marks the menu with `email` (`takesEmail` in
+  `content/detect.ts`) on a username or e-mail box in a form without a
+  password box, or on one that says it wants an e-mail (`type=email`,
+  `autocomplete=email`). The menu leaves out the addresses a login offered
+  there already has.
+- Picking one sends `menu_email`. The *background* checks the frame is
+  clear (T62), that the menu was opened on such a field and that `klavd`
+  offers that address for the frame, and sends `fill_email`. The content
+  script types it into the menu's own field, never into a password box, and
+  presses nothing. No item is filled: no `autofill` or `view` goes to
+  `klavd`, so on a site no login matches no password is ever filled or
+  revealed.
+
+| Saved addresses on a step that asks only for the account |
+|---|
+| ![The "Saved email addresses" group in the menu](img/extension/menu-correos.png) |
 
 Cards and identities have no URL: they are offered on any page
 that can be filled and are only written when the person picks them.

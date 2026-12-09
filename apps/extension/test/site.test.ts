@@ -37,6 +37,24 @@ describe("site rule (klav-core via WASM)", () => {
     expect(pageMatches("https://login.example.com/", ["https://www.example.com"])).toBe(true);
     expect(pageMatches("https://mail.example.com/", ["https://accounts.example.com"])).toBe(false);
   });
+
+  it("tells a related site apart, and never fills it without a pick (ADR 0025 §5)", () => {
+    expect(hostRelation("mail.google.com", ["https://accounts.google.com"])).toBe("related");
+    expect(hostRelation("accounts.google.com", ["https://gmail.com"])).toBe("related");
+    // Only the curated table relates hosts: nothing outside it, either way.
+    expect(hostRelation("app.example.com", ["https://login.example.com"])).toBeUndefined();
+    expect(hostRelation("login.example.com", ["https://app.example.com"])).toBeUndefined();
+    expect(hostRelation("evil.squarespace.com", ["https://login.squarespace.com"])).toBeUndefined();
+    expect(hostRelation("web.stanford.edu", ["https://login.stanford.edu"])).toBeUndefined();
+    expect(hostRelation("evil.uk.com", ["https://login.uk.com"])).toBeUndefined();
+    expect(hostRelation("evil.github.io", ["https://login.github.io"])).toBeUndefined();
+    // Nor a listed company's hosts for other people's pages.
+    expect(hostRelation("docs.google.com", ["https://accounts.google.com"])).toBeUndefined();
+    expect(hostRelation("drive.usercontent.google.com", ["https://accounts.google.com"])).toBeUndefined();
+    expect(hostRelation("forms.cloud.microsoft", ["https://login.live.com"])).toBeUndefined();
+    expect(hostMatches("mail.google.com", ["https://accounts.google.com"])).toBe(false);
+    expect(pageMatches("https://mail.google.com/", ["https://accounts.google.com"])).toBe(false);
+  });
 });
 
 describe("relation to the page (ADR 0025)", () => {
@@ -49,7 +67,8 @@ describe("relation to the page (ADR 0025)", () => {
     expect(pageMatches("https://1password.com/", my)).toBe(false);
     expect(hostRelation("com", my)).toBeUndefined();
     expect(hostRelation("start.1password.com", my)).toBeUndefined();
-    expect(hostRelation("mail.example.com", ["https://accounts.example.com"])).toBeUndefined();
+    // Siblings never match; only the curated table relates hosts (§5, below).
+    expect(hostRelation("mail.example.com", ["https://my.example.com"])).toBeUndefined();
   });
 
   it("takes the best relation over all of an item's URLs", () => {

@@ -673,6 +673,182 @@ async fn klavd_orders_by_relation_and_fills_a_parent_only_when_chosen() {
     drop(server);
 }
 
+/// ADR 0025 §5: a login of a related site (another host of the same
+/// company in the curated table) is offered apart, with the host it was
+/// saved for, and only fills when the person picked it; a sign-in host of a
+/// domain outside the table relates to none of its siblings. §6: the saved
+/// email addresses come once each whatever their case, as saved, the most
+/// used first, on any fillable page, and never with a password.
+#[tokio::test(flavor = "multi_thread")]
+async fn klavd_offers_related_sites_apart_and_the_saved_emails() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let device = Device::new(root.path(), "home");
+    device.signup(&server, "related@example.com");
+    for (title, username, url) in [
+        (
+            "Google",
+            "ana@example.com",
+            "https://accounts.google.com/signin",
+        ),
+        (
+            "Acme",
+            "Ana@Example.com",
+            "https://login.acme.example/session",
+        ),
+        ("Forum", "ana_p", "https://forum.example.org"),
+        ("Shop", "work@example.net", "https://shop.example.net"),
+    ] {
+        let args = [
+            "item",
+            "add",
+            "login",
+            "--title",
+            title,
+            "--username",
+            username,
+            "--url",
+            url,
+            "--secret-stdin",
+            "password",
+        ];
+        device.unlocked(&args, &format!("{PASSWORD}\n")).ok();
+    }
+    let identity = [
+        "item",
+        "add",
+        "identity",
+        "--title",
+        "Casa",
+        "--field",
+        "first_name=Ana",
+        "--field",
+        "email=home@example.org",
+    ];
+    device.unlocked(&identity, "").ok();
+    let _stop = StopDaemon(&device);
+    device.unlocked(&["unlock", "--idle-lock", "10m"], "").ok();
+    let home = klav_client::Home::at(&device.home);
+    let mut client = DaemonClient::connect(&home).await.expect("klavd");
+    let suggest = |url: &'static str| Request::Suggest { url: url.into() };
+    let titles = |v: &Value, group: &str| -> Vec<String> {
+        v[group]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s["title"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // Gmail is Google's: the login saved on Google's sign-in, apart.
+    let (s, _): (Value, _) = client
+        .call(suggest("https://mail.google.com/mail/u/0/"))
+        .await
+        .expect("suggest");
+    assert!(titles(&s, "logins").is_empty());
+    assert!(titles(&s, "parent").is_empty());
+    assert_eq!(titles(&s, "related"), ["Google"]);
+    assert_eq!(s["related"][0]["relation"], "related");
+    assert_eq!(s["related"][0]["site"], "accounts.google.com");
+    let google = s["related"][0]["id"].as_str().expect("id").to_owned();
+    // A sibling of a sign-in host outside the table gets nothing of it
+    // (fail closed): no group, and no fill even when chosen (below).
+    let (s, _): (Value, _) = client
+        .call(suggest("https://login.acme.example/"))
+        .await
+        .expect("suggest");
+    assert_eq!(titles(&s, "logins"), ["Acme"]);
+    let acme = s["logins"][0]["id"].as_str().expect("id").to_owned();
+    let (s, _): (Value, _) = client
+        .call(suggest("https://app.acme.example/"))
+        .await
+        .expect("suggest");
+    assert!(titles(&s, "logins").is_empty());
+    assert!(titles(&s, "parent").is_empty());
+    assert!(titles(&s, "related").is_empty());
+    // The emails: each once whatever its case, as first saved (Acme comes
+    // before Google), the most used first; never a username that is not an
+    // address.
+    assert_eq!(
+        s["emails"],
+        serde_json::json!(["Ana@Example.com", "home@example.org", "work@example.net"])
+    );
+    // Google Forms is someone else's page on Google's host: nothing apart.
+    let (s, _): (Value, _) = client
+        .call(suggest("https://docs.google.com/forms/d/e/x/viewform"))
+        .await
+        .expect("suggest");
+    assert!(titles(&s, "related").is_empty());
+    // A page Klav never fills offers no email either.
+    let (s, _): (Value, _) = client
+        .call(suggest("http://evil.example/"))
+        .await
+        .expect("suggest");
+    assert!(s.get("emails").is_none());
+
+    // Without the person's pick, a related site gets nothing.
+    let refused = with_presence(&mut client, |password| Request::Autofill {
+        item: google.clone(),
+        url: "https://mail.google.com/".into(),
+        part: klav_client::fill::FillPart::All,
+        chosen: false,
+        password,
+    })
+    .await
+    .expect_err("refused");
+    assert_eq!(refused.code, ErrorCode::Denied);
+    assert!(!refused.message.contains(PASSWORD));
+    // Chosen, it fills.
+    let (values, _): (Value, _) = client
+        .call(Request::Autofill {
+            item: google.clone(),
+            url: "https://mail.google.com/".into(),
+            part: klav_client::fill::FillPart::All,
+            chosen: true,
+            password: None,
+        })
+        .await
+        .expect("chosen");
+    assert_eq!(values["fields"][1]["value"], PASSWORD);
+    // `chosen` never opens a sibling of a sign-in host outside the table.
+    let refused = client
+        .call::<Value>(Request::Autofill {
+            item: acme,
+            url: "https://app.acme.example/".into(),
+            part: klav_client::fill::FillPart::All,
+            chosen: true,
+            password: None,
+        })
+        .await
+        .expect_err("refused");
+    assert_eq!(refused.code, ErrorCode::Denied);
+    assert!(!refused.message.contains(PASSWORD));
+    // `chosen` never opens someone else's page or a look-alike.
+    for url in [
+        "https://docs.google.com/forms/d/e/x/viewform",
+        "https://drive.usercontent.google.com/download?id=x",
+        "https://lookerstudio.google.com/reporting/x",
+        "https://lh3.googleusercontent.com/",
+        "https://accounts.google.com.evil.example/",
+        "https://google.evil.example/",
+    ] {
+        let refused = client
+            .call::<Value>(Request::Autofill {
+                item: google.clone(),
+                url: url.into(),
+                part: klav_client::fill::FillPart::All,
+                chosen: true,
+                password: None,
+            })
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.code, ErrorCode::Denied, "{url}");
+    }
+    drop(server);
+}
+
 /// Passkeys through `klavd` (ADR 0020): create with the master password
 /// as the verification (Touch ID is off in tests), list, sign in (logged as
 /// `passkey.used`), and no prompt or signature for a page that is not the

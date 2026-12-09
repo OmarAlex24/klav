@@ -11,7 +11,7 @@
  */
 import { type MessageKey, localizePage, t, tNodes } from "../shared/i18n";
 import { ask } from "../shared/messages";
-import type { Group, MenuState } from "../shared/messages";
+import type { Group, MenuState, PageMessage } from "../shared/messages";
 import type { PasskeyCandidate } from "../shared/passkey";
 import type { Suggestion } from "../shared/protocol";
 import { writeWith } from "../background/clipboard";
@@ -51,21 +51,41 @@ function covered(slot: HTMLElement): () => void {
   };
 }
 
+/** Asks the background to fill from a row; says why when nothing went in. */
+function askFill(slot: HTMLElement, message: PageMessage): void {
+  disableAll(true);
+  ask<{ filled: number }>(message).then(
+    ({ filled }) => {
+      if (filled > 0) return;
+      say(slot, t("nowhere_form"));
+      disableAll(false);
+      page.resize();
+    },
+    (e: unknown) => {
+      say(slot, alertText(e));
+      disableAll(false);
+      page.resize();
+    },
+  );
+}
+
 /**
  * One row: the item's initial, its title and who/what it is, and ↵ on the
- * focused row. `parent`: a login saved for a subdomain of the page (ADR
- * 0025), with the host it was saved for in view.
+ * focused row. `picked`: a login saved for a subdomain of the page or for
+ * a related site (ADR 0025 §2 and §5), with the host it was saved for in
+ * view; it fills only because the person picked it.
  */
-function choice(s: Suggestion, slot: HTMLElement, state: MenuState, part?: "totp" | "pending" | "parent"): HTMLButtonElement {
+function choice(s: Suggestion, slot: HTMLElement, state: MenuState, part?: "totp" | "pending" | "picked"): HTMLButtonElement {
   const sub =
     part === "totp"
       ? [t("code"), s.username || s.location].filter(Boolean).join(" · ")
       : part === "pending"
         ? [t("pending_choice"), s.username].filter(Boolean).join(" · ")
-        : part === "parent"
-          ? [s.username, t("saved_for", s.site ?? "")].filter(Boolean).join(" · ")
+        : part === "picked"
+          ? // The saved host first: it stays in view when the line is cut.
+            [t("saved_for", s.site ?? ""), s.username].filter(Boolean).join(" · ")
           : (s.username ?? s.hint ?? s.location);
-  const fillPart = part === "parent" ? undefined : part;
+  const fillPart = part === "picked" ? undefined : part;
   const button = h(
     "button",
     { class: "choice", type: "button", "data-id": s.id },
@@ -76,20 +96,27 @@ function choice(s: Suggestion, slot: HTMLElement, state: MenuState, part?: "totp
   );
   button.addEventListener("click", (event) => {
     if (!personClicked(event, covered(slot))) return;
-    disableAll(true);
-    ask<{ filled: number }>({ type: "menu_fill", menuId, item: s.id, ...(fillPart ? { part: fillPart } : {}), ...(part === "parent" ? { parent: true } : {}) }).then(
-      ({ filled }) => {
-        if (filled > 0) return;
-        say(slot, t("nowhere_form"));
-        disableAll(false);
-        page.resize();
-      },
-      (e: unknown) => {
-        say(slot, alertText(e));
-        disableAll(false);
-        page.resize();
-      },
-    );
+    askFill(slot, { type: "menu_fill", menuId, item: s.id, ...(fillPart ? { part: fillPart } : {}), ...(part === "picked" ? { parent: true } : {}) });
+  });
+  return button;
+}
+
+/**
+ * A saved email address, on a field that takes the account (ADR 0025 §6):
+ * Klav types the address into this field and nothing else, never a
+ * password, whatever site the page is.
+ */
+function emailChoice(email: string, slot: HTMLElement): HTMLButtonElement {
+  const button = h(
+    "button",
+    { class: "choice", type: "button" },
+    siteTile(email),
+    h("span", { class: "row-main" }, h("span", { class: "row-title" }, email), h("span", { class: "row-sub" }, t("email_only"))),
+    h("span", { class: "kbd choice-enter", "aria-hidden": "true" }, "↵"),
+  );
+  button.addEventListener("click", (event) => {
+    if (!personClicked(event, covered(slot))) return;
+    askFill(slot, { type: "menu_email", menuId, email });
   });
   return button;
 }
@@ -252,13 +279,16 @@ function showSuggestions(state: MenuState): void {
     body.push(h("h2", { class: "section-title" }, t("one_time_code")), h("div", { class: "list" }, ...withCode.map((item) => choice(item, slot, state, "totp"))));
   } else {
     const lists: Record<Group, Suggestion[]> = { login: s?.logins ?? [], card: s?.cards ?? [], identity: s?.identities ?? [] };
-    // Logins saved for a subdomain of this page (ADR 0025): their own group,
-    // after the page's logins, and only for a sign-in field.
-    const parent = state.role === "login" && state.groups.includes("login") ? (s?.parent ?? []) : [];
+    // Logins saved for a subdomain of this page, then those of a related
+    // site (ADR 0025): each in its own group, after the page's logins, and
+    // only for a sign-in field.
+    const signIn = state.role === "login" && state.groups.includes("login");
+    const parent = signIn ? (s?.parent ?? []) : [];
+    const related = signIn ? (s?.related ?? []) : [];
     for (const group of state.groups) {
       const items = lists[group];
       if (items.length === 0) {
-        if (group === "login" && state.role !== "new-password" && parent.length === 0) {
+        if (group === "login" && state.role !== "new-password" && parent.length === 0 && related.length === 0) {
           if (passkeys.length === 0) {
             body.push(h("p", { class: "empty" }, ...tNodes("no_login_for_site", h("strong", {}, state.host ?? t("this_page")))));
           }
@@ -274,7 +304,17 @@ function showSuggestions(state: MenuState): void {
       body.push(h("div", { class: "list" }, ...rows));
     }
     if (parent.length > 0) {
-      body.push(h("h2", { class: "section-title" }, t("group_parent")), h("div", { class: "list" }, ...parent.map((item) => choice(item, slot, state, "parent"))));
+      body.push(h("h2", { class: "section-title" }, t("group_parent")), h("div", { class: "list" }, ...parent.map((item) => choice(item, slot, state, "picked"))));
+    }
+    if (related.length > 0) {
+      body.push(h("h2", { class: "section-title" }, t("group_related")), h("div", { class: "list" }, ...related.map((item) => choice(item, slot, state, "picked"))));
+    }
+    // A field that takes the account: the saved addresses, after every
+    // login, without the ones a login offered here already has (ADR 0025 §6).
+    const usernames = new Set([...(s?.logins ?? []), ...parent, ...related].map((l) => l.username?.toLowerCase()));
+    const emails = state.email ? (s?.emails ?? []).filter((e) => !usernames.has(e.toLowerCase())) : [];
+    if (emails.length > 0) {
+      body.push(h("h2", { class: "section-title" }, t("group_emails")), h("div", { class: "list" }, ...emails.map((e) => emailChoice(e, slot))));
     }
     if (body.length === 0 && state.role !== "new-password") {
       body.push(h("p", { class: "empty" }, state.groups.includes("card") ? t("no_cards") : t("no_addresses")));

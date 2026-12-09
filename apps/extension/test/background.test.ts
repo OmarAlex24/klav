@@ -43,7 +43,10 @@ vi.mock("../src/shared/wasm", () => ({
         const hosts = urls.map((u) => new URL(u).hostname);
         if (hosts.includes(host)) return "exact";
         if (hosts.some((h) => host.endsWith(`.${h}`))) return "subdomain";
-        return hosts.some((h) => h.endsWith(`.${host}`)) ? "parent" : undefined;
+        if (hosts.some((h) => h.endsWith(`.${host}`))) return "parent";
+        // One group of the curated table (ADR 0025 §5), enough for these tests.
+        const google = (h: string): boolean => h === "google.com" || h.endsWith(".google.com") || h === "gmail.com";
+        return google(host) && hosts.some(google) ? "related" : undefined;
       },
     };
   },
@@ -646,6 +649,124 @@ describe("«Add this site» after a login saved for a subdomain (ADR 0025)", () 
     clear = false;
     expect(await addSite(saveId)).toMatchObject({ ok: false, error: { code: "covered" } });
     expect(edits()).toEqual([]);
+  });
+});
+
+describe("a login of a related site (ADR 0025 §5)", () => {
+  const google = { id: "g1", kind: "login", title: "Google", username: "ana", location: "Personal / General", site: "accounts.google.com" };
+  let urls = ["https://accounts.google.com"];
+  beforeEach(() => {
+    urls = ["https://accounts.google.com"];
+    tabUrl.set(3, "https://mail.google.com/");
+    daemon = (r) => {
+      if (r.op === "status") return unlocked;
+      if (r.op === "suggest") return { logins: [], related: [google], cards: [], identities: [] };
+      if (r.op === "view") return { id: "g1", kind: "login", title: "Google", urls, fields: [] };
+      if (r.op === "autofill") return { id: "g1", kind: "login", title: "Google", fields: [{ name: "password", kind: "password", value: "MARKER" }] };
+      return null;
+    };
+  });
+
+  it("fills only with the person's pick, and then offers to add the site", async () => {
+    await value({ type: "popup_fill", item: "g1", parent: true }, page("popup.html"));
+    expect(calls.find((c) => c.op === "autofill")).toMatchObject({ chosen: true });
+    expect(toTabs.some((t) => t.message.type === "show" && t.message.surface === "save")).toBe(true);
+  });
+
+  it("fills nothing when klav-core does not find the item's site related", async () => {
+    urls = ["https://evil.example"];
+    expect(await send({ type: "popup_fill", item: "g1", parent: true }, page("popup.html"))).toMatchObject({ ok: false, error: { code: "denied" } });
+    expect(calls.some((c) => c.op === "autofill")).toBe(false);
+  });
+
+  it("is never offered in a frame inside the page", async () => {
+    tabUrl.set(11, "https://mail.google.com/");
+    const framed = { ...content(11, 4), url: "https://mail.google.com/frame" };
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login" }, framed);
+    const state = await value<{ suggestions: { related: unknown[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.related).toEqual([]);
+  });
+});
+
+describe("a saved email address (ADR 0025 §6)", () => {
+  beforeEach(() => {
+    tabUrl.set(12, "https://shop.example/login");
+    daemon = (r) => {
+      if (r.op === "status") return unlocked;
+      if (r.op === "suggest") return { host: "shop.example", logins: [], cards: [], identities: [], emails: ["ana@example.com"] };
+      return null;
+    };
+  });
+  const pick = (menuId: string, email: string): Promise<Reply> => send({ type: "menu_email", menuId, email }, page("menu.html", `#${menuId}`));
+
+  it("types only an address klavd offers, into the menu's field, and nothing of an item", async () => {
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, content(12));
+    const state = await value<{ email?: boolean }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.email).toBe(true);
+    expect(await pick(menuId, "evil@example.com")).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(toTabs.some((t) => t.message.type === "fill_email")).toBe(false);
+    await value({ type: "menu_email", menuId, email: "ana@example.com" }, page("menu.html", `#${menuId}`));
+    expect(toTabs.filter((t) => t.message.type === "fill_email").map((t) => t.message)).toEqual([{ type: "fill_email", menuId, value: "ana@example.com" }]);
+    expect(calls.some((c) => c.op === "autofill" || c.op === "view")).toBe(false);
+  });
+
+  it("types nothing into a field that does not take the account", async () => {
+    for (const open of [
+      { type: "menu_open", groups: ["login"], role: "login" },
+      { type: "menu_open", groups: ["login"], role: "new-password", email: true },
+      { type: "menu_open", groups: ["login"], role: "otp", email: true },
+    ]) {
+      const { menuId } = await value<{ menuId: string }>(open, content(12));
+      expect(await pick(menuId, "ana@example.com"), open.role).toMatchObject({ ok: false, error: { code: "denied" } });
+    }
+    expect(toTabs.some((t) => t.message.type === "fill_email")).toBe(false);
+  });
+
+  it("waits for the page to leave the menu alone", async () => {
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, content(12));
+    clear = false;
+    expect(await pick(menuId, "ana@example.com")).toMatchObject({ ok: false, error: { code: "covered" } });
+    expect(toTabs.some((t) => t.message.type === "fill_email")).toBe(false);
+  });
+
+  it("offers none in someone else's frame inside the page, and types none there", async () => {
+    tabUrl.set(13, "https://news.example/article");
+    const ad = { ...content(13, 4), url: "https://ads.tracker.example/form" };
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, ad);
+    const state = await value<{ suggestions: { emails?: string[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.emails).toEqual([]);
+    expect(await pick(menuId, "ana@example.com")).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(toTabs.some((t) => t.message.type === "fill_email")).toBe(false);
+  });
+
+  it("offers them in a frame of the page's own site, with the casing they were saved with", async () => {
+    tabUrl.set(14, "https://news.example/article");
+    daemon = (r) => {
+      if (r.op === "status") return unlocked;
+      if (r.op === "suggest") return { logins: [], cards: [], identities: [], emails: ["Ana@Example.com"] };
+      return null;
+    };
+    const own = { ...content(14, 5), url: "https://login.news.example/form" };
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, own);
+    const state = await value<{ suggestions: { emails?: string[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.emails).toEqual(["Ana@Example.com"]);
+    await value({ type: "menu_email", menuId, email: "Ana@Example.com" }, page("menu.html", `#${menuId}`));
+    expect(toTabs.filter((t) => t.message.type === "fill_email").map((t) => t.message.value)).toEqual(["Ana@Example.com"]);
+  });
+
+  it("offers none in a frame when the page on top does not answer", async () => {
+    // No top frame of this tab says where it is: nothing for the frame.
+    const lost = { ...content(15, 6), url: "https://news.example/frame" };
+    const send = chrome.tabs as { sendMessage: (tabId: number, message: Record<string, unknown>) => Promise<unknown> };
+    const original = send.sendMessage;
+    send.sendMessage = (tabId, message) => (message.type === "where" ? Promise.reject(new Error("no frame")) : original(tabId, message));
+    try {
+      const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, lost);
+      const state = await value<{ suggestions: { emails?: string[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+      expect(state.suggestions.emails).toEqual([]);
+    } finally {
+      send.sendMessage = original;
+    }
   });
 });
 

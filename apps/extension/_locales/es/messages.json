@@ -1420,6 +1420,15 @@
   "saved_for": {
     "message": "Guardado para $1"
   },
+  "group_related": {
+    "message": "Sitios relacionados"
+  },
+  "group_emails": {
+    "message": "Correos guardados"
+  },
+  "email_only": {
+    "message": "Solo el correo, sin contraseña"
+  },
   "add_site_question": {
     "message": "¿Añadir $1 a este elemento?"
   },

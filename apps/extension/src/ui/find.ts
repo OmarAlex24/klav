@@ -27,7 +27,7 @@ interface Entry {
   sub: string;
   /** For logins of other sites: their site, shown again in the confirmation. */
   elsewhere?: string;
-  /** A login saved for a subdomain of this page (ADR 0025): one click, as the person picks it. */
+  /** A login saved for a subdomain or a related site of this page (ADR 0025): one click, as the person picks it. */
   parent?: boolean;
   /** Where its logo or favicon comes from: the item's first URL, or this page's host. */
   site?: string;
@@ -50,9 +50,10 @@ function fromSuggestion(s: Suggestion, host?: string, page?: string): Entry {
   return { id: s.id, title: s.title, sub, ...(host && ofPage ? { site: host, ...(page ? { page } : {}) } : {}), words: `${s.title} ${sub} ${s.location}`.toLowerCase() };
 }
 
-/** A login saved for a subdomain of this page: the host it was saved for in view. */
+/** A login saved for a subdomain or a related site of this page: the host it was saved for in view. */
 function fromParent(s: Suggestion, host?: string, page?: string): Entry {
-  const sub = [s.username, t("saved_for", s.site ?? "")].filter(Boolean).join(" · ");
+  // The saved host first: it stays in view when the line is cut.
+  const sub = [t("saved_for", s.site ?? ""), s.username].filter(Boolean).join(" · ");
   return { ...fromSuggestion(s, host, page), sub, parent: true, words: `${s.title} ${sub} ${s.site ?? ""} ${s.location}`.toLowerCase() };
 }
 
@@ -132,6 +133,7 @@ function showList(state: FindState): void {
   // The page's logins, then the codes saved on their own that name it.
   const here = [...(s?.logins ?? []), ...(s?.codes ?? [])].map((l) => fromSuggestion(l, state.host, state.page));
   const parent = (s?.parent ?? []).map((l) => fromParent(l, state.host, state.page));
+  const related = (s?.related ?? []).map((l) => fromParent(l, state.host, state.page));
   const cards = (s?.cards ?? []).map((c) => fromSuggestion(c));
   const identities = (s?.identities ?? []).map((i) => fromSuggestion(i));
   let others: Entry[] = [];
@@ -179,6 +181,7 @@ function showList(state: FindState): void {
     const parts = [
       ...section(t("on_host", hostText(state)), here.filter(keep)),
       ...section(t("group_parent"), parent.filter(keep)),
+      ...section(t("group_related"), related.filter(keep)),
       ...section(t("other_logins"), others.filter(keep)),
       ...section(t("group_cards"), cards.filter(keep)),
       ...section(t("group_addresses"), identities.filter(keep)),
@@ -218,7 +221,7 @@ function showList(state: FindState): void {
   // The rest of the vault's logins, for another account or a site saved under another address.
   void daemon<ItemSummary[]>({ op: "list", filter: { trash: false } }).then(
     (items) => {
-      const seen = new Set([...here, ...parent].map((e) => e.id));
+      const seen = new Set([...here, ...parent, ...related].map((e) => e.id));
       others = items.filter((i) => i.kind === "login" && !seen.has(i.id)).map(fromSummary);
       draw();
     },

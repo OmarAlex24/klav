@@ -228,6 +228,8 @@ La salud de la bóveda (ADR 0022 §4) no tiene lugar propio: no depende de nada 
 - [x] Sitio padre ([ADR 0025](decisiones/0025-sitio-padre.md)): un login de `my.1password.com` se ofrece en `1password.com`, aparte, en «Guardado para un subdominio», y solo si la persona lo elige; el orden es exacto, subdominio y padre, también donde antes solo iba por título
   - [x] `klav-core::site::host_relation`, `suggest` y `autofill` (`chosen`) en `klavd`, y la extensión: el grupo en el menú, el buscador y el *popup*, y «Añadir este sitio» ([extension.md](extension.md) §4)
   - [x] iOS: el orden y el grupo en el Credential Provider, y «Añadir este sitio» en la app ([ios.md](ios.md) §3)
+  - [x] Sitios relacionados (ADR 0025 §5): `HostRelation::Related`, solo desde la tabla de dominios equivalentes (Google, Apple, Microsoft, Amazon, Meta, X, OpenAI, Anthropic, Atlassian…), con los hosts de contenido ajeno de cada empresa excluidos y nada fuera de la tabla, en «Sitios relacionados» del menú, el buscador y el *popup*, solo si la persona lo elige y nunca para agentes; y los correos guardados en un campo que pide la cuenta (§6), solo el texto ([extension.md](extension.md) §4)
+  - [ ] iOS: el grupo «Sitios relacionados» en el Credential Provider (ADR 0025 §5, S3)
 
 ### App de Mac (aceptado, ADR [0027](decisiones/0027-app-de-mac.md))
 Omar lo aceptó el 2026-11-05, con Sparkle para las actualizaciones. Es el sexto paso del [orden de trabajo](#orden-de-trabajo-decidido-por-omar-el-2026-11-04): Omar la puso antes de las passkeys el 2026-11-05, y las dos van en paralelo. Una pila `mac/*` de siete capas.
