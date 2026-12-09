@@ -5500,6 +5500,167 @@ fn files() -> Vec<VectorFile> {
 
 // ------------------------------------------------------------- OAuth proxy --
 
+/// The deterministic `v: 8` proxy grant of the OAuth vectors (ADR 0059
+/// §7): the item grant plus an OAuth, caller-only profile and one
+/// orchestrator caller.
+fn oauth_grant_payload() -> Value {
+    let base = item_grant_inputs().remove(0);
+    let mut payload: Value =
+        serde_json::from_str(text(&base, "grant_payload")).expect("item grant payload");
+    payload["v"] = json!(8);
+    payload["version"] = json!(2);
+    payload["issued_at"] = json!(1_800_000_060_000_u64);
+    let caller_keys = IdentityKeyPair::from_secret_bytes(
+        &det::<32>("caller x25519"),
+        &det::<32>("caller ed25519"),
+    );
+    let caller = AgentId::from_bytes(det::<16>("caller agent"));
+    let profile = &mut payload["profiles"][0];
+    profile.as_object_mut().expect("profile").remove("field");
+    profile["oauth"] = json!({
+        "grant_type": "refresh_token",
+        "token_url": "https://backboard.railway.app/oauth/token",
+        "token_auth_method": "client_secret_post",
+        "rotating_refresh": true,
+        "extra_params": {"audience": "boat"},
+        "min_ttl_secs": 60,
+        "max_ttl_secs": 3600
+    });
+    profile["caller_only"] = json!(true);
+    payload["callers"] = json!([{
+        "agent_id": caller.to_string(),
+        "public_identity": data_encoding::BASE64URL_NOPAD.encode(&caller_keys.public().encode()),
+        "label": "t3-boat-sentinel",
+        "profiles": ["railway"],
+        "rate_per_minute": 120
+    }]);
+    payload
+}
+
+/// A payload `klav-proto` refuses, one change away from `good`.
+fn oauth_refusal(good: &Value, why: &str, error: &str, f: &dyn Fn(&mut Value)) -> Value {
+    let mut payload = good.clone();
+    f(&mut payload);
+    json!({
+        "why": why,
+        "error": error,
+        "grant_payload": serde_json::to_string(&payload).expect("json"),
+    })
+}
+
+/// Payloads `klav-proto` refuses (`check_format`), each one change away
+/// from [`oauth_grant_payload`].
+fn oauth_payload_refusals() -> Value {
+    let good = oauth_grant_payload();
+    let edit = |why: &str, error: &str, f: &dyn Fn(&mut Value)| oauth_refusal(&good, why, error, f);
+    Value::Array(vec![
+        edit("v8 fields at v7", "must be version 8", &|p| {
+            p["v"] = json!(7);
+        }),
+        edit(
+            "v8 without a v8 feature",
+            "carries OAuth profiles or orchestrator callers",
+            &|p| {
+                p["profiles"][0]
+                    .as_object_mut()
+                    .expect("profile")
+                    .remove("oauth");
+                p["profiles"][0]
+                    .as_object_mut()
+                    .expect("profile")
+                    .remove("caller_only");
+                p.as_object_mut().expect("payload").remove("callers");
+            },
+        ),
+        edit(
+            "an OAuth profile with a named field",
+            "never a named item field",
+            &|p| {
+                p["profiles"][0]["field"] = json!("refresh_token");
+            },
+        ),
+        edit(
+            "an OAuth profile as auth_none",
+            "a profile without an item is auth_none",
+            &|p| {
+                p["profiles"][0]["auth_none"] = json!(true);
+            },
+        ),
+        edit(
+            "client_credentials without a client secret method",
+            "client_credentials requires a client secret method",
+            &|p| {
+                p["profiles"][0]["oauth"]["grant_type"] = json!("client_credentials");
+                p["profiles"][0]["oauth"]["token_auth_method"] = json!("none");
+            },
+        ),
+        edit(
+            "a userinfo token endpoint",
+            "strict https:// or bridge:// endpoint",
+            &|p| {
+                p["profiles"][0]["oauth"]["token_url"] =
+                    json!("https://user:pw@backboard.railway.app/oauth/token");
+            },
+        ),
+        edit(
+            "a reserved extra_params key",
+            "invalid OAuth extra_params entry",
+            &|p| {
+                p["profiles"][0]["oauth"]["extra_params"]["client_secret"] = json!("x");
+            },
+        ),
+        edit(
+            "a malformed extra_params key",
+            "invalid OAuth extra_params entry",
+            &|p| {
+                p["profiles"][0]["oauth"]["extra_params"]["bad "] = json!("x");
+            },
+        ),
+        edit(
+            "an empty extra_params value",
+            "invalid OAuth extra_params entry",
+            &|p| {
+                p["profiles"][0]["oauth"]["extra_params"]["audience"] = json!("");
+            },
+        ),
+        edit(
+            "a caller profile not in the grant",
+            "is not in this grant or appears twice",
+            &|p| {
+                p["callers"][0]["profiles"] = json!(["missing"]);
+            },
+        ),
+        edit(
+            "the proxy as its own caller",
+            "appears twice or is the proxy itself",
+            &|p| {
+                p["callers"][0]["agent_id"] = p["agent_id"].clone();
+            },
+        ),
+        edit(
+            "caller_only in issuer profiles",
+            "caller_only and never appears in issuers",
+            &|p| {
+                p["issuers"] = json!([{
+                    "agent_id": AgentId::from_bytes(det::<16>("issuer agent")).to_string(),
+                    "public_identity": data_encoding::BASE64URL_NOPAD.encode(
+                        &IdentityKeyPair::from_secret_bytes(
+                            &det::<32>("issuer x25519"),
+                            &det::<32>("issuer ed25519"),
+                        )
+                        .public()
+                        .encode()
+                    ),
+                    "profiles": ["railway"],
+                    "max_ttl_secs": 3600,
+                    "max_live": 2,
+                    "secret_requests": false
+                }]);
+            },
+        ),
+    ])
+}
+
 fn oauth_inputs() -> Vec<Value> {
     vec![
         json!({"name": "item-kind"}),
@@ -5529,6 +5690,20 @@ fn oauth_inputs() -> Vec<Value> {
             "at_ms": 1_800_000_123_456_u64,
             "nonce": hx(&det::<16>("caller attach nonce")),
         }),
+        {
+            let base = item_grant_inputs().remove(0);
+            json!({
+                "name": "oauth-grant",
+                "account_id": base["account_id"].clone(),
+                "agent_id": base["agent_id"].clone(),
+                "agent_x25519_seed": base["recipient_x25519_seed"].clone(),
+                "agent_ed25519_seed": base["recipient_ed25519_seed"].clone(),
+                "account_x25519_seed": base["account_x25519_seed"].clone(),
+                "account_ed25519_seed": base["account_ed25519_seed"].clone(),
+                "grant_payload": serde_json::to_string(&oauth_grant_payload()).expect("serializes"),
+                "refused_payloads": oauth_payload_refusals(),
+            })
+        },
         json!({
             "name": "pkce-s256-rfc7636",
             "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
@@ -5613,6 +5788,7 @@ fn oauth_compute(case: &Value) -> Value {
                 "aad_mismatch_fields": ["account_id", "vault_id", "project_id", "item_id", "oauth_epoch", "seq"],
             })
         }
+        "oauth-grant" => sandbox_grant_compute(case),
         "caller-attach" => {
             let (keys, attach) = caller_attach_parts(case);
             let signature = caller::sign_caller_attach(&keys, &attach);
@@ -5623,7 +5799,9 @@ fn oauth_compute(case: &Value) -> Value {
             })
         }
         "pkce-s256-rfc7636" => json!({
-            "challenge": oauth::s256_challenge(text(case, "verifier")),
+            "challenge": oauth::s256_challenge(
+                &oauth::PkceVerifier::new(text(case, "verifier")).expect("test vector verifier")
+            ),
         }),
         other => panic!("unknown OAuth case {other}"),
     }
@@ -5686,6 +5864,33 @@ fn oauth_check(case: &Value) {
             assert!(
                 oauth::open_token_state(&key, &ctx, &epoch, number(case, "seq") + 1, &blob)
                     .is_err()
+            );
+        }
+        "oauth-grant" => {
+            let (agent_keys, account_keys, account, agent) = sandbox_grant_parts(case);
+            let payload: Value =
+                serde_json::from_str(text(case, "grant_payload")).expect("payload");
+            assert_eq!(payload["v"], 8);
+            assert!(payload["profiles"][0]["oauth"].is_object());
+            assert_eq!(payload["profiles"][0]["caller_only"], true);
+            assert_eq!(payload["callers"].as_array().expect("callers").len(), 1);
+            let grant = agent::GrantToSign {
+                account,
+                agent,
+                agent_public: agent_keys.public(),
+                payload: text(case, "grant_payload").as_bytes(),
+            };
+            agent::verify_grant(
+                account_keys.public(),
+                &grant,
+                &sign::Signature::from_bytes(array(case, "grant_signature")),
+            )
+            .expect("grant");
+            assert!(
+                !case["refused_payloads"]
+                    .as_array()
+                    .expect("refused payloads")
+                    .is_empty()
             );
         }
         "caller-attach" => {

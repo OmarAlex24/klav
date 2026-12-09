@@ -109,6 +109,16 @@ pub enum ErrorCode {
     /// alone. Sync, seal again with the new key and write again. Older
     /// clients, which do not know the code, show the status: `Conflict`.
     StaleVaultKey,
+    /// The request carries OAuth profile/state fields (a grant profile with
+    /// `oauth`, `claims.oauth_refresh`, or OAuth state fields of an item
+    /// write), and the account's `oauth_profiles` switch is off (400, ADR
+    /// 0059 §8). Layer 1 implements no way to turn the switch on.
+    OAuthProfilesOff,
+    /// The request carries orchestrator-caller fields (grant `callers` or
+    /// `caller_only`, or `AccessRequest.caller`), and the account's
+    /// `proxy_callers` switch is off (400, ADR 0059 §8). Layer 1 implements
+    /// no way to turn the switch on.
+    ProxyCallersOff,
 }
 
 /// Body of every non-2xx JSON response.

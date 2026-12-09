@@ -447,15 +447,23 @@ pub struct UpdateItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_key_generation: Option<u32>,
     /// On an OAuth item reconnect (ADR 0059 §3.1): delete the old token
-    /// state row because the authenticated `oauth_epoch` changed. Absent on
-    /// every ordinary edit, so existing clients are byte-identical.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reset_oauth_state: Option<bool>,
+    /// state row because the authenticated `oauth_epoch` changed. False and
+    /// absent on every ordinary edit, so existing clients are byte-identical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_oauth_state: bool,
     /// On an OAuth item key rotation (ADR 0059 §3.1): the token state
     /// re-sealed under the new item key, committed atomically with the item
     /// write. Absent otherwise, so existing clients are byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_state: Option<crate::agent::OAuthStateReseal>,
+}
+
+impl UpdateItem {
+    /// The OAuth state fields are mutually exclusive: a reconnect resets
+    /// the row, while a key rotation carries the re-sealed row.
+    pub fn oauth_fields_ok(&self) -> bool {
+        !(self.reset_oauth_state && self.oauth_state.is_some())
+    }
 }
 
 /// An attachment key wrapped again for a new item key.

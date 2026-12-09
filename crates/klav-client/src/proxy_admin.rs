@@ -1545,6 +1545,11 @@ impl Unlocked {
             ));
         }
         let summary = self.item_summary(loc)?;
+        if summary.kind == klav_core::model::item::ItemKind::OAuth && spec.pg.is_none() {
+            return Err(ClientError::Invalid(
+                "an OAuth item cannot be granted as a plain credential profile: it is only usable through its OAuth profile, so its refresh token or client secret is never injected as a static Bearer token".into(),
+            ));
+        }
         // Granting is a future secret use: an expired credential is
         // expired/not found here even though its metadata remains available
         // for an owner edit that extends or clears the expiry (ADR 0056).

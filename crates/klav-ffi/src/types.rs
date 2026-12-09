@@ -25,8 +25,6 @@ pub enum Kind {
     ApiKey,
     /// Database or cache connection.
     Database,
-    /// OAuth2 provider connection.
-    OAuth,
     /// A project's environment (ADR 0032 §1): its own screens, never the
     /// item editor.
     Environment,
@@ -51,7 +49,10 @@ impl From<ItemKind> for Kind {
             ItemKind::Environment => Self::Environment,
             ItemKind::ApiKey => Self::ApiKey,
             ItemKind::Database => Self::Database,
-            ItemKind::OAuth => Self::OAuth,
+            // OAuth belongs to Layer 6 for the FFI and the Apple UI (ADR
+            // 0059 §11). Until then it uses the existing fallback shape, so
+            // adding the core kind cannot break Swift's exhaustive switches.
+            ItemKind::OAuth => Self::Note,
         }
     }
 }
@@ -68,7 +69,6 @@ impl From<Kind> for ItemKind {
             Kind::Note => Self::Note,
             Kind::ApiKey => Self::ApiKey,
             Kind::Database => Self::Database,
-            Kind::OAuth => Self::OAuth,
             Kind::Environment => Self::Environment,
         }
     }

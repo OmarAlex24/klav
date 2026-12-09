@@ -852,6 +852,11 @@ impl Unlocked {
         };
         let resolved = target.resolve(self)?;
         let (loc, target_item) = self.target_of(&target)?;
+        if target_item.kind() == ItemKind::OAuth {
+            return Err(ClientError::Denied(format!(
+                "{name}: an OAuth item is never injected: only its OAuth proxy profile may use it"
+            )));
+        }
         let field = resolve_field(&target_item, &resolved.field)?;
         let bytes = match field.value() {
             FieldValue::Plain(s) => Zeroizing::new(s.as_bytes().to_vec()),

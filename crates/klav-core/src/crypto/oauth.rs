@@ -82,16 +82,27 @@ pub struct OAuthTokenState {
     scopes: Option<String>,
 }
 
+fn refresh_token_shape_ok(text: &str) -> bool {
+    !text.is_empty()
+        && !text.trim().is_empty()
+        && text.trim() == text
+        && !text.chars().any(char::is_control)
+}
+
 impl OAuthTokenState {
-    /// Builds a token state. The refresh token must not be empty.
+    /// Builds a token state. The refresh token must not be empty, whitespace
+    /// at an edge or control-character-bearing: every state this type seals
+    /// can be opened again.
     pub fn new(
         refresh_token: impl Into<String>,
         rotated_at_ms: u64,
         scopes: Option<String>,
     ) -> Result<Self, CryptoError> {
         let refresh_token = refresh_token.into();
-        if refresh_token.is_empty() {
-            return Err(CryptoError::Malformed("empty OAuth refresh token"));
+        if !refresh_token_shape_ok(&refresh_token) {
+            return Err(CryptoError::Malformed(
+                "OAuth refresh token has whitespace or control characters",
+            ));
         }
         Ok(Self {
             refresh_token: SecretBox::new(Box::new(refresh_token)),
@@ -140,25 +151,46 @@ fn plaintext(state: &OAuthTokenState) -> Result<Zeroizing<Vec<u8>>, CryptoError>
         rotated_at_ms: state.rotated_at_ms,
         scopes: state.scopes.clone(),
     };
-    let bytes = serde_json::to_vec(&raw)
-        .map_err(|_| CryptoError::Malformed("OAuth token state serialization"))?;
+    let bytes = Zeroizing::new(
+        serde_json::to_vec(&raw)
+            .map_err(|_| CryptoError::Malformed("OAuth token state serialization"))?,
+    );
     if bytes.len() > MAX_TOKEN_STATE {
         return Err(CryptoError::Malformed("OAuth token state over 16 KiB"));
     }
-    Ok(Zeroizing::new(bytes))
+    Ok(bytes)
 }
 
 fn parse_plaintext(bytes: &[u8]) -> Result<OAuthTokenState, CryptoError> {
     if bytes.len() > MAX_TOKEN_STATE {
         return Err(CryptoError::Malformed("OAuth token state over 16 KiB"));
     }
+    if !bytes
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| b == b'{')
+    {
+        return Err(CryptoError::Malformed(
+            "OAuth token state is not a JSON object",
+        ));
+    }
     let mut raw: RawTokenState = serde_json::from_slice(bytes)
         .map_err(|_| CryptoError::Malformed("invalid OAuth token state JSON"))?;
     if raw.v != 1 {
-        return Err(CryptoError::UnsupportedVersion(raw.v as u8));
+        return u8::try_from(raw.v).map_or_else(
+            |_| {
+                Err(CryptoError::Malformed(
+                    "unsupported OAuth token state version",
+                ))
+            },
+            |v| Err(CryptoError::UnsupportedVersion(v)),
+        );
     }
-    if raw.refresh_token.is_empty() {
-        return Err(CryptoError::Malformed("empty OAuth refresh token"));
+    if !refresh_token_shape_ok(&raw.refresh_token) {
+        return Err(CryptoError::Malformed(
+            "OAuth refresh token has whitespace or control characters",
+        ));
     }
     OAuthTokenState::new(
         std::mem::take(&mut raw.refresh_token),
@@ -268,22 +300,43 @@ impl PkceVerifier {
 
     /// Its RFC 7636 `S256` challenge: `BASE64URL-NOPAD(SHA256(verifier))`.
     pub fn s256_challenge(&self) -> String {
-        s256_challenge(self.expose())
+        s256_challenge(self)
     }
 }
 
-/// The RFC 7636 `S256` challenge of a verifier.
-pub fn s256_challenge(verifier: &str) -> String {
-    BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()))
+/// The RFC 7636 `S256` challenge of a validated verifier. Taking
+/// [`PkceVerifier`] rather than text makes an ungrammatical verifier
+/// unhashable.
+pub fn s256_challenge(verifier: &PkceVerifier) -> String {
+    BASE64URL_NOPAD.encode(&Sha256::digest(verifier.expose().as_bytes()))
 }
 
-/// Constant-time equality for OAuth `state` values.
+/// Generates an OAuth `state`: 32 random bytes as 43 base64url characters.
+pub fn generate_oauth_state() -> String {
+    BASE64URL_NOPAD.encode(&random::array::<32>())
+}
+
+fn state_shape_ok(text: &str) -> bool {
+    text.len() >= 32
+        && text.is_ascii()
+        && !text
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+}
+
+/// Constant-time equality for OAuth `state` values. Empty, short or
+/// malformed states never match, not even themselves.
 pub fn state_eq(expected: &str, received: &str) -> bool {
-    bool::from(expected.as_bytes().ct_eq(received.as_bytes()))
+    state_shape_ok(expected)
+        && state_shape_ok(received)
+        && bool::from(expected.as_bytes().ct_eq(received.as_bytes()))
 }
 
 #[cfg(test)]
 mod tests {
+    static_assertions::assert_not_impl_any!(OAuthTokenState: std::fmt::Debug, std::fmt::Display, Clone);
+    static_assertions::assert_not_impl_any!(PkceVerifier: std::fmt::Debug, std::fmt::Display, Clone);
+
     use super::*;
     use crate::ids::{AccountId, ItemId, ProjectId, VaultId};
 
@@ -340,8 +393,14 @@ mod tests {
         let key = ItemKey::generate();
         let epoch = [9; 16];
         for json in [
+            br#"[1,"x",1]"#.as_slice(),
+            br#"{"v":257,"refresh_token":"x","rotated_at_ms":1}"#.as_slice(),
             br#"{"v":2,"refresh_token":"x","rotated_at_ms":1}"#.as_slice(),
             br#"{"v":1,"refresh_token":"","rotated_at_ms":1}"#.as_slice(),
+            br#"{"v":1,"refresh_token":" x","rotated_at_ms":1}"#.as_slice(),
+            br#"{"v":1,"refresh_token":"x ","rotated_at_ms":1}"#.as_slice(),
+            br#"{"v":1,"refresh_token":"x\u0000y","rotated_at_ms":1}"#.as_slice(),
+            br#"{"v":1,"refresh_token":"x\ny","rotated_at_ms":1}"#.as_slice(),
             br#"{"v":1,"refresh_token":"x","rotated_at_ms":1,"extra":true}"#.as_slice(),
         ] {
             let blob = aead::seal(
@@ -378,15 +437,37 @@ mod tests {
     }
 
     #[test]
+    fn token_state_constructor_rejects_tokens_it_cannot_open() {
+        for token in ["", " ", " x", "x ", "x\ny", "x\u{0}y"] {
+            assert!(OAuthTokenState::new(token, 1, None).is_err(), "{token:?}");
+        }
+    }
+
+    #[test]
     fn rfc7636_appendix_b_vector() {
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let verifier = PkceVerifier::new("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+            .expect("valid verifier");
         assert_eq!(
-            s256_challenge(verifier),
+            s256_challenge(&verifier),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
-        assert!(pkce_verifier_ok(verifier));
-        assert!(state_eq("state", "state"));
-        assert!(!state_eq("state", "statf"));
+        assert!(pkce_verifier_ok(verifier.expose()));
+        let state = "s".repeat(32);
+        assert!(state_eq(&state, &state));
+        assert!(!state_eq(&state, &"t".repeat(32)));
+        for (a, b) in [
+            ("", ""),
+            ("short", "short"),
+            (
+                "has space".repeat(8).as_str(),
+                "has space".repeat(8).as_str(),
+            ),
+        ] {
+            assert!(!state_eq(a, b));
+        }
+        let generated = generate_oauth_state();
+        assert_eq!(generated.len(), 43);
+        assert!(state_eq(&generated, &generated));
     }
 
     #[test]

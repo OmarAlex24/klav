@@ -313,7 +313,7 @@ impl Session {
         let ctx = item_ctx(&granted.ctx, item.id());
         let project_version = self.project_version(project)?;
         let key = ItemKey::generate();
-        let sealed = seal_item(&key, &ctx, 1, &item);
+        let sealed = seal_item(&key, &ctx, 1, &item)?;
         let create = CreateItem {
             id: item.id(),
             project_id: project,
@@ -430,7 +430,7 @@ impl Session {
         let ctx = item_ctx(&granted.ctx, item);
         let key = unwrap_item_key(&granted.key, &ctx, &entry.wrapped_key)?;
         let version = entry.version + 1;
-        let sealed = seal_item(&key, &ctx, version, &current);
+        let sealed = seal_item(&key, &ctx, version, &current)?;
         let update = UpdateItem {
             version,
             wrapped_key: Blob::new(entry.wrapped_key.clone()),
@@ -440,7 +440,7 @@ impl Session {
             expires_at: current.expires_at_ms(),
             attachment_keys: None,
             vault_key_generation: None,
-            reset_oauth_state: None,
+            reset_oauth_state: false,
             oauth_state: None,
         };
         let tags = current.tags().to_vec();

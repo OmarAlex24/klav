@@ -563,7 +563,7 @@ impl Unlocked {
                 (Some(wire.version), key, wrapped)
             }
         };
-        let sealed = seal_item(&key, &ctx, base_version.map_or(1, |v| v + 1), item);
+        let sealed = seal_item(&key, &ctx, base_version.map_or(1, |v| v + 1), item)?;
         Ok(QueuedPasskey {
             vault: loc.vault,
             project: loc.project,

@@ -432,6 +432,15 @@ pub(crate) async fn write_version(
     writer: Writer<'_>,
 ) -> ApiResult<Item> {
     let state = state.clone();
+    // OAuth state writes are wire format only in Layer 1 (ADR 0059 §8).
+    if req.reset_oauth_state || req.oauth_state.is_some() {
+        return Err(ApiError::oauth_profiles_off());
+    }
+    if !req.oauth_fields_ok() {
+        return Err(ApiError::bad_request(
+            "reset_oauth_state and oauth_state are mutually exclusive",
+        ));
+    }
     check_blobs(&state, &req.wrapped_key, &req.overview, &req.details)?;
     let new_version = to_i64(req.version)?;
     let mut w = writer.begin(&state, vault_id).await?;

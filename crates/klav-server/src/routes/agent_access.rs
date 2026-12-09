@@ -2000,6 +2000,14 @@ async fn passkey_access(
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
+    // Layer 1 carries the OAuth/caller wire fields only (ADR 0059 §8):
+    // accepting them here would silently ignore their security meaning.
+    if req.claims.oauth_refresh {
+        return Err(ApiError::oauth_profiles_off());
+    }
+    if req.caller.is_some() {
+        return Err(ApiError::proxy_callers_off());
+    }
     // A call without an item, or with bridge claims, is a private bridge's
     // (ADR 0058 §3.3): only while the account's `private_bridges` switch is
     // on (`400 private_bridges_off`), and only in one shape: an item and no

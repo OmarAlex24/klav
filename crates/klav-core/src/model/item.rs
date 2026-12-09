@@ -1252,6 +1252,7 @@ impl Item {
             // Directly, not through `set_passkey`: decoding never adds a URL.
             item.passkey = Some(Passkey::from_raw(raw)?);
         }
+        super::oauth::validate_oauth_details(&item)?;
         let derived = item.overview();
         if derived.username != overview.username
             || derived.passkey != overview.passkey
@@ -1272,14 +1273,22 @@ pub struct SealedItem {
     pub details: Vec<u8>,
 }
 
-/// Encrypts an item at `version`. `ctx.item` must equal `item.id()`.
-pub fn seal_item(key: &ItemKey, ctx: &ItemContext, version: u64, item: &Item) -> SealedItem {
+/// Encrypts an item at `version`. `ctx.item` must equal `item.id()`, and an
+/// OAuth item must pass its structured validation: no garbage OAuth item is
+/// sealed, opened or decoded.
+pub fn seal_item(
+    key: &ItemKey,
+    ctx: &ItemContext,
+    version: u64,
+    item: &Item,
+) -> Result<SealedItem, ModelError> {
     assert_eq!(ctx.item, item.id, "item context does not match the item ID");
+    super::oauth::validate_oauth_details(item)?;
     let (overview, details) = item.encode_sections();
-    SealedItem {
+    Ok(SealedItem {
         overview: encrypt_item_section(key, ctx, version, Section::Overview, &overview),
         details: encrypt_item_section(key, ctx, version, Section::Details, &details),
-    }
+    })
 }
 
 /// Decrypts only the overview (enough for `list`).
@@ -1362,7 +1371,6 @@ mod tests {
             ItemKind::Note,
             ItemKind::ApiKey,
             ItemKind::Database,
-            ItemKind::OAuth,
         ] {
             let item = Item::from_template(kind, "x").unwrap();
             assert_eq!(item.fields().len(), template(kind).len());
@@ -1370,6 +1378,29 @@ mod tests {
             let (o, d) = item.encode_sections();
             assert!(Item::decode_sections(item.id(), &o, &d).unwrap() == item);
         }
+
+        // An OAuth template is a blank form, not a valid item yet: sealing
+        // or decoding one before its required structured fields are filled
+        // fails closed (ADR 0059 §1). Once they are filled, it round-trips.
+        let mut item = Item::from_template(ItemKind::OAuth, "x").unwrap();
+        assert_eq!(item.fields().len(), template(ItemKind::OAuth).len());
+        assert!(has_unique_fields(&item));
+        let (o, d) = item.encode_sections();
+        assert!(Item::decode_sections(item.id(), &o, &d).is_err());
+        for (name, value) in [
+            ("provider", "boat"),
+            ("grant_type", "refresh_token"),
+            ("token_url", "https://boat.dev/oauth/token"),
+            ("client_id", "client"),
+            ("client_secret", "secret"),
+            ("refresh_token", "refresh"),
+            ("oauth_epoch", "0123456789abcdef0123456789abcdef"),
+            ("token_auth_method", "client_secret_post"),
+        ] {
+            item.field_mut(name).unwrap().set_value(value).unwrap();
+        }
+        let (o, d) = item.encode_sections();
+        assert!(Item::decode_sections(item.id(), &o, &d).unwrap() == item);
     }
 
     #[test]
@@ -1446,7 +1477,7 @@ mod tests {
 
         let key = ItemKey::generate();
         let ctx = ctx(&item);
-        let sealed = seal_item(&key, &ctx, 7, &item);
+        let sealed = seal_item(&key, &ctx, 7, &item).expect("seal");
         assert!(open_item(&key, &ctx, 7, &sealed).unwrap() == item);
     }
 
@@ -1501,7 +1532,7 @@ mod tests {
         let item = login();
         let key = ItemKey::generate();
         let ctx = ctx(&item);
-        let sealed = seal_item(&key, &ctx, 3, &item);
+        let sealed = seal_item(&key, &ctx, 3, &item).expect("seal");
         assert!(open_item(&key, &ctx, 3, &sealed).unwrap() == item);
         assert_eq!(
             open_overview(&key, &ctx, 3, &sealed.overview).unwrap(),

@@ -539,7 +539,7 @@ async fn rekeyed(
         expires_at: w.railway_item.expires_at_ms(),
         attachment_keys,
         vault_key_generation: None,
-        reset_oauth_state: None,
+        reset_oauth_state: false,
         oauth_state: None,
     }
 }
@@ -1307,5 +1307,124 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
             .await
             .status()
             .is_success()
+    );
+}
+
+/// ADR 0059 §8 / Layer 1: every OAuth/caller field is wire format only.
+/// The server must refuse it with `400`, never accept it and silently
+/// ignore its security meaning.
+#[tokio::test]
+async fn oauth_and_caller_fields_fail_closed_until_layer_two() {
+    use klav_core::ids::OAuthLeaseId;
+    use klav_proto::agent::{
+        GRANT_PAYLOAD_VERSION_OAUTH_CALLERS, OAuthProfile, OAuthStateReseal, ProxyCaller,
+    };
+    use klav_proto::{ErrorBody, ErrorCode};
+
+    let w = world().await;
+    let oauth = || OAuthProfile {
+        grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+        token_url: "https://backboard.railway.app/oauth/token".into(),
+        token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
+        rotating_refresh: true,
+        extra_params: Default::default(),
+        min_ttl_secs: 60,
+        max_ttl_secs: 3600,
+    };
+    // A v8 grant with an OAuth profile: 400 oauth_profiles_off.
+    let mut p = w.payload();
+    p.v = GRANT_PAYLOAD_VERSION_OAUTH_CALLERS;
+    p.profiles[0].oauth = Some(oauth());
+    let grant = TestServer::sign_payload(&w.ana, &w.proxy, &p);
+    let res = w.server.post_grant(&w.ana, &w.proxy, &grant).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::OAuthProfilesOff
+    );
+
+    // A v8 grant with orchestrator callers/caller_only: 400 proxy_callers_off.
+    let mut p = w.payload();
+    p.v = GRANT_PAYLOAD_VERSION_OAUTH_CALLERS;
+    p.profiles[0].caller_only = true;
+    let caller = TestAgent::new();
+    p.callers.push(ProxyCaller {
+        agent_id: caller.id,
+        public_identity: Blob::new(caller.keys.public().encode().to_vec()),
+        label: "t3-orchestrator".into(),
+        profiles: vec![p.profiles[0].name.clone()],
+        rate_per_minute: 60,
+    });
+    let grant = TestServer::sign_payload(&w.ana, &w.proxy, &p);
+    let res = w.server.post_grant(&w.ana, &w.proxy, &grant).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::ProxyCallersOff
+    );
+
+    // Once the plain grant is in force, AccessRequest.caller and
+    // claims.oauth_refresh are still refused before anything is evaluated.
+    let w = w.granted().await;
+    for (extra, claims, code) in [
+        (
+            json!({"caller": klav_core::ids::AgentId::generate()}),
+            json!({"domain": RAILWAY, "method": "POST", "path": "/graphql"}),
+            ErrorCode::ProxyCallersOff,
+        ),
+        (
+            json!({}),
+            json!({"domain": RAILWAY, "method": "POST", "path": "/graphql", "oauth_refresh": true}),
+            ErrorCode::OAuthProfilesOff,
+        ),
+    ] {
+        let res = w.access_with(w.railway.0, "proxy", claims, extra).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.json::<ErrorBody>().await.expect("error").error, code);
+    }
+
+    // OAuth state writes on UpdateItem are refused both as a reset and as a
+    // resealed state blob.
+    let mut body = rekeyed(&w, 2, &ItemKey::generate(), None).await;
+    body.reset_oauth_state = true;
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.railway.0),
+        )
+        .json(&body)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::OAuthProfilesOff
+    );
+
+    let mut body = rekeyed(&w, 2, &ItemKey::generate(), None).await;
+    body.oauth_state = Some(OAuthStateReseal {
+        lease_id: OAuthLeaseId::generate(),
+        oauth_epoch: klav_proto::agent::OAuthEpoch::parse("0123456789abcdef0123456789abcdef")
+            .expect("epoch"),
+        expected_seq: 0,
+        seq: 1,
+        blob: Blob::new(vec![0x17; 32]),
+    });
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.railway.0),
+        )
+        .json(&body)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::OAuthProfilesOff
     );
 }

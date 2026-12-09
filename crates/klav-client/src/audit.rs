@@ -5873,7 +5873,10 @@ mod tests {
             assert_eq!(
                 crate::agents::approval_mcp_ok(&parsed),
                 tool_name_ok_for_test(tool)
-                    && parsed.caller.as_ref().is_none_or(|c| c.is_well_formed())
+                    && parsed
+                        .caller
+                        .as_ref()
+                        .is_none_or(|c| c.is_well_formed() && c.caller.is_none())
             );
             let signature = agent::sign_approval(
                 &w.keys,
@@ -5938,6 +5941,14 @@ mod tests {
                     sandbox_id: None,
                     local_client: None,
                     caller: None,
+                }),
+            ),
+            approval_for(
+                "deploy_worker",
+                Some(klav_proto::agent::ApprovalCaller {
+                    sandbox_id: None,
+                    local_client: None,
+                    caller: Some(AgentId::generate()),
                 }),
             ),
         ] {

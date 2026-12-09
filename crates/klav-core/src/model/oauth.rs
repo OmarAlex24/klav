@@ -1,9 +1,12 @@
 //! Structured validation of `ItemKind::OAuth` details (ADR 0059 §1).
 
-use super::item::{FieldValue, Item, ModelError};
+use serde::{Deserialize, Serialize};
+
+use super::item::{FieldKind, FieldValue, Item, ModelError};
 
 /// OAuth2 grant type of an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OAuthGrantType {
     /// Refresh-token exchange (rotating or not).
     RefreshToken,
@@ -31,7 +34,8 @@ impl OAuthGrantType {
 }
 
 /// How the client authenticates to the token endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OAuthTokenAuthMethod {
     /// `Authorization: Basic` client authentication.
     ClientSecretBasic,
@@ -60,6 +64,109 @@ impl OAuthTokenAuthMethod {
             _ => return None,
         })
     }
+
+    /// Whether a client secret is required with this method.
+    pub const fn uses_client_secret(self) -> bool {
+        matches!(self, Self::ClientSecretBasic | Self::ClientSecretPost)
+    }
+}
+
+/// A strictly parsed OAuth token endpoint (ADR 0059 §1–§2).
+///
+/// The text form is the canonical form: no userinfo, query, fragment,
+/// whitespace, control characters, backslashes, IP literals, non-ASCII host
+/// names or dot segments. `https` endpoints carry their normalized host,
+/// port and canonical path; `bridge` endpoints carry strict bridge and
+/// target names and a canonical path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OAuthTokenUrl {
+    /// `https://<ascii-normalized-host>[:<valid-port>]/<canonical-path>`.
+    Https {
+        /// Normalized ASCII host name, never an IP literal.
+        host: String,
+        /// TCP port (443 when omitted).
+        port: u16,
+        /// Canonical path, beginning with `/`.
+        path: String,
+    },
+    /// `bridge://<bridge_name>/<target_name>/<canonical-path>`.
+    Bridge {
+        /// Bridge identifier, in the bridge-target grammar.
+        bridge: String,
+        /// Target identifier, in the bridge-target grammar.
+        target: String,
+        /// Canonical path, beginning with `/`.
+        path: String,
+    },
+}
+
+fn url_text_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 2048
+        && text.is_ascii()
+        && !text.chars().any(char::is_whitespace)
+        && !text.chars().any(crate::text::is_hidden)
+        && !text.contains('\\')
+}
+
+fn https_parts(rest: &str) -> Option<(String, u16, String)> {
+    let slash = rest.find('/')?;
+    let authority = &rest[..slash];
+    let path = &rest[slash..];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => {
+            if host.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+            (host, port)
+        }
+        None => (authority, 443),
+    };
+    if host.is_empty()
+        || crate::policy::normalize_host(host).as_deref() != Some(host)
+        || crate::policy::is_ip_literal(host)
+        || !crate::policy::is_canonical_path(path)
+    {
+        return None;
+    }
+    Some((host.to_owned(), port, path.to_owned()))
+}
+
+/// Parses the one strict token endpoint form accepted for an OAuth item
+/// and for a signed [`klav_proto`] OAuth profile. Both sides call this
+/// same parser, so item validation and grant validation cannot diverge.
+pub fn parse_oauth_token_url(text: &str) -> Option<OAuthTokenUrl> {
+    if !url_text_ok(text) {
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix("https://") {
+        let (host, port, path) = https_parts(rest)?;
+        return Some(OAuthTokenUrl::Https { host, port, path });
+    }
+    let rest = text.strip_prefix("bridge://")?;
+    let (bridge, rest) = rest.split_once('/')?;
+    let (target, path) = rest.split_once('/')?;
+    let path = format!("/{path}");
+    if !crate::bridge::bridge_target_name_ok(bridge)
+        || !crate::bridge::bridge_target_name_ok(target)
+        || !crate::policy::is_canonical_path(&path)
+    {
+        return None;
+    }
+    Some(OAuthTokenUrl::Bridge {
+        bridge: bridge.to_owned(),
+        target: target.to_owned(),
+        path,
+    })
+}
+
+/// Whether `text` is a strict OAuth token endpoint.
+pub fn validate_oauth_token_url(text: &str) -> bool {
+    parse_oauth_token_url(text).is_some()
 }
 
 fn invalid(field: &str, reason: &'static str) -> ModelError {
@@ -77,20 +184,49 @@ fn value<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
     })
 }
 
-fn required<'a>(item: &'a Item, name: &'static str) -> Result<&'a str, ModelError> {
+fn required_text<'a>(item: &'a Item, name: &'static str) -> Result<&'a str, ModelError> {
+    let field = item.field(name).ok_or(invalid(name, "required"))?;
+    if field.kind() != FieldKind::Text {
+        return Err(invalid(name, "must be a text field"));
+    }
     match value(item, name) {
         Some(text) if !text.is_empty() => Ok(text),
         _ => Err(invalid(name, "required")),
     }
 }
 
+fn optional_text<'a>(item: &'a Item, name: &'static str) -> Result<Option<&'a str>, ModelError> {
+    let Some(field) = item.field(name) else {
+        return Ok(None);
+    };
+    if field.kind() != FieldKind::Text {
+        return Err(invalid(name, "must be a text field"));
+    }
+    Ok(value(item, name).filter(|s| !s.is_empty()))
+}
+
+fn optional_secret<'a>(item: &'a Item, name: &'static str) -> Result<Option<&'a str>, ModelError> {
+    let Some(field) = item.field(name) else {
+        return Ok(None);
+    };
+    if field.kind() != FieldKind::Concealed {
+        return Err(invalid(name, "must be a concealed secret field"));
+    }
+    Ok(value(item, name).filter(|s| !s.is_empty()))
+}
+
 fn hidden_or_long(text: &str, max: usize) -> bool {
     text.len() > max || text.chars().any(crate::text::is_hidden)
 }
 
+fn edge_whitespace_or_control(text: &str) -> bool {
+    text.trim() != text || text.chars().any(char::is_control)
+}
+
 /// Validates the fixed structured fields of an `ItemKind::OAuth` item
-/// (ADR 0059 §1): required fields, closed sets, the refresh-token /
-/// client-credentials conditionals and the `oauth_epoch` text form.
+/// (ADR 0059 §1): required fields, closed sets, the strict endpoint URL,
+/// the refresh-token / client-credentials and token-auth conditionals, the
+/// secret types and the `oauth_epoch` text form.
 ///
 /// Empty conditional fields count as absent. This helper never exposes or
 /// returns secret values; it only checks their presence and shape.
@@ -98,7 +234,7 @@ pub fn validate_oauth_details(item: &Item) -> Result<(), ModelError> {
     if item.kind() != super::item::ItemKind::OAuth {
         return Ok(());
     }
-    let provider = required(item, "provider")?;
+    let provider = required_text(item, "provider")?;
     if hidden_or_long(provider, 64)
         || !provider.bytes().enumerate().all(|(i, b)| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || (i > 0 && matches!(b, b'-' | b'_'))
@@ -109,46 +245,87 @@ pub fn validate_oauth_details(item: &Item) -> Result<(), ModelError> {
             "1–64 of a-z, 0-9, - or _, starting with a letter or digit",
         ));
     }
-    let grant = required(item, "grant_type").and_then(|text| {
+    let grant = required_text(item, "grant_type").and_then(|text| {
         OAuthGrantType::parse(text).ok_or(invalid("grant_type", "unknown grant type"))
     })?;
-    let token_url = required(item, "token_url")?;
-    if hidden_or_long(token_url, 2048)
-        || !(token_url.starts_with("https://") || token_url.starts_with("bridge://"))
-    {
+    let token_url = required_text(item, "token_url")?;
+    if !validate_oauth_token_url(token_url) {
         return Err(invalid(
             "token_url",
-            "must be an https:// or bridge:// endpoint",
+            "must be a strict https:// or bridge:// endpoint",
         ));
     }
-    if let Some(authorize_url) = value(item, "authorize_url")
-        && !authorize_url.is_empty()
-        && (hidden_or_long(authorize_url, 2048) || !authorize_url.starts_with("https://"))
-    {
-        return Err(invalid("authorize_url", "must be an https:// endpoint"));
+    if let Some(authorize_url) = optional_text(item, "authorize_url")? {
+        match parse_oauth_token_url(authorize_url) {
+            Some(OAuthTokenUrl::Https { .. }) => {}
+            _ => {
+                return Err(invalid(
+                    "authorize_url",
+                    "must be a strict https:// endpoint",
+                ));
+            }
+        }
     }
-    let client_id = required(item, "client_id")?;
+    let client_id = required_text(item, "client_id")?;
     if hidden_or_long(client_id, 512) {
         return Err(invalid(
             "client_id",
             "at most 512 bytes, without hidden characters",
         ));
     }
-    let client_secret = value(item, "client_secret").filter(|s| !s.is_empty());
-    if grant == OAuthGrantType::ClientCredentials && client_secret.is_none() {
-        return Err(invalid("client_secret", "required for client_credentials"));
+    let method = required_text(item, "token_auth_method").and_then(|text| {
+        OAuthTokenAuthMethod::parse(text)
+            .ok_or(invalid("token_auth_method", "unknown token auth method"))
+    })?;
+    if method == OAuthTokenAuthMethod::None && grant == OAuthGrantType::ClientCredentials {
+        return Err(invalid(
+            "token_auth_method",
+            "client_credentials requires a client secret method",
+        ));
     }
-    let refresh_token = value(item, "refresh_token").filter(|s| !s.is_empty());
+
+    let client_secret = optional_secret(item, "client_secret")?;
+    match (method.uses_client_secret(), client_secret) {
+        (true, None) => {
+            return Err(invalid(
+                "client_secret",
+                "required by this token auth method",
+            ));
+        }
+        (true, Some(secret)) if secret.trim().is_empty() => {
+            return Err(invalid("client_secret", "must not be whitespace-only"));
+        }
+        (false, Some(_)) => {
+            return Err(invalid(
+                "client_secret",
+                "forbidden when token_auth_method is none",
+            ));
+        }
+        _ => {}
+    }
+
+    let refresh_token = optional_secret(item, "refresh_token")?;
     match grant {
-        OAuthGrantType::RefreshToken if refresh_token.is_none() => {
-            return Err(invalid("refresh_token", "required for refresh_token"));
+        OAuthGrantType::RefreshToken => {
+            let Some(token) = refresh_token else {
+                return Err(invalid("refresh_token", "required for refresh_token"));
+            };
+            if token.trim().is_empty() {
+                return Err(invalid("refresh_token", "must not be whitespace-only"));
+            }
+            if edge_whitespace_or_control(token) {
+                return Err(invalid(
+                    "refresh_token",
+                    "no leading or trailing whitespace and no control characters",
+                ));
+            }
         }
         OAuthGrantType::ClientCredentials if refresh_token.is_some() => {
             return Err(invalid("refresh_token", "forbidden for client_credentials"));
         }
         _ => {}
     }
-    let epoch = value(item, "oauth_epoch").filter(|s| !s.is_empty());
+    let epoch = optional_text(item, "oauth_epoch")?;
     match grant {
         OAuthGrantType::RefreshToken => {
             let Some(epoch) = epoch else {
@@ -166,22 +343,12 @@ pub fn validate_oauth_details(item: &Item) -> Result<(), ModelError> {
         }
         _ => {}
     }
-    if let Some(scopes) = value(item, "scopes")
+    if let Some(scopes) = optional_text(item, "scopes")?
         && hidden_or_long(scopes, 1024)
     {
         return Err(invalid(
             "scopes",
             "at most 1024 bytes, without hidden characters",
-        ));
-    }
-    let method = required(item, "token_auth_method")?;
-    if OAuthTokenAuthMethod::parse(method).is_none() {
-        return Err(invalid("token_auth_method", "unknown token auth method"));
-    }
-    if method == "none" && grant == OAuthGrantType::ClientCredentials {
-        return Err(invalid(
-            "token_auth_method",
-            "client_credentials requires a client secret method",
         ));
     }
     Ok(())
@@ -214,37 +381,126 @@ mod tests {
         item
     }
 
+    fn client_credentials_item() -> Item {
+        let mut item = oauth_item("client_credentials");
+        item.field_mut("refresh_token")
+            .expect("field")
+            .set_value("")
+            .expect("value");
+        item.field_mut("oauth_epoch")
+            .expect("field")
+            .set_value("")
+            .expect("value");
+        item
+    }
+
     #[test]
     fn validates_refresh_token_items() {
         assert_eq!(validate_oauth_details(&oauth_item("refresh_token")), Ok(()));
     }
 
     #[test]
-    fn enforces_conditionals_and_closed_sets() {
-        let mut item = oauth_item("client_credentials");
+    fn strict_token_urls_are_the_only_accepted_ones() {
+        for good in [
+            "https://boat.dev/api/v1/oauth/token",
+            "https://boat.dev:444/api/v1/oauth/token",
+            "https://xn--80a.xn--p1ai/token",
+            "bridge://lan/idp/token",
+            "bridge://lan/idp/",
+        ] {
+            assert!(parse_oauth_token_url(good).is_some(), "{good}");
+        }
+        for bad in [
+            "",
+            "https://",
+            "https:///token",
+            "https://user:pw@boat.dev/token",
+            "https://backboard.railway.app@evil/token",
+            "https://boat.dev/token#frag",
+            "https://boat.dev/token?query",
+            "https://boat.dev /token",
+            "https://boat.dev/a\\b",
+            "https://127.0.0.1/token",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[::1]/token",
+            "https://boat.dev:99999/token",
+            "https://boat.dev:0/token",
+            "https://boat.dev/a/../token",
+            "https://boat.dev/a//token",
+            "https://boat.dev/..",
+            "https://bоat.dev/token", // Cyrillic о.
+            "https://BOAT.dev/token",
+            "https://boat.dev./token",
+            "bridge://lan/idp/token?x",
+            "bridge://lan//token",
+            "bridge:///idp/token",
+            "bridge://lan/idp/../token",
+        ] {
+            assert!(parse_oauth_token_url(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn enforces_conditionals_closed_sets_and_secret_types() {
+        let mut item = client_credentials_item();
+        assert_eq!(validate_oauth_details(&item), Ok(()));
+        item.field_mut("token_auth_method")
+            .expect("field")
+            .set_value("none")
+            .expect("value");
         assert!(validate_oauth_details(&item).is_err());
-        item.field_mut("refresh_token")
+
+        let mut item = oauth_item("refresh_token");
+        item.field_mut("client_secret")
             .expect("field")
             .set_value("")
             .expect("value");
         assert!(validate_oauth_details(&item).is_err());
+        item.field_mut("token_auth_method")
+            .expect("field")
+            .set_value("none")
+            .expect("value");
+        assert_eq!(validate_oauth_details(&item), Ok(()));
+        item.field_mut("client_secret")
+            .expect("field")
+            .set_value("secret")
+            .expect("value");
+        assert!(validate_oauth_details(&item).is_err());
+    }
+
+    #[test]
+    fn rejects_whitespace_control_and_type_tricks() {
+        for (field, value) in [
+            ("refresh_token", " refresh"),
+            ("refresh_token", "refresh "),
+            ("refresh_token", "re\nfresh"),
+            ("refresh_token", "   "),
+            ("client_secret", "   "),
+            ("oauth_epoch", "ZZ3456789abcdef0123456789abcdef"),
+            ("oauth_epoch", ""),
+            ("token_url", "https://user:pw@boat.dev/token"),
+            ("authorize_url", "bridge://lan/idp/authorize"),
+        ] {
+            let mut item = oauth_item("refresh_token");
+            item.field_mut(field)
+                .expect("field")
+                .set_value(value)
+                .expect("value");
+            assert!(validate_oauth_details(&item).is_err(), "{field}={value:?}");
+        }
+        let mut item = oauth_item("client_credentials");
+        item.field_mut("refresh_token")
+            .expect("field")
+            .set_value("")
+            .expect("value");
         item.field_mut("oauth_epoch")
             .expect("field")
             .set_value("")
             .expect("value");
         assert_eq!(validate_oauth_details(&item), Ok(()));
-        item.field_mut("grant_type")
+        item.field_mut("refresh_token")
             .expect("field")
-            .set_value("password")
-            .expect("value");
-        assert!(validate_oauth_details(&item).is_err());
-        item.field_mut("grant_type")
-            .expect("field")
-            .set_value("client_credentials")
-            .expect("value");
-        item.field_mut("token_auth_method")
-            .expect("field")
-            .set_value("none")
+            .set_value(" ")
             .expect("value");
         assert!(validate_oauth_details(&item).is_err());
     }

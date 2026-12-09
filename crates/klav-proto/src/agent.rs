@@ -966,11 +966,12 @@ pub struct ProxyProfile {
 #[serde(deny_unknown_fields)]
 pub struct OAuthProfile {
     /// `refresh_token` or `client_credentials`.
-    pub grant_type: String,
-    /// Exact HTTPS token endpoint.
+    pub grant_type: klav_core::model::oauth::OAuthGrantType,
+    /// Exact HTTPS or private-bridge token endpoint, in the strict form of
+    /// [`klav_core::model::oauth::parse_oauth_token_url`].
     pub token_url: String,
     /// `client_secret_basic`, `client_secret_post` or `none`.
-    pub token_auth_method: String,
+    pub token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod,
     /// Whether the provider rotates refresh tokens and the proxy may write
     /// blob kind `0x17` through the refresh lease.
     pub rotating_refresh: bool,
@@ -986,57 +987,54 @@ pub struct OAuthProfile {
 
 impl OAuthProfile {
     fn check(&self, profile: &str) -> Result<(), String> {
-        if !matches!(
-            self.grant_type.as_str(),
-            "refresh_token" | "client_credentials"
-        ) {
-            return Err(format!(
-                "profile {profile}: OAuth grant_type is refresh_token or client_credentials"
-            ));
-        }
-        if !matches!(
-            self.token_auth_method.as_str(),
-            "client_secret_basic" | "client_secret_post" | "none"
-        ) {
-            return Err(format!(
-                "profile {profile}: unknown OAuth token_auth_method"
-            ));
-        }
-        if self.grant_type == "client_credentials" && self.token_auth_method == "none" {
+        use klav_core::model::oauth::{OAuthGrantType, OAuthTokenAuthMethod};
+        if self.grant_type == OAuthGrantType::ClientCredentials
+            && self.token_auth_method == OAuthTokenAuthMethod::None
+        {
             return Err(format!(
                 "profile {profile}: client_credentials requires a client secret method"
             ));
         }
-        if self.rotating_refresh && self.grant_type != "refresh_token" {
+        if self.rotating_refresh && self.grant_type != OAuthGrantType::RefreshToken {
             return Err(format!(
                 "profile {profile}: only a refresh_token OAuth profile rotates refresh tokens"
             ));
         }
-        if self.token_url.is_empty()
-            || self.token_url.len() > 2048
-            || self.token_url.chars().any(klav_core::text::is_hidden)
-            || !self.token_url.starts_with("https://")
-        {
+        if klav_core::model::oauth::parse_oauth_token_url(&self.token_url).is_none() {
             return Err(format!(
-                "profile {profile}: OAuth token_url must be https://"
+                "profile {profile}: OAuth token_url must be a strict https:// or bridge:// endpoint"
             ));
         }
         if self.extra_params.len() > 4 {
             return Err(format!("profile {profile}: at most 4 OAuth extra_params"));
         }
+        const RESERVED: [&str; 12] = [
+            "grant_type",
+            "refresh_token",
+            "client_id",
+            "client_secret",
+            "client_assertion",
+            "client_assertion_type",
+            "code",
+            "code_verifier",
+            "redirect_uri",
+            "username",
+            "password",
+            "scope",
+        ];
         for (key, value) in &self.extra_params {
-            if key.is_empty()
-                || key.len() > 256
-                || value.len() > 256
-                || !key.is_ascii()
-                || !value.is_ascii()
-                || key.chars().any(char::is_control)
-                || value.chars().any(char::is_control)
-                || matches!(
-                    key.as_str(),
-                    "grant_type" | "refresh_token" | "client_id" | "client_secret"
-                )
-            {
+            let key_ok = (1..=64).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+            let reserved = RESERVED
+                .iter()
+                .any(|reserved| key.eq_ignore_ascii_case(reserved));
+            let value_ok = !value.is_empty()
+                && value.len() <= 256
+                && value.is_ascii()
+                && !value.bytes().any(|b| b.is_ascii_control());
+            if !key_ok || reserved || !value_ok {
                 return Err(format!(
                     "profile {profile}: invalid OAuth extra_params entry"
                 ));
@@ -1117,6 +1115,12 @@ impl ProxyProfile {
         if self.oauth.is_some() && self.pg.is_some() {
             return Err(format!(
                 "profile {}: an OAuth profile is never Postgres",
+                self.name
+            ));
+        }
+        if self.oauth.is_some() && self.field.is_some() {
+            return Err(format!(
+                "profile {}: an OAuth profile injects its access token, never a named item field",
                 self.name
             ));
         }
@@ -1732,6 +1736,18 @@ impl GrantPayload {
                 return Err(format!(
                     "issuer {}: profile {name} is caller_only and never appears in issuers",
                     issuer.agent_id
+                ));
+            }
+        }
+        for client in &self.local_clients {
+            if let Some(name) = client
+                .profiles
+                .iter()
+                .find(|p| caller_only.contains(p.as_str()))
+            {
+                return Err(format!(
+                    "local client {}: profile {name} is caller_only and never appears in local_clients",
+                    client.name
                 ));
             }
         }
@@ -2921,11 +2937,41 @@ pub struct AccessRequest {
 }
 
 impl AccessRequest {
+    /// Whether the caller fields keep their grammar: at most one of
+    /// `sandbox`, `local_client` and `caller`, and `caller` only with
+    /// `proxy` on a call that has an item.
+    pub fn caller_fields_ok(&self) -> bool {
+        let count = usize::from(self.sandbox.is_some())
+            + usize::from(self.local_client.is_some())
+            + usize::from(self.caller.is_some());
+        count <= 1
+            && (self.caller.is_none()
+                || (self.permission == Permission::Proxy && self.item_id.is_some()))
+    }
+
+    /// Whether `claims.oauth_refresh` keeps its grammar: a dedicated
+    /// `proxy` refresh of one item, never a reveal and never for a sandbox,
+    /// local client or orchestrator caller.
+    pub fn oauth_fields_ok(&self) -> bool {
+        !self.claims.oauth_refresh
+            || (self.permission == Permission::Proxy
+                && self.item_id.is_some()
+                && self.sandbox.is_none()
+                && self.local_client.is_none()
+                && self.caller.is_none()
+                && self.claims.bridge_fields_ok(self.permission)
+                && !self.claims.uses_bridge()
+                && !self.claims.uses_pg())
+    }
+
     /// Whether the request names its target one way (ADR 0058 §3.3): an
     /// item and no bridge claims, or no item and a credential-less bridge
     /// call ([`Claims::bridge_fields_ok`]) with nothing that only an item
     /// has: no approval, task, attachments, other items or local client.
     pub fn target_shape_ok(&self) -> bool {
+        if !self.caller_fields_ok() || !self.oauth_fields_ok() {
+            return false;
+        }
         match self.item_id {
             Some(_) => !self.claims.uses_bridge(),
             None => {
@@ -3190,6 +3236,44 @@ impl ApprovalStatus {
 
 // ------------------------------------------------------ OAuth token state --
 
+/// A validated OAuth epoch on the wire: exactly 32 lowercase hexadecimal
+/// characters (16 bytes). Invalid text fails deserialization.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OAuthEpoch(String);
+
+impl OAuthEpoch {
+    /// Parses the strict text form.
+    pub fn parse(text: &str) -> Option<Self> {
+        klav_core::crypto::oauth::oauth_epoch_ok(text).then(|| Self(text.to_owned()))
+    }
+
+    /// The strict text form.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for OAuthEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl serde::Serialize for OAuthEpoch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OAuthEpoch {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom("oauth_epoch must be 32 lowercase hexadecimal characters")
+        })
+    }
+}
+
 /// State of an item's OAuth refresh lease (ADR 0059 §3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3229,7 +3313,7 @@ impl OAuthLeaseState {
 #[serde(deny_unknown_fields)]
 pub struct OAuthLeaseRequest {
     /// Lowercase hexadecimal `oauth_epoch` authenticated in the item details.
-    pub oauth_epoch: String,
+    pub oauth_epoch: OAuthEpoch,
     /// The newest sequence the caller has seen.
     pub expected_seq: u64,
     /// Requested lease TTL in seconds (30 in the reference flow).
@@ -3244,7 +3328,7 @@ pub struct OAuthLeaseRequest {
 #[serde(deny_unknown_fields)]
 pub struct OAuthStateBlob {
     /// Lowercase hexadecimal `oauth_epoch` the blob's AAD binds.
-    pub oauth_epoch: String,
+    pub oauth_epoch: OAuthEpoch,
     /// Its sequence number.
     pub seq: u64,
     /// Blob kind `0x17`.
@@ -3279,7 +3363,7 @@ pub struct OAuthCommitRequest {
     /// Lease the caller holds.
     pub lease_id: OAuthLeaseId,
     /// Lowercase hexadecimal `oauth_epoch` the blob's AAD binds.
-    pub oauth_epoch: String,
+    pub oauth_epoch: OAuthEpoch,
     /// Exactly the stored sequence plus one.
     pub seq: u64,
     /// Newly sealed blob kind `0x17`.
@@ -3295,7 +3379,7 @@ pub struct OAuthReleaseRequest {
     /// Lease the caller holds.
     pub lease_id: OAuthLeaseId,
     /// Lowercase hexadecimal `oauth_epoch` of the leased row.
-    pub oauth_epoch: String,
+    pub oauth_epoch: OAuthEpoch,
 }
 
 /// Re-sealed OAuth token state carried atomically by an `UpdateItem` when the
@@ -3306,7 +3390,7 @@ pub struct OAuthStateReseal {
     /// Device lease under which the re-seal was read and written.
     pub lease_id: OAuthLeaseId,
     /// Lowercase hexadecimal `oauth_epoch` the blob's AAD binds.
-    pub oauth_epoch: String,
+    pub oauth_epoch: OAuthEpoch,
     /// Sequence the device read (`expected_seq` of the atomic transition).
     pub expected_seq: u64,
     /// Exactly `expected_seq + 1`.
@@ -5750,9 +5834,9 @@ mod tests {
 
     fn oauth_profile() -> OAuthProfile {
         OAuthProfile {
-            grant_type: "refresh_token".into(),
+            grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
             token_url: "https://boat.dev/api/v1/oauth/token".into(),
-            token_auth_method: "client_secret_post".into(),
+            token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
             rotating_refresh: true,
             extra_params: [("audience".to_owned(), "boat".to_owned())]
                 .into_iter()
@@ -5770,6 +5854,7 @@ mod tests {
         let mut payload = bridge_grant();
         payload.v = GRANT_PAYLOAD_VERSION_OAUTH_CALLERS;
         payload.profiles[0].oauth = Some(oauth_profile());
+        payload.profiles[0].field = None;
         payload.profiles[0].caller_only = true;
         let caller_keys = klav_core::crypto::identity::IdentityKeyPair::generate();
         payload.callers.push(ProxyCaller {
@@ -5802,15 +5887,20 @@ mod tests {
             "v8 needs a v8 feature"
         );
         assert!(
-            bad(&|p| p.profiles[0].oauth.as_mut().unwrap().grant_type = "password".into())
-                .is_some()
+            bad(&|p| {
+                let oauth = p.profiles[0].oauth.as_mut().unwrap();
+                oauth.grant_type = klav_core::model::oauth::OAuthGrantType::ClientCredentials;
+                oauth.token_auth_method = klav_core::model::oauth::OAuthTokenAuthMethod::None;
+            })
+            .is_some()
         );
         assert!(
             bad(&|p| {
-                p.profiles[0].oauth.as_mut().unwrap().token_url = "bridge://lan/idp/token".into();
+                p.profiles[0].oauth.as_mut().unwrap().token_url =
+                    "https://user:pw@boat.dev/api/v1/oauth/token".into();
             })
             .is_some(),
-            "a bridge token endpoint needs a signed token_bridge field, which v8 does not carry"
+            "the shared strict token endpoint parser"
         );
         assert!(
             bad(&|p| {
@@ -5823,6 +5913,30 @@ mod tests {
             })
             .is_some()
         );
+        for (key, value) in [
+            ("bad ", "x"),
+            ("bad%", "x"),
+            ("bad=", "x"),
+            ("bad&", "x"),
+            ("", "x"),
+            ("CLIENT_SECRET", "x"),
+            ("audience", ""),
+            ("audience", "bad\nvalue"),
+            ("audience", "bad\0value"),
+        ] {
+            assert!(
+                bad(&|p| {
+                    p.profiles[0]
+                        .oauth
+                        .as_mut()
+                        .unwrap()
+                        .extra_params
+                        .insert(key.into(), value.into());
+                })
+                .is_some(),
+                "extra_params {key:?}={value:?}"
+            );
+        }
         assert!(bad(&|p| p.profiles[0].oauth.as_mut().unwrap().min_ttl_secs = 59).is_some());
         assert!(bad(&|p| p.callers[0].rate_per_minute = 0).is_some());
         assert!(bad(&|p| p.callers[0].profiles = vec!["missing".into()]).is_some());
@@ -5841,6 +5955,21 @@ mod tests {
             })
             .is_some(),
             "caller_only in issuers"
+        );
+        assert!(
+            bad(&|p| {
+                p.local_clients.push(LocalClient {
+                    name: "codex".into(),
+                    token_digest: Blob::new(vec![0; 32]),
+                    profiles: vec![p.profiles[0].name.clone()],
+                });
+            })
+            .is_some(),
+            "caller_only in local_clients"
+        );
+        assert!(
+            bad(&|p| p.profiles[0].field = Some("refresh_token".into())).is_some(),
+            "an OAuth profile never injects a named field"
         );
     }
 
@@ -5980,6 +6109,53 @@ mod tests {
         assert!(seen >= 5, "{seen}");
     }
 
+    /// The deterministic signed `v: 8` OAuth vector is a payload this build
+    /// accepts, and every documented one-change mutation is refused for the
+    /// reason the vector states.
+    #[test]
+    fn oauth_v8_vector_is_accepted_and_its_refusals_fail_closed() {
+        let text = std::fs::read_to_string(format!(
+            "{}/../../docs/vectores/oauth-proxy.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let case = file["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "oauth-grant")
+            .expect("oauth-grant vector");
+        let original = case["grant_payload"].as_str().unwrap();
+        let payload: GrantPayload = serde_json::from_str(original).unwrap();
+        assert_eq!(payload.v, GRANT_PAYLOAD_VERSION_OAUTH_CALLERS);
+        payload.check_format().expect("valid v8 grant vector");
+        assert!(payload.profiles[0].oauth.is_some());
+        assert!(payload.profiles[0].caller_only);
+        assert_eq!(payload.callers.len(), 1);
+        let written = serde_json::to_string(&payload).unwrap();
+        let again: GrantPayload = serde_json::from_str(&written).unwrap();
+        assert_eq!(again, payload);
+
+        let refused = case["refused_payloads"].as_array().unwrap();
+        assert!(refused.len() >= 8);
+        for refusal in refused {
+            let original = refusal["grant_payload"].as_str().unwrap();
+            let payload: GrantPayload = serde_json::from_str(original).unwrap_or_else(|e| {
+                panic!("{}: vector refusal must deserialize: {e}", refusal["why"])
+            });
+            let error = payload
+                .check_format()
+                .expect_err(&format!("{} accepted", refusal["why"]));
+            assert!(
+                error.contains(refusal["error"].as_str().unwrap()),
+                "{}: {error:?} does not contain {:?}",
+                refusal["why"],
+                refusal["error"]
+            );
+        }
+    }
+
     /// Optional caller and OAuth-refresh wire fields are omitted exactly as
     /// before when absent, and `ApprovalCaller` keeps exactly one variant.
     #[test]
@@ -6032,12 +6208,84 @@ mod tests {
             details: Blob::new(vec![3]),
             expires_at: None,
             attachment_keys: None,
-            reset_oauth_state: None,
+            reset_oauth_state: false,
             oauth_state: None,
         };
         assert_eq!(
             serde_json::to_string(&update).unwrap(),
             r#"{"version":2,"wrapped_key":"AQ","project_version":1,"overview":"Ag","details":"Aw"}"#
         );
+    }
+
+    /// ADR 0059 §5–§6: the proto-level grammar helpers fail closed on
+    /// ambiguous callers and on OAuth refresh combined with any other shape.
+    #[test]
+    fn access_request_oauth_and_caller_grammars_fail_closed() {
+        let item = ItemId::from_bytes([0x22; 16]);
+        let base = AccessRequest {
+            item_id: Some(item),
+            permission: klav_core::policy::Permission::Proxy,
+            reason: "credential proxy call".into(),
+            claims: Claims::default(),
+            approval_id: None,
+            task_id: None,
+            include_attachments: false,
+            sandbox: None,
+            local_client: None,
+            caller: None,
+            items: Vec::new(),
+        };
+        assert!(base.caller_fields_ok());
+        assert!(base.oauth_fields_ok());
+        let mut refresh = base.clone();
+        refresh.claims.oauth_refresh = true;
+        assert!(refresh.caller_fields_ok());
+        assert!(refresh.oauth_fields_ok());
+
+        for edit in [
+            Box::new(|r: &mut AccessRequest| r.permission = klav_core::policy::Permission::Reveal)
+                as Box<dyn Fn(&mut AccessRequest)>,
+            Box::new(|r: &mut AccessRequest| {
+                r.sandbox = Some(klav_core::ids::SandboxId::generate())
+            }),
+            Box::new(|r: &mut AccessRequest| r.local_client = Some("codex".into())),
+            Box::new(|r: &mut AccessRequest| r.caller = Some(AgentId::generate())),
+        ] {
+            let mut bad = refresh.clone();
+            edit(&mut bad);
+            assert!(!bad.oauth_fields_ok());
+        }
+
+        let mut multiple = base.clone();
+        multiple.sandbox = Some(klav_core::ids::SandboxId::generate());
+        multiple.local_client = Some("codex".into());
+        assert!(!multiple.caller_fields_ok());
+        multiple.local_client = None;
+        multiple.caller = Some(AgentId::generate());
+        assert!(!multiple.caller_fields_ok());
+        let mut caller = base.clone();
+        caller.caller = Some(AgentId::generate());
+        assert!(caller.caller_fields_ok());
+        caller.permission = klav_core::policy::Permission::Reveal;
+        assert!(!caller.caller_fields_ok());
+    }
+
+    /// ADR 0059 §3: an epoch is exactly 16 bytes as lowercase hex on the
+    /// wire. Invalid text never deserializes; valid text keeps the same JSON
+    /// string form.
+    #[test]
+    fn oauth_epoch_is_validated_at_deserialization_without_changing_wire_form() {
+        let valid = "0123456789abcdef0123456789abcdef";
+        let epoch = OAuthEpoch::parse(valid).expect("valid epoch");
+        assert_eq!(
+            serde_json::to_string(&epoch).unwrap(),
+            format!("\"{valid}\"")
+        );
+        for bad in ["ZZ", "", "NOT-HEX", &valid.to_uppercase(), "0123"] {
+            let decoded: Result<OAuthEpoch, _> = serde_json::from_str(&format!("\"{bad}\""));
+            assert!(decoded.is_err(), "{bad:?}");
+        }
+        let decoded: OAuthEpoch = serde_json::from_str(&format!("\"{valid}\"")).unwrap();
+        assert_eq!(decoded.as_str(), valid);
     }
 }

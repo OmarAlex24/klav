@@ -133,6 +133,26 @@ impl ApiError {
         )
     }
 
+    /// `400 oauth_profiles_off` (ADR 0059 §8): OAuth profiles, refresh
+    /// claims or OAuth state writes are not implemented in Layer 1.
+    pub(crate) fn oauth_profiles_off() -> Self {
+        Self::Coded(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::OAuthProfilesOff,
+            "OAuth profiles are off for this account: this Klav version implements only their wire format".into(),
+        )
+    }
+
+    /// `400 proxy_callers_off` (ADR 0059 §8): orchestrator callers are not
+    /// implemented in Layer 1.
+    pub(crate) fn proxy_callers_off() -> Self {
+        Self::Coded(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::ProxyCallersOff,
+            "orchestrator callers are off for this account: this Klav version implements only their wire format".into(),
+        )
+    }
+
     /// `403 bridge_revoked` (ADR 0058 §2.3, §2.5): the private bridge is
     /// revoked, denied or gone. The proxy answers the bridge
     /// `403 klav_bridge_revoked`, which stops its retries for good.
