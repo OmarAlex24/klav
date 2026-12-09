@@ -447,9 +447,11 @@ private struct NodeView: View {
         .buttonStyle(.plain)
         .highPriorityGesture(TapGesture(count: 2).onEnded { open() })
         .onHover { hovering = $0 }
-        .help(Text(verbatim: [node.title, node.detail, node.note].compactMap { $0 }.joined(separator: " · ")))
+        // The whole title and, for a provider, that it is the issuer's
+        // word (T136): what the card's short lines leave out.
+        .help(Text(verbatim: node.described.joined(separator: " · ")))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [node.title, node.detail, node.note, node.status.word].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: (node.described + [node.status.word]).joined(separator: ", ")))
         .accessibilityValue(links.isEmpty ? Text(verbatim: "")
                             : Text(verbatim: String(localized: "Linked to \(ListFormatter.localizedString(byJoining: links))")))
         .accessibilityAddTraits(.isButton)
@@ -583,7 +585,7 @@ private struct ExpandButton: View {
         .onHover { hovering = $0 }
         .help(Text(node.expanded ? "Group them" : "Show each"))
         .accessibilityLabel(Text(node.expanded ? "Group them" : "Show each"))
-        .accessibilityValue(Text(verbatim: node.title))
+        .accessibilityValue(Text(verbatim: node.fullTitle ?? node.title))
     }
 }
 

@@ -707,6 +707,17 @@
         }
       }
     },
+    "%lld Boat": {
+      "comment": "Sentinel › Sandboxes › Map: a group's short title under the «Sandboxes» column, such as «11 Boat» (11 sandboxes on Boat). Boat is a product name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld en Boat"
+          }
+        }
+      }
+    },
     "%lld Boat sandboxes": {
       "comment": "Sentinel › Sandboxes › Map: one issuer's sandboxes whose labels name Boat, as one node. Boat is a product name",
       "localizations": {
@@ -744,6 +755,17 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld InstaBox": {
+      "comment": "Sentinel › Sandboxes › Map: a group's short title under the «Sandboxes» column, such as «3 InstaBox» (3 sandboxes on InstaBox). InstaBox is a product name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld en InstaBox"
           }
         }
       }
@@ -1343,17 +1365,6 @@
         }
       }
     },
-    "%lld in use": {
-      "comment": "A group of sandboxes on the map: how many are in use (the legend's «In use»)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld en uso"
-          }
-        }
-      }
-    },
     "%lld issuers": {
       "localizations": {
         "en": {
@@ -1722,6 +1733,17 @@
         }
       }
     },
+    "%lld of %lld in use": {
+      "comment": "A group of sandboxes on the map: how many of them are in use",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld de %2$lld en uso"
+          }
+        }
+      }
+    },
     "%lld of 6 max": {
       "comment": "How many profiles a sandbox issuer carries, of the 6 it may carry at most",
       "localizations": {
@@ -1729,17 +1751,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld de 6 máx."
-          }
-        }
-      }
-    },
-    "%lld on standby": {
-      "comment": "A group of sandboxes on the map: how many are on standby (the legend's «Standby»)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld en espera"
           }
         }
       }
@@ -3757,6 +3768,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Todo"
+          }
+        }
+      }
+    },
+    "All in use": {
+      "comment": "A group of sandboxes on the map: every one is in use (the legend's «In use»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos en uso"
           }
         }
       }
@@ -14830,6 +14852,17 @@
         }
       }
     },
+    "On standby": {
+      "comment": "A group of sandboxes on the map: none is in use (the legend's «Standby»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En espera"
+          }
+        }
+      }
+    },
     "On the device that’s already signed in, choose Add a device › Show a code, then scan it here.": {
       "extractionState": "manual",
       "localizations": {
@@ -17209,6 +17242,16 @@
         }
       }
     },
+    "Replaces profile “%@” on Sentinel with the rules below, keeping its name and host.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sustituye el perfil «%@» en Sentinel por las reglas de abajo, con el mismo nombre y host."
+          }
+        }
+      }
+    },
     "Replaces profile “%@” on Sentinel with “%@”: whatever calls “%@” stops working.": {
       "comment": "The old profile, the new one, then the old one again",
       "localizations": {
@@ -17216,16 +17259,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sustituye el perfil «%1$@» en Sentinel por «%2$@»: lo que llame a «%3$@» deja de funcionar."
-          }
-        }
-      }
-    },
-    "Replaces profile “%@” on Sentinel, under the same name: whatever uses it keeps it.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sustituye el perfil «%@» en Sentinel con el mismo nombre: lo que ya lo usa lo conserva."
           }
         }
       }
@@ -22359,6 +22392,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este Mac no puede leer su grant, así que no sabe de qué proyectos tenía las llaves. Puede que tuviera alguna."
+          }
+        }
+      }
+    },
+    "This Mac can’t read its methods and paths, so choose them again.": {
+      "comment": "Re-sharing a custom profile Sentinel holds: its row names its profile and host only",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac no puede leer sus métodos y rutas, así que elígelos otra vez."
           }
         }
       }

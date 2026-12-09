@@ -371,7 +371,8 @@ final class TopologyMapTests: XCTestCase {
         let group = try XCTUnwrap(graph.node(id))
         XCTAssertEqual(group.kind, .sandboxes)
         XCTAssertEqual(group.title, "11 sandboxes")
-        XCTAssertEqual(group.detail, "11 in use")
+        XCTAssertEqual(group.fullTitle, "11 sandboxes")
+        XCTAssertEqual(group.detail, "All in use")
         XCTAssertEqual(group.note, "northflank")
         XCTAssertEqual(group.status, .active)
         XCTAssertTrue(group.expandable)
@@ -418,15 +419,20 @@ final class TopologyMapTests: XCTestCase {
         let graph = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: b))
         let issuer = "issuer.proxy.own.\(SandboxSamples.t3code)"
         let boat = try XCTUnwrap(graph.node("sandboxes.\(issuer).boat"))
-        XCTAssertEqual(boat.title, "11 Boat sandboxes")
-        XCTAssertEqual(boat.detail, "8 in use · 3 on standby")
+        // Short on the card, under the column's «Sandboxes»; whole in the
+        // tooltip and VoiceOver, with the provider as the issuer's word.
+        XCTAssertEqual(boat.title, "11 Boat")
+        XCTAssertEqual(boat.fullTitle, "11 Boat sandboxes")
+        XCTAssertEqual(boat.detail, "8 of 11 in use")
+        XCTAssertEqual(boat.described, ["11 Boat sandboxes", "Boat, from the issuer’s label", "8 of 11 in use", "northflank"])
         XCTAssertEqual(boat.provider, .boat)
         XCTAssertEqual(boat.status, .active)
         XCTAssertNotNil(boat.trustSummary)
         XCTAssertEqual(boat.trustSummary, TopologyBuilder.groupTrust, "the provider is the issuer's word")
         let instabox = try XCTUnwrap(graph.node("sandboxes.\(issuer).instabox"))
-        XCTAssertEqual(instabox.title, "3 InstaBox sandboxes")
-        XCTAssertEqual(instabox.detail, "2 in use · 1 on standby")
+        XCTAssertEqual(instabox.title, "3 InstaBox")
+        XCTAssertEqual(instabox.fullTitle, "3 InstaBox sandboxes")
+        XCTAssertEqual(instabox.detail, "2 of 3 in use")
         XCTAssertEqual(instabox.note, "northflank, maple")
         XCTAssertEqual(instabox.provider, .instabox)
 
@@ -434,6 +440,9 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(theft.title, "t3-bx_e5j3ru")
         XCTAssertEqual(theft.status, .attention)
         XCTAssertEqual(theft.provider, .boat, "its label's provider, never its group")
+        XCTAssertTrue(theft.described.contains("Boat, from the issuer’s label"))
+        XCTAssertEqual(theft.trustSummary, "Boat, from the issuer’s label. " + (TopologyKind.sandbox.trustSummary ?? ""),
+                       "a lone sandbox's inspector says whose word the provider is")
         XCTAssertEqual(graph.attentionLine, "1 needs attention")
         XCTAssertEqual(graph.column(3).map(\.id), [theft.id, boat.id, instabox.id])
 
@@ -453,6 +462,73 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(opened.node("more.sandboxes")?.title, "6 more")
         let layout = TopologyLayout(opened, width: 1000, height: 600)
         XCTAssertEqual(Set(layout.frames.keys), Set(opened.nodes.map(\.id)))
+    }
+
+    /// A group's two lines, whatever its counts: all, none or some in use.
+    func testAGroupSaysHowManyAreInUse() throws {
+        func detail(_ connected: [Bool?]) throws -> String? {
+            let rows = connected.enumerated().map { i, c in
+                row("s\(i)", "t3-m_\(i)", proxy: SandboxSamples.proxy, status: c == nil ? .waiting : .active, connected: c)
+            }
+            let graph = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: board(list(proxy: SandboxSamples.proxy, rows))))
+            return try XCTUnwrap(graph.node("sandboxes.issuer.proxy.own.\(SandboxSamples.t3code).instabox")).detail
+        }
+        XCTAssertEqual(try detail([true, true]), "All in use")
+        XCTAssertEqual(try detail([nil, false]), "On standby")
+        XCTAssertEqual(try detail([true, nil, false]), "1 of 3 in use")
+    }
+
+    /// An ended theft signal never stands in for its issuer's live way to
+    /// an API: the issuer keeps its standby wire to it.
+    func testATheftSignalNeverHidesItsIssuersStandbyWire() throws {
+        let theft = row("t1", "t3-bx_e5j3ru", proxy: SandboxSamples.proxy, status: .ended, connected: nil, end: .theft)
+        let input = TopologyInput(proxy: own(issuers: [issuerRow(profiles: ["northflank"])]),
+                                  board: board(list(proxy: SandboxSamples.proxy, [theft])))
+        let graph = TopologyBuilder.graph(.sandboxes, input)
+        let issuer = "issuer.proxy.own.\(SandboxSamples.t3code)"
+        XCTAssertEqual(graph.node("sandbox.t1")?.status, .attention)
+        XCTAssertTrue(graph.edges.contains { $0.from == "sandbox.t1" && $0.to == "upstream.api.northflank.com" })
+        let wire = try XCTUnwrap(graph.edges.first { $0.from == issuer && $0.to == "upstream.api.northflank.com" })
+        XCTAssertEqual(wire.status, .standby)
+    }
+
+    /// Each opened group shows at least one of its sandboxes, the room left
+    /// going to them in order; when there is none, a group stays folded
+    /// and offers no «Show each», so it never opens to nothing.
+    func testEveryOpenedGroupShowsAtLeastOneSandbox() throws {
+        let b = board(list(proxy: SandboxSamples.proxy, SandboxSamples.providerRows(now: now)))
+        let issuer = "issuer.proxy.own.\(SandboxSamples.t3code)"
+        let boat = "sandboxes.\(issuer).boat", instabox = "sandboxes.\(issuer).instabox"
+        let both = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: b, expanded: [boat, instabox]))
+        XCTAssertEqual(both.node(boat)?.expanded, true)
+        XCTAssertEqual(both.node(instabox)?.expanded, true)
+        let drawn = both.nodes.filter { $0.kind == .sandbox }
+        XCTAssertEqual(drawn.filter { $0.provider == .instabox }.count, 1, "its one slot")
+        XCTAssertEqual(drawn.filter { $0.provider == .boat }.count, 1 + 4, "the theft signal, and the room left")
+        XCTAssertEqual(both.node("more.sandboxes")?.title, "\(11 - 4 + 3 - 1) more")
+
+        // Seven issuers, two sandboxes each: room for one opened group.
+        let rows = (0..<7).flatMap { i in
+            (0..<2).map { j in
+                row("g\(i)-\(j)", "job-\(i)-\(j)", proxy: SandboxSamples.proxy, issuer: "issuer-\(i)", issuerName: "issuer-\(i)")
+            }
+        }
+        let crowded = board(list(proxy: SandboxSamples.proxy, rows))
+        let group = { (i: Int) in "sandboxes.issuer.proxy.own.issuer-\(i).other" }
+        let one = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: crowded, expanded: [group(0)]))
+        XCTAssertEqual(one.node(group(0))?.expanded, true)
+        XCTAssertEqual(one.nodes.filter { $0.kind == .sandbox }.count, 1)
+        XCTAssertEqual(one.node(group(1))?.expandable, false, "no room for another group's first sandbox")
+        let two = TopologyBuilder.graph(.sandboxes, TopologyInput(proxy: own(), board: crowded, expanded: [group(0), group(1)]))
+        let pair = [group(0), group(1)].compactMap { two.node($0) }
+        XCTAssertEqual(pair.filter(\.expanded).count, 1, "the first in the list gets the one slot")
+        let left = try XCTUnwrap(pair.first { !$0.expanded })
+        XCTAssertFalse(left.expandable, "never «Group them» over nothing")
+        for node in two.nodes where node.expanded {
+            let issuerId = try XCTUnwrap(two.edges.first { $0.to == node.id }?.from)
+            XCTAssertTrue(two.edges.contains { $0.from == issuerId && $0.to.hasPrefix("sandbox.") }, node.id)
+        }
+        XCTAssertEqual(Set(TopologyLayout(two, width: 1000, height: 600).frames.keys), Set(two.nodes.map(\.id)))
     }
 
     /// Paused, a group says so and is never in use.

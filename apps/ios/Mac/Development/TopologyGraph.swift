@@ -115,9 +115,18 @@ struct TopologyNode: Identifiable, Equatable {
     /// folds them back (`expanded`).
     var expandable = false
     var expanded = false
+    /// The whole title, where the card shows a short one («3 InstaBox
+    /// sandboxes» for «3 InstaBox»): the tooltip and VoiceOver say it.
+    var fullTitle: String? = nil
 
     /// The text on the node, the only text search looks at.
     var shownText: String { [title, detail, note].compactMap { $0 }.joined(separator: " ") }
+
+    /// What the tooltip and VoiceOver say: the whole title, the provider
+    /// as the issuer's word (T136), then the node's two lines.
+    var described: [String] {
+        [fullTitle ?? title, provider.map(SandboxWords.provider), detail, note].compactMap { $0 }
+    }
 }
 
 struct TopologyEdge: Identifiable, Equatable {
@@ -712,33 +721,51 @@ enum TopologyBuilder {
     static let groupTrust = String(localized: "Grouped by how their labels start, which their issuer writes, so the provider is the issuer’s word. They get one-time credentials for their issuer’s profiles, never your vault.")
 
     /// A group as one node: how many and of which provider, how many are
-    /// in use, and the profiles they may use. Its chevron opens it.
+    /// in use, and the profiles they may use. Its chevron opens it. The
+    /// card's lines are short enough for its narrowest width (176 pt): the
+    /// column says «Sandboxes», and the whole title is `fullTitle`.
     static func groupNode(_ group: SandboxGroup, board: SandboxBoard, expanded: Bool) -> TopologyNode {
         let statuses = group.members.map { status($0, board: board) }
-        let count = group.members.count
-        let inUse = statuses.filter { $0 == .active }.count
-        let title: String
+        let count = Int64(group.members.count)
+        let inUse = Int64(statuses.filter { $0 == .active }.count)
+        let title: String, fullTitle: String
         switch group.provider {
-        case .boat?: title = String(localized: "\(Int64(count)) Boat sandboxes")
-        case .instabox?: title = String(localized: "\(Int64(count)) InstaBox sandboxes")
-        case nil: title = String(localized: "\(Int64(count)) sandboxes")
+        case .boat?:
+            title = String(localized: "\(count) Boat")
+            fullTitle = String(localized: "\(count) Boat sandboxes")
+        case .instabox?:
+            title = String(localized: "\(count) InstaBox")
+            fullTitle = String(localized: "\(count) InstaBox sandboxes")
+        case nil:
+            title = String(localized: "\(count) sandboxes")
+            fullTitle = title
         }
-        var detail: [String] = []
+        let detail: String
         if board.paused {
-            detail.append(String(localized: "Paused"))
+            detail = String(localized: "Paused")
+        } else if inUse == count {
+            detail = String(localized: "All in use")
+        } else if inUse == 0 {
+            detail = String(localized: "On standby")
         } else {
-            if inUse > 0 { detail.append(String(localized: "\(Int64(inUse)) in use")) }
-            if inUse < count { detail.append(String(localized: "\(Int64(count - inUse)) on standby")) }
+            detail = String(localized: "\(inUse) of \(count) in use")
         }
         let names = group.profiles.map { AgentText.line($0, max: 24) }
-        var node = TopologyNode(id: group.id, column: 3, kind: .sandboxes, title: title,
-                                detail: detail.joined(separator: " · "),
+        var node = TopologyNode(id: group.id, column: 3, kind: .sandboxes, title: title, detail: detail,
                                 note: names.isEmpty ? nil : AgentText.line(names.joined(separator: ", "), max: 48),
                                 status: strongest(statuses), opens: .sandboxes, trustSummary: groupTrust,
                                 provider: group.provider)
         node.expandable = true
         node.expanded = expanded
+        node.fullTitle = fullTitle
         return node
+    }
+
+    /// A lone sandbox's inspector: the provider as the issuer's word
+    /// (T136), then what a sandbox holds and never sees.
+    static func sandboxTrust(_ provider: SandboxProvider?) -> String? {
+        guard let provider else { return nil }
+        return [SandboxWords.provider(provider), TopologyKind.sandbox.trustSummary].compactMap { $0 }.joined(separator: ". ")
     }
 
     static func sandboxes(_ input: TopologyInput) -> TopologyGraph {
@@ -848,13 +875,16 @@ enum TopologyBuilder {
                 let node = TopologyNode(id: "sandbox.\(s.sandboxId)", column: 3, kind: .sandbox,
                                         title: AgentText.line(s.label, max: 32), detail: sandboxDetail(s, board: board),
                                         note: profiles(s), status: status, opens: .sandboxes,
+                                        trustSummary: sandboxTrust(SandboxProvider.infer(label: s.label)),
                                         provider: SandboxProvider.infer(label: s.label))
                 nodes.append(node)
                 edges.append(TopologyEdge(from: issuerId, to: node.id, label: nil, status: status))
                 for profile in s.profiles {
                     let id = upsertUpstream(profile, status: calm(status))
                     edges.append(TopologyEdge(from: node.id, to: id, label: nil, status: calm(status)))
-                    routed.insert(issuerId + "|" + profile)
+                    // A theft signal ended: it never stands in for the
+                    // issuer's live (standby) way to that API.
+                    if !SandboxBoard.isTheft(s) { routed.insert(issuerId + "|" + profile) }
                 }
             }
 
@@ -881,6 +911,21 @@ enum TopologyBuilder {
             let listed = groups.prefix(max(room, 0))
             room -= listed.count
             for group in groups.dropFirst(listed.count) { hidden += group.members.count }
+            // The room left goes to the opened groups: one sandbox each
+            // first, in order, then the rest in order. One that gets none
+            // stays folded, and another opens only while there is room for
+            // its first sandbox: «Show each» never shows nothing.
+            let opened = listed.filter { $0.members.count > 1 && input.expanded.contains($0.id) }
+            let granted = opened.prefix(max(room, 0))
+            let canOpenMore = opened.count < room
+            var slots: [String: Int] = [:]
+            for group in granted { slots[group.id] = 1 }
+            room -= granted.count
+            for group in granted where room > 0 {
+                let more = min(room, group.members.count - 1)
+                slots[group.id, default: 1] += more
+                room -= more
+            }
             // One sandbox keeps its node; two or more of one issuer and
             // provider share one, which the person can open on the map.
             for group in listed {
@@ -888,24 +933,18 @@ enum TopologyBuilder {
                     draw(group.members[0])
                     continue
                 }
-                let opened = input.expanded.contains(group.id)
-                let node = groupNode(group, board: board, expanded: opened)
+                let shownHere = slots[group.id] ?? 0
+                var node = groupNode(group, board: board, expanded: shownHere > 0)
+                node.expandable = shownHere > 0 || canOpenMore
                 nodes.append(node)
                 edges.append(TopologyEdge(from: group.issuerId, to: node.id, label: nil, status: node.status))
-                // Opened, each sandbox there is room for under it; the
-                // group's own wires carry the ones left folded.
+                // Opened, its first sandboxes under it; the group's own
+                // wires carry the ones left folded.
                 var folded = group
-                if opened {
-                    folded.members = []
-                    for s in group.members {
-                        if room > 0 {
-                            draw(s)
-                            room -= 1
-                        } else {
-                            folded.members.append(s)
-                            hidden += 1
-                        }
-                    }
+                if shownHere > 0 {
+                    group.members.prefix(shownHere).forEach(draw)
+                    folded.members = Array(group.members.dropFirst(shownHere))
+                    hidden += folded.members.count
                 }
                 for profile in folded.profiles {
                     let id = upsertUpstream(profile, status: calm(node.status))

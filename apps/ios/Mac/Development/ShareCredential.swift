@@ -73,6 +73,12 @@ struct ShareDraft: Equatable {
         Self.methodNames.filter { methods[$0] == use }
     }
 
+    /// A custom profile with no method or no path chosen yet: what
+    /// re-sharing one Sentinel holds starts with.
+    var rulesUnset: Bool {
+        how == .custom && (methods(.through).isEmpty || pathList.isEmpty)
+    }
+
     /// The spec to send, or nil while something the person must fill is
     /// missing. klavd checks the rest, as for `klav proxy grant`.
     func spec(presets: [ProxyPresetInfo], kind: Kind?) -> ProxyGrantSpecInput? {
@@ -169,10 +175,11 @@ extension ShareDraft {
         choose(item, presets: presets, proxy: proxy)
     }
 
-    /// Choosing an item: what Sentinel does with it now when it holds it,
-    /// else what `suggested` reads in its metadata, with a custom profile
-    /// named after its title and calls going to its first site. What was
-    /// typed for another item starts over. Never reads a value.
+    /// Choosing an item: for one Sentinel holds, its preset, or its profile
+    /// name and host with no methods or paths (Sentinel's row doesn't say
+    /// them); else what `suggested` reads in its metadata, with a custom
+    /// profile named after its title and calls going to its first site.
+    /// What was typed for another item starts over. Never reads a value.
     mutating func choose(_ item: ItemInfo, presets: [ProxyPresetInfo], proxy: CredentialProxyInfo?) {
         let existing = proxy?.credentials.first { $0.itemId == item.id }
         let taken = Self.takenProfiles(by: item.id, in: proxy)
@@ -183,6 +190,13 @@ extension ShareDraft {
         if how == .custom {
             next.profile = existing?.profile ?? Self.unique(Self.slug(item.title), taken: taken)
             next.upstream = existing?.upstream ?? Self.upstream(from: item.urls)
+            // Sentinel's row names its profile and host, never its methods
+            // nor its paths: none is guessed, so «Review» waits for the
+            // person to choose them again.
+            if existing != nil {
+                next.methods = [:]
+                next.paths = ""
+            }
         }
         // Its tunnel hosts as signed now, asking first: whether each
         // handshake asked isn't known here, so never less than asking.
@@ -206,21 +220,39 @@ extension ShareDraft {
     }
 
     /// What gives a preset away in an item's metadata: the hosts of its
-    /// sites (or any host under them), then words in its title.
-    static let presetHints: [(preset: String, domains: [String], words: [String])] = [
-        ("northflank", ["northflank.com"], ["northflank"]),
-        ("github", ["github.com"], ["github"]),
-        ("anthropic", ["anthropic.com"], ["anthropic", "claude"]),
-        ("openai", ["openai.com"], ["openai", "chatgpt"]),
-        ("maple", ["maple.dev"], ["maple"]),
+    /// sites (or any host under them), then whole words of its title. A
+    /// common word only counts in a phrase («Maple MCP», not «Maple Street
+    /// Bank»).
+    static let presetHints: [(preset: String, domains: [String], phrases: [[String]])] = [
+        ("northflank", ["northflank.com"], [["northflank"]]),
+        ("github", ["github.com"], [["github"]]),
+        ("anthropic", ["anthropic.com"], [["anthropic"], ["claude"]]),
+        ("openai", ["openai.com"], [["openai"], ["chatgpt"]]),
+        ("maple", ["maple.dev"], [["maple", "mcp"], ["maple", "dev"]]),
     ]
+
+    /// A title's words: lower case, without accents, split at anything
+    /// that isn't a letter or a digit.
+    static func words(_ title: String) -> [String] {
+        title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased()
+            .split { !($0.isLetter || $0.isNumber) }
+            .map(String.init)
+    }
+
+    /// `phrase`, word after word, somewhere in `words`.
+    static func has(_ phrase: [String], in words: [String]) -> Bool {
+        guard !phrase.isEmpty, words.count >= phrase.count else { return false }
+        return (0...(words.count - phrase.count)).contains { Array(words[$0..<($0 + phrase.count)]) == phrase }
+    }
 
     /// How to share `item`, from its metadata only (its title, sites and
     /// kind; never a value). An item Sentinel holds keeps its way: its
     /// preset when the profile and host are the preset's, else its own
-    /// profile. Otherwise a preset its sites' hosts or its title name, and
-    /// whose profile no other item holds (`taken`); a database never gets
-    /// a web API's preset. Else Custom.
+    /// profile. Otherwise the one preset its sites' hosts name or, with
+    /// none, the one its title's whole words name, whose profile no other
+    /// item holds (`taken`); two named are none («OpenAI key for Claude
+    /// Code»). A database never gets a web API's preset. Else Custom.
     static func suggested(for item: ItemInfo, presets: [ProxyPresetInfo], existing: ProxyCredentialRowInfo?,
                           taken: Set<String> = []) -> ShareHow {
         if let existing {
@@ -234,14 +266,11 @@ extension ShareDraft {
         let offered = presets.filter { !taken.contains($0.spec.profile) }.map(\.name)
         let hints = presetHints.filter { offered.contains($0.preset) }
         let hosts = item.urls.compactMap(host(of:))
-        for hint in hints where hosts.contains(where: { h in hint.domains.contains { h == $0 || h.hasSuffix("." + $0) } }) {
-            return .preset(hint.preset)
-        }
-        let title = item.title.lowercased()
-        for hint in hints where hint.words.contains(where: { title.contains($0) }) {
-            return .preset(hint.preset)
-        }
-        return .custom
+        let byHost = hints.filter { hint in hosts.contains { h in hint.domains.contains { h == $0 || h.hasSuffix("." + $0) } } }
+        if !byHost.isEmpty { return byHost.count == 1 ? .preset(byHost[0].preset) : .custom }
+        let titleWords = words(item.title)
+        let byTitle = hints.filter { hint in hint.phrases.contains { has($0, in: titleWords) } }
+        return byTitle.count == 1 ? .preset(byTitle[0].preset) : .custom
     }
 
     /// The profiles Sentinel holds for other items: a grant names each
@@ -379,22 +408,30 @@ enum ShareWords {
     }
 
     /// What choosing an item Sentinel holds replaces, said before the
-    /// review. Under the same profile whatever uses it keeps it; under a
-    /// new name whatever calls the old one stops working, and the issuers
-    /// that use it now keep access only if they're checked in «Sandboxes».
-    static func replacing(_ row: ProxyCredentialRowInfo, with profile: String?, issuers: [String]) -> String {
+    /// review: the rules below, under the same name (Klav keeps its profile
+    /// name and host, nothing else it can't read); under a new name,
+    /// whatever calls the old one stops working, and the issuers that use
+    /// it now keep access only if they're checked in «Sandboxes».
+    /// `rulesUnset`: a custom profile whose methods and paths this Mac
+    /// can't read and the person hasn't chosen yet.
+    static func replacing(_ row: ProxyCredentialRowInfo, with profile: String?, issuers: [String],
+                          rulesUnset: Bool = false) -> String {
         let old = AgentText.line(row.profile ?? "", max: 32)
         guard !old.isEmpty, let profile, !profile.isEmpty else {
             return String(localized: "Replaces how Sentinel currently uses this item.")
         }
+        let choose = rulesUnset
+            ? " " + String(localized: "This Mac can’t read its methods and paths, so choose them again.") : ""
         guard profile != row.profile else {
-            return String(localized: "Replaces profile “\(old)” on Sentinel, under the same name: whatever uses it keeps it.")
+            return String(localized: "Replaces profile “\(old)” on Sentinel with the rules below, keeping its name and host.")
+                + choose
         }
         let new = AgentText.line(profile, max: 32)
         let renamed = String(localized: "Replaces profile “\(old)” on Sentinel with “\(new)”: whatever calls “\(old)” stops working.")
-        guard !issuers.isEmpty else { return renamed }
+        guard !issuers.isEmpty else { return renamed + choose }
         return renamed + " "
             + String(localized: "Issuers that use “\(old)” now: \(SandboxIssuerWords.list(issuers)). Those checked under Sandboxes get “\(new)” instead.")
+            + choose
     }
 
     /// A profile another item holds on Sentinel: a grant names each once,
@@ -1027,13 +1064,15 @@ struct ShareCredentialSheet: View {
     }
 
     /// An item chosen: the form starts over from it (`ShareDraft.choose`),
-    /// and so do «Sandboxes» and «Advanced». Choosing it again keeps what
-    /// the person typed.
+    /// and so do «Sandboxes» and «Advanced» (open when it has tunnels).
+    /// Choosing it again keeps what the person typed.
     private func pick(_ item: ItemInfo) {
         guard draft.itemId != item.id else { return }
         draft.choose(item, presets: presets, proxy: proxy)
         issuerPicks = SandboxIssuerPicks()
-        showAdvanced = false
+        // Open with the tunnels it has: turning them off then doesn't fold
+        // «Advanced» away under the pointer.
+        showAdvanced = draft.tunnels != .off
         problem = nil
     }
 
@@ -1116,7 +1155,8 @@ struct ShareCredentialSheet: View {
     /// issuers that touches.
     private var replacingNotice: String? {
         guard let proxy, let row = proxy.credentials.first(where: { $0.itemId == draft.itemId }) else { return nil }
-        return ShareWords.replacing(row, with: draftProfile, issuers: ShareWords.issuers(of: row, in: proxy))
+        return ShareWords.replacing(row, with: draftProfile, issuers: ShareWords.issuers(of: row, in: proxy),
+                                    rulesUnset: draft.rulesUnset)
     }
 
     /// A profile another item holds: «Review» waits for another name.
