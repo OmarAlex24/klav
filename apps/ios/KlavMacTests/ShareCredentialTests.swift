@@ -308,8 +308,10 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(SandboxIssuerChoice.of(paused, profile: "maple", replacing: nil), .paused)
         XCTAssertTrue(SandboxIssuerChoice.of(paused, profile: "maple", replacing: nil).canChoose)
         XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(paused, profile: "maple", replacing: nil))
-        XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(paused, profile: "maple", replacing: "northflank"),
-                       "not even when it has the profile a new name replaces")
+        XCTAssertTrue(SandboxIssuerChoice.checkedByDefault(paused, profile: "maple", replacing: "northflank"),
+                      "a rename keeps it on a paused issuer so pausing all agents doesn't strip its profile")
+        XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(paused, profile: "maple", replacing: "other"),
+                       "a rename never widens a paused issuer that didn't hold the old profile")
         XCTAssertNil(SandboxIssuerWords.note(.available))
         XCTAssertEqual(SandboxIssuerWords.note(.paused), "Paused. Its sandboxes can use it once you resume it.")
         XCTAssertEqual(SandboxIssuerWords.note(.noAddress),

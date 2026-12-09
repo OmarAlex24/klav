@@ -644,12 +644,14 @@ enum SandboxIssuerChoice: Equatable {
     }
 
     /// Checked before the person touches it: for a new profile, every
-    /// issuer that can take it and isn't paused; replacing one, those that
-    /// have the one it replaces, so a new name doesn't take it from them.
+    /// issuer that can take it and isn't paused; replacing one, every
+    /// choosable issuer (paused included, e.g. under account-wide pause)
+    /// that already has the one it replaces, so a rename doesn't strip it.
     /// `SandboxIssuerPicks` checks the first `limit` of them.
     static func checkedByDefault(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> Bool {
-        guard of(row, profile: profile, replacing: replacing) == .available else { return false }
-        return replacing.map { row.profiles.contains($0) } ?? true
+        let choice = of(row, profile: profile, replacing: replacing)
+        if let replacing { return choice.canChoose && row.profiles.contains(replacing) }
+        return choice == .available
     }
 }
 
