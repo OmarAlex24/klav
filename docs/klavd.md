@@ -88,7 +88,7 @@ WantedBy=default.target
 | **Socket** | `$KLAV_HOME/klavd.sock`, mode 0600, inside a 0700 directory |
 | **Access control (T32)** | A connection is accepted only if the peer's UID (`getpeereid` on macOS, `SO_PEERCRED` on Linux) is that of the user running `klavd`. Any other is closed without an answer |
 | **One daemon per `KLAV_HOME`** | An exclusive lock on `klavd.lock`. An orphaned socket from a daemon that died is replaced when the new one renames its socket into place |
-| **Idle lock (T31)** | After `--idle-lock` with no requests that use the account, the unlocked state is forgotten. Only a request that worked and hands out or changes something counts as use; listing and reading state doesn't, so a client that polls doesn't keep `klavd` unlocked (which requests count: end of this section) |
+| **Idle lock (T31)** | After `--idle-lock` with no requests that use the account, the unlocked state is forgotten. Only a request that worked and hands out or changes something counts as use, and `activity`, which the Mac app and the extension send after the person's own input; listing and reading state doesn't, so a client that polls doesn't keep `klavd` unlocked (which requests count: end of this section) |
 | **Lock on sleep** | Every 2 s it compares the monotonic clock, which doesn't advance during sleep, with one that does (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux). If the second gets more than 20 s ahead of the first, it locks. The wall clock doesn't count: NTP, the hypervisor or the person adjust it without the machine sleeping, and a sleep can't hide from those two clocks. Only on a system without the clock that advances during sleep does the wall clock decide: a jump forward of more than 20 s over the monotonic clock, or a jump back of more than 1 s, which could hide a sleep. The check runs in its own task and waits for no request: one that has been waiting a minute for the network doesn't delay the lock |
 | **Locking doesn't wait** | `status` and `lock` don't wait for requests in progress (ADR 0030 layer 10). A request that ends after a `lock` doesn't leave the account open: its result is thrown away and it answers `locked` |
 | **Screen lock** | macOS only (§6): it locks when the screen locks |
@@ -131,7 +131,7 @@ test holds these three lists equal to it:
 
 - **Not use** (they only list or report state, hand out no secret value and change nothing): `status`, `devices`, `device_link_inspect`, `device_link_poll`, `vaults`, `projects`, `environments`, `environment`, `list`, `suggest`, `passkey_candidates`, `agents`, `agent_labels`, `approvals`, `approval_statement`, `tasks`, `task_log`, `task_progress`, `secret_requests`, `agent_exposure`, `agent_revocations`, `grant_editor`, `grant_change_prepare`, `proxy_status`, `proxy_cloud_entitled`, `proxy_grant_preview`, `proxy_issuer_preview`, `local_client_preview`, `mcp_gateway`, `mcp_gateway_older`, `proxy_tunnels`, `proxy_tunnels_older`, `pg_guard`, `pg_guard_older`, `sandbox_secret_requests`, `sandbox_secret_requests_older`, `audit_log`, `audit_status`, `item_activity`, `sandbox_list`, `sandbox_list_flagged`, `sandbox_list_checked`, `generator_history`, `password_history`, `import_preview`, `extension_attach`, `extension_reply`, `extension_presence`, `browser_tab`, `hold`
 - **Use only when it changes the setting** (asking for the setting is not use): `health_settings`, `passkey_uv`, `presence_window`
-- **Use** (everything else: it returns a secret value or a decrypted field, signs, approves or denies, writes to the vault, to the server or to this device, unlocks or locks, or fills): `unlock`, `lock`, `device_link_open`, `device_link_approve`, `shutdown`, `sync`, `reset_cache`, `create_vault`, `create_project`, `set_project_repos`, `environment_import_review`, `environment_save`, `environment_trash`, `view`, `create`, `edit`, `move_item`, `trash`, `restore`, `purge`, `totp`, `resolve`, `autofill`, `passkey_get`, `passkey_create`, `attach`, `approve_agent`, `deny_agent`, `set_agent_label`, `decide_approval`, `decide_task`, `add_to_task`, `end_task`, `fulfill_secret_request`, `deny_secret_request`, `revoke_agent`, `grant_change_apply`, `proxy_use`, `proxy_cloud`, `proxy_grant`, `proxy_revoke`, `proxy_issuer_add`, `proxy_issuer_remove`, `local_client_change`, `mcp_gateway_on`, `proxy_tunnels_on`, `pg_guard_on`, `sandbox_secret_requests_on`, `secret_request_issuer_off`, `pause_agents`, `resume_agents`, `confirm_presence`, `cancel_account_deletion`, `verify_audit`, `sandbox_revoke`, `audit_reset`, `generator_record`, `generated_value`, `generator_delete`, `previous_password`, `vault_health`, `import_add`, `import_apply`, `import_cancel`, `browser_fill`, `agent_passkey_arm`, `agent_passkey_use`, `agent_rotate_begin`, `agent_rotate_confirm`, `agent_rotate_cancel`, `agent_rotate_pending`, `resolve_pending`, `reused_offer`, `offer_task`
+- **Use** (everything else: it returns a secret value or a decrypted field, signs, approves or denies, writes to the vault, to the server or to this device, unlocks or locks, or fills, or only says that the person is using Klav): `unlock`, `lock`, `activity`, `device_link_open`, `device_link_approve`, `shutdown`, `sync`, `reset_cache`, `create_vault`, `create_project`, `set_project_repos`, `environment_import_review`, `environment_save`, `environment_trash`, `view`, `create`, `edit`, `move_item`, `trash`, `restore`, `purge`, `totp`, `resolve`, `autofill`, `passkey_get`, `passkey_create`, `attach`, `approve_agent`, `deny_agent`, `set_agent_label`, `decide_approval`, `decide_task`, `add_to_task`, `end_task`, `fulfill_secret_request`, `deny_secret_request`, `revoke_agent`, `grant_change_apply`, `proxy_use`, `proxy_cloud`, `proxy_grant`, `proxy_revoke`, `proxy_issuer_add`, `proxy_issuer_remove`, `local_client_change`, `mcp_gateway_on`, `proxy_tunnels_on`, `pg_guard_on`, `sandbox_secret_requests_on`, `secret_request_issuer_off`, `pause_agents`, `resume_agents`, `confirm_presence`, `cancel_account_deletion`, `verify_audit`, `sandbox_revoke`, `audit_reset`, `generator_record`, `generated_value`, `generator_delete`, `previous_password`, `vault_health`, `import_add`, `import_apply`, `import_cancel`, `browser_fill`, `agent_passkey_arm`, `agent_passkey_use`, `agent_rotate_begin`, `agent_rotate_confirm`, `agent_rotate_cancel`, `agent_rotate_pending`, `resolve_pending`, `reused_offer`, `offer_task`
 
 `health_settings` counts with `breach_check`, and `passkey_uv` and `presence_window` with
 `window`. `view` counts without `reveal` too: it opens one item's fields,
@@ -152,6 +152,48 @@ A client that refreshes a one-time code (`totp`) or reopens an item
 (`view`) on its own keeps `klavd` unlocked while it does: those requests
 hand out a value. The Mac app's vault list does it for every login with a
 one-time code it shows, and the extension's popup while it is open.
+
+`activity` is how a person who is reading or typing, but not yet saving
+anything, keeps `klavd` open: it does nothing but count as use. It
+answers `locked` while locked and never unlocks, hands out nothing, and
+opens no presence window nor moves a timed one (§3, «The presence gate»,
+its «No value» row). A window that lasts until Klav locks (the presence
+gate's "While unlocked", `until_lock`, and the passkey verification's
+"While Klav is unlocked", ADR 0020 §8) does stay open longer, because it
+puts off the lock, as any other use does. The clients send it only after
+the person's own input, at most once every third of `--idle-lock`
+(`idle_lock_secs` in `status`), a gap they keep between 5 s and a minute
+(a minute while they don't know it), and never from a timer or a poll, so
+a short `--idle-lock` (30 s, 60 s) doesn't lock a person who keeps typing
+either:
+
+- **The Mac app:** a key, a click or a scroll in one of its windows or in
+  the menu bar's panel, while Klav is unlocked and the app is in front (or
+  that window is the key window). It goes on a short connection of its
+  own, never the held one (§3, «The presence gate»).
+- **The extension:** a key, a click, typing or the wheel in the *popup*,
+  and a key or a click in a page (the content script, only for events the
+  browser marks `isTrusted`; a page's own script can't make those). The
+  *background* sends it only when it knows `klavd` is unlocked: from the
+  last `status`, `unlock`, `lock` or `activity` answer it saw, or, when it
+  doesn't know, from a `status` it asks for, no more often than it would
+  send `activity`. A tab nobody touches, a page that reloads itself or a
+  video that plays sends nothing.
+
+Any process of the person's user could already keep `klavd` unlocked
+with a request that counts (`sync`, `view` without `reveal`); `activity`
+gives it no more (T32). What it changes is T31's: a person who keeps using
+the Mac app or the browser is no longer locked out at the 15th minute,
+and a Mac and a browser nobody touches still lock after `--idle-lock`.
+Sleep and the screen lock still lock at once.
+
+"Nobody touches" means no input the browser marks `isTrusted`, and
+browser automation makes those: an agent that drives the browser through
+CDP or WebDriver (Playwright, Puppeteer, Selenium, an automation
+extension's debugger) clicks and types like the person does, so an
+unattended browser agent keeps an already unlocked `klavd` open while it
+works. It still can't unlock it, and whoever drives the browser already
+sees what the browser shows (T102, residual risk 147).
 
 ## 3. Protocol, version 1
 
@@ -244,6 +286,7 @@ padding.
 | `device_link_approve` | `qr_text`, `words`, `password?` | `{ok: true}`. Re-reads the slot, refuses changed words (`security`), then asks for Touch ID (or the master password) before sealing and uploading the package (ADR 0029 §7). The browser extension can never send the device-link operations | no |
 | `unlock` | `password?`, `passkey_flow?` | `DaemonStatus` (without `password`: Touch ID, §6). Only the extension's *background* sets `passkey_flow`, for the passkey frame (verification window, below) | yes |
 | `lock` | — | `DaemonStatus` | yes |
+| `activity` | — | `{}`. Counts as use for the idle lock (§2) and does nothing else: the Mac app and the extension send it after the person's own input, at most once every third of `--idle-lock` (between 5 s and a minute). Locked, it answers `locked` and unlocks nothing | no |
 | `shutdown` | — | `{}` and the daemon exits | yes |
 | `sync` | — | `SyncReport` | no |
 | `reset_cache` | — | `SyncReport`. Forgets the local copy and the *rollback* marks and downloads everything again (`klav sync --reset-cache`). Keeps the revocations and the vault key signatures | no |
@@ -985,7 +1028,7 @@ catch-all: a new operation doesn't compile without its row.
 | Declares | `hold` | Below |
 | Agent's proof | `agent_passkey_arm`, `agent_passkey_use`, `agent_rotate_*`, `browser_fill` | As today: the agent's own signed request or grant, no value of the person's |
 | Browser channel | `browser_tab`, `extension_reply`, `extension_presence` | As today; `browser_tab` follows P25 (below) |
-| No value | Everything else, also `view` without `reveal`, `sandbox_list_checked`, `agent_labels`, `set_agent_label`, `set_project_repos` and the settings without `window` | As today |
+| No value | Everything else, also `view` without `reveal`, `activity`, `sandbox_list_checked`, `agent_labels`, `set_agent_label`, `set_project_repos` and the settings without `window` | As today |
 
 **Windows.** A window belongs to one key: the peer's terminal session, its
 parent process (macOS, a peer with no terminal), or the connection

@@ -1,6 +1,7 @@
 import { ext, installCommand } from "../shared/ext";
 import {
   DaemonError,
+  type DaemonStatus,
   type ErrorBody,
   HOST_NAME,
   PROTOCOL_VERSION,
@@ -50,6 +51,38 @@ interface Pending {
 export type EventHandler = (event: Record<string, unknown>) => void;
 
 /**
+ * What klavd said about itself in an answer, for observers (`onState`):
+ * whether it is unlocked and its idle lock. Never a value, nor anything
+ * else an answer or its request carried.
+ */
+export interface DaemonState {
+  unlocked: boolean;
+  idleLockSecs?: number;
+}
+
+/**
+ * The state an answer to `op` tells: from `status`, `unlock`, `lock` and
+ * `activity` only. Every other answer (`view`, `autofill`, `totp`…) tells
+ * observers nothing.
+ */
+export function stateOf(op: Request["op"], ok: unknown): DaemonState | undefined {
+  switch (op) {
+    case "status":
+    case "unlock": {
+      const status = (typeof ok === "object" && ok !== null ? ok : {}) as Partial<DaemonStatus>;
+      const idle = status.idle_lock_secs;
+      return { unlocked: status.unlocked === true, ...(typeof idle === "number" ? { idleLockSecs: idle } : {}) };
+    }
+    case "activity":
+      return { unlocked: true };
+    case "lock":
+      return { unlocked: false };
+    default:
+      return undefined;
+  }
+}
+
+/**
  * One long-lived native messaging port to `klav-native-host`. The port is
  * opened on the first call and again after it closes; while it is open,
  * Chromium keeps the service worker alive.
@@ -60,9 +93,19 @@ export class NativeBridge {
   private readonly pending = new Map<number, Pending>();
   private readonly eventHandlers: EventHandler[] = [];
   private readonly disconnectHandlers: ((error: DaemonError) => void)[] = [];
+  private readonly stateHandlers: ((state: DaemonState) => void)[] = [];
 
   onEvent(handler: EventHandler): void {
     this.eventHandlers.push(handler);
+  }
+
+  /**
+   * Called with what klavd says about itself in an answer to `call`,
+   * whoever made it (`stateOf`), and with `unlocked: false` for a `locked`
+   * error to any request.
+   */
+  onState(handler: (state: DaemonState) => void): void {
+    this.stateHandlers.push(handler);
   }
 
   /** Called when the port closes (klavd or the host went away). */
@@ -113,7 +156,7 @@ export class NativeBridge {
   call<T>(request: Request): Promise<T> {
     const port = this.connect();
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
+    const answer = new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new DaemonError("timeout", "klavd did not answer in time"));
@@ -127,6 +170,22 @@ export class NativeBridge {
         reject(new DaemonError("disconnected", "the connection to klavd closed"));
       }
     });
+    if (this.stateHandlers.length > 0) {
+      const { op } = request;
+      answer.then(
+        (ok) => {
+          this.tell(stateOf(op, ok));
+        },
+        (error: unknown) => {
+          if (error instanceof DaemonError && error.code === "locked") this.tell({ unlocked: false });
+        },
+      );
+    }
+    return answer;
+  }
+
+  private tell(state: DaemonState | undefined): void {
+    if (state) for (const handler of this.stateHandlers) handler(state);
   }
 
   /** Sends a line that expects no answer of its own (event replies). */

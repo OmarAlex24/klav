@@ -7,6 +7,7 @@
  * Nothing a page posts (`postMessage`, events) can start a fill: only the
  * background, after a click inside one of Klav's frames.
  */
+import { inputReporter } from "../shared/activity";
 import { ext } from "../shared/ext";
 import type { Advance, ContentMessage, FieldRole, FieldRules, FillReply, Reply, StepRole, StopReason, ToContent } from "../shared/messages";
 import type { FillValue, ItemKind } from "../shared/protocol";
@@ -385,10 +386,15 @@ async function askSave(): Promise<void> {
 const GESTURE_MS = 1_000;
 let gestureAt = 0;
 let reportedAt = -1;
+// The same gestures put off klavd's idle lock (T31): the person is here.
+const reportInput = inputReporter(() => {
+  void send({ type: "activity" }).catch(() => undefined);
+});
 for (const type of ["pointerdown", "keydown"] as const) {
   document.addEventListener(
     type,
     (event) => {
+      reportInput(event);
       if (event.isTrusted && !ui.owns(event)) gestureAt = Date.now();
     },
     true,

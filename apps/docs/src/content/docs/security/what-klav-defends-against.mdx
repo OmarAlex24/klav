@@ -43,7 +43,7 @@ TLS protects the connection to the server. Behind it, an attacker who could read
 ## A stolen device
 
 - **A locked Mac or iPhone.** Opening Klav takes Touch ID, Face ID or your master password. If the enrolled fingerprints or faces change, Klav asks for the master password. On the iPhone, Klav's files can't be read while the iPhone is locked.
-- **An unlocked Mac.** `klavd` locks after 15 minutes without use (by default), when the Mac sleeps and when its screen locks. Until then, whoever uses the Mac can use Klav as you.
+- **An unlocked Mac.** `klavd` locks after 15 minutes without use (by default), when the Mac sleeps and when its screen locks. Typing or clicking in the Mac app or in the browser is use; a list or a page left on screen isn't. Until then, whoever uses the Mac can use Klav as you.
 - **A copy of Klav's folder.** It holds your Secret Key and your encrypted vaults; someone who copies it, from the device or, on a Mac, from a Time Machine backup or any copy of the disk, can guess your master password offline, at a full Argon2id run per guess. Klav doesn't exclude its folder from the iPhone's backups.
 
 Limits:

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-// The popup's «On this page» (`ui/popup.ts`) and the «Related sites» group
-// (ADR 0025 §5): after the page's logins and the «Saved for a subdomain»
-// group, with the saved host first in each row; «Fill» asks for the fill as a
-// pick (`parent`), so klavd fills it only with `chosen`.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// The popup (`ui/popup.ts`): klavd's idle lock (T31) and the «Related
+// sites» group (ADR 0025 §5). Trusted input tells the background
+// (`activity`); «Fill» of a related site asks for the fill as a pick
+// (`parent`), so klavd fills it only with `chosen`.
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { REPORT_MS } from "../src/shared/activity";
 import type { PageMessage } from "../src/shared/messages";
 import type { Request, Suggestion, Suggestions } from "../src/shared/protocol";
 
@@ -58,6 +59,59 @@ Object.assign(globalThis, {
   fetch: () => Promise.reject(new Error("no network in tests")),
 });
 window.close = () => undefined;
+
+/** The popup's activity listeners, by event type, with their options. */
+const listeners = new Map<string, { listener: EventListener; options: unknown }>();
+let now = 1_000_000;
+
+beforeAll(async () => {
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const add = document.addEventListener.bind(document) as (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => void;
+  vi.spyOn(document, "addEventListener").mockImplementation((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    if (typeof listener === "function" && typeof options === "object" && options.capture === true) listeners.set(type, { listener, options });
+    add(type, listener, options);
+  });
+  suggestions = { host: "mail.google.com", logins: [], cards: [], identities: [] };
+  document.body.replaceChildren(Object.assign(document.createElement("main"), { id: "app" }));
+  await import("../src/ui/popup");
+  await vi.waitFor(() => {
+    expect(document.querySelector(".screen-vault")).not.toBeNull();
+  });
+});
+
+const activities = (): number => sent.filter((m) => m.type === "activity").length;
+
+describe("the popup and klavd's idle lock (T31)", () => {
+  it("listens for a key, a click, typing and the wheel, not for scroll", () => {
+    for (const type of ["pointerdown", "keydown", "input", "wheel"]) {
+      expect(listeners.get(type)?.options, type).toEqual({ capture: true, passive: true });
+    }
+    expect(listeners.has("scroll")).toBe(false);
+  });
+
+  it("tells the background about trusted input only, at most once every few seconds", () => {
+    sent.length = 0;
+    // What the popup's own code (or anything but the person) makes.
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    document.body.dispatchEvent(new Event("input", { bubbles: true }));
+    document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    expect(activities()).toBe(0);
+
+    // The browser's own events (jsdom can't make them, so the listener gets one as the browser would hand it).
+    const trusted = (type: string): void => {
+      listeners.get(type)?.listener({ isTrusted: true, type } as unknown as Event);
+    };
+    for (const type of ["pointerdown", "keydown", "input", "wheel"]) trusted(type);
+    expect(activities()).toBe(1);
+    now += REPORT_MS - 1;
+    trusted("keydown");
+    expect(activities()).toBe(1);
+    now += 1;
+    trusted("wheel");
+    expect(activities()).toBe(2);
+  });
+});
 
 const login = (id: string, title: string, extra: Partial<Suggestion> = {}): Suggestion => ({ id, kind: "login", title, location: "Personal/General", ...extra });
 

@@ -15,6 +15,9 @@ protocol MacEngine: VaultEngine {
     /// `shown`: the window the question said a typed password opens.
     func unlock(password: String?, shown: PresenceSetting?) throws -> UnlockOutcome
     func lock() throws
+    /// The person is using the app right now: puts off klavd's idle lock
+    /// (`activity`, T31), nothing else. `Locked` while locked.
+    func noteActivity() throws
     func shutdown() throws
     func decideApprovalWithPassword(id: String, approve: Bool, leaseMinutes: UInt32, requestDigest: String,
                                     password: String?) throws

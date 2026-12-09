@@ -92,6 +92,13 @@ pub enum Request {
     },
     /// Forget the unlocked state now.
     Lock,
+    /// The person is using Klav right now: it puts off the idle lock
+    /// (`--idle-lock`, T31) and does nothing else. The Mac app and the
+    /// extension send it at most once a minute, and only after the
+    /// person's own input (a key, a click, a scroll), never from a timer
+    /// or a poll. Answer: `{}`, or `locked` while locked: it never unlocks,
+    /// hands out nothing, and opens or extends no presence window.
+    Activity,
     /// Devices of the account. Answer: `klav_proto::auth::DeviceList`.
     Devices,
     /// Inspect a mode-A `KD2-…` (or an older device's `KD1-…`) device-link

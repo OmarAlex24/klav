@@ -28,6 +28,7 @@ import {
   type Suggestions,
 } from "../shared/protocol";
 import { klavCore } from "../shared/wasm";
+import { ActivityHeartbeat } from "./activity";
 import { notices, onHere, onRotateHere, startAgents, whereIs } from "./agents";
 import { copied, startClipboard } from "./clipboard";
 import { NativeBridge } from "./native";
@@ -55,6 +56,12 @@ import { closeSave, doSave, forgetTab, loadSave, offerSite, pendingFor, siteOffe
 import { GUARDED_IN_MENU, mayCall, pageOf } from "./surfaces";
 
 const bridge = new NativeBridge();
+// The person's own input in the popup or a page puts off klavd's idle lock (T31).
+const heartbeat = new ActivityHeartbeat((request) => bridge.call(request));
+bridge.onState(heartbeat.observe);
+bridge.onDisconnect(() => {
+  heartbeat.forget();
+});
 startAgents(bridge);
 startClipboard();
 startPasskeys(
@@ -765,6 +772,11 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
     case "presence_load":
       if (pageOf(sender.url) !== "passkey.html") throw new DaemonError("denied", "this part of the extension cannot do that");
       return presenceLoad(message.presenceId, sender.tab?.id);
+    case "activity":
+      // Only the popup reports its input this way; the frames inside web pages never do.
+      if (pageOf(sender.url) !== "popup.html") throw new DaemonError("denied", "this part of the extension cannot do that");
+      void heartbeat.interaction();
+      return null;
     case "presence_answer":
       if (pageOf(sender.url) !== "passkey.html") throw new DaemonError("denied", "this part of the extension cannot do that");
       await ensureClear(topOf(presenceTab(message.presenceId)), "passkey", message.presenceId);
@@ -911,6 +923,9 @@ function handleContent(message: ContentMessage, sender: chrome.runtime.MessageSe
       return null;
     case "rotate_here":
       onRotateHere(message, sender);
+      return null;
+    case "activity":
+      void heartbeat.interaction();
       return null;
     case "close": {
       // A frame may only close what belongs to it.

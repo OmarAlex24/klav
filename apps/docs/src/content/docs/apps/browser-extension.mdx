@@ -9,6 +9,8 @@ This page explains what the browser extension does once it is set up: fill login
 
 The extension talks to `klavd`, Klav's background service on your computer. It is unlocked when Klav is unlocked: with Touch ID or the master password, in the extension, the Mac app or the CLI.
 
+While you use the browser, Klav stays unlocked: a key or a click on a page, or in the popup, counts as use for the lock after 15 minutes without use. Klav tells `klavd` at most once a minute, or more often if you set a shorter lock with `--idle-lock` (every 10 seconds for 30 seconds), and only while it is unlocked; it never unlocks Klav. A tab nobody touches, a page that reloads itself or a video that plays doesn't count, and Klav still locks when the computer sleeps or, on a Mac, when its screen locks. An agent that drives the browser (Playwright, Puppeteer, Selenium) clicks and types like you do, so it keeps Klav unlocked while it works, if Klav was already unlocked.
+
 ## Fill a login
 
 Klav never fills when a page loads. It fills when you choose a login:

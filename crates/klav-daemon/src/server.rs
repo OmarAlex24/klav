@@ -2476,7 +2476,8 @@ fn person_write(request: &Request) -> bool {
 
 /// Whether a request that works counts as use for the idle lock
 /// (`--idle-lock`, T31): only what hands out or changes something keeps
-/// an unlocked `klavd` open. Reading lists and state does not, so a client
+/// an unlocked `klavd` open, and `activity`, which the apps send on the
+/// person's own input. Reading lists and state does not, so a client
 /// that polls (the Mac app asks for approvals, agents and tasks every
 /// 10 s) never keeps it unlocked. The only place that decides it: every
 /// operation is named, with no arm that picks for a new one, and
@@ -2551,8 +2552,12 @@ fn counts_as_use(request: &Request) -> bool {
         // (they decrypt every password to compare them), `confirm_presence`
         // (Touch ID), the imports kept in memory, and
         // `agent_rotate_pending` (it uses up the agent's signed request).
+        // And `activity`, which is only this: the Mac app and the
+        // extension send it after the person's own input, at most once a
+        // minute, never from a timer or a poll.
         Request::Unlock { .. }
         | Request::Lock
+        | Request::Activity
         | Request::DeviceLinkOpen
         | Request::DeviceLinkApprove { .. }
         | Request::Shutdown
@@ -3740,6 +3745,14 @@ async fn handle(
         Request::Lock => {
             state.lock_now();
             return ok(status(state, None, caller), Vec::new());
+        }
+        // Nothing to do: counting as use (`counts_as_use`, in
+        // `serve_connection`) is all it is for. It touches no window.
+        Request::Activity => {
+            return match state.current() {
+                Some(_) => ok(serde_json::json!({}), Vec::new()),
+                None => Err(locked()),
+            };
         }
         Request::Shutdown => {
             // The connection stops the daemon once this reply is written.
@@ -5907,6 +5920,7 @@ async fn dispatch(
         | Request::BrowserFill { .. } => Err(bad_request("not handled here")),
         Request::Status
         | Request::Lock
+        | Request::Activity
         | Request::Shutdown
         | Request::Unlock { .. }
         | Request::VaultHealth
@@ -6442,6 +6456,30 @@ mod tests {
         )));
         assert!(counts_as_use(&request(
             serde_json::json!({ "op": "view", "query": "x", "reveal": false })
+        )));
+    }
+
+    /// What the Mac app and the extension poll never keeps `klavd`
+    /// unlocked (T31); `activity`, which they send on the person's own
+    /// input, does.
+    #[test]
+    fn polling_is_not_use_and_activity_is() {
+        use super::{Request, counts_as_use};
+        let request =
+            |json: serde_json::Value| -> Request { serde_json::from_value(json).expect("request") };
+        for json in [
+            serde_json::json!({ "op": "status" }),
+            serde_json::json!({ "op": "approvals" }),
+            serde_json::json!({ "op": "agents" }),
+            serde_json::json!({ "op": "tasks" }),
+            serde_json::json!({ "op": "sandbox_list" }),
+            serde_json::json!({ "op": "list", "filter": {} }),
+            serde_json::json!({ "op": "suggest", "url": "https://a.example/" }),
+        ] {
+            assert!(!counts_as_use(&request(json.clone())), "{json}");
+        }
+        assert!(counts_as_use(&request(
+            serde_json::json!({ "op": "activity" })
         )));
     }
 

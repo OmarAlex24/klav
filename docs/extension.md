@@ -153,6 +153,7 @@ The *host* only lets these `klavd` operations through; the others answer
 | `op` | What for |
 |---|---|
 | `status`, `unlock`, `lock`, `sync` | State and unlocking (Touch ID, or `password`) |
+| `activity` | The person's own input in the *popup* or a page puts off `klavd`'s idle lock (T31, "The idle lock" below). It hands out nothing and never unlocks |
 | `vaults`, `projects`, `list`, `view` | *Popup*: search and view items |
 | `suggest` | What to offer on a page (metadata only): `logins` in `relation` order and, separately, `parent` with its `site` (§4), and `codes`, the codes on their own that name the page's domain (§7, "Codes") |
 | `autofill` | An item's values for a page; `klavd` checks the site. A `parent` login only with `chosen: true` (§4). A standalone code with confirmed URLs follows the login rule; without them, its title or issuer must name the page unless the person explicitly picks it there |
@@ -199,6 +200,58 @@ from the menu, the bar or the search (Touch ID or the password, which
 is typed on the extension's page, not the site's). Filling,
 saving and the rest go through their own messages that the *background*
 checks (`menu_fill`, `save_do`…), not through `daemon`.
+
+### The idle lock
+
+`klavd` locks after 15 minutes without use ([klavd.md](klavd.md) §2,
+T31). While the person uses the browser, the extension keeps it open
+with `activity`, which counts as use and does nothing else:
+
+- **What counts:** a key, a click, typing or the wheel in the *popup*
+  (`pointerdown`, `keydown`, `input`, `wheel`; not `scroll`, which also
+  fires when the popup's own code scrolls), and a key or a click in a
+  page (`pointerdown`, `keydown`), heard by the *content script*'s
+  listeners that already tell the person's own submits. Only events the
+  browser marks `isTrusted` count: a page's own script can't make them.
+  Each page tells the *background* (an `activity` message) at most once
+  every 5 s (`shared/activity.ts`). Of the extension's own pages, only the
+  *popup* may send it: the *background* refuses it from the frames it
+  draws inside web pages and from the import tab.
+- **What the *background* sends** (`background/activity.ts`): one
+  `activity` for every page and the *popup* together, at most once every
+  third of `klavd`'s idle lock (`idle_lock_secs`, from the last `status`
+  or `unlock` it saw), between 5 s and a minute, and once a minute while it
+  doesn't know it: a 30 s `--idle-lock` gets one every 10 s, a 60 s one
+  every 20 s, the default 15 minutes one a minute. Only while it knows
+  `klavd` is unlocked: from the last `status`, `unlock`, `lock` or
+  `activity` answer it saw, whoever asked, or, when it doesn't know (just
+  started, or the port closed), from a `status` of its own, no more often
+  than it would send `activity`. A `locked` answer stops it until `klavd`
+  says it is unlocked again. What it learns from other answers comes
+  through `NativeBridge.onState`, which hands observers only whether
+  `klavd` is unlocked and its idle lock, and only from `status`, `unlock`,
+  `lock` and `activity` (and `locked` errors): never an answer's values.
+- **What never counts:** nothing runs on a timer. A tab nobody touches, a
+  page that reloads itself or a video that plays sends nothing. No new
+  permission was needed (§9).
+
+`activity` opens no presence window and doesn't move a timed one, but a
+window that lasts until Klav locks (the presence gate's "While unlocked"
+and the passkey verification's "While Klav is unlocked") stays open as
+long as the lock is put off, as with any other use.
+
+Two things keep an unlocked `klavd` from locking without the person
+there; neither can unlock it or get anything else (residual risk 147):
+
+- **Browser automation.** An agent that drives the browser through CDP
+  or WebDriver (Playwright, Puppeteer, Selenium, an automation
+  extension's debugger) makes input the browser marks `isTrusted`, so an
+  unattended browser agent keeps `klavd` open while it works. Whoever
+  drives the browser already sees what it shows (T102).
+- **A compromised page process** can send the *content script*'s
+  `activity` message without the person, while it stays open.
+
+Sleep and the screen lock still lock at once.
 
 ## 4. Site matching (anti-*phishing*)
 
@@ -845,7 +898,7 @@ Klav's button in the browser's toolbar opens the *popup*:
     from `list` and `view` without `reveal`), and the title follows the
     number ("BBVA Visa •••• 4242") until the person types one: overview
     metadata that agents with `list` see, accepted in the threat model
-    (risk 146).
+    (risk 147).
   - **Code:** paste the setup key or the `otpauth://` link.
     `totpCheck` from `klav-wasm` reads it with `klav-core`'s `Totp::from_field_value`,
     the same as `klavd` when creating, and only returns what the key
@@ -1348,7 +1401,12 @@ policy in [privacidad.md](privacidad.md).
   each kind, the errors on their field and that the values are cleared). Since layer 09, also the *content
   script* and the *background* with a fake `chrome`: visible fields,
   the person's submits, fills bound to the document, covered frames,
-  operations per page and saving per tab and site.
+  operations per page and saving per tab and site. The idle lock's
+  `activity` (`activity.test.ts`, `popup.test.ts`): at most one every
+  third of the idle lock, so ten minutes of typing keep a 30 s and a 60 s
+  idle lock open, none while locked, none without a trusted event, only
+  from the *popup* among the extension's pages, and `NativeBridge`'s
+  observers never see a value (`native.test.ts`).
 - **Rust** (`cargo test --workspace`): the native *host* (message framing,
   allowed IDs, list of operations) and `klavd`'s event channel
   with a simulated extension.
@@ -1367,7 +1425,8 @@ policy in [privacidad.md](privacidad.md).
   (`presencia.spec.ts`: a `klavd` with Touch ID off, the master
   password in Klav's frame, and a second browser connection where
   neither, one or both report focus, also changing right before the
-  fill). Each run uses its own temporary
+  fill), and the idle lock (`activity.spec.ts`: a click in a page puts it
+  off in `klavd`, the page's own events don't). Each run uses its own temporary
   directory, deleted when it ends, also if it fails. Each
   `*.spec.ts` file brings up its own stack (server on a free port, `KLAV_HOME`,
   Chromium profile and the *host*'s manifest), so in CI four

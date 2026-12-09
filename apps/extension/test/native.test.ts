@@ -2,9 +2,10 @@
 // when klav-native-host refuses this build (`extension_not_allowed`) and
 // exits, the pages get `host_missing` with the host's command, not a bare
 // «connection closed»; a port that just closes is still `disconnected`.
+// What observers of klavd's state hear: never a value.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { NativeBridge } from "../src/background/native";
-import { DaemonError } from "../src/shared/protocol";
+import { type DaemonState, NativeBridge } from "../src/background/native";
+import { DaemonError, type Request } from "../src/shared/protocol";
 
 type Listener = (message: unknown) => void;
 
@@ -120,6 +121,38 @@ describe("NativeBridge", () => {
     const error = await failure(call);
     expect([error.code, error.message]).toEqual(["locked", "klavd is locked"]);
     expect(bridge.connected).toBe(true);
+  });
+
+  it("tells observers only whether klavd is unlocked and its idle lock, never a value", async () => {
+    const heard: DaemonState[] = [];
+    bridge.onState((state) => heard.push(state));
+    const port = (): FakePort => portAt(0);
+    const answers: [Request, unknown][] = [
+      [{ op: "view", query: "Banco", reveal: true }, { id: "i1", title: "Banco", fields: [{ name: "password", value: "hunter2" }] }],
+      [{ op: "autofill", item: "i1", url: "https://bank.example/login" }, { username: "ana", password: "hunter2" }],
+      [{ op: "totp", query: "Banco" }, { code: "123456", remaining: 20 }],
+      [{ op: "list", filter: { trash: false } }, [{ id: "i1", title: "Banco" }]],
+      [{ op: "status" }, { logged_in: true, unlocked: true, email: "ana@example.com", idle_lock_secs: 30, locks_in_secs: 12 }],
+      [{ op: "unlock", password: "pw" }, { logged_in: true, unlocked: true, idle_lock_secs: 60, already_unlocked: false }],
+      [{ op: "activity" }, {}],
+      [{ op: "lock" }, null],
+    ];
+    for (const [i, [request, ok]] of answers.entries()) {
+      const call = bridge.call(request);
+      port().answer({ v: 1, id: i + 1, ok });
+      await call;
+    }
+    expect(heard).toEqual([{ unlocked: true, idleLockSecs: 30 }, { unlocked: true, idleLockSecs: 60 }, { unlocked: true }, { unlocked: false }]);
+    expect(JSON.stringify(heard)).not.toMatch(/hunter2|123456|ana|Banco/);
+
+    // A `locked` error to any request says it is locked; other errors say nothing.
+    const view = bridge.call({ op: "view", query: "Banco", reveal: true });
+    port().answer({ v: 1, id: 9, error: { code: "locked", message: "klavd is locked" } });
+    await failure(view);
+    const other = bridge.call({ op: "view", query: "Banco", reveal: false });
+    port().answer({ v: 1, id: 10, error: { code: "not_found", message: "no item matches Banco" } });
+    await failure(other);
+    expect(heard.slice(4)).toEqual([{ unlocked: false }]);
   });
 
   it("a host that is not installed is still host_missing", async () => {

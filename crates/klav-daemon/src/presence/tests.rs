@@ -260,6 +260,8 @@ fn every_operation_of_the_table_has_its_row() {
         Gate::NoValue
     );
     assert_eq!(gate(&Request::Hold), Gate::Declares);
+    // It only puts off the idle lock: no window, no value.
+    assert_eq!(gate(&Request::Activity), Gate::NoValue);
     assert_eq!(gate(&Request::SandboxListChecked), Gate::NoValue);
     assert_eq!(
         gate(&Request::PresenceWindow {

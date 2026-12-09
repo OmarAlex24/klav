@@ -537,6 +537,9 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Signs in or creates the account in this process (ADR 0027 §3).
     let accounts: AccountMaker
     private var timer: Timer?
+    /// The person's own input puts off klavd's idle lock (`noteUserInput`).
+    private var activityThrottle = ActivityThrottle()
+    private var activityMonitor: Any?
     /// An unlock of this app's own that `klavd` said opened its window, and
     /// the window it opened, waiting for the setting to say how long it
     /// lasts: never more than either.
@@ -731,6 +734,31 @@ final class MacModel: ObservableObject, RequestsModel {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        watchActivity()
+    }
+
+    /// A key, a click or a scroll in one of the app's windows or in the
+    /// menu bar's panel (`ActivityMonitor`). The poll above never sends
+    /// `activity`: only this does (T31).
+    private func watchActivity() {
+        guard activityMonitor == nil else { return }
+        activityMonitor = NSEvent.addLocalMonitorForEvents(matching: ActivityMonitor.events) { [weak self] event in
+            // AppKit calls a local monitor on the main thread.
+            MainActor.assumeIsolated { self?.noteUserInput(appActive: ActivityMonitor.inFront(event)) }
+            return event
+        }
+    }
+
+    /// The person is using the app: tells klavd, which puts off its idle
+    /// lock (T31), at most once every third of that lock (a minute at most)
+    /// and only while unlocked and in front. Fire and forget, off the main
+    /// thread, on a short connection of its own: never the held one, and
+    /// nothing waits on it.
+    func noteUserInput(appActive: Bool, at now: Date = Date()) {
+        guard activityThrottle.shouldSend(at: now, unlocked: phase == .unlocked, appActive: appActive,
+                                          idleLockSecs: info?.idleLockSecs ?? 0) else { return }
+        let engine = engine
+        Task.detached(priority: .utility) { _ = try? engine.noteActivity() }
     }
 
     func refresh() {

@@ -187,6 +187,9 @@ pub fn check_request(request: &Request) -> Result<(), String> {
         Request::Status
         | Request::Unlock { .. }
         | Request::Lock
+        // The person's own input in the popup or a page puts off the idle
+        // lock (T31); it hands out nothing and never unlocks.
+        | Request::Activity
         | Request::Sync
         | Request::Vaults
         | Request::Projects { .. }
@@ -619,6 +622,8 @@ mod tests {
             (response.id, response.error.expect("error").code)
         };
         assert!(ok(r#"{"v":1,"id":1,"request":{"op":"status"}}"#));
+        // The person's own input in the popup or a page (T31).
+        assert!(ok(r#"{"v":1,"id":1,"request":{"op":"activity"}}"#));
         assert!(ok(
             r#"{"v":1,"id":2,"request":{"op":"suggest","url":"https://github.com/login"}}"#
         ));

@@ -177,6 +177,10 @@ fn the_mac_app_works_through_klavd() {
     assert_eq!(status.email.as_deref(), Some("mac@example.com"));
     assert!(status.version.is_some());
     assert!(matches!(engine.vaults(), Err(KlavError::Locked)));
+    // The person's input in the app puts off the idle lock only while
+    // unlocked: locked, it unlocks nothing (T31).
+    assert!(matches!(engine.note_activity(), Err(KlavError::Locked)));
+    assert!(!engine.status().unlocked);
 
     // Touch ID is off in this klavd: the app falls back to the password.
     assert!(matches!(
@@ -192,6 +196,7 @@ fn the_mac_app_works_through_klavd() {
     assert!(status.unlocked);
     assert_eq!(status.unlocked_with.as_deref(), Some("password"));
     assert!(status.temporary_items_supported);
+    engine.note_activity().expect("activity");
 
     let vaults = engine.vaults().expect("vaults");
     assert_eq!(vaults.len(), 1);
@@ -719,6 +724,8 @@ fn the_mac_app_works_through_klavd() {
     engine.lock().expect("lock");
     assert!(!engine.status().unlocked);
     assert!(matches!(engine.items(all_items()), Err(KlavError::Locked)));
+    assert!(matches!(engine.note_activity(), Err(KlavError::Locked)));
+    assert!(!engine.status().unlocked);
 
     // `shutdown` stops it (the LaunchAgent would start the new one).
     engine.shutdown().expect("shutdown");
