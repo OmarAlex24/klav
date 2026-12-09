@@ -67,9 +67,8 @@ const CUTOVER_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 struct Progress {
     v: u32,
-    /// Vaults this device rotated (or is rotating), by the generation it
-    /// rotates them to, with their projects still to rotate at the version
-    /// they had then: a project whose version moved past it was rotated.
+    /// Vaults this device rotated (or is rotating), with their projects
+    /// still to rotate.
     #[serde(default)]
     vaults: BTreeMap<VaultId, VaultProgress>,
     /// Items still to give a new key; `None` until step 3 lists them.
@@ -83,12 +82,23 @@ struct Progress {
     regrant_items: BTreeSet<ItemId>,
 }
 
+/// One vault's rotation and what it still owes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VaultProgress {
+    /// The generation it rotates to.
     generation: u32,
+    /// Its owner wrap (`0x09`): a vault whose key is another one (another
+    /// device's rotation won) is not this entry's, and its projects are
+    /// listed again from the server.
+    shared_key: Blob,
+    /// Projects still to rotate, by the wrap of their key (`0x02`) under
+    /// that vault key. Only a rotation of the project's key changes it (an
+    /// edit of the project's metadata sends it back byte for byte, and
+    /// bumps the project's version all the same), so a project whose
+    /// stored wrap is another got its new key.
     #[serde(default)]
-    projects: BTreeMap<ProjectId, u64>,
+    projects: BTreeMap<ProjectId, Blob>,
 }
 
 impl Progress {
@@ -378,23 +388,24 @@ impl Unlocked {
             .map_or_else(|| vault.to_string(), |v| v.meta.name().to_owned())
     }
 
-    /// The live projects of `vault` in the cache, at their versions.
-    fn live_projects(&self, vault: VaultId) -> BTreeMap<ProjectId, u64> {
+    /// The live projects of `vault` in the cache, at their versions, with
+    /// the wrap of their key.
+    fn live_projects(&self, vault: VaultId) -> BTreeMap<ProjectId, (u64, Blob)> {
         self.cache
             .vaults
             .get(&vault)
             .map_or_else(BTreeMap::new, |c| {
                 c.projects
                     .iter()
-                    .filter(|(_, p)| p.deleted_at.is_none() && p.wrapped_key.is_some())
-                    .map(|(id, p)| (*id, p.version))
+                    .filter(|(_, p)| p.deleted_at.is_none())
+                    .filter_map(|(id, p)| Some((*id, (p.version, p.wrapped_key.clone()?))))
                     .collect()
             })
     }
 
-    /// The projects still to rotate: those `progress` recorded whose
-    /// version has not moved since. Before the floor is 2, a vault already
-    /// an owner wrap alone that `progress` does not know (another device
+    /// The projects still to rotate: those `progress` recorded whose wrap
+    /// has not changed since. Before the floor is 2, a vault already an
+    /// owner wrap alone that `progress` does not know (another device
     /// rotated it, or the file was lost) has every live project to rotate:
     /// rotating one twice costs a version, never leaving one is the point.
     fn pending_projects(&self, progress: &mut Progress, floor: u32) {
@@ -404,9 +415,14 @@ impl Unlocked {
                 continue;
             }
             let generation = record.shared_key_generation.unwrap_or_default();
-            let live = self.live_projects(vault);
+            let live: BTreeMap<ProjectId, Blob> = self
+                .live_projects(vault)
+                .into_iter()
+                .map(|(p, (_, wrap))| (p, wrap))
+                .collect();
             let entry = progress.vaults.get(&vault);
-            if entry.is_none_or(|e| e.generation != generation) {
+            if entry.is_none_or(|e| e.generation != generation || e.shared_key != record.shared_key)
+            {
                 if floor >= DEVICE_FORMAT_V2 {
                     continue;
                 }
@@ -414,15 +430,14 @@ impl Unlocked {
                     vault,
                     VaultProgress {
                         generation,
+                        shared_key: record.shared_key.clone(),
                         projects: live.clone(),
                     },
                 );
             }
             if let Some(entry) = progress.vaults.get_mut(&vault) {
-                // Rotated since (its version moved), or gone: done.
-                entry
-                    .projects
-                    .retain(|p, version| live.get(p) == Some(version));
+                // Its key rotated since (another wrap), or gone: done.
+                entry.projects.retain(|p, wrap| live.get(p) == Some(wrap));
             }
         }
     }
@@ -820,7 +835,12 @@ impl Unlocked {
                 vault_id,
                 VaultProgress {
                     generation: body.generation,
-                    projects: self.live_projects(vault_id),
+                    shared_key: body.shared_key.clone(),
+                    projects: body
+                        .projects
+                        .iter()
+                        .map(|p| (p.project_id, p.wrapped_key.clone()))
+                        .collect(),
                 },
             );
             self.save_cutover(progress)?;
@@ -929,7 +949,7 @@ impl Unlocked {
         let version = record.version + 1;
         let meta = seal_vault_meta(&new_key, &ctx, version, &old.meta);
         let mut projects = Vec::new();
-        for (project, version) in self.live_projects(vault_id) {
+        for (project, (version, _)) in self.live_projects(vault_id) {
             let entry = self.projects.get(&project).ok_or_else(|| {
                 ClientError::Invalid(format!(
                     "project {project} of vault {vault_id} does not open on this device; its vault key was not rotated"

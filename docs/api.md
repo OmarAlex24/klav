@@ -676,13 +676,20 @@ llave vieja sellaba directamente:
   (`owner_wrap` vuelve a `NULL`); la respuesta y `/v1/sync` traen el `0x09`
   como `shared_key`, con `shared_key_generation` y `shared_key_signature`, y
   sin `owner_wrap`. Se registra `vault.key_rotated` (§9) en la misma
-  transacción. Nunca es `403 quota_exceeded`: sella otra vez lo que la cuenta
-  ya guarda, y una cuenta en su cuota de datos de la bóveda también tiene que
-  poder dejar atrás la llave clásica (las versiones anteriores de los
-  elementos sellados otra vez pasan al historial y siguen contando).
+  transacción. Lo que sella otra vez de lo que la cuenta ya guarda no cuenta
+  para la cuota de datos de la bóveda: una cuenta en su cuota también tiene
+  que poder dejar atrás la llave clásica (las versiones anteriores de los
+  elementos sellados otra vez pasan al historial y siguen contando). Solo
+  cuenta lo que un elemento crece más allá de 256 bytes sobre su versión
+  actual (`overview` más `details`): sellar otra vez un `0x15` o un `0x16`
+  no cambia su tamaño, así que una rotación que trae elementos más grandes
+  con una cuenta sin espacio es `403 quota_exceeded`.
 
 `/signature` ya no aplica a una bóveda rotada (`400`: no hay `0x20` que
-firmar) y `/owner-wrap` es `409`.
+firmar) y `/owner-wrap` es `409`, también cuando la rotación entra mientras
+se guardaba la envoltura: el servidor lo comprueba otra vez bajo el candado
+de la bóveda, el mismo que toma `rotate-key`, así que una envoltura de la
+llave vieja nunca queda junto a la nueva.
 
 **La generación de la llave en cada escritura** (etapa B, `409
 stale_vault_key`). Un dispositivo que no sincronizó una rotación todavía

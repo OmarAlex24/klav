@@ -882,22 +882,8 @@ impl Unlocked {
             .cloned()
             .ok_or_else(|| ClientError::Corrupt("queued login without passkey".into()))?;
         // Never up under a vault key this vault no longer has (ADR 0057
-        // stage B): the server cannot see inside, and the passkey would
-        // sign nowhere. The sync before this sealed it again; one it could
-        // not stays queued.
-        let (key, account) = self.vault_key(q.vault)?;
-        if !queued.vault_sealed_open_with(
-            key,
-            &VaultContext {
-                account,
-                vault: q.vault,
-            },
-        ) {
-            return Err(ClientError::Security(
-                "this passkey is sealed with a vault key this device no longer holds; it stays queued"
-                    .into(),
-            ));
-        }
+        // stage B): every write refuses it (`check_vault_sealed`). The sync
+        // before this sealed it again; one it could not stays queued.
         let loc = ItemLocation {
             vault: q.vault,
             project: q.project,
@@ -966,6 +952,8 @@ impl Unlocked {
         // queued one goes in a version of its own first, so it is in the
         // history; once that version is up, the entry is done.
         let queued = passkey.credential_id().to_vec();
+        // The key `newer` is sealed with: the sync below may bring another.
+        let sealed_with = self.vault_key_copy(loc.vault)?;
         current.set_passkey(passkey)?;
         self.put_item(loc, &current, &[]).await?;
         let restored = async {
@@ -980,6 +968,17 @@ impl Unlocked {
             }
             self.drop_pending_urls(loc, &mut now)?;
             now.set_passkey(newer)?;
+            // A vault key the sync replaced (ADR 0057 stage B): `newer`
+            // moves to the new one, as the rest of `now` already did.
+            let (key, account) = self.vault_key(loc.vault)?;
+            now.reseal_vault_sealed(
+                &sealed_with,
+                key,
+                &VaultContext {
+                    account,
+                    vault: loc.vault,
+                },
+            )?;
             self.put_item(loc, &now, &[]).await
         }
         .await;

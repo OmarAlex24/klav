@@ -866,6 +866,17 @@ impl Unlocked {
             }
         }
         if !uploaded.is_empty() {
+            // The copy as the server took it: a first write that met a
+            // rotated vault key sealed its passkey and password record
+            // again (ADR 0057 stage B), and `copy` still holds them sealed
+            // with the old key.
+            let mut copy = match self.open_item_for_edit(destination) {
+                Ok(copy) => copy,
+                Err(error) => {
+                    self.abandon_move_copy(destination, &uploaded).await;
+                    return Err(error);
+                }
+            };
             for (old, new) in &uploaded {
                 copy.add_attachment(AttachmentMeta {
                     id: *new,

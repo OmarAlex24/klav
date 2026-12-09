@@ -1024,6 +1024,158 @@ async fn projects_written_by_a_device_left_behind_open_on_both() {
     assert_eq!(ana.open_item(loc).expect("opens").title(), "Behind key");
 }
 
+/// F1 of the layer's re-check: the phone (behind) moves a login with a
+/// passkey, a password history and an attachment to another project after
+/// the laptop ran the whole cutover. The copy's first write meets the new
+/// keys and is sealed again; the version that then points the copy at its
+/// own attachments used to go up from the copy as built before the sync,
+/// its passkey and history still sealed with the old vault key, and the
+/// server took it: neither device could sign with the passkey or read the
+/// history again ("decryption failed").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_moved_by_a_device_left_behind_keeps_its_passkey_and_history() {
+    let server = ServerProcess::start(900);
+    let (_dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let vault = phone.find_vault("Personal").expect("vault");
+    phone.create_project(vault, "Moved").await.expect("project");
+    let created = phone
+        .passkey_create(&passkey_request(), true)
+        .await
+        .expect("the phone registers");
+    let PasskeyCreateOutcome::Created(reg) = created else {
+        panic!("not created: {created:?}");
+    };
+    let query = reg.item.to_string();
+    let loc = phone.find_item(&query).expect("login");
+    // A first password, then two changes: two in the history (`0x16`).
+    for password in ["first-one", "second-one", "third-one"] {
+        let mut item = phone.open_item(loc).expect("open");
+        item.field_mut("password")
+            .expect("password")
+            .set_value(password)
+            .expect("set");
+        phone.update_item(loc, &item).await.expect("edit");
+    }
+    assert_eq!(
+        phone.password_history(loc).expect("history").entries.len(),
+        2
+    );
+    phone
+        .attach(
+            &query,
+            "notes",
+            "notes.txt",
+            Some("text/plain"),
+            b"the attached notes",
+        )
+        .await
+        .expect("attach");
+
+    let report = ana.pqc_cutover().await.expect("cutover");
+    assert_eq!(report.format_version_floor, 2);
+    // The phone, without syncing, moves it: it works the first time.
+    let moved = phone
+        .move_item(&query, Some("Personal"), Some("Moved"), false)
+        .await
+        .expect("the phone moves it");
+    assert_eq!(moved.project, "Moved");
+    for (name, u) in [("laptop", &mut ana), ("phone", &mut phone)] {
+        u.sync().await.expect("sync");
+        let at = u.find_item(&moved.id.to_string()).expect("moved login");
+        let history = u
+            .password_history(at)
+            .unwrap_or_else(|e| panic!("the {name} cannot read the history: {e}"));
+        assert_eq!(history.entries.len(), 2, "{name}");
+        let item = u.open_item(at).expect("open");
+        let [meta] = item.attachments() else {
+            panic!("{name}: {:?}", item.attachments());
+        };
+        let content = u.download_attachment(at, meta.id).await.expect("download");
+        assert_eq!(content.as_slice(), b"the attached notes", "{name}");
+        let passkey = item.passkey().expect("passkey");
+        let signed = u
+            .passkey_assert_hash("shop.example", passkey.credential_id(), &[7; 32])
+            .unwrap_or_else(|e| panic!("the {name} cannot sign: {e}"));
+        assert_eq!(signed.item, moved.id, "{name}");
+        assert!(u.warnings().is_empty(), "{name}: {:?}", u.warnings());
+    }
+    both_sign(&mut ana, &mut phone, moved.id).await;
+}
+
+/// The rule under F1: whatever the caller, no item goes up with a passkey
+/// or a history sealed with a vault key the vault no longer has. The phone
+/// keeps a login it opened before the cutover, syncs, and writes it back:
+/// the server would take it (its version is the synced one), so the client
+/// refuses it and nothing changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_kept_across_a_rotation_is_refused_not_uploaded() {
+    let server = ServerProcess::start(900);
+    let (_dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let created = phone
+        .passkey_create(&passkey_request(), true)
+        .await
+        .expect("the phone registers");
+    let PasskeyCreateOutcome::Created(reg) = created else {
+        panic!("not created: {created:?}");
+    };
+    let loc = phone.find_item(&reg.item.to_string()).expect("login");
+    let kept = phone.open_item(loc).expect("open");
+    ana.pqc_cutover().await.expect("cutover");
+    phone.sync().await.expect("phone sync");
+    let refused = phone.update_item(loc, &kept).await;
+    assert!(
+        matches!(&refused, Err(ClientError::Security(why)) if why.contains("no longer has")),
+        "{refused:?}"
+    );
+    both_sign(&mut ana, &mut phone, reg.item).await;
+}
+
+/// F3 of the layer's re-check: the laptop rotates the vault keys and stops;
+/// the phone links a repository to `General` (an edit of its metadata,
+/// which bumps the project's version and sends its key's wrap back as it
+/// was); the laptop finishes. It used to take the new version for a
+/// rotation and leave `General` under its old project key, with the floor
+/// at 2 and the cutover complete all the same. Its key rotates now: the
+/// wrap of its item's key changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_edited_in_the_middle_of_a_cutover_still_gets_a_new_key() {
+    let mut server = ServerProcess::start(900);
+    let (dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let github = add(&mut ana, "Personal", ItemKind::Login, "GitHub", "password").await;
+    phone.sync().await.expect("phone sync");
+    let vault = phone.find_vault("Personal").expect("vault");
+    let general = phone.find_project(vault, "General").expect("project");
+    ana.pqc_cutover_until(true)
+        .await
+        .expect("vault keys rotated");
+    let before = wrapped_key(&mut server, github.item).await;
+    phone
+        .set_project_repos(vault, general, vec!["github.com/ana/app".into()])
+        .await
+        .expect("repos");
+    let report = ana.pqc_cutover().await.expect("the laptop finishes");
+    assert_eq!(report.format_version_floor, 2);
+    assert!(report.projects_rotated >= 1, "{report:?}");
+    assert_ne!(
+        wrapped_key(&mut server, github.item).await,
+        before,
+        "General kept its project key"
+    );
+    assert!(ana.pqc_status().await.expect("status").complete);
+    assert!(!dir.path().join("laptop").join("pqc-cutover.bin").exists());
+    for (name, u) in [("laptop", &mut ana), ("phone", &mut phone)] {
+        u.sync().await.expect("sync");
+        assert_eq!(u.open_item(github).expect("opens").title(), "GitHub");
+        let listed = u.projects(Some(vault));
+        let general = listed.iter().find(|p| p.id == general).expect("General");
+        assert_eq!(
+            general.repos,
+            vec!["github.com/ana/app".to_owned()],
+            "{name}"
+        );
+    }
+}
+
 /// B3 of the layer's review: a vault deleted before the cutover keeps its
 /// projects owed in `pqc-cutover.bin` (the server refuses writes to it);
 /// once the server purges it there is nothing left to rotate, so the

@@ -52,6 +52,13 @@ use crate::vaultdb::{MEMBER_ACCOUNT, path_id, require_owner, to_i64};
 /// sealed again: up to a full item's details each.
 const MAX_ROTATION_BODY: usize = 64 * 1024 * 1024;
 
+/// How many bytes an item may grow when `rotate-key` seals it again
+/// before the growth counts against the vault-data quota (B2 of the
+/// layer's review). Sealing a `0x15` and a `0x16` again keeps their size;
+/// the slack covers a client that writes the item's JSON a little
+/// differently than the one that stored it.
+const RESEAL_SLACK: i64 = 256;
+
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -343,33 +350,54 @@ async fn rotate_key(
     }
 
     // The items sealed again, each as its next version under the same
-    // item key; the old version moves to the history, as any write. Never
-    // refused for the vault-data quota (ADR 0048 §3.2): it seals again
-    // what the account already stores, and an account at its quota must
-    // still be able to leave the classical key behind.
+    // item key; the old version moves to the history, as any write. What
+    // it seals again of what the account already stores is never refused
+    // for the vault-data quota (ADR 0048 §3.2): an account at its quota
+    // must still be able to leave the classical key behind. Only what an
+    // item grows past a re-seal's slack ([`RESEAL_SLACK`]) counts, so a
+    // rotation cannot carry anything bigger in on the way.
     let keep = i64::from(limits.max_item_versions);
+    let mut grown = 0i64;
     for item in &req.items {
-        let id = item.item_id.to_string();
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT version FROM items WHERE id = $1 AND vault_id = $2 AND purged_at IS NULL",
+        let row = sqlx::query(
+            "SELECT version, CAST(COALESCE(LENGTH(overview), 0) + COALESCE(LENGTH(details), 0) \
+             AS BIGINT) AS stored FROM items WHERE id = $1 AND vault_id = $2 AND purged_at IS NULL",
         )
-        .bind(&id)
+        .bind(item.item_id.to_string())
         .bind(vault_id.to_string())
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(current) = current else {
+        let Some(row) = row else {
             return Err(ApiError::conflict(format!(
                 "item {} is not in this vault any more: sync and try again",
                 item.item_id
             )));
         };
-        let next = to_i64(item.version)?;
-        if next != current + 1 {
+        let current: i64 = row.try_get("version")?;
+        if to_i64(item.version)? != current + 1 {
             return Err(ApiError::conflict(format!(
                 "item {} changed while the vault key was being rotated: sync and try again",
                 item.item_id
             )));
         }
+        let sent = crate::quota::len(item.overview.as_bytes())
+            + crate::quota::len(item.details.as_bytes());
+        let stored: i64 = row.try_get("stored")?;
+        grown = grown.saturating_add((sent - stored - RESEAL_SLACK).max(0));
+    }
+    crate::quota::check(
+        &mut tx,
+        limits,
+        &auth.account_id.to_string(),
+        crate::quota::Delta {
+            vault_bytes: grown,
+            ..crate::quota::Delta::default()
+        },
+    )
+    .await?;
+    for item in &req.items {
+        let id = item.item_id.to_string();
+        let next = to_i64(item.version)?;
         sqlx::query(
             "INSERT INTO item_versions (item_id, version, project_id, wrapped_key, overview, \
              details, created_at, author_agent_id) SELECT id, version, project_id, wrapped_key, \

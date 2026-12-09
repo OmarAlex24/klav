@@ -478,11 +478,15 @@ async fn put_owner_wrap(
         return Err(ApiError::Forbidden);
     }
     // After a rotation (stage B) the owner wrap is the vault's only key:
-    // never a second one beside it.
-    if current.shared_key.as_bytes().get(1) == Some(&(Kind::VaultKeyWrap as u8)) {
-        return Err(ApiError::conflict(
+    // never a second one beside it. Checked here for a clear answer, and
+    // again in the write: a rotation can land in between.
+    let rotated = || {
+        ApiError::conflict(
             "the vault's key is already an owner wrap: there is no 0x20 to keep one beside",
-        ));
+        )
+    };
+    if current.shared_key.as_bytes().get(1) == Some(&(Kind::VaultKeyWrap as u8)) {
+        return Err(rotated());
     }
     check_owner_wrap(&state, auth.account_id, vault_id, &req).await?;
     let refuse = || ApiError::conflict("the vault already has another key wrap");
@@ -499,11 +503,15 @@ async fn put_owner_wrap(
     .bind(vault_id.to_string())
     .fetch_one(&mut *tx)
     .await?;
+    // Under the vault's lock (the revision above), which `rotate-key`
+    // takes too: only beside a `0x20` (`shared_key_generation` is NULL
+    // until a rotation replaces it), so a wrap of the old key never lands
+    // beside the key a rotation just stored.
     let updated = sqlx::query(
         "UPDATE vault_members SET owner_wrap = $1, owner_wrap_generation = $2, \
          owner_wrap_signature = $3, revision = $4, updated_at = $5 \
          WHERE vault_id = $6 AND member_type = $7 AND member_id = $8 \
-         AND owner_wrap IS NULL AND revoked_at IS NULL",
+         AND owner_wrap IS NULL AND shared_key_generation IS NULL AND revoked_at IS NULL",
     )
     .bind(req.wrapped_key.as_bytes().to_vec())
     .bind(i64::from(req.generation))
@@ -516,12 +524,14 @@ async fn put_owner_wrap(
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
-        // Another device stored one meanwhile: the same wrap is fine.
+        // Another device stored one meanwhile (the same wrap is fine), or
+        // rotated the vault's key.
         drop(tx);
         let now = fetch_vault(&state, &auth, vault_id).await?;
         return match &now.owner_wrap {
             Some(stored) if *stored == req => Ok(Json(now)),
             Some(_) => Err(refuse()),
+            None if now.shared_key_generation.is_some() => Err(rotated()),
             None => Err(ApiError::conflict("the vault key wrap could not be stored")),
         };
     }

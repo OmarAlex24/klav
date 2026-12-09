@@ -2045,7 +2045,7 @@ impl Unlocked {
     /// The key of `vault` as this device's cache holds it now, opened
     /// again: kept by a write across the sync that may replace it, to seal
     /// again with the new key what it sealed with this one.
-    fn vault_key_copy(&self, vault: VaultId) -> ClientResult<VaultKey> {
+    pub(crate) fn vault_key_copy(&self, vault: VaultId) -> ClientResult<VaultKey> {
         let entry = self
             .vaults
             .get(&vault)
@@ -2102,11 +2102,48 @@ impl Unlocked {
                 account: owner,
                 vault,
             };
-            if !item.vault_sealed_open_with(new, &ctx) {
-                item.reseal_vault_sealed(&old, new, &ctx)?;
-            }
+            item.reseal_vault_sealed(&old, new, &ctx)?;
         }
         Ok(true)
+    }
+
+    /// Refuses to send `item` into `vault` when what it keeps sealed with
+    /// the vault's key (the passkey's private key, `0x15`, and the password
+    /// record, `0x16`) does not open with that key as this device holds it
+    /// now (ADR 0057 stage B): sealed with a key the vault no longer has,
+    /// no device could open it again. Run before every send of an item, so
+    /// no caller that kept an item across a sync uploads what it sealed
+    /// before. `stored` is the version the write replaces: a blob it
+    /// already holds byte for byte goes back as it was (a password record
+    /// this device cannot read is kept, not dropped, as
+    /// [`Self::with_password_record`] promises); nothing new goes up.
+    fn check_vault_sealed(
+        &self,
+        vault: VaultId,
+        item: &Item,
+        stored: Option<ItemLocation>,
+    ) -> ClientResult<()> {
+        let (key, account) = self.vault_key(vault)?;
+        let ctx = VaultContext { account, vault };
+        if item.vault_sealed_open_with(key, &ctx) {
+            return Ok(());
+        }
+        let stored = stored.and_then(|loc| self.open_item_for_edit(loc).ok());
+        let passkey = item.passkey().is_none_or(|p| {
+            p.open_key(key, &ctx, item.id()).is_ok()
+                || stored.as_ref().and_then(Item::passkey) == Some(p)
+        });
+        let record = item.password_record().is_none_or(|blob| {
+            PasswordRecord::open(key, &ctx, item.id(), blob).is_ok()
+                || stored.as_ref().and_then(Item::password_record) == Some(blob)
+        });
+        if passkey && record {
+            return Ok(());
+        }
+        Err(ClientError::Security(format!(
+            "item {}: its passkey or password history is sealed with a vault key the vault no longer has; nothing was written (sync and try again)",
+            item.id()
+        )))
     }
 
     /// Replaces the normalized Git repositories linked to `project` (ADR 0032 §2).
@@ -2781,7 +2818,8 @@ impl Unlocked {
     /// vault key did (`409 stale_vault_key`, ADR 0057 stage B), syncs and
     /// seals it again with the new keys, once: the item key wrapped with
     /// the new project key, and its passkey (`0x15`) and password record
-    /// (`0x16`) sealed with the new vault key.
+    /// (`0x16`) sealed with the new vault key. Nothing goes up sealed with
+    /// a vault key the vault no longer has ([`Self::check_vault_sealed`]).
     pub(crate) async fn post_item(
         &mut self,
         vault: VaultId,
@@ -2794,6 +2832,7 @@ impl Unlocked {
         let mut item = std::borrow::Cow::Borrowed(item);
         let mut retried = false;
         loop {
+            self.check_vault_sealed(vault, &item, None)?;
             let v = self
                 .vaults
                 .get(&vault)
@@ -2890,6 +2929,7 @@ impl Unlocked {
         self.check_temporary_item_support(&item).await?;
         let mut retried = false;
         loop {
+            self.check_vault_sealed(loc.vault, &item, Some(loc))?;
             let (ctx, key, wire) = self.item_parts(loc)?;
             let version = wire.version.checked_add(1).ok_or_else(|| {
                 ClientError::Corrupt(format!("item {}: version overflow", loc.item))

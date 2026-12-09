@@ -579,6 +579,66 @@ async fn of_two_devices_racing_to_rotate_one_wins_and_the_other_gets_409() {
     }
 }
 
+/// F2 of the layer's re-check: a stage A wrap (`PUT /owner-wrap`) racing
+/// the rotation of a vault that still has only its `0x20`. The wrap's
+/// check that the key is still a `0x20` used to run before its write, and
+/// the write only asked for no wrap yet, which holds again right after a
+/// rotation: both answered `200` and left the new `0x09` beside a wrap of
+/// the old key, a vault no device opens. Exactly one wins now, and the
+/// vault never holds both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stage_a_wrap_racing_a_rotation_never_lands_beside_the_new_key() {
+    // Six requests a round, at once: more than the default bursts allow.
+    let server = TestServer::start_with(|c| {
+        c.rate_limit.ip_burst = 10_000;
+        c.rate_limit.account_burst = 10_000;
+    })
+    .await;
+    let ana = server
+        .login(&server.signup("ana@example.com", "pw").await, "laptop")
+        .await;
+    assert_eq!(report(&server, &ana, 2).await, StatusCode::NO_CONTENT);
+    for round in 0..24 {
+        let v = server.create_vault(&ana).await;
+        let p = server.create_project(&ana, &v).await;
+        let body = rotation(&server, &ana, &v, &[&p], &VaultKey::generate(), None).await;
+        let (blob, sig) = wrapped(&ana, &ana.identity, v.id, &v.key, 1);
+        let wrap = OwnerWrap {
+            wrapped_key: Blob::new(blob),
+            generation: 1,
+            signature: Blob::new(sig),
+        };
+        let (rotated, stage_a) = tokio::join!(
+            rotate(&server, &ana, v.id, &body),
+            server
+                .put_auth(&ana, &format!("/v1/vaults/{}/owner-wrap", v.id))
+                .json(&wrap)
+                .send()
+        );
+        let stage_a = stage_a.expect("request");
+        let mut statuses = [rotated.status(), stage_a.status()];
+        statuses.sort();
+        assert_eq!(
+            statuses,
+            [StatusCode::OK, StatusCode::CONFLICT],
+            "round {round}"
+        );
+        let (key, generation, beside) = stored(&server, v.id).await;
+        if key[..2] == [0x01, 0x09] {
+            assert_eq!(rotated.status(), StatusCode::OK, "round {round}");
+            assert_eq!(generation, Some(1), "round {round}");
+            assert!(
+                beside.is_none(),
+                "round {round}: a wrap of the old key beside the new one"
+            );
+        } else {
+            assert_eq!(stage_a.status(), StatusCode::OK, "round {round}");
+            assert_eq!(generation, None, "round {round}");
+            assert_eq!(beside.as_deref(), Some(wrap.wrapped_key.as_bytes()));
+        }
+    }
+}
+
 /// What `agent` publishes as its v2 identity.
 fn published(agent: &TestAgent) -> PublishIdentityV2 {
     let v2 = agent.keys.v2();
@@ -1253,7 +1313,8 @@ async fn rotation_of_listed(
 /// B2 of the layer's review: the rotation seals again what the account
 /// already stores, so an account at its vault-data quota still leaves the
 /// classical key behind (each re-sealed item's old version goes to the
-/// history and keeps counting).
+/// history and keeps counting); only what an item grows past a re-seal's
+/// slack counts, so an inflated rotation is `403 quota_exceeded`.
 #[tokio::test]
 async fn an_account_at_its_vault_data_quota_still_rotates_its_vault_key() {
     let server = TestServer::start_with(|c| {
@@ -1286,21 +1347,42 @@ async fn an_account_at_its_vault_data_quota_still_rotates_its_vault_key() {
         stored.push((item, key));
     }
     assert!(full, "the quota is reached");
-    // Every stored item is sealed again as its next version: far more than
-    // the room left.
     let new_key = VaultKey::generate();
     let mut body = rotation(&server, &ana, &v, &[&p], &new_key, None).await;
-    body.items = stored
+    let resealed = |item: &klav_core::model::Item, key: &klav_core::crypto::keys::ItemKey| {
+        let resealed = seal(&v, &p, item, key, 2);
+        ResealedItem {
+            item_id: item.id(),
+            version: 2,
+            overview: Blob::new(resealed.sealed.overview),
+            details: Blob::new(resealed.sealed.details),
+        }
+    };
+    // A rotation is no way in for more data: items five times bigger than
+    // what they stored (a client that pads them) count against the quota.
+    let mut inflated = body.clone();
+    inflated.items = stored
         .iter()
         .map(|(item, key)| {
-            let resealed = seal(&v, &p, item, key, 2);
-            ResealedItem {
-                item_id: item.id(),
-                version: 2,
-                overview: Blob::new(resealed.sealed.overview),
-                details: Blob::new(resealed.sealed.details),
-            }
+            let mut big = item.clone();
+            big.field_mut("password")
+                .expect("password")
+                .set_value(&"p".repeat(20_000))
+                .expect("set");
+            resealed(&big, key)
         })
+        .collect();
+    let (status, code, _) = status_and_code(rotate(&server, &ana, v.id, &inflated).await).await;
+    assert_eq!(
+        (status, code),
+        (StatusCode::FORBIDDEN, Some(ErrorCode::QuotaExceeded))
+    );
+    assert_eq!(stored_generation(&server, v.id).await, None);
+    // Every stored item sealed again as its next version, the same size:
+    // far more than the room left, and taken.
+    body.items = stored
+        .iter()
+        .map(|(item, key)| resealed(item, key))
         .collect();
     let res = rotate(&server, &ana, v.id, &body).await;
     let (status, _, message) = status_and_code(res).await;

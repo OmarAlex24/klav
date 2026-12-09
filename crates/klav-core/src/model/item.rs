@@ -1016,8 +1016,10 @@ impl Item {
     /// Seals again, from vault key `old` to `new` (ADR 0057 stage B), what
     /// this item keeps sealed with its vault's key: the passkey's private
     /// key (`0x15`) and the password record (`0x16`). Everything else stays
-    /// as it is. Whether the item held either; an item that holds neither
-    /// is untouched. Either blob that does not open with `old` fails the
+    /// as it is, and so does either blob that already opens with `new` (an
+    /// item that mixes what it kept from before a rotation with what it
+    /// sealed after). Whether it sealed anything again; an item that holds
+    /// neither is untouched. A blob that opens with neither key fails the
     /// whole item: nothing is left half under each key.
     pub fn reseal_vault_sealed(
         &mut self,
@@ -1028,11 +1030,13 @@ impl Item {
         let passkey = self
             .passkey
             .as_ref()
+            .filter(|p| p.open_key(new, ctx, self.id).is_err())
             .map(|p| p.reseal(old, new, ctx, self.id))
             .transpose()?;
         let record = self
             .password_record
             .as_deref()
+            .filter(|blob| super::record::PasswordRecord::open(new, ctx, self.id, blob).is_err())
             .map(|blob| {
                 super::record::PasswordRecord::open(old, ctx, self.id, blob)
                     .map(|r| r.seal(new, ctx, self.id))
@@ -1693,12 +1697,27 @@ mod tests {
         // The overview (what `list` sees) and the URLs are the same.
         assert_eq!(rotated.encode_sections().0, item.encode_sections().0);
         assert_eq!(rotated.urls(), item.urls());
-        // A blob the old key does not open fails the item and changes
+        // A blob that opens with neither key fails the item and changes
         // nothing.
         let mut wrong = item.clone();
-        assert!(wrong.reseal_vault_sealed(&new, &old, &ctx).is_err());
+        assert!(
+            wrong
+                .reseal_vault_sealed(&VaultKey::generate(), &new, &ctx)
+                .is_err()
+        );
         assert_eq!(wrong.password_record(), item.password_record());
         assert_eq!(wrong.passkey(), item.passkey());
+        // Already under the new key: nothing to seal again.
+        let mut done = rotated.clone();
+        assert!(!done.reseal_vault_sealed(&old, &new, &ctx).unwrap());
+        assert!(done == rotated);
+        // A mix (the record from before the rotation, a passkey sealed
+        // after it): only what is under the old key moves.
+        let mut mixed = item.clone();
+        mixed.set_passkey(moved.clone()).unwrap();
+        assert!(mixed.reseal_vault_sealed(&old, &new, &ctx).unwrap());
+        assert!(mixed.vault_sealed_open_with(&new, &ctx));
+        assert_eq!(mixed.passkey(), Some(moved));
     }
 
     #[test]
