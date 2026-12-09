@@ -1000,13 +1000,15 @@ struct ShareCredentialSheet: View {
         }
 
         if p.replaces {
-            Notice(text: String(localized: "The proxy already holds this item. This replaces how it’s used."), tone: .info)
+            Text("Replaces how Sentinel currently uses this item.")
+                .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 14)
         }
         if p.first {
             words(p)
         } else if proxy?.mode == .klav {
-            Text("No pairing words: Klav checks the enclave’s attestation again right before sharing, and shares nothing if it doesn’t check out.")
+            Text("Klav checks the enclave’s attestation again and shares only if it passes.")
                 .font(.ui(12.5)).foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 14)

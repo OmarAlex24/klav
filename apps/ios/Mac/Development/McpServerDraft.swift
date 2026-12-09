@@ -348,7 +348,7 @@ struct McpServerDraft: Equatable {
 /// The words of «Add MCP server…», apart for the tests.
 enum McpServerWords {
     static let punycode = String(localized: "This domain uses internationalized labels (punycode). Check every character carefully.")
-    static let allowsEveryTool = String(localized: "* under «Allowed» lets every tool through, also the ones the server adds later. Only «Denied» and «Asks you» narrow it.")
+    static let allowsEveryTool = String(localized: "* allows every tool, including ones the server adds later, unless «Denied» or «Asks you» catches it.")
 
     static func urlProblem(_ problem: McpServerUrl.Problem) -> String {
         switch problem {

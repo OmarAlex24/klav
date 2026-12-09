@@ -415,6 +415,10 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(say("Attested — allow a credential to activate it."),
                        "Atestado: permítele una credencial para activarlo.")
         XCTAssertEqual(say("They match"), "Coinciden")
+        XCTAssertEqual(say("Replaces how Sentinel currently uses this item."),
+                       "Sustituye el uso que Sentinel hace ahora de este elemento.")
+        XCTAssertEqual(say("Klav checks the enclave’s attestation again and shares only if it passes."),
+                       "Klav vuelve a comprobar la atestación del enclave y solo comparte si es válida.")
         XCTAssertEqual(say("method.through"), "Pasa")
         XCTAssertEqual(say("LLM gateway (cliproxy)"), "Pasarela LLM (cliproxy)")
         XCTAssertEqual(say("Allow in my sandboxes"), "Permitir en mis sandboxes")

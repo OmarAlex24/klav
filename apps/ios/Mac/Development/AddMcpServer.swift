@@ -448,13 +448,15 @@ struct AddMcpServerSheet: View {
                 .padding(.top, 14)
         }
         if p.replaces {
-            Notice(text: String(localized: "The proxy already holds this item. This replaces how it’s used."), tone: .info)
+            Text("Replaces how Sentinel currently uses this item.")
+                .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 14)
         }
         if p.first {
             words(p)
         } else if proxy?.mode == .klav {
-            Text("No pairing words: Klav checks the enclave’s attestation again right before sharing, and shares nothing if it doesn’t check out.")
+            Text("Klav checks the enclave’s attestation again and shares only if it passes.")
                 .font(.ui(12.5)).foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 14)
@@ -474,6 +476,9 @@ struct AddMcpServerSheet: View {
             }
             .padding(.top, 18)
         }
+        // klavd's own warnings. Its CLI words for the lanes (`--tools-allow
+        // *`) never arrive: klav-ffi leaves them out, and the lanes above
+        // say the same.
         ForEach(p.warnings, id: \.self) { warning in
             Notice(text: AgentText.line(warning, max: 1000), tone: .info).padding(.top, 8)
         }
