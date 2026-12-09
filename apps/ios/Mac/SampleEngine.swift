@@ -140,6 +140,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// Tests: Sentinel holds no profile yet (a fresh proxy), so a service
     /// with a credential can't be listed in its grant by itself.
     var proxyHoldsNoProfile = false
+    /// Tests: Sentinel itself isn't approved yet (no grant at all).
+    var proxyNotApproved = false
     private var agentList: [AgentItem]
     private var breachCheck = false
     private let touchID: Bool
@@ -3206,12 +3208,18 @@ extension SampleEngine {
         }
     }
 
-    /// As klav-client's `expose_state`: no profile yet, already listed, or
-    /// the grant widens.
+    /// As klav-client's `expose_state`: no grant yet, no profile yet, a
+    /// target reached without a credential, already listed, or the grant
+    /// widens.
     func bridgeExposeCheck(bridgeId: String, targets: [String]) throws -> BridgeExposeStateInfo {
         try locked {
+            if proxyNotApproved { return .noGrantYet }
             if proxyHoldsNoProfile { return .noProfileYet }
-            let listed = sampleBridges.first { $0.id == bridgeId }?.targets ?? []
+            let bridge = sampleBridges.first { $0.id == bridgeId }
+            if let bridge, bridge.profiles.contains(where: { $0.authNone && targets.contains($0.target) }) {
+                return .listedWithoutCredential
+            }
+            let listed = bridge?.targets ?? []
             return targets.allSatisfy(listed.contains) ? .alreadyListed : .widens
         }
     }

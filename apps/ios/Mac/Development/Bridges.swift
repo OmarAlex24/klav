@@ -15,7 +15,7 @@ import SwiftUI
 // anything is signed, then follows: a model's endpoint gets a profile
 // without a credential, a database is exposed for a credential shared
 // later. On a Mac this is defense in depth: the login keychain doesn't stop
-// another program of the same user (ADR 0058 §3.2, residual risk 153).
+// another program of the same user (ADR 0058 §3.2, residual risk 161).
 //
 // Every bridge of the account, this Mac's and those on other machines
 // (`klav-bridge` under systemd), with its state, its proxy and what it
@@ -725,9 +725,20 @@ enum BridgeWords {
         prompt.prefix(1).uppercased() + prompt.dropFirst()
     }
 
-    /// A service with a credential the proxy's grant already lists.
+    /// A service with a credential the proxy's grant already lists: the
+    /// exact command that shares its credential, if none goes through it
+    /// yet.
     static func alreadyListed(_ draft: LocalServiceDraft, bridge: String) -> String {
-        String(localized: "Sentinel’s grant already lists \(draft.trimmedName), so only this Mac’s list changed. If no credential goes through it yet, share one with klav proxy grant ITEM --bridge \(bridge)/\(draft.trimmedName).")
+        String(localized: "Sentinel’s grant already lists \(draft.trimmedName), so only this Mac’s list changed. \(credentialNext(draft, bridge: bridge))")
+    }
+
+    /// Sentinel itself isn't approved yet (no grant): its words come first.
+    static let notApproved = String(localized: "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service.")
+
+    /// A service with a credential under the name of one Sentinel already
+    /// reaches without a credential (a model's endpoint).
+    static func listedWithoutCredential(_ name: String) -> String {
+        String(localized: "Sentinel already reaches \(name) through this bridge with no credential. A service goes with a credential or without one: name this one differently, or remove \(name) first.")
     }
 
     /// A service with a credential while Sentinel holds no profile.
@@ -736,8 +747,8 @@ enum BridgeWords {
     }
 
     /// What Touch ID on a Mac does and doesn't stop (ADR 0058 §3.2,
-    /// residual risk 153).
-    static let sameUser = String(localized: "On a Mac, Touch ID confirms every service the bridge may reach, but another program running as you could still change its files. For a bridge walled off from your user, run klav-bridge as a service on Linux.")
+    /// residual risk 161).
+    static let sameUser = String(localized: "On a Mac, Touch ID or your password confirms every service the bridge may reach, but another program running as you could still change its files. For a bridge walled off from your user, run klav-bridge as a service on Linux.")
 
     /// One local service, in a line: what it speaks and where.
     static func target(_ target: BridgeTarget) -> String {
@@ -815,8 +826,11 @@ extension MacModel {
         var checked = local
         do {
             let answer = try await run { try $0.checkBridgeTargets(targetsJson: json) }
-            guard answer.before == .unverified else { return local }
-            checked.targetsIssue = BridgeWords.unverifiedOnDisk(answer.unverified ?? "")
+            // Kept only when klavd verified the very file: not when it
+            // found none where it looks, nor one it couldn't verify.
+            if answer.before == .verified { return local }
+            checked.targetsIssue = BridgeWords.unverifiedOnDisk(
+                answer.unverified ?? String(localized: "klavd found no targets.json where it looks"))
         } catch {
             checked.targetsIssue = BridgeWords.uncheckable(describe(error))
         }
@@ -974,11 +988,20 @@ extension MacModel {
             if !draft.authNone {
                 let name = draft.trimmedName
                 let state = try await run { try $0.bridgeExposeCheck(bridgeId: bridgeId, targets: [name]) }
-                if state != .widens { return .localOnly(state) }
+                switch state {
+                case .widens:
+                    break
+                case .alreadyListed, .noProfileYet:
+                    return .localOnly(state)
+                case .noGrantYet:
+                    return .refused(BridgeWords.notApproved)
+                case .listedWithoutCredential:
+                    return .refused(BridgeWords.listedWithoutCredential(name))
+                }
             }
             let preview = try await run { try $0.bridgeChangePreview(change: change) }
             if preview.first {
-                return .refused(String(localized: "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service."))
+                return .refused(BridgeWords.notApproved)
             }
             return .ready(preview)
         } catch {

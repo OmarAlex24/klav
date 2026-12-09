@@ -109,16 +109,16 @@ fn the_phone_lists_pauses_and_revokes_a_bridge_but_never_a_proxy() {
             BridgeDescriptor::decode(&paired.descriptor.descriptor).expect("a kbr1_ descriptor");
         assert_eq!(descriptor.bridge, bridge_id);
         assert_eq!(descriptor.proxy_url, PROXY_URL);
-        // A fresh Sentinel: no profile yet, so a service with a credential
-        // can't be listed by itself (the Mac writes its file and shows the
-        // `klav proxy grant --bridge` command instead of failing).
+        // The account's own Sentinel, not approved yet (no grant at all):
+        // its words come first, so the Mac refuses «Add» with "Sentinel
+        // hasn't been approved yet" rather than writing anything.
         let postgres = ["postgres".to_owned()];
         assert_eq!(
             laptop
                 .bridge_expose_state(bridge_id, &postgres)
                 .await
                 .expect("state"),
-            BridgeExposeState::NoProfileYet
+            BridgeExposeState::NoGrantYet
         );
         let change = BridgeChange::AuthNone(AuthNoneSpec {
             profile: "qwen4".into(),
@@ -138,21 +138,42 @@ fn the_phone_lists_pauses_and_revokes_a_bridge_but_never_a_proxy() {
         prepared.require_updated_devices(true).expect("updated");
         let done = laptop.commit_bridge_change(prepared).await.expect("signed");
         assert!(done.granted && done.complete(), "{done:?}");
-        // Now the grant lists `qwen4`: nothing to sign for it again; a new
-        // target widens.
+        // Now the grant lists `qwen4` through a profile without a
+        // credential: a service with a credential can't take that name.
         assert_eq!(
             laptop
                 .bridge_expose_state(bridge_id, &["qwen4".to_owned()])
                 .await
                 .expect("state"),
-            BridgeExposeState::AlreadyListed
+            BridgeExposeState::ListedWithoutCredential
         );
+        // A new target widens; once exposed (for a credential shared
+        // later), it is listed and nothing more is signed for it.
         assert_eq!(
             laptop
                 .bridge_expose_state(bridge_id, &postgres)
                 .await
                 .expect("state"),
             BridgeExposeState::Widens
+        );
+        let expose = BridgeChange::Expose {
+            bridge: bridge_id,
+            targets: postgres.to_vec(),
+            label: None,
+        };
+        let prepared = laptop
+            .prepare_bridge_change(&expose, PairingCheck::Typed(None))
+            .await
+            .expect("expose");
+        prepared.require_updated_devices(true).expect("updated");
+        let done = laptop.commit_bridge_change(prepared).await.expect("signed");
+        assert!(done.granted && done.complete(), "{done:?}");
+        assert_eq!(
+            laptop
+                .bridge_expose_state(bridge_id, &postgres)
+                .await
+                .expect("state"),
+            BridgeExposeState::AlreadyListed
         );
     });
 
@@ -175,7 +196,7 @@ fn the_phone_lists_pauses_and_revokes_a_bridge_but_never_a_proxy() {
     assert_eq!(b.id, bridge_id.to_string());
     assert_eq!(b.state, BridgeStateInfo::Active);
     assert!(b.listed);
-    assert_eq!(b.targets, ["qwen4"]);
+    assert_eq!(b.targets, ["qwen4", "postgres"]);
     assert_eq!(b.profiles.len(), 1);
     assert!(b.profiles[0].auth_none);
     assert_eq!(b.profiles[0].tls, "none");

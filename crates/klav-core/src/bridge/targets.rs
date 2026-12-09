@@ -1,5 +1,5 @@
 //! A private bridge's local allowlist, `targets.json`, and the addresses a
-//! bridge never dials (ADR 0058 §3.2, audit A5 and A17, T332, T333, T339).
+//! bridge never dials (ADR 0058 §3.2, audit A5 and A17, T344, T345, T351).
 //!
 //! ```json
 //! {

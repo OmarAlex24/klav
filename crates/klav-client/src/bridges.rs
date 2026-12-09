@@ -468,25 +468,47 @@ pub enum BridgeExposeState {
     /// The grant changes: [`Unlocked::prepare_bridge_change`] previews it,
     /// and signing it asks for presence.
     Widens,
-    /// The grant already lets the bridge serve every one of them: nothing
-    /// to sign there.
+    /// The grant already lets the bridge serve every one of them, none
+    /// through a profile without a credential: nothing to sign there.
     AlreadyListed,
+    /// One of them already carries a profile without a credential: a
+    /// target is reached with a credential or without one, so a service
+    /// with a credential takes another name (or that profile goes first).
+    ListedWithoutCredential,
     /// The proxy holds no profile yet, and a grant lists bridges only with
     /// one: the first credential shared through the bridge (`klav proxy
     /// grant ITEM --bridge BRIDGE/TARGET …`) adds it.
     NoProfileYet,
+    /// The account's own proxy has no grant at all yet (`first`): the
+    /// person approves it first, comparing its words.
+    NoGrantYet,
 }
 
 /// [`BridgeExposeState`] of exposing `targets` of `bridge` in `request`,
-/// the proxy's grant as held now. The order of
-/// [`Unlocked::prepare_bridge_change`]'s refusals.
+/// the proxy's grant as held now; `first` when the account's own proxy has
+/// none yet (`grant.payload.is_none() && !grant.hosted`, a change's
+/// `first`). The order of [`Unlocked::prepare_bridge_change`]'s refusals.
 pub fn expose_state(
+    first: bool,
     request: &ItemGrantRequest,
     bridge: AgentId,
     targets: &[String],
 ) -> BridgeExposeState {
+    if first {
+        return BridgeExposeState::NoGrantYet;
+    }
     if request.profiles.is_empty() {
         return BridgeExposeState::NoProfileYet;
+    }
+    let without_credential = targets.iter().any(|t| {
+        request.profiles.iter().any(|p| {
+            p.auth_none
+                && p.bridge_target()
+                    .is_some_and(|r| r.bridge() == bridge && r.target() == t)
+        })
+    });
+    if without_credential {
+        return BridgeExposeState::ListedWithoutCredential;
     }
     let listed = request
         .bridges
@@ -1462,8 +1484,9 @@ impl Unlocked {
                         "name at least one target to expose".into(),
                     ));
                 }
-                match expose_state(&request, *bridge, &targets) {
-                    BridgeExposeState::NoProfileYet => {
+                let first = grant.payload.is_none() && !grant.hosted;
+                match expose_state(first, &request, *bridge, &targets) {
+                    BridgeExposeState::NoProfileYet | BridgeExposeState::NoGrantYet => {
                         return Err(ClientError::Invalid(format!(
                             "the proxy {:?} holds no profile yet, and its grant lists bridges only with one: share one through the bridge first (`klav proxy grant --auth-none --bridge BRIDGE/{}` or `klav proxy grant ITEM --bridge BRIDGE/{} --bridge-tls …`)",
                             grant.name, targets[0], targets[0]
@@ -1472,6 +1495,12 @@ impl Unlocked {
                     BridgeExposeState::AlreadyListed => {
                         return Err(ClientError::Invalid(format!(
                             "the proxy's grant already lets the bridge serve {}",
+                            targets.join(", ")
+                        )));
+                    }
+                    BridgeExposeState::ListedWithoutCredential => {
+                        return Err(ClientError::Invalid(format!(
+                            "a target of {} already carries a profile without a credential: a target is reached with a credential or without one, so pick another target, or take that profile away first (`klav bridge unexpose`)",
                             targets.join(", ")
                         )));
                     }
@@ -1708,7 +1737,8 @@ impl Unlocked {
         }
         let grant = self.current_proxy().await?;
         let (request, _dropped) = self.held_request(&grant)?;
-        Ok(expose_state(&request, bridge, &targets))
+        let first = grant.payload.is_none() && !grant.hosted;
+        Ok(expose_state(first, &request, bridge, &targets))
     }
 
     /// Revokes a bridge at once (no presence: it only takes access away),

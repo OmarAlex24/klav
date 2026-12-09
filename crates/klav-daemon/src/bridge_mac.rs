@@ -12,11 +12,11 @@
 //! signing is tested without a keychain.
 //!
 //! **Defense in depth, not a boundary against the person's own user**
-//! (T339, residual risk 153): the login keychain lets any program of the
+//! (T351, residual risk 161): the login keychain lets any program of the
 //! same user delete the item and add another, and `klav-bridge` runs as that
 //! user with its key in a `0600` file, so same-UID malware can put back a
 //! pair this key signed before, or read the bridge's key. The OS-level
-//! isolation of T339 is the Linux service's `root:klav-bridge` `0640` file.
+//! isolation of T351 is the Linux service's `root:klav-bridge` `0640` file.
 //!
 //! One owner of the format: the file is read with
 //! `klav_core::bridge::targets` (`TargetsFile::check`, the deny-list
@@ -272,7 +272,7 @@ fn covered(before: &TargetsFile, target: &Target) -> bool {
 /// else). Then signing it asks for nothing (ADR 0058 §3.3).
 ///
 /// It vouches for nothing a person did not sign already, and no more than
-/// the login keychain allows (residual risk 153): any file the key signed
+/// the login keychain allows (residual risk 161): any file the key signed
 /// keeps its MAC, so what it signs could have been put back from that file.
 pub(crate) fn narrows(before: &Before, after: &TargetsFile) -> bool {
     match before {

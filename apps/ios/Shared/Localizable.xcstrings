@@ -14465,12 +14465,12 @@
         }
       }
     },
-    "On a Mac, Touch ID confirms every service the bridge may reach, but another program running as you could still change its files. For a bridge walled off from your user, run klav-bridge as a service on Linux.": {
+    "On a Mac, Touch ID or your password confirms every service the bridge may reach, but another program running as you could still change its files. For a bridge walled off from your user, run klav-bridge as a service on Linux.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "En un Mac, Touch ID confirma cada servicio al que puede llegar el puente, pero otro programa que corra con tu usuario aún podría cambiar sus archivos. Para un puente aislado de tu usuario, corre klav-bridge como servicio en Linux."
+            "value": "En un Mac, Touch ID o tu contraseña confirman cada servicio al que puede llegar el puente, pero otro programa que corra con tu usuario aún podría cambiar sus archivos. Para un puente aislado de tu usuario, corre klav-bridge como servicio en Linux."
           }
         }
       }
@@ -18992,6 +18992,16 @@
         }
       }
     },
+    "Sentinel already reaches %@ through this bridge with no credential. A service goes with a credential or without one: name this one differently, or remove %@ first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel ya llega a %1$@ por este puente sin credencial. Un servicio va con credencial o sin ella: ponle otro nombre a este, o quita antes %2$@."
+          }
+        }
+      }
+    },
     "Sentinel can’t take a credential right now.": {
       "comment": "Mac, Sentinel (ADR 0055 §3.2)",
       "localizations": {
@@ -19095,12 +19105,12 @@
         }
       }
     },
-    "Sentinel’s grant already lists %@, so only this Mac’s list changed. If no credential goes through it yet, share one with klav proxy grant ITEM --bridge %@/%@.": {
+    "Sentinel’s grant already lists %@, so only this Mac’s list changed. %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El grant de Sentinel ya incluye %1$@, así que solo cambió la lista de este Mac. Si todavía no pasa ninguna credencial por él, comparte una con klav proxy grant ITEM --bridge %2$@/%3$@."
+            "value": "El grant de Sentinel ya incluye %1$@, así que solo cambió la lista de este Mac. %2$@"
           }
         }
       }
@@ -27212,6 +27222,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "klavd"
+          }
+        }
+      }
+    },
+    "klavd found no targets.json where it looks": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klavd no encontró ningún targets.json donde lo busca"
           }
         }
       }

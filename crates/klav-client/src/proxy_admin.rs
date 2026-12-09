@@ -3655,6 +3655,8 @@ mod tests {
             policy: Policy::default(),
             v: 3,
             issuers: Vec::new(),
+            bridges: Vec::new(),
+            bridge: None,
             sandbox: Some(klav_proto::agent::IssuerGrant {
                 proxy: Some(klav_proto::agent::SandboxProxy {
                     agent_id: PROXY,

@@ -398,9 +398,14 @@ pub enum BridgeExposeStateInfo {
     Widens,
     /// The grant already lists the target: nothing to sign there.
     AlreadyListed,
+    /// The target already carries a profile without a credential: a
+    /// service with a credential takes another name.
+    ListedWithoutCredential,
     /// The proxy holds no profile yet: the first credential shared through
     /// the bridge (`klav proxy grant ITEM --bridge …`) lists it.
     NoProfileYet,
+    /// The account's own proxy has no grant yet: approve it first.
+    NoGrantYet,
 }
 
 impl From<BridgeExposeState> for BridgeExposeStateInfo {
@@ -408,7 +413,9 @@ impl From<BridgeExposeState> for BridgeExposeStateInfo {
         match s {
             BridgeExposeState::Widens => Self::Widens,
             BridgeExposeState::AlreadyListed => Self::AlreadyListed,
+            BridgeExposeState::ListedWithoutCredential => Self::ListedWithoutCredential,
             BridgeExposeState::NoProfileYet => Self::NoProfileYet,
+            BridgeExposeState::NoGrantYet => Self::NoGrantYet,
         }
     }
 }
@@ -913,8 +920,16 @@ mod tests {
                 BridgeExposeStateInfo::AlreadyListed,
             ),
             (
+                BridgeExposeState::ListedWithoutCredential,
+                BridgeExposeStateInfo::ListedWithoutCredential,
+            ),
+            (
                 BridgeExposeState::NoProfileYet,
                 BridgeExposeStateInfo::NoProfileYet,
+            ),
+            (
+                BridgeExposeState::NoGrantYet,
+                BridgeExposeStateInfo::NoGrantYet,
             ),
         ] {
             assert_eq!(BridgeExposeStateInfo::from(state), info);

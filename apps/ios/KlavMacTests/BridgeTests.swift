@@ -445,6 +445,12 @@ final class BridgeTests: XCTestCase {
         file.upsert(BridgeTarget(name: "ssh", kind: "http", addr: "192.168.1.1:22"))
         let json = String(decoding: try file.bytes(), as: UTF8.self)
         let read = LocalBridgeState(status: nil, targets: file, diskJson: json)
+        // klavd finds no file where it looks: nothing vouches for this one.
+        let none = await model.verifyOnDisk(read)
+        XCTAssertTrue(none.targets.targets.isEmpty, "only a verified file is kept")
+        XCTAssertTrue(none.targetsIssue?.contains("found no targets.json") == true, none.targetsIssue ?? "")
+        // klavd verifies the very file: kept.
+        _ = try engine.signBridgeTargetsWithPassword(targetsJson: json, password: "sample")
         let kept = await model.verifyOnDisk(read)
         XCTAssertEqual(kept.targets, file, "klavd verifies it: kept")
         XCTAssertNil(kept.targetsIssue)
@@ -491,8 +497,47 @@ final class BridgeTests: XCTestCase {
             XCTAssertEqual(system.bridgeAgentState(), .enabled, "started so it reads the new file")
             XCTAssertTrue(try String(contentsOf: tools.targetsFile, encoding: .utf8).contains("127.0.0.1:5432"))
             let note = model.localBridgeNote ?? ""
-            XCTAssertTrue(note.contains("klav proxy grant"), note)
             XCTAssertTrue(note.contains(noProfile ? "no profile yet" : "already lists"), note)
+            // The exact command that shares its credential, whole.
+            XCTAssertTrue(note.contains("klav proxy grant ITEM --preset postgres --bridge \(BridgeSamples.mac)/postgres --pg-database DATABASE"), note)
+        }
+    }
+
+    /// D1: Sentinel itself not approved yet (no grant at all) is refused
+    /// with "Sentinel hasn't been approved yet", for a service with a
+    /// credential too; nothing is signed or written.
+    /// D2: a service with a credential under the name of one Sentinel
+    /// reaches with no credential is refused, never "already listed".
+    func testAnUnapprovedSentinelOrANameWithoutACredentialIsRefused() async throws {
+        for (approved, name) in [(false, "postgres"), (true, "ollama")] {
+            let engine = SampleEngine(locked: false, touchID: false)
+            engine.proxyNotApproved = !approved
+            let model = MacModel.sample(engine)
+            model.refresh()
+            try await settle { model.phase == .unlocked }
+            await model.loadBridges()
+            let system = SampleSystem()
+            let installer = installer(system)
+            let tools = BridgeTools(paths: paths, system: system)
+            try? FileManager.default.removeItem(at: tools.stateDir)
+            try FileManager.default.createDirectory(at: tools.stateDir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let status = BridgeStatusReport(bridgeAgentId: BridgeSamples.mac, name: "Mac", publicIdentity: "AQ",
+                                            words: ["a", "b", "c", "d", "e", "f"], paired: true, descriptor: nil,
+                                            serve: nil)
+            model.localBridge = LocalBridgeState(status: status)
+            var draft = LocalServiceDraft(.postgres)
+            draft.name = name
+            XCTAssertNil(draft.problem(listed: []))
+            let checked = await model.checkLocalService(draft)
+            let expected = approved ? BridgeWords.listedWithoutCredential(name) : BridgeWords.notApproved
+            XCTAssertEqual(checked, .refused(expected), name)
+
+            await model.addLocalService(draft, everyDeviceUpdated: false, installer)
+            XCTAssertEqual(model.localBridgeProblem, expected)
+            XCTAssertNil(model.passwordPrompt, "nothing asked")
+            XCTAssertEqual(engine.bridgeCalls, [], "nothing signed")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tools.targetsFile.path), "nothing written")
         }
     }
 

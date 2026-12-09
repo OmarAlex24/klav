@@ -27,7 +27,7 @@
 //! key stays on the device (on a Mac, a login-keychain item `klavd` signs
 //! with only after checking the file and, when it widens, after presence;
 //! defense in depth, since a program of the same user can replace the item:
-//! ADR 0058 §3.2, residual risk 153), and `klav-bridge` checks the tag
+//! ADR 0058 §3.2, residual risk 161), and `klav-bridge` checks the tag
 //! before it parses a byte of the file.
 
 use data_encoding::BASE64URL_NOPAD;

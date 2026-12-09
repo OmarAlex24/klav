@@ -469,21 +469,29 @@ fn changes_that_widen_ask_and_the_others_do_not() {
     assert_eq!(json["remove"]["bridge"], bridge.to_string());
 }
 
-/// Finding 1.1 of the layer-7 re-check: what exposing a target with a
-/// credential does to the proxy's grant is a state, not an error to read.
-/// A fresh proxy (no profile yet) can't list the bridge by itself; a target
-/// it already lists needs nothing signed; anything else widens.
+/// Finding 1.1 of the layer-7 re-check (and D1, D2 of its approval): what
+/// exposing a target with a credential does to the proxy's grant is a
+/// state, not an error to read. An own proxy with no grant is approved
+/// first; one with no profile can't list the bridge by itself; a target
+/// that carries a profile without a credential can't take one; a target
+/// listed otherwise needs nothing signed; anything else widens.
 #[test]
 fn exposing_a_target_says_whether_the_grant_changes() {
     let bridge = AgentId::generate();
     let names = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
-    // A fresh proxy: no profile, no bridge.
     let fresh = ItemGrantRequest::default();
+    // The account's own proxy, not approved yet: no grant at all.
     assert_eq!(
-        expose_state(&fresh, bridge, &names(&["postgres"])),
+        expose_state(true, &fresh, bridge, &names(&["postgres"])),
+        BridgeExposeState::NoGrantYet
+    );
+    // A grant with no profile (or Klav Cloud's proxy with none yet).
+    assert_eq!(
+        expose_state(false, &fresh, bridge, &names(&["postgres"])),
         BridgeExposeState::NoProfileYet
     );
-    // A proxy with the bridge's credential profile for `postgres`.
+    // A proxy with the bridge's profile without a credential for `qwen4`
+    // and `postgres` listed for a credential shared later.
     let (profile, _, _) =
         auth_none_profile(&spec(bridge, "qwen4", BridgeTls::Off)).expect("profile");
     let held = ItemGrantRequest {
@@ -492,30 +500,39 @@ fn exposing_a_target_says_whether_the_grant_changes() {
         ..ItemGrantRequest::default()
     };
     assert_eq!(
-        expose_state(&held, bridge, &names(&["postgres"])),
+        expose_state(false, &held, bridge, &names(&["postgres"])),
         BridgeExposeState::AlreadyListed
     );
     assert_eq!(
-        expose_state(&held, bridge, &names(&["qwen4", "postgres"])),
-        BridgeExposeState::AlreadyListed
+        expose_state(false, &held, bridge, &names(&["qwen4"])),
+        BridgeExposeState::ListedWithoutCredential,
+        "a target without a credential never takes one silently"
     );
     assert_eq!(
-        expose_state(&held, bridge, &names(&["postgres", "api"])),
+        expose_state(false, &held, bridge, &names(&["qwen4", "api"])),
+        BridgeExposeState::ListedWithoutCredential
+    );
+    assert_eq!(
+        expose_state(false, &held, bridge, &names(&["postgres", "api"])),
         BridgeExposeState::Widens,
         "one more target"
     );
     assert_eq!(
-        expose_state(&held, AgentId::generate(), &names(&["postgres"])),
+        expose_state(false, &held, AgentId::generate(), &names(&["qwen4"])),
         BridgeExposeState::Widens,
-        "another bridge"
+        "another bridge's target of the same name"
     );
     // The wire form klavd answers.
-    assert_eq!(
-        serde_json::to_value(BridgeExposeState::NoProfileYet).expect("json"),
-        "no_profile_yet"
-    );
-    assert_eq!(
-        serde_json::to_value(BridgeExposeState::AlreadyListed).expect("json"),
-        "already_listed"
-    );
+    for (state, wire) in [
+        (BridgeExposeState::NoGrantYet, "no_grant_yet"),
+        (BridgeExposeState::NoProfileYet, "no_profile_yet"),
+        (
+            BridgeExposeState::ListedWithoutCredential,
+            "listed_without_credential",
+        ),
+        (BridgeExposeState::AlreadyListed, "already_listed"),
+        (BridgeExposeState::Widens, "widens"),
+    ] {
+        assert_eq!(serde_json::to_value(state).expect("json"), wire);
+    }
 }

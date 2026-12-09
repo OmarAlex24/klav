@@ -2239,7 +2239,7 @@ fn name(text: &str, lang: Lang) -> String {
 }
 
 /// `a, b and c`: every item, none left out and none cut. For what a
-/// person must see whole before Touch ID (ADR 0058 §3.2, T339): a private
+/// person must see whole before Touch ID (ADR 0058 §3.2, T351): a private
 /// bridge's targets, which are few (at most 32) and short.
 fn every(items: &[String], lang: Lang) -> String {
     let and = match lang {
@@ -4409,7 +4409,7 @@ mod tests {
         );
     }
 
-    /// T339 (finding 1.1 of the layer-7 review): what a person confirms for
+    /// T351 (finding 1.1 of the layer-7 review): what a person confirms for
     /// a bridge is never cut. Every target, with its whole address however
     /// long, and never "and N more".
     #[test]
