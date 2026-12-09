@@ -11,7 +11,8 @@ import SwiftUI
 // attestation instead. No value is ever shown or sent from here.
 
 /// How the item goes through the proxy: a preset (`northflank`, `maple`)
-/// or the person's own.
+/// or the person's own. The sheet suggests one from the chosen item
+/// (`ShareDraft.suggested`), never before.
 enum ShareHow: Hashable {
     case preset(String)
     case custom
@@ -26,7 +27,9 @@ enum MethodUse: Hashable, CaseIterable {
 /// share send is made.
 struct ShareDraft: Equatable {
     var itemId: String?
-    var how: ShareHow = .preset("northflank")
+    /// Nil until an item is chosen: then what Sentinel does with it now,
+    /// or what its metadata suggests (`choose`).
+    var how: ShareHow?
     /// The field holding the value: needed for an item that is neither a
     /// login nor an API key, optional in a custom profile.
     var field = ""
@@ -70,10 +73,16 @@ struct ShareDraft: Equatable {
         Self.methodNames.filter { methods[$0] == use }
     }
 
+    /// A custom profile with no method or no path chosen yet: what
+    /// re-sharing one Sentinel holds starts with.
+    var rulesUnset: Bool {
+        how == .custom && (methods(.through).isEmpty || pathList.isEmpty)
+    }
+
     /// The spec to send, or nil while something the person must fill is
     /// missing. klavd checks the rest, as for `klav proxy grant`.
     func spec(presets: [ProxyPresetInfo], kind: Kind?) -> ProxyGrantSpecInput? {
-        guard problem(presets: presets, kind: kind) == nil, itemId != nil else { return nil }
+        guard problem(presets: presets, kind: kind) == nil, itemId != nil, let how = self.how else { return nil }
         let field = self.field.trimmingCharacters(in: .whitespaces)
         switch how {
         case .preset(let name):
@@ -97,6 +106,9 @@ struct ShareDraft: Equatable {
 
     /// Why «Review» can't go on yet, in the person's words; nil when it can.
     func problem(presets: [ProxyPresetInfo], kind: Kind?) -> String? {
+        if how == nil {
+            return String(localized: "Choose how Sentinel uses it.")
+        }
         if let kind, !Self.hasMainSecret(kind), field.trimmingCharacters(in: .whitespaces).isEmpty {
             return String(localized: "This item is neither a login nor an API key, so name the field that holds the value.")
         }
@@ -154,17 +166,187 @@ struct ShareDraft: Equatable {
 
 extension ShareDraft {
     /// «Allow credential…» opened from an item's «Use in Sentinel…»: that
-    /// item chosen, when the sheet lists it (it leaves environments and
-    /// the trash out).
-    init(opening itemId: String?, in items: [ItemInfo]) {
+    /// item chosen, as `choose` fills it, when the sheet lists it (it
+    /// leaves environments and the trash out). From Sentinel, none.
+    init(opening itemId: String?, in items: [ItemInfo], presets: [ProxyPresetInfo],
+         proxy: CredentialProxyInfo? = nil) {
         self.init()
-        if let itemId, items.contains(where: { $0.id == itemId }) { self.itemId = itemId }
+        guard let itemId, let item = items.first(where: { $0.id == itemId }) else { return }
+        choose(item, presets: presets, proxy: proxy)
+    }
+
+    /// Choosing an item: for one Sentinel holds, its preset, or its profile
+    /// name and host with no methods or paths (Sentinel's row doesn't say
+    /// them); else what `suggested` reads in its metadata, with a custom
+    /// profile named after its title and calls going to its first site.
+    /// What was typed for another item starts over. Never reads a value.
+    mutating func choose(_ item: ItemInfo, presets: [ProxyPresetInfo], proxy: CredentialProxyInfo?) {
+        let existing = proxy?.credentials.first { $0.itemId == item.id }
+        let taken = Self.takenProfiles(by: item.id, in: proxy)
+        var next = ShareDraft()
+        next.itemId = item.id
+        let how = Self.suggested(for: item, presets: presets, existing: existing, taken: taken)
+        next.how = how
+        if how == .custom {
+            next.profile = existing?.profile ?? Self.unique(Self.slug(item.title), taken: taken)
+            next.upstream = existing?.upstream ?? Self.upstream(from: item.urls)
+            // Sentinel's row names its profile and host, never its methods
+            // nor its paths: none is guessed, so «Review» waits for the
+            // person to choose them again.
+            if existing != nil {
+                next.methods = [:]
+                next.paths = ""
+            }
+        }
+        // Its tunnel hosts as signed now, asking first: whether each
+        // handshake asked isn't known here, so never less than asking.
+        if let hosts = existing?.tunnelHosts, !hosts.isEmpty {
+            next.tunnels = .asks
+            next.tunnelHosts = hosts.map(\.host).joined(separator: ", ")
+        }
+        self = next
+    }
+
+    /// The presets as the sheet offers them, in this order; one the list
+    /// has and this doesn't name comes after them.
+    static let presetOrder = ["northflank", "github", "openai", "anthropic", "maple"]
+
+    static func ordered(_ presets: [ProxyPresetInfo]) -> [ProxyPresetInfo] {
+        presets.sorted { a, b in
+            let ia = presetOrder.firstIndex(of: a.name) ?? presetOrder.count
+            let ib = presetOrder.firstIndex(of: b.name) ?? presetOrder.count
+            return ia < ib
+        }
+    }
+
+    /// What gives a preset away in an item's metadata: the hosts of its
+    /// sites (or any host under them), then whole words of its title. A
+    /// common word only counts in a phrase («Maple MCP», not «Maple Street
+    /// Bank»).
+    static let presetHints: [(preset: String, domains: [String], phrases: [[String]])] = [
+        ("northflank", ["northflank.com"], [["northflank"]]),
+        ("github", ["github.com"], [["github"]]),
+        ("anthropic", ["anthropic.com"], [["anthropic"], ["claude"]]),
+        ("openai", ["openai.com"], [["openai"], ["chatgpt"]]),
+        ("maple", ["maple.dev"], [["maple", "mcp"], ["maple", "dev"]]),
+    ]
+
+    /// A title's words: lower case, without accents, split at anything
+    /// that isn't a letter or a digit.
+    static func words(_ title: String) -> [String] {
+        title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased()
+            .split { !($0.isLetter || $0.isNumber) }
+            .map(String.init)
+    }
+
+    /// `phrase`, word after word, somewhere in `words`.
+    static func has(_ phrase: [String], in words: [String]) -> Bool {
+        guard !phrase.isEmpty, words.count >= phrase.count else { return false }
+        return (0...(words.count - phrase.count)).contains { Array(words[$0..<($0 + phrase.count)]) == phrase }
+    }
+
+    /// How to share `item`, from its metadata only (its title, sites and
+    /// kind; never a value). An item Sentinel holds keeps its way: its
+    /// preset when the profile and host are the preset's, else its own
+    /// profile. Otherwise the one preset its sites' hosts name or, with
+    /// none, the one its title's whole words name, whose profile no other
+    /// item holds (`taken`); two named are none («OpenAI key for Claude
+    /// Code»). A database never gets a web API's preset. Else Custom.
+    static func suggested(for item: ItemInfo, presets: [ProxyPresetInfo], existing: ProxyCredentialRowInfo?,
+                          taken: Set<String> = []) -> ShareHow {
+        if let existing {
+            let now = existing.upstream.flatMap(host(of:))
+            let same = presets.first { preset in
+                preset.spec.profile == existing.profile && (now == nil || now == host(of: preset.spec.upstream))
+            }
+            return same.map { .preset($0.name) } ?? .custom
+        }
+        guard item.kind != .database else { return .custom }
+        let offered = presets.filter { !taken.contains($0.spec.profile) }.map(\.name)
+        let hints = presetHints.filter { offered.contains($0.preset) }
+        let hosts = item.urls.compactMap(host(of:))
+        let byHost = hints.filter { hint in hosts.contains { h in hint.domains.contains { h == $0 || h.hasSuffix("." + $0) } } }
+        if !byHost.isEmpty { return byHost.count == 1 ? .preset(byHost[0].preset) : .custom }
+        let titleWords = words(item.title)
+        let byTitle = hints.filter { hint in hint.phrases.contains { has($0, in: titleWords) } }
+        return byTitle.count == 1 ? .preset(byTitle[0].preset) : .custom
+    }
+
+    /// The profiles Sentinel holds for other items: a grant names each
+    /// once, so a new one can't take them.
+    static func takenProfiles(by itemId: String, in proxy: CredentialProxyInfo?) -> Set<String> {
+        Set((proxy?.credentials ?? []).filter { $0.itemId != itemId }.compactMap(\.profile))
+    }
+
+    /// «api.github.com» from a site or an upstream, with or without its
+    /// scheme, in lower case; nil without a host.
+    static func host(of url: String) -> String? {
+        let trimmed = url.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        let full = trimmed.contains("://") ? trimmed : "https://" + trimmed
+        guard let host = URLComponents(string: full)?.host?.lowercased(), !host.isEmpty else { return nil }
+        return host
+    }
+
+    /// Where a custom profile's calls go, from the item's first site: its
+    /// host (and port) after `https://`, never its path. `https://` alone
+    /// when it has none, for the person to finish.
+    static func upstream(from urls: [String]) -> String {
+        guard let first = urls.first?.trimmingCharacters(in: .whitespaces), !first.isEmpty,
+              let parts = URLComponents(string: first.contains("://") ? first : "https://" + first),
+              let host = parts.host?.lowercased(), !host.isEmpty else { return "https://" }
+        return "https://" + host + (parts.port.map { ":\($0)" } ?? "")
+    }
+
+    /// Most characters in a profile's name (`MAX_PROFILE_NAME`).
+    static let maxProfile = 32
+
+    /// A profile name from a title: lower-case letters and digits, one
+    /// hyphen between words, starting with a letter, `maxProfile` at
+    /// most. Empty when the title has no letter a profile can take.
+    static func slug(_ title: String) -> String {
+        let folded = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased()
+        var out = ""
+        var gap = false
+        for scalar in folded.unicodeScalars {
+            let letter = ("a"..."z").contains(scalar)
+            let digit = ("0"..."9").contains(scalar)
+            guard letter || digit else {
+                gap = true
+                continue
+            }
+            // A name starts with a letter.
+            if out.isEmpty, !letter { continue }
+            if gap, !out.isEmpty { out.append("-") }
+            out.unicodeScalars.append(scalar)
+            gap = false
+        }
+        if out.count > maxProfile {
+            out = String(out.prefix(maxProfile))
+            while out.hasSuffix("-") { out.removeLast() }
+        }
+        return out
+    }
+
+    /// `name`, or `name-2`, `name-3`… when another item holds it.
+    static func unique(_ name: String, taken: Set<String>) -> String {
+        guard !name.isEmpty, taken.contains(name) else { return name }
+        for n in 2...99 {
+            let suffix = "-\(n)"
+            var base = String(name.prefix(maxProfile - suffix.count))
+            while base.hasSuffix("-") { base.removeLast() }
+            let candidate = base + suffix
+            if !taken.contains(candidate) { return candidate }
+        }
+        return name
     }
 }
 
 /// The words of «Allow credential…» and of Sentinel › Credentials.
 enum ShareWords {
-    /// What each preset does, in the person's words.
+    /// What each preset does, in the person's words: its chip's help.
     static func presetNote(_ name: String) -> String? {
         switch name {
         case "northflank":
@@ -191,6 +373,78 @@ enum ShareWords {
         case "github": return "GitHub"
         default: return name
         }
+    }
+
+    /// The chosen preset in one line, from its own spec: where calls go,
+    /// how the value goes, what goes through and what asks first.
+    static func presetSummary(_ spec: ProxyGrantSpecInput) -> String {
+        let host = spec.upstream.replacingOccurrences(of: "https://", with: "")
+        let paths = spec.pathPrefixes.filter { $0 != "/" }
+        var parts = [paths.isEmpty ? host : paths.map { host + $0 }.joined(separator: ", ")]
+        let bearer = spec.prefix.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("Bearer") == .orderedSame
+        parts.append(bearer ? String(localized: "Bearer token") : String(localized: "\(spec.header) header"))
+        if !spec.methods.isEmpty { parts.append(String(localized: "Allows \(methods(spec.methods))")) }
+        if !spec.askMethods.isEmpty { parts.append(String(localized: "Asks before \(methods(spec.askMethods))")) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// What to know before choosing a preset, in a few words; nil when
+    /// there is nothing.
+    static func presetHint(_ name: String) -> String? {
+        switch name {
+        case "maple": return String(localized: "Every MCP call is the same POST: use a restricted, read-only key.")
+        case "anthropic", "openai": return String(localized: "Model calls are billable: set a spend cap on the key.")
+        case "github": return String(localized: "Use a fine-grained token scoped to the repositories you want.")
+        default: return nil
+        }
+    }
+
+    /// «In Sentinel · github», on an item of the picker Sentinel holds.
+    static func inSentinel(_ row: ProxyCredentialRowInfo) -> String {
+        guard let profile = row.profile.map({ AgentText.line($0, max: 32) }), !profile.isEmpty else {
+            return String(localized: "In Sentinel")
+        }
+        return String(localized: "In Sentinel · \(profile)")
+    }
+
+    /// What choosing an item Sentinel holds replaces, said before the
+    /// review: the rules below, under the same name (Klav keeps its profile
+    /// name and host, nothing else it can't read); under a new name,
+    /// whatever calls the old one stops working, and the issuers that use
+    /// it now keep access only if they're checked in «Sandboxes».
+    /// `rulesUnset`: a custom profile whose methods and paths this Mac
+    /// can't read and the person hasn't chosen yet.
+    static func replacing(_ row: ProxyCredentialRowInfo, with profile: String?, issuers: [String],
+                          rulesUnset: Bool = false) -> String {
+        let old = AgentText.line(row.profile ?? "", max: 32)
+        guard !old.isEmpty, let profile, !profile.isEmpty else {
+            return String(localized: "Replaces how Sentinel currently uses this item.")
+        }
+        let choose = rulesUnset
+            ? " " + String(localized: "This Mac can’t read its methods and paths, so choose them again.") : ""
+        guard profile != row.profile else {
+            return String(localized: "Replaces profile “\(old)” on Sentinel with the rules below, keeping its name and host.")
+                + choose
+        }
+        let new = AgentText.line(profile, max: 32)
+        let renamed = String(localized: "Replaces profile “\(old)” on Sentinel with “\(new)”: whatever calls “\(old)” stops working.")
+        guard !issuers.isEmpty else { return renamed + choose }
+        return renamed + " "
+            + String(localized: "Issuers that use “\(old)” now: \(SandboxIssuerWords.list(issuers)). Those checked under Sandboxes get “\(new)” instead.")
+            + choose
+    }
+
+    /// A profile another item holds on Sentinel: a grant names each once,
+    /// so this one needs another name. Nil when it's free.
+    static func taken(_ profile: String, by itemId: String?, in proxy: CredentialProxyInfo?) -> String? {
+        guard let other = proxy?.credentials.first(where: { $0.itemId != itemId && $0.profile == profile }) else {
+            return nil
+        }
+        let name = AgentText.line(profile, max: 32)
+        let title = AgentText.line(other.title, max: 64)
+        return title.isEmpty
+            ? String(localized: "Sentinel already uses profile “\(name)” for another item: give this one its own name under Custom.")
+            : String(localized: "Sentinel already uses profile “\(name)” for “\(title)”: give this one its own name under Custom.")
     }
 
     /// The line beside «Allow credential…», when there's one to say.
@@ -509,6 +763,11 @@ struct ShareCredentialSheet: View {
     @State private var problem: String?
     /// «Sandboxes»: the issuers that get the profile in the same grant.
     @State private var issuerPicks = SandboxIssuerPicks()
+    /// «Advanced» (WebSocket tunnels) opened by the person; it stays open
+    /// while tunnels are on.
+    @State private var showAdvanced = false
+    /// The person chose «Custom»: its fields come into view.
+    @State private var customAsked = 0
     @FocusState private var focus: String?
 
     private var proxy: CredentialProxyInfo? { model.credentialProxy }
@@ -529,9 +788,9 @@ struct ShareCredentialSheet: View {
                     .padding(28)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                // «Custom» brings its fields into view, under the choices.
-                .onChange(of: draft.how) { _, how in
-                    guard how == .custom else { return }
+                // «Custom» brings its fields into view, under the choices,
+                // when the person picks it (not when an item suggests it).
+                .onChange(of: customAsked) { _, _ in
                     withAnimation(.easeOut(duration: 0.2)) { scroller.scrollTo("custom", anchor: .top) }
                 }
             }
@@ -548,6 +807,8 @@ struct ShareCredentialSheet: View {
 
     // MARK: Choosing
 
+    /// The item first; how Sentinel uses it, «Advanced» and «Sandboxes»
+    /// only once there is one, filled in from it.
     @ViewBuilder
     private var compose: some View {
         Title("Allow a credential in Sentinel", size: 22)
@@ -567,47 +828,128 @@ struct ShareCredentialSheet: View {
             .focused($focus, equals: "search")
             .inputBox(focused: focus == "search", font: .ui(14))
         itemList.padding(.top, 8)
-
-        SectionLabel("How it’s used").padding(.top, 24).padding(.bottom, 8)
-        FieldBlock {
-            ForEach(Array(presets.enumerated()), id: \.element.name) { index, preset in
-                if index > 0 { Rule() }
-                howRow(.preset(preset.name), title: ShareWords.presetName(preset.name),
-                       note: ShareWords.presetNote(preset.name))
-            }
-            Rule()
-            howRow(.custom, title: String(localized: "Custom"),
-                   note: String(localized: "Choose where calls go, the header the value goes in, and which methods and paths go through."))
-        }
-        if draft.how == .custom { custom.padding(.top, 16).id("custom") }
-        if needsField || draft.how == .custom {
-            labelled(needsField ? "Field that holds the value" : "Field (optional)") {
-                TextField("", text: $draft.field, prompt: placeholder(needsField ? "token" : "The main secret", font: .ui(14)))
-                    .textFieldStyle(.plain)
-                    .focused($focus, equals: "field")
-                    .inputBox(focused: focus == "field", font: .ui(14))
-            }
-            .padding(.top, 14)
-        }
-        tunnelsSection.padding(.top, 24)
-        issuerSection.padding(.top, 24)
-        if chosen != nil, let why = draft.problem(presets: presets, kind: chosen?.kind) {
-            Text(verbatim: why).font(.ui(12.5)).foregroundStyle(Palette.gris)
+        if let replacing = replacingNotice {
+            Text(verbatim: replacing)
+                .font(.ui(12.5)).foregroundStyle(Palette.tinta)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
+                .padding(.top, 10)
         }
+
+        if chosen != nil {
+            SectionLabel("How it’s used").padding(.top, 24).padding(.bottom, 8)
+            howChips
+            howSummary.padding(.top, 10)
+            if draft.how == .custom { custom.padding(.top, 16).id("custom") }
+            if needsField || draft.how == .custom {
+                labelled(needsField ? "Field that holds the value" : "Field (optional)") {
+                    TextField("", text: $draft.field, prompt: placeholder(needsField ? "token" : "The main secret", font: .ui(14)))
+                        .textFieldStyle(.plain)
+                        .focused($focus, equals: "field")
+                        .inputBox(focused: focus == "field", font: .ui(14))
+                }
+                .padding(.top, 14)
+            }
+            advancedSection.padding(.top, 20)
+            issuerSection.padding(.top, 24)
+            if let why = takenNotice ?? draft.problem(presets: presets, kind: chosen?.kind) {
+                Text(verbatim: why).font(.ui(12.5)).foregroundStyle(takenNotice == nil ? Palette.gris : Palette.rojo)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+            }
+        }
+    }
+
+    /// The presets and «Custom» as one row of square chips, the chosen one
+    /// in ink. Each preset's help says it whole.
+    private var howChips: some View {
+        Flow(spacing: 6) {
+            ForEach(ShareDraft.ordered(presets), id: \.name) { preset in
+                chip(.preset(preset.name), title: ShareWords.presetName(preset.name),
+                     help: ShareWords.presetNote(preset.name))
+            }
+            chip(.custom, title: String(localized: "Custom"),
+                 help: String(localized: "Choose where calls go, the header the value goes in, and which methods and paths go through."))
+        }
+    }
+
+    private func chip(_ how: ShareHow, title: String, help: String?) -> some View {
+        let selected = draft.how == how
+        return Button {
+            guard draft.how != how else { return }
+            draft.how = how
+            problem = nil
+            if how == .custom { customAsked += 1 }
+        } label: {
+            Text(verbatim: title)
+                .font(.ui(12.5, .medium))
+                .foregroundStyle(selected ? Palette.botonTexto : Palette.tinta)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(selected ? Palette.boton : Palette.papel)
+                .overlay(Rectangle().strokeBorder(selected ? Palette.tinta : Palette.linea, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help.map { Text(verbatim: $0) } ?? Text(verbatim: title))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// Only the chosen preset, in a line or two: where calls go and what
+    /// goes through, then what to know about it. Custom says what it asks.
+    @ViewBuilder
+    private var howSummary: some View {
+        if case .preset(let name)? = draft.how, let spec = presets.first(where: { $0.name == name })?.spec {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: ShareWords.presetSummary(spec))
+                    .font(.mono(12)).foregroundStyle(Palette.tinta)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let hint = ShareWords.presetHint(name) {
+                    Text(verbatim: hint).font(.ui(12)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else if draft.how == .custom {
+            Text("Choose where calls go, the header the value goes in, and which methods and paths go through.")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// «Advanced»: WebSocket tunnels (ADR 0052 §2, §5), folded and off by
+    /// default; open while they're on, so a wildcard host is always in
+    /// view, in red (T287).
+    @ViewBuilder
+    private var advancedSection: some View {
+        let open = showAdvanced || draft.tunnels != .off
+        Button {
+            showAdvanced.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                IconView(icon: .back, size: 12)
+                    .rotationEffect(.degrees(open ? -90 : 180))
+                    .foregroundStyle(Palette.gris)
+                SectionLabel("Advanced")
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(draft.tunnels != .off)
+        .accessibilityValue(open ? Text("Shown") : Text("Hidden"))
+        if open { tunnelsSection.padding(.top, 10) }
     }
 
     /// WebSocket tunnels (ADR 0052 §2, §5): off by default; the hosts are
     /// the person's to type, exact by default, each wildcard in red (T287).
     @ViewBuilder
     private var tunnelsSection: some View {
-        SectionLabel("WebSocket tunnels").padding(.bottom, 8)
         FieldBlock {
             HStack(alignment: .top, spacing: 10) {
-                Text("Tunnels through the sandbox’s HTTPS proxy, such as northflank forward. Off unless you turn them on.")
-                    .font(.ui(12)).foregroundStyle(Palette.gris)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("WebSocket tunnels").font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
+                    Text("Tunnels through the sandbox’s HTTPS proxy, such as northflank forward. Off unless you turn them on.")
+                        .font(.ui(12)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 8)
                 MethodChoice(use: $draft.tunnels)
             }
@@ -693,9 +1035,9 @@ struct ShareCredentialSheet: View {
 
     private func itemRow(_ item: ItemInfo) -> some View {
         let selected = draft.itemId == item.id
+        let held = proxy?.credentials.first { $0.itemId == item.id }
         return Button {
-            draft.itemId = item.id
-            problem = nil
+            pick(item)
         } label: {
             HStack(spacing: 12) {
                 Tile(title: item.title, site: item.urls.first, size: 28)
@@ -705,6 +1047,10 @@ struct ShareCredentialSheet: View {
                         .font(.ui(11.5)).foregroundStyle(Palette.gris).lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                // Sentinel holds it: sharing it again replaces its profile.
+                if let held {
+                    Tag(text: ShareWords.inSentinel(held), color: Palette.cobalto).fixedSize()
+                }
                 Mark(on: selected)
             }
             .padding(.horizontal, 10).frame(height: 48)
@@ -712,33 +1058,22 @@ struct ShareCredentialSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "\(item.title), \(item.vault) / \(item.project)"))
+        .accessibilityLabel(Text(verbatim: [item.title, "\(item.vault) / \(item.project)", held.map(ShareWords.inSentinel)]
+            .compactMap { $0 }.joined(separator: ", ")))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    private func howRow(_ how: ShareHow, title: String, note: String?) -> some View {
-        let selected = draft.how == how
-        return Button {
-            draft.how = how
-            problem = nil
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: title).font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
-                    if let note {
-                        Text(verbatim: note).font(.ui(12)).foregroundStyle(Palette.gris)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-                Spacer(minLength: 8)
-                Mark(on: selected).padding(.top, 1)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    /// An item chosen: the form starts over from it (`ShareDraft.choose`),
+    /// and so do «Sandboxes» and «Advanced» (open when it has tunnels).
+    /// Choosing it again keeps what the person typed.
+    private func pick(_ item: ItemInfo) {
+        guard draft.itemId != item.id else { return }
+        draft.choose(item, presets: presets, proxy: proxy)
+        issuerPicks = SandboxIssuerPicks()
+        // Open with the tunnels it has: turning them off then doesn't fold
+        // «Advanced» away under the pointer.
+        showAdvanced = draft.tunnels != .off
+        problem = nil
     }
 
     @ViewBuilder
@@ -805,6 +1140,29 @@ struct ShareCredentialSheet: View {
     /// share replaces.
     private var replacing: String? {
         proxy?.credentials.first { $0.itemId == draft.itemId }?.profile
+    }
+
+    /// The profile the draft would sign, finished or not.
+    private var draftProfile: String? {
+        switch draft.how {
+        case .preset(let name)?: return presets.first { $0.name == name }?.spec.profile
+        case .custom?: return draft.profile.trimmingCharacters(in: .whitespaces)
+        case nil: return nil
+        }
+    }
+
+    /// An item Sentinel holds: what sharing it again replaces, and which
+    /// issuers that touches.
+    private var replacingNotice: String? {
+        guard let proxy, let row = proxy.credentials.first(where: { $0.itemId == draft.itemId }) else { return nil }
+        return ShareWords.replacing(row, with: draftProfile, issuers: ShareWords.issuers(of: row, in: proxy),
+                                    rulesUnset: draft.rulesUnset)
+    }
+
+    /// A profile another item holds: «Review» waits for another name.
+    private var takenNotice: String? {
+        guard let profile = draftProfile, !profile.isEmpty else { return nil }
+        return ShareWords.taken(profile, by: draft.itemId, in: proxy)
     }
 
     /// The spec the review and the share send: the draft's, with the
@@ -986,7 +1344,7 @@ struct ShareCredentialSheet: View {
                 Button(busy ? String(localized: "Checking…") : String(localized: "Review")) { Task { await review() } }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(busy || draftSpec == nil)
+                    .disabled(busy || draftSpec == nil || takenNotice != nil)
                     .fixedSize()
             }
         }
@@ -1010,10 +1368,10 @@ struct ShareCredentialSheet: View {
                 listed.insert(opened, at: 0)
             }
             items = listed
-            draft = ShareDraft(opening: initialItemId, in: listed)
+            draft = ShareDraft(opening: initialItemId, in: listed, presets: presets, proxy: proxy)
             #if DEBUG
             if Snapshot.shareCredential, let first = items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
-                draft.itemId = first.id
+                pick(first)
                 if Snapshot.shareCustom {
                     draft.how = .custom
                     draft.profile = "cloudflare"
@@ -1042,7 +1400,7 @@ struct ShareCredentialSheet: View {
     }
 
     private func review() async {
-        guard let item = draft.itemId, let spec = draftSpec else { return }
+        guard let item = draft.itemId, let spec = draftSpec, takenNotice == nil else { return }
         busy = true
         problem = nil
         defer { busy = false }

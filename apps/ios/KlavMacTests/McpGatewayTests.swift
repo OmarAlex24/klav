@@ -136,6 +136,28 @@ final class McpGatewayTests: XCTestCase {
         XCTAssertNil(McpServersWords.headerDetail(older))
     }
 
+    /// A server's row before it's opened: a pill per lane that has
+    /// patterns (an empty one says nothing), the first three patterns and
+    /// how many more, and where it lives without the scheme.
+    func testACompactRowShowsOnlyTheLanesThatHavePatterns() {
+        let maple = McpServerInfo(profile: "maple", itemId: "i", title: "Maple", upstream: "https://api.maple.dev",
+                                  endpoint: "/mcp", localUrl: "http://127.0.0.1:8790/maple/mcp",
+                                  toolsAllow: ["get_*", "list_*", "query_*", "search_*", "find_*", "inspect_*"],
+                                  toolsAsk: ["create_*", "update_*"], toolsDeny: [], clients: [])
+        XCTAssertEqual(McpServersWords.lanes(maple).map(\.effect), [.allowed, .ask], "no «Denied: None»")
+        XCTAssertEqual(McpServersWords.lanes(maple).first?.patterns, maple.toolsAllow, "the patterns as signed")
+        XCTAssertEqual(McpServersWords.pill(maple.toolsAllow), "get_*, list_*, query_* +3")
+        XCTAssertEqual(McpServersWords.pill(maple.toolsAsk), "create_*, update_*")
+        XCTAssertEqual(McpServersWords.endpoint(maple), "api.maple.dev/mcp")
+        var none = maple
+        none.toolsAllow = []
+        none.toolsAsk = []
+        XCTAssertTrue(McpServersWords.lanes(none).isEmpty)
+        var denied = maple
+        denied.toolsDeny = ["delete_*"]
+        XCTAssertEqual(McpServersWords.lanes(denied).map(\.effect), [.allowed, .ask, .denied])
+    }
+
     /// Each server's «Sandboxes» row: the issuers whose sandboxes may use
     /// its profile, «Not enabled for sandboxes» when the account has
     /// issuers and none does, and no row without issuers.

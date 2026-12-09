@@ -42,6 +42,11 @@ struct LocalProxyBoard: Equatable {
         }
     }
 
+    /// The account uses Klav Cloud Sentinel and this Mac has no proxy of
+    /// its own: MCP servers leave out how to set one up, and Setup folds it
+    /// behind «Run a local proxy on this Mac…».
+    var cloudWithoutLocal: Bool { cloud && !registered }
+
     /// The live connection of `sandboxId` as the proxy on this Mac sees it,
     /// when it is the account's proxy and holds that sandbox.
     func connected(_ sandboxId: String) -> Bool? {

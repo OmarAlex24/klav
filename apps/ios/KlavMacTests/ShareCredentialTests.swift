@@ -240,8 +240,12 @@ final class ShareCredentialTests: XCTestCase {
     func testADraftNeedsWhatKlavdWouldRefuse() {
         let presets = proxyPresets()
         var draft = ShareDraft()
+        XCTAssertNil(draft.how, "no way before an item: never a blind Northflank")
         XCTAssertNil(draft.spec(presets: presets, kind: .apiKey), "no item yet")
         draft.itemId = "i-note"
+        XCTAssertEqual(draft.problem(presets: presets, kind: .apiKey), "Choose how Sentinel uses it.")
+        XCTAssertNil(draft.spec(presets: presets, kind: .apiKey), "no way yet")
+        draft.how = .preset("northflank")
         // A note has no main secret: its field must be named.
         XCTAssertNotNil(draft.problem(presets: presets, kind: .note))
         draft.field = "token"
@@ -318,6 +322,7 @@ final class ShareCredentialTests: XCTestCase {
                        "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.")
         XCTAssertEqual(SandboxIssuerWords.note(.alreadyAllowed), "Already allowed")
         XCTAssertEqual(SandboxIssuerWords.note(.atLimit), "At the 6-profile limit")
+        XCTAssertEqual(SandboxIssuerWords.count(5), "5 of 6 max", "of the most an issuer may carry")
         XCTAssertEqual(SandboxIssuerWords.note(.unavailable), "Finish its setup from the agent’s page first.")
     }
 
@@ -483,17 +488,202 @@ final class ShareCredentialTests: XCTestCase {
     // MARK: From an item (ADR 0055 §3.2)
 
     /// «Use in Sentinel…» opens the sheet on that item when the sheet lists
-    /// it; anything else opens it on none, as from Sentinel.
+    /// it, filled in from it; anything else opens it on none, with no way
+    /// chosen yet, as from Sentinel.
     func testOpeningFromAnItemChoosesIt() throws {
         let engine = SampleEngine(locked: false, touchID: true)
+        let presets = proxyPresets()
+        let proxy = try engine.credentialProxy()
         let items = try engine.items(query: ItemQuery()).filter { $0.kind != .environment && !$0.trashed }
         XCTAssertTrue(items.contains { $0.id == stripe })
-        XCTAssertEqual(ShareDraft(opening: stripe, in: items).itemId, stripe)
-        var chosen = ShareDraft()
-        chosen.itemId = stripe
-        XCTAssertEqual(ShareDraft(opening: stripe, in: items), chosen, "only the item changes")
-        XCTAssertNil(ShareDraft(opening: "i-not-listed", in: items).itemId)
-        XCTAssertEqual(ShareDraft(opening: nil, in: items), ShareDraft())
+        let opened = ShareDraft(opening: stripe, in: items, presets: presets, proxy: proxy)
+        XCTAssertEqual(opened.itemId, stripe)
+        XCTAssertEqual(opened.how, .custom, "no preset names Stripe")
+        XCTAssertEqual(opened.profile, "stripe")
+        XCTAssertEqual(opened.upstream, "https://dashboard.stripe.com")
+        // Northflank is in Sentinel already: its preset, as it is now.
+        XCTAssertEqual(ShareDraft(opening: "i-nf", in: items, presets: presets, proxy: proxy).how, .preset("northflank"))
+        XCTAssertNil(ShareDraft(opening: "i-not-listed", in: items, presets: presets).itemId)
+        XCTAssertEqual(ShareDraft(opening: nil, in: items, presets: presets), ShareDraft())
+        XCTAssertNil(ShareDraft(opening: nil, in: items, presets: presets).how)
+    }
+
+    /// An item like the sample's, with this title, these sites and kind:
+    /// metadata only, the way the sheet reads it.
+    private func item(_ title: String, _ urls: [String] = [], kind: Kind = .apiKey, id: String = "i-x") throws -> ItemInfo {
+        var info = try SampleEngine(locked: false, touchID: true).item(id: stripe).info
+        info.id = id
+        info.title = title
+        info.urls = urls
+        info.kind = kind
+        return info
+    }
+
+    /// Omar's AWS key no longer opens on Northflank: the way comes from the
+    /// item's sites and title, a preset only when they name it, Custom
+    /// otherwise, filled in from its title and first site.
+    func testTheWayIsSuggestedFromTheItem() throws {
+        let presets = proxyPresets()
+        func way(_ title: String, _ urls: [String] = [], kind: Kind = .apiKey) throws -> ShareHow {
+            ShareDraft.suggested(for: try item(title, urls, kind: kind), presets: presets, existing: nil)
+        }
+        XCTAssertEqual(try way("AWS klav-terraform", ["https://signin.aws.amazon.com"]), .custom)
+        XCTAssertEqual(try way("Deploy token", ["https://app.northflank.com/t/team"]), .preset("northflank"))
+        XCTAssertEqual(try way("Token", ["api.github.com"]), .preset("github"))
+        XCTAssertEqual(try way("My GitHub PAT"), .preset("github"))
+        XCTAssertEqual(try way("Claude Code key"), .preset("anthropic"))
+        XCTAssertEqual(try way("Key", ["https://console.anthropic.com/settings/keys"]), .preset("anthropic"))
+        XCTAssertEqual(try way("ChatGPT"), .preset("openai"))
+        XCTAssertEqual(try way("Key", ["https://platform.openai.com"]), .preset("openai"))
+        XCTAssertEqual(try way("Maple MCP"), .preset("maple"))
+        XCTAssertEqual(try way("Key", ["https://app.maple.dev"]), .preset("maple"))
+        XCTAssertEqual(try way("Key", ["https://notgithub.com"]), .custom, "a look-alike host isn't GitHub's")
+        XCTAssertEqual(try way("OpenAI", ["https://api.github.com"]), .preset("github"), "a site's host before the title")
+        XCTAssertEqual(try way("Postgres for github", kind: .database), .custom, "a database never gets a web API's preset")
+        XCTAssertEqual(ShareDraft.suggested(for: try item("GitHub (work)"), presets: presets, existing: nil, taken: ["github"]),
+                       .custom, "another item holds the github profile")
+
+        var draft = ShareDraft()
+        draft.choose(try item("AWS klav-terraform", ["https://signin.aws.amazon.com/console"]), presets: presets, proxy: nil)
+        XCTAssertEqual(draft.how, .custom)
+        XCTAssertEqual(draft.profile, "aws-klav-terraform")
+        XCTAssertEqual(draft.upstream, "https://signin.aws.amazon.com")
+        XCTAssertEqual(draft.spec(presets: presets, kind: .apiKey)?.upstream, "https://signin.aws.amazon.com")
+        draft.choose(try item("GitHub", id: "i-gh"), presets: presets, proxy: nil)
+        XCTAssertEqual(draft.itemId, "i-gh")
+        XCTAssertEqual(draft.how, .preset("github"))
+        XCTAssertEqual(draft.profile, "", "what was typed for another item starts over")
+        XCTAssertEqual(draft.spec(presets: presets, kind: .apiKey)?.upstream, "https://api.github.com")
+    }
+
+    /// An item Sentinel holds opens with what this Mac can read of it: its
+    /// preset when the profile and host are the preset's, else its own
+    /// profile name and host with no method or path guessed (Sentinel's
+    /// row doesn't say them), and its tunnel hosts asking first. A profile
+    /// another item holds is never offered again.
+    func testAnItemInSentinelOpensAsItIsThere() throws {
+        let presets = proxyPresets()
+        var proxy = try SampleEngine(locked: false, touchID: true).credentialProxy()
+        let github = ProxyCredentialRowInfo(itemId: "i-x", title: "x", profile: "github", upstream: "https://api.github.com")
+        XCTAssertEqual(ShareDraft.suggested(for: try item("Anything"), presets: presets, existing: github), .preset("github"))
+        let enterprise = ProxyCredentialRowInfo(itemId: "i-x", title: "x", profile: "github",
+                                                upstream: "https://github.example.com")
+        XCTAssertEqual(ShareDraft.suggested(for: try item("GitHub"), presets: presets, existing: enterprise), .custom,
+                       "its own host isn't the preset's")
+
+        let tunnels = ProxyCredentialRowInfo(itemId: "i-nf2", title: "NF", profile: "nf-deploy",
+                                             upstream: "https://api.northflank.com",
+                                             tunnelHosts: [TunnelHostInfo(host: "tunnel.example.net", wildcard: false),
+                                                           TunnelHostInfo(host: "*.tunnels.example.org", wildcard: true)])
+        proxy.credentials.append(tunnels)
+        var draft = ShareDraft()
+        draft.choose(try item("NF", id: "i-nf2"), presets: presets, proxy: proxy)
+        XCTAssertEqual(draft.how, .custom)
+        XCTAssertEqual(draft.profile, "nf-deploy")
+        XCTAssertEqual(draft.upstream, "https://api.northflank.com")
+        XCTAssertEqual(draft.tunnels, .asks, "never less than asking")
+        XCTAssertEqual(draft.tunnelHostList, ["tunnel.example.net", "*.tunnels.example.org"])
+        // Its methods and paths aren't in the row: none is guessed, and
+        // «Review» waits for the person to choose them.
+        XCTAssertTrue(draft.methods(.through).isEmpty)
+        XCTAssertTrue(draft.methods(.asks).isEmpty)
+        XCTAssertEqual(draft.paths, "")
+        XCTAssertTrue(draft.rulesUnset)
+        XCTAssertEqual(draft.problem(presets: presets, kind: .apiKey), "Let at least one method go through.")
+        XCTAssertNil(draft.spec(presets: presets, kind: .apiKey))
+        XCTAssertEqual(ShareWords.replacing(tunnels, with: draft.profile, issuers: [], rulesUnset: draft.rulesUnset),
+                       "Replaces profile “nf-deploy” on Sentinel with the rules below, keeping its name and host. This Mac can’t read its methods and paths, so choose them again.")
+        draft.methods = ["GET": .through, "DELETE": .asks]
+        XCTAssertEqual(draft.problem(presets: presets, kind: .apiKey),
+                       "Write one to three paths, each starting with /, separated by commas.")
+        draft.paths = "/v1"
+        XCTAssertFalse(draft.rulesUnset)
+        XCTAssertEqual(draft.spec(presets: presets, kind: .apiKey)?.methods, ["GET"])
+        XCTAssertEqual(draft.spec(presets: presets, kind: .apiKey)?.askMethods, ["DELETE"])
+        XCTAssertEqual(draft.spec(presets: presets, kind: .apiKey)?.pathPrefixes, ["/v1"])
+        // A preset is the preset's rules whole: nothing left to choose.
+        draft.choose(try item("Anything", id: "i-x"), presets: presets, proxy: CredentialProxyInfo(
+            mode: .own, agentId: "p", agentName: "proxy-fly", pending: false, canShare: true,
+            credentials: [github], issuers: [], hosted: SampleCloud.notUsed()))
+        XCTAssertEqual(draft.how, .preset("github"))
+        XCTAssertFalse(draft.rulesUnset)
+        XCTAssertNotNil(draft.spec(presets: presets, kind: .apiKey))
+
+        // The sample's proxy holds northflank for i-nf: another Northflank
+        // item goes Custom, under a name of its own.
+        draft.choose(try item("Northflank", id: "i-nf3"), presets: presets, proxy: proxy)
+        XCTAssertEqual(draft.how, .custom)
+        XCTAssertEqual(draft.profile, "northflank-2")
+        XCTAssertEqual(ShareWords.taken("northflank", by: "i-nf3", in: proxy),
+                       "Sentinel already uses profile “northflank” for “Northflank”: give this one its own name under Custom.")
+        XCTAssertNil(ShareWords.taken("northflank", by: "i-nf", in: proxy), "its own profile")
+        XCTAssertNil(ShareWords.taken("northflank-2", by: "i-nf3", in: proxy))
+    }
+
+    func testProfileNamesAndHostsComeFromTheItem() {
+        XCTAssertEqual(ShareDraft.slug("AWS klav-terraform"), "aws-klav-terraform")
+        XCTAssertEqual(ShareDraft.slug("Postgres (staging)"), "postgres-staging")
+        XCTAssertEqual(ShareDraft.slug("Café  API!!"), "cafe-api")
+        XCTAssertEqual(ShareDraft.slug("9lives — prod"), "lives-prod", "a name starts with a letter")
+        XCTAssertEqual(ShareDraft.slug("日本"), "")
+        let long = ShareDraft.slug(String(repeating: "abc ", count: 20))
+        XCTAssertLessThanOrEqual(long.count, ShareDraft.maxProfile)
+        XCTAssertTrue(ShareDraft.validProfile(long))
+        XCTAssertEqual(ShareDraft.upstream(from: ["https://dashboard.stripe.com/apikeys"]), "https://dashboard.stripe.com")
+        XCTAssertEqual(ShareDraft.upstream(from: ["api.example.com:8443/v1"]), "https://api.example.com:8443")
+        XCTAssertEqual(ShareDraft.upstream(from: []), "https://")
+        XCTAssertEqual(ShareDraft.unique("github", taken: ["github"]), "github-2")
+        XCTAssertEqual(ShareDraft.unique("github", taken: ["github", "github-2"]), "github-3")
+        XCTAssertEqual(ShareDraft.unique("stripe", taken: ["github"]), "stripe")
+        XCTAssertEqual(ShareDraft.ordered(proxyPresets()).map(\.name), ["northflank", "github", "openai", "anthropic", "maple"])
+    }
+
+    /// The chosen preset in one line, from its own spec, and what replacing
+    /// a profile Sentinel holds does, named before the review.
+    func testTheSheetSaysTheWayInOneLine() {
+        let presets = proxyPresets()
+        func spec(_ name: String) -> ProxyGrantSpecInput { presets.first { $0.name == name }!.spec }
+        XCTAssertEqual(ShareWords.presetSummary(spec("northflank")),
+                       "api.northflank.com · Bearer token · Allows GET, POST, PATCH · Asks before DELETE")
+        XCTAssertEqual(ShareWords.presetSummary(spec("anthropic")), "api.anthropic.com/v1 · x-api-key header · Allows POST")
+        XCTAssertEqual(ShareWords.presetSummary(spec("maple")), "api.maple.dev/mcp · Bearer token · Allows POST, GET, DELETE")
+        XCTAssertNotNil(ShareWords.presetHint("openai"))
+        XCTAssertNil(ShareWords.presetHint("northflank"))
+
+        let held = ProxyCredentialRowInfo(itemId: "i-x", title: "x", profile: "github", upstream: "https://api.github.com")
+        XCTAssertEqual(ShareWords.inSentinel(held), "In Sentinel · github")
+        XCTAssertEqual(ShareWords.replacing(held, with: "github", issuers: ["t3code"]),
+                       "Replaces profile “github” on Sentinel with the rules below, keeping its name and host.")
+        XCTAssertEqual(ShareWords.replacing(held, with: "gh", issuers: []),
+                       "Replaces profile “github” on Sentinel with “gh”: whatever calls “github” stops working.")
+        XCTAssertEqual(ShareWords.replacing(held, with: "gh", issuers: ["t3code", "ci"]),
+                       "Replaces profile “github” on Sentinel with “gh”: whatever calls “github” stops working. Issuers that use “github” now: t3code and ci. Those checked under Sandboxes get “gh” instead.")
+        XCTAssertEqual(ShareWords.replacing(held, with: "", issuers: []), "Replaces how Sentinel currently uses this item.")
+        XCTAssertEqual(ShareWords.replacing(held, with: "gh", issuers: [], rulesUnset: true),
+                       "Replaces profile “github” on Sentinel with “gh”: whatever calls “github” stops working. This Mac can’t read its methods and paths, so choose them again.")
+    }
+
+    /// A title names a preset only with whole words, and a common word
+    /// only in a phrase; two presets named are none, and so are two sites.
+    func testTitlesNameAPresetWithWholeWordsAndOnlyOne() throws {
+        let presets = proxyPresets()
+        func way(_ title: String, _ urls: [String] = []) throws -> ShareHow {
+            ShareDraft.suggested(for: try item(title, urls), presets: presets, existing: nil)
+        }
+        XCTAssertEqual(try way("OpenAI key for Claude Code"), .custom, "two presets named: neither")
+        XCTAssertEqual(try way("Maple Street Bank API"), .custom, "«maple» alone is a word, not Maple's MCP server")
+        XCTAssertEqual(try way("Maple MCP"), .preset("maple"))
+        XCTAssertEqual(try way("maple.dev key"), .preset("maple"))
+        XCTAssertEqual(try way("githubber notes"), .custom, "a whole word, not a piece of one")
+        XCTAssertEqual(try way("Claude Code key"), .preset("anthropic"))
+        XCTAssertEqual(try way("openai-prod"), .preset("openai"))
+        XCTAssertEqual(try way("GitHub — CI token"), .preset("github"))
+        XCTAssertEqual(try way("Key", ["https://github.com", "https://platform.openai.com"]), .custom, "two sites, two presets")
+        XCTAssertEqual(try way("OpenAI", ["https://api.github.com"]), .preset("github"), "one site's preset before the title")
+        XCTAssertEqual(ShareDraft.words("OpenAI-key for Claude_Code (prod)"), ["openai", "key", "for", "claude", "code", "prod"])
+        XCTAssertTrue(ShareDraft.has(["maple", "mcp"], in: ["the", "maple", "mcp", "key"]))
+        XCTAssertFalse(ShareDraft.has(["maple", "mcp"], in: ["maple", "key", "mcp"]))
+        XCTAssertFalse(ShareDraft.has(["maple", "mcp"], in: ["maple"]))
     }
 
     /// An item's «Sentinel» row: allowed with its profile and host, «Use in
@@ -600,7 +790,15 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(say("Manage issuers…"), "Gestionar emisores…")
         XCTAssertEqual(say("Gets it now"), "Lo recibe ahora")
         XCTAssertEqual(say("Already has it"), "Ya lo tiene")
-        XCTAssertEqual(say("%lld / 6 profiles"), "%lld / 6 perfiles")
+        XCTAssertEqual(say("%lld of 6 max"), "%lld de 6 máx.")
+        XCTAssertEqual(say("Choose how Sentinel uses it."), "Elige cómo lo usa Sentinel.")
+        XCTAssertEqual(say("Advanced"), "Avanzado")
+        XCTAssertEqual(say("In Sentinel · %@"), "En Sentinel · %@")
+        XCTAssertEqual(say("Allows %@"), "Permite %@")
+        XCTAssertEqual(say("Asks before %@"), "Pregunta antes de %@")
+        XCTAssertEqual(say("Not listed?"), "¿No aparece?")
+        XCTAssertEqual(say("This Mac can’t read its methods and paths, so choose them again."),
+                       "Este Mac no puede leer sus métodos y rutas, así que elígelos otra vez.")
         XCTAssertEqual(say("Finish its setup from the agent’s page first."),
                        "Termina primero su configuración desde la página del agente.")
         XCTAssertEqual(say("No sandbox issuer can use it yet. You can allow it later from its row in Sentinel."),

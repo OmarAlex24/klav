@@ -87,6 +87,9 @@ struct TopologyMapView: View {
     /// The first reads haven't settled: «Reading…» on an empty canvas, so
     /// the map draws once instead of filling in node by node.
     var loading = false
+    /// A group of sandboxes' chevron: the pane shows each of them, or folds
+    /// them back.
+    var toggle: ((TopologyNode) -> Void)? = nil
 
     @State private var query = ""
     /// The node whose trust boundary the inspector shows.
@@ -121,6 +124,10 @@ struct TopologyMapView: View {
                         .scaleEffect(zoom, anchor: .topLeading)
                         .frame(width: content.width, height: content.height, alignment: .topLeading)
                 }
+                // It opens on the vault's corner, and a map that fits has no
+                // scroll bars to take room from it and cut its edges.
+                .defaultScrollAnchor(.topLeading)
+                .scrollIndicators(content == geo.size ? .never : .automatic)
                 // Below the nodes, which sit at the top when there are few.
                 .overlay(alignment: .bottom) {
                     if !loading, let guide = graph.guide { GuideCard(guide: guide).padding(.horizontal, 24).padding(.bottom, 24) }
@@ -138,6 +145,7 @@ struct TopologyMapView: View {
                 Rule()
                 TrustBar(node: selected, summary: summary,
                          open: selected.opens == nil ? nil : { open(selected) },
+                         toggle: toggleAction(selected),
                          close: { selectedId = nil })
                     .transition(.opacity)
             }
@@ -252,10 +260,20 @@ struct TopologyMapView: View {
                         ShareButton(node: node, action: share)
                             .position(x: frame.maxX, y: frame.midY)
                     }
+                    if node.expandable, let toggle {
+                        ExpandButton(node: node) { toggle(node) }
+                            .position(x: frame.maxX, y: frame.midY)
+                    }
                 }
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    /// «Show each» or «Group them» in the trust bar, for a group only.
+    private func toggleAction(_ node: TopologyNode) -> (() -> Void)? {
+        guard node.expandable, let toggle else { return nil }
+        return { toggle(node) }
     }
 
     private func select(_ node: TopologyNode) {
@@ -395,7 +413,7 @@ private struct NodeView: View {
                             Image(systemName: "lock.icloud")
                                 .font(.system(size: 13, weight: .regular))
                         } else {
-                            IconView(icon: node.kind.icon, size: 14)
+                            IconView(icon: node.provider?.icon ?? node.kind.icon, size: 14)
                         }
                     }
                     .foregroundStyle(Palette.tinta)
@@ -420,7 +438,7 @@ private struct NodeView: View {
                 Spacer(minLength: 0)
             }
             .padding(.leading, 9)
-            .padding(.trailing, node.shares ? 14 : 7)
+            .padding(.trailing, node.shares || node.expandable ? 14 : 7)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(hovering ? Palette.niebla : Palette.papel)
             .overlay(Rectangle().strokeBorder(border, lineWidth: 1))
@@ -429,9 +447,11 @@ private struct NodeView: View {
         .buttonStyle(.plain)
         .highPriorityGesture(TapGesture(count: 2).onEnded { open() })
         .onHover { hovering = $0 }
-        .help(Text(verbatim: [node.title, node.detail, node.note].compactMap { $0 }.joined(separator: " · ")))
+        // The whole title and, for a provider, that it is the issuer's
+        // word (T136): what the card's short lines leave out.
+        .help(Text(verbatim: node.described.joined(separator: " · ")))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [node.title, node.detail, node.note, node.status.word].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: (node.described + [node.status.word]).joined(separator: ", ")))
         .accessibilityValue(links.isEmpty ? Text(verbatim: "")
                             : Text(verbatim: String(localized: "Linked to \(ListFormatter.localizedString(byJoining: links))")))
         .accessibilityAddTraits(.isButton)
@@ -457,6 +477,8 @@ private struct TrustBar: View {
     let node: TopologyNode
     let summary: String
     let open: (() -> Void)?
+    /// A group of sandboxes: «Show each» or «Group them».
+    var toggle: (() -> Void)?
     let close: () -> Void
 
     var body: some View {
@@ -465,7 +487,7 @@ private struct TrustBar: View {
                 if node.kind == .syncServer {
                     Image(systemName: "lock.icloud").font(.system(size: 13, weight: .regular))
                 } else {
-                    IconView(icon: node.kind.icon, size: 14)
+                    IconView(icon: node.provider?.icon ?? node.kind.icon, size: 14)
                 }
             }
             .foregroundStyle(node.status == .attention ? Palette.rojo : Palette.cobalto)
@@ -483,6 +505,9 @@ private struct TrustBar: View {
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
+            if let toggle {
+                SmallAction(title: node.expanded ? "Group them" : "Show each", action: toggle).fixedSize()
+            }
             if let open {
                 SmallAction(title: "Open", label: String(localized: "Open \(node.title)"), action: open).fixedSize()
             }
@@ -536,6 +561,31 @@ private struct ShareButton: View {
         .onHover { hovering = $0 }
         .help(Text("Allow credential…"))
         .accessibilityLabel(Text(verbatim: String(localized: "Allow a credential in \(node.title)")))
+    }
+}
+
+/// The chevron on a group of sandboxes: right while folded, down while
+/// each of them shows.
+private struct ExpandButton: View {
+    let node: TopologyNode
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            IconView(icon: .back, size: 11)
+                .rotationEffect(.degrees(node.expanded ? -90 : 180))
+                .foregroundStyle(Palette.tinta)
+                .frame(width: 22, height: 22)
+                .background(hovering ? Palette.niebla : Palette.papel)
+                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(Text(node.expanded ? "Group them" : "Show each"))
+        .accessibilityLabel(Text(node.expanded ? "Group them" : "Show each"))
+        .accessibilityValue(Text(verbatim: node.fullTitle ?? node.title))
     }
 }
 

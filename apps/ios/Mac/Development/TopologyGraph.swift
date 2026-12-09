@@ -108,9 +108,25 @@ struct TopologyNode: Identifiable, Equatable {
     /// What the inspector says this layer holds and never sees. Kept out
     /// of `shownText`, so the search never matches this boilerplate.
     var trustSummary: String? = nil
+    /// The provider a sandbox's label names (Boat, InstaBox): its icon.
+    /// The issuer's word, as the label is (T136).
+    var provider: SandboxProvider? = nil
+    /// A group of one issuer's sandboxes: its chevron shows each one, or
+    /// folds them back (`expanded`).
+    var expandable = false
+    var expanded = false
+    /// The whole title, where the card shows a short one («3 InstaBox
+    /// sandboxes» for «3 InstaBox»): the tooltip and VoiceOver say it.
+    var fullTitle: String? = nil
 
     /// The text on the node, the only text search looks at.
     var shownText: String { [title, detail, note].compactMap { $0 }.joined(separator: " ") }
+
+    /// What the tooltip and VoiceOver say: the whole title, the provider
+    /// as the issuer's word (T136), then the node's two lines.
+    var described: [String] {
+        [fullTitle ?? title, provider.map(SandboxWords.provider), detail, note].compactMap { $0 }
+    }
 }
 
 struct TopologyEdge: Identifiable, Equatable {
@@ -155,6 +171,9 @@ struct TopologyInput {
     /// Every read the overview waits for has answered (or failed): until
     /// then it never says that nothing is connected.
     var settled = true
+    /// The sandbox groups the person opened on the map, by node ID: each
+    /// of their sandboxes gets its own node.
+    var expanded: Set<String> = []
 }
 
 struct TopologyGraph: Equatable {
@@ -679,6 +698,76 @@ enum TopologyBuilder {
 
     // MARK: Development › Sandboxes
 
+    /// The live sandboxes of one issuer, on one proxy, whose labels name
+    /// one provider (or none).
+    struct SandboxGroup {
+        let id: String
+        let issuerId: String
+        let provider: SandboxProvider?
+        var members: [SandboxInfo]
+
+        /// Every profile its sandboxes may use, in the order first seen.
+        var profiles: [String] {
+            var out: [String] = []
+            for s in members {
+                for profile in s.profiles where !out.contains(profile) { out.append(profile) }
+            }
+            return out
+        }
+    }
+
+    /// What the inspector says of a group: fixed text, and the provider is
+    /// the issuer's word (T136).
+    static let groupTrust = String(localized: "Grouped by how their labels start, which their issuer writes, so the provider is the issuer’s word. They get one-time credentials for their issuer’s profiles, never your vault.")
+
+    /// A group as one node: how many and of which provider, how many are
+    /// in use, and the profiles they may use. Its chevron opens it. The
+    /// card's lines are short enough for its narrowest width (176 pt): the
+    /// column says «Sandboxes», and the whole title is `fullTitle`.
+    static func groupNode(_ group: SandboxGroup, board: SandboxBoard, expanded: Bool) -> TopologyNode {
+        let statuses = group.members.map { status($0, board: board) }
+        let count = Int64(group.members.count)
+        let inUse = Int64(statuses.filter { $0 == .active }.count)
+        let title: String, fullTitle: String
+        switch group.provider {
+        case .boat?:
+            title = String(localized: "\(count) Boat")
+            fullTitle = String(localized: "\(count) Boat sandboxes")
+        case .instabox?:
+            title = String(localized: "\(count) InstaBox")
+            fullTitle = String(localized: "\(count) InstaBox sandboxes")
+        case nil:
+            title = String(localized: "\(count) sandboxes")
+            fullTitle = title
+        }
+        let detail: String
+        if board.paused {
+            detail = String(localized: "Paused")
+        } else if inUse == count {
+            detail = String(localized: "All in use")
+        } else if inUse == 0 {
+            detail = String(localized: "On standby")
+        } else {
+            detail = String(localized: "\(inUse) of \(count) in use")
+        }
+        let names = group.profiles.map { AgentText.line($0, max: 24) }
+        var node = TopologyNode(id: group.id, column: 3, kind: .sandboxes, title: title, detail: detail,
+                                note: names.isEmpty ? nil : AgentText.line(names.joined(separator: ", "), max: 48),
+                                status: strongest(statuses), opens: .sandboxes, trustSummary: groupTrust,
+                                provider: group.provider)
+        node.expandable = true
+        node.expanded = expanded
+        node.fullTitle = fullTitle
+        return node
+    }
+
+    /// A lone sandbox's inspector: the provider as the issuer's word
+    /// (T136), then what a sandbox holds and never sees.
+    static func sandboxTrust(_ provider: SandboxProvider?) -> String? {
+        guard let provider else { return nil }
+        return [SandboxWords.provider(provider), TopologyKind.sandbox.trustSummary].compactMap { $0 }.joined(separator: ". ")
+    }
+
     static func sandboxes(_ input: TopologyInput) -> TopologyGraph {
         var nodes = [vault(input)]
         var edges: [TopologyEdge] = []
@@ -746,16 +835,22 @@ enum TopologyBuilder {
         }
 
         var sandboxCount = 0
+        // An issuer's way to an upstream that runs through a node in the
+        // sandboxes' column («issuer|profile»): it never also gets a direct
+        // wire across that column.
+        var routed: Set<String> = []
         if let board = input.board {
             let shown = shownSandboxes(board)
             sandboxCount = board.live.count
-            let drawn = shown.prefix(cap)
-            for s in drawn {
+
+            // Each sandbox's issuer, per proxy: the same issuer may start
+            // sandboxes on both (Q5).
+            var issuerOf: [String: String] = [:]
+            for s in shown {
                 let proxyId = servingNode(s, p, input, column: 1, nodes: &nodes, edges: &edges)
                 let status = status(s, board: board)
-                // The issuer, per proxy: the same issuer may start sandboxes
-                // on both (Q5).
                 let issuerId = "issuer.\(proxyId).\(s.issuerId)"
+                issuerOf[s.sandboxId] = issuerId
                 if let index = nodes.firstIndex(where: { $0.id == issuerId }) {
                     nodes[index].status = strongest([nodes[index].status, calm(status)])
                 } else {
@@ -771,19 +866,94 @@ enum TopologyBuilder {
                 for profile in s.profiles where !(issuerProfiles[issuerId] ?? []).contains(profile) {
                     issuerProfiles[issuerId, default: []].append(profile)
                 }
+            }
 
+            // One sandbox, one node, with a wire to each upstream it may use.
+            func draw(_ s: SandboxInfo) {
+                let issuerId = issuerOf[s.sandboxId] ?? ""
+                let status = status(s, board: board)
                 let node = TopologyNode(id: "sandbox.\(s.sandboxId)", column: 3, kind: .sandbox,
                                         title: AgentText.line(s.label, max: 32), detail: sandboxDetail(s, board: board),
-                                        note: profiles(s), status: status, opens: .sandboxes)
+                                        note: profiles(s), status: status, opens: .sandboxes,
+                                        trustSummary: sandboxTrust(SandboxProvider.infer(label: s.label)),
+                                        provider: SandboxProvider.infer(label: s.label))
                 nodes.append(node)
                 edges.append(TopologyEdge(from: issuerId, to: node.id, label: nil, status: status))
                 for profile in s.profiles {
                     let id = upsertUpstream(profile, status: calm(status))
                     edges.append(TopologyEdge(from: node.id, to: id, label: nil, status: calm(status)))
+                    // A theft signal ended: it never stands in for the
+                    // issuer's live (standby) way to that API.
+                    if !SandboxBoard.isTheft(s) { routed.insert(issuerId + "|" + profile) }
                 }
             }
-            if shown.count > drawn.count {
-                nodes.append(more(id: "more.sandboxes", column: 3, count: shown.count - drawn.count, opens: .sandboxes))
+
+            // The live ones by issuer and provider, in the list's order.
+            var groups: [SandboxGroup] = []
+            for s in shown where !SandboxBoard.isTheft(s) {
+                let issuerId = issuerOf[s.sandboxId] ?? ""
+                let provider = SandboxProvider.infer(label: s.label)
+                let id = "sandboxes.\(issuerId).\(provider?.rawValue ?? "other")"
+                if let index = groups.firstIndex(where: { $0.id == id }) {
+                    groups[index].members.append(s)
+                } else {
+                    groups.append(SandboxGroup(id: id, issuerId: issuerId, provider: provider, members: [s]))
+                }
+            }
+
+            // Theft signals each on its own node, in red, whatever the cap:
+            // never folded into a group nor into «N more».
+            let thefts = shown.filter(SandboxBoard.isTheft)
+            for s in thefts { draw(s) }
+            // Every group (or lone sandbox) the cap has room for, before
+            // any opened group's sandboxes: opening one never hides another.
+            var room = cap - thefts.count, hidden = 0
+            let listed = groups.prefix(max(room, 0))
+            room -= listed.count
+            for group in groups.dropFirst(listed.count) { hidden += group.members.count }
+            // The room left goes to the opened groups: one sandbox each
+            // first, in order, then the rest in order. One that gets none
+            // stays folded, and another opens only while there is room for
+            // its first sandbox: «Show each» never shows nothing.
+            let opened = listed.filter { $0.members.count > 1 && input.expanded.contains($0.id) }
+            let granted = opened.prefix(max(room, 0))
+            let canOpenMore = opened.count < room
+            var slots: [String: Int] = [:]
+            for group in granted { slots[group.id] = 1 }
+            room -= granted.count
+            for group in granted where room > 0 {
+                let more = min(room, group.members.count - 1)
+                slots[group.id, default: 1] += more
+                room -= more
+            }
+            // One sandbox keeps its node; two or more of one issuer and
+            // provider share one, which the person can open on the map.
+            for group in listed {
+                guard group.members.count > 1 else {
+                    draw(group.members[0])
+                    continue
+                }
+                let shownHere = slots[group.id] ?? 0
+                var node = groupNode(group, board: board, expanded: shownHere > 0)
+                node.expandable = shownHere > 0 || canOpenMore
+                nodes.append(node)
+                edges.append(TopologyEdge(from: group.issuerId, to: node.id, label: nil, status: node.status))
+                // Opened, its first sandboxes under it; the group's own
+                // wires carry the ones left folded.
+                var folded = group
+                if shownHere > 0 {
+                    group.members.prefix(shownHere).forEach(draw)
+                    folded.members = Array(group.members.dropFirst(shownHere))
+                    hidden += folded.members.count
+                }
+                for profile in folded.profiles {
+                    let id = upsertUpstream(profile, status: calm(node.status))
+                    edges.append(TopologyEdge(from: node.id, to: id, label: nil, status: calm(node.status)))
+                    routed.insert(group.issuerId + "|" + profile)
+                }
+            }
+            if hidden > 0 {
+                nodes.append(more(id: "more.sandboxes", column: 3, count: hidden, opens: .sandboxes))
             }
             if shown.isEmpty, let account = accountProxy {
                 let node = TopologyNode(id: "sandboxes.none", column: 3, kind: .sandboxes,
@@ -811,7 +981,11 @@ enum TopologyBuilder {
                 if allowed.isEmpty {
                     link(accountProxy, upstreamId, status: .standby)
                 } else {
-                    for issuerId in allowed { link(issuerId, upstreamId, status: .standby) }
+                    // Through the issuer's sandboxes where it has some on
+                    // the map for it; straight only while none uses it.
+                    for issuerId in allowed where !routed.contains(issuerId + "|" + profile) {
+                        link(issuerId, upstreamId, status: .standby)
+                    }
                 }
             }
         }
@@ -952,11 +1126,17 @@ struct TopologyLayout: Equatable {
 
     /// Below this the text gets too small: the map scrolls instead.
     static let minimumZoom: CGFloat = 0.6
+    /// Room the automatic zoom leaves free on each side of the view, past
+    /// the map's own margin: a scroll bar or a rounding never cuts the
+    /// vault's column nor the last row.
+    static let fitSlack: CGFloat = 12
 
     /// The zoom that shows the whole map, its width and its height, in a
-    /// view of `width` × `height`: never above 1 nor below `minimumZoom`.
+    /// view of `width` × `height` less `fitSlack` around: never above 1 nor
+    /// below `minimumZoom`.
     func autoZoom(width: CGFloat, height: CGFloat) -> CGFloat {
-        min(1, max(Self.minimumZoom, min(width / size.width, height / size.height)))
+        let room = CGSize(width: max(width - 2 * Self.fitSlack, 1), height: max(height - 2 * Self.fitSlack, 1))
+        return min(1, max(Self.minimumZoom, min(room.width / size.width, room.height / size.height)))
     }
 
     /// `height`: how tall the visible part is. Short columns are centered

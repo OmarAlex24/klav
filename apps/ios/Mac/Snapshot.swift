@@ -88,12 +88,16 @@ import AppKit
 ///                                 sandboxes' list (without it, every state and
 ///                                 a theft signal); integrity: every read fails
 ///                                 its security checks; unregistered: every
-///                                 state and a revocation the log didn't show
+///                                 state and a revocation the log didn't show;
+///                                 providers: 11 Boat and 3 InstaBox sandboxes
+///                                 of one issuer and a theft signal (the map
+///                                 groups them)
 ///   -KlavSheet revokeAllSandboxes «Revoke all» in Sentinel › Sandboxes
 ///   -KlavSheet shareCredential    «Allow credential…» there, with an item chosen
 ///   -KlavSheet revokeCredential   «Revoke…» on Sentinel › Credentials' first
 ///                                 credential (or `-KlavItem`'s)
-///   -KlavSheet reviewShare        its review, for that item and Northflank
+///   -KlavSheet reviewShare        its review, for that item and the way Klav
+///                                 suggests for it
 ///   -KlavShareCustom YES          with either, «Custom» filled in instead
 ///   -KlavShareTunnels YES         with either, WebSocket tunnels on with an
 ///                                 exact host and a wildcard (ADR 0052)

@@ -193,14 +193,16 @@ struct SentinelCredentialsPane: View {
 
 /// Sentinel › Setup (ADR 0055 §3.2): what is set up once or rarely, in
 /// its steps. 1, where Sentinel runs: the account's proxy with its
-/// heartbeat, Klav Cloud Sentinel's row and the proxy on this Mac; while
-/// there is none, the choice between Klav Cloud Sentinel and a self-hosted
-/// klav-proxy. 2, the sandbox issuers, always the person's own, with the
-/// profiles each may use. 3, once there is a Sentinel, the private bridges
-/// (ADR 0058 §5.1): this Mac's local services and every bridge of the
-/// account. The agent's setup prompt until 1 and 2 are done.
-/// What Sentinel holds is in Credentials. Names and hosts only, never a
-/// value.
+/// heartbeat, Klav Cloud Sentinel's row and the proxy on this Mac (folded
+/// behind «Run a local proxy on this Mac…» while the account uses Klav
+/// Cloud Sentinel and none is set up here); while there is none, the
+/// choice between Klav Cloud Sentinel and a self-hosted klav-proxy. 2, the
+/// sandbox issuers, always the person's own, with the profiles each may
+/// use. 3, once there is a Sentinel, the private bridges (ADR 0058 §5.1):
+/// this Mac's local services and every bridge of the account. The
+/// onboarding paragraphs and the agent's setup prompt only until 1 and 2
+/// are done. What Sentinel holds is in Credentials. Names and hosts only,
+/// never a value.
 struct ProxiesPane: View {
     @EnvironmentObject private var model: MacModel
 
@@ -213,10 +215,12 @@ struct ProxiesPane: View {
                 PaneHeader(title: "Setup")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: SentinelWords.note)
-                            .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.bottom, 20)
+                        if model.sentinelSetupUnfinished {
+                            Text(verbatim: SentinelWords.note)
+                                .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.bottom, 20)
+                        }
                         if let integrity = model.sandboxIntegrity {
                             // Sandboxes has the whole block, with «Read again».
                             Notice(text: integrity.text).padding(.bottom, 16)
@@ -234,7 +238,11 @@ struct ProxiesPane: View {
                             SentinelChoice()
                         } else {
                             CloudProxyRow()
-                            LocalProxyRow().padding(.top, 20)
+                            if model.localProxyBoard.cloudWithoutLocal {
+                                LocalProxyDisclosure().padding(.top, 20)
+                            } else {
+                                LocalProxyRow().padding(.top, 20)
+                            }
                         }
                         IssuersBlock()
                         if !model.sentinelNotSetUp {
@@ -381,6 +389,31 @@ private struct SentinelChoice: View {
     }
 }
 
+/// The proxy on this Mac while the account uses Klav Cloud Sentinel and
+/// none is set up here: its setup folded behind «Run a local proxy on this
+/// Mac…», for local agents that call through one (ADR 0051 Q5 (a)).
+private struct LocalProxyDisclosure: View {
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 8) {
+                    IconView(icon: .back, size: 10)
+                        .rotationEffect(.degrees(open ? -90 : 180))
+                        .foregroundStyle(Palette.gris)
+                    Text("Run a local proxy on this Mac…")
+                        .font(.ui(12.5)).foregroundStyle(Palette.tinta)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? Text("Shown") : Text("Hidden"))
+            if open { LocalProxyRow() }
+        }
+    }
+}
+
 /// What step 1 offers for Klav Cloud Sentinel while the account has no
 /// Sentinel, apart for the tests.
 enum CloudOffer: Equatable {
@@ -408,8 +441,8 @@ enum CloudOffer: Equatable {
 }
 
 /// Step 2, the sandbox issuers of the account's proxy (ADR 0036 §4): what
-/// one is, always, and each with the profiles its sandboxes may use and
-/// its limits, or that there is none yet. Its page changes them («Manage
+/// one is, until the setup is done, and each with the profiles its
+/// sandboxes may use and its limits, or that there is none yet. Its page changes them («Manage
 /// sandbox profiles…»), with the exact change before signing.
 private struct IssuersBlock: View {
     @EnvironmentObject private var model: MacModel
@@ -417,9 +450,12 @@ private struct IssuersBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel("2. Sandbox issuers")
-            Text(verbatim: SentinelWords.issuersNote)
-                .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                .fixedSize(horizontal: false, vertical: true)
+            // What an issuer is, only until the account has one.
+            if model.sentinelSetupUnfinished {
+                Text(verbatim: SentinelWords.issuersNote)
+                    .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let issuers = model.credentialProxy?.issuers, !issuers.isEmpty {
                 FieldBlock {
                     ForEach(Array(issuers.enumerated()), id: \.element.agentId) { index, row in

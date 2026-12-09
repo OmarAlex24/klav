@@ -12,6 +12,8 @@ struct SandboxesPane: View {
     @State private var showEnded = false
     /// «List» or «Map» (docs/macos.md §13); the list by default.
     @AppStorage("KlavSandboxesView") private var mode: PaneMode = .list
+    /// The map's groups of sandboxes the person opened, by node ID.
+    @State private var expandedGroups: Set<String> = []
 
     var body: some View {
         // Ages grow while the pane is open, without reading again.
@@ -107,11 +109,12 @@ struct SandboxesPane: View {
             if board == nil, model.sandboxProblem == nil, model.sandboxIntegrity == nil {
                 ProgressView().controlSize(.small).padding(.top, 40).frame(maxWidth: .infinity)
             } else {
-                TopologyMapView(graph: TopologyBuilder.graph(.sandboxes, model.topologyInput(mcp: nil)),
+                TopologyMapView(graph: TopologyBuilder.graph(.sandboxes, model.topologyInput(mcp: nil, expanded: expandedGroups)),
                                 open: { node in
                                     if node.opens == .sandboxes { mode = .list } else { model.openTopologyNode(node) }
                                 },
-                                share: { model.allowInSentinel() })
+                                share: { model.allowInSentinel() },
+                                toggle: { node in expandedGroups.formSymmetricDifference([node.id]) })
             }
         }
         .padding(.horizontal, 24)
@@ -497,20 +500,48 @@ private struct PausedLine: View {
 // MARK: - Rows
 
 /// The label in quotes, marked as the issuer's (T136), with the start of
-/// the sandbox's ID.
+/// the sandbox's ID. The provider its start names goes first, inside what
+/// the marker covers: it is the issuer's word too. Only the label gives way
+/// when the row is narrow, never the marker.
 private struct SandboxLabel: View {
     let sandbox: SandboxInfo
     var color: Color = Palette.tinta
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let provider = SandboxProvider.infer(label: sandbox.label) {
+                ProviderBadge(provider: provider)
+            }
             Text(verbatim: SandboxWords.quoted(sandbox.label))
                 .font(.ui(14, .medium)).foregroundStyle(color)
-                .lineLimit(1)
+                .lineLimit(1).truncationMode(.tail)
             Text("according to the issuer").font(.ui(12)).foregroundStyle(Palette.gris)
+                .fixedSize()
             Text(verbatim: SandboxWords.idPrefix(sandbox.sandboxId))
                 .font(.mono(11)).foregroundStyle(Palette.gris)
+                .fixedSize()
         }
+    }
+}
+
+/// The provider a sandbox's label names: its line icon and name, small and
+/// grey, said as the issuer's word (T136).
+struct ProviderBadge: View {
+    let provider: SandboxProvider
+
+    var body: some View {
+        HStack(spacing: 4) {
+            IconView(icon: provider.icon, size: 12)
+            Text(verbatim: provider.name).font(.ui(11, .medium))
+        }
+        .foregroundStyle(Palette.gris)
+        .padding(.horizontal, 5)
+        .frame(height: 18)
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .fixedSize()
+        .help(Text(verbatim: SandboxWords.provider(provider)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: SandboxWords.provider(provider)))
     }
 }
 
@@ -539,57 +570,62 @@ private struct SandboxRow: View {
     let board: SandboxBoard
     @State private var busy = false
 
+    /// Two lines: the label with its state and «Revoke», then its profiles,
+    /// issuer and expiry. What it was given by hand, its connection and a
+    /// note only when there is one.
     var body: some View {
         let (state, note, tone) = SandboxWords.state(sandbox, paused: board.paused, now: board.now)
         let live = SandboxBoard.isLive(sandbox)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    SandboxLabel(sandbox: sandbox)
-                    Text(verbatim: SandboxWords.profiles(sandbox))
-                        .font(.ui(12.5)).foregroundStyle(Palette.tinta)
-                    if let attached = SandboxWords.attached(sandbox) {
-                        Text(verbatim: attached)
-                            .font(.ui(12.5)).foregroundStyle(Palette.cobalto)
-                    }
-                    HStack(spacing: 6) {
-                        IssuerLink(sandbox: sandbox)
-                        if live {
-                            Text(verbatim: "·").font(.ui(12)).foregroundStyle(Palette.gris)
-                            Text(verbatim: SandboxWords.expiry(sandbox, now: board.now))
-                                .font(.ui(12)).foregroundStyle(Palette.gris)
-                        }
-                    }
-                    if live, !board.paused, let now = model.localProxyBoard.connected(sandbox.sandboxId) {
-                        // The proxy on this Mac says it now (E3.5).
-                        Text(verbatim: LocalProxyWords.connection(now))
-                            .font(.ui(12)).foregroundStyle(now ? Palette.cobalto : Palette.gris)
-                    } else if let connection = SandboxWords.connection(sandbox, proxy: board.proxy,
-                                                                        paused: board.paused, now: board.now,
-                                                                        readMs: board.readMs, stale: board.stale) {
-                        Text(verbatim: connection).font(.ui(12)).foregroundStyle(Palette.gris)
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                SandboxLabel(sandbox: sandbox)
+                Spacer(minLength: 8)
+                if live && board.paused {
+                    Text("Paused")
+                        .font(.ui(11, .medium)).foregroundStyle(Palette.cobalto)
+                        .padding(.horizontal, 6).frame(height: 20)
+                        .overlay(Rectangle().strokeBorder(Palette.cobalto, lineWidth: 1))
+                        .fixedSize()
                 }
-                Spacer(minLength: 12)
-                VStack(alignment: .trailing, spacing: 8) {
-                    if live && board.paused {
-                        Text("Paused")
-                            .font(.ui(11, .medium)).foregroundStyle(Palette.cobalto)
-                            .padding(.horizontal, 6).frame(height: 20)
-                            .overlay(Rectangle().strokeBorder(Palette.cobalto, lineWidth: 1))
+                Text(verbatim: state)
+                    .font(.ui(12, .medium))
+                    .foregroundStyle(tone == .agent ? Palette.cobalto : tone == .alert ? Palette.rojo : Palette.gris)
+                    .fixedSize()
+                if SandboxBoard.revocable(sandbox) {
+                    SmallAction(title: busy ? "Revoking…" : "Revoke",
+                                label: String(localized: "Revoke \(SandboxWords.quoted(sandbox.label))")) {
+                        Task { await revoke() }
                     }
-                    Text(verbatim: state)
-                        .font(.ui(12, .medium))
-                        .foregroundStyle(tone == .agent ? Palette.cobalto : tone == .alert ? Palette.rojo : Palette.gris)
-                    if SandboxBoard.revocable(sandbox) {
-                        SmallAction(title: busy ? "Revoking…" : "Revoke",
-                                    label: String(localized: "Revoke \(SandboxWords.quoted(sandbox.label))")) {
-                            Task { await revoke() }
-                        }
-                        .disabled(busy)
-                    }
+                    .disabled(busy)
+                    .fixedSize()
                 }
-                .fixedSize()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: SandboxWords.profiles(sandbox))
+                    .font(.ui(12.5)).foregroundStyle(Palette.tinta)
+                    .lineLimit(1).truncationMode(.tail)
+                Text(verbatim: "·").font(.ui(12)).foregroundStyle(Palette.gris)
+                IssuerLink(sandbox: sandbox).fixedSize()
+                if live {
+                    Text(verbatim: "·").font(.ui(12)).foregroundStyle(Palette.gris)
+                    Text(verbatim: SandboxWords.expiry(sandbox, now: board.now))
+                        .font(.ui(12)).foregroundStyle(Palette.gris)
+                        .fixedSize()
+                }
+                Spacer(minLength: 0)
+            }
+            if let attached = SandboxWords.attached(sandbox) {
+                Text(verbatim: attached)
+                    .font(.ui(12)).foregroundStyle(Palette.cobalto)
+            }
+            if live, !board.paused, let now = model.localProxyBoard.connected(sandbox.sandboxId) {
+                // The proxy on this Mac says it now (E3.5).
+                Text(verbatim: LocalProxyWords.connection(now))
+                    .font(.ui(12)).foregroundStyle(now ? Palette.cobalto : Palette.gris)
+            } else if let connection = SandboxWords.connection(sandbox, proxy: board.proxy,
+                                                                paused: board.paused, now: board.now,
+                                                                readMs: board.readMs, stale: board.stale) {
+                Text(verbatim: connection).font(.ui(12)).foregroundStyle(Palette.gris)
             }
             if let note {
                 Text(verbatim: note).font(.ui(12)).foregroundStyle(Palette.gris)
@@ -597,7 +633,7 @@ private struct SandboxRow: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 9)
     }
 
     private func revoke() async {

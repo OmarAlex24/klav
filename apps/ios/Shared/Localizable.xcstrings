@@ -269,6 +269,17 @@
         }
       }
     },
+    "%@ header": {
+      "comment": "Allow a credential in Sentinel: the header a preset puts the value in, such as x-api-key",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cabecera %@"
+          }
+        }
+      }
+    },
     "%@ holds no profiles yet. Allow a credential in Sentinel › Credentials, then choose which ones this agent’s sandboxes may use.": {
       "localizations": {
         "es": {
@@ -568,6 +579,17 @@
         }
       }
     },
+    "%@, from the issuer’s label": {
+      "comment": "A sandbox's provider (Boat, InstaBox), read from the label its issuer set (T136)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, según la etiqueta del emisor"
+          }
+        }
+      }
+    },
     "%@, until %@": {
       "localizations": {
         "es": {
@@ -685,13 +707,106 @@
         }
       }
     },
-    "%lld / 6 profiles": {
-      "comment": "How many of its 6 profiles a sandbox issuer carries",
+    "%lld Boat": {
+      "comment": "Sentinel › Sandboxes › Map: a group's short title under the «Sandboxes» column, such as «11 Boat» (11 sandboxes on Boat). Boat is a product name",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld / 6 perfiles"
+            "value": "%lld en Boat"
+          }
+        }
+      }
+    },
+    "%lld Boat sandboxes": {
+      "comment": "Sentinel › Sandboxes › Map: one issuer's sandboxes whose labels name Boat, as one node. Boat is a product name",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld Boat sandbox"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld Boat sandboxes"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandbox de Boat"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandboxes de Boat"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld InstaBox": {
+      "comment": "Sentinel › Sandboxes › Map: a group's short title under the «Sandboxes» column, such as «3 InstaBox» (3 sandboxes on InstaBox). InstaBox is a product name",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld en InstaBox"
+          }
+        }
+      }
+    },
+    "%lld InstaBox sandboxes": {
+      "comment": "Sentinel › Sandboxes › Map: one issuer's sandboxes whose labels name InstaBox, as one node. InstaBox is a product name",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld InstaBox sandbox"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld InstaBox sandboxes"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandbox de InstaBox"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandboxes de InstaBox"
+                }
+              }
+            }
           }
         }
       }
@@ -1618,6 +1733,28 @@
         }
       }
     },
+    "%lld of %lld in use": {
+      "comment": "A group of sandboxes on the map: how many of them are in use",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld de %2$lld en uso"
+          }
+        }
+      }
+    },
+    "%lld of 6 max": {
+      "comment": "How many profiles a sandbox issuer carries, of the 6 it may carry at most",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld de 6 máx."
+          }
+        }
+      }
+    },
     "%lld parameters": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
       "localizations": {
@@ -1873,6 +2010,47 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld filas de los archivos se omiten o se acortan. Aparecen junto a cada archivo."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld sandboxes": {
+      "comment": "Sentinel › Sandboxes › Map: one issuer's sandboxes, as one node",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandbox"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandboxes"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandbox"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sandboxes"
                 }
               }
             }
@@ -3319,6 +3497,17 @@
         }
       }
     },
+    "Advanced": {
+      "comment": "Allow a credential in Sentinel: the folded section with WebSocket tunnels",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avanzado"
+          }
+        }
+      }
+    },
     "Advanced options": {
       "localizations": {
         "es": {
@@ -3583,6 +3772,17 @@
         }
       }
     },
+    "All in use": {
+      "comment": "A group of sandboxes on the map: every one is in use (the legend's «In use»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos en uso"
+          }
+        }
+      }
+    },
     "All items": {
       "localizations": {
         "es": {
@@ -3651,6 +3851,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permitir una credencial en Sentinel"
+          }
+        }
+      }
+    },
+    "Allow a credential…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir una credencial…"
           }
         }
       }
@@ -3826,6 +4036,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se permitió, pero no terminó: %@ Permítela otra vez para terminar."
+          }
+        }
+      }
+    },
+    "Allows %@": {
+      "comment": "Allow a credential in Sentinel: the methods a preset lets through, such as GET, POST",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite %@"
           }
         }
       }
@@ -4513,6 +4734,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Te preguntó"
+          }
+        }
+      }
+    },
+    "Asks before %@": {
+      "comment": "Allow a credential in Sentinel: the methods each call of which asks first, such as DELETE",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pregunta antes de %@"
           }
         }
       }
@@ -5694,6 +5926,16 @@
         }
       }
     },
+    "Choose how Sentinel uses it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige cómo lo usa Sentinel."
+          }
+        }
+      }
+    },
     "Choose how to sign in": {
       "extractionState": "manual",
       "localizations": {
@@ -6638,6 +6880,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Copiar (⌘C)"
+          }
+        }
+      }
+    },
+    "Copy URL": {
+      "comment": "An MCP server's row: copies the URL a client on this Mac connects to",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar URL"
           }
         }
       }
@@ -7973,6 +8226,16 @@
         }
       }
     },
+    "Every MCP call is the same POST: use a restricted, read-only key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toda llamada MCP es el mismo POST: usa una clave restringida y de solo lectura."
+          }
+        }
+      }
+    },
     "Every agent": {
       "localizations": {
         "es": {
@@ -9087,6 +9350,28 @@
         }
       }
     },
+    "Group them": {
+      "comment": "The map: fold a group's sandboxes back into one node",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agruparlos"
+          }
+        }
+      }
+    },
+    "Grouped by how their labels start, which their issuer writes, so the provider is the issuer’s word. They get one-time credentials for their issuer’s profiles, never your vault.": {
+      "comment": "The map's inspector on a group of sandboxes (T136)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agrupados por cómo empiezan sus etiquetas, que escribe su emisor: el proveedor es palabra del emisor. Reciben credenciales de un solo uso para los perfiles de su emisor, nunca tu bóveda."
+          }
+        }
+      }
+    },
     "HTTP": {
       "localizations": {
         "es": {
@@ -9502,6 +9787,28 @@
         }
       }
     },
+    "In Sentinel": {
+      "comment": "Allow a credential in Sentinel: an item Sentinel holds already",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Sentinel"
+          }
+        }
+      }
+    },
+    "In Sentinel · %@": {
+      "comment": "Allow a credential in Sentinel: an item Sentinel holds already, and its profile",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Sentinel · %@"
+          }
+        }
+      }
+    },
     "In the Bitwarden web vault, open Tools → Export vault. In the apps it’s File → Export vault, or Settings → Export vault.": {
       "localizations": {
         "es": {
@@ -9801,6 +10108,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Emisores"
+          }
+        }
+      }
+    },
+    "Issuers that use “%@” now: %@. Those checked under Sandboxes get “%@” instead.": {
+      "comment": "The old profile, the issuers' names, then the new profile",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emisores que usan «%1$@» ahora: %2$@. Los que marques en Sandboxes reciben «%3$@» en su lugar."
           }
         }
       }
@@ -12635,6 +12953,16 @@
         }
       }
     },
+    "Model calls are billable: set a spend cap on the key.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las llamadas al modelo se facturan: ponle un límite de gasto a la clave."
+          }
+        }
+      }
+    },
     "More": {
       "comment": "Mac sidebar and its panes (ADR 0055 §3): folds cards, secure notes, addresses and files",
       "localizations": {
@@ -13927,6 +14255,17 @@
         }
       }
     },
+    "Not listed?": {
+      "comment": "Manage sandbox profiles: before «Allow a credential…» and «Add MCP server…»",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿No aparece?"
+          }
+        }
+      }
+    },
     "Not me": {
       "localizations": {
         "es": {
@@ -14509,6 +14848,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "En macOS 15 o posterior, abre la app Contraseñas y elige Archivo → Exportar todas las contraseñas a un archivo."
+          }
+        }
+      }
+    },
+    "On standby": {
+      "comment": "A group of sandboxes on the map: none is in use (the legend's «Standby»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En espera"
           }
         }
       }
@@ -16892,6 +17242,27 @@
         }
       }
     },
+    "Replaces profile “%@” on Sentinel with the rules below, keeping its name and host.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sustituye el perfil «%@» en Sentinel por las reglas de abajo, con el mismo nombre y host."
+          }
+        }
+      }
+    },
+    "Replaces profile “%@” on Sentinel with “%@”: whatever calls “%@” stops working.": {
+      "comment": "The old profile, the new one, then the old one again",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sustituye el perfil «%1$@» en Sentinel por «%2$@»: lo que llame a «%3$@» deja de funcionar."
+          }
+        }
+      }
+    },
     "Replaces the entry “%@” with Klav’s": {
       "localizations": {
         "es": {
@@ -17866,6 +18237,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Corre Sentinel en una máquina que controles — mejor en una mini PC o servidor siempre encendido en tu red doméstica (nunca dentro de un sandbox de agentes)."
+          }
+        }
+      }
+    },
+    "Run a local proxy on this Mac…": {
+      "comment": "Sentinel › Setup with Klav Cloud Sentinel: shows how to set up a klav-proxy on this Mac",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correr un proxy local en este Mac…"
           }
         }
       }
@@ -18998,6 +19380,28 @@
         }
       }
     },
+    "Sentinel already uses profile “%@” for another item: give this one its own name under Custom.": {
+      "comment": "«Custom» is the sheet's own choice («A tu medida»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel ya usa el perfil «%@» para otro elemento: dale a este un nombre propio en «A tu medida»."
+          }
+        }
+      }
+    },
+    "Sentinel already uses profile “%@” for “%@”: give this one its own name under Custom.": {
+      "comment": "The profile, then the title of the item that has it. «Custom» is the sheet's own choice («A tu medida»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel ya usa el perfil «%1$@» para «%2$@»: dale a este un nombre propio en «A tu medida»."
+          }
+        }
+      }
+    },
     "Sentinel can’t take a credential right now.": {
       "comment": "Mac, Sentinel (ADR 0055 §3.2)",
       "localizations": {
@@ -19484,6 +19888,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar las secciones de desarrollo y de agentes"
+          }
+        }
+      }
+    },
+    "Show each": {
+      "comment": "The map: draw each sandbox of a group",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver uno por uno"
           }
         }
       }
@@ -21981,6 +22396,17 @@
         }
       }
     },
+    "This Mac can’t read its methods and paths, so choose them again.": {
+      "comment": "Re-sharing a custom profile Sentinel holds: its row names its profile and host only",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac no puede leer sus métodos y rutas, así que elígelos otra vez."
+          }
+        }
+      }
+    },
     "This Mac can’t read this grant whole, so it doesn’t change it. Update Klav.": {
       "localizations": {
         "es": {
@@ -22793,6 +23219,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Título"
+          }
+        }
+      }
+    },
+    "To change a server’s rules, run klav proxy grant again; to add a client, klav client connect.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para cambiar las reglas de un servidor, vuelve a correr klav proxy grant; para añadir un cliente, klav client connect."
           }
         }
       }
@@ -23704,6 +24140,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Usar la de Klav (con copia)"
+          }
+        }
+      }
+    },
+    "Use a fine-grained token scoped to the repositories you want.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa un token de granularidad fina limitado a los repositorios que quieras."
           }
         }
       }
@@ -25657,16 +26103,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu proxy ya usa el perfil %@ para otro elemento. Elige otro nombre."
-          }
-        }
-      }
-    },
-    "Your proxy forwards only the tools these rules allow, asks you for the ones marked so, and hides the rest from each client’s tool list. To change the rules, run klav proxy grant again; to add a client, klav client connect.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tu proxy solo deja pasar las herramientas que estas reglas permiten, te pregunta por las que lo piden y oculta el resto de la lista de cada cliente. Para cambiar las reglas, vuelve a correr klav proxy grant; para añadir un cliente, klav client connect."
           }
         }
       }

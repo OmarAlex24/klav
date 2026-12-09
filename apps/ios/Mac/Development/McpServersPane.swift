@@ -1,11 +1,12 @@
 import SwiftUI
 
 /// Sentinel › MCP servers (ADR 0049 §3, §9): the MCP profiles the
-/// account's proxy holds, each with its endpoint, the URL a client on this
-/// Mac connects to, its tool rules in three lanes (allowed, asks you,
-/// denied), the local clients that may use it and the sandbox issuers that
-/// may hand it to their sandboxes (or «Allow in sandboxes…» when the
-/// account has issuers and none does). Above them, the
+/// account's proxy holds, one compact row each that opens on a click: its
+/// endpoint, its tool rules as pills (allowed, asks you, denied; only the
+/// lanes that have patterns), and the sandbox issuers that may hand it to
+/// their sandboxes (or «Allow in sandboxes…» when the account has issuers
+/// and none does); opened, the URL a client on this Mac connects to, each
+/// lane whole and the local clients that may use it. Above them, the
 /// account's gateway switch, which a one-time sheet turns on after «update
 /// every device first» when the account has another device or its own
 /// proxy, and Touch ID alone turns on when this Mac is all there is (ADR
@@ -18,6 +19,8 @@ struct McpServersPane: View {
     @State private var actionProblem = ActionProblem()
     /// «List» or «Map» (docs/macos.md §13); the list by default.
     @AppStorage("KlavMcpView") private var mode: PaneMode = .list
+    /// The servers opened to their details, by profile.
+    @State private var expanded: Set<String> = []
 
     // The list lives on the model with the map's (docs/macos.md §14):
     // coming back paints it at once, and a stale one is read underneath.
@@ -142,8 +145,9 @@ struct McpServersPane: View {
     @ViewBuilder
     private func content(_ info: McpServersInfo) -> some View {
         // Local clients reach these servers only through the proxy on this
-        // Mac (ADR 0049 §3.1): whether it runs, and Start or Stop.
-        if info.proxy != nil {
+        // Mac (ADR 0049 §3.1): whether it runs, and Start or Stop. Not with
+        // Klav Cloud Sentinel and no proxy here: Setup has that.
+        if info.proxy != nil, !model.localProxyBoard.cloudWithoutLocal {
             LocalProxyRow().padding(.bottom, 20)
         }
         switch info.gatewayOn {
@@ -169,15 +173,21 @@ struct McpServersPane: View {
         if info.servers.isEmpty {
             empty(info)
         } else {
-            VStack(alignment: .leading, spacing: 22) {
-                ForEach(info.servers, id: \.profile) { server in
-                    ServerBlock(server: server)
+            FieldBlock {
+                ForEach(Array(info.servers.enumerated()), id: \.element.profile) { index, server in
+                    if index > 0 { Rule() }
+                    ServerRow(server: server, expanded: expanded.contains(server.profile)) {
+                        expanded.formSymmetricDifference([server.profile])
+                    }
                 }
             }
-            Text("Your proxy forwards only the tools these rules allow, asks you for the ones marked so, and hides the rest from each client’s tool list. To change the rules, run klav proxy grant again; to add a client, klav client connect.")
-                .font(.ui(12)).foregroundStyle(Palette.gris)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 22)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Every other tool is denied and hidden from the list.")
+                Text("To change a server’s rules, run klav proxy grant again; to add a client, klav client connect.")
+            }
+            .font(.ui(12)).foregroundStyle(Palette.gris)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 14)
         }
     }
 
@@ -225,6 +235,39 @@ enum McpServersWords {
         return ListFormatter.localizedString(byJoining: server.clients.map(client))
     }
 
+    /// One effect of a server's tool rules, with its patterns as signed.
+    struct Lane: Equatable {
+        enum Effect: Hashable { case allowed, ask, denied }
+        let effect: Effect
+        let patterns: [String]
+
+        var name: String {
+            switch effect {
+            case .allowed: return String(localized: "mcp.lane.allowed")
+            case .ask: return String(localized: "mcp.lane.ask")
+            case .denied: return String(localized: "mcp.lane.denied")
+            }
+        }
+    }
+
+    /// The lanes that have patterns, allowed first: an empty one says
+    /// nothing (every tool no pattern names is denied and hidden anyway).
+    static func lanes(_ server: McpServerInfo) -> [Lane] {
+        [Lane(effect: .allowed, patterns: server.toolsAllow), Lane(effect: .ask, patterns: server.toolsAsk),
+         Lane(effect: .denied, patterns: server.toolsDeny)].filter { !$0.patterns.isEmpty }
+    }
+
+    /// A lane's patterns on a pill: the first `shown`, then «+N».
+    static func pill(_ patterns: [String], shown: Int = 3) -> String {
+        let head = patterns.prefix(shown).map { AgentText.line($0, max: 40) }.joined(separator: ", ")
+        return patterns.count > shown ? "\(head) +\(patterns.count - shown)" : head
+    }
+
+    /// «api.maple.dev/mcp»: where the server lives, without the scheme.
+    static func endpoint(_ server: McpServerInfo) -> String {
+        AgentText.line((server.upstream + server.endpoint).replacingOccurrences(of: "https://", with: ""), max: 80)
+    }
+
     /// Whether «Add MCP server…» shows: the account's proxy, once read, can
     /// take a credential; before that, the list names a proxy.
     static func canAdd(_ info: McpServersInfo, proxy: CredentialProxyInfo?) -> Bool {
@@ -266,52 +309,113 @@ private struct GatewayOff: View {
     }
 }
 
-/// One MCP server: its name and where it lives, the URL for a client on
-/// this Mac, its rules in lanes, and who may use it: the clients on this
-/// Mac and the sandbox issuers.
-private struct ServerBlock: View {
+/// One MCP server, in two lines until opened: its name, its item and its
+/// endpoint, with «Copy URL» while the proxy on this Mac runs; then a pill
+/// per lane of rules that has patterns, and the sandbox issuers that may
+/// use it (or «Allow in sandboxes…»). Opened: the URL on this Mac, each
+/// lane whole, the clients on this Mac and the issuers' row.
+private struct ServerRow: View {
     @EnvironmentObject private var model: MacModel
     let server: McpServerInfo
+    let expanded: Bool
+    let toggle: () -> Void
+
+    private var localUrl: String { model.localProxyBoard.localUrl(server.localUrl, profile: server.profile) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(verbatim: server.profile)
-                    .font(.mono(15)).foregroundStyle(Palette.tinta)
-                if !server.title.isEmpty, server.title != server.profile {
-                    Text(verbatim: AgentText.line(server.title, max: 60))
-                        .font(.ui(13)).foregroundStyle(Palette.gris)
-                        .lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            header
+            if expanded {
+                details.padding(.top, 4)
+            } else {
+                let lanes = McpServersWords.lanes(server)
+                if !lanes.isEmpty {
+                    Flow(spacing: 6) {
+                        ForEach(lanes, id: \.effect) { lane in pill(lane) }
+                    }
+                    .padding(.leading, 18)
                 }
-                Spacer()
-                Text(verbatim: AgentText.line(server.upstream + server.endpoint, max: 80))
-                    .font(.ui(12)).foregroundStyle(Palette.gris)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            .padding(.bottom, 10)
-            FieldBlock {
-                urlRow
-                Rule()
-                lane(String(localized: "mcp.lane.allowed"), server.toolsAllow, color: Palette.tinta)
-                Rule()
-                lane(String(localized: "mcp.lane.ask"), server.toolsAsk, color: Palette.cobalto)
-                Rule()
-                lane(String(localized: "mcp.lane.denied"), server.toolsDeny, color: Palette.rojo)
-                Rule()
-                Text("Every other tool is denied and hidden from the list.")
-                    .font(.ui(12)).foregroundStyle(Palette.gris)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                Rule()
-                clientsRow
-                if SandboxIssuerWords.row(profile: server.profile, in: model.credentialProxy) != nil {
-                    Rule()
-                    SandboxIssuersLine(profile: server.profile, inBlock: true)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                }
+                SandboxIssuersLine(profile: server.profile)
+                    .padding(.leading, 18)
             }
         }
+        .padding(.horizontal, 12).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+    }
+
+    /// Its name, its item and its endpoint; the whole line opens it.
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Button(action: toggle) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    IconView(icon: .back, size: 10)
+                        .rotationEffect(.degrees(expanded ? -90 : 180))
+                        .foregroundStyle(Palette.gris)
+                    Text(verbatim: server.profile)
+                        .font(.mono(13)).fontWeight(.semibold).foregroundStyle(Palette.tinta)
+                        .lineLimit(1)
+                    if !server.title.isEmpty, server.title != server.profile {
+                        Text(verbatim: AgentText.line(server.title, max: 60))
+                            .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(verbatim: McpServersWords.endpoint(server))
+                        .font(.ui(12)).foregroundStyle(Palette.gris)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? Text("Shown") : Text("Hidden"))
+            if model.localProxyBoard.info != nil {
+                SmallAction(title: "Copy URL", label: String(localized: "Copy the URL of \(server.profile)")) {
+                    Clipboard.copy(localUrl)
+                }
+                .fixedSize()
+            }
+        }
+    }
+
+    /// A lane on one pill, in its color: its name and its first patterns.
+    private func pill(_ lane: McpServersWords.Lane) -> some View {
+        let color = Self.color(lane.effect)
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(verbatim: lane.name).font(.ui(11, .medium)).foregroundStyle(color)
+            Text(verbatim: McpServersWords.pill(lane.patterns))
+                .font(.mono(11)).foregroundStyle(Palette.tinta)
+                .lineLimit(1).truncationMode(.tail)
+        }
+        .padding(.horizontal, 6).frame(height: 20)
+        .overlay(Rectangle().strokeBorder(lane.effect == .allowed ? Palette.linea : color.opacity(0.5), lineWidth: 1))
+        .help(Text(verbatim: lane.patterns.joined(separator: ", ")))
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func color(_ effect: McpServersWords.Lane.Effect) -> Color {
+        switch effect {
+        case .allowed: return Palette.tinta
+        case .ask: return Palette.cobalto
+        case .denied: return Palette.rojo
+        }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        FieldBlock {
+            urlRow
+            ForEach(McpServersWords.lanes(server), id: \.effect) { lane in
+                Rule()
+                laneRow(lane)
+            }
+            Rule()
+            clientsRow
+            if SandboxIssuerWords.row(profile: server.profile, in: model.credentialProxy) != nil {
+                Rule()
+                SandboxIssuersLine(profile: server.profile, inBlock: true)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+            }
+        }
     }
 
     private var urlRow: some View {
@@ -319,13 +423,13 @@ private struct ServerBlock: View {
             Text("On this Mac")
                 .font(.ui(12)).foregroundStyle(Palette.gris)
                 .frame(width: 92, alignment: .leading)
-            Text(verbatim: model.localProxyBoard.localUrl(server.localUrl, profile: server.profile))
+            Text(verbatim: localUrl)
                 .font(.mono(12.5)).foregroundStyle(Palette.tinta)
                 .textSelection(.enabled)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             SmallAction(title: "Copy", label: String(localized: "Copy the URL of \(server.profile)")) {
-                Clipboard.copy(model.localProxyBoard.localUrl(server.localUrl, profile: server.profile))
+                Clipboard.copy(localUrl)
             }
             .fixedSize()
         }
@@ -333,19 +437,15 @@ private struct ServerBlock: View {
     }
 
     /// One effect's patterns, in the grant's order, as signed.
-    private func lane(_ name: String, _ patterns: [String], color: Color) -> some View {
+    private func laneRow(_ lane: McpServersWords.Lane) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: name)
-                .font(.ui(12, .medium)).foregroundStyle(color)
+            Text(verbatim: lane.name)
+                .font(.ui(12, .medium)).foregroundStyle(Self.color(lane.effect))
                 .frame(width: 92, alignment: .leading)
-            if patterns.isEmpty {
-                Text("mcp.lane.none").font(.ui(12.5)).foregroundStyle(Palette.gris)
-            } else {
-                Flow(spacing: 12) {
-                    ForEach(patterns, id: \.self) { pattern in
-                        Text(verbatim: pattern)
-                            .font(.mono(12.5)).foregroundStyle(Palette.tinta)
-                    }
+            Flow(spacing: 12) {
+                ForEach(lane.patterns, id: \.self) { pattern in
+                    Text(verbatim: pattern)
+                        .font(.mono(12.5)).foregroundStyle(Palette.tinta)
                 }
             }
             Spacer(minLength: 0)
