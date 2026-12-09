@@ -9,19 +9,22 @@ use common::TestServer;
 use common::agent::{TestAgent, now_ms};
 use common::client::Session;
 use common::vault::{TestProject, TestVault, login_item, seal};
+use klav_core::crypto::agent::{self, TaskDecisionToSign};
 use klav_core::crypto::keys::{AttachmentKey, ItemKey};
 use klav_core::crypto::share::share_project_key;
 use klav_core::crypto::wrap::wrap_attachment_key;
-use klav_core::ids::{AttachmentId, ItemId, VaultId};
+use klav_core::ids::{AttachmentId, ItemId, TaskId, VaultId};
 use klav_core::model::item::{Item, SealedItem, open_item};
 use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
 };
+use klav_core::task::{TASK_FORMAT_VERSION, TaskAccessDecision, TaskDecision, TaskOffer};
 use klav_proto::Blob;
 use klav_proto::agent::{
     AgentItems, AgentUpdateItem, GRANT_PAYLOAD_VERSION, GrantPayload, ProxyProfile,
 };
 use klav_proto::sync::Changes;
+use klav_proto::task::OfferTask;
 use klav_proto::vault::{RewrappedAttachmentKey, UpdateItem};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -1310,6 +1313,102 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
     );
 }
 
+/// The exact `400 oauth_profiles_off` an OAuth wire field must fail closed with.
+async fn assert_oauth_profiles_off(res: reqwest::Response, what: &str) {
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{what}");
+    let text = res.text().await.expect("error body");
+    assert!(
+        text.contains(r#""error":"oauth_profiles_off""#),
+        "{what}: raw body must carry the exact wire code: {text}"
+    );
+    assert!(!text.contains("o_auth_profiles_off"), "{what}: {text}");
+    assert_eq!(
+        serde_json::from_str::<klav_proto::ErrorBody>(&text)
+            .expect("error json")
+            .error,
+        klav_proto::ErrorCode::OAuthProfilesOff,
+        "{what}"
+    );
+}
+
+/// An agent with the vault's project grant, which tasks require.
+async fn rotation_agent(w: &World) -> TestAgent {
+    let agent = TestAgent::new();
+    w.server
+        .register_agent_ok(&agent, "ana@example.com", "rotator")
+        .await;
+    let grant = TestServer::build_grant(
+        &w.ana,
+        &agent,
+        1,
+        Policy::default(),
+        &[(&w.vault, &w.project)],
+    );
+    assert_eq!(
+        w.server.post_grant(&w.ana, &agent, &grant).await.status(),
+        StatusCode::OK
+    );
+    agent
+}
+
+/// A task the person offers `agent` for `rotate` on `item` at `host` (ADR 0022 §6).
+async fn offer_rotation_task(w: &World, agent: &TestAgent, item: ItemId, host: &str) -> TaskId {
+    let decided_at = now_ms();
+    let decision = TaskDecision {
+        v: TASK_FORMAT_VERSION,
+        task_id: TaskId::generate(),
+        agent_id: agent.id,
+        revision: 1,
+        expires_at_ms: u64::try_from(now_ms() + 3_600_000).expect("test"),
+        access: vec![TaskAccessDecision {
+            vault_id: w.vault.id,
+            project_id: w.project.id,
+            item_id: item,
+            permissions: vec![Permission::Rotate],
+            domains: vec![host.into()],
+            added_by_klav: vec![],
+        }],
+        offer: Some(TaskOffer {
+            task: "Rotate a repeated password".into(),
+            reason: "Every site needs its own password".into(),
+        }),
+    };
+    let bytes = serde_json::to_vec(&decision).expect("test");
+    let signature = agent::sign_task_decision(
+        &w.ana.identity,
+        &TaskDecisionToSign {
+            task: decision.task_id,
+            agent: decision.agent_id,
+            request: &[],
+            decision: &bytes,
+            approve: true,
+            decided_at_ms: u64::try_from(decided_at).expect("test"),
+        },
+    );
+    let body = OfferTask {
+        task_id: decision.task_id,
+        agent_id: decision.agent_id,
+        decision: Blob::new(bytes),
+        decided_at,
+        signature: Blob::new(signature.to_bytes().to_vec()),
+    };
+    let res = w
+        .server
+        .post_auth(&w.ana, "/v1/tasks")
+        .json(&body)
+        .send()
+        .await
+        .expect("offer");
+    if res.status() != StatusCode::CREATED {
+        panic!(
+            "rotation offer failed with {}: {}",
+            res.status(),
+            res.text().await.expect("error body")
+        );
+    }
+    decision.task_id
+}
+
 /// ADR 0059 §7 / Layer 1: every OAuth/caller field is wire format only.
 /// The server must refuse it with `400`, never accept it and silently
 /// ignore its security meaning.
@@ -1396,6 +1495,55 @@ async fn oauth_and_caller_fields_fail_closed_until_layer_two() {
             code
         );
     }
+
+    // A non-proxy access with the flag is refused before target-shape
+    // validation, item lookup or policy evaluation, with the same exact code.
+    let res = w
+        .access_with(
+            w.railway.0,
+            "reveal",
+            json!({"oauth_refresh": true}),
+            json!({}),
+        )
+        .await;
+    assert_oauth_profiles_off(res, "reveal access with claims.oauth_refresh").await;
+
+    // A rotation start is refused before the route rewrites the claims and
+    // before it looks for a task: first without one, then inside a live one.
+    let rotation = |task_id: Option<TaskId>| {
+        let mut body = json!({
+            "item_id": w.railway.0,
+            "reason": "rotate the API token password",
+            "claims": {"domain": RAILWAY, "oauth_refresh": true},
+        });
+        if let Some(task_id) = task_id {
+            body["task_id"] = json!(task_id);
+        }
+        body
+    };
+    let rotator = rotation_agent(&w).await;
+    let res = w
+        .server
+        .agent_call(
+            &rotator,
+            Method::POST,
+            "/v1/agent/rotations",
+            Some(&rotation(None)),
+        )
+        .await;
+    assert_oauth_profiles_off(res, "rotation start outside a task").await;
+
+    let task_id = offer_rotation_task(&w, &rotator, w.railway.0, RAILWAY).await;
+    let res = w
+        .server
+        .agent_call(
+            &rotator,
+            Method::POST,
+            "/v1/agent/rotations",
+            Some(&rotation(Some(task_id))),
+        )
+        .await;
+    assert_oauth_profiles_off(res, "rotation start inside a task").await;
 
     // The same shared claims gate covers an ask-first probe (`202` without
     // it): `POST /v1/agent/approvals` fails closed with the exact wire code.

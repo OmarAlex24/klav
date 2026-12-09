@@ -372,6 +372,18 @@ pub(crate) async fn check_bridge_switch(
     Ok(())
 }
 
+/// `400 oauth_profiles_off` for `claims.oauth_refresh` while OAuth profiles
+/// are off (ADR 0059 §7), whatever the permission and the route. Layer 1
+/// implements no way to turn them on, so the flag is wire format only. The
+/// refusal comes before target-shape validation, item lookup, evaluation or
+/// logging, so no route can accept the flag and silently ignore its meaning.
+pub(crate) fn check_oauth_switch(claims: &Claims) -> ApiResult<()> {
+    if claims.oauth_refresh {
+        return Err(ApiError::oauth_profiles_off());
+    }
+    Ok(())
+}
+
 /// Whether a Postgres statement's class always asks (ADR 0052 §13 #11): no
 /// lease ever serves `admin` or `unknown`, and the person approves each
 /// once.
@@ -451,13 +463,6 @@ async fn check_tunnels_switch(
 ///   without one fits. Only this route refuses it: `PathPrefix` and every
 ///   signed format still accept `"`, so nothing already signed changes.
 pub(crate) fn check_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
-    // Layer 1 carries `oauth_refresh` as wire format only (ADR 0059 §7).
-    // This shared claims gate covers every claim-bearing agent route
-    // (`access`, writes, ask-first probes and rotations), so none can
-    // accept the flag and silently ignore its security meaning.
-    if claims.oauth_refresh {
-        return Err(ApiError::oauth_profiles_off());
-    }
     check_http_claims(permission, claims)?;
     check_mcp_claims(permission, claims, None, None)?;
     if let Some(domain) = &claims.domain
@@ -1138,6 +1143,7 @@ pub(crate) async fn checked(
     task_id: Option<TaskId>,
     probe: bool,
 ) -> ApiResult<Gate> {
+    check_oauth_switch(action.claims)?;
     check_pg_switch(state, auth.account_id, action.claims).await?;
     check_bridge_switch(state, auth.account_id, action.claims).await?;
     check_claims(action.permission, action.claims)?;
@@ -2007,9 +2013,9 @@ async fn passkey_access(
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
-    // Layer 1 carries the caller wire field only (ADR 0059 §7): accepting
-    // it here would silently ignore its security meaning. `oauth_refresh`
-    // is refused by the shared claims gate (`check_claims`).
+    // Layer 1 carries the OAuth and caller wire fields only (ADR 0059 §7):
+    // accepting either here would silently ignore its security meaning.
+    check_oauth_switch(&req.claims)?;
     if req.caller.is_some() {
         return Err(ApiError::proxy_callers_off());
     }

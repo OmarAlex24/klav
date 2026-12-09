@@ -458,14 +458,6 @@ pub struct UpdateItem {
     pub oauth_state: Option<crate::agent::OAuthStateReseal>,
 }
 
-impl UpdateItem {
-    /// The OAuth state fields are mutually exclusive: a reconnect resets
-    /// the row, while a key rotation carries the re-sealed row.
-    pub fn oauth_fields_ok(&self) -> bool {
-        !(self.reset_oauth_state && self.oauth_state.is_some())
-    }
-}
-
 /// An attachment key wrapped again for a new item key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
