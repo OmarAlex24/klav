@@ -3251,11 +3251,11 @@ pub(crate) type McpAnswer = Box<
 
 /// The provider's answer, checked and redacted. A `304` passes with its
 /// headers and no body; any other redirect is blocked. A stream
-/// (`text/event-stream`) goes out line by line and waits [`STREAM_IDLE`]
-/// for a piece; any other body waits [`BODY_IDLE`]. Both may last
-/// [`STREAM_MAX`] once their headers are in. An MCP profile's answer never
-/// carries `WWW-Authenticate`, for any caller (ADR 0049 §2.4, T265), and
-/// its body goes through `mcp`.
+/// (`text/event-stream`) goes out line by line, waits [`STREAM_IDLE`] for a
+/// piece, and may last [`STREAM_MAX`] once its headers are in; any other
+/// body waits [`BODY_IDLE`] and may last [`NON_SSE_BODY_MAX`]. An MCP
+/// profile's answer never carries `WWW-Authenticate`, for any caller
+/// (ADR 0049 §2.4, T265), and its body goes through `mcp`.
 pub(crate) fn respond(
     sent: Sent,
     for_sandbox: bool,
@@ -3512,7 +3512,9 @@ fn redacted_body(
         // The whole tally moves in (not just its count): it logs when the
         // task ends. `tx` is bound after it, so it drops first: the caller
         // has the end of the answer before the tally counts or logs. A cut's
-        // own reason is logged just before that return, ahead of the tally.
+        // own reason is logged just before that return, ahead of the tally,
+        // on every cut regardless of what was counted, so the end's timing
+        // never depends on the count.
         let mut tally = tally;
         let _permit = permit;
         let tx = tx;
@@ -4519,6 +4521,8 @@ pub(crate) mod tests {
     #[test]
     fn the_streaming_limits_are_those_of_adr_0058() {
         assert_eq!(STREAM_MAX, Duration::from_secs(60 * 60));
+        assert_eq!(NON_SSE_BODY_MAX, Duration::from_secs(15 * 60));
+        assert_eq!(BODY_IDLE, Duration::from_secs(60));
         assert_eq!(STREAM_IDLE, Duration::from_secs(300));
         assert_eq!(MAX_STREAM_IDLE, Duration::from_secs(600));
         assert_eq!(SSE_KEEPALIVE, Duration::from_secs(30));
