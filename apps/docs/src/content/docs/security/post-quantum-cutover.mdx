@@ -19,7 +19,7 @@ The cutover:
 - gives your agents, your credential proxy and Klav Cloud Sentinel their keys again, in hybrid X-Wing only (it stays safe if either its classical or its post-quantum half holds);
 - raises your account's format floor, so new vaults are created the new way and a Klav app older than the cutover's version is told to update instead of reading your account partly.
 
-Your passwords, passkeys, agents and devices keep working. Agents get their new keys the next time they connect.
+Your passwords, passkeys, agents and devices keep working. Agents get their new keys the next time they connect. A device that was offline during the cutover catches up the next time it syncs: anything it saves in the meantime, such as a passkey an iPhone stored without a network connection, goes up with the new keys and opens on every device.
 
 ## Before you start
 
@@ -64,6 +64,6 @@ It lists, without their values, the items written before the cutover, grouped by
 - The Mac and iPhone apps have no cutover screen yet: use `klav` on a Mac or Linux computer. The apps keep working before and after it.
 - Old versions of your items, and the audit log's record of earlier grants, keep the encryption they had; they can't be changed without breaking them.
 - Items no agent holds on its own keep their item key. Changing a secret at its provider, and then in Klav, is what protects it.
-- A vault you deleted before the cutover and restore after it keeps its project keys until you run `klav pqc cutover` again on the device that ran the cutover.
+- A vault you deleted before the cutover and restore after it keeps its project keys until you run `klav pqc cutover` again on the device that ran the cutover. Once the server purges a deleted vault, there's nothing left to do for it, and `klav pqc status` says "done".
 
 For the details, see the [cryptography specification](https://github.com/OmarAlex24/klav/blob/main/docs/especificacion-cripto.md) (§17.11) and the [threat model](https://github.com/OmarAlex24/klav/blob/main/docs/modelo-de-amenazas.md) (T344–T349).

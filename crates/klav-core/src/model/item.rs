@@ -1048,6 +1048,24 @@ impl Item {
         Ok(changed)
     }
 
+    /// Whether what this item keeps sealed with its vault's key (the
+    /// passkey's private key, `0x15`, and the password record, `0x16`) opens
+    /// with `key`; an item that holds neither does. A writer checks it
+    /// before sending an item it sealed earlier, so nothing goes up sealed
+    /// with a vault key the vault no longer has (ADR 0057 stage B).
+    pub fn vault_sealed_open_with(
+        &self,
+        key: &crate::crypto::keys::VaultKey,
+        ctx: &crate::crypto::context::VaultContext,
+    ) -> bool {
+        self.passkey
+            .as_ref()
+            .is_none_or(|p| p.open_key(key, ctx, self.id).is_ok())
+            && self.password_record.as_deref().is_none_or(|blob| {
+                super::record::PasswordRecord::open(key, ctx, self.id, blob).is_ok()
+            })
+    }
+
     /// The overview: what `list` may see.
     pub fn overview(&self) -> Overview {
         Overview {
@@ -1627,8 +1645,9 @@ mod tests {
         };
         let (old, new) = (VaultKey::generate(), VaultKey::generate());
         let mut item = login();
-        // Neither: untouched.
+        // Neither: untouched, and it opens with any key.
         let before = item.encode_sections();
+        assert!(item.vault_sealed_open_with(&new, &ctx));
         assert!(!item.reseal_vault_sealed(&old, &new, &ctx).unwrap());
         assert_eq!(item.encode_sections().0, before.0);
         assert_eq!(*item.encode_sections().1, *before.1);
@@ -1653,7 +1672,11 @@ mod tests {
         .unwrap();
         item.set_passkey(passkey.clone()).unwrap();
         let mut rotated = item.clone();
+        assert!(item.vault_sealed_open_with(&old, &ctx));
+        assert!(!item.vault_sealed_open_with(&new, &ctx));
         assert!(rotated.reseal_vault_sealed(&old, &new, &ctx).unwrap());
+        assert!(rotated.vault_sealed_open_with(&new, &ctx));
+        assert!(!rotated.vault_sealed_open_with(&old, &ctx));
         // Both open with the new key only, to the same contents.
         let blob = rotated.password_record().unwrap();
         assert!(PasswordRecord::open(&old, &ctx, item.id(), blob).is_err());

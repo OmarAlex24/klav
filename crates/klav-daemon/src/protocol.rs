@@ -707,8 +707,8 @@ pub enum Request {
     /// Runs (or finishes) the person's post-quantum cutover (ADR 0057 §5):
     /// refused before any prompt while a device or an active agent cannot
     /// read version 2, then asks for presence (Touch ID, or `password`)
-    /// every time; one already complete asks for nothing. Answer:
-    /// `CutoverReport`.
+    /// every time, also for one already complete (the CLI answers that
+    /// itself, without calling). Answer: `CutoverReport`.
     PqcCutover {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,

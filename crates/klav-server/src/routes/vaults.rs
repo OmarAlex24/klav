@@ -552,6 +552,8 @@ async fn update_vault(
     check_meta(&state, &req.meta)?;
     let new_version = to_i64(req.version)?;
     let (mut w, owner) = VaultWrite::begin_owner(&state, vault_id).await?;
+    // The metadata is sealed with the vault key (`0x12`).
+    super::cutover::check_vault_key(&mut w.tx, vault_id, req.vault_key_generation, true).await?;
     let current: i64 = sqlx::query_scalar("SELECT version FROM vaults WHERE id = $1")
         .bind(vault_id.to_string())
         .fetch_one(&mut *w.tx)
@@ -751,6 +753,8 @@ async fn create_project(
     check_project_key(&req.wrapped_key)?;
     check_meta(&state, &req.meta)?;
     let (mut w, owner) = VaultWrite::begin_owner(&state, vault_id).await?;
+    // The project key is wrapped with the vault key (`0x02`).
+    super::cutover::check_vault_key(&mut w.tx, vault_id, req.vault_key_generation, true).await?;
     crate::quota::check(
         &mut w.tx,
         &state.config().limits,
@@ -818,6 +822,8 @@ async fn update_project(
     if new_version != current + 1 {
         return Err(ApiError::stale(current));
     }
+    // The project key is wrapped with the vault key (`0x02`).
+    super::cutover::check_vault_key(&mut w.tx, vault_id, req.vault_key_generation, true).await?;
     check_project_meta_growth(&state, &mut w, &owner, project_id, &req.meta).await?;
     sqlx::query(
         "UPDATE projects SET version = $1, wrapped_key = $2, meta = $3, revision = $4, \

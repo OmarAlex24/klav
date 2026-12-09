@@ -35,6 +35,7 @@ use axum::response::Response;
 use common::ServerProcess;
 use klav_client::agents::GrantRequest;
 use klav_client::item_grants::ItemGrantRequest;
+use klav_client::passkey_outbox::PasskeyQueuedOutcome;
 use klav_client::passkeys::{PasskeyCreateOutcome, PasskeyCreateRequest};
 use klav_client::{
     ClientError, Home, ItemLocation, LoginRequest, SignupRequest, Unlocked, login, signup,
@@ -833,4 +834,250 @@ async fn a_forked_history_with_another_wrap_at_a_trusted_generation_is_a_rollbac
     // again) forgets the pinned wraps; the generations stay.
     w.ana.reset_cache().await.expect("reset");
     assert_eq!(w.ana.vaults().len(), before);
+}
+
+// ------------------------------------- writes from a device left behind --
+//
+// A1 of the layer's review: a device that missed a rotation of the vault
+// key used to store what it sealed with the old key (a passkey's `0x15`, a
+// project's `0x02`), which no device could open again. Each case below
+// lost the passkey or the project before the fix.
+
+/// The person's laptop and phone, both synced and reporting version 2.
+async fn laptop_and_phone(server: &ServerProcess) -> (tempfile::TempDir, Unlocked, Unlocked) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, secret) = account(server, &dir).await;
+    let mut phone = device(server, &dir, &secret, "phone").await;
+    phone.sync().await.expect("phone sync");
+    ana.sync().await.expect("laptop sync");
+    assert!(ana.pqc_status().await.expect("status").ready_for_cutover);
+    (dir, ana, phone)
+}
+
+/// Both devices sync and sign in with the passkey in `item`.
+async fn both_sign(ana: &mut Unlocked, phone: &mut Unlocked, item: ItemId) {
+    for (name, u) in [("laptop", ana), ("phone", phone)] {
+        u.sync().await.expect("sync");
+        let assertion = u
+            .passkey_get(
+                "https://shop.example",
+                None,
+                &B64.encode(b"get-challenge-0123456789abcdef"),
+                &item.to_string(),
+                true,
+            )
+            .unwrap_or_else(|e| panic!("the {name} cannot sign: {e}"));
+        assert!(!assertion.signature.is_empty(), "{name}");
+    }
+}
+
+/// Variant 1: the phone synced before the cutover; the laptop ran all of
+/// it; the phone, without syncing, registers a passkey online. The server
+/// refuses the write sealed with the old keys; the phone syncs, seals the
+/// passkey's key again with the new vault key and the item key with the
+/// new project key, and both devices sign with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passkey_registered_online_by_a_device_left_behind_signs_on_both() {
+    let server = ServerProcess::start(900);
+    let (_dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let report = ana.pqc_cutover().await.expect("cutover");
+    assert_eq!(report.format_version_floor, 2);
+    let created = phone
+        .passkey_create(&passkey_request(), true)
+        .await
+        .expect("the phone registers");
+    let PasskeyCreateOutcome::Created(reg) = created else {
+        panic!("not created: {created:?}");
+    };
+    both_sign(&mut ana, &mut phone, reg.item).await;
+}
+
+/// Registers a passkey on `phone` without network.
+fn queue_passkey(phone: &mut Unlocked) -> ItemId {
+    let mut request = passkey_request();
+    request.origin = "https://shop.example".into();
+    match phone
+        .passkey_register_queued(&request)
+        .expect("queued registration")
+    {
+        PasskeyQueuedOutcome::Created(reg) => reg.item,
+        other => panic!("not queued: {other:?}"),
+    }
+}
+
+/// Flushes the phone's outbox and checks every passkey went up.
+async fn flush_all(phone: &mut Unlocked) {
+    let flushed = phone.flush_passkey_outbox().await.expect("flush");
+    assert_eq!(
+        (flushed.uploaded, flushed.left, flushed.error.as_deref()),
+        (1, 0, None),
+        "{flushed:?}"
+    );
+    assert!(phone.passkey_outbox().expect("outbox").passkeys.is_empty());
+}
+
+/// Variant 2: the phone queued a passkey without network; the laptop
+/// rotated the vault keys and stopped there (projects not rotated yet);
+/// the phone flushes, then the laptop finishes. Both sign with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_passkey_flushed_in_the_middle_of_a_cutover_signs_on_both() {
+    let server = ServerProcess::start(900);
+    let (_dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let item = queue_passkey(&mut phone);
+    ana.pqc_cutover_until(true)
+        .await
+        .expect("vault keys rotated");
+    flush_all(&mut phone).await;
+    let report = ana.pqc_cutover().await.expect("the laptop finishes");
+    assert_eq!(report.format_version_floor, 2);
+    both_sign(&mut ana, &mut phone, item).await;
+}
+
+/// Variant 3: the phone queued a passkey without network; the laptop ran
+/// the whole cutover (new vault and project keys); the phone flushes.
+/// Before the fix the entry did not even open ("decryption failed"); now
+/// it is sealed again with the new keys at the sync, goes up, leaves the
+/// queue, and both sign with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_passkey_flushed_after_the_cutover_signs_on_both() {
+    let server = ServerProcess::start(900);
+    let (_dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let item = queue_passkey(&mut phone);
+    // Usable on the phone at once, before any upload.
+    let early = phone.passkey_get(
+        "https://shop.example",
+        None,
+        &B64.encode(b"get-challenge-0123456789abcdef"),
+        &item.to_string(),
+        true,
+    );
+    assert!(early.is_ok(), "{:?}", early.err());
+    let report = ana.pqc_cutover().await.expect("cutover");
+    assert_eq!(report.format_version_floor, 2);
+    // A sync alone seals the queued passkey again: it keeps working on the
+    // phone before it goes up.
+    phone.sync().await.expect("phone sync");
+    let again = phone.passkey_get(
+        "https://shop.example",
+        None,
+        &B64.encode(b"get-challenge-0123456789abcdef"),
+        &item.to_string(),
+        true,
+    );
+    assert!(again.is_ok(), "{:?}", again.err());
+    flush_all(&mut phone).await;
+    both_sign(&mut ana, &mut phone, item).await;
+}
+
+/// Variant 4: after the laptop rotated the vault key, the phone (behind)
+/// links a repository to a project and creates another. Both writes carry
+/// a `0x02` sealed with the old vault key: refused, sealed again after a
+/// sync, and then the projects open on both devices, also after the
+/// cutover ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_written_by_a_device_left_behind_open_on_both() {
+    let server = ServerProcess::start(900);
+    let (_dir, mut ana, mut phone) = laptop_and_phone(&server).await;
+    let vault = phone.find_vault("Personal").expect("vault");
+    let general = phone.find_project(vault, "General").expect("project");
+    ana.pqc_cutover_until(true)
+        .await
+        .expect("vault keys rotated");
+    let linked = phone
+        .set_project_repos(vault, general, vec!["github.com/ana/app".into()])
+        .await
+        .expect("repos");
+    assert_eq!(linked.repos, vec!["github.com/ana/app".to_owned()]);
+    let created = phone
+        .create_project(vault, "Behind")
+        .await
+        .expect("project");
+    let check = |u: &Unlocked, name: &str| {
+        let listed = u.projects(Some(vault));
+        let general = listed
+            .iter()
+            .find(|p| p.id == general)
+            .unwrap_or_else(|| panic!("General does not open on the {name}"));
+        assert_eq!(general.repos, vec!["github.com/ana/app".to_owned()]);
+        assert!(
+            listed.iter().any(|p| p.id == created),
+            "the new project does not open on the {name}"
+        );
+        assert!(u.warnings().is_empty(), "{name}: {:?}", u.warnings());
+    };
+    ana.sync().await.expect("laptop sync");
+    check(&ana, "laptop");
+    check(&phone, "phone");
+    ana.pqc_cutover().await.expect("the laptop finishes");
+    ana.sync().await.expect("laptop sync");
+    phone.sync().await.expect("phone sync");
+    check(&ana, "laptop");
+    check(&phone, "phone");
+    // An item in the project the phone created opens on both.
+    let mut item = Item::from_template(ItemKind::ApiKey, "Behind key").expect("item");
+    item.field_mut("api_key")
+        .expect("api_key")
+        .set_value("value-of-the-provider")
+        .expect("set");
+    let loc = phone.add_item(vault, created, &item).await.expect("item");
+    ana.sync().await.expect("laptop sync");
+    assert_eq!(ana.open_item(loc).expect("opens").title(), "Behind key");
+}
+
+/// B3 of the layer's review: a vault deleted before the cutover keeps its
+/// projects owed in `pqc-cutover.bin` (the server refuses writes to it);
+/// once the server purges it there is nothing left to rotate, so the
+/// device drops it and reports the cutover complete instead of never.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purged_vault_leaves_the_cutover_complete() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, _) = account(&server, &dir).await;
+    let temp = ana.create_vault("Temp").await.expect("vault");
+    let id = temp.to_string();
+    // Deleted now: kept for its retention, not purged yet.
+    let deleted = id.clone();
+    with_db(&mut server, |pool| async move {
+        sqlx::query("UPDATE vaults SET deleted_at = $1, revision = revision + 1 WHERE id = $2")
+            .bind(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_millis() as i64,
+            )
+            .bind(deleted)
+            .execute(&pool)
+            .await
+            .expect("delete");
+    })
+    .await;
+    ana.sync().await.expect("sync");
+    let report = ana.pqc_cutover().await.expect("cutover");
+    assert_eq!(report.format_version_floor, 2);
+    assert!(!report.left.is_empty(), "{report:?}");
+    let file = dir.path().join("laptop").join("pqc-cutover.bin");
+    assert!(file.exists());
+    let status = ana.pqc_status().await.expect("status");
+    assert!(!status.complete, "{status:?}");
+
+    // Past its retention: the purge at the server's start takes it.
+    with_db(&mut server, |pool| async move {
+        sqlx::query("UPDATE vaults SET deleted_at = 1 WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect("age");
+    })
+    .await;
+    let mut complete = false;
+    for _ in 0..50 {
+        let status = ana.pqc_status().await.expect("status");
+        if status.complete {
+            complete = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(complete, "{:?}", ana.pqc_status().await);
+    assert!(!file.exists(), "nothing is owed any more");
 }

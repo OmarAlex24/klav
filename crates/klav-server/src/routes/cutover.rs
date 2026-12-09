@@ -107,6 +107,81 @@ fn is_owner_wrap(blob: &[u8]) -> bool {
     blob.get(..2) == Some(&[FORMAT_VERSION_V1, Kind::VaultKeyWrap as u8][..])
 }
 
+/// The generation of `vault_id`'s key, from its owner's row, and whether
+/// that owner wrap is the vault's only key: `(Some(g), true)` once its key
+/// is a `0x09` alone (stage B), `(Some(1), false)` for stage A's wrap
+/// beside the `0x20`, `(None, false)` for a `0x20` alone. Read inside a
+/// write that holds the vault's lock, the one `rotate-key` takes.
+async fn key_generation(
+    conn: &mut sqlx::AnyConnection,
+    vault_id: VaultId,
+) -> ApiResult<(Option<u32>, bool)> {
+    let member = sqlx::query(
+        "SELECT shared_key, shared_key_generation, owner_wrap_generation FROM vault_members \
+         WHERE vault_id = $1 AND member_type = $2 AND role = 'owner' AND revoked_at IS NULL",
+    )
+    .bind(vault_id.to_string())
+    .bind(MEMBER_ACCOUNT)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let shared: Vec<u8> = member.try_get("shared_key")?;
+    let generation_of = |column: &str| -> ApiResult<Option<u32>> {
+        member
+            .try_get::<Option<i64>, _>(column)?
+            .map(|g| {
+                u32::try_from(g)
+                    .map_err(|_| ApiError::Internal("vault key generation out of range".into()))
+            })
+            .transpose()
+    };
+    if is_owner_wrap(&shared) {
+        let generation = generation_of("shared_key_generation")?
+            .ok_or_else(|| ApiError::Internal("owner wrap stored without its generation".into()))?;
+        return Ok((Some(generation), true));
+    }
+    Ok((generation_of("owner_wrap_generation")?, false))
+}
+
+/// Refuses (`409 stale_vault_key`) a write that carries something sealed
+/// with the vault key (`0x02`, `0x12`, or an item's `0x15`/`0x16`) when that
+/// key is not the vault's any more (ADR 0057 stage B): `sent` is the
+/// generation the writer sealed with ([`klav_proto::vault::UpdateVault`]).
+/// Inside the write's transaction, under the vault's lock that
+/// `rotate-key` takes too, so no write sealed before a rotation lands after
+/// it.
+///
+/// * Once the vault's key is an owner wrap alone, `sent` must be its
+///   generation: a writer that does not say which key it sealed with (an
+///   older build) cannot be told apart from one that sealed with the
+///   `0x20` the rotation deleted. `required` is `false` only for an
+///   agent's item write: an agent never holds the vault key, and the item's
+///   version already refuses one built on what a rotation sealed again.
+/// * While the vault still holds its `0x20`, its key never rotated: the
+///   `0x20` (`0`) and stage A's wrap beside it (its generation) hold the
+///   same key, and a writer that sends nothing (older builds) wrote with it.
+pub(crate) async fn check_vault_key(
+    conn: &mut sqlx::AnyConnection,
+    vault_id: VaultId,
+    sent: Option<u32>,
+    required: bool,
+) -> ApiResult<()> {
+    let (current, wrap_only) = key_generation(conn, vault_id).await?;
+    let fresh = match (wrap_only, sent) {
+        (true, Some(g)) => current == Some(g),
+        (true, None) => !required,
+        (false, Some(g)) => g == 0 || current == Some(g),
+        (false, None) => true,
+    };
+    if fresh {
+        return Ok(());
+    }
+    Err(ApiError::stale_vault_key(format!(
+        "this write was sealed with a vault key the vault no longer has (vault_key_generation {}): sync, seal it again with the vault's key and retry",
+        sent.map_or_else(|| "missing".to_owned(), |g| g.to_string()),
+    )))
+}
+
 /// `POST /v1/vaults/{vault_id}/rotate-key` ([`RotateVaultKey`]).
 #[allow(clippy::too_many_lines)]
 async fn rotate_key(
@@ -214,35 +289,7 @@ async fn rotate_key(
         return Err(ApiError::stale(version));
     }
     // The compare-and-swap of the generation, under the vault's lock.
-    let member = sqlx::query(
-        "SELECT shared_key, shared_key_generation, owner_wrap_generation FROM vault_members \
-         WHERE vault_id = $1 AND member_type = $2 AND member_id = $3 AND role = 'owner' \
-         AND revoked_at IS NULL",
-    )
-    .bind(vault_id.to_string())
-    .bind(MEMBER_ACCOUNT)
-    .bind(auth.account_id.to_string())
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::Forbidden)?;
-    let shared: Vec<u8> = member.try_get("shared_key")?;
-    let generation_of = |column: &str| -> ApiResult<Option<u32>> {
-        member
-            .try_get::<Option<i64>, _>(column)?
-            .map(|g| {
-                u32::try_from(g)
-                    .map_err(|_| ApiError::Internal("vault key generation out of range".into()))
-            })
-            .transpose()
-    };
-    let current =
-        if is_owner_wrap(&shared) {
-            Some(generation_of("shared_key_generation")?.ok_or_else(|| {
-                ApiError::Internal("owner wrap stored without its generation".into())
-            })?)
-        } else {
-            generation_of("owner_wrap_generation")?
-        };
+    let (current, _) = key_generation(&mut tx, vault_id).await?;
     if current != req.expected_generation {
         return Err(ApiError::conflict(format!(
             "the vault key is at generation {}, not {}: another device rotated it; sync and try again",
@@ -296,13 +343,10 @@ async fn rotate_key(
     }
 
     // The items sealed again, each as its next version under the same
-    // item key; the old version moves to the history, as any write.
-    let owner = auth.account_id.to_string();
-    let quota_before = if crate::quota::measures_vault_bytes(limits) {
-        Some(crate::quota::vault_bytes(&mut tx, &owner).await?)
-    } else {
-        None
-    };
+    // item key; the old version moves to the history, as any write. Never
+    // refused for the vault-data quota (ADR 0048 §3.2): it seals again
+    // what the account already stores, and an account at its quota must
+    // still be able to leave the classical key behind.
     let keep = i64::from(limits.max_item_versions);
     for item in &req.items {
         let id = item.item_id.to_string();
@@ -356,10 +400,6 @@ async fn rotate_key(
         .execute(&mut *tx)
         .await?;
     }
-    if let Some(before) = quota_before {
-        crate::quota::check_growth(&mut tx, limits, &owner, before).await?;
-    }
-
     // The vault's metadata and its key: the `0x20` and the stage A wrap
     // beside it are gone from here on.
     sqlx::query(
@@ -423,6 +463,32 @@ fn key_versions(payload: &GrantPayload) -> impl Iterator<Item = u8> + '_ {
         .map(|p| p.shared_key.as_bytes())
         .chain(payload.items.iter().map(|i| i.shared_key.as_bytes()))
         .map(|k| k.first().copied().unwrap_or_default())
+}
+
+/// Refuses (`400`) a blob sealed in format version 1 once `account`'s floor
+/// is 2 (ADR 0057 stage B): after the cutover nothing new is sealed with a
+/// classical key, whatever carries it (a device-link package `0x22`, a
+/// secret request's proposal `0x25`, a sealed Postgres statement `0x29`).
+/// `version` is the blob's first byte. Under the account's lock where the
+/// route takes it, as `PUT /v1/account/format-floor` raises the floor.
+pub(crate) async fn refuse_v1_after_floor<'e, E>(
+    exec: E,
+    account: AccountId,
+    version: u8,
+    field: &str,
+) -> ApiResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    if version != FORMAT_VERSION_V1 {
+        return Ok(());
+    }
+    if format_floor(exec, account).await?.0 >= DEVICE_FORMAT_V2 {
+        return Err(ApiError::bad_request(format!(
+            "{field}: format version 1 after the account's post-quantum cutover (sealed in version 2 only)"
+        )));
+    }
+    Ok(())
 }
 
 /// Whether a grant carries a key in a version other than 2 (`0x21`,

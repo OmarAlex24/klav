@@ -206,3 +206,30 @@ async fn an_agent_learns_the_accounts_v2_identity_and_its_devices_floor() {
     assert_eq!(f.oldest_device_format_version, 2);
     assert!(f.devices_read_v2());
 }
+
+/// A3 of layer 11's review: after the cutover (the account's format
+/// version floor at 2) nothing new is sealed with a classical key, so a
+/// proposal in v1 is refused (`400`) and one in v2 is still taken.
+#[tokio::test]
+async fn after_the_cutover_a_v1_proposal_is_refused() {
+    let (server, ana, agent, _) = world().await;
+    let db = server.raw_db().await;
+    sqlx::query("UPDATE accounts SET format_version_floor = 2 WHERE id = $1")
+        .bind(ana.account_id.to_string())
+        .execute(&db)
+        .await
+        .expect("floor");
+    assert_eq!(
+        create(
+            &server,
+            &agent,
+            proposal(1, SECRET_REQUEST_BLOB_OVERHEAD + 1)
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        create(&server, &agent, proposal(2, SECRET_REQUEST_V2_OVERHEAD + 1)).await,
+        StatusCode::ACCEPTED
+    );
+}

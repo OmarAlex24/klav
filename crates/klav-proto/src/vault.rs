@@ -180,6 +180,16 @@ pub struct UpdateVault {
     pub version: u64,
     /// New encrypted metadata.
     pub meta: Blob,
+    /// The generation of the vault key this write sealed with (ADR 0057
+    /// stage B, spec §5.3): that of the vault's owner wrap (`0x09`), `0`
+    /// for a `0x20` alone. The server answers `409 stale_vault_key` when it
+    /// is not the vault's, and when it is missing once the vault's key is
+    /// an owner wrap alone: the write was sealed with a key the vault no
+    /// longer has. Clients send it only for a vault whose key they hold as
+    /// an owner wrap alone, which only a server that knows the field lists
+    /// (older servers reject it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// A vault as seen by one of its members.
@@ -267,6 +277,10 @@ pub struct CreateProject {
     pub wrapped_key: Blob,
     /// Project metadata encrypted by the client (opaque to the server).
     pub meta: Blob,
+    /// As [`UpdateVault::vault_key_generation`]: `wrapped_key` is sealed
+    /// with the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// `PUT /v1/vaults/{vault_id}/projects/{project_id}`.
@@ -280,6 +294,10 @@ pub struct UpdateProject {
     pub wrapped_key: Blob,
     /// New encrypted metadata.
     pub meta: Blob,
+    /// As [`UpdateVault::vault_key_generation`]: `wrapped_key` is sealed
+    /// with the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// An item key wrapped with a project key (kind `0x03`), in the current
@@ -322,6 +340,10 @@ pub struct RotateProject {
     /// Exactly the keys of [`ProjectKeys`], re-wrapped (409 if the project
     /// changed in between).
     pub keys: Vec<WrappedItemKey>,
+    /// As [`UpdateVault::vault_key_generation`]: `wrapped_key` is sealed
+    /// with the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// A project.
@@ -382,6 +404,12 @@ pub struct CreateItem {
     /// permanent item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// As [`UpdateVault::vault_key_generation`]: the details may hold a
+    /// passkey's private key (`0x15`) or a password record (`0x16`), both
+    /// sealed with the vault key. Only the person's writes need it; an
+    /// agent never holds the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// `PUT /v1/vaults/{vault_id}/items/{item_id}`.
@@ -415,6 +443,9 @@ pub struct UpdateItem {
     /// edit that keeps the key. Older servers reject the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_keys: Option<Vec<RewrappedAttachmentKey>>,
+    /// As [`CreateItem::vault_key_generation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// An attachment key wrapped again for a new item key.

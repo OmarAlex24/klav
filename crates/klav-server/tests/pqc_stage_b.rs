@@ -15,7 +15,7 @@ use common::vault::{TestProject, TestVault, login_item, seal};
 use klav_core::crypto::agent as agent_crypto;
 use klav_core::crypto::context::VaultContext;
 use klav_core::crypto::identity::IdentityKeyPair;
-use klav_core::crypto::keys::{AccountWrapKey, VaultKey};
+use klav_core::crypto::keys::{AccountWrapKey, ProjectKey, VaultKey};
 use klav_core::crypto::random;
 use klav_core::crypto::share::{share_vault_key, sign_vault_key};
 use klav_core::crypto::v2::{self, ShareRecipient};
@@ -23,7 +23,7 @@ use klav_core::crypto::wrap::{
     open_owner_vault_key, sign_owner_vault_key, unwrap_project_key, wrap_owner_vault_key,
     wrap_project_key,
 };
-use klav_core::ids::VaultId;
+use klav_core::ids::{ItemId, ProjectId, VaultId};
 use klav_core::policy::{Effect, Permission, Policy, Rule};
 use klav_proto::agent::{
     AGENT_IDENTITY_V2_PATH, AgentInfo, GRANT_PAYLOAD_VERSION, GrantPayload, GrantedProject,
@@ -32,8 +32,8 @@ use klav_proto::agent::{
 use klav_proto::auth::{FormatFloorState, PublishIdentityV2};
 use klav_proto::sync::{AccountFormats, Changes, SyncState};
 use klav_proto::vault::{
-    CreateVault, OwnerWrap, ProjectList, ResealedItem, RewrappedProjectKey, RotateVaultKey,
-    SignVaultKey, Vault,
+    CreateProject, CreateVault, OwnerWrap, ProjectList, ResealedItem, RewrappedProjectKey,
+    RotateProject, RotateVaultKey, SignVaultKey, UpdateProject, UpdateVault, Vault,
 };
 use klav_proto::{Blob, ErrorBody, ErrorCode};
 use reqwest::{Method, StatusCode};
@@ -921,4 +921,393 @@ async fn after_the_floor_vaults_are_0x09_only_and_older_devices_fail_closed() {
             .status(),
         StatusCode::NO_CONTENT
     );
+}
+
+/// `POST /v1/vaults/{id}/projects` of a new project whose key is wrapped
+/// with `key`, saying `sent` as the generation it was sealed with.
+async fn new_project(
+    server: &TestServer,
+    s: &Session,
+    v: &TestVault,
+    key: &VaultKey,
+    sent: Option<u32>,
+) -> (reqwest::Response, TestProject) {
+    let id = ProjectId::generate();
+    let project_key = ProjectKey::generate();
+    let res = server
+        .post_auth(s, &format!("/v1/vaults/{}/projects", v.id))
+        .json(&CreateProject {
+            id,
+            wrapped_key: Blob::new(wrap_project_key(key, &v.project_ctx(id), &project_key)),
+            meta: Blob::new(random::array::<32>().to_vec()),
+            vault_key_generation: sent,
+        })
+        .send()
+        .await
+        .expect("request");
+    (
+        res,
+        TestProject {
+            id,
+            key: project_key,
+        },
+    )
+}
+
+/// Asserts a write was refused as sealed with a vault key the vault no
+/// longer has.
+async fn assert_stale(res: reqwest::Response, what: &str) {
+    let (status, code, message) = status_and_code(res).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{what}: {message}");
+    assert_eq!(code, Some(ErrorCode::StaleVaultKey), "{what}: {message}");
+}
+
+/// The vault's version, its live projects and the item's version, as
+/// stored: a refused write changes none of them.
+async fn footprint(server: &TestServer, v: VaultId, item: ItemId) -> (i64, i64, i64) {
+    let db = server.raw_db().await;
+    let version: i64 = sqlx::query_scalar("SELECT version FROM vaults WHERE id = $1")
+        .bind(v.to_string())
+        .fetch_one(&db)
+        .await
+        .expect("vault");
+    let projects: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projects WHERE vault_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(v.to_string())
+    .fetch_one(&db)
+    .await
+    .expect("projects");
+    let item: i64 = sqlx::query_scalar("SELECT version FROM items WHERE id = $1")
+        .bind(item.to_string())
+        .fetch_one(&db)
+        .await
+        .expect("item");
+    (version, projects, item)
+}
+
+/// A1 of the layer's review: a device that missed a rotation of the vault
+/// key must not store what it sealed with the old key (`0x02`, `0x12`, an
+/// item's `0x15`/`0x16`): the server cannot open it, and once stored no
+/// device ever could. Every write that carries one says the generation it
+/// sealed with; once the key is an owner wrap alone a stale or missing one
+/// is `409 stale_vault_key`, under the same vault lock the rotation takes.
+#[tokio::test]
+async fn writes_sealed_with_a_replaced_vault_key_are_409_stale_vault_key() {
+    let server = TestServer::start().await;
+    let creds = server.signup("ana@example.com", "pw").await;
+    let ana = server.login(&creds, "laptop").await;
+    assert_eq!(report(&server, &ana, 2).await, StatusCode::NO_CONTENT);
+    let v = server.create_vault(&ana).await;
+    let p = server.create_project(&ana, &v).await;
+    let item = login_item("Railway", "ana", "s3cret");
+    let (item_key, _) = server.create_item(&ana, &v, &p, &item).await;
+    stage_a(&server, &ana, &v).await;
+
+    // Before any rotation the vault's key is the one its `0x20` holds:
+    // an older build (no generation), the `0x20` (`0`) and stage A's wrap
+    // (`1`) all seal with it. Any other generation is stale.
+    let mut live = vec![p];
+    for sent in [None, Some(0), Some(1)] {
+        let (res, project) = new_project(&server, &ana, &v, &v.key, sent).await;
+        assert_eq!(res.status(), StatusCode::CREATED, "{sent:?}");
+        live.push(project);
+    }
+    assert_stale(
+        new_project(&server, &ana, &v, &v.key, Some(2)).await.0,
+        "a generation the vault never had",
+    )
+    .await;
+
+    // The rotation: generation 2, the owner wrap alone.
+    let new_key = VaultKey::generate();
+    let open: Vec<&TestProject> = live.iter().collect();
+    let body = rotation(&server, &ana, &v, &open, &new_key, Some(1)).await;
+    assert_eq!(
+        rotate(&server, &ana, v.id, &body).await.status(),
+        StatusCode::OK
+    );
+    let rotated = TestVault {
+        id: v.id,
+        owner: v.owner,
+        key: new_key,
+    };
+    let empty = &live[3];
+    let before = footprint(&server, v.id, item.id()).await;
+
+    // Every write that carries something sealed with the vault key, sealed
+    // with the old one (no generation, `0`, `1`): refused, nothing stored.
+    let vault_now = vault(&server, &ana, v.id).await;
+    let projects_now = projects(&server, &ana, v.id).await;
+    let p_now = projects_now
+        .projects
+        .iter()
+        .find(|x| x.id == live[0].id)
+        .unwrap();
+    for sent in [None, Some(0), Some(1)] {
+        assert_stale(
+            new_project(&server, &ana, &v, &v.key, sent).await.0,
+            "create_project",
+        )
+        .await;
+        let res = server
+            .put_auth(
+                &ana,
+                &format!("/v1/vaults/{}/projects/{}", v.id, live[0].id),
+            )
+            .json(&UpdateProject {
+                version: p_now.version + 1,
+                wrapped_key: Blob::new(wrap_project_key(
+                    &v.key,
+                    &v.project_ctx(live[0].id),
+                    &live[0].key,
+                )),
+                meta: Blob::new(random::array::<32>().to_vec()),
+                vault_key_generation: sent,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_stale(res, "update_project").await;
+        let res = server
+            .put_auth(&ana, &format!("/v1/vaults/{}", v.id))
+            .json(&UpdateVault {
+                version: vault_now.version + 1,
+                meta: Blob::new(random::array::<48>().to_vec()),
+                vault_key_generation: sent,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_stale(res, "update_vault").await;
+        let res = server
+            .post_auth(
+                &ana,
+                &format!("/v1/vaults/{}/projects/{}/rotate", v.id, empty.id),
+            )
+            .json(&RotateProject {
+                version: 2,
+                wrapped_key: Blob::new(wrap_project_key(
+                    &v.key,
+                    &v.project_ctx(empty.id),
+                    &ProjectKey::generate(),
+                )),
+                meta: Blob::new(random::array::<32>().to_vec()),
+                keys: Vec::new(),
+                vault_key_generation: sent,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_stale(res, "rotate a project's key").await;
+        let fresh = login_item("Fresh", "ana", "x");
+        let (_, mut create) = server.create_item_body(&ana, &v, &live[0], &fresh).await;
+        create.vault_key_generation = sent;
+        let res = server
+            .post_auth(&ana, &format!("/v1/vaults/{}/items", v.id))
+            .json(&create)
+            .send()
+            .await
+            .unwrap();
+        assert_stale(res, "create_item").await;
+        let mut update = server
+            .update_item_body(&ana, &v, &live[0], &item, &item_key, 2)
+            .await;
+        update.vault_key_generation = sent;
+        let res = server
+            .put_auth(&ana, &format!("/v1/vaults/{}/items/{}", v.id, item.id()))
+            .json(&update)
+            .send()
+            .await
+            .unwrap();
+        assert_stale(res, "update_item").await;
+        assert_eq!(
+            footprint(&server, v.id, item.id()).await,
+            before,
+            "{sent:?}"
+        );
+    }
+
+    // The same writes with the vault's generation are taken.
+    let (res, _) = new_project(&server, &ana, &rotated, &rotated.key, Some(2)).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = server
+        .put_auth(
+            &ana,
+            &format!("/v1/vaults/{}/projects/{}", v.id, live[0].id),
+        )
+        .json(&UpdateProject {
+            version: p_now.version + 1,
+            wrapped_key: Blob::new(wrap_project_key(
+                &rotated.key,
+                &v.project_ctx(live[0].id),
+                &live[0].key,
+            )),
+            meta: Blob::new(random::array::<32>().to_vec()),
+            vault_key_generation: Some(2),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = server
+        .put_auth(&ana, &format!("/v1/vaults/{}", v.id))
+        .json(&UpdateVault {
+            version: vault_now.version + 1,
+            meta: Blob::new(random::array::<48>().to_vec()),
+            vault_key_generation: Some(2),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = server
+        .post_auth(
+            &ana,
+            &format!("/v1/vaults/{}/projects/{}/rotate", v.id, empty.id),
+        )
+        .json(&RotateProject {
+            version: 2,
+            wrapped_key: Blob::new(wrap_project_key(
+                &rotated.key,
+                &v.project_ctx(empty.id),
+                &ProjectKey::generate(),
+            )),
+            meta: Blob::new(random::array::<32>().to_vec()),
+            keys: Vec::new(),
+            vault_key_generation: Some(2),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let fresh = login_item("Fresh", "ana", "x");
+    let (_, mut create) = server.create_item_body(&ana, &v, &live[0], &fresh).await;
+    create.vault_key_generation = Some(2);
+    let res = server
+        .post_auth(&ana, &format!("/v1/vaults/{}/items", v.id))
+        .json(&create)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let mut update = server
+        .update_item_body(&ana, &v, &live[0], &item, &item_key, 2)
+        .await;
+    update.vault_key_generation = Some(2);
+    let res = server
+        .put_auth(&ana, &format!("/v1/vaults/{}/items/{}", v.id, item.id()))
+        .json(&update)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // A later rotation makes generation 2 stale in turn.
+    let all = projects(&server, &ana, v.id).await;
+    assert!(all.projects.len() >= live.len());
+    let body = rotation_of_listed(&server, &ana, &rotated, &VaultKey::generate(), 2).await;
+    assert_eq!(
+        rotate(&server, &ana, v.id, &body).await.status(),
+        StatusCode::OK
+    );
+    let mut update = server
+        .update_item_body(&ana, &v, &live[0], &item, &item_key, 3)
+        .await;
+    update.vault_key_generation = Some(2);
+    let res = server
+        .put_auth(&ana, &format!("/v1/vaults/{}/items/{}", v.id, item.id()))
+        .json(&update)
+        .send()
+        .await
+        .unwrap();
+    assert_stale(res, "generation 2 after the rotation to 3").await;
+}
+
+/// A rotation of a vault whose project keys this test only knows wrapped
+/// with `current` (every listed project re-wrapped from there) to
+/// `new_key`, from `expected`.
+async fn rotation_of_listed(
+    server: &TestServer,
+    s: &Session,
+    current: &TestVault,
+    new_key: &VaultKey,
+    expected: u32,
+) -> RotateVaultKey {
+    let listed = projects(server, s, current.id).await;
+    let open: Vec<TestProject> = listed
+        .projects
+        .iter()
+        .map(|p| {
+            TestServer::open_project(
+                current,
+                p.id,
+                p.wrapped_key.as_ref().expect("live").as_bytes(),
+            )
+        })
+        .collect();
+    let refs: Vec<&TestProject> = open.iter().collect();
+    rotation(server, s, current, &refs, new_key, Some(expected)).await
+}
+
+/// B2 of the layer's review: the rotation seals again what the account
+/// already stores, so an account at its vault-data quota still leaves the
+/// classical key behind (each re-sealed item's old version goes to the
+/// history and keeps counting).
+#[tokio::test]
+async fn an_account_at_its_vault_data_quota_still_rotates_its_vault_key() {
+    let server = TestServer::start_with(|c| {
+        c.limits.max_account_vault_bytes = 30_000;
+    })
+    .await;
+    let creds = server.signup("ana@example.com", "pw").await;
+    let ana = server.login(&creds, "laptop").await;
+    assert_eq!(report(&server, &ana, 2).await, StatusCode::NO_CONTENT);
+    let v = server.create_vault(&ana).await;
+    let p = server.create_project(&ana, &v).await;
+    let mut stored = Vec::new();
+    let mut full = false;
+    for n in 0..12 {
+        let item = login_item(&format!("item {n}"), "ana", &"p".repeat(4000));
+        let (key, body) = server.create_item_body(&ana, &v, &p, &item).await;
+        let res = server
+            .post_auth(&ana, &format!("/v1/vaults/{}/items", v.id))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        if res.status() == StatusCode::FORBIDDEN {
+            let (_, code, _) = status_and_code(res).await;
+            assert_eq!(code, Some(ErrorCode::QuotaExceeded));
+            full = true;
+            break;
+        }
+        assert_eq!(res.status(), StatusCode::CREATED);
+        stored.push((item, key));
+    }
+    assert!(full, "the quota is reached");
+    // Every stored item is sealed again as its next version: far more than
+    // the room left.
+    let new_key = VaultKey::generate();
+    let mut body = rotation(&server, &ana, &v, &[&p], &new_key, None).await;
+    body.items = stored
+        .iter()
+        .map(|(item, key)| {
+            let resealed = seal(&v, &p, item, key, 2);
+            ResealedItem {
+                item_id: item.id(),
+                version: 2,
+                overview: Blob::new(resealed.sealed.overview),
+                details: Blob::new(resealed.sealed.details),
+            }
+        })
+        .collect();
+    let res = rotate(&server, &ana, v.id, &body).await;
+    let (status, _, message) = status_and_code(res).await;
+    assert_eq!(status, StatusCode::OK, "{message}");
+    assert_eq!(stored_generation(&server, v.id).await, Some(1));
+}
+
+async fn stored_generation(server: &TestServer, id: VaultId) -> Option<i64> {
+    stored(server, id).await.1
 }

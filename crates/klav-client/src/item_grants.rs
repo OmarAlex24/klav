@@ -734,6 +734,9 @@ impl Unlocked {
             details: Blob::new(sealed.details),
             expires_at: item.expires_at_ms(),
             attachment_keys: Some(attachment_keys),
+            // The details keep the `0x15`/`0x16` as this device's copy has
+            // them, sealed with the vault key it holds.
+            vault_key_generation: self.vault_key_generation(loc.vault),
         })
     }
 

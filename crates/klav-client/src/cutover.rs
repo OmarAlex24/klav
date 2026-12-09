@@ -1,7 +1,8 @@
 //! ADR 0057 stage B: the person's post-quantum cutover, and the inventory
 //! of what to rotate at the providers afterwards (§5, §7, layer 11).
 //!
-//! Nothing here runs by itself. [`Unlocked::pqc_status`] only reads;
+//! Nothing here runs by itself. [`Unlocked::pqc_status`] only reads (and
+//! forgets, in [`CUTOVER_FILE`], vaults the server purged);
 //! [`Unlocked::pqc_cutover`] runs when the person asks for it (the CLI and
 //! `klavd` ask for presence first) and refuses to start while any active
 //! device or agent cannot read version 2. It is resumable: what is done is
@@ -397,6 +398,7 @@ impl Unlocked {
     /// rotated it, or the file was lost) has every live project to rotate:
     /// rotating one twice costs a version, never leaving one is the point.
     fn pending_projects(&self, progress: &mut Progress, floor: u32) {
+        self.forget_purged(progress);
         for (vault, record) in self.own_vaults() {
             if !owner_wrap_only(&record) {
                 continue;
@@ -425,6 +427,26 @@ impl Unlocked {
         }
     }
 
+    /// Drops from `progress` the vaults the server no longer lists (purged,
+    /// or gone from this device's copy) and the projects to grant again
+    /// that went with them: nothing is left to rotate there, and their
+    /// entries would keep the cutover from ever being complete. Whether
+    /// anything went.
+    fn forget_purged(&self, progress: &mut Progress) -> bool {
+        let listed: BTreeSet<VaultId> = self.own_vaults().into_iter().map(|(id, _)| id).collect();
+        let before = (progress.vaults.len(), progress.regrant_projects.len());
+        progress.vaults.retain(|vault, _| listed.contains(vault));
+        progress.regrant_projects.retain(|project| {
+            listed.iter().any(|vault| {
+                self.cache
+                    .vaults
+                    .get(vault)
+                    .is_some_and(|c| c.projects.contains_key(project))
+            })
+        });
+        before != (progress.vaults.len(), progress.regrant_projects.len())
+    }
+
     /// The active agents of the account, from the server.
     async fn agent_list(&self) -> ClientResult<AgentList> {
         let res = self.authed(Method::GET, "/v1/agents", &Body::Empty).await?;
@@ -432,10 +454,14 @@ impl Unlocked {
     }
 
     /// Where the account stands on the cutover. Syncs first; changes
-    /// nothing.
+    /// nothing on the server. A vault the server purged since is dropped
+    /// from [`CUTOVER_FILE`]: nothing is owed there any more.
     pub async fn pqc_status(&mut self) -> ClientResult<PqcStatus> {
         self.sync().await?;
-        let progress = self.load_cutover()?;
+        let mut progress = self.load_cutover()?;
+        if self.forget_purged(&mut progress) {
+            self.save_cutover(&progress)?;
+        }
         self.status_with(progress).await
     }
 
@@ -566,6 +592,9 @@ impl Unlocked {
     ) -> ClientResult<CutoverReport> {
         self.sync().await?;
         let mut progress = self.load_cutover()?;
+        if self.forget_purged(&mut progress) {
+            self.save_cutover(&progress)?;
+        }
         let status = self.status_with(progress.clone()).await?;
         let mut report = CutoverReport {
             format_version_floor: status.format_version_floor,

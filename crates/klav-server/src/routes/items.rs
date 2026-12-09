@@ -218,6 +218,21 @@ impl Writer<'_> {
         }
     }
 
+    /// The item's details may hold a passkey's private key (`0x15`) or a
+    /// password record (`0x16`), sealed with the vault key: refused when
+    /// that key is not the vault's any more (ADR 0057 stage B). The person
+    /// must say which key; an agent never holds it (see
+    /// [`super::cutover::check_vault_key`]).
+    async fn check_vault_key(
+        self,
+        w: &mut VaultWrite,
+        vault_id: VaultId,
+        sent: Option<u32>,
+    ) -> ApiResult<()> {
+        let required = matches!(self, Writer::Person(_));
+        super::cutover::check_vault_key(&mut w.tx, vault_id, sent, required).await
+    }
+
     /// Logs the person's `action` on the item inside the write, before its
     /// commit. Nothing for an agent.
     async fn log(
@@ -286,6 +301,9 @@ pub(crate) async fn insert_item(
         ));
     };
     check_project_version(project_version, req.project_version)?;
+    writer
+        .check_vault_key(&mut w, vault_id, req.vault_key_generation)
+        .await?;
     // Quotas of the vault's owner (ADR 0048 §3.2). `writer.begin` locked
     // the writer's account, which is the owner: today only the owner is a
     // member, and an agent writes for the account that granted it.
@@ -432,6 +450,9 @@ pub(crate) async fn write_version(
         return Err(ApiError::stale(cur.version));
     }
     check_project_version(cur.project_version, req.project_version)?;
+    writer
+        .check_vault_key(&mut w, vault_id, req.vault_key_generation)
+        .await?;
     let id = item_id.to_string();
     // The vault-data quota (ADR 0048 §3.2) is checked on what the write
     // really adds: the new version, minus the kept versions it drops. The

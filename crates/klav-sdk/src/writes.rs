@@ -323,6 +323,7 @@ impl Session {
             overview: Blob::new(sealed.overview),
             details: Blob::new(sealed.details),
             expires_at: item.expires_at_ms(),
+            vault_key_generation: None,
         };
         let reason = reason.trim().to_owned();
         let first = (decision.effect == Effect::Ask).then(|| AskFirst {
@@ -438,6 +439,7 @@ impl Session {
             details: Blob::new(sealed.details),
             expires_at: current.expires_at_ms(),
             attachment_keys: None,
+            vault_key_generation: None,
         };
         let tags = current.tags().to_vec();
         let reason = reason.trim().to_owned();

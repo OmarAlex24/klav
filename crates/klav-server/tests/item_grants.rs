@@ -536,6 +536,7 @@ async fn rekeyed(
         details: Blob::new(upload.sealed.details),
         expires_at: w.railway_item.expires_at_ms(),
         attachment_keys,
+        vault_key_generation: None,
     }
 }
 

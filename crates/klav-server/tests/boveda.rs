@@ -171,6 +171,7 @@ async fn updates_require_the_next_version() {
         .json(&UpdateVault {
             version: 3,
             meta: Blob::new(vec![1, 2, 3]),
+            vault_key_generation: None,
         })
         .send()
         .await
@@ -181,6 +182,7 @@ async fn updates_require_the_next_version() {
         .json(&UpdateVault {
             version: 2,
             meta: Blob::new(vec![1, 2, 3]),
+            vault_key_generation: None,
         })
         .send()
         .await
@@ -689,6 +691,7 @@ async fn item_bodies_are_stored_exactly_as_received() {
             overview: Blob::new(upload.sealed.overview.clone()),
             details: Blob::new(upload.sealed.details.clone()),
             expires_at: item.expires_at_ms(),
+            vault_key_generation: None,
         })
         .send()
         .await

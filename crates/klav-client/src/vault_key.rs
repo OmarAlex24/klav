@@ -682,16 +682,48 @@ pub(crate) fn open(
     vault: &Vault,
     trust: KeyTrust,
 ) -> ClientResult<VaultKey> {
-    Ok(match trust {
-        KeyTrust::Wrapped(generation) => open_owner_vault_key(
+    let generation = trust.generation();
+    open_blob(identity, ctx, opened_blob(vault, generation), generation)
+}
+
+impl KeyTrust {
+    /// The generation of the owner wrap the key opens from; `None` for a
+    /// `0x20`.
+    pub(crate) fn generation(self) -> Option<u32> {
+        match self {
+            KeyTrust::Wrapped(generation) => Some(generation),
+            KeyTrust::Signed | KeyTrust::Unsigned => None,
+        }
+    }
+}
+
+/// The bytes [`open`] opens the key from: the owner wrap (beside a `0x20`
+/// or alone) when `generation` names one, else the `0x20`.
+pub(crate) fn opened_blob(vault: &Vault, generation: Option<u32>) -> &[u8] {
+    match generation {
+        Some(_) => wrap_blob(vault),
+        None => vault.shared_key.as_bytes(),
+    }
+}
+
+/// Opens a vault key from the bytes [`opened_blob`] named: a `0x09` at
+/// `generation` with the account wrap key, or a `0x20` (`None`) with HPKE.
+/// Only for bytes [`check`] trusted once (this device's cache, or a sealed
+/// local file it wrote from it): nothing here checks a signature.
+pub(crate) fn open_blob(
+    identity: &IdentityKeyPair,
+    ctx: &VaultContext,
+    blob: &[u8],
+    generation: Option<u32>,
+) -> ClientResult<VaultKey> {
+    Ok(match generation {
+        Some(generation) => open_owner_vault_key(
             &AccountWrapKey::derive(identity, ctx.account),
             ctx,
             generation,
-            wrap_blob(vault),
+            blob,
         )?,
-        KeyTrust::Signed | KeyTrust::Unsigned => {
-            open_shared_vault_key(identity, ctx, vault.shared_key.as_bytes())?
-        }
+        None => open_shared_vault_key(identity, ctx, blob)?,
     })
 }
 

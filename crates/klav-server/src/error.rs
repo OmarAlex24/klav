@@ -169,6 +169,12 @@ impl ApiError {
         )
     }
 
+    /// `409 stale_vault_key` (ADR 0057 stage B): the write was sealed with
+    /// a vault key the vault no longer has.
+    pub(crate) fn stale_vault_key(message: String) -> Self {
+        Self::Coded(StatusCode::CONFLICT, ErrorCode::StaleVaultKey, message)
+    }
+
     /// `403 quota_exceeded` with a message naming the limit, the use and the
     /// maximum (ADR 0048 §3.2).
     pub(crate) fn quota_exceeded(message: String) -> Self {

@@ -140,6 +140,8 @@ async fn rotate(
     if new_version != current + 1 {
         return Err(ApiError::stale(current));
     }
+    // The new project key is wrapped with the vault key (`0x02`).
+    super::cutover::check_vault_key(&mut w.tx, vault_id, req.vault_key_generation, true).await?;
     // The caller is the owner (`require_owner`), whose lock `begin_for`
     // took first.
     super::vaults::check_project_meta_growth(

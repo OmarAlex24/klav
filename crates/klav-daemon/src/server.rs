@@ -5975,17 +5975,18 @@ async fn dispatch(
         Request::PqcInventory => ok(u.pqc_inventory().await.map_err(e)?, warnings),
         Request::PqcCutover { password } => {
             // Checked here, before presence: a cutover that cannot start
-            // asks for nothing, and one already done is a no-op.
+            // asks for nothing. Then presence every time, whatever this
+            // status said: the cutover reads the account again, and what
+            // it finds then (a vault rotated back by a restore, a new
+            // device's work) is not what was checked here.
             let status = u.pqc_status().await.map_err(e)?;
-            if !status.complete {
-                if !status.blockers.is_empty() {
-                    return Err(e(ClientError::Invalid(format!(
-                        "the post-quantum cutover cannot start: {}",
-                        status.blockers.join("; ")
-                    ))));
-                }
-                confirm(Prompt::PqcCutover, password)?;
+            if !status.complete && !status.blockers.is_empty() {
+                return Err(e(ClientError::Invalid(format!(
+                    "the post-quantum cutover cannot start: {}",
+                    status.blockers.join("; ")
+                ))));
             }
+            confirm(Prompt::PqcCutover, password)?;
             ok(u.pqc_cutover().await.map_err(e)?, warnings)
         }
         Request::SecretRequestIssuerOff { request, password } => {

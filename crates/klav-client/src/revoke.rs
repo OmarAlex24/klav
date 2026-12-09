@@ -2174,6 +2174,7 @@ impl Unlocked {
             wrapped_key: Blob::new(wrap_project_key(&vault.key, &pctx, &new_key)),
             meta: Blob::new(seal_project_meta(&new_key, &pctx, version, &entry.meta)),
             keys,
+            vault_key_generation: self.vault_key_generation(vault_id),
         };
         let _: Project = self
             .send_json(
