@@ -1726,12 +1726,15 @@ In all of them:
     one remains.
 - **Fixed limits:** 64 open connections (the next waits), 32 concurrent
   requests, 12 of them from one sandbox (the next receives `429`), and a 60 s
-  timeout per response chunk, from the provider or from the caller; after
-  that the proxy drops the value and the response ends in an error (the
+  timeout per non-stream response chunk, from the provider or from the caller;
+  after that the proxy drops the value and the response ends in an error (the
   transfer is broken, never appearing complete), just as when the provider
   cuts it off mid-stream. `--timeout` (120 s by default), or the
   `request_timeout_secs` a profile signs (up to 600 s, ADR 0058 §4), covers
-  the whole response, body included.
+  every response's headers. Once a non-stream body starts, it may continue
+  while chunks arrive, up to 15 minutes from when the proxy took the value,
+  and is still cut at once when its sandbox ends or the person pauses the
+  agents.
 - **Streams** (`Content-Type: text/event-stream`, the MCP gate of ADR 0036
   §7): `--timeout` covers only the headers; the stream may then stay open
   for up to 60 minutes from when the proxy took the value, and is cut after

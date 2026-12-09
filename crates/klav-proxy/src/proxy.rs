@@ -4668,8 +4668,9 @@ pub(crate) mod tests {
     }
 
     /// On one runtime worker, large non-SSE binary bodies are redacted in
-    /// slices: concurrent connections finish byte-identically, the timer
-    /// keeps up, and a deadline still cuts a streaming body promptly.
+    /// slices: concurrent connections finish byte-identically, a competing
+    /// task interleaves with the redaction, and a deadline still cuts a
+    /// streaming body promptly.
     #[tokio::test(flavor = "current_thread")]
     async fn large_non_stream_bodies_are_sliced_without_starving_the_worker() {
         let len = 256 * 1024 + 123;
@@ -4700,20 +4701,14 @@ pub(crate) mod tests {
         });
 
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let timer = {
+        let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let competitor = {
             let stop = Arc::clone(&stop);
+            let turns = Arc::clone(&turns);
             tokio::spawn(async move {
-                let step = Duration::from_millis(5);
-                let mut worst = Duration::ZERO;
-                let mut next = tokio::time::Instant::now() + step;
-                loop {
-                    tokio::time::sleep_until(next).await;
-                    let now = tokio::time::Instant::now();
-                    worst = worst.max(now.saturating_duration_since(next));
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        return worst;
-                    }
-                    next += step;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::task::yield_now().await;
                 }
             })
         };
@@ -4739,6 +4734,14 @@ pub(crate) mod tests {
             assert_eq!(got.as_ref(), data.as_ref());
         }
 
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        competitor.await.expect("competing task");
+        let turns = turns.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            turns >= 16,
+            "the competing task got only {turns} turns while the large bodies were redacted"
+        );
+
         let begun = std::time::Instant::now();
         let res = client
             .get(format!("http://{addr}/cut"))
@@ -4753,13 +4756,6 @@ pub(crate) mod tests {
         assert!(
             took >= Duration::from_millis(350) && took < Duration::from_secs(2),
             "the deadline fired promptly: {took:?}"
-        );
-
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let worst = timer.await.expect("timer task");
-        assert!(
-            worst < Duration::from_millis(50),
-            "timer lag on the only worker: {worst:?}"
         );
     }
 

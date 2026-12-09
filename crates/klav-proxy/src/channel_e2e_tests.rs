@@ -2838,6 +2838,7 @@ async fn a_stream_has_its_own_limits() {
     assert!(begun.elapsed() < 3 * SECOND, "{:?}", begun.elapsed());
     // The longest life of a body covers a non-stream too.
     c.state.set_stream_limits(SECOND, crate::proxy::STREAM_IDLE);
+    c.state.set_non_sse_body_max(SECOND);
     let res = get("/v1/flowing-body").await.expect("headers");
     let begun = std::time::Instant::now();
     assert!(res.bytes().await.is_err(), "cut at its longest life");
