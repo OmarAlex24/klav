@@ -382,7 +382,7 @@ final class TopologyMapTests: XCTestCase {
 
     private func issuerRow(profiles: [String], name: String = "t3code", agentId: String = SandboxSamples.t3code) -> ProxyIssuerRowInfo {
         ProxyIssuerRowInfo(agentId: agentId, name: name, profiles: profiles,
-                           url: "tls://proxy.example:9443", maxTtlSecs: 28_800, maxLive: 3)
+                           url: "tls://proxy.example:9443", maxTtlSecs: 28_800, maxLive: 3, active: true)
     }
 
     func testConfiguredIssuersAndUpstreamsRenderWithoutLiveSandboxes() throws {

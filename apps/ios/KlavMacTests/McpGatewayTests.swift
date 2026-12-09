@@ -136,6 +136,27 @@ final class McpGatewayTests: XCTestCase {
         XCTAssertNil(McpServersWords.headerDetail(older))
     }
 
+    /// Each server's «Sandboxes» row: the issuers whose sandboxes may use
+    /// its profile, «Not enabled for sandboxes» when the account has
+    /// issuers and none does, and no row without issuers.
+    func testEachServerSaysWhichSandboxIssuersMayUseIt() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let proxy = try engine.credentialProxy()
+        let servers = try engine.mcpServers().servers
+        let maple = try XCTUnwrap(servers.first { $0.profile == "maple" })
+        XCTAssertEqual(SandboxIssuerWords.row(profile: maple.profile, in: proxy), .notEnabled)
+        var withMaple = proxy
+        withMaple.issuers[0].profiles.append("maple")
+        XCTAssertEqual(SandboxIssuerWords.row(profile: maple.profile, in: withMaple), .usedBy(["t3code"]))
+        var unnamed = withMaple
+        unnamed.issuers[0].name = ""
+        XCTAssertEqual(SandboxIssuerWords.row(profile: maple.profile, in: unnamed),
+                       .usedBy([AgentText.idPrefix(proxy.issuers[0].agentId)]))
+        var none = proxy
+        none.issuers = []
+        XCTAssertNil(SandboxIssuerWords.row(profile: maple.profile, in: none))
+    }
+
     /// The sample turns the switch on only with the person's word, then
     /// asks for presence (the master password on a Mac without Touch ID).
     func testTheSwitchNeedsTheWordThenPresence() throws {

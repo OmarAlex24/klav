@@ -3,7 +3,9 @@ import SwiftUI
 /// Sentinel › MCP servers (ADR 0049 §3, §9): the MCP profiles the
 /// account's proxy holds, each with its endpoint, the URL a client on this
 /// Mac connects to, its tool rules in three lanes (allowed, asks you,
-/// denied) and the local clients that may use it. Above them, the
+/// denied), the local clients that may use it and the sandbox issuers that
+/// may hand it to their sandboxes (or «Allow in sandboxes…» when the
+/// account has issuers and none does). Above them, the
 /// account's gateway switch, which a one-time sheet turns on after «update
 /// every device first» when the account has another device or its own
 /// proxy, and Touch ID alone turns on when this Mac is all there is (ADR
@@ -265,7 +267,8 @@ private struct GatewayOff: View {
 }
 
 /// One MCP server: its name and where it lives, the URL for a client on
-/// this Mac, its rules in lanes, and who may use it.
+/// this Mac, its rules in lanes, and who may use it: the clients on this
+/// Mac and the sandbox issuers.
 private struct ServerBlock: View {
     @EnvironmentObject private var model: MacModel
     let server: McpServerInfo
@@ -301,6 +304,11 @@ private struct ServerBlock: View {
                     .padding(.horizontal, 12).padding(.vertical, 9)
                 Rule()
                 clientsRow
+                if SandboxIssuerWords.row(profile: server.profile, in: model.credentialProxy) != nil {
+                    Rule()
+                    SandboxIssuersLine(profile: server.profile, inBlock: true)
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                }
             }
         }
         .accessibilityElement(children: .contain)

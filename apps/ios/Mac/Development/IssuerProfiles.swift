@@ -2,8 +2,11 @@ import SwiftUI
 
 /// Which issuer «Manage sandbox profiles…» edits (ADR 0036 §4). A sheet
 /// request, so locking the vault closes it like the other sheets.
+/// `adding`: the profile «Allow in sandboxes…» opened it for, checked in
+/// the draft when the issuer has room.
 struct IssuerProfilesRequest: Identifiable, Equatable {
     let agentId: String
+    var adding: String? = nil
     var id: String { agentId }
 }
 
@@ -234,13 +237,17 @@ struct IssuerProfilesSheet: View {
     @State private var busy = false
     @State private var problem: String?
 
-    init(agentId: String, plan: IssuerSheetPlan, changed: @escaping () -> Void = {}) {
+    init(agentId: String, plan: IssuerSheetPlan, adding: String? = nil, changed: @escaping () -> Void = {}) {
         self.agentId = agentId
         self.plan = plan
         self.changed = changed
-        let start: IssuerDraft
+        var start: IssuerDraft
         switch plan {
-        case .manage(let row, let target): start = IssuerDraft(row: row, url: target.startURL(row))
+        case .manage(let row, let target):
+            start = IssuerDraft(row: row, url: target.startURL(row))
+            // «Allow in sandboxes…» on a credential or an MCP server: its
+            // profile checked, when the issuer has room for it.
+            if let adding, !start.profiles.contains(adding) { start.toggle(adding) }
         case .add(let target, _, _): start = .new(url: target.startURL(nil))
         case .noProxy, .noProfiles, .cloudUnverified: start = .new(url: "")
         }
@@ -595,6 +602,338 @@ struct IssuerProfilesSheet: View {
         } catch is CancellationError {
         } catch {
             problem = describe(error)
+        }
+    }
+}
+
+// MARK: - «Allow for sandbox issuers» (ADR 0036 §4)
+
+/// Where an issuer of the account's proxy stands for the profile that
+/// «Allow credential…» or «Add MCP server…» writes. The share gives the
+/// profile to the checked ones in the same signed grant (`grantToIssuers`,
+/// one Touch ID); klavd refuses any that isn't an active issuer of the
+/// proxy, so this only says which the sheet offers.
+enum SandboxIssuerChoice: Equatable {
+    /// It can get the profile with this share.
+    case available
+    /// Paused (ADR 0033 §7): it can get the profile, but its sandboxes
+    /// can't use it until it's resumed, so it starts unchecked.
+    case paused
+    /// It already has the profile, and keeps it.
+    case alreadyAllowed
+    /// It carries 6 profiles, the most an issuer may.
+    case atLimit
+    /// Its own grant names no address for this proxy (`klav proxy use`
+    /// clears it), so its sandboxes couldn't reach the proxy.
+    case noAddress
+    /// Pending, or no longer listed by the server: its own sheet first.
+    case unavailable
+
+    var canChoose: Bool { self == .available || self == .paused }
+
+    /// `replacing`: the profile the chosen item has with the proxy now,
+    /// which the share replaces (nil for an item it doesn't hold). Under
+    /// the same name an issuer keeps it; under another it loses that one,
+    /// which then no longer counts toward its 6.
+    static func of(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> SandboxIssuerChoice {
+        if row.profiles.contains(profile) { return .alreadyAllowed }
+        guard row.active else { return .unavailable }
+        if row.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noAddress }
+        if row.profiles.filter({ $0 != replacing }).count >= IssuerDraft.profileLimit { return .atLimit }
+        return row.paused ? .paused : .available
+    }
+
+    /// Checked before the person touches it: for a new profile, every
+    /// issuer that can take it and isn't paused; replacing one, every
+    /// choosable issuer (paused included, e.g. under account-wide pause)
+    /// that already has the one it replaces, so a rename doesn't strip it.
+    /// `SandboxIssuerPicks` checks the first `limit` of them.
+    static func checkedByDefault(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> Bool {
+        let choice = of(row, profile: profile, replacing: replacing)
+        if let replacing { return choice.canChoose && row.profiles.contains(replacing) }
+        return choice == .available
+    }
+}
+
+/// Which issuers a sheet has checked: the person's choices over the
+/// defaults of `SandboxIssuerChoice`, never more than `limit`.
+struct SandboxIssuerPicks: Equatable {
+    /// Most issuers one share gives the profile to: klavd's Touch ID dialog
+    /// names each one (`MAX_GRANT_TO_ISSUERS` in klav-client).
+    static let limit = 4
+
+    /// By agent ID; absent: its default.
+    var overrides: [String: Bool] = [:]
+
+    /// The checked issuers that gain the profile, in the rows' order: of
+    /// those checked by default, only the first `limit` start checked.
+    private func chosen(_ rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> [String] {
+        var defaults = 0
+        var out: [String] = []
+        for row in rows where SandboxIssuerChoice.of(row, profile: profile, replacing: replacing).canChoose {
+            var byDefault = SandboxIssuerChoice.checkedByDefault(row, profile: profile, replacing: replacing)
+            if byDefault {
+                defaults += 1
+                byDefault = defaults <= Self.limit
+            }
+            if overrides[row.agentId] ?? byDefault { out.append(row.agentId) }
+        }
+        return Array(out.prefix(Self.limit))
+    }
+
+    func isOn(_ row: ProxyIssuerRowInfo, in rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> Bool {
+        switch SandboxIssuerChoice.of(row, profile: profile, replacing: replacing) {
+        case .alreadyAllowed: return true
+        case .available, .paused: return chosen(rows, profile: profile, replacing: replacing).contains(row.agentId)
+        case .atLimit, .noAddress, .unavailable: return false
+        }
+    }
+
+    /// Whether the person can check or uncheck it now: one that can get the
+    /// profile, unless `limit` others are checked already.
+    func canToggle(_ row: ProxyIssuerRowInfo, in rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> Bool {
+        guard SandboxIssuerChoice.of(row, profile: profile, replacing: replacing).canChoose else { return false }
+        let picked = chosen(rows, profile: profile, replacing: replacing)
+        return picked.contains(row.agentId) || picked.count < Self.limit
+    }
+
+    mutating func toggle(_ row: ProxyIssuerRowInfo, in rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) {
+        guard canToggle(row, in: rows, profile: profile, replacing: replacing) else { return }
+        overrides[row.agentId] = !isOn(row, in: rows, profile: profile, replacing: replacing)
+    }
+
+    /// What the share sends in `grantToIssuers`: the checked issuers that
+    /// gain the profile with it, `limit` at most.
+    func grantToIssuers(_ rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> [String] {
+        chosen(rows, profile: profile, replacing: replacing)
+    }
+}
+
+/// One issuer in a share's review: it gains the profile with this grant,
+/// or already has it and keeps it.
+struct SandboxIssuerReviewLine: Equatable {
+    let name: String
+    let gains: Bool
+}
+
+/// The words of «Allow for sandbox issuers», apart for the tests.
+enum SandboxIssuerWords {
+    /// What a credential's or an MCP server's row in Sentinel says.
+    enum RowState: Equatable {
+        /// The issuers whose sandboxes may use its profile, by name.
+        case usedBy([String])
+        /// The account has issuers, and none has its profile yet.
+        case notEnabled
+    }
+
+    /// An issuer's name, or the start of its ID when the server no longer
+    /// names it.
+    static func name(_ row: ProxyIssuerRowInfo) -> String {
+        let name = AgentText.line(row.name, max: 40)
+        return name.isEmpty ? AgentText.idPrefix(row.agentId) : name
+    }
+
+    /// Nil when there is nothing to say: no profile, the proxy isn't read
+    /// yet, or the account has no sandbox issuer.
+    static func row(profile: String?, in proxy: CredentialProxyInfo?) -> RowState? {
+        guard let profile, let proxy, !proxy.issuers.isEmpty else { return nil }
+        let using = proxy.issuers.filter { $0.profiles.contains(profile) }.map(name)
+        return using.isEmpty ? .notEnabled : .usedBy(using)
+    }
+
+    /// Under an issuer the sheet can't check, or doesn't check by default,
+    /// why.
+    static func note(_ choice: SandboxIssuerChoice) -> String? {
+        switch choice {
+        case .available: return nil
+        case .paused: return String(localized: "Paused. Its sandboxes can use it once you resume it.")
+        case .alreadyAllowed: return String(localized: "Already allowed")
+        case .atLimit: return String(localized: "At the 6-profile limit")
+        case .noAddress:
+            return String(localized: "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.")
+        case .unavailable: return String(localized: "Finish its setup from the agent’s page first.")
+        }
+    }
+
+    /// Under an issuer the person can't check because `limit` others are.
+    static let atShareLimit = String(localized: "Up to 4 issuers get it at once. Uncheck one to choose this one.")
+
+    /// In the review, from klavd's preview and not from what the sheet
+    /// sent: the issuers that gain the profile, then those that keep it.
+    static func review(_ p: ProxyGrantPreviewInfo) -> [SandboxIssuerReviewLine] {
+        p.issuersAdding.map { SandboxIssuerReviewLine(name: AgentText.line($0, max: 40), gains: true) }
+            + p.issuersKeeping.map { SandboxIssuerReviewLine(name: AgentText.line($0, max: 40), gains: false) }
+    }
+
+    /// «t3code and ci», for the master password's reason.
+    static func list(_ names: [String]) -> String {
+        ListFormatter.localizedString(byJoining: names.map { AgentText.line($0, max: 40) })
+    }
+}
+
+/// «Sandboxes» in «Allow credential…» and «Add MCP server…»: each issuer of
+/// the account's proxy, checked when it gets the profile in this same
+/// grant. The sheets show it only when the proxy has issuers.
+struct SandboxIssuersSection: View {
+    let issuers: [ProxyIssuerRowInfo]
+    let profile: String
+    let replacing: String?
+    @Binding var picks: SandboxIssuerPicks
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLabel("Sandboxes").padding(.bottom, 8)
+            Text("Allow for sandbox issuers: each one you check can give this profile to the sandboxes it starts. It’s signed with the rest, in one confirmation.")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 8)
+            FieldBlock {
+                ForEach(Array(issuers.enumerated()), id: \.element.agentId) { index, row in
+                    if index > 0 { Rule() }
+                    issuerRow(row)
+                }
+            }
+        }
+    }
+
+    private func issuerRow(_ row: ProxyIssuerRowInfo) -> some View {
+        let choice = SandboxIssuerChoice.of(row, profile: profile, replacing: replacing)
+        let on = picks.isOn(row, in: issuers, profile: profile, replacing: replacing)
+        let canToggle = picks.canToggle(row, in: issuers, profile: profile, replacing: replacing)
+        let note = SandboxIssuerWords.note(choice)
+            ?? (choice.canChoose && !canToggle ? SandboxIssuerWords.atShareLimit : nil)
+        return Button {
+            picks.toggle(row, in: issuers, profile: profile, replacing: replacing)
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: SandboxIssuerWords.name(row))
+                            .font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
+                        Text(verbatim: String(localized: "\(Int64(row.profiles.count)) / 6 profiles"))
+                            .font(.ui(11.5)).foregroundStyle(Palette.gris)
+                    }
+                    if let note {
+                        Text(verbatim: note).font(.ui(12)).foregroundStyle(Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8)
+                Mark(on: on).opacity(canToggle || choice == .alreadyAllowed ? 1 : 0.45)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canToggle)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// In a share's review: whose sandboxes may use the profile once this is
+/// signed, as klavd's preview says. With issuers on the account and none
+/// for it, a calm line that says so.
+struct SandboxIssuersReview: View {
+    let preview: ProxyGrantPreviewInfo
+    let accountHasIssuers: Bool
+
+    var body: some View {
+        let lines = SandboxIssuerWords.review(preview)
+        if !lines.isEmpty || accountHasIssuers {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionLabel("Sandboxes")
+                if lines.isEmpty {
+                    Text("No sandbox issuer can use it yet. You can allow it later from its row in Sentinel.")
+                        .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    FieldBlock {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                            if index > 0 { Rule() }
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(verbatim: line.name).font(.mono(12.5)).foregroundStyle(Palette.tinta)
+                                Spacer(minLength: 8)
+                                Text(line.gains ? "Gets it now" : "Already has it")
+                                    .font(.ui(12)).foregroundStyle(line.gains ? Palette.cobalto : Palette.gris)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 9)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 18)
+        }
+    }
+}
+
+/// On a credential's or an MCP server's row in Sentinel: the issuers whose
+/// sandboxes may use its profile; or, when the account has issuers and
+/// none has it, «Not enabled for sandboxes» with «Allow in sandboxes…»,
+/// which opens the issuer's own «Manage sandbox profiles» with the profile
+/// checked. Nothing without issuers.
+struct SandboxIssuersLine: View {
+    @EnvironmentObject private var model: MacModel
+    let profile: String?
+    /// Inside an MCP server's block: its label column and type sizes.
+    var inBlock = false
+    @State private var managing: IssuerProfilesRequest?
+
+    var body: some View {
+        if let state = SandboxIssuerWords.row(profile: profile, in: model.credentialProxy),
+           let issuers = model.credentialProxy?.issuers {
+            HStack(alignment: .firstTextBaseline, spacing: inBlock ? 10 : 6) {
+                Text("Sandboxes")
+                    .font(.ui(inBlock ? 12 : 11.5)).foregroundStyle(Palette.gris)
+                    .frame(width: inBlock ? 92 : nil, alignment: .leading)
+                switch state {
+                case .usedBy(let names):
+                    Text(verbatim: names.joined(separator: ", "))
+                        .font(.mono(inBlock ? 12.5 : 11)).foregroundStyle(Palette.tinta)
+                        .lineLimit(1).truncationMode(.tail)
+                case .notEnabled:
+                    Text("Not enabled for sandboxes")
+                        .font(.ui(inBlock ? 12.5 : 11.5)).foregroundStyle(Palette.gris)
+                }
+                Spacer(minLength: 8)
+                manage(state, issuers: issuers)
+            }
+            .sheet(item: $managing) { request in
+                IssuerProfilesSheet(agentId: request.agentId,
+                                    plan: IssuerSheetPlan(proxy: model.credentialProxy, agentId: request.agentId,
+                                                          wasIssuer: true, formerProxy: nil),
+                                    adding: request.adding)
+                    .environmentObject(model)
+            }
+        }
+    }
+
+    /// «Allow in sandboxes…» opens one issuer's sheet with the profile
+    /// checked; «Manage issuers…» opens it as it is. With more than one
+    /// issuer, a menu names each.
+    @ViewBuilder
+    private func manage(_ state: SandboxIssuerWords.RowState, issuers: [ProxyIssuerRowInfo]) -> some View {
+        let title: LocalizedStringKey = state == .notEnabled ? "Allow in sandboxes…" : "Manage issuers…"
+        let adding = state == .notEnabled ? profile : nil
+        if issuers.count == 1, let only = issuers.first {
+            SmallAction(title: title) { managing = IssuerProfilesRequest(agentId: only.agentId, adding: adding) }
+                .fixedSize()
+        } else {
+            Menu {
+                ForEach(issuers, id: \.agentId) { row in
+                    Button(SandboxIssuerWords.name(row)) {
+                        managing = IssuerProfilesRequest(agentId: row.agentId, adding: adding)
+                    }
+                }
+            } label: {
+                Text(title).font(.ui(11, .medium)).foregroundStyle(Palette.tinta)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+            .fixedSize()
         }
     }
 }

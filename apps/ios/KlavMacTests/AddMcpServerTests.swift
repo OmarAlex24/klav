@@ -147,6 +147,52 @@ final class AddMcpServerTests: XCTestCase {
         XCTAssertEqual(engine.proxyGrantCalls, [stripe])
     }
 
+    /// «Sandboxes» in «Add MCP server…»: a new server starts with every
+    /// issuer that can take it checked, the review lists it from the
+    /// preview, and one grant (one presence) adds the server and gives its
+    /// profile to the issuer, whose row then names it.
+    func testANewServerGoesToTheCheckedIssuersInTheSameGrant() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        let model = try await unlocked(engine)
+        await model.loadCloudProxy()
+        let proxy = try XCTUnwrap(model.credentialProxy)
+        let issuer = try XCTUnwrap(proxy.issuers.first)
+        var (_, spec) = try zenith(engine)
+        XCTAssertEqual(SandboxIssuerWords.row(profile: "zenith", in: proxy), .notEnabled)
+        XCTAssertTrue(SandboxIssuerChoice.checkedByDefault(issuer, profile: spec.profile, replacing: nil))
+        spec.grantToIssuers = SandboxIssuerPicks().grantToIssuers(proxy.issuers, profile: spec.profile, replacing: nil)
+        XCTAssertEqual(spec.grantToIssuers, [issuer.agentId])
+
+        let preview = try engine.proxyGrantPreview(itemId: stripe, spec: spec)
+        XCTAssertEqual(SandboxIssuerWords.review(preview), [SandboxIssuerReviewLine(name: "t3code", gains: true)])
+        try await model.addMcpServer(preview, spec: spec, everyDeviceUpdated: false) { _ in }
+        let prompt = try XCTUnwrap(model.passwordPrompt)
+        XCTAssertEqual(prompt.reason, "Add the MCP server zenith to proxy-fly and allow it for t3code")
+        try await prompt.retry("sample")
+        XCTAssertEqual(engine.proxyGrantCalls, [stripe])
+        XCTAssertEqual(engine.issuerAddCalls, [], "no second change, no second presence")
+        await model.loadCloudProxy()
+        XCTAssertEqual(SandboxIssuerWords.row(profile: "zenith", in: model.credentialProxy), .usedBy(["t3code"]))
+    }
+
+    /// Unchecked, nothing goes to the issuers: the grant is the one it was.
+    func testAnUncheckedIssuerDoesNotGetTheServer() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let proxy = try engine.credentialProxy()
+        let issuer = try XCTUnwrap(proxy.issuers.first)
+        var (_, spec) = try zenith(engine)
+        var picks = SandboxIssuerPicks()
+        picks.toggle(issuer, in: proxy.issuers, profile: spec.profile, replacing: nil)
+        spec.grantToIssuers = picks.grantToIssuers(proxy.issuers, profile: spec.profile, replacing: nil)
+        XCTAssertEqual(spec.grantToIssuers, [])
+        let preview = try engine.proxyGrantPreview(itemId: stripe, spec: spec)
+        XCTAssertEqual(SandboxIssuerWords.review(preview), [])
+        _ = try engine.proxyGrantWithPassword(itemId: stripe, spec: spec, baseVersion: preview.baseVersion,
+                                              shownWords: preview.first ? preview.pairingWords : nil,
+                                              everyDeviceUpdated: true, password: nil)
+        XCTAssertEqual(engine.sampleIssuers.first?.profiles, ["northflank"])
+    }
+
     /// The button: only once the server knows the gateway, and the
     /// account's proxy can take a credential.
     func testTheButtonNeedsAProxyThatCanTakeACredential() throws {
@@ -176,6 +222,8 @@ final class AddMcpServerTests: XCTestCase {
         XCTAssertEqual(say("Bearer token"), "Token bearer")
         XCTAssertEqual(say("Add server"), "Añadir servidor")
         XCTAssertEqual(say("Add the MCP server %@ to %@"), "Añadir el servidor MCP %@ a %@")
+        XCTAssertEqual(say("Add the MCP server %@ to %@ and allow it for %@"),
+                       "Añadir el servidor MCP %@ a %@ y permitirlo para %@")
         XCTAssertEqual(say("This also turns the MCP gateway on for your account. It can’t be turned off."),
                        "Esto también activa el gateway MCP de tu cuenta. No se puede desactivar.")
         XCTAssertEqual(say("* allows every tool, including ones the server adds later, unless «Denied» or «Asks you» catches it."),

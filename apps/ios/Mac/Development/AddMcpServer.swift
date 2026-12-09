@@ -17,15 +17,19 @@ extension MacModel {
     /// profile, with the same spec: as `shareCredential`, klavd builds the
     /// grant again, refuses if its version, the item or a pending proxy's
     /// words changed, asks for Touch ID (or the master password over the
-    /// sheet) and checks Klav Cloud's attestation again. Then the proxy is
-    /// read now (`loadCloudProxy`), which makes the MCP servers, from the
-    /// same status, stale too, and the sheet's `done` has Sentinel › MCP
-    /// servers read them again.
+    /// sheet) and checks Klav Cloud's attestation again. The issuers in
+    /// `spec.grantToIssuers` get the profile in that same grant. Then the
+    /// proxy is read now (`loadCloudProxy`), which makes the MCP servers,
+    /// from the same status, stale too, and the sheet's `done` has
+    /// Sentinel › MCP servers read them again.
     func addMcpServer(_ preview: ProxyGrantPreviewInfo, spec: ProxyGrantSpecInput, everyDeviceUpdated: Bool,
                       done: @escaping @MainActor (ProxyGrantReportInfo) -> Void) async throws {
         let item = preview.itemId, base = preview.baseVersion
         let words = preview.first ? preview.pairingWords : nil
-        let reason = String(localized: "Add the MCP server \(AgentText.line(spec.profile, max: 32)) to \(AgentText.line(preview.agent, max: 64))")
+        let server = AgentText.line(spec.profile, max: 32), proxy = AgentText.line(preview.agent, max: 64)
+        let reason = preview.issuersAdding.isEmpty
+            ? String(localized: "Add the MCP server \(server) to \(proxy)")
+            : String(localized: "Add the MCP server \(server) to \(proxy) and allow it for \(SandboxIssuerWords.list(preview.issuersAdding))")
         try await withPresenceResult(reason, host: .addMcpServerSheet) { engine, password in
             try engine.proxyGrantWithPassword(itemId: item, spec: spec, baseVersion: base, shownWords: words,
                                               everyDeviceUpdated: everyDeviceUpdated, password: password)
@@ -58,6 +62,8 @@ struct AddMcpServerSheet: View {
     @State private var everyDeviceUpdated = false
     @State private var busy = false
     @State private var problem: String?
+    /// «Sandboxes»: the issuers that get the profile in the same grant.
+    @State private var issuerPicks = SandboxIssuerPicks()
     @FocusState private var focus: String?
 
     // Spelled out: the private state would make the memberwise one private.
@@ -74,7 +80,20 @@ struct AddMcpServerSheet: View {
         Set((proxy?.credentials ?? []).filter { $0.itemId != draft.itemId }.compactMap(\.profile))
     }
 
-    private var spec: ProxyGrantSpecInput? { draft.spec(kind: chosen?.kind, taken: taken) }
+    /// The profile the chosen item has with the proxy now, which this
+    /// replaces.
+    private var replacing: String? {
+        proxy?.credentials.first { $0.itemId == draft.itemId }?.profile
+    }
+
+    /// The spec the review and the grant send: the draft's, with the
+    /// issuers checked in «Sandboxes».
+    private var spec: ProxyGrantSpecInput? {
+        guard var spec = draft.spec(kind: chosen?.kind, taken: taken) else { return nil }
+        spec.grantToIssuers = issuerPicks.grantToIssuers(proxy?.issuers ?? [], profile: spec.profile,
+                                                         replacing: replacing)
+        return spec
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -179,6 +198,13 @@ struct AddMcpServerSheet: View {
         }
 
         toolsSection.padding(.top, 24)
+        // The sandbox issuers that may hand the server to their sandboxes,
+        // in the same grant.
+        if let profile = draft.spec(kind: chosen?.kind, taken: taken)?.profile,
+           let issuers = proxy?.issuers, !issuers.isEmpty {
+            SandboxIssuersSection(issuers: issuers, profile: profile, replacing: replacing, picks: $issuerPicks)
+                .padding(.top, 24)
+        }
 
         ForEach(draft.warnings, id: \.self) { warning in
             Notice(text: warning).padding(.top, 12)
@@ -478,6 +504,7 @@ struct AddMcpServerSheet: View {
             }
             .padding(.top, 18)
         }
+        SandboxIssuersReview(preview: p, accountHasIssuers: !(proxy?.issuers.isEmpty ?? true))
         // klavd's own warnings. Its CLI words for the lanes (`--tools-allow
         // *`) never arrive: klav-ffi leaves them out, and the lanes above
         // say the same.
@@ -662,8 +689,9 @@ struct AddMcpServerSheet: View {
         } catch let error as KlavError {
             switch error {
             case .Security, .Invalid:
-                // klavd refused before signing: the grant, the item or the
-                // proxy's key changed since the review. Nothing was added.
+                // klavd refused before signing: the grant, the item, the
+                // proxy's key or an issuer changed since the review.
+                // Nothing was added.
                 back()
             default:
                 break

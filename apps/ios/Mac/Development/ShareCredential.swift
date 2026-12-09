@@ -229,10 +229,15 @@ enum ShareWords {
     /// names its profile (ADR 0036 §4).
     static func issuers(of row: ProxyCredentialRowInfo, in proxy: CredentialProxyInfo) -> [String] {
         guard let profile = row.profile else { return [] }
-        return proxy.issuers.filter { $0.profiles.contains(profile) }.map { issuer in
-            let name = AgentText.line(issuer.name, max: 40)
-            return name.isEmpty ? AgentText.idPrefix(issuer.agentId) : name
-        }
+        return proxy.issuers.filter { $0.profiles.contains(profile) }.map(SandboxIssuerWords.name)
+    }
+
+    /// The master password's reason for a share: the item, and the issuers
+    /// that get its profile in the same grant.
+    static func presenceReason(_ p: ProxyGrantPreviewInfo) -> String {
+        let title = AgentText.line(p.title, max: 64)
+        guard !p.issuersAdding.isEmpty else { return String(localized: "Allow “\(title)” in Sentinel") }
+        return String(localized: "Allow “\(title)” in Sentinel and for \(SandboxIssuerWords.list(p.issuersAdding))")
     }
 
     static func methods(_ list: [String]) -> String {
@@ -256,13 +261,13 @@ extension MacModel {
     /// the same spec: klavd builds the grant again, refuses if its version,
     /// the item or a pending proxy's words changed, asks for Touch ID (or
     /// the master password over the sheet) and, for Klav Cloud's proxy,
-    /// verifies a fresh attestation before it wraps anything.
+    /// verifies a fresh attestation before it wraps anything. The issuers
+    /// in `spec.grantToIssuers` get the profile in that same grant.
     func shareCredential(_ preview: ProxyGrantPreviewInfo, spec: ProxyGrantSpecInput, everyDeviceUpdated: Bool,
                          done: @escaping @MainActor (ProxyGrantReportInfo) -> Void) async throws {
         let item = preview.itemId, base = preview.baseVersion
         let words = preview.first ? preview.pairingWords : nil
-        try await withPresenceResult(String(localized: "Share “\(AgentText.line(preview.title, max: 64))” with \(AgentText.line(preview.agent, max: 64))"),
-                                     host: .shareCredentialSheet) { engine, password in
+        try await withPresenceResult(ShareWords.presenceReason(preview), host: .shareCredentialSheet) { engine, password in
             try engine.proxyGrantWithPassword(itemId: item, spec: spec, baseVersion: base, shownWords: words,
                                               everyDeviceUpdated: everyDeviceUpdated, password: password)
         } done: { [weak self] report in
@@ -279,8 +284,9 @@ extension MacModel {
 
 /// Sentinel › Credentials: which Sentinel it is with «Allow credential…»,
 /// then what it holds, each with its profile and host, its WebSocket
-/// tunnel hosts, the issuers whose sandboxes may use it, a temporary one's
-/// countdown (ADR 0056), «Open» and «Revoke…».
+/// tunnel hosts, the issuers whose sandboxes may use it (or «Allow in
+/// sandboxes…» when none does), a temporary one's countdown (ADR 0056),
+/// «Open» and «Revoke…».
 struct AllowedCredentialsBlock: View {
     @EnvironmentObject private var model: MacModel
     let proxy: CredentialProxyInfo
@@ -325,8 +331,7 @@ struct AllowedCredentialsBlock: View {
     }
 
     private func credentialRow(_ row: ProxyCredentialRowInfo) -> some View {
-        let issuers = ShareWords.issuers(of: row, in: proxy)
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(verbatim: row.title.isEmpty ? String(localized: "An item this Mac no longer sees") : row.title)
                     .font(.ui(13, .medium)).foregroundStyle(row.title.isEmpty ? Palette.gris : Palette.tinta)
@@ -360,15 +365,8 @@ struct AllowedCredentialsBlock: View {
             // Its WebSocket tunnel hosts (ADR 0052 §2), a wildcard in red
             // (T287).
             if !row.tunnelHosts.isEmpty { TunnelHostsLine(hosts: row.tunnelHosts) }
-            if !issuers.isEmpty {
-                HStack(spacing: 6) {
-                    Text("Issuers").font(.ui(11.5)).foregroundStyle(Palette.gris)
-                    Text(verbatim: issuers.joined(separator: ", "))
-                        .font(.mono(11)).foregroundStyle(Palette.gris)
-                        .lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
-                }
-            }
+            // Which issuers' sandboxes may use it, or «Allow in sandboxes…».
+            SandboxIssuersLine(profile: row.profile)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
     }
@@ -490,49 +488,6 @@ struct SentinelItemSection: View {
     }
 }
 
-/// Whether an issuer row can take the profile a share creates, and its
-/// default in «Allow in my sandboxes» (ADR 0036 §4).
-enum ShareIssuerState: Equatable {
-    case available
-    case alreadyAllowed
-    case atLimit
-    case noAddress
-
-    var canChoose: Bool { self == .available }
-}
-
-enum ShareIssuerPlan {
-    static func state(_ row: ProxyIssuerRowInfo, profile: String) -> ShareIssuerState {
-        if row.profiles.contains(profile) { return .alreadyAllowed }
-        if row.profiles.count >= 6 { return .atLimit }
-        if row.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noAddress }
-        return .available
-    }
-
-    /// Checked by default exactly when it can take the profile.
-    static func selectedByDefault(_ row: ProxyIssuerRowInfo, profile: String) -> Bool {
-        state(row, profile: profile) == .available
-    }
-
-    /// The issuer spec that adds one profile while preserving everything
-    /// the proxy's verified issuer row carries. `injectAsk` stays false:
-    /// false never removes an existing ask policy, it only doesn't add one.
-    static func specAdding(_ profile: String, to row: ProxyIssuerRowInfo) -> ProxyIssuerSpecInput {
-        var profiles = row.profiles
-        if !profiles.contains(profile) { profiles.append(profile) }
-        return ProxyIssuerSpecInput(profiles: profiles, url: row.url, maxTtlSecs: row.maxTtlSecs,
-                                    maxLive: row.maxLive, injectAsk: false)
-    }
-}
-
-/// What one signed share did to the proxy and to the issuers selected in
-/// the same flow. The issuer failures are text so a partial failure never
-/// loses the proxy's report.
-struct ShareWithIssuersOutcome: Sendable {
-    let report: ProxyGrantReportInfo
-    let issuerFailures: [String]
-}
-
 /// «Allow credential…»: the item and how Sentinel uses it, then what klavd
 /// will sign, then Touch ID (or the master password).
 struct ShareCredentialSheet: View {
@@ -552,11 +507,8 @@ struct ShareCredentialSheet: View {
     @State private var everyDeviceUpdated = false
     @State private var busy = false
     @State private var problem: String?
-    /// Overrides of «Allow in my sandboxes»; absent means its default.
-    @State private var issuerSelections: [String: Bool] = [:]
-    /// Issuer previews made for the review, by issuer agent ID.
-    @State private var issuerPreviews: [String: ProxyIssuerPreviewInfo] = [:]
-    @State private var issuerPreviewProblems: [String] = []
+    /// «Sandboxes»: the issuers that get the profile in the same grant.
+    @State private var issuerPicks = SandboxIssuerPicks()
     @FocusState private var focus: String?
 
     private var proxy: CredentialProxyInfo? { model.credentialProxy }
@@ -849,99 +801,28 @@ struct ShareCredentialSheet: View {
 
     // MARK: Sandboxes
 
-    /// The profile this draft creates, only once the draft is valid.
-    private var draftProfile: String? {
-        draft.spec(presets: presets, kind: chosen?.kind)?.profile
+    /// The profile the chosen item has with the proxy now, which this
+    /// share replaces.
+    private var replacing: String? {
+        proxy?.credentials.first { $0.itemId == draft.itemId }?.profile
     }
 
-    private func issuerSelected(_ row: ProxyIssuerRowInfo, profile: String) -> Bool {
-        issuerSelections[row.agentId] ?? ShareIssuerPlan.selectedByDefault(row, profile: profile)
+    /// The spec the review and the share send: the draft's, with the
+    /// issuers checked in «Sandboxes». Nil while the draft isn't valid.
+    private var draftSpec: ProxyGrantSpecInput? {
+        guard var spec = draft.spec(presets: presets, kind: chosen?.kind) else { return nil }
+        spec.grantToIssuers = issuerPicks.grantToIssuers(proxy?.issuers ?? [], profile: spec.profile,
+                                                         replacing: replacing)
+        return spec
     }
 
-    private func selectedIssuerRows(profile: String) -> [ProxyIssuerRowInfo] {
-        (proxy?.issuers ?? []).filter {
-            ShareIssuerPlan.state($0, profile: profile) == .available && issuerSelected($0, profile: profile)
-        }
-    }
-
-    /// «Allow in my sandboxes»: each issuer already on the account's
-    /// proxy, checked by default when it has room for this profile.
+    /// «Sandboxes»: each issuer already on the account's proxy, checked
+    /// when it gets the profile in the same grant.
     @ViewBuilder
     private var issuerSection: some View {
-        if let profile = draftProfile, !(proxy?.issuers.isEmpty ?? true) {
-            SectionLabel("Allow in my sandboxes").padding(.bottom, 8)
-            FieldBlock {
-                ForEach(Array((proxy?.issuers ?? []).enumerated()), id: \.element.agentId) { index, row in
-                    if index > 0 { Rule() }
-                    issuerRow(row, profile: profile)
-                }
-            }
-        }
-    }
-
-    private func issuerRow(_ row: ProxyIssuerRowInfo, profile: String) -> some View {
-        let state = ShareIssuerPlan.state(row, profile: profile)
-        let on = issuerSelected(row, profile: profile)
-        return Button {
-            if state.canChoose { issuerSelections[row.agentId] = !on }
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(verbatim: row.name.isEmpty ? AgentText.idPrefix(row.agentId) : row.name)
-                            .font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
-                        Text(verbatim: String(localized: "\(Int64(row.profiles.count)) / 6 profiles"))
-                            .font(.ui(11.5)).foregroundStyle(Palette.gris)
-                    }
-                    switch state {
-                    case .alreadyAllowed:
-                        Text("Already allowed").font(.ui(12)).foregroundStyle(Palette.gris)
-                    case .atLimit:
-                        Text("At the 6-profile limit").font(.ui(12)).foregroundStyle(Palette.gris)
-                    case .noAddress:
-                        Text("Its proxy address is unknown; manage it from the agent’s page first.")
-                            .font(.ui(12)).foregroundStyle(Palette.gris)
-                    case .available:
-                        Text("This share also adds the profile to its issuer grant.")
-                            .font(.ui(12)).foregroundStyle(Palette.gris)
-                    }
-                }
-                Spacer(minLength: 8)
-                Mark(on: state == .alreadyAllowed || (state.canChoose && on))
-                    .opacity(state.canChoose || state == .alreadyAllowed ? 1 : 0.45)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!state.canChoose)
-    }
-
-    /// In the review: exactly which issuer grants also change, and every
-    /// warning their previews gave. Nothing here hides a security warning.
-    @ViewBuilder
-    private var issuerReview: some View {
-        if let profile = draftProfile {
-            let rows = selectedIssuerRows(profile: profile)
-            if !rows.isEmpty || !issuerPreviewProblems.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionLabel("Sandbox issuers")
-                    if rows.isEmpty {
-                        Text("No issuer will be updated.").font(.ui(12.5)).foregroundStyle(Palette.gris)
-                    } else {
-                        ForEach(rows, id: \.agentId) { row in
-                            Text(verbatim: String(localized: "“\(row.name)” will also get the profile \(profile)."))
-                                .font(.ui(13)).foregroundStyle(Palette.tinta)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    ForEach(Array(Set(issuerPreviews.values.flatMap(\.warnings))).sorted(), id: \.self) { warning in
-                        Notice(text: AgentText.line(warning, max: 1000), tone: .info)
-                    }
-                    ForEach(issuerPreviewProblems, id: \.self) { Notice(text: $0, tone: .info) }
-                }
-                .padding(.top, 18)
-            }
+        if let profile = draft.spec(presets: presets, kind: chosen?.kind)?.profile,
+           let issuers = proxy?.issuers, !issuers.isEmpty {
+            SandboxIssuersSection(issuers: issuers, profile: profile, replacing: replacing, picks: $issuerPicks)
         }
     }
 
@@ -1034,7 +915,7 @@ struct ShareCredentialSheet: View {
             }
             .padding(.top, 18)
         }
-        issuerReview
+        SandboxIssuersReview(preview: p, accountHasIssuers: !(proxy?.issuers.isEmpty ?? true))
         ForEach(p.warnings, id: \.self) { warning in
             Notice(text: AgentText.line(warning, max: 1000), tone: .info).padding(.top, 8)
         }
@@ -1105,7 +986,7 @@ struct ShareCredentialSheet: View {
                 Button(busy ? String(localized: "Checking…") : String(localized: "Review")) { Task { await review() } }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(busy || draft.spec(presets: presets, kind: chosen?.kind) == nil)
+                    .disabled(busy || draftSpec == nil)
                     .fixedSize()
             }
         }
@@ -1157,104 +1038,50 @@ struct ShareCredentialSheet: View {
         shownSpec = nil
         wordsMatch = false
         everyDeviceUpdated = false
-        issuerPreviews = [:]
-        issuerPreviewProblems = []
         problem = nil
     }
 
     private func review() async {
-        guard let item = draft.itemId, let spec = draft.spec(presets: presets, kind: chosen?.kind) else { return }
+        guard let item = draft.itemId, let spec = draftSpec else { return }
         busy = true
         problem = nil
         defer { busy = false }
         do {
             let p = try await model.run { try $0.proxyGrantPreview(itemId: item, spec: spec) }
-            var previews: [String: ProxyIssuerPreviewInfo] = [:]
-            var problems: [String] = []
-            for row in selectedIssuerRows(profile: spec.profile) {
-                do {
-                    let issuerSpec = ShareIssuerPlan.specAdding(spec.profile, to: row)
-                    previews[row.agentId] = try await model.run { try $0.proxyIssuerPreview(agent: row.agentId, spec: issuerSpec) }
-                } catch {
-                    problems.append(String(localized: "“\(row.name)” will not be updated automatically: \(describe(error))"))
-                }
-            }
             shownSpec = spec
             wordsMatch = false
             everyDeviceUpdated = false
-            issuerPreviews = previews
-            issuerPreviewProblems = problems
             preview = p
         } catch {
             problem = describe(error)
         }
     }
 
+    /// The credential and the issuers checked in «Sandboxes», in one grant
+    /// and one Touch ID.
     private func share() async {
         guard let preview, let spec = shownSpec, canShare else { return }
         busy = true
         problem = nil
         defer { busy = false }
         do {
-            let rows = selectedIssuerRows(profile: spec.profile)
-            let everyDeviceUpdated = everyDeviceUpdated
-            try await model.withPresenceResult(String(localized: "Allow “\(AgentText.line(preview.title, max: 64))” in Sentinel"),
-                                               host: .shareCredentialSheet) { engine, password in
-                let report = try engine.proxyGrantWithPassword(
-                    itemId: preview.itemId, spec: spec, baseVersion: preview.baseVersion,
-                    shownWords: preview.first ? preview.pairingWords : nil,
-                    everyDeviceUpdated: everyDeviceUpdated, password: password)
-                var failures: [String] = []
+            try await model.shareCredential(preview, spec: spec, everyDeviceUpdated: everyDeviceUpdated) { report in
                 if report.complete {
-                    for row in rows {
-                        do {
-                            let issuerSpec = ShareIssuerPlan.specAdding(spec.profile, to: row)
-                            let shown = try engine.proxyIssuerPreview(agent: row.agentId, spec: issuerSpec)
-                            // Never approve a pending issuer from this flow:
-                            // its words belong in «Manage sandbox profiles…».
-                            guard !shown.pending else {
-                                failures.append("\(row.name): finish its issuer setup from the agent’s page first")
-                                continue
-                            }
-                            let issuerReport = try engine.proxyIssuerAddWithPassword(
-                                agent: row.agentId, spec: issuerSpec,
-                                proxyBaseVersion: shown.proxyBaseVersion,
-                                issuerBaseVersion: shown.issuerBaseVersion,
-                                shownIssuer: shown.issuerId, shownProxy: shown.proxyId,
-                                everyDeviceUpdated: false, shownWords: nil, password: password)
-                            if !issuerReport.complete {
-                                failures.append("\(row.name): \(issuerReport.failed ?? "the issuer change is not finished")")
-                            }
-                        } catch {
-                            failures.append("\(row.name): \(error.localizedDescription)")
-                        }
-                    }
-                }
-                return ShareWithIssuersOutcome(report: report, issuerFailures: failures)
-            } done: { outcome in
-                if outcome.report.complete {
-                    Task {
-                        await model.loadCloudProxy()
-                        await model.loadSandboxes(maxAge: 0)
-                    }
-                    if outcome.issuerFailures.isEmpty {
-                        model.show(Toast(text: String(localized: "Allowed “\(AgentText.line(preview.title, max: 64))” in Sentinel.")))
-                        dismiss()
-                    } else {
-                        problem = String(localized: "The credential was shared with the proxy, but these sandbox issuers were not updated: \(outcome.issuerFailures.joined(separator: "; "))")
-                    }
+                    model.show(Toast(text: String(localized: "Allowed “\(AgentText.line(preview.title, max: 64))” in Sentinel.")))
+                    dismiss()
                 } else {
                     // The grant moved on (or didn't): review it again.
                     back()
-                    problem = ShareWords.unfinished(outcome.report)
+                    problem = ShareWords.unfinished(report)
                 }
             }
         } catch is CancellationError {
         } catch let error as KlavError {
             switch error {
             case .Security, .Invalid:
-                // klavd refused before signing: the grant, the item or the
-                // proxy's key changed since the review. Nothing was shared.
+                // klavd refused before signing: the grant, the item, the
+                // proxy's key or an issuer changed since the review.
+                // Nothing was shared.
                 back()
             default:
                 break
@@ -1264,7 +1091,6 @@ struct ShareCredentialSheet: View {
             problem = describe(error)
         }
     }
-
 }
 
 /// The selected row's mark: a square in ink with a check. «Add MCP

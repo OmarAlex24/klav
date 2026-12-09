@@ -595,7 +595,9 @@ pub enum Request {
     /// nothing is signed if it changed. The presence prompt shows what is
     /// signed, and, while the proxy is pending, the 6 words of the key
     /// klavd fetched. `every_device_updated` acknowledges what older
-    /// devices lose, needed for the account's first per-item grant.
+    /// devices lose, needed for the account's first per-item grant. The
+    /// issuers in `credential.grant_to_issuers` gain the profile in the
+    /// same grant, and the prompt names them.
     ProxyGrant {
         item: String,
         credential: klav_client::proxy_admin::ProxyCredentialSpec,
