@@ -177,10 +177,13 @@ struct LocalBridgeState: Equatable, Sendable {
     /// service, and empty when the file on disk can't be trusted
     /// (`targetsIssue`): never merged into what the person signs next.
     var targets = BridgeTargetsFile()
-    /// Why the file on disk isn't what changes start from: unreadable, or
-    /// with no `targets.json.mac` (the bridge serves none of it either).
-    /// klavd verifies a file that has one, and says when it doesn't match.
+    /// Why the file on disk isn't what changes start from: unreadable, with
+    /// no `targets.json.mac` (the bridge serves none of it either), or one
+    /// klavd couldn't verify (`bridge_targets_check`).
     var targetsIssue: String?
+    /// The file's text on disk while `targets` comes from it, for klavd to
+    /// verify (`MacModel.verifyOnDisk`); never sent as anything to sign.
+    var diskJson: String?
 
     var bridgeId: String? { status?.bridgeAgentId }
     var paired: Bool { status?.paired ?? false }
@@ -258,9 +261,8 @@ struct BridgeTools: Sendable {
     /// app can't read, or one with no `targets.json.mac`, is never what a
     /// change starts from: the bridge serves none of it, and nothing here
     /// vouches for it, so the next change starts a new file with only what
-    /// the person confirms. One with a MAC is read as is: only klavd can
-    /// verify it, and it does before it signs (naming every service when
-    /// it can't).
+    /// the person confirms. One with a MAC is read, and klavd verifies it
+    /// before the app starts any change from it (`MacModel.verifyOnDisk`).
     func read() throws -> LocalBridgeState {
         var state = LocalBridgeState()
         let fm = FileManager.default
@@ -270,6 +272,7 @@ struct BridgeTools: Sendable {
             if let file = try? JSONDecoder().decode(BridgeTargetsFile.self, from: data) {
                 if (try? fm.attributesOfItem(atPath: macFile.path)) != nil {
                     state.targets = file
+                    state.diskJson = String(decoding: data, as: UTF8.self)
                 } else {
                     state.targetsIssue = BridgeWords.unsigned
                 }
@@ -413,15 +416,21 @@ struct LocalServiceDraft: Equatable, Sendable {
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
     var trimmedAddress: String { address.trimmingCharacters(in: .whitespaces) }
 
-    /// The host of `address`, without brackets, and its port.
+    /// The host of `address`, without brackets, and its port, read as
+    /// `klav-bridge` reads them: a port of 1–5 decimal digits, no sign and
+    /// no leading zero, 1–65535; brackets only around an IPv6 address.
     var hostAndPort: (host: String, port: Int)? {
         let text = trimmedAddress
-        guard let colon = text.lastIndex(of: ":"), let port = Int(text[text.index(after: colon)...]),
-              (1...65_535).contains(port) else { return nil }
+        guard let colon = text.lastIndex(of: ":") else { return nil }
+        let digits = text[text.index(after: colon)...]
+        guard (1...5).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+              digits.first != "0", let port = Int(digits), (1...65_535).contains(port) else { return nil }
         var host = String(text[..<colon])
         if host.hasPrefix("[") && host.hasSuffix("]") {
             host = String(host.dropFirst().dropLast())
-        } else if host.contains(":") {
+            var v6 = in6_addr()
+            guard inet_pton(AF_INET6, host, &v6) == 1 else { return nil }
+        } else if host.contains(":") || host.contains("[") || host.contains("]") {
             return nil
         }
         return host.isEmpty ? nil : (host: host, port: port)
@@ -614,7 +623,13 @@ struct LocalServiceDraft: Equatable, Sendable {
 /// (`bridge_change_preview`).
 enum LocalServiceCheck: Equatable, Sendable {
     case checking
+    /// The grant changes as the preview shows: Touch ID twice.
     case ready(BridgeChangePreviewInfo)
+    /// A service with a credential whose grant doesn't change
+    /// (`bridge_expose_check`): it already lists the target, or Sentinel
+    /// has no profile yet and the first credential shared through the
+    /// bridge lists it. Only this Mac's file is signed.
+    case localOnly(BridgeExposeStateInfo)
     case refused(String)
 }
 
@@ -688,9 +703,36 @@ enum BridgeWords {
     /// A `targets.json` this app can't read.
     static let unreadable = String(localized: "This Mac’s targets.json isn’t one Klav can read, so the bridge serves none of it. The next service you add starts a new file with only what you confirm.")
 
-    /// klavd couldn't verify the file it replaced (`why`, in its words).
+    /// klavd couldn't verify the file it replaced (`why`, in its words):
+    /// the prompt, Touch ID or the password sheet, named every service.
     static func unverified(_ why: String) -> String {
-        String(localized: "Klav couldn’t verify this Mac’s previous targets file (\(why)), so Touch ID named every service the bridge now reaches.")
+        String(localized: "Klav couldn’t verify this Mac’s previous targets file (\(why)), so it named every service in the new one before signing.")
+    }
+
+    /// klavd couldn't verify the file on disk: nothing starts from it.
+    static func unverifiedOnDisk(_ why: String) -> String {
+        String(localized: "Klav couldn’t verify this Mac’s targets.json (\(why)), so the bridge serves none of it. The next service you add starts a new file with only what you confirm.")
+    }
+
+    /// klavd couldn't be asked to verify it.
+    static func uncheckable(_ why: String) -> String {
+        String(localized: "Klav couldn’t check this Mac’s targets.json (\(why)), so no change starts from it.")
+    }
+
+    /// klavd's prompt (a predicate after «klavd is trying to») as the
+    /// password sheet's line: the same words, starting with a capital.
+    static func sentence(_ prompt: String) -> String {
+        prompt.prefix(1).uppercased() + prompt.dropFirst()
+    }
+
+    /// A service with a credential the proxy's grant already lists.
+    static func alreadyListed(_ draft: LocalServiceDraft, bridge: String) -> String {
+        String(localized: "Sentinel’s grant already lists \(draft.trimmedName), so only this Mac’s list changed. If no credential goes through it yet, share one with klav proxy grant ITEM --bridge \(bridge)/\(draft.trimmedName).")
+    }
+
+    /// A service with a credential while Sentinel holds no profile.
+    static func noProfileYet(_ draft: LocalServiceDraft, bridge: String) -> String {
+        String(localized: "Sentinel holds no profile yet, so its grant can’t list \(draft.trimmedName) until a credential goes through it. \(credentialNext(draft, bridge: bridge))")
     }
 
     /// What Touch ID on a Mac does and doesn't stop (ADR 0058 §3.2,
@@ -755,12 +797,32 @@ extension MacModel {
             return
         }
         do {
-            let local = try await Task.detached(priority: .userInitiated) { try tools.read() }.value
+            let read = try await Task.detached(priority: .userInitiated) { try tools.read() }.value
+            let local = await verifyOnDisk(read)
             localBridge = local
             await stopIfStoppedForGood(local, installer)
         } catch {
             localBridgeProblem = describe(error)
         }
+    }
+
+    /// `local` with klavd's word on its `targets.json` (`bridge_targets_check`,
+    /// which asks and signs nothing): a file klavd can't verify, or can't be
+    /// asked about, is never what a change starts from, nor shown as this
+    /// Mac's services. Only while unlocked: nothing changes while locked.
+    func verifyOnDisk(_ local: LocalBridgeState) async -> LocalBridgeState {
+        guard phase == .unlocked, let json = local.diskJson else { return local }
+        var checked = local
+        do {
+            let answer = try await run { try $0.checkBridgeTargets(targetsJson: json) }
+            guard answer.before == .unverified else { return local }
+            checked.targetsIssue = BridgeWords.unverifiedOnDisk(answer.unverified ?? "")
+        } catch {
+            checked.targetsIssue = BridgeWords.uncheckable(describe(error))
+        }
+        checked.targets = BridgeTargetsFile()
+        checked.diskJson = nil
+        return checked
     }
 
     /// Takes the LaunchAgent off once this Mac's bridge stopped for good:
@@ -907,6 +969,13 @@ extension MacModel {
         }
         let change = draft.change(bridgeId: bridgeId)
         do {
+            // A service with a credential: whether the grant changes at
+            // all, as a state (never an error's words).
+            if !draft.authNone {
+                let name = draft.trimmedName
+                let state = try await run { try $0.bridgeExposeCheck(bridgeId: bridgeId, targets: [name]) }
+                if state != .widens { return .localOnly(state) }
+            }
             let preview = try await run { try $0.bridgeChangePreview(change: change) }
             if preview.first {
                 return .refused(String(localized: "Sentinel hasn’t been approved yet. Approve it in Requests, then add the service."))
@@ -932,8 +1001,28 @@ extension MacModel {
         localBridgeBusy = true
         let checked = await checkLocalService(draft)
         localBridgeBusy = false
-        guard case .ready(let preview) = checked else {
-            if case .refused(let why) = checked { localBridgeProblem = why }
+        let preview: BridgeChangePreviewInfo
+        switch checked {
+        case .ready(let shown):
+            preview = shown
+        case .localOnly(let state):
+            // Only this Mac's file: signed (Touch ID once), written, and
+            // the bridge started again; the grant is left as it is.
+            var file = local.targets
+            let target = draft.target
+            file.upsert(target)
+            guard await changeTargets(file, reason: BridgeWords.signReason(target), installer) else { return }
+            let note = state == .alreadyListed
+                ? BridgeWords.alreadyListed(draft, bridge: bridgeId)
+                : BridgeWords.noProfileYet(draft, bridge: bridgeId)
+            localBridgeNote = [localBridgeNote, note].compactMap { $0 }.joined(separator: "\n\n")
+            await loadBridges()
+            changed()
+            return
+        case .refused(let why):
+            localBridgeProblem = why
+            return
+        case .checking:
             return
         }
         if preview.needsEveryDeviceUpdated && !everyDeviceUpdated {
@@ -1023,7 +1112,11 @@ extension MacModel {
         do {
             let data = try file.bytes()
             let json = String(decoding: data, as: UTF8.self)
-            let signed = try await presenceResult(reason) { engine, password in
+            // What klavd will ask, in its words: the password sheet (a Mac
+            // without Touch ID) names exactly the services Touch ID would.
+            let check = try await run { try $0.checkBridgeTargets(targetsJson: json) }
+            let shown = check.prompt.map(BridgeWords.sentence) ?? reason
+            let signed = try await presenceResult(shown) { engine, password in
                 try engine.signBridgeTargetsWithPassword(targetsJson: json, password: password)
             }
             try await Task.detached { try tools.write(targets: data, mac: signed.mac) }.value
@@ -1198,7 +1291,7 @@ private struct LocalServicesCard: View {
                     .fixedSize()
                 }
             }
-            Text("Adding a service asks for Touch ID twice: once for this Mac’s list, naming it and its address, then once for Sentinel’s grant. Turning one on asks once; turning one off or removing it asks nothing.")
+            Text("Adding a service asks for Touch ID, or your master password on a Mac without it, twice: once for this Mac’s list, naming every service it changes and its address, then once for Sentinel’s grant. Turning one on asks once; turning one off or removing it asks nothing.")
                 .font(.ui(11.5)).foregroundStyle(Palette.gris)
                 .fixedSize(horizontal: false, vertical: true)
             Text(verbatim: BridgeWords.sameUser)
@@ -1447,8 +1540,12 @@ struct AddLocalServiceSheet: View {
     /// «Add» once the fields are right, the grant takes the change, and the
     /// person said every device is updated when it must be.
     private var canAdd: Bool {
-        guard problem == nil, case .ready(let preview) = check else { return false }
-        return !preview.needsEveryDeviceUpdated || everyDeviceUpdated
+        guard problem == nil else { return false }
+        switch check {
+        case .ready(let preview): return !preview.needsEveryDeviceUpdated || everyDeviceUpdated
+        case .localOnly: return true
+        case .checking, .refused: return false
+        }
     }
 
     var body: some View {
@@ -1569,6 +1666,11 @@ struct AddLocalServiceSheet: View {
             ProgressView().controlSize(.small)
         case .refused(let why):
             Notice(text: why)
+        case .localOnly(let state):
+            Notice(text: state == .alreadyListed
+                   ? String(localized: "Sentinel’s grant already lists this service: adding it asks for Touch ID or your master password once, for this Mac’s list.")
+                   : String(localized: "Sentinel holds no profile yet: adding it asks for Touch ID or your master password once, for this Mac’s list, then shows the command that shares its first credential."),
+                   tone: .info)
         case .ready(let preview):
             if preview.needsEveryDeviceUpdated {
                 VStack(alignment: .leading, spacing: 8) {

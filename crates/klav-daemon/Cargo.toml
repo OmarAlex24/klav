@@ -14,18 +14,9 @@ publish.workspace = true
 # no QR reader and no command line in the app.
 [features]
 default = ["server"]
-server = ["dep:klav-bridge", "dep:klav-import", "dep:klav-touchid", "dep:clap", "dep:nix", "dep:secrecy", "tokio/rt-multi-thread", "tokio/signal"]
+server = ["dep:klav-import", "dep:klav-touchid", "dep:clap", "dep:nix", "dep:secrecy", "tokio/rt-multi-thread", "tokio/signal"]
 
 [dependencies]
-# The one owner of a private bridge's `targets.json` (ADR 0058 §3.2):
-# `klavd` reads and checks a Mac bridge's file with `klav_bridge::targets`
-# (`TargetsFile::check`, the deny-list included) before it signs one, and
-# reads the file it replaces with `klav_bridge::files` (`O_NOFOLLOW`). Only
-# with `server`: the Mac app's `KlavFFI` builds this crate without it. No
-# crate new to the lock (every dependency of `klav-bridge` is already
-# `klav-sdk`'s or `klav-cli`'s), and no cycle: `klav-bridge` depends on no
-# crate of the person's side (its dependency test).
-klav-bridge = { workspace = true, optional = true }
 klav-client = { workspace = true, features = ["health", "hosted-proxy"] }
 # `rp-id`: the passkey handlers validate the rpId before asking for presence.
 klav-core = { workspace = true, features = ["rp-id"] }

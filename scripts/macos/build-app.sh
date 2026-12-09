@@ -62,9 +62,11 @@ dist="$target/macos/dist"
 helpers=(klav klavd klav-native-host)
 head=""
 
-# Budget (ADR 0027 §5), in bytes.
+# Budget (ADR 0027 §5), in bytes. The app went from 66 to 72 MB with ADR
+# 0058's private bridge (layer 7: 67.6 MB `adhoc` on macOS arm64, DMG
+# 29.9 MB, 2026-12-08; docs/macos.md §7). The DMG stays at 32 MB.
 max_dmg=$((32 * 1000 * 1000))
-max_app=$((66 * 1000 * 1000))
+max_app=$((72 * 1000 * 1000))
 
 if [[ "$mode" == release ]]; then
   # A release names its commit (docs/macos.md §3): HEAD, with nothing

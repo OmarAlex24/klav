@@ -17,8 +17,10 @@ path = "src/main.rs"
 
 [dependencies]
 # Of Klav's crates, only these three (a test checks it, ADR 0058 §2.1,
-# audit A13), and klav-touchid on a Mac (below): the key, the descriptor, the attach's signature and the
-# targets MAC live in `klav-core`; the attach's body in `klav-proto`; the
+# audit A13), and klav-touchid on a Mac (below): the key, the descriptor,
+# the attach's signature, the targets MAC, and the `targets.json` format
+# with its deny-list (`klav_core::bridge::targets`, shared with the Mac's
+# klavd) live in `klav-core`; the attach's body in `klav-proto`; the
 # pinned channel and TCP keepalive in `klav-forward`. Never `klav-client`,
 # `klav-sdk`, `klav-server`, `klav-daemon` or `klav-proxy`, and no HTTP
 # client: the bridge never talks to Klav's server.

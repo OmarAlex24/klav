@@ -230,6 +230,9 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::BridgePairPreview { .. }
         | Request::BridgeDescriptor { .. }
         | Request::BridgeChangePreview { .. }
+        | Request::BridgeExposeCheck { .. }
+        // Reads and verifies a Mac bridge's file, signs nothing.
+        | Request::BridgeTargetsCheck { .. }
         // Revoking only takes access away: no presence (ADR 0058 §5.1).
         | Request::BridgeRevoke { .. }
         | Request::PauseAgents { .. }

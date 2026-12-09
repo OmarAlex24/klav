@@ -2536,6 +2536,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::BridgePairPreview { .. }
         | Request::BridgeDescriptor { .. }
         | Request::BridgeChangePreview { .. }
+        | Request::BridgeExposeCheck { .. }
+        | Request::BridgeTargetsCheck { .. }
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -5855,6 +5857,10 @@ async fn dispatch(
                 .clone(),
             warnings,
         ),
+        Request::BridgeExposeCheck { bridge, targets } => ok(
+            u.bridge_expose_state(bridge, &targets).await.map_err(e)?,
+            warnings,
+        ),
         Request::BridgeChangeApply {
             change,
             base_version,
@@ -5945,6 +5951,20 @@ async fn dispatch(
                 |prompt| confirm(prompt, password),
             )?;
             ok(signed, warnings)
+        }
+        Request::BridgeTargetsCheck { targets_json } => {
+            crate::bridge_mac::available().map_err(|m| not_supported(&m))?;
+            let disk = crate::bridge_mac::Files::mac().map_err(|m| e(ClientError::Invalid(m)))?;
+            ok(
+                crate::bridge_mac::check_targets(
+                    &crate::bridge_mac::Keychain,
+                    &disk,
+                    &targets_json,
+                    Lang::current(),
+                )
+                .map_err(|m| e(ClientError::Invalid(m)))?,
+                warnings,
+            )
         }
         Request::SecretRequestIssuerOff { request, password } => {
             let all = u.secret_requests(true).await.map_err(e)?;

@@ -3,7 +3,9 @@
 //! the credential proxy protects the last hop to it ([`BridgeTls`]).
 //!
 //! The signed attach, the digest of a bridge's targets and the bridge
-//! connection descriptor (`kbr1_…`) are in `crate::crypto::bridge`.
+//! connection descriptor (`kbr1_…`) are in `crate::crypto::bridge`; a
+//! bridge's local `targets.json` and the addresses it never dials are in
+//! [`targets`].
 //!
 //! Nothing here is secret: a bridge holds no vault, project or item key,
 //! and the grant names its targets only by their logical names, never by
@@ -18,6 +20,8 @@ use thiserror::Error;
 
 use crate::ids::AgentId;
 use crate::policy::{is_ip_literal, normalize_host};
+
+pub mod targets;
 
 /// Longest target name.
 pub const MAX_TARGET_NAME: usize = 32;

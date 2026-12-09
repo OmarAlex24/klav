@@ -9,7 +9,7 @@
 mod common;
 
 use common::ServerProcess;
-use klav_client::bridges::{AuthNoneSpec, BridgeChange, BridgePairing};
+use klav_client::bridges::{AuthNoneSpec, BridgeChange, BridgeExposeState, BridgePairing};
 use klav_client::proxy_admin::PairingCheck;
 use klav_client::{Home, SignupRequest};
 use klav_core::bridge::BridgeTls;
@@ -109,6 +109,17 @@ fn the_phone_lists_pauses_and_revokes_a_bridge_but_never_a_proxy() {
             BridgeDescriptor::decode(&paired.descriptor.descriptor).expect("a kbr1_ descriptor");
         assert_eq!(descriptor.bridge, bridge_id);
         assert_eq!(descriptor.proxy_url, PROXY_URL);
+        // A fresh Sentinel: no profile yet, so a service with a credential
+        // can't be listed by itself (the Mac writes its file and shows the
+        // `klav proxy grant --bridge` command instead of failing).
+        let postgres = ["postgres".to_owned()];
+        assert_eq!(
+            laptop
+                .bridge_expose_state(bridge_id, &postgres)
+                .await
+                .expect("state"),
+            BridgeExposeState::NoProfileYet
+        );
         let change = BridgeChange::AuthNone(AuthNoneSpec {
             profile: "qwen4".into(),
             bridge: bridge_id,
@@ -127,6 +138,22 @@ fn the_phone_lists_pauses_and_revokes_a_bridge_but_never_a_proxy() {
         prepared.require_updated_devices(true).expect("updated");
         let done = laptop.commit_bridge_change(prepared).await.expect("signed");
         assert!(done.granted && done.complete(), "{done:?}");
+        // Now the grant lists `qwen4`: nothing to sign for it again; a new
+        // target widens.
+        assert_eq!(
+            laptop
+                .bridge_expose_state(bridge_id, &["qwen4".to_owned()])
+                .await
+                .expect("state"),
+            BridgeExposeState::AlreadyListed
+        );
+        assert_eq!(
+            laptop
+                .bridge_expose_state(bridge_id, &postgres)
+                .await
+                .expect("state"),
+            BridgeExposeState::Widens
+        );
     });
 
     let core = KlavCore::new(dir.path().join("phone").display().to_string()).expect("core");

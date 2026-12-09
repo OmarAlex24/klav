@@ -468,3 +468,54 @@ fn changes_that_widen_ask_and_the_others_do_not() {
     let json = serde_json::to_value(BridgeChange::Remove { bridge }).expect("json");
     assert_eq!(json["remove"]["bridge"], bridge.to_string());
 }
+
+/// Finding 1.1 of the layer-7 re-check: what exposing a target with a
+/// credential does to the proxy's grant is a state, not an error to read.
+/// A fresh proxy (no profile yet) can't list the bridge by itself; a target
+/// it already lists needs nothing signed; anything else widens.
+#[test]
+fn exposing_a_target_says_whether_the_grant_changes() {
+    let bridge = AgentId::generate();
+    let names = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    // A fresh proxy: no profile, no bridge.
+    let fresh = ItemGrantRequest::default();
+    assert_eq!(
+        expose_state(&fresh, bridge, &names(&["postgres"])),
+        BridgeExposeState::NoProfileYet
+    );
+    // A proxy with the bridge's credential profile for `postgres`.
+    let (profile, _, _) =
+        auth_none_profile(&spec(bridge, "qwen4", BridgeTls::Off)).expect("profile");
+    let held = ItemGrantRequest {
+        profiles: vec![profile],
+        bridges: vec![bridge_entry(bridge, &["qwen4", "postgres"])],
+        ..ItemGrantRequest::default()
+    };
+    assert_eq!(
+        expose_state(&held, bridge, &names(&["postgres"])),
+        BridgeExposeState::AlreadyListed
+    );
+    assert_eq!(
+        expose_state(&held, bridge, &names(&["qwen4", "postgres"])),
+        BridgeExposeState::AlreadyListed
+    );
+    assert_eq!(
+        expose_state(&held, bridge, &names(&["postgres", "api"])),
+        BridgeExposeState::Widens,
+        "one more target"
+    );
+    assert_eq!(
+        expose_state(&held, AgentId::generate(), &names(&["postgres"])),
+        BridgeExposeState::Widens,
+        "another bridge"
+    );
+    // The wire form klavd answers.
+    assert_eq!(
+        serde_json::to_value(BridgeExposeState::NoProfileYet).expect("json"),
+        "no_profile_yet"
+    );
+    assert_eq!(
+        serde_json::to_value(BridgeExposeState::AlreadyListed).expect("json"),
+        "already_listed"
+    );
+}

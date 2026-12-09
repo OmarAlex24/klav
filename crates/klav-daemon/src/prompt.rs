@@ -354,7 +354,8 @@ pub(crate) enum Prompt<'a> {
     /// Sign the private bridge's local targets on this Mac (ADR 0058
     /// §3.2): every target in `targets` as `name (address)`, in full, never
     /// cut and never "and N more". After a file `klavd` verified, the ones
-    /// the new file adds, moves or turns on; otherwise every enabled one,
+    /// the new file adds, moves or turns on; otherwise every one of the file
+    /// (disabled ones as such, here and after a verified file),
     /// and the prompt says when the file on disk could not be verified.
     BridgeTargetsMac {
         targets: &'a [ShownTarget],
@@ -2292,10 +2293,10 @@ fn local_targets(targets: &[ShownTarget], before: TargetsBefore, lang: Lang) -> 
     };
     match (before, lang) {
         (TargetsBefore::Unverified, Lang::En) => format!(
-            "{what} (its targets file on this Mac couldn’t be verified, so every service it reaches is named)"
+            "{what} (its targets file on this Mac couldn’t be verified, so every service in the new file is named)"
         ),
         (TargetsBefore::Unverified, Lang::Es) => format!(
-            "{what} (no se pudo verificar su archivo de destinos en este Mac, así que se nombran todos los servicios a los que llega)"
+            "{what} (no se pudo verificar su archivo de destinos en este Mac, así que se nombran todos los servicios del archivo nuevo)"
         ),
         (TargetsBefore::Nothing | TargetsBefore::Verified, _) => what,
     }
@@ -4390,8 +4391,8 @@ mod tests {
                 before: TargetsBefore::Unverified,
             }),
             (
-                "let the private bridge on this Mac reach ollama (127.0.0.1:11434) (its targets file on this Mac couldn’t be verified, so every service it reaches is named)".to_owned(),
-                "dejar que el puente privado de este Mac llegue a ollama (127.0.0.1:11434) (no se pudo verificar su archivo de destinos en este Mac, así que se nombran todos los servicios a los que llega)".to_owned()
+                "let the private bridge on this Mac reach ollama (127.0.0.1:11434) (its targets file on this Mac couldn’t be verified, so every service in the new file is named)".to_owned(),
+                "dejar que el puente privado de este Mac llegue a ollama (127.0.0.1:11434) (no se pudo verificar su archivo de destinos en este Mac, así que se nombran todos los servicios del archivo nuevo)".to_owned()
             )
         );
         assert_eq!(

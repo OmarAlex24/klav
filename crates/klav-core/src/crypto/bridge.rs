@@ -24,8 +24,11 @@
 //! The targets MAC (ADR 0058 §3.2, `targets.json.mac`) authenticates the
 //! exact bytes of a bridge's local `targets.json` where the file cannot be
 //! read-only to the bridge (a Mac's LaunchAgent runs as the person): the
-//! key is the person's (on a Mac, a Keychain item behind Touch ID), and
-//! `klav-bridge` checks the tag before it parses a byte of the file.
+//! key stays on the device (on a Mac, a login-keychain item `klavd` signs
+//! with only after checking the file and, when it widens, after presence;
+//! defense in depth, since a program of the same user can replace the item:
+//! ADR 0058 §3.2, residual risk 153), and `klav-bridge` checks the tag
+//! before it parses a byte of the file.
 
 use data_encoding::BASE64URL_NOPAD;
 use hmac::{Hmac, KeyInit, Mac};

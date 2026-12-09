@@ -3216,12 +3216,12 @@
         }
       }
     },
-    "Adding a service asks for Touch ID twice: once for this Mac’s list, naming it and its address, then once for Sentinel’s grant. Turning one on asks once; turning one off or removing it asks nothing.": {
+    "Adding a service asks for Touch ID, or your master password on a Mac without it, twice: once for this Mac’s list, naming every service it changes and its address, then once for Sentinel’s grant. Turning one on asks once; turning one off or removing it asks nothing.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añadir un servicio pide Touch ID dos veces: una para la lista de este Mac, con su nombre y su dirección, y otra para el grant de Sentinel. Activarlo lo pide una vez; desactivarlo o quitarlo no pide nada."
+            "value": "Añadir un servicio pide dos veces Touch ID, o tu contraseña maestra en un Mac sin él: una para la lista de este Mac, nombrando cada servicio que cambia y su dirección, y otra para el grant de Sentinel. Activarlo lo pide una vez; desactivarlo o quitarlo no pide nada."
           }
         }
       }
@@ -10774,6 +10774,16 @@
         }
       }
     },
+    "Klav couldn’t check this Mac’s targets.json (%@), so no change starts from it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo comprobar el targets.json de este Mac (%@), así que ningún cambio parte de él."
+          }
+        }
+      }
+    },
     "Klav couldn’t count the items in those projects; it wraps all of their keys again, with their stored versions.": {
       "localizations": {
         "es": {
@@ -10865,12 +10875,22 @@
         }
       }
     },
-    "Klav couldn’t verify this Mac’s previous targets file (%@), so Touch ID named every service the bridge now reaches.": {
+    "Klav couldn’t verify this Mac’s previous targets file (%@), so it named every service in the new one before signing.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav no pudo verificar el archivo de destinos anterior de este Mac (%@), así que Touch ID nombró todos los servicios a los que ahora llega el puente."
+            "value": "Klav no pudo verificar el archivo de destinos anterior de este Mac (%@), así que nombró todos los servicios del nuevo antes de firmarlo."
+          }
+        }
+      }
+    },
+    "Klav couldn’t verify this Mac’s targets.json (%@), so the bridge serves none of it. The next service you add starts a new file with only what you confirm.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo verificar el targets.json de este Mac (%@), así que el puente no sirve nada de él. El próximo servicio que añadas empieza un archivo nuevo solo con lo que confirmes."
           }
         }
       }
@@ -19003,6 +19023,26 @@
         }
       }
     },
+    "Sentinel holds no profile yet, so its grant can’t list %@ until a credential goes through it. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel todavía no tiene ningún perfil, así que su grant no puede incluir %1$@ hasta que pase una credencial por él. %2$@"
+          }
+        }
+      }
+    },
+    "Sentinel holds no profile yet: adding it asks for Touch ID or your master password once, for this Mac’s list, then shows the command that shares its first credential.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel todavía no tiene ningún perfil: añadirlo pide Touch ID o tu contraseña maestra una sola vez, para la lista de este Mac, y luego muestra el comando que comparte su primera credencial."
+          }
+        }
+      }
+    },
     "Sentinel isn’t set up yet. Set it up first, then allow the credentials your sandboxes and MCP servers need.": {
       "comment": "Mac, Sentinel (ADR 0055 §3.2)",
       "localizations": {
@@ -19051,6 +19091,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sentinel recibe solo esta credencial (cifrada para la llave de tu klav-proxy) y la inyecta para el host y las reglas de abajo. Los sandboxes nunca ven el valor."
+          }
+        }
+      }
+    },
+    "Sentinel’s grant already lists %@, so only this Mac’s list changed. If no credential goes through it yet, share one with klav proxy grant ITEM --bridge %@/%@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El grant de Sentinel ya incluye %1$@, así que solo cambió la lista de este Mac. Si todavía no pasa ninguna credencial por él, comparte una con klav proxy grant ITEM --bridge %2$@/%3$@."
+          }
+        }
+      }
+    },
+    "Sentinel’s grant already lists this service: adding it asks for Touch ID or your master password once, for this Mac’s list.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El grant de Sentinel ya incluye este servicio: añadirlo pide Touch ID o tu contraseña maestra una sola vez, para la lista de este Mac."
           }
         }
       }

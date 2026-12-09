@@ -2078,7 +2078,6 @@ name = "klav-daemon"
 version = "0.16.0"
 dependencies = [
  "clap",
- "klav-bridge",
  "klav-client",
  "klav-core",
  "klav-import",

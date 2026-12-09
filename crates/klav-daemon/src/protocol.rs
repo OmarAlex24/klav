@@ -767,6 +767,16 @@ pub enum Request {
     BridgeChangePreview {
         change: klav_client::bridges::BridgeChange,
     },
+    /// What exposing `targets` of `bridge` would do to the proxy's grant
+    /// (ADR 0058 §5.1), as a state: it widens (preview it with
+    /// `bridge_change_preview`), the grant already lists them, or the proxy
+    /// holds no profile yet (the first credential shared through the
+    /// bridge adds it). Changes nothing, no presence. Answer:
+    /// [`klav_client::bridges::BridgeExposeState`].
+    BridgeExposeCheck {
+        bridge: klav_core::ids::AgentId,
+        targets: Vec<String>,
+    },
     /// Signs a bridge change. `base_version` (and `shown_words`, while the
     /// proxy has no grant) are what the preview showed: nothing is signed
     /// if they changed. Asks for presence only when it widens (more
@@ -805,6 +815,16 @@ pub enum Request {
         targets_json: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
+    },
+    /// What `bridge_targets_mac` would do with `targets_json`, asking and
+    /// signing nothing (ADR 0058 §3.2): the same checks, whether the file
+    /// on disk verifies, whether it would ask, every target the prompt
+    /// would name and the prompt's text. The Mac app shows that text on its
+    /// password sheet where there is no Touch ID, and starts no change from
+    /// a file on disk this doesn't verify. No presence; on another system,
+    /// `not_supported`. Answer: [`BridgeTargetsCheck`].
+    BridgeTargetsCheck {
+        targets_json: String,
     },
     /// The card's "Don't let `<issuer>`'s sandboxes ask again" (ADR 0053
     /// §3.3, T297): re-signs the proxy's grant with the opt-in of the issuer
@@ -1738,6 +1758,48 @@ pub enum ErrorCode {
     BrowserAmbiguous,
     /// Anything else.
     Internal,
+}
+
+/// What `klavd` found where a Mac bridge's `targets.json` goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetsOnDisk {
+    /// No file yet.
+    Nothing,
+    /// A valid file whose `targets.json.mac` this Mac's key verifies.
+    Verified,
+    /// A file `klavd` could not verify.
+    Unverified,
+}
+
+/// One target a [`BridgeTargetsCheck`] names, in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedTarget {
+    pub name: String,
+    pub addr: String,
+    pub enabled: bool,
+}
+
+/// `bridge_targets_check`'s answer (ADR 0058 §3.2). Not secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeTargetsCheck {
+    /// The file on disk the new one would replace.
+    pub before: TargetsOnDisk,
+    /// Why it could not be verified, when it couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
+    /// Signing would ask for presence (Touch ID or the master password).
+    pub asks: bool,
+    /// Every target the prompt names, sorted by name; empty when it
+    /// wouldn't ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<NamedTarget>,
+    /// The prompt's text, in the Mac's language, when it would ask: the
+    /// predicate macOS shows after "klavd is trying to".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// `bridge_targets_mac`'s answer (ADR 0058 §3.2): the bytes to write as

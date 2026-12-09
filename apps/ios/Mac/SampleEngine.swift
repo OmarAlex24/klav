@@ -135,8 +135,11 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// the app sends. `nil` before the first one.
     private var targetsOnDisk: String?
     /// Tests: the file on disk doesn't verify (edited after it was signed,
-    /// another key, no MAC), so signing names every enabled target.
+    /// another key, no MAC), so signing names every target.
     var targetsOnDiskUnverified = false
+    /// Tests: Sentinel holds no profile yet (a fresh proxy), so a service
+    /// with a credential can't be listed in its grant by itself.
+    var proxyHoldsNoProfile = false
     private var agentList: [AgentItem]
     private var breachCheck = false
     private let touchID: Bool
@@ -3200,6 +3203,53 @@ extension SampleEngine {
             pausedBridges.remove(bridgeId)
             return BridgeRevokeInfo(bridgeId: bridgeId, revoked: true, removedFromGrant: true,
                                     profilesRemoved: removed, grantError: nil, grantNote: nil)
+        }
+    }
+
+    /// As klav-client's `expose_state`: no profile yet, already listed, or
+    /// the grant widens.
+    func bridgeExposeCheck(bridgeId: String, targets: [String]) throws -> BridgeExposeStateInfo {
+        try locked {
+            if proxyHoldsNoProfile { return .noProfileYet }
+            let listed = sampleBridges.first { $0.id == bridgeId }?.targets ?? []
+            return targets.allSatisfy(listed.contains) ? .alreadyListed : .widens
+        }
+    }
+
+    /// As klavd's `bridge_targets_check`: what signing would ask, in its
+    /// words, asking and signing nothing.
+    func checkBridgeTargets(targetsJson: String) throws -> BridgeTargetsCheckInfo {
+        try locked {
+            let file = try JSONDecoder().decode(BridgeTargetsFile.self, from: Data(targetsJson.utf8))
+            let before: BridgeTargetsOnDiskInfo
+            var named = file.targets
+            var unverified: String?
+            if targetsOnDiskUnverified {
+                before = .unverified
+                unverified = "its targets.json.mac doesn't match it"
+            } else if let onDisk = targetsOnDisk {
+                before = .verified
+                let old = (try? JSONDecoder().decode(BridgeTargetsFile.self, from: Data(onDisk.utf8)))?.targets ?? []
+                named = file.targets.filter { t in
+                    !old.contains { b in
+                        b.name == t.name && b.kind == t.kind && b.addr == t.addr && b.requireTls == t.requireTls
+                            && t.maxStreams <= b.maxStreams && (b.enabled || !t.enabled)
+                    }
+                }
+            } else {
+                before = .nothing
+            }
+            let asks = before != .verified || !named.isEmpty
+            let items = named.map { $0.enabled ? "\($0.name) (\($0.addr))" : "\($0.name) (\($0.addr), turned off)" }
+            var prompt: String?
+            if asks {
+                let list = items.count > 1 ? items.dropLast().joined(separator: ", ") + " and " + items.last! : items.first ?? ""
+                prompt = "let the private bridge on this Mac reach \(list)"
+                    + (before == .unverified ? " (its targets file on this Mac couldn’t be verified, so every service in the new file is named)" : "")
+            }
+            return BridgeTargetsCheckInfo(before: before, unverified: unverified, asks: asks,
+                                          named: asks ? named.map { BridgeNamedTargetInfo(name: $0.name, addr: $0.addr, enabled: $0.enabled) } : [],
+                                          prompt: prompt)
         }
     }
 

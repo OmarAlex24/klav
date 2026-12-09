@@ -11,11 +11,10 @@
 //! ```
 //!
 //! The only place a target's address lives: the grant, the proxy and Klav's
-//! server know only its logical name. Strict (`deny_unknown_fields`, `v:
-//! 1`): 0–32 targets with unique valid names (`bridge_target_name_ok`),
-//! `kind` `http` (HTTP, SSE, MCP and WebSockets) or `pg`, `max_streams`
-//! 1–64 (32 by default), and `addr` an IP literal unless `require_tls`.
-//! `serve` needs at least one enabled target.
+//! server know only its logical name. The format and its rules are
+//! `klav_core::bridge::targets` (`TargetsFile::check`), shared with the
+//! Mac's `klavd`; this module reads, guards and writes the file. `serve`
+//! needs at least one enabled target.
 //!
 //! **Read-only to the bridge.** `serve` refuses a file that is a symlink,
 //! that other users may read or write, or that its group may write; on a
@@ -26,189 +25,22 @@
 //! LaunchAgent runs as the person) vouches for its exact bytes. The MAC is
 //! checked with `klav-core` before a byte is parsed.
 
-use std::collections::BTreeSet;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use klav_core::bridge::{MAX_BRIDGE_TARGETS, bridge_target_name_ok};
 use klav_core::crypto::bridge::{
     MAX_TARGETS_FILE, TARGETS_MAC_KEY_LEN, TARGETS_MAC_LEN, sign_targets_mac, verify_targets_mac,
 };
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::addr::TargetAddr;
 use crate::files::{self, Existing, FileError};
 
-/// Format version of `targets.json`.
-pub const TARGETS_VERSION: u32 = 1;
-/// `max_streams` when the file does not say.
-pub const DEFAULT_MAX_STREAMS: u16 = 32;
-/// The most streams one target may hold (the connection's own cap).
-pub const MAX_STREAMS: u16 = 64;
+pub use klav_core::bridge::targets::{
+    DEFAULT_MAX_STREAMS, Kind, MAX_STREAMS, TARGETS_VERSION, Target, TargetsFile, mac_path,
+};
+
 /// The group that may read `targets.json` on a Linux service.
 pub const SERVICE_GROUP: &str = "klav-bridge";
-
-/// What a target speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    /// HTTP, SSE and MCP, and WebSocket tunnels (`x-klav-stream-kind`
-    /// `http` or `ws`).
-    Http,
-    /// Postgres (`x-klav-stream-kind: pg` only).
-    Pg,
-}
-
-impl Kind {
-    /// Its name in the file.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Http => "http",
-            Self::Pg => "pg",
-        }
-    }
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn default_max_streams() -> u16 {
-    DEFAULT_MAX_STREAMS
-}
-
-/// One target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Target {
-    /// Its logical name, as the grant and the proxy name it.
-    pub name: String,
-    /// What it speaks.
-    pub kind: Kind,
-    /// Where it is: `IPv4:port`, `[IPv6]:port`, or `host:port` with
-    /// `require_tls`.
-    pub addr: String,
-    /// Whether the bridge serves it.
-    #[serde(default = "yes")]
-    pub enabled: bool,
-    /// Streams to it at once, at most (1–64).
-    #[serde(default = "default_max_streams")]
-    pub max_streams: u16,
-    /// Its profile makes the proxy verify the service's certificate inside
-    /// the stream; the only way to name it by a host name.
-    #[serde(default)]
-    pub require_tls: bool,
-}
-
-impl Target {
-    /// Its address, parsed and checked against the deny-list.
-    pub fn address(&self) -> Result<TargetAddr, String> {
-        TargetAddr::parse(&self.addr, self.require_tls)
-            .map_err(|e| format!("target {}: {e}", self.name))
-    }
-}
-
-/// `targets.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TargetsFile {
-    /// Format version ([`TARGETS_VERSION`]).
-    pub v: u32,
-    /// The targets, by name.
-    pub targets: Vec<Target>,
-}
-
-impl Default for TargetsFile {
-    fn default() -> Self {
-        Self {
-            v: TARGETS_VERSION,
-            targets: Vec::new(),
-        }
-    }
-}
-
-impl TargetsFile {
-    /// Every rule of the format: version 1, at most 32 targets, valid
-    /// unique names, `max_streams` 1–64 and an address [`TargetAddr::parse`]
-    /// takes.
-    pub fn check(&self) -> Result<(), String> {
-        if self.v != TARGETS_VERSION {
-            return Err(format!(
-                "targets.json is version {}; this klav-bridge reads version {TARGETS_VERSION}",
-                self.v
-            ));
-        }
-        if self.targets.len() > MAX_BRIDGE_TARGETS {
-            return Err(format!(
-                "targets.json lists {} targets; a bridge serves at most {MAX_BRIDGE_TARGETS}",
-                self.targets.len()
-            ));
-        }
-        let mut seen = BTreeSet::new();
-        for target in &self.targets {
-            if !bridge_target_name_ok(&target.name) {
-                return Err(format!(
-                    "{:?} is not a target name: 1-32 lower-case letters, digits or -, starting with a letter",
-                    target.name
-                ));
-            }
-            if !seen.insert(target.name.as_str()) {
-                return Err(format!("target {} is listed twice", target.name));
-            }
-            if !(1..=MAX_STREAMS).contains(&target.max_streams) {
-                return Err(format!(
-                    "target {}: max_streams is 1-{MAX_STREAMS}",
-                    target.name
-                ));
-            }
-            target.address()?;
-        }
-        Ok(())
-    }
-
-    /// The enabled targets, by name (what an attach names).
-    pub fn enabled(&self) -> Vec<&Target> {
-        let mut on: Vec<&Target> = self.targets.iter().filter(|t| t.enabled).collect();
-        on.sort_by(|a, b| a.name.cmp(&b.name));
-        on
-    }
-
-    /// Adds `target`, or replaces the one of its name. Returns whether it
-    /// replaced one. The list stays sorted by name.
-    pub fn upsert(&mut self, target: Target) -> bool {
-        let replaced = self.remove(&target.name);
-        self.targets.push(target);
-        self.targets.sort_by(|a, b| a.name.cmp(&b.name));
-        replaced
-    }
-
-    /// Removes the target `name`. Returns whether there was one.
-    pub fn remove(&mut self, name: &str) -> bool {
-        let before = self.targets.len();
-        self.targets.retain(|t| t.name != name);
-        self.targets.len() != before
-    }
-
-    /// The file's bytes: pretty JSON, sorted by name, every field written.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut sorted = self.clone();
-        sorted.targets.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut bytes = serde_json::to_vec_pretty(&sorted).expect("serializes");
-        bytes.push(b'\n');
-        bytes
-    }
-}
-
-/// The MAC file next to `targets`: `targets.json.mac`.
-pub fn mac_path(targets: &Path) -> PathBuf {
-    let mut name = targets
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
-    name.push(".mac");
-    targets.with_file_name(name)
-}
 
 /// Reads a targets MAC key file: 64 hex digits (32 bytes), in a private
 /// file (`0600`, this user's, never a symlink).
@@ -483,64 +315,6 @@ mod tests {
         file.upsert(target("cliproxy", Kind::Http, "192.168.1.248:8317"));
         file.upsert(target("pg-lan", Kind::Pg, "192.168.1.50:5432"));
         file
-    }
-
-    #[test]
-    fn the_schema_is_strict() {
-        let good =
-            br#"{"v":1,"targets":[{"name":"cliproxy","kind":"http","addr":"192.168.1.248:8317"}]}"#;
-        let file: TargetsFile = serde_json::from_slice(good).expect("parses");
-        file.check().expect("valid");
-        assert!(file.targets[0].enabled);
-        assert_eq!(file.targets[0].max_streams, 32);
-        assert!(!file.targets[0].require_tls);
-        for bad in [
-            r#"{"v":2,"targets":[]}"#,
-            r#"{"v":1,"targets":[],"extra":1}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80","port":1}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"tcp","addr":"10.0.0.1:80"}]}"#,
-            r#"{"v":1,"targets":[{"name":"A","kind":"http","addr":"10.0.0.1:80"}]}"#,
-            r#"{"v":1,"targets":[{"name":"../etc","kind":"http","addr":"10.0.0.1:80"}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80"},{"name":"a","kind":"pg","addr":"10.0.0.2:5432"}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80","max_streams":0}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:80","max_streams":65}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"169.254.169.254:80"}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"[fd00:ec2::254]:80"}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"10.0.0.1:0"}]}"#,
-            r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"api.lan:443"}]}"#,
-        ] {
-            let refused = serde_json::from_str::<TargetsFile>(bad)
-                .map_err(|e| e.to_string())
-                .and_then(|f| f.check());
-            assert!(refused.is_err(), "{bad}");
-        }
-        let host = r#"{"v":1,"targets":[{"name":"a","kind":"http","addr":"api.lan:443","require_tls":true}]}"#;
-        serde_json::from_str::<TargetsFile>(host)
-            .expect("parses")
-            .check()
-            .expect("a host name with require_tls");
-        let mut many = TargetsFile::default();
-        for i in 0..33 {
-            many.targets
-                .push(target(&format!("t{i}"), Kind::Http, "10.0.0.1:80"));
-        }
-        assert!(many.check().is_err());
-        many.targets.pop();
-        many.check().expect("32 targets");
-    }
-
-    #[test]
-    fn upsert_and_remove_keep_one_sorted_list() {
-        let mut file = sample();
-        let names: Vec<&str> = file.targets.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["cliproxy", "pg-lan", "qwen4"]);
-        assert!(file.upsert(target("qwen4", Kind::Http, "192.168.1.211:9000")));
-        assert_eq!(file.targets.len(), 3);
-        assert!(file.remove("pg-lan"));
-        assert!(!file.remove("pg-lan"));
-        file.targets[0].enabled = false;
-        let on: Vec<&str> = file.enabled().iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(on, ["qwen4"]);
     }
 
     /// T351 and audit A17: a symlink, a world-readable file and a

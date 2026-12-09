@@ -318,6 +318,13 @@ fn every_operation_of_the_table_has_its_row() {
     }
     for none in [
         Request::BridgeRevoke { bridge },
+        Request::BridgeExposeCheck {
+            bridge,
+            targets: vec!["postgres".into()],
+        },
+        Request::BridgeTargetsCheck {
+            targets_json: "{}".into(),
+        },
         Request::Bridges,
         Request::PrivateBridges,
         Request::BridgeDescriptor {

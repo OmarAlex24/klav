@@ -16,9 +16,9 @@
 #![cfg_attr(not(feature = "daemon"), allow(dead_code))]
 
 use klav_client::bridges::{
-    AuthNoneSpec, BridgeChange, BridgeChangeView, BridgeDescriptorView, BridgeList,
-    BridgePairReport, BridgePairView, BridgePairing, BridgeProfileView, BridgeRevokeReport,
-    BridgeState, BridgeView,
+    AuthNoneSpec, BridgeChange, BridgeChangeView, BridgeDescriptorView, BridgeExposeState,
+    BridgeList, BridgePairReport, BridgePairView, BridgePairing, BridgeProfileView,
+    BridgeRevokeReport, BridgeState, BridgeView,
 };
 use klav_client::item_grants::ItemGrantReport;
 use klav_core::bridge::BridgeTls;
@@ -389,6 +389,92 @@ pub struct BridgeRevokeInfo {
     pub grant_note: Option<String>,
 }
 
+/// What exposing a service with a credential does to the proxy's grant,
+/// before anything is asked (`klav-client`'s `BridgeExposeState`): the
+/// Mac's «Add» acts on it, never on an error's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeExposeStateInfo {
+    /// The grant changes: preview it with `bridge_change_preview`.
+    Widens,
+    /// The grant already lists the target: nothing to sign there.
+    AlreadyListed,
+    /// The proxy holds no profile yet: the first credential shared through
+    /// the bridge (`klav proxy grant ITEM --bridge …`) lists it.
+    NoProfileYet,
+}
+
+impl From<BridgeExposeState> for BridgeExposeStateInfo {
+    fn from(s: BridgeExposeState) -> Self {
+        match s {
+            BridgeExposeState::Widens => Self::Widens,
+            BridgeExposeState::AlreadyListed => Self::AlreadyListed,
+            BridgeExposeState::NoProfileYet => Self::NoProfileYet,
+        }
+    }
+}
+
+/// What `klavd` found where a Mac bridge's `targets.json` goes.
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BridgeTargetsOnDiskInfo {
+    Nothing,
+    Verified,
+    Unverified,
+}
+
+/// One target signing would name, in full.
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeNamedTargetInfo {
+    pub name: String,
+    pub addr: String,
+    pub enabled: bool,
+}
+
+/// What signing a Mac bridge's `targets.json` would ask, before anything
+/// is asked or signed (`bridge_targets_check`): the Mac's password sheet
+/// shows `prompt`, the same text as Touch ID.
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeTargetsCheckInfo {
+    /// The file on disk the new one would replace.
+    pub before: BridgeTargetsOnDiskInfo,
+    /// Why it could not be verified.
+    pub unverified: Option<String>,
+    /// Signing would ask (Touch ID or the master password).
+    pub asks: bool,
+    /// Every target the prompt names.
+    pub named: Vec<BridgeNamedTargetInfo>,
+    /// The prompt's text, in the Mac's language, when it asks.
+    pub prompt: Option<String>,
+}
+
+#[cfg(feature = "daemon")]
+pub(crate) fn targets_check_info(
+    c: klav_daemon::protocol::BridgeTargetsCheck,
+) -> BridgeTargetsCheckInfo {
+    use klav_daemon::protocol::TargetsOnDisk;
+    BridgeTargetsCheckInfo {
+        before: match c.before {
+            TargetsOnDisk::Nothing => BridgeTargetsOnDiskInfo::Nothing,
+            TargetsOnDisk::Verified => BridgeTargetsOnDiskInfo::Verified,
+            TargetsOnDisk::Unverified => BridgeTargetsOnDiskInfo::Unverified,
+        },
+        unverified: c.unverified,
+        asks: c.asks,
+        named: c
+            .named
+            .into_iter()
+            .map(|t| BridgeNamedTargetInfo {
+                name: t.name,
+                addr: t.addr,
+                enabled: t.enabled,
+            })
+            .collect(),
+        prompt: c.prompt,
+    }
+}
+
 /// `targets.json.mac` for a Mac's bridge LaunchAgent. Only the Mac's
 /// `DaemonEngine` gives it.
 #[cfg(feature = "daemon")]
@@ -585,10 +671,11 @@ mod engine {
     use klav_daemon::protocol::Request;
 
     use super::{
-        BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo, BridgeListInfo,
-        BridgePairInput, BridgePairPreviewInfo, BridgePairResultInfo, BridgeRevokeInfo,
-        BridgeTargetsMacInfo, bridge_change, change_preview_info, change_result_info, list_info,
-        pair_preview_info, pair_result_info, pairing, revoke_info,
+        BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo, BridgeExposeStateInfo,
+        BridgeListInfo, BridgePairInput, BridgePairPreviewInfo, BridgePairResultInfo,
+        BridgeRevokeInfo, BridgeTargetsCheckInfo, BridgeTargetsMacInfo, bridge_change,
+        change_preview_info, change_result_info, list_info, pair_preview_info, pair_result_info,
+        pairing, revoke_info, targets_check_info,
     };
     use crate::daemon::DaemonEngine;
     use crate::error::{KlavError, KlavResult};
@@ -653,6 +740,34 @@ mod engine {
             view.as_ref()
                 .map(change_preview_info)
                 .ok_or_else(update_klavd)
+        }
+
+        /// What exposing `targets` of `bridge_id` (a service with a
+        /// credential) does to the proxy's grant: widens, already listed, or
+        /// no profile yet. No presence, nothing changed.
+        pub fn bridge_expose_check(
+            &self,
+            bridge_id: String,
+            targets: Vec<String>,
+        ) -> KlavResult<BridgeExposeStateInfo> {
+            let state: Option<klav_client::bridges::BridgeExposeState> =
+                self.call_new(Request::BridgeExposeCheck {
+                    bridge: agent_id(&bridge_id)?,
+                    targets,
+                })?;
+            state.map(Into::into).ok_or_else(update_klavd)
+        }
+
+        /// What signing `targets_json` would ask (`bridge_targets_check`),
+        /// asking and signing nothing: whether the file on disk verifies,
+        /// whether it asks, every target the prompt names and its text.
+        pub fn check_bridge_targets(
+            &self,
+            targets_json: String,
+        ) -> KlavResult<BridgeTargetsCheckInfo> {
+            let check: Option<klav_daemon::protocol::BridgeTargetsCheck> =
+                self.call_new(Request::BridgeTargetsCheck { targets_json })?;
+            check.map(targets_check_info).ok_or_else(update_klavd)
         }
 
         /// Signs a bridge change as the preview showed: `klavd` builds it
@@ -787,6 +902,48 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_expose_states_cross_as_they_are() {
+        for (state, info) in [
+            (BridgeExposeState::Widens, BridgeExposeStateInfo::Widens),
+            (
+                BridgeExposeState::AlreadyListed,
+                BridgeExposeStateInfo::AlreadyListed,
+            ),
+            (
+                BridgeExposeState::NoProfileYet,
+                BridgeExposeStateInfo::NoProfileYet,
+            ),
+        ] {
+            assert_eq!(BridgeExposeStateInfo::from(state), info);
+        }
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn a_targets_check_crosses_whole() {
+        use klav_daemon::protocol::{BridgeTargetsCheck, NamedTarget, TargetsOnDisk};
+        let info = targets_check_info(BridgeTargetsCheck {
+            before: TargetsOnDisk::Unverified,
+            unverified: Some("its targets.json.mac doesn't match it".into()),
+            asks: true,
+            named: vec![NamedTarget {
+                name: "pg-lan".into(),
+                addr: "192.168.1.50:5432".into(),
+                enabled: false,
+            }],
+            prompt: Some(
+                "let the private bridge on this Mac reach pg-lan (192.168.1.50:5432, turned off)"
+                    .into(),
+            ),
+        });
+        assert_eq!(info.before, BridgeTargetsOnDiskInfo::Unverified);
+        assert!(info.asks && info.unverified.is_some());
+        assert_eq!(info.named[0].name, "pg-lan");
+        assert!(!info.named[0].enabled);
+        assert!(info.prompt.is_some_and(|p| p.contains("turned off")));
     }
 
     #[test]

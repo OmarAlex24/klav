@@ -70,13 +70,15 @@ pub use activity::{
     UseHow, VerifyInfo,
 };
 pub use biometric::{KeystoreError, KeystoreKey, KeystoreWrap, PlatformKeystore};
-#[cfg(feature = "daemon")]
-pub use bridges::BridgeTargetsMacInfo;
 pub use bridges::{
     AuthNoneProfileInput, BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo,
-    BridgeDescriptorInfo, BridgeInfo, BridgeListInfo, BridgePairInput, BridgePairPreviewInfo,
-    BridgePairResultInfo, BridgeProfileInfo, BridgeProfileInput, BridgeRevokeInfo, BridgeStateInfo,
-    BridgeTlsInput,
+    BridgeDescriptorInfo, BridgeExposeStateInfo, BridgeInfo, BridgeListInfo, BridgePairInput,
+    BridgePairPreviewInfo, BridgePairResultInfo, BridgeProfileInfo, BridgeProfileInput,
+    BridgeRevokeInfo, BridgeStateInfo, BridgeTlsInput,
+};
+#[cfg(feature = "daemon")]
+pub use bridges::{
+    BridgeNamedTargetInfo, BridgeTargetsCheckInfo, BridgeTargetsMacInfo, BridgeTargetsOnDiskInfo,
 };
 pub use codes::{CodeLink, CodeLinkInfo, CodeSaveOutcome, CodeState, CodeTarget, NewCodeLogin};
 #[cfg(feature = "daemon")]

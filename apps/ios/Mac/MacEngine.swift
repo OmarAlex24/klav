@@ -118,7 +118,12 @@ protocol MacEngine: VaultEngine {
     func applyBridgeChangeWithPassword(change: BridgeChangeInput, baseVersion: UInt64, everyDeviceUpdated: Bool,
                                        shownWords: String?, password: String?) throws -> BridgeChangeResultInfo
     func revokeBridge(bridgeId: String) throws -> BridgeRevokeInfo
-    // klavd reads and verifies the file on disk it replaces itself.
+    // A service with a credential: whether the proxy's grant changes at
+    // all, as a state. No presence.
+    func bridgeExposeCheck(bridgeId: String, targets: [String]) throws -> BridgeExposeStateInfo
+    // klavd reads and verifies the file on disk it replaces itself. The
+    // check asks and signs nothing: what signing would ask, in its words.
+    func checkBridgeTargets(targetsJson: String) throws -> BridgeTargetsCheckInfo
     func signBridgeTargetsWithPassword(targetsJson: String, password: String?) throws -> BridgeTargetsMacInfo
 
     // Adding a device with a QR code (ADR 0029 §7, §9): klavd checks the
