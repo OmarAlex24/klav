@@ -291,8 +291,8 @@ curl -sS -D - -H "Authorization: Bearer klav-placeholder" "$KLAV_FORWARD_NORTHFL
    - Running the setup lines again while paused stops at `klav-forward up`, with exit `7`, before `eval "$(klav-forward env)"`. Nothing breaks: after the resume the same lines work again.
    - `klav agent resume --all` asks for Touch ID or the master password; afterwards the sandbox works again.
 3. **The proxy doesn't answer.** With `klav-proxy serve` stopped:
-   - a call gets `HTTP/1.1 503 Service Unavailable` with `klav_proxy_unreachable`;
-   - `klav-forward status` exits `1` with the same message;
+   - a call gets `HTTP/1.1 503 Service Unavailable` with the dial stage's own code (`klav_channel_tcp_failed` when nothing listens; DNS, TCP-timeout, TLS-timeout, pin-mismatch and other TLS failures have their own `klav_channel_*` code);
+   - `klav-forward status` exits `1` with the same message, and `forward.log` has one non-secret `channel dial failed` line with the failure kind and elapsed milliseconds;
    - once `serve` runs again with the same home, the sandbox is live again.
 4. **Outside the profile.** All of these get `HTTP/1.1 403 Forbidden` with `klav_not_allowed`:
    - a path outside `/v1` (`/v2/projects`) or a method not granted (`DELETE`). The message says whether the path, the method, or the method on that path was outside what the person allowed, and never names the rules. The 2026-11-17 runs saw the server's wide message, which named three possible causes;
@@ -310,7 +310,8 @@ Every error from the forwarder or the proxy is HTTP with a `Klav-Error` header a
 | `klav_sandbox_expired` | 401 | Its expiry passed, before or after the proxy's sweep ended it (not run). After a restart of the proxy, an ended one gets `klav_sandbox_revoked` | Start a new one |
 | `klav_agents_paused` | 423 | The person paused agents | `klav agent resume --all` when it's safe |
 | `klav_not_allowed` | 403 | Outside the profile's host, methods or paths; a profile the proxy doesn't have; or the proxy was revoked | Check the profile in `klav proxy status`; change it with a new `klav proxy grant` |
-| `klav_proxy_unreachable` | 503 | The forwarder doesn't reach the proxy's channel | Check that `klav-proxy serve --channel HOST:PORT` runs and that the sandbox reaches `HOST:PORT` |
+| `klav_proxy_unreachable` | 503 | The channel was connected, but the proxy's answer was lost or cut | Check that `klav-proxy serve --channel HOST:PORT` runs and that the sandbox reaches `HOST:PORT` |
+| `klav_channel_dns_failed` / `klav_channel_tcp_timeout` / `klav_channel_tcp_failed` / `klav_channel_tls_timeout` / `klav_channel_pin_mismatch` / `klav_channel_tls_failed` | 503 | Dialing the channel failed at the named stage before any request was sent. The pin-mismatch code is used only when TLS verification rejected the peer key | The message says the stage; check DNS, the network path, the proxy listener or possible interception accordingly |
 | `klav_server_unreachable` | 503 | The proxy doesn't reach the Klav server (not run) | Check the proxy host's network to `SERVER` |
 | `klav_rate_limited` | 429 | Over the sandbox's or the profile's calls per minute (not run) | Wait `retry_after` seconds |
 | `klav_upstream_blocked` | 502 | Private address, redirect, or a body the proxy can't check (not run) | Check the profile's upstream |

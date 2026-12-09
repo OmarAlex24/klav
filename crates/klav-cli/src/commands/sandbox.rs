@@ -281,7 +281,7 @@ pub(crate) fn print_json_failure(e: &CliError) {
 ///
 /// `error` is a `klav_*` code only where Klav already has one: the
 /// proxy's refusal (well-formed codes only), `klav_no_proxy`,
-/// `klav_proxy_unreachable`, `klav_agents_paused` and
+/// `klav_proxy_unreachable` and the channel dial codes, `klav_agents_paused` and
 /// `klav_account_deleting`. Every other failure (a usage error, a signal,
 /// a lost answer, this agent's own state, the Klav server) has
 /// `"error": null`, and the exit code tells them apart. Never the
@@ -378,7 +378,11 @@ fn sandbox_error(e: SandboxError) -> CliError {
                 .to_owned(),
         ),
         SandboxError::ChannelUnreachable => Some(
-            "Klav Cloud's proxy did not answer on this account's channel, or answered with another key than this agent's grant pins. Wait a minute and try once more; if it fails again, tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox."
+            "Klav Cloud's proxy did not answer on this account's channel before TLS could be trusted. Wait a minute and try once more; if it fails again, tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox."
+                .to_owned(),
+        ),
+        SandboxError::ChannelDial(_) => Some(
+            "Tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox."
                 .to_owned(),
         ),
         SandboxError::ChannelWithoutIssuerApi => Some(

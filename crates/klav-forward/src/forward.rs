@@ -7,6 +7,7 @@
 //! forwarder answers by itself only when it cannot reach the proxy
 //! (`klav_proxy_unreachable`).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -17,10 +18,10 @@ use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use zeroize::Zeroizing;
 
+use crate::channel::{ChannelDialError, ChannelDialErrorKind};
 use crate::http::{self, Answer};
 
 /// How long a connection to the proxy may take (TCP and the handshake).
@@ -132,7 +133,7 @@ pub struct Refusal {
 }
 
 /// The message and next step of `klav_proxy_unreachable` (ADR 0036 §10).
-pub const UNREACHABLE_MESSAGE: &str = "Klav's credential proxy did not answer (its host may be down, or the Mac that runs it is asleep).";
+pub const UNREACHABLE_MESSAGE: &str = "Klav's credential proxy did not give a whole answer (the connection was lost or its answer was cut).";
 /// See [`UNREACHABLE_MESSAGE`].
 pub const UNREACHABLE_NEXT: &str = "Tell the person this exact message and stop. Do not retry in a loop and do not look for the token elsewhere.";
 
@@ -152,7 +153,9 @@ impl Refusal {
         }
     }
 
-    /// The proxy could not be reached.
+    /// The proxy could not be reached after a connection was made, or its
+    /// answer was lost. Dial failures use [`Refusal::dial`], which says
+    /// which stage failed.
     pub fn unreachable() -> Self {
         Self {
             status: 503,
@@ -162,12 +165,62 @@ impl Refusal {
         }
     }
 
+    /// Dialing the proxy failed before any byte of a request could be
+    /// sent. `hosted` only chooses whether the message names Klav Cloud: a
+    /// hosted failure never blames a person's sleeping Mac.
+    pub fn dial(error: &ChannelDialError, hosted: bool) -> Self {
+        let subject = if hosted {
+            "Klav Cloud's credential proxy"
+        } else {
+            "Klav's credential proxy"
+        };
+        let message = match error.kind() {
+            ChannelDialErrorKind::DnsResolution => format!(
+                "The address of {subject} could not be resolved to an IP address. No request was sent."
+            ),
+            ChannelDialErrorKind::TcpConnectTimeout if hosted => format!(
+                "{subject} did not answer the TCP connection in time. No request was sent, and the peer's key was never checked."
+            ),
+            ChannelDialErrorKind::TcpConnectTimeout => format!(
+                "{subject} did not answer the TCP connection in time. Its host may be down or unreachable from this sandbox; if it runs on a Mac, that Mac may be asleep. No request was sent."
+            ),
+            ChannelDialErrorKind::TcpConnect if hosted => format!(
+                "The TCP connection to {subject} was refused or failed before TLS started. No request was sent, and the peer's key was never checked."
+            ),
+            ChannelDialErrorKind::TcpConnect => format!(
+                "The TCP connection to {subject} was refused or failed before TLS started. The proxy may not be listening there, or the network path from this sandbox may be down. No request was sent."
+            ),
+            ChannelDialErrorKind::TlsHandshakeTimeout => format!(
+                "TCP reached {subject}, but its TLS handshake did not finish in time. No request was sent, and the peer's key was neither verified nor rejected."
+            ),
+            ChannelDialErrorKind::TlsPinMismatch => format!(
+                "{subject} answered TLS, but TLS verification rejected its key: it is not the key this sandbox's package pins. Another service or an interception may be answering at that address. No request was sent."
+            ),
+            ChannelDialErrorKind::TlsHandshake => format!(
+                "TCP reached {subject}, but the channel's TLS handshake failed before the peer could be trusted. No request was sent."
+            ),
+        };
+        Self {
+            status: 503,
+            error: error.kind().refusal_code().into(),
+            message,
+            next: Some(UNREACHABLE_NEXT.into()),
+        }
+    }
+
     /// Worth trying again with the same secret: the proxy or its server
     /// did not answer, or another attempt of this key is on its way.
     pub fn retryable(&self) -> bool {
         matches!(
             self.error.as_str(),
-            "klav_proxy_unreachable" | "klav_server_unreachable" | "klav_rate_limited"
+            "klav_proxy_unreachable"
+                | "klav_server_unreachable"
+                | "klav_rate_limited"
+                | "klav_channel_dns_failed"
+                | "klav_channel_tcp_timeout"
+                | "klav_channel_tcp_failed"
+                | "klav_channel_tls_timeout"
+                | "klav_channel_tls_failed"
         )
     }
 
@@ -213,11 +266,30 @@ pub fn server_name_for(address: &str) -> ServerName<'static> {
         .unwrap_or_else(|| ServerName::try_from(LEGACY_SERVER_NAME).expect("a valid name"))
 }
 
+/// Whether `name` has the shape of an account's channel at Klav Cloud:
+/// `a<32 hex of the proxy agent id>.<endpoint>`. Only the wording uses it;
+/// trust still comes from the pin alone.
+fn hosted_channel_name(name: &ServerName<'static>) -> bool {
+    let ServerName::DnsName(host) = name else {
+        return false;
+    };
+    let Some((first, domain)) = host.as_ref().split_once('.') else {
+        return false;
+    };
+    !domain.is_empty()
+        && first.len() == 33
+        && first.starts_with('a')
+        && first[1..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 /// The proxy, as the package names it, and the channel key.
 pub struct Proxy {
     config: Arc<rustls::ClientConfig>,
     address: String,
     name: ServerName<'static>,
+    hosted: bool,
 }
 
 impl Proxy {
@@ -229,10 +301,12 @@ impl Proxy {
             .ok_or_else(|| "the proxy address is not tls://host:port".to_owned())?;
         let config = crate::channel::client_config(signer, pin)
             .map_err(|e| format!("channel configuration: {e}"))?;
+        let name = server_name_for(address);
         Ok(Self {
             config: Arc::new(config),
             address: address.to_owned(),
-            name: server_name_for(address),
+            hosted: hosted_channel_name(&name),
+            name,
         })
     }
 
@@ -246,24 +320,22 @@ impl Proxy {
 
     /// A new channel connection, with TCP keepalive
     /// ([`crate::keepalive`]): a call may wait minutes for its first byte.
-    pub async fn connect(&self) -> std::io::Result<TlsStream<TcpStream>> {
-        let connect = async {
-            let tcp = TcpStream::connect(&self.address).await?;
-            tcp.set_nodelay(true)?;
-            // Best effort, as on `klav-nitro-parent`: a sandbox kernel that
-            // refuses the keepalive options still connects.
-            if let Err(e) = crate::keepalive::set(&tcp) {
-                keepalive_refused(&e);
-            }
-            // The pin names the proxy; the name is what SNI carries, which
-            // the hosted proxy routes on (ADR 0051 §3.4).
-            TlsConnector::from(Arc::clone(&self.config))
-                .connect(self.name.clone(), tcp)
-                .await
-        };
-        tokio::time::timeout(CONNECT_TIMEOUT, connect)
-            .await
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect"))?
+    /// Every failure is logged here as one non-secret line; the caller
+    /// turns it into the refusal its own API owes.
+    pub async fn connect(&self) -> Result<TlsStream<TcpStream>, ChannelDialError> {
+        crate::channel::dial_channel(
+            &self.address,
+            self.name.clone(),
+            Arc::clone(&self.config),
+            CONNECT_TIMEOUT,
+        )
+        .await
+        .inspect_err(|e| tracing_line(&e.log_line()))
+    }
+
+    /// The refusal this proxy owes for a dial failure.
+    pub(crate) fn dial_refusal(&self, error: &ChannelDialError) -> Refusal {
+        Refusal::dial(error, self.hosted)
     }
 
     /// One request of the forwarder's own, read to the end.
@@ -290,7 +362,7 @@ impl Proxy {
         sent: &AtomicBool,
     ) -> Result<Answer, Refusal> {
         let run = async {
-            let mut tls = self.connect().await.map_err(|_| Refusal::unreachable())?;
+            let mut tls = self.connect().await.map_err(|e| self.dial_refusal(&e))?;
             let mut req = Zeroizing::new(
                 format!(
                     "{method} {path} HTTP/1.1\r\nhost: klav-proxy\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -487,6 +559,18 @@ pub async fn serve_with(listener: TcpListener, proxy: Arc<Proxy>, limits: RelayL
     serve_sharing(listener, proxy, limits, calls).await;
 }
 
+/// [`serve_with`] with the sandbox's profile names, which let the relay
+/// log a cut with a profile that is known not to be caller-controlled text.
+pub async fn serve_with_profiles(
+    listener: TcpListener,
+    proxy: Arc<Proxy>,
+    limits: RelayLimits,
+    profiles: Arc<BTreeSet<String>>,
+) {
+    let calls = Arc::new(tokio::sync::Semaphore::new(limits.max_relayed));
+    serve_sharing_profiles(listener, proxy, limits, calls, profiles).await;
+}
+
 /// [`serve_with`], taking its call turns from `calls`: the forwarder's
 /// `max_relayed` channel connections, which mode (b)'s intercepted
 /// connections share ([`crate::mode_b::serve`]), so both together stay
@@ -496,6 +580,17 @@ pub async fn serve_sharing(
     proxy: Arc<Proxy>,
     limits: RelayLimits,
     calls: Arc<tokio::sync::Semaphore>,
+) {
+    serve_sharing_profiles(listener, proxy, limits, calls, Arc::new(BTreeSet::new())).await;
+}
+
+/// [`serve_sharing`] with the sandbox's profile names for cut diagnostics.
+pub async fn serve_sharing_profiles(
+    listener: TcpListener,
+    proxy: Arc<Proxy>,
+    limits: RelayLimits,
+    calls: Arc<tokio::sync::Semaphore>,
+    profiles: Arc<BTreeSet<String>>,
 ) {
     let statuses = Arc::new(tokio::sync::Semaphore::new(STATUS_LANE));
     let waiting = Arc::new(tokio::sync::Semaphore::new(limits.max_waiting));
@@ -526,10 +621,11 @@ pub async fn serve_sharing(
             }
             continue;
         };
-        let (proxy, calls, statuses) = (
+        let (proxy, calls, statuses, profiles) = (
             Arc::clone(&proxy),
             Arc::clone(&calls),
             Arc::clone(&statuses),
+            Arc::clone(&profiles),
         );
         tokio::spawn(async move {
             let Some(status) = first_bytes(&local, limits.first_byte).await else {
@@ -542,7 +638,7 @@ pub async fn serve_sharing(
                 answer_and_close(local, &busy_answer()).await;
                 return;
             };
-            relay(local, &proxy, limits.idle, turn).await;
+            relay(local, &proxy, limits.idle, turn, profiles).await;
         });
     }
 }
@@ -623,11 +719,12 @@ async fn relay(
     proxy: &Proxy,
     idle: Duration,
     turn: tokio::sync::OwnedSemaphorePermit,
+    profiles: Arc<BTreeSet<String>>,
 ) {
     let _ = local.set_nodelay(true);
     match proxy.connect().await {
-        Ok(remote) => pump(local, remote, idle, Some(turn)).await,
-        Err(_) => {
+        Ok(remote) => pump_profiles(local, remote, idle, Some(turn), Some(profiles)).await,
+        Err(e) => {
             // Answer the request the caller sent, so the tool shows why.
             // The turn stays taken while the head is awaited: connections
             // that never finish theirs are then no more than the turns.
@@ -635,7 +732,7 @@ async fn relay(
                 tokio::time::timeout(Duration::from_secs(5), http::read_head(&mut local)).await;
             drop(turn);
             if let Ok(Some(_)) = head {
-                let r = Refusal::unreachable();
+                let r = proxy.dial_refusal(&e);
                 let answer = http::error_answer(
                     r.status,
                     "Service Unavailable",
@@ -648,6 +745,356 @@ async fn relay(
             }
         }
     }
+}
+
+/// What the relay may say about one HTTP exchange without keeping or
+/// logging any bytes: the profile only when it is one the proxy claimed
+/// for this sandbox (never caller-controlled text), whether the request is
+/// `HEAD`, and how far the response framing got. Headers, tokens and
+/// bodies are read only to count framing and are never logged.
+struct ExchangeWatch {
+    profiles: Arc<BTreeSet<String>>,
+    request_line: Vec<u8>,
+    request_done: bool,
+    head_request: bool,
+    profile: Option<String>,
+    response: ResponseWatch,
+}
+
+impl ExchangeWatch {
+    fn new(profiles: Arc<BTreeSet<String>>) -> Self {
+        Self {
+            profiles,
+            request_line: Vec::new(),
+            request_done: false,
+            head_request: false,
+            profile: None,
+            response: ResponseWatch::default(),
+        }
+    }
+
+    fn request(&mut self, bytes: &[u8]) {
+        if self.request_done {
+            return;
+        }
+        let take = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |n| n + 1);
+        self.request_line.extend_from_slice(&bytes[..take]);
+        if take == bytes.len() && self.request_line.len() <= http::MAX_HEAD {
+            return;
+        }
+        self.request_done = true;
+        let Ok(line) = std::str::from_utf8(&self.request_line) else {
+            return;
+        };
+        let mut parts = line.split_whitespace();
+        let (Some(method), Some(path), Some(_version)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return;
+        };
+        self.head_request = method.eq_ignore_ascii_case("head");
+        let segment = path
+            .strip_prefix('/')
+            .unwrap_or_default()
+            .split(['/', '?'])
+            .next()
+            .unwrap_or_default();
+        let valid = !segment.is_empty()
+            && segment.len() <= 64
+            && segment.bytes().enumerate().all(|(i, b)| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || (i != 0 && (b == b'-' || b == b'_'))
+            });
+        if valid && self.profiles.contains(segment) {
+            self.profile = Some(segment.to_owned());
+        }
+    }
+
+    fn response(&mut self, bytes: &[u8]) {
+        self.response.push(bytes, self.head_request);
+    }
+
+    /// Where a remote end cuts the response, or `None` when it is complete
+    /// (or its framing is one this diagnostic does not claim to know).
+    fn cut_at(&self, clean_eof: bool) -> Option<&'static str> {
+        self.response.cut_at(clean_eof)
+    }
+
+    fn profile(&self) -> &str {
+        self.profile.as_deref().unwrap_or("unknown")
+    }
+}
+
+#[derive(Default)]
+struct ResponseWatch {
+    head: Vec<u8>,
+    state: ResponseState,
+}
+
+impl ResponseWatch {
+    fn push(&mut self, bytes: &[u8], head_request: bool) {
+        if matches!(self.state, ResponseState::Start) {
+            self.head.extend_from_slice(bytes);
+            if let Some(end) = self.head.windows(4).position(|w| w == b"\r\n\r\n") {
+                let rest = self.head.split_off(end + 4);
+                self.state = ResponseState::of_head(&self.head, head_request);
+                self.head.clear();
+                self.push_body(&rest);
+                return;
+            } else {
+                if self.head.len() > http::MAX_HEAD {
+                    self.state = ResponseState::Unknown;
+                }
+                return;
+            }
+        }
+        self.push_body(bytes);
+    }
+
+    fn push_body(&mut self, bytes: &[u8]) {
+        match &mut self.state {
+            ResponseState::Fixed { remaining } => {
+                *remaining = remaining.saturating_sub(bytes.len());
+                if *remaining == 0 {
+                    self.state = ResponseState::Complete;
+                }
+            }
+            ResponseState::Chunked(chunked) => chunked.push(bytes),
+            ResponseState::Start
+            | ResponseState::CloseDelimited
+            | ResponseState::Complete
+            | ResponseState::Unknown => {}
+        }
+    }
+
+    fn cut_at(&self, clean_eof: bool) -> Option<&'static str> {
+        match &self.state {
+            ResponseState::Start => Some("response_head"),
+            ResponseState::Fixed { .. } => Some("fixed_length_body"),
+            ResponseState::Chunked(c) if c.stage == ChunkStage::Done => None,
+            ResponseState::Chunked(c) => Some(c.stage()),
+            ResponseState::CloseDelimited => (!clean_eof).then_some("close_delimited_body"),
+            ResponseState::Complete | ResponseState::Unknown => None,
+        }
+    }
+}
+
+#[derive(Default)]
+enum ResponseState {
+    #[default]
+    Start,
+    Fixed {
+        remaining: usize,
+    },
+    Chunked(ChunkedWatch),
+    CloseDelimited,
+    Complete,
+    Unknown,
+}
+
+impl ResponseState {
+    fn of_head(head: &[u8], head_request: bool) -> Self {
+        let Ok(text) = std::str::from_utf8(head) else {
+            return Self::Unknown;
+        };
+        let mut lines = text.split("\r\n");
+        let Some(status) = lines
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|status| status.parse::<u16>().ok())
+        else {
+            return Self::Unknown;
+        };
+        if head_request || status == 204 || status == 304 {
+            return Self::Complete;
+        }
+        if (100..200).contains(&status) {
+            return Self::Unknown;
+        }
+        let mut chunked = false;
+        let mut length = None;
+        for line in lines {
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = value
+                    .split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("chunked"));
+            } else if name.eq_ignore_ascii_case("content-length") {
+                length = value.parse::<usize>().ok();
+            }
+        }
+        if chunked {
+            return Self::Chunked(ChunkedWatch::default());
+        }
+        if let Some(remaining) = length {
+            return if remaining == 0 {
+                Self::Complete
+            } else {
+                Self::Fixed { remaining }
+            };
+        }
+        Self::CloseDelimited
+    }
+}
+
+#[derive(Default)]
+struct ChunkedWatch {
+    stage: ChunkStage,
+    line: Vec<u8>,
+    data_left: usize,
+    tail: Vec<u8>,
+    bad: bool,
+}
+
+impl ChunkedWatch {
+    fn push(&mut self, bytes: &[u8]) {
+        let mut pos = 0;
+        while pos < bytes.len() && !self.bad && self.stage != ChunkStage::Done {
+            match self.stage {
+                ChunkStage::Size | ChunkStage::Trailers => {
+                    let end = bytes[pos..]
+                        .iter()
+                        .position(|b| *b == b'\n')
+                        .map_or(bytes.len(), |n| pos + n + 1);
+                    self.line.extend_from_slice(&bytes[pos..end]);
+                    pos = end;
+                    if self.line.len() > 1024 {
+                        self.bad = true;
+                    } else if self.line.ends_with(b"\n") {
+                        self.line_complete();
+                    }
+                }
+                ChunkStage::Data => {
+                    let take = self.data_left.min(bytes.len() - pos);
+                    self.data_left -= take;
+                    pos += take;
+                    if self.data_left == 0 {
+                        self.stage = ChunkStage::DataEnd;
+                    }
+                }
+                ChunkStage::DataEnd => {
+                    let take = (2 - self.tail.len()).min(bytes.len() - pos);
+                    self.tail.extend_from_slice(&bytes[pos..pos + take]);
+                    pos += take;
+                    if self.tail.len() == 2 {
+                        if self.tail == b"\r\n" {
+                            self.tail.clear();
+                            self.stage = ChunkStage::Size;
+                        } else {
+                            self.bad = true;
+                        }
+                    }
+                }
+                ChunkStage::Done => {}
+            }
+        }
+    }
+
+    fn line_complete(&mut self) {
+        let mut line = self.line.as_slice();
+        if let Some(rest) = line.strip_suffix(b"\n") {
+            line = rest;
+        }
+        if let Some(rest) = line.strip_suffix(b"\r") {
+            line = rest;
+        }
+        match self.stage {
+            ChunkStage::Size => {
+                let Some(size) = std::str::from_utf8(line)
+                    .ok()
+                    .and_then(|line| line.split(';').next())
+                    .and_then(|hex| usize::from_str_radix(hex.trim(), 16).ok())
+                else {
+                    self.bad = true;
+                    return;
+                };
+                self.line.clear();
+                self.stage = if size == 0 {
+                    ChunkStage::Trailers
+                } else {
+                    self.data_left = size;
+                    ChunkStage::Data
+                };
+            }
+            ChunkStage::Trailers => {
+                if line.is_empty() {
+                    self.stage = ChunkStage::Done;
+                } else if line.len() > 1024 {
+                    self.bad = true;
+                }
+                self.line.clear();
+            }
+            _ => self.bad = true,
+        }
+    }
+
+    fn stage(&self) -> &'static str {
+        if self.bad {
+            return "malformed_chunked_body";
+        }
+        match self.stage {
+            ChunkStage::Size => "chunked_size",
+            ChunkStage::Data => "chunked_body",
+            ChunkStage::DataEnd => "chunked_body_end",
+            ChunkStage::Trailers => "chunked_trailers",
+            ChunkStage::Done => "complete",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum ChunkStage {
+    #[default]
+    Size,
+    Data,
+    DataEnd,
+    Trailers,
+    Done,
+}
+
+/// Logs the proxy's end of a response that the watcher knows is not whole.
+/// The line has only an allow-listed profile name and static or OS-error
+/// kinds: never a header, a token or a byte of the response.
+fn log_response_cut(
+    watch: Option<&ExchangeWatch>,
+    reason: &str,
+    io: Option<std::io::ErrorKind>,
+    clean_eof: bool,
+) {
+    let Some(watch) = watch else {
+        return;
+    };
+    let Some(at) = watch.cut_at(clean_eof) else {
+        return;
+    };
+    if at == "complete" {
+        return;
+    }
+    let kind = io
+        .map(|kind| {
+            let debug = format!("{kind:?}");
+            let mut out = String::new();
+            for (i, c) in debug.chars().enumerate() {
+                if c.is_ascii_uppercase() {
+                    if i != 0 {
+                        out.push('_');
+                    }
+                    out.push(c.to_ascii_lowercase());
+                } else {
+                    out.push(c);
+                }
+            }
+            format!(" kind={out}")
+        })
+        .unwrap_or_default();
+    tracing_line(&format!(
+        "relay cut: profile={} reason={reason}{kind} at={at}",
+        watch.profile()
+    ));
 }
 
 /// The bytes of one connection, both ways, until the proxy closes its
@@ -667,12 +1114,29 @@ pub(crate) async fn pump<L, R>(
     L: tokio::io::AsyncRead + tokio::io::AsyncWrite,
     R: tokio::io::AsyncRead + tokio::io::AsyncWrite,
 {
+    pump_profiles(local, remote, idle, turn, None).await;
+}
+
+/// [`pump`], with the profile names mode (a) may safely name in a cut
+/// diagnostic. Other byte relays pass `None`: their bytes are not an HTTP
+/// response this diagnostic understands.
+async fn pump_profiles<L, R>(
+    local: L,
+    remote: R,
+    idle: Duration,
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
+    profiles: Option<Arc<BTreeSet<String>>>,
+) where
+    L: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+    R: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+{
     use tokio::io::AsyncReadExt;
     let (mut local_in, mut local_out) = tokio::io::split(local);
     let (mut remote_in, mut remote_out) = tokio::io::split(remote);
     let mut up = vec![0u8; 16 * 1024];
     let mut down = vec![0u8; 16 * 1024];
     let mut caller_sends = true;
+    let mut watch = profiles.map(ExchangeWatch::new);
     loop {
         tokio::select! {
             read = local_in.read(&mut up), if caller_sends => match read {
@@ -683,18 +1147,36 @@ pub(crate) async fn pump<L, R>(
                     let _ = tokio::time::timeout(idle, remote_out.shutdown()).await;
                 }
                 Ok(n) => {
+                    if let Some(w) = &mut watch {
+                        w.request(&up[..n]);
+                    }
                     let sent = async {
                         remote_out.write_all(&up[..n]).await?;
                         remote_out.flush().await
                     };
-                    if !matches!(tokio::time::timeout(idle, sent).await, Ok(Ok(()))) {
-                        break;
+                    match tokio::time::timeout(idle, sent).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            log_response_cut(watch.as_ref(), "proxy_write_error", Some(e.kind()), false);
+                            break;
+                        }
+                        Err(_) => break,
                     }
                 }
             },
             read = remote_in.read(&mut down) => match read {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    log_response_cut(watch.as_ref(), "proxy_eof", None, true);
+                    break;
+                }
+                Err(e) => {
+                    log_response_cut(watch.as_ref(), "proxy_read_error", Some(e.kind()), false);
+                    break;
+                }
                 Ok(n) => {
+                    if let Some(w) = &mut watch {
+                        w.response(&down[..n]);
+                    }
                     let sent = local_out.write_all(&down[..n]);
                     if !matches!(tokio::time::timeout(idle, sent).await, Ok(Ok(()))) {
                         break;
@@ -784,18 +1266,6 @@ fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-/// Says once per process that the kernel refused TCP keepalive on the
-/// channel's connections (a restricted sandbox): they go on without it.
-fn keepalive_refused(e: &std::io::Error) {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing_line(&format!(
-            "warning: TCP keepalive is not available here ({}); the channel connects without it",
-            e.kind()
-        ));
-    }
-}
-
 /// One line on the forwarder's log (stderr, or its log file as a daemon).
 /// Never a secret: only codes and the proxy's own messages.
 #[allow(clippy::print_stderr)]
@@ -806,6 +1276,26 @@ pub fn tracing_line(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_exchange_watch_knows_a_cut_chunked_answer_from_a_complete_one() {
+        let profiles = Arc::new(BTreeSet::from(["northflank".to_owned()]));
+        let mut watch = ExchangeWatch::new(profiles);
+        watch.request(b"GET /northflank/cut HTTP/1.1\r\nhost: x\r\n\r\n");
+        assert_eq!(watch.profile(), "northflank");
+        watch.response(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nleak\r\n");
+        assert_eq!(watch.cut_at(true), Some("chunked_size"));
+        watch.response(b"0\r\n\r\n");
+        assert_eq!(watch.cut_at(true), None);
+
+        let profiles = Arc::new(BTreeSet::from(["northflank".to_owned()]));
+        let mut sized = ExchangeWatch::new(profiles);
+        sized.request(b"GET /northflank/x HTTP/1.1\r\n\r\n");
+        sized.response(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\no");
+        assert_eq!(sized.cut_at(true), Some("fixed_length_body"));
+        sized.response(b"k");
+        assert_eq!(sized.cut_at(true), None);
+    }
 
     /// Papercut 13: only a revocation well before the sandbox's time stops
     /// the forwarder; an expiry, a revocation near it (a restarted or older
@@ -1231,9 +1721,9 @@ mod tests {
         ended(pump).await;
     }
 
-    /// The proxy cannot be reached: the forwarder's own `503
-    /// klav_proxy_unreachable` arrives whole, though the request's body
-    /// was never read.
+    /// The proxy's TCP connect is refused: the forwarder's own distinct
+    /// `503` dial refusal arrives whole, though the request's body was
+    /// never read.
     #[tokio::test]
     async fn the_unreachable_answer_is_not_reset_away_by_an_unread_body() {
         use tokio::io::AsyncWriteExt;
@@ -1254,7 +1744,7 @@ mod tests {
         let text = String::from_utf8_lossy(&answer).to_ascii_lowercase();
         assert!(text.starts_with("http/1.1 503"), "{text}");
         assert!(
-            text.contains("klav-error: klav_proxy_unreachable"),
+            text.contains("klav-error: klav_channel_tcp_failed"),
             "{text}"
         );
     }

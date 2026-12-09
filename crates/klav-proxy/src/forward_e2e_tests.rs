@@ -129,8 +129,8 @@ async fn call(port: u16, path: &str) -> reqwest::Response {
 /// The forwarder claims the sandbox and relays a tool's call; the
 /// provider sees the real credential and never the placeholder. When the
 /// issuer stops the sandbox, the proxy's refusal comes through as it is;
-/// when the channel is gone, the forwarder answers by itself with
-/// `klav_proxy_unreachable` and its `next`.
+/// when the channel is gone, the forwarder answers by itself with the
+/// dial failure's own code and its `next`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forwarder_claims_relays_and_says_why_it_stopped() {
     let mut w = world().await;
@@ -174,10 +174,15 @@ async fn a_forwarder_claims_relays_and_says_why_it_stopped() {
     let _ = tokio::time::timeout(10 * SECOND, stopped).await;
     let res = call(local, "/northflank/v1/projects").await;
     assert_eq!(res.status(), 503);
-    assert_eq!(res.headers()["klav-error"], "klav_proxy_unreachable");
+    assert_eq!(res.headers()["klav-error"], "klav_channel_tcp_failed");
     let body: serde_json::Value = res.json().await.expect("json");
-    assert_eq!(body["error"], "klav_proxy_unreachable");
-    assert_eq!(body["message"], forward::UNREACHABLE_MESSAGE);
+    assert_eq!(body["error"], "klav_channel_tcp_failed");
+    assert!(
+        body["message"]
+            .as_str()
+            .expect("message")
+            .contains("TCP connection")
+    );
     assert_eq!(body["next"], forward::UNREACHABLE_NEXT);
     assert_eq!(w.upstream.requests().len(), 1);
     // The person's log has the sandbox's whole life, and it verifies.
@@ -670,8 +675,9 @@ async fn a_call_with_every_turn_taken_is_told_so_and_status_still_answers() {
 }
 
 /// A forwarder pinned to another key never finishes the handshake, so it
-/// never sends the secret: the claim fails as `klav_proxy_unreachable`, and
-/// the right forwarder still claims the sandbox.
+/// never sends the secret: only this failure is the pin mismatch, it is
+/// not retried as transient, and the right forwarder still claims the
+/// sandbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_pin_never_sends_the_secret() {
     let mut w = world().await;
@@ -685,8 +691,8 @@ async fn a_wrong_pin_never_sends_the_secret() {
     )
     .expect("proxy");
     let refusal = impostor.claim(&package).await.expect_err("refused");
-    assert_eq!(refusal.error, "klav_proxy_unreachable");
-    assert!(refusal.retryable());
+    assert_eq!(refusal.error, "klav_channel_pin_mismatch");
+    assert!(!refusal.retryable());
     w.forwarder(&package)
         .claim(&package)
         .await
@@ -751,7 +757,7 @@ async fn the_claim_is_tried_again_until_its_deadline() {
         .claim_until(&package, begun + 4 * SECOND, &sent)
         .await
         .expect_err("unreachable");
-    assert_eq!(refusal.error, "klav_proxy_unreachable");
+    assert_eq!(refusal.error, "klav_channel_tcp_failed");
     // No attempt got past connecting: `klav-forward up` keeps the package
     // usable (no claim marker).
     assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));

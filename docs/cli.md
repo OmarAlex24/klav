@@ -3658,7 +3658,7 @@ Códigos de salida, además de los de §9:
 
 | Código | Cuándo |
 |---|---|
-| 1 | El proxy no contesta en ese puerto, o el canal de Klav Cloud no contesta o presenta otra llave que la que fija el grant (`klav_proxy_unreachable`), el sandbox no existe, u otro error |
+| 1 | El proxy no contesta en ese puerto (`klav_proxy_unreachable`), el canal de Klav Cloud falla antes de enviar la petición (`klav_channel_dns_failed`, `klav_channel_tcp_timeout`, `klav_channel_tcp_failed`, `klav_channel_tls_timeout`, `klav_channel_tls_failed` o, solo si TLS rechazó la llave presentada, `klav_channel_pin_mismatch`), el sandbox no existe, u otro error |
 | 5 | El grant del emisor no nombra proxy (`klav_no_proxy`: la persona apagó o cambió el proxy de la cuenta, o le quitó a este agente, sin proyectos, el permiso de empezar sandboxes; el grant firmado es el mismo en los tres casos), el agente no es emisor (`klav_not_issuer`), un perfil que no tiene (`klav_profile_not_allowed`) o ya tiene todos los sandboxes que puede (`klav_too_many_sandboxes`) |
 | 7 | La persona pausó los agentes o a este (`klav_agents_paused`) |
 | 8 | La persona pidió borrar la cuenta (`klav_account_deleting`) |
@@ -3682,7 +3682,7 @@ de stderr sin el `klav: ` ni el `Next: ` (y sin caracteres de control ni
 invisibles); `next` es `null` cuando el texto no trae `Next:`. `error` es
 un código `klav_*` solo donde Klav ya tiene uno: el del rechazo del proxy
 (solo si tiene la forma `klav_` seguida de minúsculas, dígitos o `_`),
-`klav_no_proxy`, `klav_proxy_unreachable`, `klav_agents_paused` y
+`klav_no_proxy`, `klav_proxy_unreachable` y los códigos `klav_channel_*` de apertura del canal, `klav_agents_paused` y
 `klav_account_deleting`. En lo demás (un error de uso, una señal, una
 respuesta del proxy perdida, el servidor de Klav sin respuesta, el estado
 del propio agente) vale `null`, y el código de salida los distingue: la CLI

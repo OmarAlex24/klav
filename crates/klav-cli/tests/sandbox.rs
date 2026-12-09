@@ -2114,14 +2114,12 @@ fn the_issuer_takes_klav_clouds_channel_only_when_its_grant_names_it() {
     // No relay: the channel's own name is dialed, and doesn't resolve.
     let out = run_with_channel(&setup.issuer, None, &["sandbox", "ls", "--json"]);
     let error = json_error(&out);
-    assert_eq!(error["error"], "klav_proxy_unreachable", "{error}");
-    assert!(
-        error["next"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Klav Cloud"),
-        "{error}"
-    );
+    assert_eq!(error["error"], "klav_channel_dns_failed", "{error}");
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Klav Cloud's credential proxy"), "{error}");
+    assert!(message.contains("could not be resolved"), "{error}");
+    assert!(!message.contains("asleep"), "{error}");
+    assert!(!message.contains("key"), "{error}");
 
     // Another agent's channel in the grant: the loopback listener, as before.
     let local = Device::new(root.path(), "local-agent");

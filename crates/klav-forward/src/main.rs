@@ -1114,8 +1114,16 @@ async fn serve(
     };
     // A signal stops it without releasing; only `down` releases. A sandbox
     // the proxy ended stops it too, and frees the port (papercut 13).
+    let relay_profiles = Arc::new(
+        state
+            .sandbox
+            .profiles
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
     let down = tokio::select! {
-        () = forward::serve_sharing(listener, Arc::clone(&proxy), forward::RelayLimits::default(), calls) => Stop::Signal,
+        () = forward::serve_sharing_profiles(listener, Arc::clone(&proxy), forward::RelayLimits::default(), calls, relay_profiles) => Stop::Signal,
         () = mode_b_serving => Stop::Signal,
         () = pg_serving => Stop::Signal,
         () = ended => Stop::Signal,
@@ -1471,6 +1479,12 @@ const STATUS_CODES: &[&str] = &[
     "klav_rate_limited",
     "klav_proxy_store",
     "klav_forward_busy",
+    "klav_channel_dns_failed",
+    "klav_channel_tcp_timeout",
+    "klav_channel_tcp_failed",
+    "klav_channel_tls_timeout",
+    "klav_channel_pin_mismatch",
+    "klav_channel_tls_failed",
 ];
 
 /// Why the forwarder on a port did not say its sandbox.

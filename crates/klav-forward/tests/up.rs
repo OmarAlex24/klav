@@ -160,6 +160,20 @@ async fn stand_in_at(
                     "next": "Stop and tell the person.",
                 })
                 .to_string();
+                if line.starts_with("GET /northflank/cut ") {
+                    // A whole first piece, then the connection closes
+                    // without chunked transfer-coding's terminal piece:
+                    // what the proxy does deliberately when it cannot pass
+                    // a whole answer (ADR 0036 §7).
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n4\r\nleak\r\n"
+                        )
+                        .await;
+                    let _ = tls.flush().await;
+                    let _ = tls.shutdown().await;
+                    return;
+                }
                 let (status, body) = if line.starts_with("POST /_klav/release ") {
                     released.fetch_add(1, Ordering::SeqCst);
                     match how.load(Ordering::SeqCst) {
@@ -393,6 +407,57 @@ async fn up_claims_runs_in_the_background_and_keeps_the_package_to_itself() {
     assert!(!everything.contains(package.as_str()));
     assert!(!everything.contains("KLAV_SANDBOX="));
     drop(stop);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_cut_mid_response_is_logged_with_its_profile_and_no_bytes() {
+    let dir = Dir::new();
+    let sandbox = SandboxId::generate();
+    let proxy = stand_in(Answer::Claim, sandbox).await;
+    let package = package(&proxy, sandbox);
+    let mut stop = Kill(vec![]);
+    let port = up_any(&dir, &package, &mut stop);
+
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(
+        b"GET /northflank/cut HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer klav-placeholder\r\nconnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    // The caller sees the transfer as broken; how exactly is the caller's
+    // HTTP parser's business. The forwarder's log is what is checked here.
+    let mut all = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut all).await;
+    assert!(
+        all.starts_with(b"HTTP/1.1 200 OK"),
+        "{}",
+        String::from_utf8_lossy(&all)
+    );
+    assert!(
+        all.windows(4).any(|w| w == b"leak"),
+        "{}",
+        String::from_utf8_lossy(&all)
+    );
+
+    let log_path = dir.0.join("state/forward.log");
+    let begun = std::time::Instant::now();
+    let line = loop {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if let Some(line) = log.lines().find(|line| line.contains("relay cut: ")) {
+            break line.to_owned();
+        }
+        assert!(begun.elapsed() < std::time::Duration::from_secs(3), "{log}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert!(
+        line.contains("relay cut: profile=northflank reason=proxy_eof at=chunked_"),
+        "{line}"
+    );
+    assert!(!line.contains("leak"), "{line}");
+    assert!(!line.contains("authorization"), "{line}");
+    assert!(!line.contains("klav-placeholder"), "{line}");
 }
 
 /// Kills every forwarder a test started when it ends, also when it fails.
@@ -651,13 +716,19 @@ async fn a_claim_that_never_left_leaves_the_package_usable() {
     let out = forward(&dir.0, Some(&package), &args);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(said["error"], "klav_proxy_unreachable");
+    assert_eq!(said["error"], "klav_channel_tcp_failed");
     assert!(
         said["next"].as_str().unwrap().contains("was not used"),
         "{said}"
     );
     assert!(!dir.0.join(format!("state/claimed/{sandbox}")).exists());
     assert!(!text(&out).contains(package.as_str()));
+    let log = std::fs::read_to_string(dir.0.join("state/forward.log")).unwrap_or_default();
+    assert!(
+        log.contains("channel dial failed: kind=tcp_connect_error") && log.contains("elapsed_ms="),
+        "{log}"
+    );
+    assert!(!log.contains(&format!("127.0.0.1:{port}")), "{log}");
 
     // The proxy comes up at that address: the same package claims, once.
     let proxy = stand_in_at(
@@ -1663,7 +1734,7 @@ async fn down_stops_a_forwarder_whose_proxy_is_gone_within_a_short_wait() {
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(said["release"], "not_released", "{said}");
     assert_eq!(
-        said["release_error"]["error"], "klav_proxy_unreachable",
+        said["release_error"]["error"], "klav_channel_tcp_failed",
         "{said}"
     );
     no_instruction_to_stop(&out, &said);

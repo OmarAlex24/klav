@@ -23,19 +23,19 @@ use klav_core::crypto::channel::TlsSigner;
 use klav_core::crypto::sandbox::PIN_LEN;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
+use crate::channel::ChannelDialError;
 use crate::forward::CONNECT_TIMEOUT;
 use crate::http::{MAX_ANSWER, ReadError};
 
 /// Why a request to the hosted proxy failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssuerIoError {
-    /// No connection, or the handshake failed (the proxy did not present
-    /// the pinned key): no byte of the request left.
-    Unreachable,
+    /// Dialing the channel failed before any byte of the request left.
+    /// Its kind says exactly which stage failed: DNS, TCP or TLS, and a
+    /// timeout is never a pin mismatch.
+    Dial(ChannelDialError),
     /// The request may have left, and no whole answer came back.
     Lost,
     /// The arguments: a name that is not a DNS name, or a header with a
@@ -94,17 +94,10 @@ pub async fn send(req: &IssuerRequest<'_>) -> Result<SecretAnswer, IssuerIoError
     }
     let config = crate::channel::client_config(TlsSigner::channel_key(), req.pin)
         .map_err(|_| IssuerIoError::Invalid)?;
-    let connect = async {
-        let tcp = TcpStream::connect(req.address).await?;
-        tcp.set_nodelay(true)?;
-        TlsConnector::from(Arc::new(config))
-            .connect(name, tcp)
+    let mut tls =
+        crate::channel::dial_channel(req.address, name, Arc::new(config), CONNECT_TIMEOUT)
             .await
-    };
-    let mut tls = tokio::time::timeout(CONNECT_TIMEOUT, connect)
-        .await
-        .map_err(|_| IssuerIoError::Unreachable)?
-        .map_err(|_| IssuerIoError::Unreachable)?;
+            .map_err(IssuerIoError::Dial)?;
     let mut head = format!(
         "{} {} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\ncontent-length: {}\r\n",
         req.method,

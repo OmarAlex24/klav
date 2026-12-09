@@ -1561,8 +1561,9 @@ async fn call(port: u16, path: &str) -> (u16, String) {
 ///   key its SNI names;
 /// - account A's package, pin and claim never reach account B's proxy,
 ///   grants or credential, whichever name or pin it tries;
-/// - an older forwarder (the fixed name `klav-proxy`) fails closed with
-///   `klav_proxy_unreachable`; the same forwarder still works against a
+/// - an older forwarder (the fixed name `klav-proxy`) fails closed as a
+///   TLS handshake failure, never as a pin mismatch; the same forwarder
+///   still works against a
 ///   self-hosted proxy (the channel tests of `klav-forward` and every
 ///   channel test of this crate, which send the fixed name);
 /// - nothing secret is logged: not the seed, not an account's derived
@@ -1615,19 +1616,19 @@ async fn accounts_are_isolated_and_an_old_forwarder_fails_closed() {
     )
     .await;
     let refused = legacy.claim(&a.package).await.expect_err("legacy");
-    assert_eq!(refused.error, "klav_proxy_unreachable");
+    assert_eq!(refused.error, "klav_channel_tls_failed");
     // No SNI at all (an IP literal in the URL): the same.
     let (bare, _) = forwarder(&a.package, addr, server_name_for(&addr.to_string())).await;
     assert_eq!(
         bare.claim(&a.package).await.expect_err("no sni").error,
-        "klav_proxy_unreachable"
+        "klav_channel_tls_failed"
     );
     // A's package with B's name: B's key is presented and A's pin refuses
     // it, before a byte of the claim leaves.
     let (crossed, _) = forwarder(&a.package, addr, sni(&b.channel)).await;
     assert_eq!(
         crossed.claim(&a.package).await.expect_err("crossed").error,
-        "klav_proxy_unreachable"
+        "klav_channel_pin_mismatch"
     );
 
     // Each forwarder, with its own name: claimed, and its calls carry its
@@ -2301,7 +2302,7 @@ async fn a_live_sandbox_goes_on_through_the_new_enclave_after_an_upgrade() {
     let (direct, _) = forwarder(&a.package, first_addr, sni(&a.channel)).await;
     assert_eq!(
         direct.claim(&a.package).await.expect_err("stopped").error,
-        "klav_proxy_unreachable"
+        "klav_channel_tcp_failed"
     );
 
     // A's sandbox goes on, through enclave 2, with the same forwarder.
@@ -2348,7 +2349,7 @@ async fn a_live_sandbox_goes_on_through_the_new_enclave_after_an_upgrade() {
     let (crossed, _) = forwarder(&a.package, second_addr, sni(&b.channel)).await;
     assert_eq!(
         crossed.claim(&a.package).await.expect_err("crossed").error,
-        "klav_proxy_unreachable"
+        "klav_channel_pin_mismatch"
     );
     let state_b2 = second.state_of(b.account_id).await.expect("B on 2");
     assert!(!Arc::ptr_eq(&state_a2, &state_b2));

@@ -203,9 +203,14 @@ pub enum SandboxError {
     NoProxy,
     /// Nothing answers on the proxy's port (`klav_proxy_unreachable`).
     ProxyUnreachable,
-    /// Klav Cloud's channel did not answer, or did not present the key the
-    /// grant pins (`klav_proxy_unreachable`). Nothing was sent.
+    /// Klav Cloud's channel did not answer before TLS could be trusted
+    /// (`klav_proxy_unreachable`). Kept for compatibility; dial failures
+    /// are [`SandboxError::ChannelDial`], with their exact stage.
     ChannelUnreachable,
+    /// Dialing Klav Cloud's channel failed before any byte of the request
+    /// left. The carried error says exactly which stage failed; a timeout
+    /// is never a pin mismatch.
+    ChannelDial(klav_forward::channel::ChannelDialError),
     /// The channel answered as a channel without the issuer API (its
     /// fallback refused a key bound to no sandbox): an enclave image from
     /// before ADR 0051 §19, or a self-hosted proxy at an address shaped
@@ -236,6 +241,7 @@ impl SandboxError {
             Self::ProxyUnreachable | Self::ChannelUnreachable | Self::ChannelWithoutIssuerApi => {
                 "klav_proxy_unreachable"
             }
+            Self::ChannelDial(e) => e.kind().refusal_code(),
             Self::Refused { code, .. } => code,
             Self::AnswerLost(_) => "klav_proxy_answer_lost",
             Self::Client(ClientError::Paused(_)) => "klav_agents_paused",
@@ -254,8 +260,12 @@ impl std::fmt::Display for SandboxError {
                 "Klav's credential proxy did not answer on this machine (is `klav-proxy serve` running, on this port?).",
             ),
             Self::ChannelUnreachable => f.write_str(
-                "Klav Cloud's credential proxy did not answer on this account's channel, or did not present the key this agent's grant pins.",
+                "Klav Cloud's credential proxy did not answer on this account's channel before TLS could be trusted.",
             ),
+            Self::ChannelDial(e) => {
+                let refusal = klav_forward::forward::Refusal::dial(e, true);
+                f.write_str(&refusal.message)
+            }
             Self::ChannelWithoutIssuerApi => f.write_str(
                 "The proxy on this account's channel does not serve the sandbox issuer API: Klav Cloud's proxy may be older than this klav, or this agent's grant names another proxy at that address.",
             ),
@@ -345,7 +355,7 @@ async fn call_hosted(
         })
         .await
         .map_err(|e| match e {
-            klav_forward::issuer::IssuerIoError::Unreachable => SandboxError::ChannelUnreachable,
+            klav_forward::issuer::IssuerIoError::Dial(e) => SandboxError::ChannelDial(e),
             klav_forward::issuer::IssuerIoError::Invalid => SandboxError::Client(
                 ClientError::Corrupt("the proxy's channel in this agent's grant".into()),
             ),
@@ -755,6 +765,40 @@ mod tests {
         assert_eq!(new.mcp.len(), 1);
         let old: ProfileKinds = serde_json::from_str(r#"{"sandboxes":[],"mcp":[]}"#).expect("old");
         assert!(!old.sandbox_view);
+    }
+
+    /// A dial failure keeps its exact code and Klav Cloud's accurate
+    /// wording through the SDK error agents see.
+    #[tokio::test]
+    async fn a_channel_dial_failure_maps_to_its_own_code_and_message() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        drop(listener);
+        let config = std::sync::Arc::new(
+            klav_forward::channel::client_config(
+                klav_core::crypto::channel::TlsSigner::channel_key(),
+                [7; 32],
+            )
+            .expect("client"),
+        );
+        let dial = klav_forward::channel::dial_channel(
+            &addr.to_string(),
+            klav_forward::forward::server_name_for(&addr.to_string()),
+            config,
+            Duration::from_millis(200),
+        )
+        .await
+        .expect_err("nothing listens");
+        let error = SandboxError::ChannelDial(dial);
+        assert_eq!(error.code(), "klav_channel_tcp_failed");
+        let message = error.to_string();
+        assert!(
+            message.contains("Klav Cloud's credential proxy"),
+            "{message}"
+        );
+        assert!(message.contains("before TLS started"), "{message}");
+        assert!(!message.contains("asleep"), "{message}");
+        assert!(!message.contains("rejected its key"), "{message}");
     }
 
     /// ADR 0051 §6.4: only the channel of the grant's own proxy agent

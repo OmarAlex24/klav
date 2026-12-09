@@ -23,11 +23,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::channel::{
-    AnyChannelKey, ChannelKxPolicy, KeysByName, PinnedProxy, certified_with, client_config,
-    client_config_with_policy, is_hybrid, negotiated_kx_group, peer_key, server_config,
-    server_config_by_name, server_config_with_policy,
+    AnyChannelKey, ChannelDialError, ChannelDialErrorKind, ChannelKxPolicy, KeysByName,
+    PinnedProxy, certified_with, client_config, client_config_with_policy, dial_channel, is_hybrid,
+    negotiated_kx_group, peer_key, server_config, server_config_by_name, server_config_with_policy,
+    tcp_connect_stage,
 };
-use super::forward::{LEGACY_SERVER_NAME, server_name_for};
+use super::forward::{LEGACY_SERVER_NAME, Refusal, server_name_for};
 
 /// What each end saw: the server's peer key, or that it failed; and
 /// whether the client's round trip worked.
@@ -577,4 +578,106 @@ async fn a_self_hosted_proxy_ignores_the_server_name() {
             "{name:?}"
         );
     }
+}
+
+/// Dials `address` pinned to `pin` and returns the dial failure. The pin
+/// need not match anything: the failure is what is classified.
+async fn dial_failure(address: &str, pin: [u8; 32], wait: std::time::Duration) -> ChannelDialError {
+    let config = Arc::new(client_config(TlsSigner::channel_key(), pin).expect("client"));
+    dial_channel(address, server_name_for(address), config, wait)
+        .await
+        .expect_err("the dial unexpectedly connected")
+}
+
+/// DNS failure, TCP connect timeout, TCP refusal and TLS handshake timeout
+/// are four different dial failures; no timeout is reported as a pin
+/// mismatch. The TCP timeout uses the same staging helper as the real dial
+/// with a connect future that never completes, so the test does not depend
+/// on how one network routes a dead address.
+#[tokio::test(flavor = "multi_thread")]
+async fn dial_failures_name_their_stage_and_never_confuse_timeout_with_the_pin() {
+    let (_, pin) = proxy();
+    let wait = std::time::Duration::from_millis(200);
+
+    let dns = dial_failure("no-such-klav-host.invalid:443", pin, wait).await;
+    assert_eq!(dns.kind(), ChannelDialErrorKind::DnsResolution);
+
+    let started = tokio::time::Instant::now();
+    let tcp_timeout = tcp_connect_stage(
+        started + wait,
+        started,
+        std::future::pending::<std::io::Result<TcpStream>>(),
+    )
+    .await
+    .expect_err("a connect that never completes");
+    assert_eq!(tcp_timeout.kind(), ChannelDialErrorKind::TcpConnectTimeout);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let refused_addr = listener.local_addr().expect("addr").to_string();
+    drop(listener);
+    let refused = dial_failure(&refused_addr, pin, wait).await;
+    assert_eq!(refused.kind(), ChannelDialErrorKind::TcpConnect);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let silent_addr = listener.local_addr().expect("addr").to_string();
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((tcp, _)) = listener.accept().await {
+            // TCP is connected and stays open; no TLS byte ever comes back.
+            held.push(tcp);
+        }
+    });
+    let tls_timeout = dial_failure(&silent_addr, pin, wait).await;
+    silent.abort();
+    assert_eq!(
+        tls_timeout.kind(),
+        ChannelDialErrorKind::TlsHandshakeTimeout
+    );
+
+    let errors = [dns, tcp_timeout, refused, tls_timeout];
+    let kinds: std::collections::BTreeSet<_> = errors.iter().map(|e| e.kind()).collect();
+    assert_eq!(kinds.len(), errors.len());
+    for error in errors {
+        assert_ne!(error.kind(), ChannelDialErrorKind::TlsPinMismatch);
+        let line = error.log_line();
+        assert!(line.contains(error.kind().as_str()), "{line}");
+        assert!(line.contains("elapsed_ms="), "{line}");
+    }
+
+    // Klav Cloud's wording does not borrow the self-hosted proxy's sleeping
+    // host explanation, and a timeout never says the key was rejected.
+    let hosted = Refusal::dial(&tcp_timeout, true);
+    assert!(!hosted.message.contains("asleep"), "{}", hosted.message);
+    assert!(
+        !hosted.message.contains("not the key") && !hosted.message.contains("pin mismatch"),
+        "{}",
+        hosted.message
+    );
+}
+
+/// TLS verification rejecting the peer's key is the one dial failure
+/// reported as a pin/key mismatch, with its own code.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_tls_rejecting_the_peer_key_is_a_pin_mismatch() {
+    let (_, pinned) = proxy();
+    let (other, _) = proxy();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = server_config(TlsSigner::server(&other)).expect("server");
+    let acceptor = TlsAcceptor::from(server);
+    let serve = tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await {
+            let _ = acceptor.accept(tcp).await;
+        }
+    });
+    let address = addr.to_string();
+    let error = dial_failure(&address, pinned, std::time::Duration::from_secs(2)).await;
+    serve.abort();
+    assert_eq!(error.kind(), ChannelDialErrorKind::TlsPinMismatch);
+    assert_eq!(error.kind().refusal_code(), "klav_channel_pin_mismatch");
+
+    let refusal = Refusal::dial(&error, false);
+    assert_eq!(refusal.error, "klav_channel_pin_mismatch");
+    assert!(refusal.message.contains("verification rejected its key"));
+    assert!(!refusal.message.contains("did not finish in time"));
 }
