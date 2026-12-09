@@ -11,8 +11,11 @@
 //! reads `KD1-` ones from older devices. The new device's key decides the
 //! package's version: an X-Wing key (1216 bytes) gets a v2 `0x22`, an
 //! X25519 key (32 bytes) a v1 one, and the approving device never seals v1
-//! to a `KD2-` code. An older device that scans a `KD2-` code says "update
-//! Klav" (`UnsupportedVersion(2)`), never "corrupt". A server from before
+//! to a `KD2-` code. Releases up to 0.16.0 reject a `KD2-` code as an
+//! unrecognized `KD1-` code (in the apps, scanned or pasted, and as
+//! `malformed data` in the CLI); later pre-`KD2-` builds report
+//! `UnsupportedVersion(2)` ("update Klav") when pasted or passed to the CLI,
+//! never "corrupt". A server from before
 //! `KD2-` codes gets "update the server" ([`OLDER_SERVER`]), never a
 //! fallback to `KD1-`.
 
