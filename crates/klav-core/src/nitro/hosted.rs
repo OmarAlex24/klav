@@ -20,9 +20,9 @@ use secrecy::{ExposeSecret, SecretBox};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::attestation::Pcr;
+use super::attestation::{HandoffPeerKey, Pcr};
 use crate::crypto::CryptoError;
-use crate::crypto::encoding::{Kind, Tuple, strip_header};
+use crate::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, Kind, Tuple, strip_header};
 use crate::crypto::hosted::{HostedRegistration, HostedServicePublic};
 use crate::crypto::identity::{IdentityKeyPair, PublicIdentity};
 use crate::crypto::random;
@@ -347,6 +347,146 @@ pub fn open_handoff_v2(
         "hand-off v2 length",
     )?;
     split_handoff(&plaintext)
+}
+
+/// The joining enclave's one-time key, by the hand-off version the holder
+/// attested (ADR 0057 §4.2): X25519 for a v1 holder, X-Wing for a v2 one.
+/// Not `Debug`, `Display` or `Clone`; the private halves are zeroized on
+/// drop.
+pub enum JoinerHandoffKey {
+    /// For a holder of an older image (no hand-off version attested).
+    V1(HandoffKey),
+    /// For a holder that attested [`super::HANDOFF_HELLO_V2`].
+    V2(Box<XWingKeyPair>),
+}
+
+impl JoinerHandoffKey {
+    /// A fresh key for a holder that seals `version` (1 or 2); another
+    /// version is [`CryptoError::UnsupportedVersion`].
+    pub fn for_holder(version: u8) -> Result<Self, CryptoError> {
+        match version {
+            FORMAT_VERSION_V1 => Ok(Self::V1(HandoffKey::generate())),
+            FORMAT_VERSION_V2 => Ok(Self::V2(Box::new(XWingKeyPair::generate()))),
+            other => Err(CryptoError::UnsupportedVersion(other)),
+        }
+    }
+
+    /// The hand-off version of this key.
+    pub fn version(&self) -> u8 {
+        match self {
+            Self::V1(_) => FORMAT_VERSION_V1,
+            Self::V2(_) => FORMAT_VERSION_V2,
+        }
+    }
+
+    /// What the joiner attests in `public_key`: the 32-byte X25519 key, or
+    /// the 34-byte commitment to the X-Wing key (which does not fit the
+    /// NSM's 1024-byte field).
+    pub fn attested_public_key(&self) -> Vec<u8> {
+        match self {
+            Self::V1(key) => key.public().to_vec(),
+            Self::V2(key) => v2::handoff_key_commitment_v2(key.public_key()).to_vec(),
+        }
+    }
+
+    /// The 1216-byte X-Wing key the joiner sends beside the document (v2).
+    pub fn xwing_ek(&self) -> Option<&[u8; XWING_PUBLIC_KEY_LEN]> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2(key) => Some(key.public_key()),
+        }
+    }
+
+    /// Opens the holder's `0x28` with this key and the `info` of its
+    /// version ([`handoff_info`] or [`handoff_info_v2`]; the same fields).
+    /// A blob of the other version fails (`UnsupportedVersion`): an
+    /// attested v2 joiner never takes a v1 hand-off.
+    pub fn open(
+        &self,
+        blob: &[u8],
+        holder_pcr0: &Pcr,
+        joiner_pcr0: &Pcr,
+        holder_document_nonce: &[u8],
+        joiner_document_nonce: &[u8],
+    ) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), CryptoError> {
+        match self {
+            Self::V1(key) => open_handoff(
+                key,
+                blob,
+                &handoff_info(
+                    holder_pcr0,
+                    joiner_pcr0,
+                    holder_document_nonce,
+                    joiner_document_nonce,
+                ),
+            ),
+            Self::V2(key) => open_handoff_v2(
+                key,
+                blob,
+                &handoff_info_v2(
+                    holder_pcr0,
+                    joiner_pcr0,
+                    holder_document_nonce,
+                    joiner_document_nonce,
+                ),
+            ),
+        }
+    }
+}
+
+/// The holder seals the seed and its state to a joiner of either version
+/// (ADR 0057 §4.2), after [`super::verify_handoff_peer_any`] accepted it:
+///
+/// - a 32-byte X25519 key, and no X-Wing key beside the document: v1
+///   ([`seal_handoff`], [`handoff_info`]);
+/// - a 34-byte commitment and the X-Wing key it commits to: v2
+///   ([`seal_handoff_v2`], [`handoff_info_v2`]), which checks the
+///   commitment first ([`CryptoError::KeyMismatch`]).
+///
+/// A commitment without an X-Wing key, or an X-Wing key beside a v1 key,
+/// is [`CryptoError::Malformed`]: nothing is sealed.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_handoff_any(
+    seed: &HostedSeed,
+    state: &[u8],
+    attested: &HandoffPeerKey,
+    joiner_xwing_ek: Option<&[u8; XWING_PUBLIC_KEY_LEN]>,
+    holder_pcr0: &Pcr,
+    joiner_pcr0: &Pcr,
+    holder_document_nonce: &[u8],
+    joiner_document_nonce: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    match (attested, joiner_xwing_ek) {
+        (HandoffPeerKey::X25519(key), None) => seal_handoff(
+            seed,
+            state,
+            key,
+            &handoff_info(
+                holder_pcr0,
+                joiner_pcr0,
+                holder_document_nonce,
+                joiner_document_nonce,
+            ),
+        ),
+        (HandoffPeerKey::XWingCommitment(commitment), Some(ek)) => seal_handoff_v2(
+            seed,
+            state,
+            commitment,
+            ek,
+            &handoff_info_v2(
+                holder_pcr0,
+                joiner_pcr0,
+                holder_document_nonce,
+                joiner_document_nonce,
+            ),
+        ),
+        (HandoffPeerKey::X25519(_), Some(_)) => Err(CryptoError::Malformed(
+            "hand-off: an X-Wing key beside a v1 X25519 key",
+        )),
+        (HandoffPeerKey::XWingCommitment(_), None) => Err(CryptoError::Malformed(
+            "hand-off: a v2 commitment without its X-Wing key",
+        )),
+    }
 }
 
 /// What an attestation's `user_data` must equal for `account`'s hosted

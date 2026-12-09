@@ -149,7 +149,8 @@ pub enum NitroError {
     /// `user_data` is missing or is not the expected binding.
     #[error("the attestation does not bind the expected keys")]
     Binding,
-    /// `public_key` is missing or is not a 32-byte X25519 key (hand-off).
+    /// `public_key` is missing or is not a 32-byte X25519 key, nor (for a
+    /// v2 holder) a 34-byte `0x02 ‖ 0x28` commitment (hand-off).
     #[error("the attestation has no hand-off key")]
     PublicKey,
     /// PCR0–2 match no image of the manifest.

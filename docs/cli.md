@@ -198,8 +198,10 @@ klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia 
   post-cuánticos y `needs update` si no (en `--json`, `format_version`), y debajo
   nombra los dispositivos activos que tienen que actualizar Klav antes del corte.
   Queda vacía en los revocados y con un servidor (o un `klavd`) que no lleva la
-  versión de formato. Hasta la versión de Klav que lea todos los formatos v2
-  (capas 07–10), todos los dispositivos dicen `needs update`.
+  versión de formato. Desde la capa 10 del ADR 0057, un dispositivo con esta
+  versión de Klav reporta la versión `2` en su siguiente sincronización y dice
+  `up to date`; los que dicen `needs update` corren una versión anterior.
+  Que todos digan `up to date` no inicia el corte: lo inicia la persona.
   `klav sync` avisa cuando añade la envoltura del dueño (`0x09`) a una bóveda;
   los dispositivos sin actualizar las siguen abriendo igual.
 - **El servidor** ([ADR 0028](decisiones/0028-servidor-por-defecto-klav-dev.md)):

@@ -397,9 +397,10 @@ Dispositivos:
   formatos v2 y la envoltura del dueño (`0x09`), es decir, listo para la etapa
   B. **`2` no inicia la etapa B**: el corte lo empieza solo la persona, con
   presencia, cuando todos los dispositivos activos están en `2` (capa 11).
-  Ningún cliente reporta `2` antes de leer todos los formatos v2: uno de la
-  capa 06 lee el `0x09` pero ningún sobre HPKE v2 (llegan con las capas
-  07–10) y se queda en `1`, así que lo reporta solo si el servidor tiene otra.
+  Ningún cliente reporta `2` antes de leer todos los formatos v2: los de las
+  capas 06 a 09 reportan `1`, y desde la capa 10, que añade el último lector,
+  reportan `2`, en su siguiente `GET /v1/sync` y solo si el servidor tiene
+  otra.
   Solo la reporta el propio dispositivo, y un dispositivo que nunca la reporta
   se queda en `1`: el servidor nunca la deduce del silencio. Puede bajar (una
   versión anterior de Klav reinstalada reporta menos). Los dispositivos

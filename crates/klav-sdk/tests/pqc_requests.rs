@@ -2,9 +2,9 @@
 //! devices, a secret-request proposal (`0x25`) and the credential proxy's
 //! Postgres statement (`0x29`), against a real server.
 //!
-//! - While any active device of the account still reads only v1 (every
-//!   device in stage A: `CLIENT_FORMAT_VERSION` is `1` until layer 10),
-//!   both go in v1, and the person's client opens them.
+//! - While any active device of the account still reads only v1 (a build
+//!   before layer 10, which reports `1` or nothing), both go in v1, and the
+//!   person's client opens them.
 //! - Once every active device reads v2 and the account's v2 identity
 //!   verifies with the account key the agent pinned, both go in v2, the
 //!   person's client opens them, and a v1-only reader is told to update.
@@ -13,8 +13,13 @@
 //! - A server that forges or half-lists the account's v2 identity gets
 //!   nothing sealed, in v2 or in v1.
 //!
-//! Every device reporting version 2 is played by editing the server's
-//! SQLite file while it is stopped, as is a malicious server.
+//! - With every device on this build (`CLIENT_FORMAT_VERSION` is `2` from
+//!   layer 10), both go in v2 with no edit at all, and nothing starts
+//!   stage B.
+//!
+//! An older device at version 1, and every device on version 2 in the
+//! first test, are played by editing the server's SQLite file while it is
+//! stopped, as is a malicious server.
 
 #[path = "../../klav-client/tests/common/mod.rs"]
 mod common;
@@ -27,7 +32,9 @@ use klav_client::item_grants::ItemGrantRequest;
 use klav_client::ops::SecretText;
 use klav_client::proxy_admin::{SealedProblem, SealedStatement};
 use klav_client::secret_requests::FulfillSecretRequest;
-use klav_client::{ClientError, Home, ItemLocation, SignupRequest, Unlocked, signup};
+use klav_client::{
+    ClientError, Home, ItemLocation, LoginRequest, SignupRequest, Unlocked, login, signup,
+};
 use klav_core::crypto::CryptoError;
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::kdf::MasterPassword;
@@ -40,6 +47,7 @@ use klav_core::secret_request::SecretRequestMode;
 use klav_proto::agent::{PgProfile, PgTls, PgTransport, ProxyProfile};
 use klav_sdk::{Agent, KeyStore, Registration, SecretRequestOutcome, SecretRequestSpec, Session};
 use reqwest::{Method, StatusCode};
+use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use sqlx::AnyPool;
 use sqlx::any::AnyPoolOptions;
@@ -79,6 +87,32 @@ async fn exec(server: &mut ServerProcess, sql: &'static str, bind: Option<Vec<u8
         };
         query.execute(&pool).await.expect(sql);
     })
+    .await;
+}
+
+/// A second device of the account that stays on a build before layer 10:
+/// it signs in once and the server holds `1` for it, as for a device that
+/// never reported.
+async fn older_device(server: &mut ServerProcess, dir: &tempfile::TempDir) {
+    login(
+        &Home::at(dir.path().join("old-phone")),
+        LoginRequest {
+            server: server.url.clone(),
+            email: EMAIL.into(),
+            password: MasterPassword::new(PASSWORD),
+            secret_key: secret_key(dir),
+            device_name: "old phone".into(),
+            device_kind: klav_proto::auth::DeviceKind::Cli,
+        },
+    )
+    .await
+    .expect("the older device logs in");
+    exec(
+        server,
+        "UPDATE devices SET format_version = 1 WHERE name = 'old phone'",
+        None,
+        String::new(),
+    )
     .await;
 }
 
@@ -138,7 +172,7 @@ async fn set_sealed_blob(server: &mut ServerProcess, id: ApprovalId, blob: Vec<u
 }
 
 async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
-    let (mut u, _) = signup(
+    let (mut u, kit) = signup(
         &Home::at(dir.path().join("laptop")),
         SignupRequest {
             server: server.url.clone(),
@@ -151,9 +185,20 @@ async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
     )
     .await
     .expect("sign-up");
+    std::fs::write(
+        dir.path().join("secret-key"),
+        kit.secret_key().to_text().expose_secret(),
+    )
+    .expect("keep the Secret Key for another device");
     // Publishes the account's v2 identity (layer 06).
     u.sync().await.expect("sync");
     u
+}
+
+/// The account's Secret Key, for another device's login.
+fn secret_key(dir: &tempfile::TempDir) -> klav_core::crypto::secret_key::SecretKey {
+    let text = std::fs::read_to_string(dir.path().join("secret-key")).expect("secret key");
+    klav_core::crypto::secret_key::SecretKey::parse(&text).expect("parses")
 }
 
 fn agent_home(dir: &tempfile::TempDir, name: &str) -> Home {
@@ -356,11 +401,13 @@ async fn statement(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn proposals_and_statements_go_in_v2_only_once_every_device_reads_it() {
-    // Stage A: no client reports version 2 before layer 10.
-    assert_eq!(klav_client::CLIENT_FORMAT_VERSION, 1);
+    // From layer 10 this build reports 2; an older device holds the
+    // account at 1.
+    assert_eq!(klav_client::CLIENT_FORMAT_VERSION, 2);
     let mut server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut ana, loc) = world(&server, &dir).await;
+    older_device(&mut server, &dir).await;
 
     // ---- a device still on v1: everything goes in v1 --------------------
     let mut bot = session(&dir, "bot").await.expect("bot");
@@ -507,6 +554,74 @@ async fn proposals_and_statements_go_in_v2_only_once_every_device_reads_it() {
 
     // The person's log verifies.
     ana.verify_audit().await.expect("the log verifies");
+}
+
+/// ADR 0057 layer 10: every active device of the account runs this build,
+/// so each reports format version 2 at its sync, with no edit of the
+/// server. The account is ready for stage B, which nothing starts, and the
+/// agent and the credential proxy seal proposals and statements in v2.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_every_device_on_this_build_agents_and_the_proxy_seal_in_v2() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, loc) = world(&server, &dir).await;
+    let mut phone = login(
+        &Home::at(dir.path().join("phone")),
+        LoginRequest {
+            server: server.url.clone(),
+            email: EMAIL.into(),
+            password: MasterPassword::new(PASSWORD),
+            secret_key: secret_key(&dir),
+            device_name: "phone".into(),
+            device_kind: klav_proto::auth::DeviceKind::Cli,
+        },
+    )
+    .await
+    .expect("a second device on this build");
+    phone.sync().await.expect("sync");
+    ana.sync().await.expect("sync");
+    let formats = ana.formats().expect("formats").clone();
+    assert_eq!(
+        (
+            formats.device_format_version,
+            formats.oldest_device_format_version,
+            formats.devices_to_update
+        ),
+        (2, 2, 0),
+        "every device reads v2"
+    );
+
+    let mut bot = session(&dir, "bot").await.expect("bot");
+    let proxy = session(&dir, "proxy").await.expect("proxy");
+    let r = request(&mut bot, "Fly.io").await.expect("request");
+    let (s, blob) = statement(&proxy, loc, b"DELETE FROM sessions WHERE id = 9")
+        .await
+        .expect("statement");
+    drop((bot, proxy));
+    assert_eq!(&blob[..2], &[0x02, 0x29]);
+    let mut server = server;
+    assert_eq!(&proposal_blob(&mut server, r).await[..2], &[0x02, 0x25]);
+    // Both devices open them.
+    for device in [&mut ana, &mut phone] {
+        let cards = device.secret_requests(false).await.expect("cards");
+        let card = cards.iter().find(|c| c.id == r).expect("card");
+        assert!(card.proposal_error.is_none(), "{card:?}");
+        assert!(matches!(
+            device.approval_sealed_statement(s).await.expect("opens"),
+            Some(SealedStatement::Opened(_))
+        ));
+    }
+    // Ready is not started: the owner's `0x20` is still on the server.
+    let vault = ana.find_vault("Personal").expect("vault").to_string();
+    let shared: Vec<u8> = with_db(&mut server, |pool| async move {
+        sqlx::query_scalar("SELECT shared_key FROM vault_members WHERE vault_id = $1")
+            .bind(vault)
+            .fetch_one(&pool)
+            .await
+            .expect("vault row")
+    })
+    .await;
+    assert_eq!(&shared[..2], &[0x01, 0x20]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

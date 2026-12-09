@@ -12,6 +12,8 @@ use super::NitroError;
 use super::cbor::{self, Value};
 use super::chain;
 use super::manifest::{ManifestImage, VerifiedManifest};
+use crate::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, Kind};
+use crate::crypto::v2::HANDOFF_COMMITMENT_V2_LEN;
 
 /// Largest document accepted, in bytes.
 pub const MAX_DOCUMENT_LEN: usize = 16 * 1024;
@@ -426,6 +428,110 @@ pub(crate) fn verify_handoff_peer_with_root<'m>(
     })
 }
 
+/// What a joining enclave attested in `public_key`, by hand-off version
+/// (ADR 0057 §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffPeerKey {
+    /// A v1 joiner: its 32-byte X25519 key, sealed to directly.
+    X25519([u8; 32]),
+    /// A v2 joiner: `0x02 ‖ 0x28 ‖ SHA-256(tuple("klav/v2/proxy/handoff-key",
+    /// xwing_ek))`, which the holder checks against the 1216-byte key the
+    /// joiner sends beside the document before it seals anything.
+    XWingCommitment([u8; HANDOFF_COMMITMENT_V2_LEN]),
+}
+
+impl HandoffPeerKey {
+    /// The hand-off version this key asks for (1 or 2).
+    pub fn version(&self) -> u8 {
+        match self {
+            Self::X25519(_) => FORMAT_VERSION_V1,
+            Self::XWingCommitment(_) => FORMAT_VERSION_V2,
+        }
+    }
+
+    /// Reads an attested `public_key`: exactly 32 bytes (v1), or exactly 34
+    /// bytes that start `0x02 ‖ 0x28` (v2). Anything else, another header
+    /// or another length included, is [`NitroError::PublicKey`].
+    pub fn from_attested(public_key: &[u8]) -> Result<Self, NitroError> {
+        if let Ok(x25519) = <[u8; 32]>::try_from(public_key) {
+            return Ok(Self::X25519(x25519));
+        }
+        match <[u8; HANDOFF_COMMITMENT_V2_LEN]>::try_from(public_key) {
+            Ok(commitment)
+                if commitment[..2] == Kind::EnclaveHandoff.header_for(FORMAT_VERSION_V2) =>
+            {
+                Ok(Self::XWingCommitment(commitment))
+            }
+            _ => Err(NitroError::PublicKey),
+        }
+    }
+}
+
+/// A joining enclave that passed [`verify_handoff_peer_any`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffPeerAny<'m> {
+    /// Its image in the manifest.
+    pub image: &'m ManifestImage,
+    /// Its PCRs.
+    pub measurement: Measurement,
+    /// What it attested in `public_key`.
+    pub key: HandoffPeerKey,
+}
+
+/// [`verify_handoff_peer`] for a holder that also seals in v2 (ADR 0057
+/// §4.2): the same checks, and `public_key` is a 32-byte X25519 key (a v1
+/// joiner) or a 34-byte v2 commitment ([`HandoffPeerKey::from_attested`]).
+pub fn verify_handoff_peer_any<'m>(
+    document: &[u8],
+    manifest: &'m VerifiedManifest,
+    own: &ManifestImage,
+    nonce: &[u8],
+    now_ms: u64,
+) -> Result<HandoffPeerAny<'m>, NitroError> {
+    verify_handoff_peer_any_with_root(
+        document,
+        chain::AWS_NITRO_ROOT_G1,
+        manifest,
+        own,
+        nonce,
+        now_ms,
+    )
+}
+
+pub(crate) fn verify_handoff_peer_any_with_root<'m>(
+    document: &[u8],
+    root: &[u8],
+    manifest: &'m VerifiedManifest,
+    own: &ManifestImage,
+    nonce: &[u8],
+    now_ms: u64,
+) -> Result<HandoffPeerAny<'m>, NitroError> {
+    let doc = verify_document_with_root(document, root, now_ms)?;
+    doc.check_fresh(nonce, now_ms)?;
+    let measurement = doc.measurement()?;
+    let image = manifest.image_for(&measurement)?;
+    let role = doc.pcr(3).ok_or(NitroError::ParentRole)?;
+    if !manifest.parent_roles().contains(role) {
+        return Err(NitroError::ParentRole);
+    }
+    if image.version() < own.version() {
+        return Err(NitroError::Downgrade);
+    }
+    let key = HandoffPeerKey::from_attested(doc.public_key().ok_or(NitroError::PublicKey)?)?;
+    Ok(HandoffPeerAny {
+        image,
+        measurement,
+        key,
+    })
+}
+
+/// What a holder that seals in v2 attests in its hello document's
+/// `user_data` (ADR 0057 §4.2): the header of the `0x28` it seals,
+/// `0x02 ‖ 0x28`. Inside the signed document, so the parent cannot strip
+/// it to make a joiner fall back to v1. A holder of an older image attests
+/// no `user_data`.
+pub const HANDOFF_HELLO_V2: [u8; 2] = [FORMAT_VERSION_V2, Kind::EnclaveHandoff as u8];
+
 /// A holder that passed [`verify_handoff_holder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffHolder<'m> {
@@ -433,11 +539,18 @@ pub struct HandoffHolder<'m> {
     pub image: &'m ManifestImage,
     /// Its PCRs.
     pub measurement: Measurement,
+    /// The hand-off version it seals, from its document's `user_data`: 2
+    /// with [`HANDOFF_HELLO_V2`], otherwise 1 (an older image attests no
+    /// `user_data`).
+    pub handoff_version: u8,
 }
 
 /// ADR 0051 §4.2 step 3: what a joining enclave checks of the holder before
 /// it takes a seed from it. Steps 2–4 and 6 of §2.2, plus: `nonce` is the
-/// joiner's, and PCR3 is one of the manifest's `parent_roles`.
+/// joiner's, and PCR3 is one of the manifest's `parent_roles`. The
+/// document's `user_data` says which hand-off the holder seals (ADR 0057
+/// §4.2): [`HANDOFF_HELLO_V2`] is v2, anything else (an older image attests
+/// none) is v1.
 ///
 /// Unlike [`verify_handoff_peer`] it neither asks for a `public_key` nor
 /// refuses an older image: in a rolling upgrade the holder runs the older
@@ -467,5 +580,15 @@ pub(crate) fn verify_handoff_holder_with_root<'m>(
     if !manifest.parent_roles().contains(role) {
         return Err(NitroError::ParentRole);
     }
-    Ok(HandoffHolder { image, measurement })
+    // Only the holder's own image writes its hello's `user_data`: the
+    // parent cannot add or strip the marker without breaking the signature.
+    let handoff_version = match doc.user_data() {
+        Some(marker) if marker == HANDOFF_HELLO_V2 => FORMAT_VERSION_V2,
+        _ => FORMAT_VERSION_V1,
+    };
+    Ok(HandoffHolder {
+        image,
+        measurement,
+        handoff_version,
+    })
 }

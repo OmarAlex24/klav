@@ -99,11 +99,14 @@ pub const DEFAULT_VAULT: &str = "Personal";
 /// "General" unless a project is given).
 pub const DEFAULT_PROJECT: &str = "General";
 /// The coarse format version this build reports to a server that tracks
-/// them (`PUT /v1/devices/current/format`, ADR 0057 §5). This build reads
-/// the owner's `0x09` wrap but none of ADR 0057's version-2 HPKE envelopes
-/// (shares, requests, Postgres, QR links), so it reports
-/// [`DEVICE_FORMAT_V1`](klav_proto::auth::DEVICE_FORMAT_V1): stage B's
-/// target, [`DEVICE_FORMAT_V2`](klav_proto::auth::DEVICE_FORMAT_V2), only
-/// once layers 07–10 add every v2 reader. Reporting `2` sooner would count
-/// a device that fails closed on them as ready for the cutover (T334).
-pub const CLIENT_FORMAT_VERSION: u32 = klav_proto::auth::DEVICE_FORMAT_V1;
+/// them (`PUT /v1/devices/current/format`, ADR 0057 §5):
+/// [`DEVICE_FORMAT_V2`](klav_proto::auth::DEVICE_FORMAT_V2). From layer
+/// 10 on, this build reads every format of ADR 0057 §3.4 a device meets:
+/// the owner's `0x09` wrap, the v2 public identity (`0x05`), proposals and
+/// sealed statements (`0x25`, `0x29`), device-link offers and packages
+/// (`KD2-`, `0x22`), with `0x21` and `0x23` read by agents and `0x28` by
+/// the enclave. Reporting `2` means "ready for stage B", never that it
+/// started: only the person starts it (layer 11), and once every active
+/// device reports `2`, agents and `klav-proxy` seal `0x25` and `0x29` in
+/// v2 (T334, T339).
+pub const CLIENT_FORMAT_VERSION: u32 = klav_proto::auth::DEVICE_FORMAT_V2;
