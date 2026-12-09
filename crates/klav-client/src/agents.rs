@@ -9,9 +9,10 @@
 
 use klav_core::crypto::agent::{self, GrantToSign, pairing_code};
 use klav_core::crypto::context::ProjectContext;
+use klav_core::crypto::encoding::FORMAT_VERSION_V2;
 use klav_core::crypto::identity::PublicIdentity;
-use klav_core::crypto::share::share_project_key;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
+use klav_core::crypto::v2::ShareRecipient;
 use klav_core::ids::{AgentId, ApprovalId, ItemId, ProjectId, VaultId};
 use klav_core::model::Selector;
 use klav_core::policy::{Permission, Policy, Scope};
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::Body;
 use crate::error::{ClientError, ClientResult};
+use crate::item_grants::sealed_versions;
 use crate::session::{Unlocked, now_ms};
 
 /// An agent of the account, with what the person needs to decide.
@@ -156,7 +158,9 @@ pub struct GrantRequest {
 pub struct PreparedGrant {
     agent: AgentId,
     agent_name: String,
-    public: PublicIdentity,
+    /// The agent's pinned v1 identity and its verified v2 identity, if it
+    /// published one (ADR 0057 layer 07).
+    recipient: ShareRecipient,
     version: u64,
     /// The `v` of the grant it replaces: never lowered.
     floor: u32,
@@ -229,7 +233,10 @@ impl Unlocked {
             let Ok(public) = PublicIdentity::decode(info.public_identity.as_bytes()) else {
                 continue;
             };
-            if let Ok(payload) = self.open_grant(info.id, &public, grant) {
+            // Only checked: a `revocations.bin` that does not load costs no
+            // protection here, and `view_lenient` below, which writes the
+            // grant down, says why.
+            if let Ok(payload) = self.check_grant(info.id, &public, grant) {
                 self.note_grant_protection(&payload);
             }
         }
@@ -258,15 +265,47 @@ impl Unlocked {
         crate::api::json(res).await
     }
 
+    /// [`share_recipient`] for agent `id`, whose v1 identity this device
+    /// already pinned as `public` (a change prepared earlier): read again
+    /// now, so a v2 identity the agent published meanwhile counts, and
+    /// refused if the server lists another v1 identity.
+    pub(crate) async fn agent_recipient(
+        &self,
+        id: AgentId,
+        public: &PublicIdentity,
+    ) -> ClientResult<ShareRecipient> {
+        let info = self.agent_info(id).await?;
+        if info.public_identity.as_bytes() != public.encode().as_slice() {
+            return Err(ClientError::Security(format!(
+                "the server lists another key for agent {} than the one this change was prepared for",
+                info.name
+            )));
+        }
+        share_recipient(&info, public)
+    }
+
     pub(crate) fn view(&self, info: AgentInfo) -> ClientResult<AgentView> {
+        self.view_by(info, Self::open_grant)
+    }
+
+    /// [`Self::view`] of the grant this device just had the server take:
+    /// verified, not written down again. `upload_grant` already wrote what
+    /// it seals before the upload, and a failure to write its version after
+    /// it is a warning, never a failed grant.
+    pub(crate) fn view_uploaded(&self, info: AgentInfo) -> ClientResult<AgentView> {
+        self.view_by(info, Self::check_grant)
+    }
+
+    fn view_by(
+        &self,
+        info: AgentInfo,
+        open: impl Fn(&Self, AgentId, &PublicIdentity, &SignedGrant) -> ClientResult<GrantPayload>,
+    ) -> ClientResult<AgentView> {
         let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
         let grant = info
             .grant
             .as_ref()
-            .map(|g| {
-                self.open_grant(info.id, &public, g)
-                    .map(|p| self.grant_view(p))
-            })
+            .map(|g| open(self, info.id, &public, g).map(|p| self.grant_view(p)))
             .transpose()?;
         Ok(Self::view_with(info, &public, grant, None))
     }
@@ -343,7 +382,26 @@ impl Unlocked {
     }
 
     /// Verifies a stored grant: signed by this account, for this agent.
+    /// One that carries keys sealed in v2 is written down in
+    /// `revocations.bin`, whichever device signed it (ADR 0057 layer 07):
+    /// from then on this device signs no grant for the agent that is older
+    /// or seals in v1, whatever the server serves. A record that does not
+    /// load fails it, and is never overwritten.
     pub(crate) fn open_grant(
+        &self,
+        agent_id: AgentId,
+        public: &PublicIdentity,
+        grant: &SignedGrant,
+    ) -> ClientResult<GrantPayload> {
+        let payload = self.check_grant(agent_id, public, grant)?;
+        if sealed_versions(&payload).contains(&FORMAT_VERSION_V2) {
+            self.note_v2_grant(agent_id, payload.version)?;
+        }
+        Ok(payload)
+    }
+
+    /// [`Self::open_grant`] without writing anything down.
+    fn check_grant(
         &self,
         agent_id: AgentId,
         public: &PublicIdentity,
@@ -490,6 +548,7 @@ impl Unlocked {
                 info.name
             )));
         }
+        let recipient = share_recipient(&info, &public)?;
         let mut sandbox = None;
         let (current, floor) = match &info.grant {
             Some(g) => {
@@ -537,7 +596,7 @@ impl Unlocked {
         Ok(PreparedGrant {
             agent: id,
             agent_name: info.name,
-            public,
+            recipient,
             version: current + 1,
             floor,
             policy,
@@ -554,7 +613,7 @@ impl Unlocked {
     pub async fn grant_prepared(&mut self, prepared: PreparedGrant) -> ClientResult<AgentView> {
         let PreparedGrant {
             agent,
-            public,
+            recipient,
             version,
             floor,
             policy,
@@ -564,7 +623,7 @@ impl Unlocked {
         } = prepared;
         self.issue_grant(
             agent,
-            &public,
+            &recipient,
             GrantSlot { version, floor },
             policy,
             wanted,
@@ -580,7 +639,7 @@ impl Unlocked {
     pub(crate) async fn issue_grant(
         &mut self,
         id: AgentId,
-        public: &PublicIdentity,
+        recipient: &ShareRecipient,
         slot: GrantSlot,
         policy: Policy,
         wanted: Vec<ProjectId>,
@@ -591,7 +650,7 @@ impl Unlocked {
         policy
             .check_grantable()
             .map_err(|e| ClientError::Invalid(e.to_string()))?;
-        let projects = self.granted_projects(id, public, wanted)?;
+        let projects = self.granted_projects(id, recipient, wanted)?;
         let mut payload = GrantPayload {
             v: GRANT_PAYLOAD_VERSION,
             account_id: self.account.account_id,
@@ -608,16 +667,17 @@ impl Unlocked {
             released: Vec::new(),
         };
         payload.v = payload.version_after(slot.floor);
-        self.upload_grant(id, public, payload).await
+        self.upload_grant(id, recipient, payload).await
     }
 
     /// The keys of `wanted` (current ones, without repeats) shared with an
-    /// agent, as a grant carries them. Klav's system project never goes to
-    /// an agent (ADR 0022 §2).
+    /// agent, as a grant carries them: in v2 to a verified v2 identity, in
+    /// v1 otherwise ([`ShareRecipient`]). Klav's system project never goes
+    /// to an agent (ADR 0022 §2).
     pub(crate) fn granted_projects(
         &self,
         id: AgentId,
-        public: &PublicIdentity,
+        recipient: &ShareRecipient,
         wanted: Vec<ProjectId>,
     ) -> ClientResult<Vec<GrantedProject>> {
         let mut projects = Vec::new();
@@ -652,7 +712,7 @@ impl Unlocked {
                 vault_id: entry.vault,
                 owner_account_id: owner,
                 project_id: project,
-                shared_key: Blob::new(share_project_key(public, &ctx, &entry.key)?),
+                shared_key: Blob::new(recipient.share_project_key(&ctx, &entry.key)?),
                 labels: Blob::new(agent::seal_grant_labels(
                     &entry.key,
                     &ctx,
@@ -1284,6 +1344,32 @@ pub(crate) fn proxy_check(
             Ok(warnings)
         }
     }
+}
+
+/// Who an agent's keys are sealed to (ADR 0057 layer 07): `public`, the v1
+/// identity this device pinned for it (the pairing words the person
+/// compared, or the identity a grant it verified was signed for), and the
+/// v2 identity the server lists for it, once its `klav/v2/sig/identity`
+/// cross-signature verifies with `public`. An agent that never published
+/// one gets v1, which every runtime reads. A listed v2 identity that does
+/// not verify (a server that swapped or forged it) refuses: no key is
+/// sealed to it, in v2 or in v1.
+pub(crate) fn share_recipient(
+    info: &AgentInfo,
+    public: &PublicIdentity,
+) -> ClientResult<ShareRecipient> {
+    ShareRecipient::pinned(
+        public.clone(),
+        info.id.as_bytes(),
+        info.public_identity_v2.as_ref().map(Blob::as_bytes),
+        info.public_identity_v2_signature.as_ref().map(Blob::as_bytes),
+    )
+    .map_err(|e| {
+        ClientError::Security(format!(
+            "the server lists a v2 identity for agent {} that its own key did not sign ({e}); no key was shared with it, and the server may have altered it",
+            info.name
+        ))
+    })
 }
 
 /// Where a new grant goes: its `version`, and the `v` of the grant it

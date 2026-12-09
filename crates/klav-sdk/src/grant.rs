@@ -8,7 +8,7 @@ use klav_core::crypto::agent::open_grant_labels;
 use klav_core::crypto::context::{ItemContext, ProjectContext};
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::keys::{ItemKey, ProjectKey};
-use klav_core::crypto::share::{open_shared_item_key, open_shared_project_key};
+use klav_core::crypto::v2::SharedKeyOpener;
 use klav_core::ids::{ItemId, ProjectId};
 use klav_proto::agent::{GrantLabels, GrantPayload};
 
@@ -42,7 +42,12 @@ pub struct OpenGrant {
 }
 
 impl OpenGrant {
+    /// Opens every key of `payload` with `identity`, in either format
+    /// version (ADR 0057 stage A): v1 (82 bytes) or v2 (1170 bytes), as the
+    /// header says. A newer version is "update Klav", never read as an
+    /// older one.
     pub(crate) fn open(identity: &IdentityKeyPair, payload: GrantPayload) -> ClientResult<Self> {
+        let opener = SharedKeyOpener::new(identity);
         let mut keys = HashMap::new();
         for project in &payload.projects {
             let ctx = ProjectContext {
@@ -50,7 +55,7 @@ impl OpenGrant {
                 vault: project.vault_id,
                 project: project.project_id,
             };
-            let key = open_shared_project_key(identity, &ctx, project.shared_key.as_bytes())?;
+            let key = opener.project_key(&ctx, project.shared_key.as_bytes())?;
             let labels =
                 open_grant_labels(&key, &ctx, payload.agent_id, project.labels.as_bytes())?;
             let labels: GrantLabels = serde_json::from_slice(&labels)
@@ -65,7 +70,7 @@ impl OpenGrant {
                 project: item.project_id,
                 item: item.item_id,
             };
-            let key = open_shared_item_key(identity, &ctx, item.shared_key.as_bytes())?;
+            let key = opener.item_key(&ctx, item.shared_key.as_bytes())?;
             items.insert(item.item_id, GrantedItemKey { ctx, key });
         }
         Ok(Self {

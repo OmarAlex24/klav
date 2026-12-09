@@ -900,8 +900,9 @@ impl Unlocked {
         } = prepared;
         let id = preview.agent_id;
         let floor = old.v;
+        let recipient = self.agent_recipient(id, &public).await?;
         let mut payload = old;
-        payload.projects = self.granted_projects(id, &public, wanted)?;
+        payload.projects = self.granted_projects(id, &recipient, wanted)?;
         payload.policy = policy;
         payload.version = preview.version;
         payload.issued_at = now_ms();
@@ -915,7 +916,7 @@ impl Unlocked {
         } else {
             None
         };
-        let agent = match self.upload_grant(id, &public, payload).await {
+        let agent = match self.upload_grant(id, &recipient, payload).await {
             Ok(agent) => agent,
             Err(e) => {
                 if let Some(before) = before

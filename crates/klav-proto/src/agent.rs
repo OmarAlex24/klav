@@ -1644,6 +1644,18 @@ pub struct AgentInfo {
     /// (ADR 0033 §7). Absent when it is not paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<AgentPaused>,
+    /// The agent's version-2 public identity (kind `0x05`, 1250 bytes,
+    /// spec §17.4), once it published one (ADR 0057 layer 07). A person's
+    /// device seals the agent's keys in v2 only after verifying
+    /// [`Self::public_identity_v2_signature`] with the v1 identity it
+    /// pinned, and refuses to seal anything when that fails. Older servers
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_identity_v2: Option<Blob>,
+    /// The v1 identity's `klav/v2/sig/identity` cross-signature over it (64
+    /// bytes, spec §17.5), with the agent ID as the subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_identity_v2_signature: Option<Blob>,
 }
 
 // ------------------------------------------------------------- pauses ----
@@ -1809,7 +1821,25 @@ pub struct AgentMe {
     /// never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_proxy: Option<HostedProxyStatus>,
+    /// Where this agent stands on ADR 0057's formats. Absent on older
+    /// servers, to which an agent never publishes a v2 identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formats: Option<AgentFormats>,
 }
+
+/// An agent's view of ADR 0057's formats, in [`AgentMe::formats`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFormats {
+    /// Whether the server holds this agent's v2 identity
+    /// (`PUT /v1/agent/identity-v2`). While it is `false`, the person's
+    /// devices seal the agent's keys in v1.
+    pub identity_v2: bool,
+}
+
+/// The route an agent publishes its v2 identity at, with
+/// [`crate::auth::PublishIdentityV2`] signed by the agent (ADR 0057 layer
+/// 07). Open to pending agents too, so the first grant can be in v2.
+pub const AGENT_IDENTITY_V2_PATH: &str = "/v1/agent/identity-v2";
 
 // ------------------------------------------------------------- access ----
 
@@ -2796,9 +2826,11 @@ mod tests {
             pg_guard: None,
             sandbox_secret_requests: None,
             hosted_proxy: None,
+            formats: None,
         };
         let json = serde_json::to_string(&me).expect("json");
         assert!(!json.contains("sandbox_secret_requests"));
+        assert!(!json.contains("formats"));
         let on = AgentMe {
             sandbox_secret_requests: Some(true),
             ..me
@@ -2806,6 +2838,39 @@ mod tests {
         let back: AgentMe =
             serde_json::from_str(&serde_json::to_string(&on).expect("json")).expect("reads");
         assert_eq!(back.sandbox_secret_requests, Some(true));
+    }
+
+    /// ADR 0057 layer 07: the agent's v2 identity and `formats` are
+    /// additive. An answer without them (an older server) reads, and one
+    /// with them keeps them.
+    #[test]
+    fn agent_answers_carry_the_v2_identity_only_when_there_is_one() {
+        let info: AgentInfo = serde_json::from_value(serde_json::json!({
+            "id": AgentId::generate(),
+            "name": "bot",
+            "public_identity": Blob::new(vec![1; 66]),
+            "status": "active",
+            "created_at": 1,
+            "expires_at": 2,
+        }))
+        .expect("an older server's answer reads");
+        assert!(info.public_identity_v2.is_none() && info.public_identity_v2_signature.is_none());
+        let json = serde_json::to_string(&info).expect("json");
+        assert!(!json.contains("public_identity_v2"));
+        let with = AgentInfo {
+            public_identity_v2: Some(Blob::new(vec![2; 1250])),
+            public_identity_v2_signature: Some(Blob::new(vec![3; 64])),
+            ..info
+        };
+        let back: AgentInfo =
+            serde_json::from_str(&serde_json::to_string(&with).expect("json")).expect("reads");
+        assert_eq!(back.public_identity_v2.as_ref().map(Blob::len), Some(1250));
+        assert_eq!(
+            back.public_identity_v2_signature.as_ref().map(Blob::len),
+            Some(64)
+        );
+        let formats: AgentFormats = serde_json::from_str(r#"{"identity_v2":true}"#).expect("reads");
+        assert!(formats.identity_v2);
     }
 
     #[test]

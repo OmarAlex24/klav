@@ -324,42 +324,25 @@ pub(crate) async fn identity_v2(
 }
 
 /// `PUT /v1/account/identity-v2` (ADR 0057 §3.3–§3.4, stage A): a device
-/// publishes the account's v2 identity. It must decode (1250 bytes,
-/// `0x02 ‖ 0x05`, the account's own Ed25519 key), carry a usable X-Wing key,
-/// and its cross-signature must verify with the stored v1 identity and the
-/// account ID as the subject; otherwise `400`. Every device derives the
-/// same identity, so publishing it again is a no-op, and a different one,
-/// with one already stored, is `409`: the account identity never changes.
-/// Clients still verify what they read against the v1 identity they hold.
+/// publishes the account's v2 identity, checked by [`check_identity_v2`]
+/// with the stored v1 identity and the account ID as the subject. Every
+/// device derives the same identity, so publishing it again is a no-op,
+/// and a different one, with one already stored, is `409`: the account
+/// identity never changes. Clients still verify what they read against
+/// the v1 identity they hold.
 async fn publish_identity_v2(
     State(state): State<AppState>,
     auth: Auth,
     ApiJson(req): ApiJson<PublishIdentityV2>,
 ) -> ApiResult<StatusCode> {
-    let identity = v2::PublicIdentityV2::decode(req.public_identity_v2.as_bytes())
-        .map_err(|e| ApiError::bad_request(format!("public_identity_v2: {e}")))?;
-    identity
-        .check_xwing_key()
-        .map_err(|_| ApiError::bad_request("public_identity_v2: unusable X-Wing key"))?;
-    let signature: [u8; SIGNATURE_LEN] = req
-        .signature
-        .as_bytes()
-        .try_into()
-        .map_err(|_| ApiError::bad_request("signature: expected 64 bytes"))?;
     let v1 = super::agents::account_identity(&state, auth.account_id).await?;
-    v2::verify_identity_v2(
+    check_identity_v2(
         &v1,
         auth.account_id.as_bytes(),
-        &identity,
-        &Signature::from_bytes(signature),
-    )
-    .map_err(|_| ApiError::bad_request("signature does not verify with the account identity"))?;
-    let same = |stored: &Option<(Blob, Blob)>| {
-        stored.as_ref().is_some_and(|(v2, sig)| {
-            v2.as_bytes() == req.public_identity_v2.as_bytes()
-                && sig.as_bytes() == req.signature.as_bytes()
-        })
-    };
+        &req,
+        "the account identity",
+    )?;
+    let same = |stored: &Option<(Blob, Blob)>| same_identity_v2(stored, &req);
     let stored = identity_v2(&state, auth.account_id).await?;
     if same(&stored) {
         return Ok(StatusCode::NO_CONTENT);
@@ -387,6 +370,40 @@ async fn publish_identity_v2(
     }
     tracing::info!(account = %auth.account_id, "v2 identity published");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Checks a published v2 identity (ADR 0057 §3.4, spec §17.5) for the
+/// account's or an agent's route: it must decode (1250 bytes, `0x02 ‖ 0x05`,
+/// the identity's own Ed25519 key), carry a usable X-Wing key, and its
+/// cross-signature must verify with `v1`, the stored v1 identity, and
+/// `subject`, the account's or the agent's ID; otherwise `400`.
+pub(crate) fn check_identity_v2(
+    v1: &klav_core::crypto::identity::PublicIdentity,
+    subject: &[u8; 16],
+    req: &PublishIdentityV2,
+    whose: &str,
+) -> ApiResult<()> {
+    let identity = v2::PublicIdentityV2::decode(req.public_identity_v2.as_bytes())
+        .map_err(|e| ApiError::bad_request(format!("public_identity_v2: {e}")))?;
+    identity
+        .check_xwing_key()
+        .map_err(|_| ApiError::bad_request("public_identity_v2: unusable X-Wing key"))?;
+    let signature: [u8; SIGNATURE_LEN] = req
+        .signature
+        .as_bytes()
+        .try_into()
+        .map_err(|_| ApiError::bad_request("signature: expected 64 bytes"))?;
+    v2::verify_identity_v2(v1, subject, &identity, &Signature::from_bytes(signature))
+        .map_err(|_| ApiError::bad_request(format!("signature does not verify with {whose}")))
+}
+
+/// Whether `stored` is exactly the identity and signature of `req`: a
+/// retry of the same publication.
+pub(crate) fn same_identity_v2(stored: &Option<(Blob, Blob)>, req: &PublishIdentityV2) -> bool {
+    stored.as_ref().is_some_and(|(v2, sig)| {
+        v2.as_bytes() == req.public_identity_v2.as_bytes()
+            && sig.as_bytes() == req.signature.as_bytes()
+    })
 }
 
 /// The first half of the reauthentication: KE2 for the session's account.

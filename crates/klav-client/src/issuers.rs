@@ -728,7 +728,11 @@ impl Unlocked {
             .map_or(GRANT_PAYLOAD_VERSION, |p| p.v);
         if view.remove {
             if let Some(next) = proxy_next {
-                match self.reissue_grant(view.proxy_id, &proxy_public, next).await {
+                let reissued = match self.agent_recipient(view.proxy_id, &proxy_public).await {
+                    Ok(proxy) => self.reissue_grant(view.proxy_id, &proxy, next).await,
+                    Err(e) => Err(e),
+                };
+                match reissued {
                     Ok(_) => report.proxy_done = true,
                     Err(e) => {
                         report.failed = Some(format!("changing the proxy's grant: {e}"));
@@ -773,7 +777,11 @@ impl Unlocked {
                     report.failed = Some(format!("turning sandbox secret requests on: {e}"));
                     return Ok(report);
                 }
-                match self.reissue_grant(view.proxy_id, &proxy_public, next).await {
+                let reissued = match self.agent_recipient(view.proxy_id, &proxy_public).await {
+                    Ok(proxy) => self.reissue_grant(view.proxy_id, &proxy, next).await,
+                    Err(e) => Err(e),
+                };
+                match reissued {
                     Ok(_) => report.proxy_done = true,
                     Err(e) => report.failed = Some(format!("changing the proxy's grant: {e}")),
                 }
@@ -832,12 +840,13 @@ impl Unlocked {
             let result = async {
                 let info = self.agent_info(agent.id).await?;
                 let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
+                let recipient = crate::agents::share_recipient(&info, &public)?;
                 let grant = info
                     .grant
                     .ok_or_else(|| ClientError::NotFound("its grant".into()))?;
                 let mut payload = self.open_grant(agent.id, &public, &grant)?;
                 payload.sandbox = Some(IssuerGrant { proxy: None });
-                self.reissue_grant(agent.id, &public, payload).await
+                self.reissue_grant(agent.id, &recipient, payload).await
             }
             .await;
             match result {
@@ -944,12 +953,13 @@ impl Unlocked {
         next: IssuerNext,
         floor: u32,
     ) -> ClientResult<AgentView> {
+        let recipient = self.agent_recipient(id, public).await?;
         match next {
-            IssuerNext::Change(payload) => self.reissue_grant(id, public, payload).await,
+            IssuerNext::Change(payload) => self.reissue_grant(id, &recipient, payload).await,
             IssuerNext::First { policy, sandbox } => {
                 self.issue_grant(
                     id,
-                    public,
+                    &recipient,
                     crate::agents::GrantSlot { version: 1, floor },
                     policy,
                     Vec::new(),

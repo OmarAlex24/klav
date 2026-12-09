@@ -1,11 +1,11 @@
 //! Version-2 formats of ADR 0057 (spec §17): sizes, labels, the X-Wing
 //! identity and the version-2 HPKE suite and envelopes.
 //!
-//! No client writes a version-2 blob yet: later layers of ADR 0057 wire
-//! these pieces in (sharing in 07, secret requests and Postgres statements
-//! in 08, device linking in 09, the enclave hand-off in 10). What this
-//! module fixes, so the bytes are pinned by vectors before any of them
-//! ship:
+//! Later layers of ADR 0057 wire these pieces in: sharing with agents in
+//! 07 ([`ShareRecipient`], [`SharedKeyOpener`]), secret requests and
+//! Postgres statements in 08, device linking in 09, the enclave hand-off
+//! in 10. What this module fixes, so the bytes are pinned by vectors
+//! before any of them ship:
 //!
 //! - the v2 sizes of every changed kind (spec §17.1);
 //! - [`derive_kem_seed`]: the 32-byte X-Wing seed from an identity's
@@ -46,8 +46,11 @@ use super::identity::{IdentityKeyPair, PublicIdentity};
 use super::keys::KEY_LEN;
 use super::sign::{self, Signature};
 
+mod dual;
 mod envelopes;
 mod suite;
+
+pub use dual::{ShareRecipient, SharedKeyOpener, shared_key_version};
 
 pub use envelopes::{
     open_device_link_payload_v2, open_pg_statement_v2, open_secret_request_v2,

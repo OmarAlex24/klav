@@ -1005,6 +1005,7 @@ Los formatos firmados están en la especificación §13.
 | `POST /v1/agents/{id}/revoke` | la persona | `{ revoked_at, signature }` | `AgentInfo` (estado `revoked`) |
 | `POST /v1/agents/pause` | la persona | `{ state, at, until?, signature }` | `{ pauses: [AgentPause] }` |
 | `POST /v1/agents/{id}/pause` | la persona | `{ state, at, until?, signature }` | `{ pauses: [AgentPause] }` |
+| `PUT /v1/agent/identity-v2` | el agente, firmado (`pending` o `active`) | `{ public_identity_v2, signature }` | `204` |
 
 - **El registro no revela cuentas.** Responde siempre `202` con la misma
   forma, exista o no el correo. Con un correo desconocido no se guarda nada.
@@ -1027,18 +1028,47 @@ Los formatos firmados están en la especificación §13.
     `last_seen_at?` (precisión de un minuto);
   - el `grant?` vigente;
   - `paused?`: `{ scope, since, until? }` si una pausa lo detiene ahora (la
-    suya o la de todos; con las dos, la que dura más).
+    suya o la de todos; con las dos, la que dura más);
+  - `public_identity_v2?` (1250 bytes) y `public_identity_v2_signature?` (64
+    bytes): la identidad v2 del agente y su firma cruzada, cuando el agente
+    ya la publicó (ADR [0057](decisiones/0057-post-quantum-cryptography.md),
+    capa 07). Un servidor anterior no los manda.
+- **Identidad v2 del agente** (ADR 0057 §3.3, capa 07; especificación
+  §17.5). El agente deriva su identidad v2 de sus propias llaves (`kag1_` no
+  cambia) y la publica con su firma cruzada, con su `agent_id` como sujeto,
+  en `PUT /v1/agent/identity-v2`, firmada como cualquier petición del agente
+  (§8.2). Es la única ruta, además de `me`, abierta a un agente `pending`,
+  para que el primer grant ya pueda ir en v2; un agente en pausa también
+  puede llamarla, y uno `denied` o `revoked` recibe `403`. El servidor
+  comprueba lo mismo que con la de la cuenta (§2.3), con la identidad v1
+  guardada del agente: `400` si no decodifica, si la mitad X-Wing no sirve,
+  si la firma no tiene 64 bytes o no verifica con ese sujeto, o con un campo
+  desconocido. Publicar la misma otra vez da `204`; otra distinta, con una
+  ya guardada, es `409`, y nada la borra. No escribe evento: no cambia
+  ningún acceso. El dispositivo de la persona la verifica con la identidad
+  v1 que fijó para el agente (sus palabras, o la del grant que verificó)
+  antes de sellarle nada, y si no verifica no le sella ninguna llave, ni en
+  v2 ni en v1. Publicarla es de un solo sentido para esa llave `kag1_`: los
+  dispositivos actualizados de la persona no le vuelven a sellar llaves en
+  v1, aunque el servidor deje de listarla (especificación §17.10), así que
+  devolver el agente a un binario anterior a la capa 07 pide una llave de
+  agente nueva (registrarlo otra vez).
 - **Grant** (especificación §13.4). El servidor comprueba:
   - la firma con la identidad de la cuenta;
   - que `version` sea la actual + 1 (si no, `409` con `current_version`);
   - que los proyectos existan, sean de bóvedas de las que la cuenta es
-    miembro y traigan una `shared_key` de tipo `0x21`;
+    miembro y traigan una `shared_key` de tipo `0x21`: en v1 (`0x01 ‖ 0x21`,
+    82 bytes) o en v2 (`0x02 ‖ 0x21`, 1170 bytes, ADR 0057 capa 07); otra
+    versión, otro tipo o la longitud de la otra versión dan `400`, y una
+    `shared_key` v2 (también `0x23`) para un agente sin identidad v2
+    guardada, también `400`;
   - que la política nombre bóvedas y proyectos solo por ID (`400` si no);
   - que el payload sea `v: 1`, o `v: 2` con sus reglas (especificación
     §13.4, `400` si no): un grant por elemento lleva `items` y ningún
     proyecto; cada elemento existe, no está en la papelera, está en el
     proyecto y la bóveda que dice, de las que la cuenta es miembro, y trae
-    una `shared_key` de tipo `0x23`; los perfiles y las reglas de `proxy`
+    una `shared_key` de tipo `0x23` (v1, 82 bytes, o v2, 1170 bytes, con las
+    mismas reglas que `0x21`); los perfiles y las reglas de `proxy`
     solo nombran elementos del grant; y con `proxy`, `reveal`, `inject` y
     `fill` siempre en `deny`. Un `v` desconocido da `400`.
 
@@ -1122,10 +1152,18 @@ y no se puede repetir más tarde.
 
 | Método y ruta | Respuesta |
 |---|---|
-| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, hosted_proxy? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15) |
+| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, hosted_proxy?, formats? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15; `formats`: abajo) |
+| `PUT /v1/agent/identity-v2` | `204` (§8.1) |
+
+`formats` (ADR 0057, capa 07) es `{ identity_v2 }`: si el servidor guarda la
+identidad v2 del agente. Un servidor anterior no lo manda, y un agente nunca
+le publica nada; uno actual que dice `false` la recibe del agente en ese
+momento, sin que falle `me` si no puede. Las llaves del grant (`0x21`,
+`0x23`) llegan en v1 o en v2, y el agente las abre según su encabezado.
 
 Un agente pendiente, denegado o revocado solo puede consultar `me`, para
-saber en qué estado está. Una solicitud pendiente que caducó sale como
+saber en qué estado está; uno pendiente también puede publicar su identidad
+v2 (§8.1). Una solicitud pendiente que caducó sale como
 `denied` con `lapsed: true`: nadie la aprobó ni la denegó, y el agente
 puede pedir otra (ADR 0033 E2.2). El campo solo aparece cuando es `true`;
 un servidor anterior no lo manda. El resto de rutas responde `403` si el agente no

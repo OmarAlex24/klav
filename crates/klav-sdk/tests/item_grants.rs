@@ -1046,7 +1046,7 @@ async fn a_revocation_over_a_record_that_does_not_open_is_never_complete() {
         serve_grant(&mut server, id, first).await;
         let path = ana.home().file(klav_client::revoke::REVOCATIONS_FILE);
         if newer {
-            write_record(&ana, r#"{"v":2,"agents":{},"later":true}"#);
+            write_record(&ana, r#"{"v":3,"agents":{},"later":true}"#);
         } else {
             std::fs::write(&path, b"not a sealed record").expect("garbage");
         }

@@ -261,6 +261,11 @@ pub struct AccountInfo {
 /// private keys (ADR 0057 §3.3). The server checks the encoding, the X-Wing
 /// key and the cross-signature against the stored v1 identity; publishing
 /// the same again is a no-op and a different one is `409`.
+///
+/// Also the body of `PUT /v1/agent/identity-v2`
+/// ([`crate::agent::AGENT_IDENTITY_V2_PATH`]), signed by the agent, which
+/// publishes its own v2 identity the same way (ADR 0057 layer 07), with the
+/// agent ID as the subject.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishIdentityV2 {
