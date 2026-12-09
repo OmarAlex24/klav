@@ -36,6 +36,9 @@ struct ItemEditorSheet: View {
     @State private var newVault = false
     /// «Expiry» (ADR 0056): permanent, a quick lifetime or a date.
     @State private var expiry = ExpiryDraft(original: nil)
+    /// A card being typed: what its fields last showed, a title the person
+    /// wrote, the names on their cards (shared with the iPhone's editor).
+    @State private var card = CardEditor()
     @FocusState private var focus: String?
 
     private var editing: Bool { if case .edit = request { return true }; return false }
@@ -49,13 +52,15 @@ struct ItemEditorSheet: View {
     }
 
     private var fields: [FieldSpec] {
-        if let detail { return ItemDraft.editFields(detail) }
-        return editing ? [] : ItemDraft.templateFields(kind)
+        let specs = detail.map(ItemDraft.editFields) ?? (editing ? [] : ItemDraft.templateFields(kind))
+        return isCard ? ItemDraft.cardFields(specs, values: values) : specs
     }
 
     private var isLogin: Bool { detail.map { $0.info.kind == .login } ?? (!editing && kind == .login) }
 
     private var isDatabase: Bool { detail.map { $0.info.kind == .database } ?? (!editing && kind == .database) }
+
+    private var isCard: Bool { detail.map { $0.info.kind == .card } ?? (!editing && kind == .card) }
 
     /// Another item of the project already has this title (klav-client
     /// refuses it too; this says so before saving, in the person's words).
@@ -101,7 +106,7 @@ struct ItemEditorSheet: View {
                         }
                     }
                     labelled("Title") {
-                        TextField("", text: $title, prompt: placeholder("GitHub, Bank, Test server…", font: .ui(14)))
+                        TextField("", text: titleBinding, prompt: placeholder("GitHub, Bank, Test server…", font: .ui(14)))
                             .textFieldStyle(.plain)
                             .focused($focus, equals: "title")
                             .inputBox(focused: focus == "title", font: .ui(14))
@@ -116,6 +121,10 @@ struct ItemEditorSheet: View {
                             if field.name == "url", isDatabase, ItemDraft.canBuildUrl(values, specs: fields) {
                                 Button("Build the URL from the fields below") { buildUrl() }
                                     .buttonStyle(LinkButtonStyle())
+                            }
+                            if isCard {
+                                CardFieldNote(field: field.name, values: values, focused: focus,
+                                              holderNames: card.holderNames ?? [], compact: true) { values["cardholder"] = $0 }
                             }
                         }
                     }
@@ -195,6 +204,8 @@ struct ItemEditorSheet: View {
             .environmentObject(model)
         }
         .task { await prepare() }
+        .task(id: isCard) { if isCard { await loadHolderNames() } }
+        .onChange(of: values) { _, new in cardTyped(new) }
         .onChange(of: projectId) { _, _ in Task { await loadSiblings() } }
         // Hidden again whenever the app goes to the background, like the
         // item's own fields.
@@ -215,6 +226,9 @@ struct ItemEditorSheet: View {
                     values = [:]
                     visible = []
                     autofilled = [:]
+                    // A title the editor suggested goes with the kind.
+                    card.forgetTyped()
+                    if !card.titleTyped { title = "" }
                 } label: {
                     HStack(spacing: 6) {
                         IconView(icon: option.icon, size: 16)
@@ -303,6 +317,31 @@ struct ItemEditorSheet: View {
 
     // MARK: Work
 
+    /// The title as the person types it; once they write one, a new card's
+    /// suggestion leaves it alone.
+    private var titleBinding: Binding<String> {
+        Binding(get: { title }, set: {
+            title = $0
+            card.titleChanged($0)
+        })
+    }
+
+    /// A card's fields as printed (`CardEditor`), and a new card's title
+    /// from its number until the person writes one.
+    private func cardTyped(_ new: [String: String]) {
+        guard isCard else { return }
+        let change = card.typed(new, creating: !editing)
+        if let shown = change.values { values = shown }
+        if let suggested = change.title { title = suggested }
+    }
+
+    /// The names on the person's cards and addresses, read once.
+    private func loadHolderNames() async {
+        guard card.holderNames == nil else { return }
+        card.holderNames = []
+        card.holderNames = (try? await model.run { CardEntry.readHolderNames($0) }) ?? []
+    }
+
     /// A typed value; a database's connection URL fills the empty fields
     /// it has a part for, and stays exactly as pasted.
     private func set(_ name: String, _ value: String) {
@@ -333,6 +372,7 @@ struct ItemEditorSheet: View {
                 let loaded = try await model.run { try $0.item(id: id) }
                 detail = loaded
                 title = loaded.info.title
+                card.titleTyped = true
                 values = ItemDraft.plainValues(loaded)
                 expiry = ExpiryDraft(original: loaded.info.expiresAtMs)
                 await loadSiblings()
@@ -346,6 +386,10 @@ struct ItemEditorSheet: View {
                 if Snapshot.takeGenerator() { generatingFor = "password" }
                 if Snapshot.takeTemporaryPreset(), model.temporaryItemsSupported {
                     expiry.choose(.eightHours, now: ExpiryFormatting.now())
+                }
+                if let card = Snapshot.takeCardSample() {
+                    values = card
+                    visible.insert("number")
                 }
                 #endif
             }
@@ -396,6 +440,10 @@ struct ItemEditorSheet: View {
             problem = tooSoon
             return
         }
+        if let card = ItemDraft.cardProblem(kind: detail?.info.kind ?? kind, values: values) {
+            problem = card
+            return
+        }
         focus = nil
         busy = true
         problem = nil
@@ -436,6 +484,7 @@ struct ItemEditorSheet: View {
     /// Drops whatever the person typed or revealed.
     private func forget() {
         values = [:]
+        card = CardEditor()
         visible = []
         notes = ""
         originalNotes = nil

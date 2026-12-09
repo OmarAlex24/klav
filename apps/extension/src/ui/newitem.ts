@@ -10,7 +10,8 @@
 import { t } from "../shared/i18n";
 import type { MessageKey } from "../shared/i18n";
 import { forgetValues } from "../shared/messages";
-import { DaemonError, type ItemSummary, type NewItem, type ProjectSummary, type Request } from "../shared/protocol";
+import { DaemonError, type ItemSummary, type ItemView, type NewItem, type ProjectSummary, type Request } from "../shared/protocol";
+import { caretAfterDigits, cardCheck, cardDigits, cardLabel, cardTitle, cvvLength, cvvTooLong, detectCard, expiryState, formatCardNumber, formatExpiry, holderNames, storedExpiry } from "./cardentry";
 import { h } from "./dom";
 import { iconButton } from "./kit";
 import { errorText } from "./strings";
@@ -76,24 +77,9 @@ export function siteOrigin(text: string | undefined): string | undefined {
  * on the card: `MM/YY`, `MM/YYYY` or `YYYY-MM`.
  */
 export function expiryValue(text: string | undefined): string | undefined {
-  const trimmed = text?.replace(/\s+/g, "") ?? "";
-  if (trimmed === "") return undefined;
-  let year: number;
-  let month: number;
-  const printed = /^(\d{1,2})[/.-](\d{2}|\d{4})$/.exec(trimmed);
-  const iso = /^(\d{4})-(\d{2})$/.exec(trimmed);
-  if (iso) {
-    year = Number(iso[1]);
-    month = Number(iso[2]);
-  } else if (printed) {
-    month = Number(printed[1]);
-    year = Number(printed[2]);
-    if (year < 100) year += 2000;
-  } else {
-    throw new DraftError("expiry", t("new_expiry_invalid"));
-  }
-  if (month < 1 || month > 12) throw new DraftError("expiry", t("new_expiry_invalid"));
-  return `${String(year)}-${String(month).padStart(2, "0")}`;
+  const stored = storedExpiry(text ?? "");
+  if (stored === undefined) throw new DraftError("expiry", t("new_expiry_invalid"));
+  return stored === "" ? undefined : stored;
 }
 
 /** `vault\0project` from the destination list (the save bar's format) as `NewItem` fields. */
@@ -128,9 +114,9 @@ export function newItemRequest(kind: NewKind, draft: Draft, where?: string): New
       break;
     case "card":
       add("cardholder", draft.cardholder?.trim(), "text", false);
-      add("number", draft.number?.replace(/[\s-]+/g, ""), "concealed", true);
+      add("number", cardDigits(draft.number ?? ""), "concealed", true);
       add("expiry", expiryValue(draft.expiry), "month_year", false);
-      add("cvv", draft.cvv?.trim(), "concealed", true);
+      add("cvv", cardDigits(draft.cvv ?? ""), "concealed", true);
       break;
     case "totp": {
       const key = draft.totp?.trim() ?? "";
@@ -183,6 +169,8 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
   let projects: ProjectSummary[] = [];
   let titleTouched = false;
   let busy = false;
+  /** The names on the person's cards and addresses, read once a card is typed. */
+  let holders: Promise<string[]> | undefined;
   const inputs = new Map<keyof Draft, Input>();
 
   const tabs = h("div", { class: "new-kinds", role: "radiogroup", "aria-label": t("new_kind") });
@@ -238,19 +226,28 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
     title.value = text;
   };
 
+  /** «Mostrar» for a hidden input: it shows or hides what was typed. */
+  const showButton = (label: string): { button: HTMLButtonElement; control: (input: HTMLInputElement) => void } => {
+    const button = h("button", { class: "btn btn-s", type: "button", "aria-label": t("show_field", label) }, t("show"));
+    const control = (input: HTMLInputElement): void => {
+      button.addEventListener("click", () => {
+        const hidden = input.type === "password";
+        input.type = hidden ? "text" : "password";
+        button.textContent = hidden ? t("hide") : t("show");
+        button.setAttribute("aria-label", t(hidden ? "hide_field" : "show_field", label));
+      });
+    };
+    return { button, control };
+  };
+
   const passwordField = (): HTMLElement => {
     const label = t("field_password");
-    const show = h("button", { class: "btn btn-s", type: "button", "aria-label": t("show_field", label) }, t("show"));
+    const show = showButton(label);
     const generate = iconButton("asterisk", t("gen_open"));
     const panel = h("div", { class: "new-gen", hidden: true });
-    const wrap = field("password", label, { type: "password", autocomplete: "new-password" }, { end: [show, generate] });
+    const wrap = field("password", label, { type: "password", autocomplete: "new-password" }, { end: [show.button, generate] });
     const input = inputs.get("password")?.el as HTMLInputElement;
-    show.addEventListener("click", () => {
-      const hidden = input.type === "password";
-      input.type = hidden ? "text" : "password";
-      show.textContent = hidden ? t("hide") : t("show");
-      show.setAttribute("aria-label", t(hidden ? "hide_field" : "show_field", label));
-    });
+    show.control(input);
     if (!deps.generator) generate.hidden = true;
     generate.setAttribute("aria-expanded", "false");
     generate.addEventListener("click", () => {
@@ -305,6 +302,119 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
     return wrap;
   };
 
+  /**
+   * Keeps an input as `format` writes it, with the caret after the same
+   * digits as before. `format` gets what it showed before too (deleting an
+   * expiry's slash). Deleting a space or a slash takes the digit next to
+   * it, as if the separator weren't there: the one before it with
+   * Backspace, the one after it with Delete.
+   */
+  const formatted = (el: HTMLInputElement, format: (text: string, previous: string) => string, then: () => void): void => {
+    let previous = el.value;
+    el.addEventListener("input", (event) => {
+      let text = el.value;
+      let caret = el.selectionStart ?? text.length;
+      const kind = event instanceof InputEvent ? event.inputType : "";
+      const separatorOnly = text.length < previous.length && format(text, previous) === previous;
+      const digitsBefore = cardDigits(text.slice(0, caret)).length;
+      if (separatorOnly && kind === "deleteContentBackward" && digitsBefore > 0) {
+        caret = caretAfterDigits(text, digitsBefore) - 1;
+        text = text.slice(0, caret) + text.slice(caret + 1);
+      } else if (separatorOnly && kind === "deleteContentForward" && digitsBefore < cardDigits(text).length) {
+        const next = caretAfterDigits(text, digitsBefore + 1) - 1;
+        text = text.slice(0, next) + text.slice(next + 1);
+      }
+      const atEnd = caret >= text.length;
+      const before = cardDigits(text.slice(0, caret)).length;
+      const next = format(text, previous);
+      if (next !== el.value) {
+        el.value = next;
+        const at = atEnd ? next.length : caretAfterDigits(next, before);
+        el.setSelectionRange(at, at);
+      }
+      previous = el.value;
+      then();
+    });
+  };
+
+  /** The names already on the person's cards and addresses: plain values, as the popup reads an item it opens. */
+  const loadHolders = async (): Promise<string[]> => {
+    const listed = await deps.daemon<ItemSummary[] | null>({ op: "list", filter: { kinds: ["card", "identity"], trash: false } });
+    const items = (listed ?? []).filter((i) => i.kind === "card" || i.kind === "identity").slice(0, 30);
+    const views = await Promise.all(items.map((i) => deps.daemon<ItemView | null>({ op: "view", query: i.id, reveal: false }).catch(() => null)));
+    return holderNames(views.filter((v): v is ItemView => Array.isArray(v?.fields)));
+  };
+
+  /**
+   * A card: the number spaced as printed with its network and bank (from
+   * its first digits, offline) and the Luhn check, the expiry as MM/YY,
+   * the code's length for the network, the names on the person's cards,
+   * and the title the number suggests until the person writes one.
+   */
+  const cardFields = (): HTMLElement[] => {
+    const names = h("datalist", { id: "new-holders" });
+    const holder = field("cardholder", t("field_cardholder"), { type: "text", autocomplete: "off", list: names.id });
+    holder.append(names);
+    const meta = h("p", { class: "sub new-card-meta", role: "status" });
+    const show = showButton(t("field_number"));
+    const number = field("number", t("field_number"), { type: "password", inputmode: "numeric", autocomplete: "off" }, { end: [show.button], hint: meta });
+    const expiryHint = h("p", { class: "sub new-hint", role: "status" });
+    const expiry = field("expiry", t("field_expiry"), { type: "text", inputmode: "numeric", autocomplete: "off", placeholder: t("new_expiry_placeholder") }, { hint: expiryHint });
+    const cvvHint = h("p", { class: "sub new-hint", role: "status" });
+    const cvv = field("cvv", t("field_cvv"), { type: "password", inputmode: "numeric", autocomplete: "off", placeholder: t("new_cvv_three") }, { hint: cvvHint });
+    const numberInput = inputs.get("number")?.el as HTMLInputElement;
+    const expiryInput = inputs.get("expiry")?.el as HTMLInputElement;
+    const cvvInput = inputs.get("cvv")?.el as HTMLInputElement;
+    show.control(numberInput);
+    // The code's length applies as it is typed; a new number never cuts a code already there.
+    const cvvFormat = (text: string): string => cardDigits(text).slice(0, cvvLength(numberInput.value));
+    const paintCvv = (): void => {
+      const long = cvvTooLong(cvvInput.value, numberInput.value);
+      cvvHint.textContent = long ? t("new_cvv_long", long.short) : "";
+    };
+    /** Under the number: its network and bank, and the Luhn check (its failure waits until the number can't grow or the person leaves it). */
+    const paintNumber = (finished: boolean): void => {
+      const typed = numberInput.value;
+      const found = detectCard(typed);
+      const label = cardLabel(found);
+      const check = cardCheck(typed, finished);
+      meta.replaceChildren(
+        ...[
+          label ? h("span", { class: "tag new-card-tag" }, label) : undefined,
+          check === "valid" ? h("span", {}, t("new_card_ok")) : undefined,
+          check === "fails" ? h("span", { class: "notice" }, t("new_card_luhn")) : undefined,
+        ].filter((el): el is HTMLSpanElement => el !== undefined),
+      );
+      cvvInput.placeholder = t(found.network?.cvv === 4 ? "new_cvv_amex" : "new_cvv_three");
+      paintCvv();
+    };
+    formatted(numberInput, (text) => formatCardNumber(text), () => {
+      paintNumber(false);
+      const title = inputs.get("title")?.el;
+      if (title && !titleTouched) title.value = cardTitle(numberInput.value, (last4) => t("new_card_title", last4)) ?? "";
+    });
+    numberInput.addEventListener("blur", () => {
+      paintNumber(true);
+    });
+    formatted(expiryInput, formatExpiry, () => {
+      const state = expiryState(expiryInput.value);
+      expiryHint.className = state === "month" ? "notice new-hint" : "sub new-hint";
+      expiryHint.textContent = state === "month" ? t("new_expiry_month") : state === "expired" ? t("new_expiry_past", expiryInput.value) : "";
+    });
+    formatted(cvvInput, cvvFormat, paintCvv);
+    holders ??= loadHolders().catch(() => []);
+    void holders.then((list) => {
+      names.replaceChildren(
+        ...list.map((name) => {
+          const option = h("option");
+          option.value = name;
+          return option;
+        }),
+      );
+    });
+    return [holder, number, h("div", { class: "new-pair" }, expiry, cvv)];
+  };
+
   const paintFields = (): void => {
     // Values of the kind left behind go: nothing typed stays out of sight.
     const title = value("title") ?? "";
@@ -333,16 +443,7 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
     } else if (kind === "note") {
       rows.push(field("notes", t("note"), {}, { textarea: true }));
     } else if (kind === "card") {
-      rows.push(
-        field("cardholder", t("field_cardholder"), { type: "text", autocomplete: "off" }),
-        field("number", t("field_number"), { type: "password", inputmode: "numeric", autocomplete: "off" }),
-        h(
-          "div",
-          { class: "new-pair" },
-          field("expiry", t("field_expiry"), { type: "text", inputmode: "numeric", placeholder: t("new_expiry_placeholder") }),
-          field("cvv", t("field_cvv"), { type: "password", inputmode: "numeric", autocomplete: "off" }),
-        ),
-      );
+      rows.push(...cardFields());
     } else {
       rows.push(totpField());
     }

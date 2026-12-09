@@ -1588,6 +1588,36 @@
   "new_expiry_invalid": {
     "message": "Write it as it is on the card: MM/YY."
   },
+  "new_card_ok": {
+    "message": "The number looks right."
+  },
+  "new_card_luhn": {
+    "message": "This number doesn’t pass the card check: look for a typo. You can still save it.",
+    "description": "Under a card's number in New item when it fails the Luhn checksum; saving is still allowed"
+  },
+  "new_card_title": {
+    "message": "Card •••• $1",
+    "description": "Suggested title of a new card whose network Klav doesn't know; $1 is its last four digits"
+  },
+  "new_cvv_amex": {
+    "message": "4 digits (front)",
+    "description": "Placeholder of an American Express card's verification code, printed on the front"
+  },
+  "new_cvv_three": {
+    "message": "3 digits",
+    "description": "Placeholder of a card's verification code"
+  },
+  "new_cvv_long": {
+    "message": "$1 codes have 3 digits.",
+    "description": "Under a card's verification code with more digits than its network's (a code typed for an American Express, then a Visa number); $1 is the network"
+  },
+  "new_expiry_month": {
+    "message": "The month goes from 01 to 12."
+  },
+  "new_expiry_past": {
+    "message": "This card expired in $1. You can still save it.",
+    "description": "$1 is the expiry as typed, like 08/24"
+  },
   "new_totp_key": {
     "message": "Setup key or otpauth:// link"
   },

@@ -15,6 +15,7 @@ The vault opens on a search field and a row of tabs by kind: "All", "Logins", "C
 - **"Codes"** lists every item with a one-time code, with the code large. Tap anywhere on a row to copy the code.
 - **Open an item** to see it. Secret values stay hidden until you choose "Show", and hide again when Klav goes to the background. "Previous passwords" lists the passwords an item had before.
 - **"+"** creates an item. "Edit" changes one, and "Move to the trash" asks you to confirm. The app cannot restore it yet; the CLI can with `klav item restore`.
+- **A new card** spaces its number as you type and shows its network and bank, read from its first digits without going online. Klav warns when the number fails the card check or the card has expired, and saves it anyway if you choose. The expiry date is MM/YY, and the card suggests a title like "BBVA Visa •••• 4242" until you write one.
 - **"Generate"**, next to a password in the editor, opens the password generator with the rules of the item's site. "Use this password" puts it in the field.
 - **Temporary items:** "Expiry" in the editor makes an item expire in 1 hour, 8 hours, 24 hours, 7 days or on a date you pick. Its row counts down ("7 h left"), and the item opens on a "Temporary credential" strip with "Extend…" and "Make permanent". When it expires, Klav deletes it for good, never to the trash, and its secrets can't be used even offline. Older Klav apps can't read temporary items, so update your other devices first. "Expiry" shows only when your server supports temporary items.
 

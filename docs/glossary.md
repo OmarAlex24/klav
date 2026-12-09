@@ -84,6 +84,7 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | tipo (de elemento) | kind | code `ItemKind`; UI uses the kind's name |
 | inicio de sesión / login (tipo) | login | UI "Login"; code `ItemKind::Login` |
 | tarjeta | card | UI |
+| red de la tarjeta | card network | UI, item editor: Visa, Mastercard, American Express, Discover, Diners Club, JCB, UnionPay or Carnet, read offline from a card number's first digits with its bank (`assets/card-issuers/card-issuers.json`). The bank is "bank", never "issuer" (that is a sandbox issuer) |
 | identidad (tipo de elemento) | identity | UI. Not the same as the identity key pair below |
 | llave SSH | SSH key | UI |
 | archivo | file | UI; stored as an attachment |
