@@ -9,8 +9,10 @@
 //! guarantee: a command that encrypts a value or transforms it its own way
 //! defeats it (threat T20).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -168,6 +170,98 @@ struct Pattern {
     window: Option<usize>,
 }
 
+/// A fragment of a pattern, by where it is in it. The fragment's text
+/// stays inside the pattern; building the lookup copies no secret bytes.
+#[derive(Clone, Copy)]
+struct FragmentPlace {
+    pattern: usize,
+    start: usize,
+    end: usize,
+}
+
+/// The fragments of one length, keyed by a hash made random for each
+/// [`Redactor`]. The hash only chooses a bucket: a lookup still compares
+/// the candidate with the fragment inside the pattern, so a hash collision
+/// can cost time, never redact a byte that is not a fragment.
+struct FragmentLookup {
+    /// Length of these fragments, in characters.
+    window: usize,
+    /// Shortest byte length of a fragment in `entries`.
+    min_bytes: usize,
+    entries: HashMap<u64, Vec<FragmentPlace>, RandomState>,
+}
+
+fn fragment_at(patterns: &[Pattern], place: FragmentPlace) -> &str {
+    &patterns[place.pattern].text.as_str()[place.start..place.end]
+}
+
+/// Every fragment lookup a redactor needs, built once from `patterns`.
+fn fragment_lookups(patterns: &[Pattern], hasher: &RandomState) -> Vec<FragmentLookup> {
+    let mut sizes: Vec<usize> = patterns.iter().filter_map(|p| p.window).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes
+        .into_iter()
+        .map(|window| {
+            let mut entries: HashMap<u64, Vec<FragmentPlace>, RandomState> =
+                HashMap::with_hasher(hasher.clone());
+            for (pattern_index, pattern) in patterns.iter().enumerate() {
+                if pattern.window != Some(window) {
+                    continue;
+                }
+                // Borrowed from the pattern: no extra copies of the secrets.
+                let bounds = char_bounds(&pattern.text);
+                for w in bounds.windows(window + 1) {
+                    let (start, end) = (w[0], w[window]);
+                    let fragment = &pattern.text.as_str()[start..end];
+                    let places = entries.entry(hasher.hash_one(fragment)).or_default();
+                    let place = FragmentPlace {
+                        pattern: pattern_index,
+                        start,
+                        end,
+                    };
+                    if !places
+                        .iter()
+                        .any(|&seen| fragment_at(patterns, seen) == fragment)
+                    {
+                        places.push(place);
+                    }
+                }
+            }
+            let min_bytes = entries
+                .values()
+                .flatten()
+                .map(|place| place.end - place.start)
+                .min()
+                .unwrap_or(usize::MAX);
+            FragmentLookup {
+                window,
+                min_bytes,
+                entries,
+            }
+        })
+        .filter(|lookup| !lookup.entries.is_empty())
+        .collect()
+}
+
+/// Shortest byte length that can match: a whole pattern or a fragment.
+fn shortest_match_len(patterns: &[Pattern], fragments: &[FragmentLookup]) -> usize {
+    let whole = patterns
+        .iter()
+        .map(|p| p.text.len())
+        .min()
+        .unwrap_or(usize::MAX);
+    let fragment = fragments
+        .iter()
+        .map(|lookup| lookup.min_bytes)
+        .min()
+        .unwrap_or(usize::MAX);
+    match whole.min(fragment) {
+        usize::MAX => 0,
+        len => len,
+    }
+}
+
 /// Replaces known secret values in text: verbatim, in the encodings a
 /// command commonly prints by accident (base64 at any offset, hex,
 /// percent-encoding, JSON escaping) and in pieces of at least
@@ -183,6 +277,9 @@ pub struct Redactor {
     /// Whether long fragments are replaced too ([`Self::new`]) or only
     /// counted ([`Self::whole_values`]).
     pieces: bool,
+    fragment_hasher: RandomState,
+    fragments: Vec<FragmentLookup>,
+    min_match_len: usize,
 }
 
 impl Redactor {
@@ -216,9 +313,15 @@ impl Redactor {
                 }
             }
         }
+        let fragment_hasher = RandomState::new();
+        let fragments = fragment_lookups(&patterns, &fragment_hasher);
+        let min_match_len = shortest_match_len(&patterns, &fragments);
         Self {
             patterns,
             pieces: true,
+            fragment_hasher,
+            fragments,
+            min_match_len,
         }
     }
 
@@ -242,10 +345,11 @@ impl Redactor {
     /// so the output never shows part of a secret next to a marker.
     ///
     /// Cost: `O(n · m)` for whole matches of short secrets (whose encodings
-    /// are a few dozen characters), `O(n)` per pattern otherwise, and
-    /// `O(n · w)` per fragment length `w` (at most 24): every `w`-character
-    /// window of the output is hashed once and looked up in a set of the
-    /// patterns' windows. Never quadratic in the output or in a secret.
+    /// are a few dozen characters), `O(n)` per pattern otherwise, and one
+    /// hash lookup for every `w`-character window of the output. The sets
+    /// of the patterns' windows are built once in [`Self::new`], never per
+    /// UTF-8 run, and a run shorter than any possible match is skipped in
+    /// O(1). Never quadratic in the output or in a secret.
     pub fn apply(&self, text: &str) -> (String, usize) {
         let ranges = self.merged_ranges(text);
         if ranges.is_empty() {
@@ -292,6 +396,10 @@ impl Redactor {
         let mut offset = 0;
         for chunk in bytes.utf8_chunks() {
             let valid = chunk.valid();
+            if valid.len() < self.min_match_len {
+                offset += valid.len() + chunk.invalid().len();
+                continue;
+            }
             let (r, p) = self.scan(valid);
             ranges.extend(r.into_iter().map(|(s, e)| (offset + s, offset + e)));
             partial.extend(p.into_iter().map(|(s, e)| (offset + s, offset + e)));
@@ -332,6 +440,9 @@ impl Redactor {
     /// and merged. The fragments are looked up in both modes, so the cost
     /// does not depend on what matched.
     fn scan(&self, text: &str) -> (Ranges, Ranges) {
+        if self.patterns.is_empty() || text.len() < self.min_match_len {
+            return (Vec::new(), Vec::new());
+        }
         let mut ranges = self.whole_ranges(text);
         let fragments = self.fragments(text);
         if self.pieces {
@@ -351,6 +462,9 @@ impl Redactor {
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for pattern in &self.patterns {
             let p = pattern.text.as_str();
+            if p.len() > text.len() {
+                continue;
+            }
             // With pieces replaced too, the overlapping occurrences of a
             // long pattern are covered by its fragments; without them each
             // occurrence is found (only a periodic value overlaps itself).
@@ -376,29 +490,25 @@ impl Redactor {
     /// substring) of a pattern. Their union is every maximal run that a
     /// pattern shares with `text` and that is at least `window` long.
     fn fragments(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut sizes: Vec<usize> = self.patterns.iter().filter_map(|p| p.window).collect();
-        sizes.sort_unstable();
-        sizes.dedup();
-        if sizes.is_empty() {
+        if self.fragments.is_empty() {
             return Vec::new();
         }
         let bounds = char_bounds(text);
+        let chars = bounds.len() - 1;
         let mut ranges = Vec::new();
-        for size in sizes {
-            // Borrowed from the patterns: no extra copies of the secrets.
-            let mut windows: HashSet<&str> = HashSet::new();
-            for pattern in self.patterns.iter().filter(|p| p.window == Some(size)) {
-                let b = char_bounds(&pattern.text);
-                for w in b.windows(size + 1) {
-                    windows.insert(&pattern.text[w[0]..w[size]]);
-                }
-            }
-            if windows.is_empty() {
+        for lookup in &self.fragments {
+            if text.len() < lookup.min_bytes || chars < lookup.window {
                 continue;
             }
-            for w in bounds.windows(size + 1) {
-                if windows.contains(&text[w[0]..w[size]]) {
-                    ranges.push((w[0], w[size]));
+            for w in bounds.windows(lookup.window + 1) {
+                let candidate = &text[w[0]..w[lookup.window]];
+                let hash = self.fragment_hasher.hash_one(candidate);
+                if lookup.entries.get(&hash).is_some_and(|places| {
+                    places
+                        .iter()
+                        .any(|&place| fragment_at(&self.patterns, place) == candidate)
+                }) {
+                    ranges.push((w[0], w[lookup.window]));
                 }
             }
         }
@@ -1120,6 +1230,8 @@ mod tests {
         assert!(cut.ends_with("[output truncated by klav]"));
     }
 
+    use std::time::{Duration, Instant};
+
     use data_encoding::{BASE64, BASE64URL_NOPAD};
 
     /// A synthetic secret with characters that every encoding treats
@@ -1311,6 +1423,154 @@ mod tests {
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// `len` deterministic high-entropy bytes (xorshift64, fixed seed).
+    fn deterministic_bytes(len: usize) -> Vec<u8> {
+        let mut state = 0x9e3779b97f4a7c15u64;
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            out.extend_from_slice(&state.to_le_bytes());
+        }
+        out.truncate(len);
+        out
+    }
+
+    fn assert_not_leaked(out: &[u8], forms: &[&[u8]]) {
+        for form in forms {
+            assert!(!contains(out, form), "a whole secret or encoding leaked");
+            assert!(
+                !contains(out, &form[..MIN_FRAGMENT_CHARS]),
+                "a {}-byte fragment of a secret or encoding leaked",
+                MIN_FRAGMENT_CHARS
+            );
+        }
+    }
+
+    #[test]
+    fn binary_and_broken_utf8_scans_are_fast() {
+        let redactor = Redactor::new(["sk_live_binary_probe_0123456789abcdef"]);
+        let len = 8 * 1024 * 1024;
+        let binary = deterministic_bytes(len);
+        let mut broken = Vec::with_capacity(len);
+        while broken.len() < len {
+            broken.extend_from_slice(b"abcdefghijkl");
+            broken.push(0xff);
+        }
+        broken.truncate(len);
+        for (name, body) in [("binary", binary), ("broken UTF-8", broken)] {
+            let started = Instant::now();
+            let (out, replaced, partial) = redactor.scan_bytes(&body);
+            let elapsed = started.elapsed();
+            assert_eq!(out, body, "{name} output changed without a secret");
+            assert_eq!((replaced, partial), (0, 0), "{name}");
+            assert!(
+                elapsed < Duration::from_secs(10),
+                "{name} scan took {elapsed:?}: not the bounded linear scan required for binary bodies"
+            );
+        }
+    }
+
+    #[test]
+    fn stream_redaction_matrix_covers_binary_at_every_boundary() {
+        let secret = "sk_live_matrix_0123456789abcdef";
+        let b64 = BASE64.encode(secret.as_bytes()).into_bytes();
+        let hex = data_encoding::HEXLOWER
+            .encode(secret.as_bytes())
+            .into_bytes();
+        let random = deterministic_bytes(1024);
+        let mut body = Vec::new();
+        body.extend_from_slice(&random[..211]);
+        body.extend_from_slice(secret.as_bytes());
+        body.extend_from_slice(&random[211..431]);
+        body.extend_from_slice(&b64);
+        body.extend_from_slice(&random[431..773]);
+        body.extend_from_slice(&hex);
+        body.extend_from_slice(&random[773..]);
+        let forms: [&[u8]; 3] = [secret.as_bytes(), &b64, &hex];
+        let (whole, _) = Redactor::new([secret]).apply_bytes(&body);
+        assert_not_leaked(&whole, &forms);
+
+        // Every possible two-chunk split of this compact matrix.
+        for cut in 0..=body.len() {
+            let out = streamed(Redactor::new([secret]), &body, &[cut]);
+            assert_eq!(out, whole, "two chunks split at byte {cut}");
+            assert_not_leaked(&out, &forms);
+        }
+        // Small, odd, medium and response-sized slices. The first 16 KiB
+        // boundary is inside the verbatim secret, and the dense small-slice
+        // boundaries cross every encoded form.
+        let mut long_body = deterministic_bytes(16 * 1024 - secret.len() / 2);
+        long_body.extend_from_slice(secret.as_bytes());
+        long_body.extend_from_slice(&deterministic_bytes(73));
+        long_body.extend_from_slice(&b64);
+        long_body.extend_from_slice(&deterministic_bytes(91));
+        long_body.extend_from_slice(&hex);
+        long_body.extend_from_slice(&deterministic_bytes(512));
+        let (long_whole, _) = Redactor::new([secret]).apply_bytes(&long_body);
+        for width in [1usize, 7, 64, 16 * 1024] {
+            let cuts: Vec<usize> = (width..long_body.len()).step_by(width).collect();
+            let out = streamed(Redactor::new([secret]), &long_body, &cuts);
+            assert_eq!(out, long_whole, "{width}-byte slices");
+            assert_not_leaked(&out, &forms);
+        }
+    }
+
+    #[test]
+    fn binary_edges_empty_chunks_minimum_length_and_overlaps_redact() {
+        let minimum = "secret-12345";
+        assert_eq!(minimum.chars().count(), MIN_FRAGMENT_CHARS);
+        assert_eq!(
+            Redactor::new([minimum]).apply(minimum),
+            (REDACTED.to_owned(), 1)
+        );
+
+        let secret = "sk_live_edge_0123456789";
+        let redactor = Redactor::new([secret]);
+        for body in [
+            [vec![0xff], secret.as_bytes().to_vec()].concat(),
+            [secret.as_bytes().to_vec(), vec![0xff]].concat(),
+            [vec![0xff, 0xfe], secret.as_bytes().to_vec(), vec![0xff]].concat(),
+        ] {
+            let (out, replaced, partial) = redactor.scan_bytes(&body);
+            assert_eq!((replaced, partial), (1, 0));
+            assert!(!contains(&out, secret.as_bytes()));
+            assert!(contains(&out, REDACTED.as_bytes()));
+            assert_eq!(
+                out.iter().filter(|&&b| b >= 0x80).collect::<Vec<_>>(),
+                body.iter().filter(|&&b| b >= 0x80).collect::<Vec<_>>(),
+                "invalid UTF-8 bytes must pass through unchanged"
+            );
+        }
+
+        let mut stream = StreamRedactor::new(Redactor::new([secret]));
+        let mut out = Vec::new();
+        out.extend(stream.push(b"").unwrap());
+        out.extend(stream.push(&[0xff]).unwrap());
+        out.extend(stream.push(&secret.as_bytes()[..1]).unwrap());
+        out.extend(stream.push(b"").unwrap());
+        out.extend(stream.push(&secret.as_bytes()[1..7]).unwrap());
+        out.extend(stream.push(&secret.as_bytes()[7..]).unwrap());
+        out.extend(stream.push(&[0xff]).unwrap());
+        out.extend(stream.finish());
+        let mut expected = vec![0xff];
+        expected.extend_from_slice(REDACTED.as_bytes());
+        expected.push(0xff);
+        assert_eq!(out, expected);
+
+        let first = "MARKER-overlap-one-1";
+        let second = "overlap-one-1-and-two";
+        let mut body = vec![0xff];
+        body.extend_from_slice(b"MARKER-overlap-one-1-and-two");
+        body.push(0xfe);
+        let mut expected = vec![0xff];
+        expected.extend_from_slice(REDACTED.as_bytes());
+        expected.push(0xfe);
+        let (out, replaced, _) = Redactor::new([first, second]).scan_bytes(&body);
+        assert_eq!((out, replaced), (expected, 1));
     }
 
     #[test]
