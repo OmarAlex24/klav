@@ -322,28 +322,54 @@ describe("the view", () => {
   });
 
   it("keeps the caret after the same digits, and deleting a space takes the digit before it", () => {
+    // Every number keeps Stripe's test BIN (424242): the edits are past it.
     const h = mount({}, "card");
     const number = input(h.root, "number") as HTMLInputElement;
-    type(h.root, "number", "4242924242424242");
-    expect(number.value).toBe("4242 9242 4242 4242");
-    // Backspace right after the first space: the browser drops the space.
-    number.value = "42429242 4242 4242";
-    number.setSelectionRange(4, 4);
+    type(h.root, "number", "4242424242424242");
+    expect(number.value).toBe("4242 4242 4242 4242");
+    // Backspace right after the second space: the browser drops the space.
+    number.value = "4242 42424242 4242";
+    number.setSelectionRange(9, 9);
     number.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward" }));
-    expect(number.value).toBe("4249 2424 2424 242");
-    expect(number.selectionStart).toBe(3);
+    expect(number.value).toBe("4242 4244 2424 242");
+    expect(number.selectionStart).toBe(8);
     // A digit typed in the middle keeps the caret after it.
-    number.value = "42419 2424 2424 242";
-    number.setSelectionRange(4, 4);
-    number.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "1" }));
-    expect(number.value).toBe("4241 9242 4242 4242");
-    expect(number.selectionStart).toBe(4);
+    number.value = "4242 42424 2424 242";
+    number.setSelectionRange(9, 9);
+    number.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "2" }));
+    expect(number.value).toBe("4242 4242 4242 4242");
+    expect(number.selectionStart).toBe(9);
     // Delete right before a space: the digit after it goes.
-    number.value = "42419242 4242 4242";
-    number.setSelectionRange(4, 4);
+    number.value = "4242 42424242 4242";
+    number.setSelectionRange(9, 9);
     number.dispatchEvent(new InputEvent("input", { inputType: "deleteContentForward" }));
-    expect(number.value).toBe("4241 2424 2424 242");
-    expect(number.selectionStart).toBe(4);
+    expect(number.value).toBe("4242 4242 2424 242");
+    expect(number.selectionStart).toBe(9);
+  });
+
+  it("edits the expiry's month in place: deleting its second digit never pads it", () => {
+    const h = mount({}, "card");
+    const expiry = input(h.root, "expiry") as HTMLInputElement;
+    type(h.root, "expiry", "1228");
+    expect(expiry.value).toBe("12/28");
+    // Backspace with the caret after the 2.
+    expiry.value = "1/28";
+    expiry.setSelectionRange(1, 1);
+    expiry.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward" }));
+    expect(expiry.value).toBe("1/28");
+    expect(expiry.selectionStart).toBe(1);
+    // A 1 typed there: November, not January of 2012.
+    expiry.value = "11/28";
+    expiry.setSelectionRange(2, 2);
+    expiry.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "1" }));
+    expect(expiry.value).toBe("11/28");
+    expect(expiry.selectionStart).toBe(2);
+    // Typed from empty, a month of one digit is still padded.
+    for (const [keys, shown] of [[["1", "1/"], "01/"], [["4", "04//", "04/2", "04/28"], "04/28"]] as const) {
+      type(h.root, "expiry", "");
+      for (const text of keys) type(h.root, "expiry", text);
+      expect(expiry.value, keys.join(" ")).toBe(shown);
+    }
   });
 
   it("puts the expiry's slash in and takes it out, and says a month that doesn't exist", () => {

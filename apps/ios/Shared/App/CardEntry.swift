@@ -207,22 +207,23 @@ enum CardEntry {
 
     // MARK: The expiry
 
-    /// A month and a year as people write them: `MM/YY`, `MM/YYYY`, `M/YY`
-    /// or klav-core's `YYYY-MM`. One separator, never two in a row.
+    /// A month and a year as people write them: `MM/YY`, `MM/YYYY` (a year
+    /// of 2000–2099, as cards print it), `M/YY` or klav-core's `YYYY-MM`
+    /// (any four-digit year, as an expiry stored by an import). One
+    /// separator, never two in a row.
     static func parseExpiry(_ text: String) -> (year: Int, month: Int)? {
         let trimmed = text.filter { !$0.isWhitespace }
         let parts = trimmed.split(omittingEmptySubsequences: false, whereSeparator: { "/.-".contains($0) })
             .map(String.init)
         guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && digits($0) == $0 }) else { return nil }
         let month: Int
-        var year: Int
+        let year: Int
         if parts[0].count == 4, parts[1].count == 2 {
             year = Int(parts[0]) ?? 0
             month = Int(parts[1]) ?? 0
-        } else if parts[0].count <= 2, parts[1].count == 2 || parts[1].count == 4 {
+        } else if parts[0].count <= 2, parts[1].count == 2 || (parts[1].count == 4 && parts[1].hasPrefix("20")) {
             month = Int(parts[0]) ?? 0
-            year = Int(parts[1]) ?? 0
-            if year < 100 { year += 2000 }
+            year = 2000 + (Int(parts[1]) ?? 0) % 100
         } else {
             return nil
         }
@@ -242,8 +243,11 @@ enum CardEntry {
     /// a four-digit year as its last two (`12/2028` → `12/28`). A year typed
     /// first shows as typed (`2028-1`) until its month is complete, then as
     /// `MM/YY`. `previous` is what the field showed before the keystroke:
-    /// deleting the slash takes the month's last digit with it. A pasted
-    /// `12/2028` or `2028-12` becomes `12/28`.
+    /// deleting the slash takes the month's last digit with it, and a month
+    /// of one digit before the slash is padded when the text grows (`1/` →
+    /// `01/`) and kept as it is otherwise, so deleting the 2 of `12/28` in
+    /// place leaves `1/28` and the next 1 makes `11/28`. A pasted `12/2028`
+    /// or `2028-12` becomes `12/28`.
     static func formatExpiry(_ text: String, previous: String = "") -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.contains(where: { "/.-".contains($0) }), digits(trimmed).count > 4,
@@ -251,12 +255,17 @@ enum CardEntry {
             return shown(parsed)
         }
         var typed = digits(text)
+        let oneDigitMonth = trimmed.first.map { $0.isASCII && $0.isNumber && $0 != "0" } == true
+            && trimmed.dropFirst().first.map({ "/.-".contains($0) }) == true
         if previous.hasSuffix("/"), text == String(previous.dropLast()) {
             typed = String(typed.dropLast())
-        } else if let first = trimmed.first, first.isASCII, first.isNumber, first != "0",
-                  trimmed.dropFirst().first.map({ "/.-".contains($0) }) == true {
-            // «1/28»: January.
+        } else if oneDigitMonth, text.utf16.count > previous.utf16.count {
+            // «1/28»: January. Lengths in UTF-16, as the extension's.
             typed = "0" + typed
+        } else if oneDigitMonth {
+            // Shorter, or the same: deleting the 2 of `12/28` leaves `1/28`
+            // for the month's next digit.
+            return "\(typed.prefix(1))/\(shortYear(typed.dropFirst()))"
         }
         // A year first: no slash yet, or one typed after the year (`2028/`).
         if typed.hasPrefix("20"), !trimmed.contains("/") || isYearFirst(previous) {
@@ -272,10 +281,14 @@ enum CardEntry {
             typed = "0" + typed
         }
         guard typed.count >= 2 else { return typed }
-        var year = typed.dropFirst(2)
-        year = year.prefix(year.hasPrefix("20") ? 4 : 2)
-        if year.count == 4 { year = year.suffix(2) }
-        return "\(typed.prefix(2))/\(year)"
+        return "\(typed.prefix(2))/\(shortYear(typed.dropFirst(2)))"
+    }
+
+    /// The year after the month: two digits, or four while they start with
+    /// 20 (`12/202`), shown as their last two once complete.
+    private static func shortYear(_ rest: Substring) -> Substring {
+        let year = rest.prefix(rest.hasPrefix("20") ? 4 : 2)
+        return year.count == 4 ? year.suffix(2) : year
     }
 
     private static func shown(_ parsed: (year: Int, month: Int)) -> String {

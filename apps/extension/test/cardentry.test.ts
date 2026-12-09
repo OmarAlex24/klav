@@ -216,6 +216,22 @@ describe("the expiry", () => {
     expect(storedExpiry("2028-1")).toBeUndefined();
   });
 
+  it("pads a month of one digit only as the field grows, so it can be edited in place", () => {
+    // `12/28` with the caret after the 2: Backspace leaves `1/28`, and a 1 there makes `11/28`, never `01/28` and then `01/12`.
+    expect(formatExpiry("1/28", "12/28")).toBe("1/28");
+    expect(formatExpiry("1/28", "11/28")).toBe("1/28");
+    expect(formatExpiry("1/28", "1/28")).toBe("1/28");
+    expect(formatExpiry("11/28", "1/28")).toBe("11/28");
+    expect(formatExpiry("1/2", "1/28")).toBe("1/2");
+    expect(formatExpiry("1/", "1/2")).toBe("1/");
+    expect(storedExpiry("1/28")).toBe("2028-01");
+    // Growing still pads it: typed key by key, or pasted.
+    expect(typedExpiry("1/")).toBe("01/");
+    expect(typedExpiry("4/28")).toBe("04/28");
+    expect(typedExpiry("1/28")).toBe("01/28");
+    expect(formatExpiry("1/28")).toBe("01/28");
+  });
+
   it("is kept as YYYY-MM and read from what people write", () => {
     expect(storedExpiry("12/28")).toBe("2028-12");
     expect(storedExpiry("7/29")).toBe("2029-07");
@@ -228,6 +244,12 @@ describe("the expiry", () => {
     expect(storedExpiry("/12/28")).toBeUndefined();
     expect(storedExpiry("12/28/")).toBeUndefined();
     expect(parseExpiry("00/28")).toBeUndefined();
+    // A four-digit year as cards print it is 2000–2099; klav-core's own form keeps any, in four digits as the apps do.
+    expect(storedExpiry("01/0206")).toBeUndefined();
+    expect(storedExpiry("12/1999")).toBeUndefined();
+    expect(storedExpiry("01/2099")).toBe("2099-01");
+    expect(storedExpiry("0206-01")).toBe("0206-01");
+    expect(storedExpiry("1999-12")).toBe("1999-12");
   });
 
   it("says a month that doesn't exist, and a card that expired", () => {

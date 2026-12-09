@@ -198,6 +198,34 @@ final class CardEntryTests: XCTestCase {
         XCTAssertNil(CardEntry.storedExpiry("2028-1"))
     }
 
+    /// `12/28` with the caret after the 2: Backspace leaves `1/28`, and a 1
+    /// there makes `11/28`, never `01/28` and then `01/12`. Growing still
+    /// pads a month of one digit, typed key by key or pasted.
+    func testAMonthOfOneDigitIsPaddedOnlyAsTheFieldGrows() {
+        XCTAssertEqual(CardEntry.formatExpiry("1/28", previous: "12/28"), "1/28")
+        XCTAssertEqual(CardEntry.formatExpiry("1/28", previous: "11/28"), "1/28")
+        XCTAssertEqual(CardEntry.formatExpiry("1/28", previous: "1/28"), "1/28")
+        XCTAssertEqual(CardEntry.formatExpiry("11/28", previous: "1/28"), "11/28")
+        XCTAssertEqual(CardEntry.formatExpiry("1/2", previous: "1/28"), "1/2")
+        XCTAssertEqual(CardEntry.formatExpiry("1/", previous: "1/2"), "1/")
+        XCTAssertEqual(CardEntry.storedExpiry("1/28"), "2028-01")
+        // Through the editor's loop, as SwiftUI writes the text back.
+        var editor = CardEditor()
+        var values: [String: String] = [:]
+        keys("1228", into: "expiry", editor: &editor, values: &values)
+        XCTAssertEqual(values["expiry"], "12/28")
+        values["expiry"] = "1/28"
+        settle(editor: &editor, values: &values)
+        XCTAssertEqual(values["expiry"], "1/28")
+        values["expiry"] = "11/28"
+        settle(editor: &editor, values: &values)
+        XCTAssertEqual(values["expiry"], "11/28")
+        XCTAssertEqual(typedExpiry("1/"), "01/")
+        XCTAssertEqual(typedExpiry("4/28"), "04/28")
+        XCTAssertEqual(typedExpiry("1/28"), "01/28")
+        XCTAssertEqual(CardEntry.formatExpiry("1/28"), "01/28")
+    }
+
     func testTheExpiryIsKeptAsYearAndMonth() {
         XCTAssertEqual(CardEntry.storedExpiry("12/28"), "2028-12")
         XCTAssertEqual(CardEntry.storedExpiry("7/29"), "2029-07")
@@ -210,6 +238,13 @@ final class CardEntryTests: XCTestCase {
         XCTAssertNil(CardEntry.storedExpiry("/12/28"))
         XCTAssertNil(CardEntry.storedExpiry("12/28/"))
         XCTAssertNil(CardEntry.parseExpiry("00/28"))
+        // A four-digit year as cards print it is 2000–2099; klav-core's own
+        // form keeps any, in four digits as the extension does.
+        XCTAssertNil(CardEntry.storedExpiry("01/0206"))
+        XCTAssertNil(CardEntry.storedExpiry("12/1999"))
+        XCTAssertEqual(CardEntry.storedExpiry("01/2099"), "2099-01")
+        XCTAssertEqual(CardEntry.storedExpiry("0206-01"), "0206-01")
+        XCTAssertEqual(CardEntry.storedExpiry("1999-12"), "1999-12")
         XCTAssertEqual(CardEntry.shownExpiry("2029-08"), "08/29")
         XCTAssertEqual(CardEntry.shownExpiry(""), "")
     }

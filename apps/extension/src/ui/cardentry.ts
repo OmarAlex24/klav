@@ -177,11 +177,16 @@ export function cardTitle(number: string, unknown: (last4: string) => string, fr
   return [found.bank, found.network.short, `•••• ${last}`].filter(Boolean).join(" ");
 }
 
-/** A month and a year as people write them: `MM/YY`, `MM/YYYY`, `M/YY` or klav-core's `YYYY-MM`. One separator, never two in a row. */
+/**
+ * A month and a year as people write them: `MM/YY`, `MM/YYYY` (a year of
+ * 2000–2099, as cards print it), `M/YY` or klav-core's `YYYY-MM` (any
+ * four-digit year, as an expiry stored by an import). One separator, never
+ * two in a row.
+ */
 export function parseExpiry(text: string): { year: number; month: number } | undefined {
   const trimmed = text.replace(/\s+/g, "");
   const iso = /^(\d{4})[-/.](\d{2})$/.exec(trimmed);
-  const printed = /^(\d{1,2})[-/.](\d{2}|\d{4})$/.exec(trimmed);
+  const printed = /^(\d{1,2})[-/.](\d{2}|20\d{2})$/.exec(trimmed);
   let year: number;
   let month: number;
   if (iso) {
@@ -189,8 +194,7 @@ export function parseExpiry(text: string): { year: number; month: number } | und
     month = Number(iso[2]);
   } else if (printed) {
     month = Number(printed[1]);
-    year = Number(printed[2]);
-    if (year < 100) year += 2000;
+    year = 2000 + (Number(printed[2]) % 100);
   } else {
     return undefined;
   }
@@ -212,8 +216,11 @@ export function isYearFirst(text: string): boolean {
  * four-digit year as its last two (`12/2028` → `12/28`). A year typed first
  * shows as typed (`2028-1`) until its month is complete, then as `MM/YY`.
  * `previous` is what the field showed before the keystroke: deleting the
- * slash takes the month's last digit with it. A pasted `12/2028` or
- * `2028-12` becomes `12/28`.
+ * slash takes the month's last digit with it, and a month of one digit
+ * before the slash is padded when the text grows (`1/` → `01/`) and kept
+ * as it is otherwise, so deleting the 2 of `12/28` in place leaves `1/28`
+ * and the next 1 makes `11/28`. A pasted `12/2028` or `2028-12` becomes
+ * `12/28`.
  */
 export function formatExpiry(text: string, previous = ""): string {
   const trimmed = text.trim();
@@ -222,8 +229,11 @@ export function formatExpiry(text: string, previous = ""): string {
     if (parsed) return shown(parsed);
   }
   let digits = cardDigits(text);
+  const oneDigitMonth = /^[1-9][/.-]/.test(trimmed);
   if (previous.endsWith("/") && text === previous.slice(0, -1)) digits = digits.slice(0, -1);
-  else if (/^[1-9][/.-]/.test(trimmed)) digits = `0${digits}`; // «1/28»: January
+  else if (oneDigitMonth && text.length > previous.length) digits = `0${digits}`; // «1/28»: January
+  // Shorter, or the same: deleting the 2 of `12/28` leaves `1/28` for the month's next digit.
+  else if (oneDigitMonth) return `${digits.slice(0, 1)}/${shortYear(digits.slice(1))}`;
   // A year first: no slash yet, or one typed after the year (`2028/`).
   if (digits.startsWith("20") && (!trimmed.includes("/") || isYearFirst(previous))) {
     const year = digits.slice(0, 6);
@@ -235,17 +245,20 @@ export function formatExpiry(text: string, previous = ""): string {
   const first = Number(digits[0] ?? "0");
   if ((first >= 3 && digits.length === 1) || (first === 2 && digits.length === 2 && !trimmed.includes("/"))) digits = `0${digits}`;
   if (digits.length < 2) return digits;
-  let year = digits.slice(2);
-  year = year.slice(0, year.startsWith("20") ? 4 : 2);
-  if (year.length === 4) year = year.slice(2);
-  return `${digits.slice(0, 2)}/${year}`;
+  return `${digits.slice(0, 2)}/${shortYear(digits.slice(2))}`;
+}
+
+/** The year after the month: two digits, or four while they start with 20 (`12/202`), shown as their last two once complete. */
+function shortYear(rest: string): string {
+  const year = rest.slice(0, rest.startsWith("20") ? 4 : 2);
+  return year.length === 4 ? year.slice(2) : year;
 }
 
 /** `12/28` → `2028-12`, as klav-core keeps it; empty stays empty, and undefined when it isn't a month and a year. */
 export function storedExpiry(text: string): string | undefined {
   if (text.trim() === "") return "";
   const parsed = parseExpiry(text);
-  return parsed ? `${String(parsed.year)}-${two(parsed.month)}` : undefined;
+  return parsed ? `${String(parsed.year).padStart(4, "0")}-${two(parsed.month)}` : undefined;
 }
 
 /**
