@@ -2020,7 +2020,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "* permite todas las herramientas, incluso las que el servidor añada después, salvo las que abarquen «Denegadas» o «Te preguntan»."
+            "value": "* permite todas las herramientas, incluso las que el servidor añada después, salvo las que coincidan con «Denegadas» o «Te preguntan»."
           }
         }
       }
