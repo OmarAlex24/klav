@@ -281,13 +281,11 @@ extension MacModel {
                             projectsUnknown: true)
     }
 
-    /// The agents, and what is left of their revocations. The second never
-    /// fails the first: without it, the pages only say less (a `klavd` that
-    /// could not answer, or an older one).
+    /// The agents, and what is left of their revocations, read now for an
+    /// agent's page (`AgentsRead.read`, as Agents' list reads them).
     func agentsAndRevocations() async throws -> ([DevAgentInfo], [RevocationInfo]) {
-        let agents = try await run { try $0.devAgents() }
-        let listed = (try? await run { try $0.agentRevocations() }) ?? []
-        return (agents, listed)
+        let read = try await run { try AgentsRead.read($0) }
+        return (read.agents, read.revocations)
     }
 
     /// Whether the page finishes by itself a key change `klavd` ended in

@@ -33,12 +33,15 @@ struct AgentsHubPane: View {
 struct AgentsPane: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
-    @State private var agents: [DevAgentInfo] = []
-    @State private var revocations: [RevocationInfo] = []
     @State private var localIds: Set<String> = []
-    @State private var problem: String?
-    @State private var loaded = false
     @State private var showEnded = false
+
+    // The list lives on the model (docs/macos.md §14): coming back paints
+    // the last one at once, and a stale one is read again underneath.
+    private var agents: [DevAgentInfo] { model.agentsCache.value?.agents ?? [] }
+    private var revocations: [RevocationInfo] { model.agentsCache.value?.revocations ?? [] }
+    private var problem: String? { model.agentsCache.problem }
+    private var loaded: Bool { model.agentsCache.settledOnce }
 
     var body: some View {
         Group {
@@ -80,7 +83,7 @@ struct AgentsPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task(id: model.generation) { await load() }
+        .task(id: model.paneReadKey(.agents)) { await load() }
     }
 
     private func detail(_ board: AgentsBoard) -> String {
@@ -175,21 +178,13 @@ struct AgentsPane: View {
         if installer.system.refusal(for: installer.paths) == nil {
             localIds = LocalAgents.ids(in: installer.paths.klavHome)
         }
-        do {
-            (agents, revocations) = try await model.agentsAndRevocations()
-            problem = nil
-        } catch KlavError.Locked {
-            model.refresh()
-        } catch {
-            problem = describe(error)
-        }
-        loaded = true
+        await model.loadAgents()
         // «Klav Cloud · attested» needs Klav Cloud's row: read it once if
         // no other pane has (the enclave limits attestations, so never
         // again while there is an answer).
         if model.cloudProxy == nil,
            agents.contains(where: { $0.agent.status == "active" && AgentRowWords.isKlavCloud($0, cloud: nil) }) {
-            await model.loadCloudProxy()
+            await model.loadCredentialProxy(ifMissing: true)
         }
     }
 }

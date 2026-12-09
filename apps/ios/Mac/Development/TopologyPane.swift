@@ -8,12 +8,25 @@ extension MacModel {
                       agents: knownAgents.values.filter { $0.status == "active" && !$0.credentialProxy }.count)
     }
 
-    /// The overview's input from what the model keeps: the panes' reads and
-    /// the map's own (`topologyMcp`, `topologyClients`).
+    /// The overview's input from what the model keeps: the panes' reads,
+    /// the MCP servers' and the clients' among them (docs/macos.md §14).
     var overviewInput: TopologyInput {
-        var input = topologyInput(mcp: topologyMcp, clients: topologyClients)
-        input.settled = topologyMcpRead && (sandboxList != nil || sandboxProblem != nil || sandboxIntegrity != nil)
+        var input = topologyInput(mcp: mcpServersCache.value, clients: topologyClients)
+        input.settled = mcpServersCache.settledOnce
+            && (sandboxList != nil || sandboxProblem != nil || sandboxIntegrity != nil)
         return input
+    }
+
+    /// The agent clients with Klav's MCP entry, from Connect apps' read.
+    var topologyClients: [TopologyClient] {
+        (clientsCache.value?.list.clients ?? []).filter { $0.state == "connected" }
+            .map { TopologyClient(id: $0.id, name: $0.name) }
+    }
+
+    /// What the map keys its reads on: a new generation, or one of its
+    /// reads made stale by a change.
+    var topologyReadKey: String {
+        [paneReadKey(.credentialProxy), paneReadKey(.mcpServers), paneReadKey(.clients)].joined(separator: " ")
     }
 
     /// A click on a node: its section, or the share sheet.
@@ -45,38 +58,19 @@ extension MacModel {
         await readTopology(tools)
     }
 
-    /// The same reads, and the same cadence, as the panes they come from:
-    /// Klav Cloud's attestation once per generation (the enclave limits
-    /// them), the sandboxes' list at most every 30 s.
+    /// The same reads, from the same copies, as the panes they come from
+    /// (docs/macos.md §14): Klav Cloud's attestation once for a while (the
+    /// enclave limits them), the sandboxes' list at most every 30 s. A
+    /// failed read keeps the last answer, so a hiccup doesn't empty a
+    /// column.
     private func readTopology(_ tools: ClientTools) async {
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.loadCloudProxy() }
+            group.addTask { await self.loadCredentialProxy() }
             group.addTask { await self.loadSandboxes(maxAge: 30) }
             group.addTask { await self.loadLocalProxy() }
-            group.addTask { await self.loadTopologyMcp() }
-            group.addTask { await self.loadTopologyClients(tools) }
+            group.addTask { await self.loadMcpServers() }
+            group.addTask { await self.loadClients(tools) }
         }
-    }
-
-    /// Development › MCP servers' list, for the map. A failed read keeps
-    /// the last answer, so a hiccup doesn't empty the last column.
-    func loadTopologyMcp() async {
-        if let info = try? await run({ try $0.mcpServers() }) {
-            topologyMcp = info
-        }
-        if !topologyMcpRead { topologyMcpRead = true }
-    }
-
-    /// The agent clients with Klav's MCP entry, from the bundle's `klav`.
-    /// A failed read keeps the last answer.
-    func loadTopologyClients(_ tools: ClientTools) async {
-        guard tools.available else {
-            if !topologyClients.isEmpty { topologyClients = [] }
-            return
-        }
-        guard let rows = try? await Task.detached(priority: .utility, operation: { try tools.clients() }).value else { return }
-        let clients = rows.filter { $0.state == "connected" }.map { TopologyClient(id: $0.id, name: $0.name) }
-        if clients != topologyClients { topologyClients = clients }
     }
 }
 
@@ -107,7 +101,7 @@ struct TopologyPane: View {
         }
         // The reads live in the model: leaving the map and coming back
         // draws what they last answered, and refreshes it underneath.
-        .task(id: model.generation) { await load() }
+        .task(id: model.topologyReadKey) { await load() }
     }
 
     private func load() async {

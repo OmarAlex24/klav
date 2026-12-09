@@ -275,11 +275,11 @@ struct AgentPage: View {
         }
         guard await readAgent(labels: true) else { return }
         if agent?.role == .sandboxIssuer {
-            await model.loadCloudProxy()
-        } else if agent?.role == .standard, agent?.agent.status == "active", model.credentialProxy == nil {
+            await model.loadCredentialProxy()
+        } else if agent?.role == .standard, agent?.agent.status == "active" {
             // «Allow starting sandboxes…» needs the account's proxy: read
             // it once if no other pane has (the enclave limits attestations).
-            await model.loadCloudProxy()
+            await model.loadCredentialProxy(ifMissing: true)
         }
         await readGrant()
         confirmIfFinished()

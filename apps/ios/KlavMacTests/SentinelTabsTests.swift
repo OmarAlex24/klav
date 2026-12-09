@@ -167,26 +167,30 @@ final class SentinelTabsTests: XCTestCase {
 
     // MARK: Reads
 
-    /// The account's proxy is read once per generation, whichever tab or
-    /// item asks first, and once more after the next change.
-    func testTheProxyIsReadOncePerGeneration() async throws {
+    /// The account's proxy is read once for a while, whichever tab or item
+    /// asks first (the enclave limits attestations): a new generation or an
+    /// edit asks nothing, and an action on the proxy reads it again.
+    func testTheProxyIsReadOnceForAWhile() async throws {
         let model = try await unlocked()
+        model.prefetch?.cancel()
         await model.loadCredentialProxy()
         XCTAssertNotNil(model.credentialProxy)
-        XCTAssertEqual(model.credentialProxyGeneration, model.generation)
+        XCTAssertNotNil(model.credentialProxyCache.fetchedAt)
 
         model.credentialProxy = nil
         await model.loadCredentialProxy()
-        XCTAssertNil(model.credentialProxy, "the same generation doesn't ask again")
+        XCTAssertNil(model.credentialProxy, "a fresh read doesn't ask again")
         await model.loadCredentialProxy(ifMissing: true)
         XCTAssertNil(model.credentialProxy, "nor does an item")
-
         model.changed()
         await model.loadCredentialProxy(ifMissing: true)
-        XCTAssertNotNil(model.credentialProxy, "a new generation reads it again")
-        let generation = model.credentialProxyGeneration
+        XCTAssertNil(model.credentialProxy, "nor a change that isn't the proxy's")
+
+        await model.loadCloudProxy()
+        XCTAssertNotNil(model.credentialProxy, "an action on the proxy reads it again")
+        let key = model.paneReadKey(.credentialProxy)
         await model.loadCredentialProxy(ifMissing: true)
-        XCTAssertEqual(model.credentialProxyGeneration, generation, "an item with it read asks nothing")
+        XCTAssertEqual(model.paneReadKey(.credentialProxy), key, "an item with it read asks nothing")
     }
 
     // MARK: Words

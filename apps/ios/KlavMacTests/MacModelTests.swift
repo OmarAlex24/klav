@@ -24,17 +24,22 @@ final class MacModelTests: XCTestCase {
     }
 
     func testTheMapKeepsWhatItReadAcrossAFailedRead() async throws {
-        // Development › Map paints from the model's copy when it comes
-        // back, so a read that fails must not empty it.
-        let model = MacModel.sample(SampleEngine(locked: false))
-        XCTAssertFalse(model.topologyMcpRead)
-        await model.loadTopologyMcp()
-        XCTAssertTrue(model.topologyMcpRead)
-        let servers = try XCTUnwrap(model.topologyMcp).servers.map(\.profile)
+        // Development › Map and MCP servers paint from the model's copy
+        // when they come back, so a read that fails must not empty it.
+        let engine = SampleEngine(locked: false)
+        let model = MacModel.sample(engine)
+        model.refresh()
+        try await settle(model) { model.phase == .unlocked }
+        model.prefetch?.cancel()
+        XCTAssertFalse(model.mcpServersCache.settledOnce)
+        await model.loadMcpServers()
+        XCTAssertTrue(model.mcpServersCache.settledOnce)
+        let servers = try XCTUnwrap(model.mcpServersCache.value).servers.map(\.profile)
         XCTAssertTrue(servers.contains("maple"))
-        _ = try await model.run { try $0.lock() }
-        await model.loadTopologyMcp()
-        XCTAssertEqual(model.topologyMcp?.servers.map(\.profile), servers)
+        engine.mcpServersFail = KlavError.Network(message: "offline")
+        await model.loadMcpServers(force: true)
+        XCTAssertEqual(model.mcpServersCache.value?.servers.map(\.profile), servers)
+        XCTAssertNotNil(model.mcpServersCache.problem, "and says why")
     }
 
     func testAWrongPasswordLeavesItLocked() async throws {

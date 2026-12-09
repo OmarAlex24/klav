@@ -61,8 +61,9 @@ struct SandboxesPane: View {
         }
         .sandboxReads()
         // The map draws Klav Cloud Sentinel, and its red line shows here:
-        // read its row once per generation (the enclave limits attestations).
-        .task(id: model.generation) { await model.loadCredentialProxy() }
+        // its row, read once for a while by whichever pane asks first (the
+        // enclave limits attestations).
+        .task(id: model.paneReadKey(.credentialProxy)) { await model.loadCredentialProxy() }
         .sheet(isPresented: $model.revokingAllSandboxes, onDismiss: { model.revokeAllFor = nil }) {
             RevokeAllSandboxesSheet()
                 .environmentObject(model)

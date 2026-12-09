@@ -589,7 +589,7 @@ struct AddMcpServerSheet: View {
     private func load() async {
         // The pane's list may not have read the account's proxy yet (the
         // map, or a first open): read it once, here.
-        if model.credentialProxy == nil { await model.loadCloudProxy() }
+        await model.loadCredentialProxy(ifMissing: true)
         do {
             let list = try await model.run { try $0.items(query: ItemQuery()) }
             // As «Allow credential…»: klavd refuses what can't be shared

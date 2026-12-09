@@ -12,10 +12,15 @@ import SwiftUI
 /// hosts and patterns only: never a key or a client's token.
 struct McpServersPane: View {
     @EnvironmentObject private var model: MacModel
-    @State private var info: McpServersInfo?
-    @State private var problem: String?
+    /// Why turning the gateway on failed.
+    @State private var actionProblem: String?
     /// «List» or «Map» (docs/macos.md §13); the list by default.
     @AppStorage("KlavMcpView") private var mode: PaneMode = .list
+
+    // The list lives on the model with the map's (docs/macos.md §14):
+    // coming back paints it at once, and a stale one is read underneath.
+    private var info: McpServersInfo? { model.mcpServersCache.value }
+    private var problem: String? { actionProblem ?? model.mcpServersCache.problem }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,21 +52,19 @@ struct McpServersPane: View {
             }
             }
         }
-        .task(id: model.generation) { await load() }
+        .task(id: model.paneReadKey(.mcpServers)) { await model.loadMcpServers() }
         .task(id: model.generation) { await model.loadLocalProxy() }
         // «Add MCP server…» needs the account's proxy (`canAdd`); Klav
         // Cloud Sentinel's row itself is in Setup. The enclave
         // limits attestations: read only while nothing was.
-        .task(id: model.generation) {
-            if model.credentialProxy == nil { await model.loadCloudProxy() }
-        }
+        .task(id: model.generation) { await model.loadCredentialProxy(ifMissing: true) }
         .sheet(isPresented: $model.turningOnMcpGateway) {
-            TurnOnGatewaySheet { await load() }
+            TurnOnGatewaySheet { await reload() }
                 .environmentObject(model)
                 .frame(width: 500, height: 370)
         }
         .sheet(isPresented: $model.addingMcpServer) {
-            AddMcpServerSheet { await load() }
+            AddMcpServerSheet { await reload() }
                 .environmentObject(model)
                 .frame(width: 580, height: 700)
         }
@@ -106,29 +109,26 @@ struct McpServersPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func load() async {
-        do {
-            info = try await model.run { try $0.mcpServers() }
-            problem = nil
-        } catch {
-            problem = describe(error)
-        }
+    /// After a change here: a read that starts now.
+    private func reload() async {
+        await model.loadMcpServers(force: true)
     }
 
     /// Nothing on the account is older than the gateway: Touch ID (or the
     /// master password) alone. `klavd` checks that again and refuses
     /// without «update every device first» if it changed meanwhile.
     private func turnOnAlone() async {
+        actionProblem = nil
         do {
             try await model.withPresenceResult(String(localized: "Turn on the MCP gateway for your account")) { engine, password in
                 try engine.turnMcpGatewayOnWithPassword(everyDeviceUpdated: false, password: password)
             } done: { _ in
                 model.show(Toast(text: String(localized: "The MCP gateway is on.")))
-                Task { await load() }
+                Task { await reload() }
             }
         } catch {
-            await load()
-            problem = describe(error)
+            await reload()
+            actionProblem = describe(error)
         }
     }
 
