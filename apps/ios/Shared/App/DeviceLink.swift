@@ -83,6 +83,11 @@ enum DeviceLinkWords {
         guard let error = error as? KlavError else { return describe(error) }
         switch error {
         case .Invalid(let message):
+            // A server from before `KD2-` codes (ADR 0057 §4.1): Klav never
+            // falls back to `KD1-`.
+            if message.contains("older than KD2- device codes") {
+                return String(localized: "Your Klav server is older than this version of Klav’s device codes. Update the server, then add the device again.")
+            }
             if message.contains("other direction") {
                 return String(localized: "This is a code a new device shows. Scan or paste the code shown by the device that’s already signed in.")
             }

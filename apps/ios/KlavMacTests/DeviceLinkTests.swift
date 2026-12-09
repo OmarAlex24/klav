@@ -277,7 +277,7 @@ final class DeviceLinkTests: XCTestCase {
         guard case .waiting(let code) = flow.step else { return XCTFail("\(flow.step)") }
         XCTAssertFalse(code.read)
         XCTAssertEqual(code.words, SampleDeviceLinks.wordsA)
-        XCTAssertTrue(code.qrText.hasPrefix("KD1-"))
+        XCTAssertTrue(code.qrText.hasPrefix("KD2-"), "ADR 0057 §4.1: the sample shows KD2- too")
         XCTAssertEqual(code.text, SampleDeviceLinks.grouped(SampleDeviceLinks.modeA))
         try await settle { if case .received = flow.step { return true } else { return false } }
         guard case .received(let info) = flow.step else { return XCTFail() }

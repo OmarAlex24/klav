@@ -99,11 +99,12 @@ struct DeviceCodeReader: View {
     }
 
     /// Any QR code comes through the camera: only Klav's go on, `KD` and
-    /// a version digit. A version this build doesn't read (ADR 0057 §3.4)
-    /// goes on too, so `klav-ffi` can say "update Klav".
+    /// an ASCII version digit, as `klav-core` reads them. A version this
+    /// build doesn't read (ADR 0057 §3.4) goes on too, so `klav-ffi` can
+    /// say "update Klav".
     private func read(_ code: String) {
         let upper = code.uppercased()
-        guard upper.hasPrefix("KD"), upper.dropFirst(2).first?.isNumber == true else {
+        guard upper.hasPrefix("KD"), let digit = upper.dropFirst(2).first, digit.isASCII, digit.isNumber else {
             notACode = true
             return
         }

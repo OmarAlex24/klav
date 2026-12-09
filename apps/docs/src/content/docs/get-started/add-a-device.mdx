@@ -128,7 +128,9 @@ klav login --code KD2-…
 
 After the package arrives, the new device shows the account email and server it received. Check that they are yours before typing the master password. Klav then signs in with the link and verifies the account signature of the package; if that signature does not verify, the new device signs out and deregisters itself.
 
-Codes start with `KD2-`: their package uses post-quantum hybrid encryption (X-Wing). A device on an older Klav shows `KD1-` codes, which an updated Klav still approves and reads. An older Klav that is given a `KD2-` code asks you to update it: update the device that is already signed in, then scan again.
+Codes start with `KD2-`: their package uses post-quantum hybrid encryption (X-Wing). A device on an older Klav shows `KD1-` codes, which an updated Klav still approves and reads. An older Klav can't read a `KD2-` code. Pasted into the app or the CLI, it asks you to update Klav. Scanned with the camera of an older iPhone app, it says "That isn't a Klav device code. It starts with KD1-." The code is fine either way: update Klav on the device that is already signed in, then scan again.
+
+If you run your own server, update it before your devices: a Klav server from before `KD2-` codes can't relay them, and the new device asks you to update the server. Klav never falls back to a `KD1-` code on its own, since that code's package only has classical encryption.
 
 `klav device ls` lists your devices, and so do Settings › Devices on the iPhone and Settings › Account on the Mac. A device added this way is marked "added with a code from" the device that approved it.
 

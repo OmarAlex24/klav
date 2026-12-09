@@ -23953,6 +23953,16 @@
         }
       }
     },
+    "Your Klav server is older than this version of Klav’s device codes. Update the server, then add the device again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu servidor de Klav es anterior a los códigos de dispositivo de esta versión de Klav. Actualiza el servidor y vuelve a añadir el dispositivo."
+          }
+        }
+      }
+    },
     "Your Klav skill in %@ has changes.": {
       "localizations": {
         "es": {

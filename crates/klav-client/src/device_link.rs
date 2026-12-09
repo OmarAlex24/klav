@@ -12,7 +12,9 @@
 //! package's version: an X-Wing key (1216 bytes) gets a v2 `0x22`, an
 //! X25519 key (32 bytes) a v1 one, and the approving device never seals v1
 //! to a `KD2-` code. An older device that scans a `KD2-` code says "update
-//! Klav" (`UnsupportedVersion(2)`), never "corrupt".
+//! Klav" (`UnsupportedVersion(2)`), never "corrupt". A server from before
+//! `KD2-` codes gets "update the server" ([`OLDER_SERVER`]), never a
+//! fallback to `KD1-`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -55,6 +57,27 @@ fn now_u64() -> u64 {
 
 fn canonical(server: &str) -> ClientResult<String> {
     Ok(device::canonical_server_url(server)?)
+}
+
+/// What the new device says when the server predates `KD2-` links.
+pub const OLDER_SERVER: &str = "this Klav server is older than KD2- device codes (ADR 0057): update the server before adding a device with this version of Klav";
+
+/// A server from before `KD2-` links (ADR 0057 §4.1, layer 09) refuses the
+/// 1216-byte key with a `400` that names `pk_n`: an unknown field in a
+/// mode-A claim, a 32-byte length in a mode-B offer. Said as such, and
+/// never retried as a `KD1-` link, which would put the Secret Key on the
+/// relay under X25519 alone without the person choosing it.
+fn older_server(e: ClientError) -> ClientError {
+    match e {
+        ClientError::Api {
+            status: 400,
+            ref message,
+            ..
+        } if message.contains("unknown field `pk_n`") || message == "pk_n: expected 32 bytes" => {
+            ClientError::Invalid(OLDER_SERVER.into())
+        }
+        e => e,
+    }
 }
 
 /// What the person compares on both devices.
@@ -233,7 +256,7 @@ impl DeviceLinkNew {
             )
             .await?;
         if res.status() != StatusCode::CREATED {
-            return Err(api::error(res).await);
+            return Err(older_server(api::error(res).await));
         }
         Ok(Self {
             link,
@@ -304,7 +327,7 @@ impl DeviceLinkNew {
             StatusCode::NOT_FOUND => Err(ClientError::Invalid(
                 "the device link expired, was already collected, or was closed".into(),
             )),
-            _ => Err(api::error(res).await),
+            _ => Err(older_server(api::error(res).await)),
         }
     }
 
