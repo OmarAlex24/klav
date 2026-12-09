@@ -2848,7 +2848,7 @@ impl Unlocked {
                 project,
                 item: item.id(),
             };
-            let sealed = seal_item(&key, &ctx, 1, item)?;
+            let sealed = seal_item(&key, &ctx, 1, &item)?;
             let project_version = p.version;
             let body = CreateItem {
                 id: item.id(),
@@ -2940,7 +2940,7 @@ impl Unlocked {
                 .get(&loc.project)
                 .ok_or_else(|| ClientError::NotFound(format!("project {}", loc.project)))?
                 .version;
-            let sealed = seal_item(&key, &ctx, version, item)?;
+            let sealed = seal_item(&key, &ctx, version, &item)?;
             let body = UpdateItem {
                 version,
                 wrapped_key: wrapped,

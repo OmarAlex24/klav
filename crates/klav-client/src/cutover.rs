@@ -251,7 +251,7 @@ fn group_of(kind: ItemKind, passkey: bool) -> Option<(&'static str, &'static str
             "Passwords",
             "Change the password at the site, then save the new one in Klav.",
         ),
-        ItemKind::ApiKey => (
+        ItemKind::ApiKey | ItemKind::OAuth => (
             "api_keys",
             "API keys and tokens",
             "Create a new key or token at the provider, save it in Klav, then revoke the old one.",
@@ -1010,7 +1010,7 @@ impl Unlocked {
             }
             let (ictx, item_key, wire): (ItemContext, _, _) = self.item_parts(loc)?;
             let next = wire.version + 1;
-            let sealed = seal_item(&item_key, &ictx, next, &opened);
+            let sealed = seal_item(&item_key, &ictx, next, &opened)?;
             items.push(ResealedItem {
                 item_id: item,
                 version: next,

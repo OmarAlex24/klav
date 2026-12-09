@@ -4899,10 +4899,15 @@ async fn dispatch(
             )?;
             let mut warnings = warnings;
             warnings.extend(view.warnings.iter().cloned());
-            ok(u.commit_issuer_change(prepared).await.map_err(e)?, warnings)
+            ok(
+                Box::pin(u.commit_issuer_change(prepared))
+                    .await
+                    .map_err(e)?,
+                warnings,
+            )
         }
         Request::ProxyRevoke { item, password } => {
-            let prepared = u.prepare_proxy_revoke(&item).await.map_err(e)?;
+            let prepared = Box::pin(u.prepare_proxy_revoke(&item)).await.map_err(e)?;
             let view = prepared.view();
             let mut warnings = warnings;
             warnings.extend(view.warnings.iter().cloned());
@@ -4931,7 +4936,10 @@ async fn dispatch(
                 }
             };
             confirm(prompt, password)?;
-            ok(u.commit_proxy_change(prepared).await.map_err(e)?, warnings)
+            ok(
+                Box::pin(u.commit_proxy_change(prepared)).await.map_err(e)?,
+                warnings,
+            )
         }
         Request::ResumeAgents { agent, password } => {
             // The name for the prompt; an unknown agent fails before it.
@@ -5791,7 +5799,9 @@ async fn dispatch_agents(
         }
         Request::GrantEditor { agent } => ok(u.grant_editor(agent).await.map_err(e)?, warnings),
         Request::GrantChangePrepare { agent, change } => {
-            let prepared = u.prepare_grant_change(agent, &change).await.map_err(e)?;
+            let prepared = Box::pin(u.prepare_grant_change(agent, &change))
+                .await
+                .map_err(e)?;
             ok(prepared.preview(), warnings)
         }
         Request::GrantChangeApply {
@@ -5803,7 +5813,9 @@ async fn dispatch_agents(
             // Built again from the grant in force, verified here: the
             // caller's sheet only counts if it is still this one (T188),
             // and whether it widens is never the caller's word (T187).
-            let prepared = u.prepare_grant_change(agent, &change).await.map_err(e)?;
+            let prepared = Box::pin(u.prepare_grant_change(agent, &change))
+                .await
+                .map_err(e)?;
             prepared.check_shown(&digest).map_err(e)?;
             if prepared.widens() {
                 let lines = prepared.widening_lines();
@@ -5819,7 +5831,7 @@ async fn dispatch_agents(
             }
             let mut warnings = warnings;
             warnings.extend(prepared.preview().warnings.iter().cloned());
-            let report = u.commit_grant_change(prepared).await;
+            let report = Box::pin(u.commit_grant_change(prepared)).await;
             // A narrowing's key change left over shows in `status`, and
             // resumes at the next unlock (P11).
             state.note_revocations(&u.pending_revocations());
@@ -5845,7 +5857,9 @@ async fn dispatch_proxy(
         Request::ProxyStatus => ok(u.proxy_status().await.map_err(e)?, warnings),
         Request::ProxyUse { agent, password } => {
             // Checked before presence: the agent, and the old proxy.
-            let prepared = u.prepare_proxy_use(agent.as_deref()).await.map_err(e)?;
+            let prepared = Box::pin(u.prepare_proxy_use(agent.as_deref()))
+                .await
+                .map_err(e)?;
             confirm(
                 Prompt::ProxyUse {
                     agent: prepared.agent.as_deref(),
@@ -5856,13 +5870,15 @@ async fn dispatch_proxy(
             // Checked again after presence: the old proxy may have got a
             // credential, the agent changed, or an agent wrote another
             // preferences item, while the dialog was open.
-            let again = u.prepare_proxy_use(agent.as_deref()).await.map_err(e)?;
+            let again = Box::pin(u.prepare_proxy_use(agent.as_deref()))
+                .await
+                .map_err(e)?;
             if !again.same_setting(&prepared) {
                 return Err(e(ClientError::Invalid(
                     "the proxy setting changed while you confirmed; run it again".into(),
                 )));
             }
-            let resigned = u.commit_proxy_use(again).await.map_err(e)?;
+            let resigned = Box::pin(u.commit_proxy_use(again)).await.map_err(e)?;
             // Like the direct path: an issuer still naming the old proxy
             // fails the command (it exits non-zero), with all that was
             // done in the message.
@@ -5915,10 +5931,10 @@ async fn dispatch_proxy(
             // The words are checked by the person in the prompt below,
             // derived here from the key the commit signs for: none the
             // caller sends authorise anything.
-            let prepared = u
-                .prepare_proxy_grant(&item, &credential, PairingCheck::InPrompt)
-                .await
-                .map_err(e)?;
+            let prepared =
+                Box::pin(u.prepare_proxy_grant(&item, &credential, PairingCheck::InPrompt))
+                    .await
+                    .map_err(e)?;
             let view = prepared.view();
             if view.base_version != base_version {
                 return Err(e(ClientError::Invalid(format!(
@@ -5951,7 +5967,10 @@ async fn dispatch_proxy(
                 grant_prompt(view, &shown, prepared.issuers_keeping()),
                 password,
             )?;
-            ok(u.commit_proxy_change(prepared).await.map_err(e)?, warnings)
+            ok(
+                Box::pin(u.commit_proxy_change(prepared)).await.map_err(e)?,
+                warnings,
+            )
         }
         Request::ProxyIssuerPreview { agent, issuer } => ok(
             u.preview_issuer_add(&agent, &issuer).await.map_err(e)?,
@@ -5971,8 +5990,7 @@ async fn dispatch_proxy(
             // As `ProxyGrant`: the words and both versions shown before
             // presence must still be what this signs, and the dialog says
             // all of it.
-            let prepared = u
-                .prepare_issuer_add(&agent, &issuer, PairingCheck::InPrompt)
+            let prepared = Box::pin(u.prepare_issuer_add(&agent, &issuer, PairingCheck::InPrompt))
                 .await
                 .map_err(e)?;
             let view = prepared.view();
@@ -6015,7 +6033,12 @@ async fn dispatch_proxy(
             )?;
             let mut warnings = warnings;
             warnings.extend(view.warnings.iter().cloned());
-            ok(u.commit_issuer_change(prepared).await.map_err(e)?, warnings)
+            ok(
+                Box::pin(u.commit_issuer_change(prepared))
+                    .await
+                    .map_err(e)?,
+                warnings,
+            )
         }
         Request::ProxyIssuerRemove { agent, password } => {
             let prepared = u.prepare_issuer_remove(&agent).await.map_err(e)?;
@@ -6027,7 +6050,12 @@ async fn dispatch_proxy(
                 },
                 password,
             )?;
-            ok(u.commit_issuer_change(prepared).await.map_err(e)?, warnings)
+            ok(
+                Box::pin(u.commit_issuer_change(prepared))
+                    .await
+                    .map_err(e)?,
+                warnings,
+            )
         }
         Request::LocalClientPreview { name, change } => {
             let prepared = u.prepare_local_client(&name, &change).await.map_err(e)?;
@@ -6278,8 +6306,7 @@ async fn dispatch_bridge(
             shown_words,
             password,
         } => {
-            let prepared = u
-                .prepare_bridge_change(&change, PairingCheck::InPrompt)
+            let prepared = Box::pin(u.prepare_bridge_change(&change, PairingCheck::InPrompt))
                 .await
                 .map_err(e)?;
             let view = prepared.view();
@@ -6341,7 +6368,12 @@ async fn dispatch_bridge(
             }
             let mut warnings = warnings;
             warnings.extend(view.warnings.iter().cloned());
-            ok(u.commit_bridge_change(prepared).await.map_err(e)?, warnings)
+            ok(
+                Box::pin(u.commit_bridge_change(prepared))
+                    .await
+                    .map_err(e)?,
+                warnings,
+            )
         }
         Request::BridgeRevoke { bridge } => ok(u.revoke_bridge(bridge).await.map_err(e)?, warnings),
         Request::BridgeTargetsMac {

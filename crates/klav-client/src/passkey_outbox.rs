@@ -716,7 +716,7 @@ impl Unlocked {
         } else {
             q.wrapped_key.clone()
         };
-        let sealed = seal_item(&item_key, &ctx, q.version(), &item);
+        let sealed = seal_item(&item_key, &ctx, q.version(), &item)?;
         Ok(Some(QueuedPasskey {
             wrapped_key,
             overview: Blob::new(sealed.overview),

@@ -6502,6 +6502,7 @@ mod tests {
             details: Blob::new(vec![3]),
             expires_at: None,
             attachment_keys: None,
+            vault_key_generation: None,
             reset_oauth_state: false,
             oauth_state: None,
         };
