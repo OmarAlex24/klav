@@ -62,6 +62,9 @@ pub enum Kind {
     /// Previous passwords of an item (and a pending one), sealed with the
     /// vault key so no agent can read them (spec §7.3).
     PasswordRecord = 0x16,
+    /// Rotated OAuth2 refresh-token state, sealed with the item key (spec §3,
+    /// ADR 0059 §3.2).
+    OAuthTokenState = 0x17,
     /// Vault key wrapped with HPKE for a member (person or agent).
     SharedVaultKey = 0x20,
     /// Project key wrapped with HPKE for a member (agent grant).

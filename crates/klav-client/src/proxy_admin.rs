@@ -2479,6 +2479,7 @@ pub(crate) fn check_candidate(grant: &ProxyGrant, request: &ItemGrantRequest) ->
         local_clients: request.local_clients.clone(),
         released: Vec::new(),
         bridges: request.bridges.clone(),
+        callers: Vec::new(),
         bridge: None,
     };
     // The `v` the signer writes: 3 while issuers remain (a candidate
@@ -2521,6 +2522,8 @@ pub fn credential_profile(
         tunnel: spec.tunnel.as_ref().map(tunnel_profile).transpose()?,
         // Postgres profiles come with `--preset postgres` (ADR 0052, layer 15).
         pg: None,
+        oauth: None,
+        caller_only: false,
         auth_none: false,
         bridge: spec.bridge.clone(),
         request_timeout_secs: spec.request_timeout_secs,
@@ -2745,6 +2748,8 @@ pub fn pg_credential(
             write_item_id: write_item,
             allow_cleartext_over_tls: pg.allow_cleartext,
         }),
+        oauth: None,
+        caller_only: false,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,

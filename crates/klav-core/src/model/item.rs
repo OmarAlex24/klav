@@ -107,6 +107,9 @@ pub enum ItemKind {
     ApiKey,
     /// Database or cache connection (ADR 0054 §1).
     Database,
+    /// OAuth2 provider connection (ADR 0059 §1).
+    #[serde(rename = "oauth")]
+    OAuth,
     /// The account's generator history (ADR 0022 §2). Lives only in the
     /// system project; never listed, never in a grant.
     GeneratorHistory,
@@ -555,6 +558,18 @@ pub fn template(kind: ItemKind) -> &'static [(&'static str, &'static str, FieldK
             ("password", "Password", F::Password),
             ("ssl_mode", "SSL mode", F::Text),
         ],
+        ItemKind::OAuth => &[
+            ("provider", "Provider", F::Text),
+            ("grant_type", "Grant type", F::Text),
+            ("token_url", "Token URL", F::Text),
+            ("authorize_url", "Authorization URL", F::Text),
+            ("client_id", "Client ID", F::Text),
+            ("client_secret", "Client secret", F::Concealed),
+            ("refresh_token", "Refresh token", F::Concealed),
+            ("oauth_epoch", "OAuth epoch", F::Text),
+            ("scopes", "Scopes", F::Text),
+            ("token_auth_method", "Token auth method", F::Text),
+        ],
     }
 }
 
@@ -787,6 +802,9 @@ impl Item {
         self.refuse_on_environment("URL")?;
         if self.kind == ItemKind::Database {
             return Err(ModelError::InvalidText("URL in a database"));
+        }
+        if self.kind == ItemKind::OAuth {
+            return Err(ModelError::InvalidText("URL in an OAuth item"));
         }
         validate_item_url(url)?;
         self.urls.push(url.to_string());
@@ -1191,6 +1209,9 @@ impl Item {
         if overview.kind == ItemKind::Database && !overview.urls.is_empty() {
             return Err(ModelError::InvalidText("URL in a database"));
         }
+        if overview.kind == ItemKind::OAuth && !overview.urls.is_empty() {
+            return Err(ModelError::InvalidText("URL in an OAuth item"));
+        }
         for url in &overview.urls {
             validate_url(url)?;
             item.urls.push(url.clone());
@@ -1341,6 +1362,7 @@ mod tests {
             ItemKind::Note,
             ItemKind::ApiKey,
             ItemKind::Database,
+            ItemKind::OAuth,
         ] {
             let item = Item::from_template(kind, "x").unwrap();
             assert_eq!(item.fields().len(), template(kind).len());

@@ -115,6 +115,8 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 | `klav/v1/sig/bridge-attach` | un puente privado firma cada conexión al proxy (`attach`), ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) (§13.19) |
 | `klav/v1/bridge/targets-mac` | HMAC-SHA256 sobre los bytes exactos del `targets.json` local de un puente privado (`targets.json.mac`), ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) (§13.19) |
 | `klav/v1/sig/release-checksums` | la autoridad de publicación firma el `SHA256SUMS` de una versión, ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) (§13.20) |
+| `klav/v1/oauth/token-state` | AAD del estado de token OAuth2 de un elemento (`0x17`), ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) (§3.2) |
+| `klav/v1/sig/caller-attach` | un llamador de orquestador firma cada conexión al proxy (`attach`), ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) (§13.21) |
 
 Las etiquetas de HKDF (`kdf/…`) y el contexto de OPAQUE se usan como bytes ASCII tal cual, sin `lp`, salvo `kdf/local-key`, `kdf/keystore-wrap` y `kdf/account-wrap`, que llevan contexto y van dentro de `tuple` como `server/decoy-kdf-salt`; `proxy/hosted-account`, `proxy/hosted-seed` y `proxy/hosted-service` también van dentro de `tuple`. El resto siempre va dentro de `tuple`.
 
@@ -181,6 +183,7 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x14` | grant-labels | 42 + n | nombres de bóveda y proyecto para un agente, sellados con la llave de proyecto | §13.4 |
 | `0x15` | passkey-key | 74 | llave privada P-256 de una passkey, sellada con la llave de bóveda (ADR 0020) | §14.3 |
 | `0x16` | password-record | 42 + n | contraseñas anteriores y pendiente de un elemento, selladas con la llave de bóveda (ADR 0022) | §7.3 |
+| `0x17` | oauth-token-state | 42 + n (máx. 16 KiB de texto plano) | estado rotado del `refresh_token` OAuth2 de un elemento, sellado con su llave de elemento (ADR 0059 §3.2) | §3.2 |
 | `0x20` | shared-vault-key | 82 | llave de bóveda cifrada con HPKE para un miembro | §8 |
 | `0x21` | shared-project-key | 82 | llave de proyecto cifrada con HPKE para un miembro | §8 |
 | `0x22` | link-payload | 50 + n | paquete de un enlace de dispositivo, cifrado con HPKE para la llave efímera del dispositivo nuevo | §16 |
@@ -196,10 +199,10 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 
 Los tamaños v2 de los tipos que cambia el ADR 0057 están en §17.1.
 
-Los valores `0x0A–0x0F`, `0x17–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
+Los valores `0x0A–0x0F`, `0x18–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
 
 ### 3.1 Sobre XChaCha20-Poly1305
-Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x09`, `0x15`, `0x16` y `0x43`):
+Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x09`, `0x15`, `0x16`, `0x17` y `0x43`):
 
 ```
 blob = header(2) ‖ nonce(24) ‖ ciphertext(n) ‖ tag(16)
@@ -210,6 +213,24 @@ AAD  = header ‖ tuple(label, contexto…)
 - `nonce` son 24 bytes aleatorios nuevos en cada sellado. Con nonces de 192 bits, la probabilidad de colisión es despreciable aunque una llave selle muchísimos mensajes.
 - Sobrecarga fija: 42 bytes.
 - Al abrir: se valida el encabezado (§2.4), que haya al menos `24 + 16` bytes tras él y luego el tag. **Cualquier** fallo de autenticación (llave equivocada, bit alterado, contexto distinto, versión distinta) devuelve el mismo error opaco `Decryption`.
+
+### 3.2 Estado de token OAuth2 (`kind = 0x17`, ADR 0059)
+
+El estado rotado de un `refresh_token` OAuth2 es un sobre XChaCha20-Poly1305 normal (§3.1) bajo la llave del elemento:
+
+```
+header = 0x01 ‖ 0x17
+aad    = header ‖ tuple("klav/v1/oauth/token-state", account_id(16), vault_id(16),
+                        project_id(16), item_id(16), oauth_epoch(16), u64_be(seq))
+```
+
+El texto plano es JSON UTF-8 estricto, sin campos desconocidos y de 16 KiB como máximo:
+
+```json
+{"v":1,"refresh_token":"…","rotated_at_ms":1796603600000,"scopes":"sandboxes:write"}
+```
+
+`v` es exactamente `1`; `refresh_token` no puede estar vacío; `scopes` es opcional. Nunca lleva `access_token`. Los proveedores que no rotan no escriben este blob. Vectores en `oauth-proxy.json` (§11).
 
 ## 4. Llaves de la cuenta
 
@@ -684,6 +705,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `invite.json` | códigos de invitación: escritura canónica, otras escrituras que dan los mismos bytes (minúsculas, sin prefijo ni guiones, con espacios, con `I`/`L`/`O`), resumen, y códigos que hay que rechazar (§4.7) |
 | `mcp-gateway.json` | la pasarela MCP: tokens de cliente local (`klc1_`) con su resumen y tokens que hay que rechazar, el resumen de los argumentos (también reordenados y ausentes), la coincidencia de los patrones de herramienta con patrones inválidos, y la evaluación de una llamada con herramienta (§13.4, §13.16) |
 | `tunnel-grant.json` | los túneles WebSocket: hosts de túnel con su `base` y con qué coinciden, hosts que hay que rechazar, la evaluación de un *handshake* (`upgrade`) contra una política con regla de túnel, y un `GrantPayload` `v: 5` con un perfil con `tunnel`, su mensaje y la firma de la cuenta (§13.4) |
+| `oauth-proxy.json` | los perfiles OAuth2 y llamadores de orquestador (ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md)): `ItemKind::OAuth` como `"oauth"` (nunca `"o_auth"`) y sin `urls`, el blob `0x17` con su AAD exacta y rechazo al cambiar cada campo, la firma `caller-attach` y el vector PKCE S256 del apéndice B de RFC 7636 (§3.2, §13.21) |
 | `bridge.json` | los puentes privados (ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md)): nombres de destino y el resumen `klav/v1/bridge/targets` (con listas que hay que rechazar), referencias `"<bridge_id_hex>/<destino>"` aceptadas y rechazadas, `BridgeTls` aceptados y rechazados, la firma `bridge-attach` con su mensaje, su cuerpo JSON y cada campo alterado, el descriptor `kbr1_` y descriptores que hay que rechazar, la firma `release-checksums` con etiquetas de versión rechazadas, el MAC `targets-mac` del `targets.json` de un puente, el aislamiento bidireccional de `bridge_targets` en la política (con políticas que `check_proxy` rechaza), un `GrantPayload` `v: 7` firmado con payloads que `klav-proto` debe rechazar, cada uno con el error por el que lo rechaza, el grant sin llaves del propio puente (`bridge`, con y sin proxy; rechazados con `v: 6`, un elemento, una regla o él mismo como proxy), y Postgres por un puente (`verify-full`, `pinned-spki` y `none` aceptados; `pinned-spki` antes de `v: 7` o fuera de `bridge`, un pin inválido, texto en claro y un transporte `bridge` junto a un `bridge` HTTP rechazados) (§13.4, §13.19, §13.20) |
 | `pg-proxy.json` | el proxy de Postgres: el intercambio SCRAM-SHA-256 de RFC 7677 §3 transcrito del RFC, un SCRAM-SHA-256-PLUS de Klav con `tls-server-end-point`, SASLprep y 600 000 iteraciones, el tope de iteraciones (cuentas aceptadas y rechazadas), resúmenes `pg_sql` (consulta simple, NULL frente a vacío, un formato para todos), una sentencia sellada (`0x29`) que se abre y recalcula su `pg_sql`, y la evaluación de las clases SQL (§13.4, §13.17). Los casos SCRAM se comprueban solo con `--features pg-scram` |
 | `sql-guard.json` | el clasificador SQL del proxy de Postgres (capa B, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.4): textos de sentencias con su clase, sus verbos, su número de sentencias y si tocan un ajuste fijado o control de transacciones, más las listas del clasificador (funciones permitidas de `pg_catalog`, excluidas y palabras clave). No es criptografía: lo comprueban `klav-proxy` y, contra PostgreSQL real, la tarea `test (postgres)` (§13.17) |
@@ -1439,6 +1461,18 @@ mensaje = tuple("klav/v1/sig/release-checksums", etiqueta, SHA-256(sha256sums))
 - **La llave** es la de la autoridad de publicación (`crypto::release::RELEASE_AUTHORITY_KEYS`, ADR 0051 §11.5: la activa y la de respaldo), en Ed25519; `verify_release_checksums` recibe las llaves públicas en bruto de 32 bytes en esa forma y acepta la firma de cualquiera de ellas, con verificación estricta (sin firmas maleables ni llaves de orden pequeño). La firma se hace sin conexión (`SHA256SUMS.sig`, 64 bytes).
 - **`etiqueta`** sigue la gramática estricta de `scripts/release/kit.mjs`: semver estricto con la `v` inicial (`vMAYOR.MENOR.PARCHE`), sin ceros iniciales en los números, y opcionalmente `-` con identificadores ASCII alfanuméricos separados por puntos, ninguno vacío y sin ceros iniciales en los numéricos (`v0.17.0`, `v0.17.0-beta.1`), como mucho 64 bytes incluida la `v`. Va dentro del mensaje, así que la firma de una versión nunca avala los archivos de otra. Exigir una etiqueta no menor que `--min-version` es del que verifica (capa 8).
 - `sha256sums` son los bytes exactos del archivo, como mucho 1 MiB.
+
+### 13.21 Llamadores de orquestador: `caller-attach` (ADR 0059)
+
+Al abrir el canal fijado, el agente llamador firma con su identidad Ed25519:
+
+```
+mensaje = tuple("klav/v1/sig/caller-attach", account_id(16), proxy_agent_id(16),
+                caller_agent_id(16), channel_key_digest(32), channel_name,
+                u64_be(at_ms), nonce(16))
+```
+
+`channel_key_digest` es el SHA-256 del SPKI DER de la llave TLS efímera del canal; `channel_name` es exactamente el SNI/`Host`. El proxy lo verifica con la identidad del llamador firmada en `GrantPayload.callers` (`v: 8`). Vectores en `oauth-proxy.json`.
 
 ## 14. Passkeys
 

@@ -80,6 +80,8 @@ fn profile(name: &str, item: ItemId, host: &str, mcp: Option<&str>) -> ProxyProf
         }),
         tunnel: None,
         pg: None,
+        caller_only: false,
+        oauth: None,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,

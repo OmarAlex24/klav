@@ -101,6 +101,8 @@ fn profile(name: &str, item: ItemId, host: &str) -> ProxyProfile {
         mcp: None,
         tunnel: None,
         pg: None,
+        caller_only: false,
+        oauth: None,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,
@@ -537,6 +539,8 @@ async fn rekeyed(
         expires_at: w.railway_item.expires_at_ms(),
         attachment_keys,
         vault_key_generation: None,
+        reset_oauth_state: None,
+        oauth_state: None,
     }
 }
 
@@ -1260,6 +1264,7 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
         bridge: None,
     };
     let post = |agent: &TestAgent, payload: &GrantPayload| {

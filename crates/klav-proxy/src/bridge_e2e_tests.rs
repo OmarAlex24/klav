@@ -828,6 +828,8 @@ pub(crate) fn bridge_profile(
         mcp: None,
         tunnel: None,
         pg: None,
+        caller_only: false,
+        oauth: None,
         auth_none: item.is_none(),
         bridge: Some(BridgeProfileTarget {
             bridge_agent_id: bridge,
@@ -926,6 +928,8 @@ async fn pg_grant(ana: &mut Unlocked, bridge: &MockBridge, grant: &mut Grant, se
             write_item_id: None,
             allow_cleartext_over_tls: false,
         }),
+        caller_only: false,
+        oauth: None,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,

@@ -2950,6 +2950,8 @@ impl Unlocked {
                 expires_at: item.expires_at_ms(),
                 attachment_keys: None,
                 vault_key_generation: self.vault_key_generation(loc.vault),
+                reset_oauth_state: None,
+                oauth_state: None,
             };
             let res: ClientResult<WireItem> = self
                 .send_json(

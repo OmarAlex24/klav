@@ -440,6 +440,8 @@ impl Session {
             expires_at: current.expires_at_ms(),
             attachment_keys: None,
             vault_key_generation: None,
+            reset_oauth_state: None,
+            oauth_state: None,
         };
         let tags = current.tags().to_vec();
         let reason = reason.trim().to_owned();

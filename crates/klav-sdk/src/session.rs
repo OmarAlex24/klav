@@ -730,6 +730,7 @@ impl Session {
             include_attachments: with_files,
             sandbox: None,
             local_client: None,
+            caller: None,
             items: bundle.to_vec(),
         };
         let bytes =
@@ -1637,6 +1638,11 @@ pub fn field_bytes(
         Ok(id) => klav_core::model::Selector::Id(id),
         Err(_) => klav_core::model::Selector::Name(field.to_owned()),
     };
+    if item.kind() == klav_core::model::item::ItemKind::OAuth {
+        return Err(ClientError::Denied(
+            "an OAuth item is never injected: only its OAuth proxy profile may use it (a rotating refresh token must not split-brain)".into(),
+        ));
+    }
     let f = resolve_field(item, &selector)?;
     if f.kind() == FieldKind::Totp {
         return Err(ClientError::Denied(format!(
@@ -1836,6 +1842,18 @@ mod tests {
             totp_code(&item, None),
             Err(ClientError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn an_oauth_item_is_never_injected() {
+        let item = Item::from_template(klav_core::model::item::ItemKind::OAuth, "Boat").unwrap();
+        let err = field_bytes(&item, "refresh_token", &Files::new())
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&err, ClientError::Denied(m) if m.contains("OAuth item")),
+            "{err}"
+        );
     }
 
     #[test]

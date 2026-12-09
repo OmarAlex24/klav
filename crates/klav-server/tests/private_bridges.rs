@@ -144,6 +144,8 @@ fn profile(name: &str, item: Option<ItemId>, upstream: &str) -> ProxyProfile {
         tunnel: None,
         pg: None,
         bridge: None,
+        oauth: None,
+        caller_only: false,
         auth_none: false,
         request_timeout_secs: None,
     }
@@ -354,6 +356,7 @@ impl World {
             sandbox: None,
             local_clients: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
             bridge: Some(BridgeSelfGrant {
                 proxy: Some(self.proxy.id),
             }),
@@ -1707,6 +1710,8 @@ async fn a_postgres_write_item_through_a_bridge_stops_with_the_bridge() {
             allow_cleartext_over_tls: false,
         }),
         bridge: None,
+        oauth: None,
+        caller_only: false,
         auth_none: false,
         request_timeout_secs: None,
     };

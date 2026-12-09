@@ -129,6 +129,8 @@ async fn account_on(server: std::sync::Arc<TestServer>, email: &str) -> World {
             mcp: None,
             tunnel: None,
             pg: None,
+            caller_only: false,
+            oauth: None,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,
@@ -199,6 +201,7 @@ impl World {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
             bridge: None,
         };
         self.post(
@@ -898,6 +901,7 @@ async fn an_issuer_listed_but_not_active_or_not_naming_the_proxy_is_refused() {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
         bridge: None,
     };
     w.post(
@@ -1042,6 +1046,7 @@ async fn an_issuer_that_names_no_proxy_is_gone_for_the_proxy() {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
         bridge: None,
     };
     w.post(

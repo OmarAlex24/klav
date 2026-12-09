@@ -73,6 +73,7 @@ fn kind_name(kind: ItemKind) -> &'static str {
         ItemKind::Preferences => "preferences",
         ItemKind::AgentLabels => "agent-labels",
         ItemKind::Environment => "environment",
+        ItemKind::OAuth => "oauth",
     }
 }
 

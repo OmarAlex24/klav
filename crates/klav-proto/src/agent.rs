@@ -15,7 +15,9 @@
 use klav_core::bridge::{
     BridgeTargetRef, BridgeTls, MAX_BRIDGE_TARGETS as MAX_TARGETS_PER_BRIDGE, bridge_target_name_ok,
 };
-use klav_core::ids::{AccountId, AgentId, ApprovalId, ItemId, ProjectId, TaskId, VaultId};
+use klav_core::ids::{
+    AccountId, AgentId, ApprovalId, ItemId, OAuthLeaseId, ProjectId, TaskId, VaultId,
+};
 use klav_core::policy::{PathPrefix, Permission, Policy, SqlClass, TunnelHost, Upgrade};
 use serde::{Deserialize, Serialize};
 
@@ -217,6 +219,12 @@ pub const GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS: u32 = 6;
 /// closed.
 pub const GRANT_PAYLOAD_VERSION_BRIDGES: u32 = 7;
 
+/// Grant payload format version 8 (ADR 0059 §7): OAuth2 profiles
+/// (`ProxyProfile.oauth`), orchestrator callers (`callers` and
+/// `ProxyProfile.caller_only`). A superset of version 7. Older runtimes and
+/// servers reject it: they fail closed.
+pub const GRANT_PAYLOAD_VERSION_OAUTH_CALLERS: u32 = 8;
+
 /// What an agent may do (the signed part of a grant).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,6 +278,11 @@ pub struct GrantPayload {
     /// or policy rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge: Option<BridgeSelfGrant>,
+    /// On the credential proxy's grant (`v: 8`, ADR 0059 §5.1): the
+    /// orchestrator caller agents that may attach to `/_klav/caller/*`, and
+    /// with which profiles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<ProxyCaller>,
     /// Items whose inherited protection (`origin: "protected"` rules, ADR
     /// 0032 §3.1) this grant drops on purpose: the person's client saw the
     /// person's version of the environment that left each one out. A new
@@ -298,6 +311,27 @@ pub struct LocalClient {
     pub token_digest: Blob,
     /// Names of this grant's MCP profiles the client may use.
     pub profiles: Vec<String>,
+}
+
+/// Most orchestrator callers one proxy's grant may carry.
+pub const MAX_PROXY_CALLERS: usize = 16;
+
+/// An orchestrator caller signed into the credential proxy's grant (`v: 8`,
+/// ADR 0059 §5.1). The proxy checks a caller's attach with this identity,
+/// never one from the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyCaller {
+    /// The caller agent.
+    pub agent_id: AgentId,
+    /// Its public identity (kind `0x05`).
+    pub public_identity: Blob,
+    /// The person's label (`t3-boat-sentinel`), 1–64 visible characters.
+    pub label: String,
+    /// Names of this grant's profiles the caller may use.
+    pub profiles: Vec<String>,
+    /// Most calls per minute through this caller.
+    pub rate_per_minute: u32,
 }
 
 /// Longest TTL an issuer may get or give (ADR 0036 §4, like a task).
@@ -910,10 +944,114 @@ pub struct ProxyProfile {
     /// `bridge_targets` reach it. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auth_none: bool,
+    /// An OAuth2 profile (`v: 8`, ADR 0059 §2): the proxy refreshes the
+    /// item's OAuth2 grant and injects the current access token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuthProfile>,
+    /// Only orchestrator callers may use this profile (`v: 8`, ADR 0059
+    /// §5.1): it never appears in an issuer's profiles and no sandbox may
+    /// invoke it. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub caller_only: bool,
     /// Seconds the proxy waits for the upstream's response headers (`v: 7`,
     /// ADR 0058 §4), 1–600 (default [`DEFAULT_REQUEST_TIMEOUT_SECS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_timeout_secs: Option<u64>,
+}
+
+/// The OAuth2 token endpoint and cache policy of a profile (`v: 8`, ADR
+/// 0059 §2). The account signs these fields; the proxy verifies them
+/// byte-equal against the decrypted `ItemKind::OAuth` item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthProfile {
+    /// `refresh_token` or `client_credentials`.
+    pub grant_type: String,
+    /// Exact HTTPS token endpoint.
+    pub token_url: String,
+    /// `client_secret_basic`, `client_secret_post` or `none`.
+    pub token_auth_method: String,
+    /// Whether the provider rotates refresh tokens and the proxy may write
+    /// blob kind `0x17` through the refresh lease.
+    pub rotating_refresh: bool,
+    /// Static extra form parameters of the token request: at most four ASCII
+    /// key/value pairs, never overriding the OAuth2 keys the proxy writes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_params: std::collections::BTreeMap<String, String>,
+    /// Shortest accepted access-token cache TTL in seconds.
+    pub min_ttl_secs: u64,
+    /// Longest accepted access-token cache TTL in seconds.
+    pub max_ttl_secs: u64,
+}
+
+impl OAuthProfile {
+    fn check(&self, profile: &str) -> Result<(), String> {
+        if !matches!(
+            self.grant_type.as_str(),
+            "refresh_token" | "client_credentials"
+        ) {
+            return Err(format!(
+                "profile {profile}: OAuth grant_type is refresh_token or client_credentials"
+            ));
+        }
+        if !matches!(
+            self.token_auth_method.as_str(),
+            "client_secret_basic" | "client_secret_post" | "none"
+        ) {
+            return Err(format!(
+                "profile {profile}: unknown OAuth token_auth_method"
+            ));
+        }
+        if self.grant_type == "client_credentials" && self.token_auth_method == "none" {
+            return Err(format!(
+                "profile {profile}: client_credentials requires a client secret method"
+            ));
+        }
+        if self.rotating_refresh && self.grant_type != "refresh_token" {
+            return Err(format!(
+                "profile {profile}: only a refresh_token OAuth profile rotates refresh tokens"
+            ));
+        }
+        if self.token_url.is_empty()
+            || self.token_url.len() > 2048
+            || self.token_url.chars().any(klav_core::text::is_hidden)
+            || !self.token_url.starts_with("https://")
+        {
+            return Err(format!(
+                "profile {profile}: OAuth token_url must be https://"
+            ));
+        }
+        if self.extra_params.len() > 4 {
+            return Err(format!("profile {profile}: at most 4 OAuth extra_params"));
+        }
+        for (key, value) in &self.extra_params {
+            if key.is_empty()
+                || key.len() > 256
+                || value.len() > 256
+                || !key.is_ascii()
+                || !value.is_ascii()
+                || key.chars().any(char::is_control)
+                || value.chars().any(char::is_control)
+                || matches!(
+                    key.as_str(),
+                    "grant_type" | "refresh_token" | "client_id" | "client_secret"
+                )
+            {
+                return Err(format!(
+                    "profile {profile}: invalid OAuth extra_params entry"
+                ));
+            }
+        }
+        if self.min_ttl_secs < 60
+            || self.max_ttl_secs > 86_400
+            || self.min_ttl_secs > self.max_ttl_secs
+        {
+            return Err(format!(
+                "profile {profile}: OAuth TTLs must be 60–86400 seconds, min ≤ max"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl ProxyProfile {
@@ -931,6 +1069,11 @@ impl ProxyProfile {
             (None, Some(pg)) => pg.transport.bridge_target(),
             (None, None) => None,
         }
+    }
+
+    /// Whether the profile uses anything of `v: 8` (ADR 0059 §7).
+    pub fn uses_oauth_callers(&self) -> bool {
+        self.oauth.is_some() || self.caller_only
     }
 
     /// Whether the profile uses anything of `v: 7` (ADR 0058 §7).
@@ -971,6 +1114,12 @@ impl ProxyProfile {
                 self.name
             ));
         }
+        if self.oauth.is_some() && self.pg.is_some() {
+            return Err(format!(
+                "profile {}: an OAuth profile is never Postgres",
+                self.name
+            ));
+        }
         if let Some(pg) = &self.pg {
             return self.check_pg(pg);
         }
@@ -998,6 +1147,15 @@ impl ProxyProfile {
             {
                 return Err(format!("profile {}: invalid field name", self.name));
             }
+        }
+        if let Some(oauth) = &self.oauth {
+            if self.pg.is_some() || self.auth_none || self.item_id.is_none() {
+                return Err(format!(
+                    "profile {}: an OAuth profile has an item and is neither Postgres nor auth_none",
+                    self.name
+                ));
+            }
+            oauth.check(&self.name)?;
         }
         if self.upstream_host().is_none() {
             return Err(format!(
@@ -1345,6 +1503,11 @@ impl GrantPayload {
                     .into(),
             );
         }
+        if self.v < GRANT_PAYLOAD_VERSION_OAUTH_CALLERS && self.uses_oauth_callers() {
+            return Err(
+                "a grant with OAuth profiles or orchestrator callers must be version 8".into(),
+            );
+        }
         match self.v {
             GRANT_PAYLOAD_VERSION => {
                 if !self.items.is_empty() || !self.profiles.is_empty() || self.policy.needs_v2() {
@@ -1411,6 +1574,15 @@ impl GrantPayload {
                     );
                 }
                 self.check_sandboxes()?;
+            }
+            GRANT_PAYLOAD_VERSION_OAUTH_CALLERS => {
+                if !self.uses_oauth_callers() {
+                    return Err(
+                        "a version 8 grant carries OAuth profiles or orchestrator callers".into(),
+                    );
+                }
+                self.check_sandboxes()?;
+                self.check_callers()?;
             }
             v => return Err(format!("unsupported grant payload version {v}")),
         }
@@ -1521,6 +1693,89 @@ impl GrantPayload {
             || self.bridge.is_some()
             || self.profiles.iter().any(ProxyProfile::uses_bridges)
             || self.policy.uses_bridges()
+    }
+
+    /// Whether the payload uses anything of `v: 8` (ADR 0059 §7): OAuth2
+    /// profiles, orchestrator callers or caller-only profiles.
+    pub fn uses_oauth_callers(&self) -> bool {
+        !self.callers.is_empty() || self.profiles.iter().any(ProxyProfile::uses_oauth_callers)
+    }
+
+    /// The `v: 8` orchestrator-caller rules (ADR 0059 §5.1): callers only on
+    /// a proxy's grant, at most [`MAX_PROXY_CALLERS`], each a different agent
+    /// (never the proxy), with a valid identity, label, profiles of this
+    /// grant and rate; a caller-only profile is never one an issuer may use.
+    fn check_callers(&self) -> Result<(), String> {
+        if self.callers.is_empty() && !self.profiles.iter().any(|p| p.caller_only) {
+            return Ok(());
+        }
+        if self.profiles.is_empty() {
+            return Err("only a grant with profiles (a credential proxy) has callers".into());
+        }
+        if self.callers.len() > MAX_PROXY_CALLERS {
+            return Err(format!("at most {MAX_PROXY_CALLERS} callers"));
+        }
+        let profiles: std::collections::HashSet<&str> =
+            self.profiles.iter().map(|p| p.name.as_str()).collect();
+        let caller_only: std::collections::HashSet<&str> = self
+            .profiles
+            .iter()
+            .filter(|p| p.caller_only)
+            .map(|p| p.name.as_str())
+            .collect();
+        for issuer in &self.issuers {
+            if let Some(name) = issuer
+                .profiles
+                .iter()
+                .find(|p| caller_only.contains(p.as_str()))
+            {
+                return Err(format!(
+                    "issuer {}: profile {name} is caller_only and never appears in issuers",
+                    issuer.agent_id
+                ));
+            }
+        }
+        let mut agents = std::collections::HashSet::new();
+        for caller in &self.callers {
+            if caller.agent_id == self.agent_id || !agents.insert(caller.agent_id) {
+                return Err(format!(
+                    "caller {} appears twice or is the proxy itself",
+                    caller.agent_id
+                ));
+            }
+            klav_core::crypto::identity::PublicIdentity::decode(caller.public_identity.as_bytes())
+                .map_err(|_| format!("caller {}: invalid public identity", caller.agent_id))?;
+            if caller.label.trim().is_empty()
+                || caller.label.chars().count() > 64
+                || caller.label.chars().any(klav_core::text::is_hidden)
+            {
+                return Err(format!("caller {}: invalid label", caller.agent_id));
+            }
+            if caller.rate_per_minute == 0 || caller.rate_per_minute > MAX_PROFILE_RATE {
+                return Err(format!(
+                    "caller {}: rate_per_minute must be 1–{MAX_PROFILE_RATE}",
+                    caller.agent_id
+                ));
+            }
+            if caller.profiles.is_empty() {
+                return Err(format!("caller {}: no profiles", caller.agent_id));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for name in &caller.profiles {
+                if !profiles.contains(name.as_str()) || !seen.insert(name.as_str()) {
+                    return Err(format!(
+                        "caller {}: profile {name} is not in this grant or appears twice",
+                        caller.agent_id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The orchestrator caller `agent` of this grant, if any.
+    pub fn caller(&self, agent: AgentId) -> Option<&ProxyCaller> {
+        self.callers.iter().find(|c| c.agent_id == agent)
     }
 
     /// The bridge `agent` of this grant, if any.
@@ -1666,10 +1921,11 @@ impl GrantPayload {
             || self.sandbox.is_some()
             || !self.local_clients.is_empty()
             || !self.bridges.is_empty()
+            || !self.callers.is_empty()
             || !self.policy.rules.is_empty()
         {
             return Err(
-                "a private bridge's grant is keyless: no projects, items, profiles, issuers, sandbox, local clients, bridges or policy rules"
+                "a private bridge's grant is keyless: no projects, items, profiles, issuers, sandbox, local clients, bridges, callers or policy rules"
                     .into(),
             );
         }
@@ -2085,7 +2341,9 @@ impl GrantPayload {
     /// the MCP gateway, 3 with sandbox issuers or a sandbox proxy, 2 with
     /// items, profiles or proxy rules, else 1.
     pub fn needed_version(&self) -> u32 {
-        if self.uses_bridges() {
+        if self.uses_oauth_callers() {
+            GRANT_PAYLOAD_VERSION_OAUTH_CALLERS
+        } else if self.uses_bridges() {
             GRANT_PAYLOAD_VERSION_BRIDGES
         } else if self.uses_sandbox_secret_requests() {
             GRANT_PAYLOAD_VERSION_SANDBOX_REQUESTS
@@ -2512,6 +2770,11 @@ pub struct Claims {
     /// with `bridge_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge_target: Option<String>,
+    /// A dedicated OAuth2 token refresh authorization (`proxy`, ADR 0059 §4):
+    /// no sandbox and no orchestrator caller, never `ask`. Only while the
+    /// account's `oauth_profiles` switch is on. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth_refresh: bool,
 }
 
 impl Claims {
@@ -2642,6 +2905,11 @@ pub struct AccessRequest {
     /// `mcp_gateway` switch is on. Outside `claims`, like `sandbox`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_client: Option<String>,
+    /// With `proxy` on a caller route: the orchestrator caller the call is
+    /// for (`v: 8`, ADR 0059 §5.2). Outside `claims`, like `sandbox` and
+    /// `local_client`, so approvals, which carry the claims, do not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<AgentId>,
     /// With `inject` on an environment (ADR 0032 §3.1): the other items the
     /// same call resolves, the protected items its references point to. One
     /// approval then covers the environment and each of them, one access to
@@ -2667,6 +2935,7 @@ impl AccessRequest {
                     && self.task_id.is_none()
                     && !self.include_attachments
                     && self.local_client.is_none()
+                    && self.caller.is_none()
                     && self.items.is_empty()
             }
         }
@@ -2919,6 +3188,133 @@ impl ApprovalStatus {
     }
 }
 
+// ------------------------------------------------------ OAuth token state --
+
+/// State of an item's OAuth refresh lease (ADR 0059 §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthLeaseState {
+    /// No refresh is in flight.
+    Idle,
+    /// One holder owns a live lease.
+    Leased,
+    /// The lease expired without a commit; only its holder may still commit,
+    /// and recovery waits for the grace period.
+    Indeterminate,
+}
+
+impl OAuthLeaseState {
+    /// Text form used in the database.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Leased => "leased",
+            Self::Indeterminate => "indeterminate",
+        }
+    }
+
+    /// Parses [`Self::as_str`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "idle" => Self::Idle,
+            "leased" => Self::Leased,
+            "indeterminate" => Self::Indeterminate,
+            _ => return None,
+        })
+    }
+}
+
+/// `POST /v1/agent/proxy/oauth-state/{item_id}/lease` (ADR 0059 §3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthLeaseRequest {
+    /// Lowercase hexadecimal `oauth_epoch` authenticated in the item details.
+    pub oauth_epoch: String,
+    /// The newest sequence the caller has seen.
+    pub expected_seq: u64,
+    /// Requested lease TTL in seconds (30 in the reference flow).
+    pub ttl_secs: u32,
+    /// Expiry of the caller's current RAM access token, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_access_expires_at: Option<i64>,
+}
+
+/// The current sealed OAuth token state as the server stores it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthStateBlob {
+    /// Lowercase hexadecimal `oauth_epoch` the blob's AAD binds.
+    pub oauth_epoch: String,
+    /// Its sequence number.
+    pub seq: u64,
+    /// Blob kind `0x17`.
+    pub blob: Blob,
+}
+
+/// `POST /v1/agent/proxy/oauth-state/{item_id}/lease` → `200` (or the body of
+/// a `409`/`423` that carries the current state or retry hint).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthLeaseResponse {
+    /// Lease state after the request.
+    pub state: OAuthLeaseState,
+    /// Lease the caller now holds, when the request leased the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<OAuthLeaseId>,
+    /// Whether this is the one-shot recovery lease after `indeterminate`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovery: bool,
+    /// Current stored token state, when the caller must resynchronize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<OAuthStateBlob>,
+    /// Seconds before retrying while another lease is live or indeterminate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+}
+
+/// `POST /v1/agent/proxy/oauth-state/{item_id}/commit` (ADR 0059 §3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthCommitRequest {
+    /// Lease the caller holds.
+    pub lease_id: OAuthLeaseId,
+    /// Lowercase hexadecimal `oauth_epoch` the blob's AAD binds.
+    pub oauth_epoch: String,
+    /// Exactly the stored sequence plus one.
+    pub seq: u64,
+    /// Newly sealed blob kind `0x17`.
+    pub blob: Blob,
+    /// Expiry of the access token the provider returned (Unix ms).
+    pub access_expires_at: i64,
+}
+
+/// `POST /v1/agent/proxy/oauth-state/{item_id}/release` (ADR 0059 §3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthReleaseRequest {
+    /// Lease the caller holds.
+    pub lease_id: OAuthLeaseId,
+    /// Lowercase hexadecimal `oauth_epoch` of the leased row.
+    pub oauth_epoch: String,
+}
+
+/// Re-sealed OAuth token state carried atomically by an `UpdateItem` when the
+/// item key rotates (ADR 0059 §3.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthStateReseal {
+    /// Device lease under which the re-seal was read and written.
+    pub lease_id: OAuthLeaseId,
+    /// Lowercase hexadecimal `oauth_epoch` the blob's AAD binds.
+    pub oauth_epoch: String,
+    /// Sequence the device read (`expected_seq` of the atomic transition).
+    pub expected_seq: u64,
+    /// Exactly `expected_seq + 1`.
+    pub seq: u64,
+    /// The state re-sealed under the new item key (blob kind `0x17`).
+    pub blob: Blob,
+}
+
 /// What the person is asked to approve. The server builds it once and
 /// stores its JSON bytes; the person signs exactly those bytes (spec §13.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2950,8 +3346,9 @@ pub struct ApprovalRequest {
     pub grant_version: u64,
     /// When it was asked (Unix ms).
     pub requested_at: i64,
-    /// Who the proxied call is for, according to the proxy: its sandbox or
-    /// its local client (ADR 0049 §5.4). Only while the account's
+    /// Who the proxied call is for, according to the proxy: its sandbox,
+    /// its local client (ADR 0049 §5.4) or its orchestrator caller (ADR
+    /// 0059 §5.2). Only while the account's
     /// `mcp_gateway` switch is on; absent otherwise, so every other
     /// request's bytes stay what they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2966,8 +3363,8 @@ pub struct ApprovalRequest {
     pub items: Vec<ItemId>,
 }
 
-/// Who a proxied call is for, as the person signs it (ADR 0049 §5.4):
-/// exactly one of the two.
+/// Who a proxied call is for, as the person signs it (ADR 0049 §5.4,
+/// ADR 0059 §5.2): exactly one of the three.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalCaller {
@@ -2977,14 +3374,18 @@ pub struct ApprovalCaller {
     /// A local client on the person's Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_client: Option<String>,
+    /// An orchestrator caller agent (`v: 8`, ADR 0059 §5.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<AgentId>,
 }
 
 impl ApprovalCaller {
     /// Exactly one caller, and a local client's name in its grammar.
     pub fn is_well_formed(&self) -> bool {
-        match (&self.sandbox_id, &self.local_client) {
-            (Some(_), None) => true,
-            (None, Some(name)) => klav_core::policy::local_client_name_ok(name),
+        match (&self.sandbox_id, &self.local_client, &self.caller) {
+            (Some(_), None, None) => true,
+            (None, Some(name), None) => klav_core::policy::local_client_name_ok(name),
+            (None, None, Some(_)) => true,
             _ => false,
         }
     }
@@ -4098,6 +4499,8 @@ mod tests {
                 allow_cleartext_over_tls: false,
             }),
             bridge: None,
+            oauth: None,
+            caller_only: false,
             auth_none: false,
             request_timeout_secs: None,
         }
@@ -5089,6 +5492,8 @@ mod tests {
                 allow_cleartext_over_tls: false,
             }),
             bridge: None,
+            oauth: None,
+            caller_only: false,
             auth_none: false,
             request_timeout_secs: None,
         });
@@ -5338,6 +5743,301 @@ mod tests {
                 .unwrap()
                 .get("item")
                 .is_none()
+        );
+    }
+
+    // ------------------------------------------------ OAuth and callers --
+
+    fn oauth_profile() -> OAuthProfile {
+        OAuthProfile {
+            grant_type: "refresh_token".into(),
+            token_url: "https://boat.dev/api/v1/oauth/token".into(),
+            token_auth_method: "client_secret_post".into(),
+            rotating_refresh: true,
+            extra_params: [("audience".to_owned(), "boat".to_owned())]
+                .into_iter()
+                .collect(),
+            min_ttl_secs: 60,
+            max_ttl_secs: 3600,
+        }
+    }
+
+    /// A valid `v: 8` grant follows its rules; `v < 8` refuses its fields,
+    /// caller-only profiles never appear in issuer profiles, and malformed
+    /// OAuth profiles are refused.
+    #[test]
+    fn oauth_profiles_and_callers_follow_their_rules() {
+        let mut payload = bridge_grant();
+        payload.v = GRANT_PAYLOAD_VERSION_OAUTH_CALLERS;
+        payload.profiles[0].oauth = Some(oauth_profile());
+        payload.profiles[0].caller_only = true;
+        let caller_keys = klav_core::crypto::identity::IdentityKeyPair::generate();
+        payload.callers.push(ProxyCaller {
+            agent_id: AgentId::generate(),
+            public_identity: Blob::new(caller_keys.public().encode().to_vec()),
+            label: "t3-boat-sentinel".into(),
+            profiles: vec![payload.profiles[0].name.clone()],
+            rate_per_minute: 120,
+        });
+        payload.check_format().expect("valid v8");
+        assert_eq!(
+            payload.needed_version(),
+            GRANT_PAYLOAD_VERSION_OAUTH_CALLERS
+        );
+        assert!(payload.uses_oauth_callers());
+
+        let bad = |edit: &dyn Fn(&mut GrantPayload)| {
+            let mut bad = payload.clone();
+            edit(&mut bad);
+            bad.check_format().err()
+        };
+        assert!(bad(&|p| p.v = GRANT_PAYLOAD_VERSION_BRIDGES).is_some());
+        assert!(
+            bad(&|p| {
+                p.profiles[0].oauth = None;
+                p.profiles[0].caller_only = false;
+                p.callers.clear();
+            })
+            .is_some(),
+            "v8 needs a v8 feature"
+        );
+        assert!(
+            bad(&|p| p.profiles[0].oauth.as_mut().unwrap().grant_type = "password".into())
+                .is_some()
+        );
+        assert!(
+            bad(&|p| {
+                p.profiles[0].oauth.as_mut().unwrap().token_url = "bridge://lan/idp/token".into();
+            })
+            .is_some(),
+            "a bridge token endpoint needs a signed token_bridge field, which v8 does not carry"
+        );
+        assert!(
+            bad(&|p| {
+                p.profiles[0]
+                    .oauth
+                    .as_mut()
+                    .unwrap()
+                    .extra_params
+                    .insert("client_secret".into(), "x".into());
+            })
+            .is_some()
+        );
+        assert!(bad(&|p| p.profiles[0].oauth.as_mut().unwrap().min_ttl_secs = 59).is_some());
+        assert!(bad(&|p| p.callers[0].rate_per_minute = 0).is_some());
+        assert!(bad(&|p| p.callers[0].profiles = vec!["missing".into()]).is_some());
+        assert!(bad(&|p| p.profiles[0].auth_none = true).is_some());
+        assert!(bad(&|p| p.profiles[0].pg = pg_profile().pg).is_some());
+        assert!(
+            bad(&|p| {
+                p.issuers.push(SandboxIssuer {
+                    agent_id: AgentId::generate(),
+                    public_identity: Blob::new(caller_keys.public().encode().to_vec()),
+                    profiles: vec![p.profiles[0].name.clone()],
+                    max_ttl_secs: 3600,
+                    max_live: 1,
+                    secret_requests: false,
+                });
+            })
+            .is_some(),
+            "caller_only in issuers"
+        );
+    }
+
+    /// `v: 1..7` grant payloads serialize byte-for-byte as before: optional
+    /// `v: 8` fields are absent when empty and never change earlier bytes.
+    #[test]
+    fn version_1_through_7_grant_bytes_are_unchanged() {
+        let account = "11111111-1111-1111-1111-111111111111";
+        let agent = "22222222-2222-2222-2222-222222222222";
+        let item = "33333333-3333-3333-3333-333333333333";
+        let bridge = "44444444-4444-4444-4444-444444444444";
+        let head = |v: u32| {
+            format!(
+                r#"{{"v":{v},"account_id":"{account}","agent_id":"{agent}","version":1,"issued_at":0,"policy":{{"rules":[]}},"projects":[]"#
+            )
+        };
+        let item_json = format!(
+            r#"{{"vault_id":"{account}","owner_account_id":"{account}","project_id":"{account}","item_id":"{item}","shared_key":"AQ"}}"#
+        );
+        let profile_json = |extra: &str| {
+            format!(
+                r#"{{"name":"api","item_id":"{item}","header":"authorization","upstream":"https://api.example.com"{extra}}}"#
+            )
+        };
+        let issuer_json = |secret_requests: &str| {
+            format!(
+                r#"{{"agent_id":"{agent}","public_identity":"AQ","profiles":["api"],"max_ttl_secs":3600,"max_live":1{secret_requests}}}"#
+            )
+        };
+        let cases: Vec<(u32, String)> = vec![
+            (1, format!("{}{}", head(1), "}")),
+            (
+                2,
+                format!(
+                    r#"{},"items":[{}],"profiles":[{}]}}"#,
+                    head(2),
+                    item_json,
+                    profile_json("")
+                ),
+            ),
+            (
+                3,
+                format!(
+                    r#"{},"items":[{}],"profiles":[{}],"issuers":[{}]}}"#,
+                    head(3),
+                    item_json,
+                    profile_json(""),
+                    issuer_json("")
+                ),
+            ),
+            (
+                4,
+                format!(
+                    r#"{},"items":[{}],"profiles":[{}],"local_clients":[{{"name":"claude-code","token_digest":"AQ","profiles":["api"]}}]}}"#,
+                    head(4),
+                    item_json,
+                    profile_json("")
+                ),
+            ),
+            (
+                5,
+                format!(
+                    r#"{},"items":[{}],"profiles":[{}]}}"#,
+                    head(5),
+                    item_json,
+                    profile_json(
+                        r#","tunnel":{"hosts":["tunnel.example.com"],"path_prefix":"/tunnel"}"#
+                    )
+                ),
+            ),
+            (
+                6,
+                format!(
+                    r#"{},"items":[{}],"profiles":[{}],"issuers":[{}]}}"#,
+                    head(6),
+                    item_json,
+                    profile_json(""),
+                    issuer_json(r#","secret_requests":true"#)
+                ),
+            ),
+            (
+                7,
+                format!(
+                    r#"{},"items":[{}],"profiles":[{}],"bridges":[{{"agent_id":"{}","public_identity":"AQ","label":"home-lan","targets":["lan"]}}]}}"#,
+                    head(7),
+                    item_json,
+                    profile_json(""),
+                    bridge
+                ),
+            ),
+        ];
+        assert_eq!(cases.len(), 7);
+        for (v, original) in cases {
+            let payload: GrantPayload = serde_json::from_str(&original).unwrap();
+            assert_eq!(payload.v, v);
+            let written = serde_json::to_string(&payload).unwrap();
+            assert_eq!(written, original, "v{v} bytes changed");
+            for key in ["\"callers\"", "\"oauth\"", "\"caller_only\""] {
+                assert!(!written.contains(key), "{key} in v{v} bytes");
+            }
+        }
+
+        // The signed vectors remain readable and re-serialize stably; their
+        // embedded `grant_payload` strings are canonicalized for the vector
+        // file, so the exact wire-order regression is the fixture set above.
+        let mut seen = 0;
+        for (file, only) in [
+            ("item-grant.json", "item-grant"),
+            ("sandbox-grant.json", ""),
+            ("tunnel-grant.json", "tunnel-grant"),
+            ("bridge.json", "bridge-grant"),
+        ] {
+            let text = std::fs::read_to_string(format!(
+                "{}/../../docs/vectores/{file}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap();
+            let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for case in file["cases"].as_array().unwrap() {
+                let Some(original) = case["grant_payload"].as_str() else {
+                    continue;
+                };
+                if !only.is_empty() && case["name"] != only {
+                    continue;
+                }
+                let payload: GrantPayload = serde_json::from_str(original).unwrap();
+                assert!(payload.v <= GRANT_PAYLOAD_VERSION_BRIDGES);
+                let written = serde_json::to_string(&payload).unwrap();
+                let again: GrantPayload = serde_json::from_str(&written).unwrap();
+                assert_eq!(again, payload);
+                for key in ["\"callers\"", "\"oauth\"", "\"caller_only\""] {
+                    assert!(!written.contains(key), "{key} in v{} bytes", payload.v);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen >= 5, "{seen}");
+    }
+
+    /// Optional caller and OAuth-refresh wire fields are omitted exactly as
+    /// before when absent, and `ApprovalCaller` keeps exactly one variant.
+    #[test]
+    fn caller_wire_fields_stay_byte_identical_when_absent() {
+        let claims = Claims::default();
+        let json = serde_json::to_value(&claims).unwrap();
+        assert!(json.get("oauth_refresh").is_none());
+        let with = Claims {
+            oauth_refresh: true,
+            ..Claims::default()
+        };
+        assert_eq!(serde_json::to_value(&with).unwrap()["oauth_refresh"], true);
+
+        let caller = ApprovalCaller {
+            sandbox_id: None,
+            local_client: None,
+            caller: Some(AgentId::generate()),
+        };
+        assert!(caller.is_well_formed());
+        let both = ApprovalCaller {
+            sandbox_id: Some(klav_core::ids::SandboxId::generate()),
+            local_client: None,
+            caller: Some(AgentId::generate()),
+        };
+        assert!(!both.is_well_formed());
+
+        let item = ItemId::from_bytes([0x11; 16]);
+        let access = AccessRequest {
+            item_id: Some(item),
+            permission: klav_core::policy::Permission::Fill,
+            reason: "r".into(),
+            claims: Claims::default(),
+            approval_id: None,
+            task_id: None,
+            include_attachments: false,
+            sandbox: None,
+            local_client: None,
+            caller: None,
+            items: Vec::new(),
+        };
+        let exact =
+            format!(r#"{{"item_id":"{item}","permission":"fill","reason":"r","claims":{{}}}}"#);
+        assert_eq!(serde_json::to_string(&access).unwrap(), exact);
+
+        let update = crate::vault::UpdateItem {
+            version: 2,
+            wrapped_key: Blob::new(vec![1]),
+            project_version: 1,
+            overview: Blob::new(vec![2]),
+            details: Blob::new(vec![3]),
+            expires_at: None,
+            attachment_keys: None,
+            reset_oauth_state: None,
+            oauth_state: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&update).unwrap(),
+            r#"{"version":2,"wrapped_key":"AQ","project_version":1,"overview":"Ag","details":"Aw"}"#
         );
     }
 }

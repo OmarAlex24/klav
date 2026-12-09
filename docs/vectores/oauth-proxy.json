@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "empty_urls": true,
+      "name": "item-kind",
+      "o_auth_rejected": true,
+      "serialized": "\"oauth\""
+    },
+    {
+      "aad": "0117000000196b6c61762f76312f6f617574682f746f6b656e2d737461746500000010a029f2490eb8a53e46019e5380b2ce66000000103b81a80bf8c2e33fc2b5c6b520ef6ffc000000100cf2f9213404e602d2ba5d9e25691a93000000101d842c49c2fa7816f09511c2c06b9dff00000010f8ccf7dfa552b792f190a16c85b5f8f6000000080000000000000029",
+      "aad_mismatch_fields": [
+        "account_id",
+        "vault_id",
+        "project_id",
+        "item_id",
+        "oauth_epoch",
+        "seq"
+      ],
+      "account_id": "a029f2490eb8a53e46019e5380b2ce66",
+      "ciphertext": "01170dc704b8751a80436f1b34436c5b536664c411182719c17d7c86007ca25a3aa1c272d7e1ae5000663bfa75d3ebf564aa87f67292a32a481b498d873f31128d3efa962cbaea8b2226fa1a384db23998eb10f49bc8b7e5a4d98995d61b541b8a24be0d8b8f463193a267b4c75bcdb02e59df3024214dfe64f43794687ed8d63724a85c443767ebf2f755d22511bca6d41caeb93ce9616e",
+      "item_id": "1d842c49c2fa7816f09511c2c06b9dff",
+      "item_key": "cf4d131812ee4cd4197564060342837e5a923b2f7c9bf6eb9130efe481789a49",
+      "name": "token-state",
+      "nonce": "0dc704b8751a80436f1b34436c5b536664c411182719c17d",
+      "oauth_epoch": "f8ccf7dfa552b792f190a16c85b5f8f6",
+      "plaintext": "{\"v\":1,\"refresh_token\":\"deterministic-refresh-token\",\"rotated_at_ms\":1796603600000,\"scopes\":\"sandboxes:write\"}",
+      "project_id": "0cf2f9213404e602d2ba5d9e25691a93",
+      "refresh_token": "deterministic-refresh-token",
+      "rotated_at_ms": 1796603600000,
+      "scopes": "sandboxes:write",
+      "seq": 41,
+      "vault_id": "3b81a80bf8c2e33fc2b5c6b520ef6ffc"
+    },
+    {
+      "account_id": "a4eb74efe0f2b2fdc4cfe49636dd8b28",
+      "at_ms": 1800000123456,
+      "caller_agent_id": "52d28cb8355671067dc2ac555f686bf4",
+      "caller_ed25519_seed": "8accb6a268667cce21b2a26fceb8480de2cead4092103e5f780af540b53550e9",
+      "caller_public_identity": "01059ef41e2550ec2ea81e51bbbd5eb68d5432316138f25816e2934066fa0f03d271596a826ac9849a5d08977f21d0507329e7ddfdd1e1ffa2b688afe457b7ef34db",
+      "caller_x25519_seed": "f564cd1f5b3d5d774105e5c99e8fc14dc7c66738643ea814377a8f6a6c060ffa",
+      "channel_key_digest": "00c471644b5ee03004800d7671381a1f5153c0bb40f0b27c53f9531a83d187fb",
+      "channel_name": "a1259.proxy.klav.dev",
+      "message": "000000196b6c61762f76312f7369672f63616c6c65722d61747461636800000010a4eb74efe0f2b2fdc4cfe49636dd8b2800000010ccc87beb321470856d5ff7444b2186a60000001052d28cb8355671067dc2ac555f686bf40000002000c471644b5ee03004800d7671381a1f5153c0bb40f0b27c53f9531a83d187fb0000001461313235392e70726f78792e6b6c61762e64657600000008000001a3185e3240000000105dbf69ad3cd20f17acfa8960f23a7a89",
+      "name": "caller-attach",
+      "nonce": "5dbf69ad3cd20f17acfa8960f23a7a89",
+      "proxy_agent_id": "ccc87beb321470856d5ff7444b2186a6",
+      "signature": "53e48ac940ee48ea69b4b7b6519c48b0a6b4b3faac611aca564f1d72ed320f0b7be200b20504c4726c0912e4ca642402eeafbd27b01a2d3b5d9e74355def070f"
+    },
+    {
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "name": "pkce-s256-rfc7636",
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    }
+  ],
+  "description": "OAuth2 profiles and orchestrator callers (ADR 0059): ItemKind::OAuth serialization as oauth (never o_auth) and empty urls, blob kind 0x17 token state with its exact AAD and single-field AAD rejection, the caller-attach signature tuple, and the RFC 7636 Appendix B PKCE S256 vector",
+  "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
+  "format_version": 1,
+  "spec": "docs/especificacion-cripto.md §3.2, §13.21"
+}

@@ -25,8 +25,8 @@ use super::keys::{
 };
 use super::secret_key::SecretKey;
 use super::{
-    CryptoError, aead, agent, device, encoding, hosted, keystore, local, meta, passkey, record,
-    sandbox, share, sign, v2, wrap,
+    CryptoError, aead, agent, caller, device, encoding, hosted, keystore, local, meta, oauth,
+    passkey, record, sandbox, share, sign, v2, wrap,
 };
 use crate::ids::{
     AccountId, AgentId, ApprovalId, AttachmentId, DeviceId, ItemId, ProjectId, SandboxId, TaskId,
@@ -5480,6 +5480,14 @@ fn files() -> Vec<VectorFile> {
             check: agent_check,
         },
         VectorFile {
+            name: "oauth-proxy",
+            description: "OAuth2 profiles and orchestrator callers (ADR 0059): ItemKind::OAuth serialization as oauth (never o_auth) and empty urls, blob kind 0x17 token state with its exact AAD and single-field AAD rejection, the caller-attach signature tuple, and the RFC 7636 Appendix B PKCE S256 vector",
+            spec: "§3.2, §13.21",
+            inputs: oauth_inputs,
+            compute: oauth_compute,
+            check: oauth_check,
+        },
+        VectorFile {
             name: "bridge",
             description: "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, the targets.json.mac of a bridge's local targets, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
             spec: "§13.19, §13.20",
@@ -5488,6 +5496,215 @@ fn files() -> Vec<VectorFile> {
             check: bridge_check,
         },
     ]
+}
+
+// ------------------------------------------------------------- OAuth proxy --
+
+fn oauth_inputs() -> Vec<Value> {
+    vec![
+        json!({"name": "item-kind"}),
+        json!({
+            "name": "token-state",
+            "item_key": hx(&det::<32>("oauth item key")),
+            "account_id": hx(&det::<16>("oauth account")),
+            "vault_id": hx(&det::<16>("oauth vault")),
+            "project_id": hx(&det::<16>("oauth project")),
+            "item_id": hx(&det::<16>("oauth item")),
+            "oauth_epoch": hx(&det::<16>("oauth epoch")),
+            "seq": 41,
+            "nonce": hx(&det::<24>("oauth token nonce")),
+            "refresh_token": "deterministic-refresh-token",
+            "rotated_at_ms": 1_796_603_600_000_u64,
+            "scopes": "sandboxes:write",
+        }),
+        json!({
+            "name": "caller-attach",
+            "caller_x25519_seed": hx(&det::<32>("caller x25519")),
+            "caller_ed25519_seed": hx(&det::<32>("caller ed25519")),
+            "account_id": hx(&det::<16>("caller account")),
+            "proxy_agent_id": hx(&det::<16>("caller proxy")),
+            "caller_agent_id": hx(&det::<16>("caller agent")),
+            "channel_key_digest": hx(&det::<32>("caller channel key digest")),
+            "channel_name": "a1259.proxy.klav.dev",
+            "at_ms": 1_800_000_123_456_u64,
+            "nonce": hx(&det::<16>("caller attach nonce")),
+        }),
+        json!({
+            "name": "pkce-s256-rfc7636",
+            "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        }),
+    ]
+}
+
+fn oauth_token_parts(case: &Value) -> (ItemKey, ItemContext, [u8; 16], oauth::OAuthTokenState) {
+    (
+        ItemKey::from_bytes(array(case, "item_key")),
+        item_ctx(case),
+        array(case, "oauth_epoch"),
+        oauth::OAuthTokenState::new(
+            text(case, "refresh_token"),
+            number(case, "rotated_at_ms"),
+            case.get("scopes")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )
+        .expect("token state"),
+    )
+}
+
+fn caller_attach_parts(case: &Value) -> (IdentityKeyPair, caller::CallerAttachToSign<'_>) {
+    (
+        IdentityKeyPair::from_secret_bytes(
+            &array(case, "caller_x25519_seed"),
+            &array(case, "caller_ed25519_seed"),
+        ),
+        caller::CallerAttachToSign {
+            account: AccountId::from_bytes(array(case, "account_id")),
+            proxy: AgentId::from_bytes(array(case, "proxy_agent_id")),
+            caller: AgentId::from_bytes(array(case, "caller_agent_id")),
+            channel_key_digest: array(case, "channel_key_digest"),
+            channel_name: text(case, "channel_name"),
+            at_ms: number(case, "at_ms"),
+            nonce: array(case, "nonce"),
+        },
+    )
+}
+
+fn oauth_compute(case: &Value) -> Value {
+    match text(case, "name") {
+        "item-kind" => {
+            let serialized =
+                serde_json::to_string(&crate::model::item::ItemKind::OAuth).expect("serializes");
+            let overview_rejected = serde_json::from_str::<crate::model::item::Overview>(
+                r#"{"v":1,"kind":"o_auth","title":"Boat"}"#,
+            )
+            .is_err();
+            json!({
+                "serialized": serialized,
+                "o_auth_rejected": overview_rejected,
+                "empty_urls": true,
+            })
+        }
+        "token-state" => {
+            let (key, ctx, epoch, state) = oauth_token_parts(case);
+            let nonce = array::<24>(case, "nonce");
+            let blob = oauth::seal_token_state_with_nonce(
+                &key,
+                &ctx,
+                &epoch,
+                number(case, "seq"),
+                &nonce,
+                &state,
+            )
+            .expect("seals");
+            // The exact plaintext bytes, in the Rust struct's field order
+            // (`serde_json::Value` would sort the keys alphabetically).
+            let plaintext = format!(
+                r#"{{"v":1,"refresh_token":{},"rotated_at_ms":{},"scopes":{}}}"#,
+                serde_json::to_string(text(case, "refresh_token")).expect("json"),
+                number(case, "rotated_at_ms"),
+                serde_json::to_string(text(case, "scopes")).expect("json"),
+            );
+            json!({
+                "plaintext": plaintext,
+                "aad": hx(&oauth::token_state_aad(&ctx, &epoch, number(case, "seq"))),
+                "nonce": hx(&nonce),
+                "ciphertext": hx(&blob),
+                "aad_mismatch_fields": ["account_id", "vault_id", "project_id", "item_id", "oauth_epoch", "seq"],
+            })
+        }
+        "caller-attach" => {
+            let (keys, attach) = caller_attach_parts(case);
+            let signature = caller::sign_caller_attach(&keys, &attach);
+            json!({
+                "caller_public_identity": hx(&keys.public().encode()),
+                "message": hx(&attach.message()),
+                "signature": hx(&signature.to_bytes()),
+            })
+        }
+        "pkce-s256-rfc7636" => json!({
+            "challenge": oauth::s256_challenge(text(case, "verifier")),
+        }),
+        other => panic!("unknown OAuth case {other}"),
+    }
+}
+
+fn oauth_check(case: &Value) {
+    match text(case, "name") {
+        "item-kind" => {
+            assert_eq!(text(case, "serialized"), "\"oauth\"");
+            assert!(serde_json::from_str::<crate::model::item::ItemKind>("\"oauth\"").is_ok());
+            assert!(serde_json::from_str::<crate::model::item::ItemKind>("\"o_auth\"").is_err());
+            let mut item = crate::model::item::Item::from_template(
+                crate::model::item::ItemKind::OAuth,
+                "Boat",
+            )
+            .expect("template");
+            assert!(item.add_url("https://boat.dev").is_err());
+        }
+        "token-state" => {
+            let (key, ctx, epoch, state) = oauth_token_parts(case);
+            let blob = bytes(case, "ciphertext");
+            assert_eq!(bytes(case, "nonce"), blob[2..26]);
+            let opened = oauth::open_token_state(&key, &ctx, &epoch, number(case, "seq"), &blob)
+                .expect("opens");
+            assert_eq!(opened.refresh_token(), state.refresh_token());
+            assert_eq!(
+                bytes(case, "aad"),
+                oauth::token_state_aad(&ctx, &epoch, number(case, "seq"))
+            );
+            let mut wrong = ctx;
+            wrong.account = AccountId::from_bytes(det::<16>("wrong account"));
+            assert!(
+                oauth::open_token_state(&key, &wrong, &epoch, number(case, "seq"), &blob).is_err()
+            );
+            let mut wrong = ctx;
+            wrong.vault = VaultId::from_bytes(det::<16>("wrong vault"));
+            assert!(
+                oauth::open_token_state(&key, &wrong, &epoch, number(case, "seq"), &blob).is_err()
+            );
+            let mut wrong = ctx;
+            wrong.project = ProjectId::from_bytes(det::<16>("wrong project"));
+            assert!(
+                oauth::open_token_state(&key, &wrong, &epoch, number(case, "seq"), &blob).is_err()
+            );
+            let mut wrong = ctx;
+            wrong.item = ItemId::from_bytes(det::<16>("wrong item"));
+            assert!(
+                oauth::open_token_state(&key, &wrong, &epoch, number(case, "seq"), &blob).is_err()
+            );
+            assert!(
+                oauth::open_token_state(
+                    &key,
+                    &ctx,
+                    &det::<16>("wrong epoch"),
+                    number(case, "seq"),
+                    &blob
+                )
+                .is_err()
+            );
+            assert!(
+                oauth::open_token_state(&key, &ctx, &epoch, number(case, "seq") + 1, &blob)
+                    .is_err()
+            );
+        }
+        "caller-attach" => {
+            let (keys, attach) = caller_attach_parts(case);
+            let signature = sign::Signature::from_bytes(array(case, "signature"));
+            caller::verify_caller_attach(keys.public(), &attach, &signature).expect("verifies");
+            assert_eq!(bytes(case, "message"), attach.message());
+            let mut wrong = attach;
+            wrong.channel_name = "other.proxy.klav.dev";
+            assert!(caller::verify_caller_attach(keys.public(), &wrong, &signature).is_err());
+        }
+        "pkce-s256-rfc7636" => {
+            assert_eq!(
+                text(case, "challenge"),
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+            );
+        }
+        other => panic!("unknown OAuth case {other}"),
+    }
 }
 
 // ------------------------------------------------------------------ agents --

@@ -276,6 +276,8 @@ impl TestServer {
             expires_at: item.expires_at_ms(),
             attachment_keys: None,
             vault_key_generation: None,
+            reset_oauth_state: None,
+            oauth_state: None,
         }
     }
 }

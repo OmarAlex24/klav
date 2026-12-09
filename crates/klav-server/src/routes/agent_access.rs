@@ -1634,6 +1634,7 @@ async fn ask(
             named.then(|| ApprovalCaller {
                 sandbox_id: sandbox,
                 local_client: local.map(str::to_owned),
+                caller: None,
             })
         }
     };

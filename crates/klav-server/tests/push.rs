@@ -416,6 +416,8 @@ async fn a_statement_is_pushed_only_once_its_sealed_sql_arrives() {
                 write_item_id: None,
                 allow_cleartext_over_tls: false,
             }),
+            oauth: None,
+            caller_only: false,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,

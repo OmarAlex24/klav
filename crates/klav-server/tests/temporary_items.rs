@@ -225,6 +225,8 @@ async fn expiry_is_inclusive_for_human_agent_proxy_and_attachment_reads() {
         mcp: None,
         tunnel: None,
         pg: None,
+        oauth: None,
+        caller_only: false,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,

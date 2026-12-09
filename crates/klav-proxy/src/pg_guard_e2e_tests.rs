@@ -78,6 +78,8 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
                         write_item_id: None,
                         allow_cleartext_over_tls: false,
                     }),
+                    caller_only: false,
+                    oauth: None,
                     auth_none: false,
                     bridge: None,
                     request_timeout_secs: None,

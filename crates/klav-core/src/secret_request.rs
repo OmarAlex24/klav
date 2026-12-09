@@ -1111,6 +1111,7 @@ mod tests {
     #[test]
     fn database_kind_and_env_link_validation() {
         assert!(is_allowed_kind(ItemKind::Database));
+        assert!(!is_allowed_kind(ItemKind::OAuth));
 
         let mut database = sample_create();
         database.kind = Some(ItemKind::Database);

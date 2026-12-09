@@ -7337,6 +7337,8 @@ mod tests {
                 mcp: None,
                 tunnel: None,
                 pg: None,
+                oauth: None,
+                caller_only: false,
                 auth_none: false,
                 bridge: None,
                 request_timeout_secs: None,

@@ -233,6 +233,7 @@ impl Session {
             include_attachments: false,
             sandbox: call.sandbox,
             local_client: None,
+            caller: None,
             items: Vec::new(),
         };
         let bytes =
@@ -326,12 +327,14 @@ impl Session {
                 pg_sql: call.pg.and_then(|pg| pg.sql.map(str::to_owned)),
                 bridge_id: None,
                 bridge_target: None,
+                oauth_refresh: false,
             },
             approval_id: None,
             task_id: None,
             include_attachments: false,
             sandbox: call.sandbox,
             local_client: call.local_client.map(str::to_owned),
+            caller: None,
             items: Vec::new(),
         };
         let bytes =
@@ -678,12 +681,14 @@ mod tests {
             Some(ApprovalCaller {
                 sandbox_id: None,
                 local_client: Some(name.into()),
+                caller: None,
             })
         };
         let sandbox = SandboxId::generate();
         let in_sandbox = Some(ApprovalCaller {
             sandbox_id: Some(sandbox),
             local_client: None,
+            caller: None,
         });
         let a = approval(Some("delete_x"), Some("A"), local("claude-code"));
         let mine = |tool, args| call(tool, args, None, Some("claude-code"));

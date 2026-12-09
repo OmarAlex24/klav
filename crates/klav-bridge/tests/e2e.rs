@@ -473,6 +473,8 @@ fn bridge_profile(
         mcp: None,
         tunnel: None,
         pg: None,
+        caller_only: false,
+        oauth: None,
         auth_none: item.is_none(),
         bridge: Some(BridgeProfileTarget {
             bridge_agent_id: bridge,

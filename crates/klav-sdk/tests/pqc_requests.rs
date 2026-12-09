@@ -327,6 +327,8 @@ async fn world(
                     rate_per_minute: None,
                     mcp: None,
                     tunnel: None,
+                    caller_only: false,
+                    oauth: None,
                     auth_none: false,
                     bridge: None,
                     request_timeout_secs: None,
