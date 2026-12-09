@@ -268,16 +268,21 @@ describe("the view", () => {
     const h = mount({}, "card");
     await settle();
     const number = input(h.root, "number") as HTMLInputElement;
-    type(h.root, "number", "4555025260181597");
-    expect(number.value).toBe("4555 0252 6018 1597");
     const meta = h.root.querySelector(".new-card-meta");
+    // A bank's BIN alone names it (no whole number that could be someone's card).
+    type(h.root, "number", "455502");
+    expect(number.value).toBe("4555 02");
     expect(meta?.querySelector(".tag")?.textContent).toBe("BBVA · Visa");
+    expect(input(h.root, "title").value).toBe("");
+    type(h.root, "number", "4242424242424242");
+    expect(number.value).toBe("4242 4242 4242 4242");
+    expect(meta?.querySelector(".tag")?.textContent).toBe("Visa");
     expect(meta?.textContent).toContain("The number looks right.");
-    expect(input(h.root, "title").value).toBe("BBVA Visa •••• 1597");
+    expect(input(h.root, "title").value).toBe("Visa •••• 4242");
     expect((input(h.root, "cvv") as HTMLInputElement).placeholder).toBe("3 digits");
     // The number never leaves the form: not even as an attribute.
-    expect(new XMLSerializer().serializeToString(h.root)).not.toContain("1597\"");
-    expect(h.sent.some((s) => s.includes("4555"))).toBe(false);
+    expect(new XMLSerializer().serializeToString(h.root)).not.toContain("4242\"");
+    expect(h.sent.some((s) => s.includes("4242"))).toBe(false);
     // Hidden like a password until «Show».
     expect(number.type).toBe("password");
     h.root.querySelector<HTMLButtonElement>('button[aria-label="Show Number"]')?.click();
@@ -292,20 +297,28 @@ describe("the view", () => {
     type(h.root, "cvv", "12a345");
     expect(input(h.root, "cvv").value).toBe("1234");
 
-    // A title the person writes stays.
+    // A title the person writes stays; a new number never cuts the code.
     type(h.root, "title", "Travel card");
     type(h.root, "number", "4242424242424242");
     expect(input(h.root, "title").value).toBe("Travel card");
+    expect(input(h.root, "cvv").value).toBe("1234");
+    expect(h.root.querySelector("#new-cvv")?.parentElement?.querySelector(".new-hint")?.textContent).toBe("Visa codes have 3 digits.");
+    type(h.root, "cvv", "1234");
     expect(input(h.root, "cvv").value).toBe("123");
+    expect(h.root.querySelector("#new-cvv")?.parentElement?.querySelector(".new-hint")?.textContent).toBe("");
 
-    // A number that fails the check is still saved, in digits.
+    // A 16-digit Visa that fails waits until the person leaves the field, then is still saved, in digits.
     type(h.root, "number", "4242 4242 4242 4241");
+    expect(meta?.querySelector(".notice")).toBeNull();
+    number.dispatchEvent(new Event("blur"));
+    expect(meta?.querySelector(".notice")?.textContent).toContain("doesn’t pass the card check");
     type(h.root, "expiry", "1231");
     expect(input(h.root, "expiry").value).toBe("12/31");
     await submit(h.root);
     const create = JSON.parse(h.sent.find((s) => s.includes('"create"')) ?? "{}") as { item: { fields: { name: string; value: string }[] } };
     expect(create.item.fields.find((f) => f.name === "number")?.value).toBe("4242424242424241");
     expect(create.item.fields.find((f) => f.name === "expiry")?.value).toBe("2031-12");
+    expect(create.item.fields.find((f) => f.name === "cvv")?.value).toBe("123");
   });
 
   it("keeps the caret after the same digits, and deleting a space takes the digit before it", () => {
@@ -325,6 +338,12 @@ describe("the view", () => {
     number.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "1" }));
     expect(number.value).toBe("4241 9242 4242 4242");
     expect(number.selectionStart).toBe(4);
+    // Delete right before a space: the digit after it goes.
+    number.value = "42419242 4242 4242";
+    number.setSelectionRange(4, 4);
+    number.dispatchEvent(new InputEvent("input", { inputType: "deleteContentForward" }));
+    expect(number.value).toBe("4241 2424 2424 242");
+    expect(number.selectionStart).toBe(4);
   });
 
   it("puts the expiry's slash in and takes it out, and says a month that doesn't exist", () => {
@@ -340,6 +359,12 @@ describe("the view", () => {
     expect(h.root.querySelector("#new-expiry")?.parentElement?.querySelector(".new-hint")?.textContent).toBe("The month goes from 01 to 12.");
     type(h.root, "expiry", "0120");
     expect(h.root.textContent).toContain("This card expired in 01/20.");
+    // A four-digit year, or the year first, typed key by key.
+    for (const keys of [["1", "12/", "12//", "12/2", "12/20", "12/202", "12/2028"], ["2", "20", "202", "2028", "2028-", "20281", "2028-12"]]) {
+      type(h.root, "expiry", "");
+      for (const text of keys) type(h.root, "expiry", text);
+      expect(expiry.value, keys.join(" ")).toBe("12/28");
+    }
   });
 
   it("offers the cardholder names of the person's cards and addresses", async () => {

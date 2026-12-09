@@ -2,11 +2,15 @@ import SwiftUI
 
 /// What the item editor says under a card's fields, on the iPhone and the
 /// Mac (`CardEntry`): the network and bank of the number with its Luhn
-/// check, a month that doesn't exist or a card that expired, and the names
-/// already on the person's cards. `compact`: the Mac's sizes.
+/// check, a month that doesn't exist or a card that expired, a code longer
+/// than the network's, and the names already on the person's cards.
+/// `focused`: the field being typed in (the Luhn warning of a number that
+/// could still grow waits until the person leaves it). `compact`: the
+/// Mac's sizes.
 struct CardFieldNote: View {
     let field: String
     let values: [String: String]
+    var focused: String?
     var holderNames: [String] = []
     var compact = false
     var chooseHolder: (String) -> Void = { _ in }
@@ -17,6 +21,7 @@ struct CardFieldNote: View {
         switch field {
         case "number": number
         case "expiry": expiry
+        case "cvv": cvv
         case "cardholder": holders
         default: EmptyView()
         }
@@ -26,7 +31,7 @@ struct CardFieldNote: View {
     private var number: some View {
         let typed = values["number"] ?? ""
         let label = CardEntry.label(CardEntry.detect(typed))
-        let check = CardEntry.check(typed)
+        let check = CardEntry.check(typed, finished: focused != "number")
         if label != nil || check != .none {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let label {
@@ -60,6 +65,13 @@ struct CardFieldNote: View {
             note("This card expired in \(shown). You can still save it.", color: Palette.gris)
         case .valid, .none:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var cvv: some View {
+        if let network = CardEntry.cvvTooLong(values["cvv"] ?? "", number: values["number"] ?? "") {
+            note("\(network.short) codes have 3 digits.", color: Palette.gris)
         }
     }
 

@@ -4,9 +4,10 @@
  * expiry as `MM/YY` (klav-core keeps `YYYY-MM`) and the verification
  * code's length. The same rules as the apps' `CardEntry.swift`, from the
  * same table (`assets/card-issuers/card-issuers.json`, bundled at build
- * time). All of it offline: no digit of a card is ever sent anywhere.
+ * time without its `about`). All of it offline: no digit of a card is ever
+ * sent anywhere.
  */
-import table from "../../../../assets/card-issuers/card-issuers.json";
+import { issuers, networks } from "../../../../assets/card-issuers/card-issuers.json";
 
 export interface CardNetwork {
   id: string;
@@ -20,8 +21,8 @@ export interface CardNetwork {
   cvv: number;
   /** Whether its numbers always pass the Luhn check (UnionPay's don't). */
   luhn: boolean;
-  /** How the number is spaced; absent is groups of four. */
-  groups?: number[];
+  /** How a number of a given length is spaced (`"15": [4, 6, 5]`); groups of four otherwise. */
+  groups?: Partial<Record<string, number[]>>;
 }
 
 export interface CardTable {
@@ -29,7 +30,7 @@ export interface CardTable {
   issuers: { name: string; prefixes: string[] }[];
 }
 
-export const CARD_TABLE: CardTable = table;
+export const CARD_TABLE: CardTable = { networks, issuers };
 
 /** What the first digits say. */
 export interface Detected {
@@ -88,6 +89,19 @@ export function cardLabel(found: Detected): string | undefined {
 }
 
 /**
+ * How a number of `count` digits is spaced: its network's spacing for that
+ * length (a 14-digit Diners Club is 4-6-4, a 16-digit one 4-4-4-4), or, for
+ * a network with a single length, that length's spacing while it is typed;
+ * empty is groups of four.
+ */
+export function cardGroups(network: CardNetwork | undefined, count: number): number[] {
+  const groups = network?.groups;
+  if (!network || !groups) return [];
+  const only = network.lengths.length === 1 ? groups[String(network.lengths[0])] : undefined;
+  return groups[String(count)] ?? only ?? [];
+}
+
+/**
  * `4242424242424242` → `4242 4242 4242 4242`; American Express as it is
  * printed, `3782 822463 10005`. Digits past the network's longest number
  * are dropped. Never a space after the last group, so deleting goes back
@@ -96,7 +110,7 @@ export function cardLabel(found: Detected): string | undefined {
 export function formatCardNumber(text: string, from: CardTable = CARD_TABLE): string {
   const network = detectCard(text, from).network;
   const digits = cardDigits(text).slice(0, network ? Math.max(...network.lengths) : LONGEST);
-  const sizes = network?.groups ?? [];
+  const sizes = cardGroups(network, digits.length);
   let out = "";
   let group = 0;
   let inGroup = 0;
@@ -128,24 +142,31 @@ export function luhn(digits: string): boolean {
 }
 
 /**
- * What the form says under a number once it has one of its network's
- * lengths (16 or 19 when the network is unknown): it passes the Luhn
- * check, or fails it (said, never refused). Nothing before, nor for a
- * network whose numbers may fail it.
+ * What the form says under a number of one of its network's lengths (16
+ * or 19 when the network is unknown): it passes the Luhn check, or it
+ * fails it once the number can't grow any more (the network's longest
+ * length) or the person left the field (`finished`). A Visa of 13 or 16
+ * digits that fails it may still be a 19-digit one being typed, so nothing
+ * is said yet.
  */
-export function cardCheck(number: string, from: CardTable = CARD_TABLE): "valid" | "fails" | undefined {
+export function cardCheck(number: string, finished = false, from: CardTable = CARD_TABLE): "valid" | "fails" | undefined {
   const digits = cardDigits(number);
   const network = detectCard(digits, from).network;
-  if (!(network?.lengths ?? [16, 19]).includes(digits.length)) return undefined;
+  const lengths = network?.lengths ?? [16, 19];
+  if (!lengths.includes(digits.length)) return undefined;
   if (luhn(digits)) return "valid";
-  return network?.luhn === false ? undefined : "fails";
+  if (network?.luhn === false) return undefined;
+  return finished || digits.length === Math.max(...lengths) ? "fails" : undefined;
 }
 
 /**
  * «BBVA Visa •••• 4242», «Amex •••• 1005», «Visa •••• 4242»: the title a
- * new card suggests until the person writes one. The last four digits are
- * what Klav already shows of a card without asking (the fill menu's
- * hint). `unknown` titles a number of no network it knows.
+ * new card suggests until the person writes one; undefined until the
+ * number has its network's shortest length. `unknown` titles a number of
+ * no network Klav knows. A title is overview metadata (the threat model's
+ * A6): any agent with `list` sees it, these four digits included. They are
+ * there for usability, approved by Omar on 2026-12-08; the threat model's
+ * residual risk 146 says so (A6, T20).
  */
 export function cardTitle(number: string, unknown: (last4: string) => string, from: CardTable = CARD_TABLE): string | undefined {
   const digits = cardDigits(number);
@@ -156,7 +177,7 @@ export function cardTitle(number: string, unknown: (last4: string) => string, fr
   return [found.bank, found.network.short, `•••• ${last}`].filter(Boolean).join(" ");
 }
 
-/** A month and a year as people write them: `MM/YY`, `MM/YYYY`, `M/YY` or klav-core's `YYYY-MM`. */
+/** A month and a year as people write them: `MM/YY`, `MM/YYYY`, `M/YY` or klav-core's `YYYY-MM`. One separator, never two in a row. */
 export function parseExpiry(text: string): { year: number; month: number } | undefined {
   const trimmed = text.replace(/\s+/g, "");
   const iso = /^(\d{4})[-/.](\d{2})$/.exec(trimmed);
@@ -177,32 +198,53 @@ export function parseExpiry(text: string): { year: number; month: number } | und
 }
 
 const two = (n: number): string => String(n).padStart(2, "0");
+const shown = (parsed: { year: number; month: number }): string => `${two(parsed.month)}/${two(parsed.year % 100)}`;
+
+/** Whether the expiry field holds a year typed first (`2028-12`): no slash, and a 2 then a 0, which can't start a month. */
+export function isYearFirst(text: string): boolean {
+  return !text.includes("/") && cardDigits(text).startsWith("20");
+}
 
 /**
- * What the expiry field shows as the person types: digits only, the slash
- * after the month (`1228` → `12/28`), and a first digit that can't start a
- * month is its second (`4` → `04/`). `previous` is what it showed before:
- * deleting the slash takes the month's last digit with it. A pasted
- * `12/2028` or `2028-12` becomes `12/28`.
+ * What the expiry field shows as the person types. Digits only, the slash
+ * after the month (`1228` → `12/28`), a month on its own when its first
+ * digit can't start two (`4` → `04/`, `2` then `8` → `02/8`), and a
+ * four-digit year as its last two (`12/2028` → `12/28`). A year typed first
+ * shows as typed (`2028-1`) until its month is complete, then as `MM/YY`.
+ * `previous` is what the field showed before the keystroke: deleting the
+ * slash takes the month's last digit with it. A pasted `12/2028` or
+ * `2028-12` becomes `12/28`.
  */
 export function formatExpiry(text: string, previous = ""): string {
   const trimmed = text.trim();
   if (/[/.-]/.test(trimmed) && cardDigits(trimmed).length > 4) {
     const parsed = parseExpiry(trimmed);
-    if (parsed) return `${two(parsed.month)}/${two(parsed.year % 100)}`;
+    if (parsed) return shown(parsed);
   }
   let digits = cardDigits(text);
   if (previous.endsWith("/") && text === previous.slice(0, -1)) digits = digits.slice(0, -1);
   else if (/^[1-9][/.-]/.test(trimmed)) digits = `0${digits}`; // «1/28»: January
-  if (digits.length === 1 && Number(digits) > 1) digits = `0${digits}`;
-  digits = digits.slice(0, 4);
-  return digits.length < 2 ? digits : `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  // A year first: no slash yet, or one typed after the year (`2028/`).
+  if (digits.startsWith("20") && (!trimmed.includes("/") || isYearFirst(previous))) {
+    const year = digits.slice(0, 6);
+    const month = Number(year.slice(4));
+    if (year.length === 6 && month >= 1 && month <= 12) return `${year.slice(4)}/${year.slice(2, 4)}`;
+    return year.length <= 4 ? year : `${year.slice(0, 4)}-${year.slice(4)}`;
+  }
+  // Only as typed: a pasted `99/99` or `2812` stays what it says.
+  const first = Number(digits[0] ?? "0");
+  if ((first >= 3 && digits.length === 1) || (first === 2 && digits.length === 2 && !trimmed.includes("/"))) digits = `0${digits}`;
+  if (digits.length < 2) return digits;
+  let year = digits.slice(2);
+  year = year.slice(0, year.startsWith("20") ? 4 : 2);
+  if (year.length === 4) year = year.slice(2);
+  return `${digits.slice(0, 2)}/${year}`;
 }
 
 /** `12/28` → `2028-12`, as klav-core keeps it; empty stays empty, and undefined when it isn't a month and a year. */
-export function storedExpiry(shown: string): string | undefined {
-  if (shown.trim() === "") return "";
-  const parsed = parseExpiry(shown);
+export function storedExpiry(text: string): string | undefined {
+  if (text.trim() === "") return "";
+  const parsed = parseExpiry(text);
   return parsed ? `${String(parsed.year)}-${two(parsed.month)}` : undefined;
 }
 
@@ -211,20 +253,30 @@ export function storedExpiry(shown: string): string | undefined {
  * card that expired (said gently, never refused). A card is good until the
  * end of its month.
  */
-export function expiryState(shown: string, now: Date = new Date()): "month" | "expired" | undefined {
-  const digits = cardDigits(shown);
-  if (digits.length >= 2) {
-    const month = Number(digits.slice(0, 2));
-    if (month < 1 || month > 12) return "month";
-  }
-  const parsed = digits.length === 4 ? parseExpiry(shown) : undefined;
+export function expiryState(text: string, now: Date = new Date()): "month" | "expired" | undefined {
+  const digits = cardDigits(text);
+  const badMonth = (mm: string): boolean => Number(mm) < 1 || Number(mm) > 12;
+  if (isYearFirst(text)) return digits.length >= 6 && badMonth(digits.slice(4, 6)) ? "month" : undefined;
+  if (digits.length >= 2 && badMonth(digits.slice(0, 2))) return "month";
+  const parsed = parseExpiry(text);
   if (!parsed) return undefined;
   return parsed.year * 12 + parsed.month < now.getFullYear() * 12 + now.getMonth() + 1 ? "expired" : undefined;
 }
 
-/** The verification code's digits: four for American Express, three for the other networks Klav knows, up to four while the number doesn't say. */
+/**
+ * The verification code's digits as it is typed: four for American
+ * Express, three for the other networks Klav knows, up to four while the
+ * number doesn't say. A code already typed is never cut when the number
+ * changes: `cvvTooLong` says so instead.
+ */
 export function cvvLength(number: string, from: CardTable = CARD_TABLE): number {
   return detectCard(number, from).network?.cvv ?? 4;
+}
+
+/** The network of a code longer than its codes (four digits typed while the number looked like an American Express, then a Visa). */
+export function cvvTooLong(cvv: string, number: string, from: CardTable = CARD_TABLE): CardNetwork | undefined {
+  const network = detectCard(number, from).network;
+  return network && cardDigits(cvv).length > network.cvv ? network : undefined;
 }
 
 /**

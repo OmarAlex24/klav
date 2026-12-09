@@ -11,7 +11,7 @@ import { t } from "../shared/i18n";
 import type { MessageKey } from "../shared/i18n";
 import { forgetValues } from "../shared/messages";
 import { DaemonError, type ItemSummary, type ItemView, type NewItem, type ProjectSummary, type Request } from "../shared/protocol";
-import { caretAfterDigits, cardCheck, cardDigits, cardLabel, cardTitle, cvvLength, detectCard, expiryState, formatCardNumber, formatExpiry, holderNames, storedExpiry } from "./cardentry";
+import { caretAfterDigits, cardCheck, cardDigits, cardLabel, cardTitle, cvvLength, cvvTooLong, detectCard, expiryState, formatCardNumber, formatExpiry, holderNames, storedExpiry } from "./cardentry";
 import { h } from "./dom";
 import { iconButton } from "./kit";
 import { errorText } from "./strings";
@@ -305,21 +305,24 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
   /**
    * Keeps an input as `format` writes it, with the caret after the same
    * digits as before. `format` gets what it showed before too (deleting an
-   * expiry's slash). Deleting a space or a slash takes the digit before it,
-   * as if the separator weren't there.
+   * expiry's slash). Deleting a space or a slash takes the digit next to
+   * it, as if the separator weren't there: the one before it with
+   * Backspace, the one after it with Delete.
    */
   const formatted = (el: HTMLInputElement, format: (text: string, previous: string) => string, then: () => void): void => {
     let previous = el.value;
     el.addEventListener("input", (event) => {
       let text = el.value;
       let caret = el.selectionStart ?? text.length;
-      const backspace = event instanceof InputEvent && event.inputType === "deleteContentBackward";
-      if (backspace && text.length < previous.length && format(text, previous) === previous) {
-        const digitsBefore = cardDigits(text.slice(0, caret)).length;
-        if (digitsBefore > 0) {
-          caret = caretAfterDigits(text, digitsBefore) - 1;
-          text = text.slice(0, caret) + text.slice(caret + 1);
-        }
+      const kind = event instanceof InputEvent ? event.inputType : "";
+      const separatorOnly = text.length < previous.length && format(text, previous) === previous;
+      const digitsBefore = cardDigits(text.slice(0, caret)).length;
+      if (separatorOnly && kind === "deleteContentBackward" && digitsBefore > 0) {
+        caret = caretAfterDigits(text, digitsBefore) - 1;
+        text = text.slice(0, caret) + text.slice(caret + 1);
+      } else if (separatorOnly && kind === "deleteContentForward" && digitsBefore < cardDigits(text).length) {
+        const next = caretAfterDigits(text, digitsBefore + 1) - 1;
+        text = text.slice(0, next) + text.slice(next + 1);
       }
       const atEnd = caret >= text.length;
       const before = cardDigits(text.slice(0, caret)).length;
@@ -357,17 +360,24 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
     const number = field("number", t("field_number"), { type: "password", inputmode: "numeric", autocomplete: "off" }, { end: [show.button], hint: meta });
     const expiryHint = h("p", { class: "sub new-hint", role: "status" });
     const expiry = field("expiry", t("field_expiry"), { type: "text", inputmode: "numeric", autocomplete: "off", placeholder: t("new_expiry_placeholder") }, { hint: expiryHint });
-    const cvv = field("cvv", t("field_cvv"), { type: "password", inputmode: "numeric", autocomplete: "off", placeholder: t("new_cvv_three") });
+    const cvvHint = h("p", { class: "sub new-hint", role: "status" });
+    const cvv = field("cvv", t("field_cvv"), { type: "password", inputmode: "numeric", autocomplete: "off", placeholder: t("new_cvv_three") }, { hint: cvvHint });
     const numberInput = inputs.get("number")?.el as HTMLInputElement;
     const expiryInput = inputs.get("expiry")?.el as HTMLInputElement;
     const cvvInput = inputs.get("cvv")?.el as HTMLInputElement;
     show.control(numberInput);
+    // The code's length applies as it is typed; a new number never cuts a code already there.
     const cvvFormat = (text: string): string => cardDigits(text).slice(0, cvvLength(numberInput.value));
-    formatted(numberInput, (text) => formatCardNumber(text), () => {
+    const paintCvv = (): void => {
+      const long = cvvTooLong(cvvInput.value, numberInput.value);
+      cvvHint.textContent = long ? t("new_cvv_long", long.short) : "";
+    };
+    /** Under the number: its network and bank, and the Luhn check (its failure waits until the number can't grow or the person leaves it). */
+    const paintNumber = (finished: boolean): void => {
       const typed = numberInput.value;
       const found = detectCard(typed);
       const label = cardLabel(found);
-      const check = cardCheck(typed);
+      const check = cardCheck(typed, finished);
       meta.replaceChildren(
         ...[
           label ? h("span", { class: "tag new-card-tag" }, label) : undefined,
@@ -376,16 +386,22 @@ export function mountNewItem(content: HTMLElement, deps: NewItemDeps, start: New
         ].filter((el): el is HTMLSpanElement => el !== undefined),
       );
       cvvInput.placeholder = t(found.network?.cvv === 4 ? "new_cvv_amex" : "new_cvv_three");
-      cvvInput.value = cvvFormat(cvvInput.value);
+      paintCvv();
+    };
+    formatted(numberInput, (text) => formatCardNumber(text), () => {
+      paintNumber(false);
       const title = inputs.get("title")?.el;
-      if (title && !titleTouched) title.value = cardTitle(typed, (last4) => t("new_card_title", last4)) ?? "";
+      if (title && !titleTouched) title.value = cardTitle(numberInput.value, (last4) => t("new_card_title", last4)) ?? "";
+    });
+    numberInput.addEventListener("blur", () => {
+      paintNumber(true);
     });
     formatted(expiryInput, formatExpiry, () => {
       const state = expiryState(expiryInput.value);
       expiryHint.className = state === "month" ? "notice new-hint" : "sub new-hint";
       expiryHint.textContent = state === "month" ? t("new_expiry_month") : state === "expired" ? t("new_expiry_past", expiryInput.value) : "";
     });
-    formatted(cvvInput, cvvFormat, () => undefined);
+    formatted(cvvInput, cvvFormat, paintCvv);
     holders ??= loadHolders().catch(() => []);
     void holders.then((list) => {
       names.replaceChildren(

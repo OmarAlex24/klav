@@ -46,9 +46,12 @@ import AppKit
 ///   -KlavSheet newItem            the editor on a new login
 ///   -KlavSheet newItemTemp        the editor on a new API key with «8 hours»
 ///                                 chosen in «Expiry» (ADR 0056)
-///   -KlavSheet newCard            the editor on a new card with a made-up BBVA
-///                                 Visa typed in (its number shown), the bank's
-///                                 tag and the title it suggests
+///   -KlavSheet newCard            the editor on a new card typed in (its number
+///                                 shown): Stripe's published test Visa
+///                                 4242 4242 4242 4242 unless
+///   -KlavSampleCardNumber <digits> types another; a bank's six-digit BIN
+///                                 alone (455502) shows its tag. Never a whole
+///                                 number that could be someone's card
 ///   -KlavSheet editItem           the editor on `-KlavItem` (i-nf, Northflank,
 ///                                 is temporary: «Expiry» on its own date)
 ///   -KlavItem i-nf                the temporary item's strip, «Extend…» and
@@ -297,12 +300,13 @@ enum Snapshot {
         return true
     }
 
-    /// `-KlavSheet newCard`: the editor types a made-up card once (a BBVA
-    /// BIN and a Luhn check digit; no such card exists).
+    /// `-KlavSheet newCard`: the editor types a card once, Stripe's published
+    /// test Visa unless `-KlavSampleCardNumber` names other digits.
     @MainActor static func takeCardSample() -> [String: String]? {
         guard !cardTaken, UserDefaults.standard.string(forKey: "KlavSheet") == "newCard" else { return nil }
         cardTaken = true
-        return ["cardholder": "Ana López", "number": "4555025260181597", "expiry": "0829", "cvv": "123"]
+        let number = UserDefaults.standard.string(forKey: "KlavSampleCardNumber") ?? "4242424242424242"
+        return ["cardholder": "Ana López", "number": number, "expiry": "0829", "cvv": "123"]
     }
 
     /// `-KlavSheet fixReused`: the health pane opens the offer once.

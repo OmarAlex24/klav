@@ -34,11 +34,9 @@ struct ItemEditor: View {
     @State private var autofilled: [String: String] = [:]
     /// «Expiry» (ADR 0056): permanent, a quick lifetime or a date.
     @State private var expiry = ExpiryDraft(original: nil)
-    /// The person wrote a title: a new card's suggested one stops following
-    /// its number.
-    @State private var titleTyped = false
-    /// The names on the person's cards and addresses, for a card's holder.
-    @State private var holderNames: [String]?
+    /// A card being typed: what its fields last showed, a title the person
+    /// wrote, the names on their cards (shared with the Mac's editor).
+    @State private var card = CardEditor()
     @FocusState private var focus: String?
 
     private var editing: ItemDetail? {
@@ -98,7 +96,8 @@ struct ItemEditor: View {
                                     .buttonStyle(LinkButtonStyle())
                             }
                             if shownKind == .card {
-                                CardFieldNote(field: field.name, values: values, holderNames: holderNames ?? []) {
+                                CardFieldNote(field: field.name, values: values, focused: focus,
+                                              holderNames: card.holderNames ?? []) {
                                     values["cardholder"] = $0
                                 }
                             }
@@ -161,7 +160,7 @@ struct ItemEditor: View {
         }
         .task { await prepare() }
         .task(id: shownKind) { if shownKind == .card { await loadHolderNames() } }
-        .onChange(of: values) { old, new in cardTyped(old, new) }
+        .onChange(of: values) { _, new in cardTyped(new) }
         .onChange(of: model.inForeground) { _, foreground in
             // Typed secrets shown with «Show» are masked again whenever the
             // app leaves the screen, like the item's own fields.
@@ -180,7 +179,8 @@ struct ItemEditor: View {
                     values = [:]
                     autofilled = [:]
                     // A title the editor suggested goes with the kind.
-                    if !titleTyped { title = "" }
+                    card.forgetTyped()
+                    if !card.titleTyped { title = "" }
                 } label: {
                     Text(ItemDraft.shortLabel(option))
                         .font(.ui(14, kind == option ? .medium : .regular))
@@ -300,7 +300,7 @@ struct ItemEditor: View {
     private var titleBinding: Binding<String> {
         Binding(get: { title }, set: {
             title = $0
-            titleTyped = !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            card.titleChanged($0)
         })
     }
 
@@ -309,28 +309,20 @@ struct ItemEditor: View {
         shownKind == .card && ["number", "expiry", "cvv"].contains(field.name)
     }
 
-    /// A card's fields as printed (`CardEntry`), and a new card's title
+    /// A card's fields as printed (`CardEditor`), and a new card's title
     /// from its number until the person writes one.
-    private func cardTyped(_ old: [String: String], _ new: [String: String]) {
+    private func cardTyped(_ new: [String: String]) {
         guard shownKind == .card else { return }
-        let shown = ItemDraft.cardValues(new, previous: old)
-        if shown != new { values = shown }
-        if editing == nil, !titleTyped, shown["number"] != old["number"] {
-            title = CardEntry.suggestedTitle(shown["number"] ?? "") ?? ""
-        }
+        let change = card.typed(new, creating: editing == nil)
+        if let shown = change.values { values = shown }
+        if let suggested = change.title { title = suggested }
     }
 
-    /// The names on the person's cards and addresses, read once: plain
-    /// fields only, as the editor reads an item it opens.
+    /// The names on the person's cards and addresses, read once.
     private func loadHolderNames() async {
-        guard holderNames == nil, let service = model.service else { return }
-        holderNames = []
-        let found = try? await service.run { (core, _) -> [String] in
-            let items = try core.items(query: ItemQuery(kinds: [.card, .identity]))
-                .filter { $0.kind == .card || $0.kind == .identity }
-            return CardEntry.holderNames(items.prefix(30).compactMap { try? core.item(id: $0.id) })
-        }
-        holderNames = found ?? []
+        guard card.holderNames == nil, let service = model.service else { return }
+        card.holderNames = []
+        card.holderNames = (try? await service.run { core, _ in CardEntry.readHolderNames(core) }) ?? []
     }
 
     /// A typed value; a database's connection URL fills the empty fields
@@ -359,7 +351,7 @@ struct ItemEditor: View {
         prepared = true
         if let detail = editing {
             title = detail.info.title
-            titleTyped = true
+            card.titleTyped = true
             values = ItemDraft.plainValues(detail)
             expiry = ExpiryDraft(original: detail.info.expiresAtMs)
             return

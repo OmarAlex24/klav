@@ -36,11 +36,9 @@ struct ItemEditorSheet: View {
     @State private var newVault = false
     /// «Expiry» (ADR 0056): permanent, a quick lifetime or a date.
     @State private var expiry = ExpiryDraft(original: nil)
-    /// The person wrote a title: a new card's suggested one stops following
-    /// its number.
-    @State private var titleTyped = false
-    /// The names on the person's cards and addresses, for a card's holder.
-    @State private var holderNames: [String]?
+    /// A card being typed: what its fields last showed, a title the person
+    /// wrote, the names on their cards (shared with the iPhone's editor).
+    @State private var card = CardEditor()
     @FocusState private var focus: String?
 
     private var editing: Bool { if case .edit = request { return true }; return false }
@@ -125,8 +123,8 @@ struct ItemEditorSheet: View {
                                     .buttonStyle(LinkButtonStyle())
                             }
                             if isCard {
-                                CardFieldNote(field: field.name, values: values, holderNames: holderNames ?? [],
-                                              compact: true) { values["cardholder"] = $0 }
+                                CardFieldNote(field: field.name, values: values, focused: focus,
+                                              holderNames: card.holderNames ?? [], compact: true) { values["cardholder"] = $0 }
                             }
                         }
                     }
@@ -207,7 +205,7 @@ struct ItemEditorSheet: View {
         }
         .task { await prepare() }
         .task(id: isCard) { if isCard { await loadHolderNames() } }
-        .onChange(of: values) { old, new in cardTyped(old, new) }
+        .onChange(of: values) { _, new in cardTyped(new) }
         .onChange(of: projectId) { _, _ in Task { await loadSiblings() } }
         // Hidden again whenever the app goes to the background, like the
         // item's own fields.
@@ -229,7 +227,8 @@ struct ItemEditorSheet: View {
                     visible = []
                     autofilled = [:]
                     // A title the editor suggested goes with the kind.
-                    if !titleTyped { title = "" }
+                    card.forgetTyped()
+                    if !card.titleTyped { title = "" }
                 } label: {
                     HStack(spacing: 6) {
                         IconView(icon: option.icon, size: 16)
@@ -323,32 +322,24 @@ struct ItemEditorSheet: View {
     private var titleBinding: Binding<String> {
         Binding(get: { title }, set: {
             title = $0
-            titleTyped = !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            card.titleChanged($0)
         })
     }
 
-    /// A card's fields as printed (`CardEntry`), and a new card's title
+    /// A card's fields as printed (`CardEditor`), and a new card's title
     /// from its number until the person writes one.
-    private func cardTyped(_ old: [String: String], _ new: [String: String]) {
+    private func cardTyped(_ new: [String: String]) {
         guard isCard else { return }
-        let shown = ItemDraft.cardValues(new, previous: old)
-        if shown != new { values = shown }
-        if !editing, !titleTyped, shown["number"] != old["number"] {
-            title = CardEntry.suggestedTitle(shown["number"] ?? "") ?? ""
-        }
+        let change = card.typed(new, creating: !editing)
+        if let shown = change.values { values = shown }
+        if let suggested = change.title { title = suggested }
     }
 
-    /// The names on the person's cards and addresses, read once: plain
-    /// fields only, as the editor reads an item it opens.
+    /// The names on the person's cards and addresses, read once.
     private func loadHolderNames() async {
-        guard holderNames == nil else { return }
-        holderNames = []
-        let found = try? await model.run { (engine: MacEngine) -> [String] in
-            let items = try engine.items(query: ItemQuery(kinds: [.card, .identity]))
-                .filter { $0.kind == .card || $0.kind == .identity }
-            return CardEntry.holderNames(items.prefix(30).compactMap { try? engine.item(id: $0.id) })
-        }
-        holderNames = found ?? []
+        guard card.holderNames == nil else { return }
+        card.holderNames = []
+        card.holderNames = (try? await model.run { CardEntry.readHolderNames($0) }) ?? []
     }
 
     /// A typed value; a database's connection URL fills the empty fields
@@ -381,7 +372,7 @@ struct ItemEditorSheet: View {
                 let loaded = try await model.run { try $0.item(id: id) }
                 detail = loaded
                 title = loaded.info.title
-                titleTyped = true
+                card.titleTyped = true
                 values = ItemDraft.plainValues(loaded)
                 expiry = ExpiryDraft(original: loaded.info.expiresAtMs)
                 await loadSiblings()
@@ -493,7 +484,7 @@ struct ItemEditorSheet: View {
     /// Drops whatever the person typed or revealed.
     private func forget() {
         values = [:]
-        holderNames = nil
+        card = CardEditor()
         visible = []
         notes = ""
         originalNotes = nil

@@ -1601,6 +1601,10 @@
     "message": "3 digits",
     "description": "Placeholder of a card's verification code"
   },
+  "new_cvv_long": {
+    "message": "$1 codes have 3 digits.",
+    "description": "Under a card's verification code with more digits than its network's (a code typed for an American Express, then a Visa number); $1 is the network"
+  },
   "new_expiry_month": {
     "message": "The month goes from 01 to 12."
   },

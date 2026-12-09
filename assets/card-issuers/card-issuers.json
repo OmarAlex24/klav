@@ -1,12 +1,12 @@
 {
-  "about": "Card networks and issuers Klav recognizes from the first digits of a card number, offline: the item editors of the Mac and iPhone apps (apps/ios/Shared/App/CardEntry.swift) and the extension's New item (apps/extension/src/ui/cardentry.ts) read this file, and nothing is ever looked up on the network. A prefix is a run of digits or an inclusive range of equal-length runs (\"2221-2720\"); the longest prefix that matches wins. A number is spaced in groups of four unless its network says otherwise (`groups`). Network ranges follow ISO/IEC 7812 as Wikipedia's \"Payment card number\" lists them (Carnet from public BIN listings); 622126-622925 stays UnionPay, whose cards they are. Issuer prefixes are six-digit BINs from public BIN listings (bincheck.org, bincheck.io, bintable.com, fyatu.com), checked in December 2026: issuers reassign BINs, so a wrong or missing bank only changes the label and the suggested title.",
+  "about": "Card networks and banks Klav recognizes from the first digits of a card number, offline: the item editors of the Mac and iPhone apps (apps/ios/Shared/App/CardEntry.swift) and the extension's New item (apps/extension/src/ui/cardentry.ts) read this file, and nothing is ever looked up on the network. A prefix is a run of digits or an inclusive range of equal-length runs (\"2221-2720\"); the longest prefix that matches wins. A number is spaced in groups of four unless `groups` gives its length another spacing; a network with one length is spaced that way while it is typed. Network ranges follow ISO/IEC 7812 as Wikipedia's \"Payment card number\" lists them (Carnet from public BIN listings); 622126-622925 stays UnionPay, whose cards they are. Bank prefixes are six-digit BINs from public BIN listings (bincheck.org, bincheck.io, bintable.com, fyatu.com), checked in December 2026: they are unofficial and issuers reassign BINs, so a wrong or missing bank only changes the label and the suggested title. See THIRD-PARTY-NOTICES.md.",
   "networks": [
     {
       "id": "visa",
       "name": "Visa",
       "short": "Visa",
       "prefixes": ["4"],
-      "lengths": [16, 19],
+      "lengths": [13, 16, 19],
       "cvv": 3,
       "luhn": true
     },
@@ -27,14 +27,16 @@
       "lengths": [15],
       "cvv": 4,
       "luhn": true,
-      "groups": [4, 6, 5]
+      "groups": {
+        "15": [4, 6, 5]
+      }
     },
     {
       "id": "discover",
       "name": "Discover",
       "short": "Discover",
       "prefixes": ["6011", "644-649", "65"],
-      "lengths": [16, 17, 18, 19],
+      "lengths": [16, 19],
       "cvv": 3,
       "luhn": true
     },
@@ -43,16 +45,19 @@
       "name": "Diners Club",
       "short": "Diners Club",
       "prefixes": ["30", "36", "38-39"],
-      "lengths": [14, 15, 16, 17, 18, 19],
+      "lengths": [14, 16, 19],
       "cvv": 3,
-      "luhn": true
+      "luhn": true,
+      "groups": {
+        "14": [4, 6, 4]
+      }
     },
     {
       "id": "jcb",
       "name": "JCB",
       "short": "JCB",
       "prefixes": ["3528-3589"],
-      "lengths": [16, 17, 18, 19],
+      "lengths": [16, 19],
       "cvv": 3,
       "luhn": true
     },

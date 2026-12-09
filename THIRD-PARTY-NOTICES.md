@@ -23,6 +23,7 @@ A dependency can still carry bundled data under a license that its own package m
 | [Departure Mono](#fonts) | SIL OFL 1.1 | Same three folders | Same as above |
 | [Inter and JetBrains Mono](#fonts) | SIL OFL 1.1 | Not in the repository: npm packages `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` 5.3.0 | Docs site |
 | [Simple Icons](#simple-icons) | CC0 1.0 (project license; each bundled logo has CC0 1.0 or no license data, see the entry) | `assets/site-icons/site-icons.json` | iOS app, Mac app, browser extension |
+| [Card networks and banks](#card-networks-and-banks) | No third-party file: Klav's own table of facts (see the entry) | `assets/card-issuers/card-issuers.json` | iOS app, Mac app, browser extension |
 | [Phosphor Icons](#phosphor-icons) | MIT | Not in the repository: npm package `@iconify-json/ph` 1.2.2 | Docs site |
 | [Sparkle](#sparkle) | MIT, plus the licenses of the code it includes | Not in the repository: Swift package pinned in `apps/ios/Package.resolved` | Mac app |
 | [Nimbus docs starter](#nimbus-docs-starter) | MIT | `apps/docs/` (scaffolded source) | Docs site |
@@ -98,6 +99,15 @@ Each of the three font folders in the repository already holds the license next 
 - **License:** the Simple Icons project is [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), but not every icon in it is ([disclaimer](https://github.com/simple-icons/simple-icons/blob/16.36.0/DISCLAIMER.md)). Klav ships only logos whose entry in `data/simple-icons.json` has no `license` field or says `CC0-1.0`, and `scripts/site-icons.mjs` stops if `sites.txt` names any other. In 16.36.0 that is 313 logos: 2 marked CC0-1.0 (`codeberg`, `sourcehut`) and 311 with no license data, for which the project's CC0 1.0 is the only license on record. Simple Icons warns that "the absence of license data for a particular icon does not imply that the icon is not released under a license", and that its license data may be out of date. Three logos that 16.36.0 licenses otherwise were removed from `sites.txt`: `gnuprivacyguard` (GPL-3.0-or-later), `letsencrypt` (CC BY-NC 4.0) and `vivaldi` (CC BY 4.0). The script rewrites each path with absolute commands, turns arcs into cubic curves and rounds to two decimals. CC0 1.0 asks for no notice; `site-icons.json` records its source in its `source` field.
 - **Trademarks:** the logos are trademarks of their owners. Klav shows them only so that people recognize their own items. That implies no relationship with those brands and no endorsement by them. CC0 1.0 does not cover trademark rights (CC0 §4(a)); Simple Icons asks users to follow each brand's guidelines, linked in the `guidelines` field of its data where it has them.
 - **Ends up in:** the browser extension (the build copies `site-icons.json`), and the iOS app and the Mac app (`apps/ios/project.yml` adds it as a resource).
+
+## Card networks and banks
+
+- **What:** `assets/card-issuers/card-issuers.json`, the table the item editors read to name a card's network and bank from the first digits of its number, offline. It holds the eight networks' number prefixes, lengths, spacing and code lengths, and 366 six-digit BINs of 17 banks in Mexico and the United States.
+- **Provenance:** compiled by hand for Klav in December 2026; no third-party file is copied. The network ranges are the ISO/IEC 7812 issuer ranges as Wikipedia's [Payment card number](https://en.wikipedia.org/wiki/Payment_card_number) lists them, with Carnet's from public BIN listings. Each BIN was checked against public BIN lookup sites ([bincheck.org](https://bincheck.org), [bincheck.io](https://bincheck.io), [bintable.com](https://bintable.com), [fyatu.com](https://fyatu.com)), which draw on the open binlist data sets and their contributors. The file's `about` field says the same.
+- **Status:** unofficial. Networks and banks don't publish their BIN assignments, the sites above sometimes disagree, and banks reassign BINs, so a bank can be wrong or missing; that only changes the editor's label and the title it suggests. Apple Card, Mercury, Brex and Hey Banco (listed as Banregio, its group's bank) aren't in it, for lack of BINs that two sources agree on.
+- **License:** none applies to the facts themselves; the table as compiled is Klav's, under the repository's license.
+- **Trademarks:** network and bank names are trademarks of their owners. Klav shows them as text, without logos, only so that people recognize their own cards. That implies no relationship with those companies and no endorsement by them.
+- **Ends up in:** the browser extension (bundled into `popup.js` without its `about` field), and the iOS app and the Mac app (`apps/ios/project.yml` adds it as a resource).
 
 ## Phosphor Icons
 

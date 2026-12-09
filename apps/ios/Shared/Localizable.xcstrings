@@ -207,6 +207,17 @@
         }
       }
     },
+    "%@ codes have 3 digits.": {
+      "comment": "Under a card's verification code with more digits than its network's (typed for an American Express, then a Visa number); %@ is the network",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los códigos de %@ tienen 3 dígitos."
+          }
+        }
+      }
+    },
     "%@ for %@": {
       "comment": "VoiceOver: a permission for an item on a task card",
       "localizations": {
@@ -21036,7 +21047,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta tarjeta venció en %@. Puedes guardarla de todos modos."
+            "value": "Esta tarjeta caducó en %@. Puedes guardarla de todos modos."
           }
         }
       }

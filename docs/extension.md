@@ -769,7 +769,24 @@ Klav's button in the browser's toolbar opens the *popup*:
   - **Secure note:** title and text (they go in the `NewItem`'s `notes`).
   - **Card:** holder, number, expiry (`MM/YY`, saved as
     `YYYY-MM`) and security code. The number and the code go as
-    secrets.
+    secrets, the number as digits only. While the person types, the
+    number is spaced as printed (4-4-4-4, American Express 4-6-5, a
+    14-digit Diners Club 4-6-4) and has "Show"; under it, the network
+    and the bank from its first digits (`cardentry.ts`, from the table
+    `assets/card-issuers/card-issuers.json` bundled in the popup: nothing
+    is looked up) and the Luhn check, whose failure waits until the
+    number reaches its network's longest length or the person leaves the
+    field, and never blocks saving. The expiry takes `1228`, `12/2028` or
+    `2028-12` key by key and shows `12/28`; a month that doesn't exist
+    is said under it and refused on save, an expired card only said. The
+    code's placeholder and length follow the network (4 digits for
+    American Express, 3 otherwise); a new number never cuts a code
+    already typed, it says when the code is too long. The holder offers
+    the names on the person's other cards and addresses (a `datalist`
+    from `list` and `view` without `reveal`), and the title follows the
+    number ("BBVA Visa •••• 4242") until the person types one: overview
+    metadata that agents with `list` see, accepted in the threat model
+    (risk 146).
   - **Code:** paste the setup key or the `otpauth://` link.
     `totpCheck` from `klav-wasm` reads it with `klav-core`'s `Totp::from_field_value`,
     the same as `klavd` when creating, and only returns what the key

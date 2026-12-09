@@ -129,7 +129,14 @@ enum ItemDraft {
                      site: String, notes: String, notesBefore: String?) -> ItemEdit {
         let cleanTitle = title.trimmingCharacters(in: .whitespaces)
         let set = specs.compactMap { spec -> FieldEdit? in
-            let value = stored(spec.name, typed[spec.name] ?? "", kind: detail.info.kind)
+            let shown = typed[spec.name] ?? ""
+            // A card's expiry is sent only if the person changed what the
+            // editor first showed: one it can't show exactly (1999-12 shows
+            // as 12/99) stays as it is.
+            if detail.info.kind == .card, spec.name == "expiry", shown == CardEntry.shownExpiry(spec.original ?? "") {
+                return nil
+            }
+            let value = stored(spec.name, shown, kind: detail.info.kind)
             if spec.secret { return value.isEmpty ? nil : FieldEdit(name: spec.name, value: value) }
             return value == (spec.original ?? "") ? nil : FieldEdit(name: spec.name, value: value)
         }
@@ -158,14 +165,19 @@ extension ItemDraft {
 
     /// What a card's fields show once typed: the number spaced as it is
     /// printed, the expiry as `MM/YY` and the code in digits. `previous` is
-    /// what they showed before (deleting the expiry's slash).
+    /// what they last showed (`CardEditor.shown`): deleting the expiry's
+    /// slash, and the code's length applied only when the code itself
+    /// changed, so a number turning from American Express into Visa never
+    /// cuts a code already typed (`CardEntry.cvvTooLong` says so instead).
     static func cardValues(_ values: [String: String], previous: [String: String]) -> [String: String] {
         var out = values
         if let number = values["number"] { out["number"] = CardEntry.formatNumber(number) }
         if let expiry = values["expiry"] {
             out["expiry"] = CardEntry.formatExpiry(expiry, previous: previous["expiry"] ?? "")
         }
-        if let cvv = values["cvv"] { out["cvv"] = CardEntry.formatCvv(cvv, number: out["number"] ?? "") }
+        if let cvv = values["cvv"], cvv != previous["cvv"] {
+            out["cvv"] = CardEntry.formatCvv(cvv, number: out["number"] ?? "")
+        }
         return out
     }
 

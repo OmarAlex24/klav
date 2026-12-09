@@ -1507,11 +1507,14 @@
   "new_cvv_three": {
     "message": "3 dígitos"
   },
+  "new_cvv_long": {
+    "message": "Los códigos de $1 tienen 3 dígitos."
+  },
   "new_expiry_month": {
     "message": "El mes va del 01 al 12."
   },
   "new_expiry_past": {
-    "message": "Esta tarjeta venció en $1. Puedes guardarla de todos modos."
+    "message": "Esta tarjeta caducó en $1. Puedes guardarla de todos modos."
   },
   "new_totp_key": {
     "message": "Clave de configuración o enlace otpauth://"
