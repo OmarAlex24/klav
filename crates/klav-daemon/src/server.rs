@@ -1265,7 +1265,10 @@ pub(crate) async fn serve_with(
         }),
         deletion: std::sync::Mutex::new(load_deletion_seen(&home)),
         revocations: std::sync::Mutex::new(RevocationBook::default()),
-        presence: Presence::default(),
+        // The first `unlock` prompt is worded from the advisory hint; what
+        // it opens is capped by the sealed setting (ADR 0041, decision A as
+        // amended on 2026-12-08).
+        presence: Presence::with_hint(presence::load_hint(&home)),
         socket_id,
         touch,
         passwords: OnePassword::default(),
@@ -1966,6 +1969,7 @@ async fn serve_connection(
                             id: envelope.id,
                         });
                         caller.untyped = envelope.untyped;
+                        caller.quiet = envelope.quiet;
                         caller
                     });
                     let reply = Box::pin(route(
@@ -2361,6 +2365,8 @@ fn status(state: &State, session: Option<&Slot>, caller: Option<&Caller>) -> Dae
         revocations_newer: record.1,
         temporary_items_supported: false,
         already_unlocked: false,
+        presence_window_opened: None,
+        quiet_supported: true,
     }
 }
 
@@ -3463,23 +3469,35 @@ async fn window_gate(
     };
     // The first look keeps and compares no ask: only `require` does, so a
     // setting changed between the two can't leave an ask that no resend
-    // matches (the second review of layer 3, finding 7).
+    // matches (the second review of layer 3, finding 7). A `quiet` request
+    // shows no prompt, so an open one doesn't make it busy.
     let first = tokio::task::block_in_place(|| {
         state.presence.first(
             slot.generation,
             caller,
-            password.is_some(),
+            password.is_some() || caller.quiet,
             &device,
             &Instant::now,
         )
     })?;
+    // A `quiet` request is answered only from a window, without an ask a
+    // password sent again could answer. A query that names no single item
+    // is refused as the ask would refuse it, and a code of an item with
+    // none is `not_found`; never behind an open dialog (`presence_busy`).
+    if caller.quiet && matches!(first, Untitled::NeedsText { .. }) {
+        value_text(state, &slot, request, false, true).await?;
+        return Err(presence::quiet());
+    }
     // A value of a protected environment, or of an item it protects, asks
     // every time, whatever window or held connection covers the caller
     // (ADR 0032 §3 and §3.1).
     let touch = password.is_none() && presence::Verify::touch_id_available(&device);
     let asks = matches!(first, Untitled::NeedsText { touch: true });
     if let Some(reason) = protected_reason(state, &slot, request, asks, touch).await? {
-        let (value, asked) = value_text(state, &slot, request, touch).await?;
+        let (value, asked) = value_text(state, &slot, request, touch, caller.quiet).await?;
+        if caller.quiet {
+            return Err(presence::quiet());
+        }
         let bound = presence::Bound {
             request: presence::request_digest(request)?,
             names: asked.map(|a| a.names),
@@ -3527,7 +3545,7 @@ async fn window_gate(
     state.seams.between_passes();
     // The value the ask names, and the item it is, at the version asked
     // about, without waiting behind an open dialog when Touch ID follows.
-    let (value, asked) = value_text(state, &slot, request, touch).await?;
+    let (value, asked) = value_text(state, &slot, request, touch, false).await?;
     // A password is checked only for the request it was asked for (the
     // request as sent, without the password: no secret in it), kept as a
     // digest (finding 5), and the item it named.
@@ -3932,6 +3950,7 @@ async fn unlock(
         // Unlocked by another key (ADR 0041 §2.4, Omar's decision on
         // Q-N1): say so; without the password this grants nothing.
         let elsewhere = caller.is_some_and(|c| state.presence.unlocked_by_other(c));
+        let mut opened = None;
         if let Some(password) = password {
             // The master password of the session in memory, never of the
             // files in the home (ADR 0041 §2.3; finding 1 of the second
@@ -3945,14 +3964,17 @@ async fn unlock(
                 let stated = presence::unlock_stated(&state.presence, caller, shown);
                 // A password the client didn't read on its terminal is no
                 // passkey verification (Omar's decision B).
-                state.presence.password_at_unlock(
-                    slot.generation,
-                    caller,
-                    stated,
-                    !caller.untyped,
-                    passkey_flow,
-                    Instant::now(),
-                );
+                opened = state
+                    .presence
+                    .password_at_unlock(
+                        slot.generation,
+                        caller,
+                        stated,
+                        !caller.untyped,
+                        passkey_flow,
+                        Instant::now(),
+                    )
+                    .opened;
             }
         }
         let warnings = state
@@ -3965,6 +3987,7 @@ async fn unlock(
             .await?;
         let mut answer = for_source(status(state, Some(&slot), caller), source);
         answer.already_unlocked = elsewhere;
+        answer.presence_window_opened = opened;
         return ok(answer, warnings);
     }
     // The window the unlock opens for its caller, which is what its prompt
@@ -4044,6 +4067,9 @@ async fn unlock(
         let ctx = unlocked.account().local_context();
         presence::load_settings(&home, unlocked.local_key(), &ctx)
     };
+    // What the next start's first prompt says (ADR 0041, decision A as
+    // amended on 2026-12-08): advisory, never what a verification grants.
+    presence::save_hint(&home, settings.presence);
     if let Some(warning) = presence::forget_old_passkey_file(&home) {
         warnings.push(warning.to_owned());
     }
@@ -4086,6 +4112,7 @@ async fn unlock(
     // would list nothing, and an app could take that for every key
     // changed (after a restart, nothing was listed while locked).
     state.note_revocations(&revocations);
+    let mut opened = None;
     let slot = Arc::new(Slot {
         session: RwMutex::new(session),
         method,
@@ -4107,15 +4134,18 @@ async fn unlock(
             // verification; one it didn't read on its terminal isn't
             // (Omar's decision B of 2026-11-19).
             let passkey = method == "touch_id" || !caller.untyped;
-            state.presence.open(
-                since,
-                settings,
-                caller,
-                stated,
-                passkey,
-                passkey_flow,
-                verified_at,
-            );
+            opened = state
+                .presence
+                .open(
+                    since,
+                    settings,
+                    caller,
+                    stated,
+                    passkey,
+                    passkey_flow,
+                    verified_at,
+                )
+                .opened;
         }
     }
     // Key changes asked for and cut off: resumed by themselves (P11).
@@ -4135,10 +4165,9 @@ async fn unlock(
         ));
     }
     state.revision.fetch_add(1, Ordering::Relaxed);
-    ok(
-        for_source(status(state, Some(&slot), caller), source),
-        warnings,
-    )
+    let mut answer = for_source(status(state, Some(&slot), caller), source);
+    answer.presence_window_opened = opened;
+    ok(answer, warnings)
 }
 
 /// `hold` (ADR 0041 §1.2): answered `not_supported` until
@@ -4251,7 +4280,10 @@ async fn setting_change(
                 })
                 .await?;
             match which {
-                presence::Which::Presence => state.presence.set_presence(generation, window)?,
+                presence::Which::Presence => {
+                    state.presence.set_presence(generation, window)?;
+                    presence::save_hint(&state.config.home, window);
+                }
                 presence::Which::Passkey => state.presence.set_passkey(generation, window)?,
             }
         }
@@ -4275,12 +4307,17 @@ async fn setting_change(
 /// is checked against what they named (Omar's decision K of 2026-11-19;
 /// [`asked_now`]). `touch`: a Touch ID prompt follows, so the
 /// session's lock is never awaited behind an open dialog: `presence_busy`
-/// instead (§2.4; the third layer-2 review, finding A).
+/// instead (§2.4; the third layer-2 review, finding A). `quiet`: the
+/// envelope's `quiet`; no prompt follows, the lock isn't awaited behind a
+/// dialog either, and a `totp` of an item without the field it reads is
+/// `not_found` (a code nobody clicked for, of a login with none, must not
+/// look like one waiting for presence).
 async fn value_text(
     state: &State,
     slot: &Slot,
     request: &Request,
     touch: bool,
+    quiet: bool,
 ) -> Result<(AskValue, Option<Asked>), ErrorBody> {
     let (kind, query) = match request {
         Request::View { query, .. } => (AskValueKind::Show, Some(query)),
@@ -4307,7 +4344,7 @@ async fn value_text(
             });
         }
     };
-    let session = if touch {
+    let session = if touch || quiet {
         state.presence.read_lock(&slot.session, true, None).await?.0
     } else {
         slot.session.read().await
@@ -4320,6 +4357,13 @@ async fn value_text(
     let title = match (query, request) {
         (Some(query), _) => {
             let loc = u.find_item(query).map_err(|e| error_body(&e))?;
+            // A quiet code of an item without one is `not_found`, as the
+            // hand-out would say it: `view` without `reveal` already shows
+            // which fields an item has.
+            if let (true, Request::Totp { field, .. }) = (quiet, request) {
+                u.totp_field(loc, field.as_deref())
+                    .map_err(|e| error_body(&e))?;
+            }
             let summary = u.item_summary(loc).map_err(|e| error_body(&e))?;
             Some(crate::prompt::clean(
                 &summary.title,

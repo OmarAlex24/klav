@@ -75,6 +75,27 @@ final class LiveCodeTests: XCTestCase {
         XCTAssertEqual(code.code.count, 6)
     }
 
+    /// An unlock of its own that `klavd` says opened no window (the first
+    /// one of a `klavd` that just started without its advisory hint, ADR
+    /// 0041 decision A): codes stay behind «Show», so the first one never
+    /// shows a second Touch ID dialog nobody asked for.
+    func testAnUnlockThatOpenedNoWindowKeepsCodesBehindShow() async throws {
+        let (model, engine) = try await withTouchID(.whileUnlocked, locked: true)
+        engine.nextUnlockOpensNone = true
+        try await model.unlockWithTouchID()
+        try await settle { model.phase == .unlocked }
+        XCTAssertFalse(model.canShowLiveCodes())
+        XCTAssertNil(model.presenceWindowUntil)
+        XCTAssertTrue(model.codeOnDemand(protectedBy: []))
+        do {
+            _ = try await model.liveCode(id: "i-gh")
+            XCTFail("a live code with no window open")
+        } catch is CancellationError {}
+        // «Show live codes» is the click that may ask, and opens it.
+        try await model.unlockLiveCodes(firstItemId: "i-gh")
+        try await settle { model.canShowLiveCodes() }
+    }
+
     /// An unlock that found Klav already unlocked, with nothing typed,
     /// gave the app nothing (Q-N1): codes wait for one confirmation, and
     /// «Show live codes» is it.

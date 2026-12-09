@@ -830,7 +830,11 @@ impl DaemonEngine {
                 .await;
                 match answer {
                     Ok((status, warnings)) => {
-                        return Ok(UnlockOutcome::of(status.already_unlocked, warnings));
+                        return Ok(UnlockOutcome::of(
+                            status.already_unlocked,
+                            status.presence_window_opened,
+                            warnings,
+                        ));
                     }
                     // klavd restarted under the app: once more, on a new
                     // long connection.

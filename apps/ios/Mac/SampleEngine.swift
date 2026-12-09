@@ -127,6 +127,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var presenceGate: Bool
     private var presenceSetting: PresenceSetting = .fiveMinutes
     private var windowUntil: Date = .distantPast
+    /// The next unlock opens no window, as the first one of a `klavd` that
+    /// just started without its advisory hint (ADR 0041, decision A).
+    var nextUnlockOpensNone = false
     /// «Pause agents»: `-KlavSamplePaused YES` starts with every agent paused.
     private var pauses: [PauseInfo]
     /// The last event this Mac verified (`klav log verify`).
@@ -506,10 +509,15 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         unlocked = true
         // The held connection: an unlock of its own holds it until Klav
         // locks, unless the setting is Always.
-        if presenceGate, presenceSetting != .always, !already, password == nil || shown == .whileUnlocked {
+        var opened: PresenceSetting?
+        if presenceGate, presenceSetting != .always, !already, password == nil || shown == .whileUnlocked,
+           !nextUnlockOpensNone {
             windowUntil = .distantFuture
+            opened = .whileUnlocked
         }
-        return UnlockOutcome(alreadyUnlocked: already, passkeySettingReset: false, warnings: [])
+        nextUnlockOpensNone = false
+        return UnlockOutcome(alreadyUnlocked: already, passkeySettingReset: false,
+                             presenceWindowOpened: opened, warnings: [])
     }
 
     func lock() throws { mutex.lock(); unlocked = false; windowUntil = .distantPast; mutex.unlock() }

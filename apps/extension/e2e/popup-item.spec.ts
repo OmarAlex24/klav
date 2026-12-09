@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { type Browser, launch, shoot, type Stack, startStack, unlockInBrowser } from "./harness";
+import { type Browser, launch, PASSWORD, shoot, type Stack, startStack, unlockInBrowser } from "./harness";
 import { type Site, startSite } from "./site";
 
 const shots = process.env.SCREENSHOTS === "1" ? resolve(import.meta.dirname, "..", "..", "..", "docs", "img", "extension") : undefined;
@@ -107,6 +107,33 @@ test("the current site's login shows its live code, and ⌘C copies it", async (
   await popup.keyboard.press("ControlOrMeta+c");
   await expect(popup.getByRole("status")).toHaveText("Copied");
   await expect.poll(() => clipboard(page)).toMatch(/^\d{6}$/);
+  await popup.close();
+  await page.close();
+});
+
+test("with no presence window for this browser, the site's code waits for a click, and only the click asks", async () => {
+  // Unlocked elsewhere (the terminal here, as from the Mac app): the lock
+  // closed the browser's window, and this unlock opens none for it.
+  stack.klav(["lock"]);
+  stack.klav(["unlock"], { unlocked: true });
+  const page = await browser.context.newPage();
+  await page.goto(site.url("/login"));
+  const popup = await browser.context.newPage();
+  await page.bringToFront();
+  await popup.setViewportSize({ width: 360, height: 560 });
+  await popup.goto(browser.extensionUrl("popup.html"));
+  const code = popup.getByRole("group", { name: "One-time code for Sitio local" });
+  const show = code.getByRole("button", { name: "Show the code for Sitio local" });
+  await expect(show).toBeVisible();
+  // klavd answered the popup's code already: opening it asked nothing.
+  await expect(popup.getByRole("dialog")).toHaveCount(0);
+  await show.click();
+  // The click asks: without Touch ID, the master password over the popup.
+  const dialog = popup.getByRole("dialog");
+  await dialog.locator("input[type=password]").fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect(code).toContainText(/^\d{3} \d{3}$/);
+  await expect(popup.getByRole("dialog")).toHaveCount(0);
   await popup.close();
   await page.close();
 });

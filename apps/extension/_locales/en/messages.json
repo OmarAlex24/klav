@@ -353,6 +353,12 @@
   "copy_code_of": {
     "message": "Copy code for $1"
   },
+  "show_code": {
+    "message": "Show code"
+  },
+  "show_code_of": {
+    "message": "Show the code for $1"
+  },
   "copy_key_hint": {
     "message": "$1 copies this code"
   },

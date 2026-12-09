@@ -154,6 +154,9 @@ describe("a password unlock", () => {
   it("puts `shown` in the envelope, never `untyped`", () => {
     expect(envelope(3, { op: "unlock", password: "pw", shown: "5m" })).toEqual({ v: 1, id: 3, request: { op: "unlock", password: "pw" }, shown: "5m" });
     expect(envelope(4, { op: "unlock", password: "pw" })).toEqual({ v: 1, id: 4, request: { op: "unlock", password: "pw" } });
+    // A live code nobody clicked for: `quiet` in the envelope, never in the request.
+    expect(envelope(5, { op: "totp", query: "i-gh", quiet: true })).toEqual({ v: 1, id: 5, request: { op: "totp", query: "i-gh" }, quiet: true });
+    expect(envelope(6, { op: "totp", query: "i-gh", quiet: false })).toEqual({ v: 1, id: 6, request: { op: "totp", query: "i-gh" } });
   });
 });
 

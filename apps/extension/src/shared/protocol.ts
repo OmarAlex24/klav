@@ -132,6 +132,10 @@ export interface DaemonStatus {
   browsers?: { browser: string; connected: boolean; at_ms: number }[];
   /** An `unlock` with the gate on found klavd already unlocked by another key. */
   already_unlocked?: boolean;
+  /** Only in an `unlock`'s answer, with the gate on: the window it opened for this connection; absent, none. */
+  presence_window_opened?: PasskeyUv;
+  /** klavd takes `quiet` on a value request (ADR 0041): absent from an older one. */
+  quiet_supported?: boolean;
   /** Only with the presence gate on (ADR 0041): what a password unlock opens. */
   presence?: StatusPresence;
 }
@@ -831,7 +835,8 @@ export type Request =
   | { op: "suggest"; url: string }
   /** `chosen`: the person picked a login of the `parent` group (ADR 0025 §2), or a standalone code this page's evidence does not name. */
   | { op: "autofill"; item: string; url: string; part?: "all" | "totp" | "pending"; chosen?: boolean; password?: string }
-  | { op: "totp"; query: string; field?: string; password?: string }
+  /** `quiet` belongs to the envelope (`native.ts`): with no window open, klavd refuses at once instead of asking. */
+  | { op: "totp"; query: string; field?: string; password?: string; quiet?: boolean }
   /**
    * Environments (ADR 0032 §6). `resolve` reaches the extension only with
    * `variables_only` and one reference, an environment variable's

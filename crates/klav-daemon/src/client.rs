@@ -123,6 +123,14 @@ impl DaemonClient {
             notify: presence.notify,
             shown: presence.shown,
             untyped: presence.untyped,
+            // Never `quiet` from Rust: the CLI asks only for values the
+            // person asked for. The Mac app's live codes (through klav-ffi)
+            // do refresh unasked, but only inside the window `klavd` said
+            // its unlock or a confirmed value opened, and stop at its end
+            // (`MacModel.liveCode`, ADR 0041 decision A as amended on
+            // 2026-12-08); `klavd` closing it sooner (the setting tightened
+            // elsewhere within the app's 2 s re-read) can still ask once.
+            quiet: false,
         };
         let mut line = Zeroizing::new(serde_json::to_vec(&envelope).map_err(internal)?);
         drop(envelope);

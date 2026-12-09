@@ -17,7 +17,7 @@ use klav_core::crypto::wrap::{
 };
 use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, VaultId, looks_like_id};
 use klav_core::model::history::is_system_project;
-use klav_core::model::item::{FieldKind, FieldValue, ItemKind, Overview};
+use klav_core::model::item::{Field, FieldKind, FieldValue, ItemKind, Overview};
 use klav_core::model::record::{PasswordRecord, is_recorded};
 use klav_core::model::{
     Catalog, Item, Meta, ModelError, Named, Reference, SealedItem, SecretValue,
@@ -3164,16 +3164,7 @@ impl Unlocked {
     /// The current TOTP code of an item (first `totp` field, or `field`).
     pub fn totp(&self, loc: ItemLocation, field: Option<&str>) -> ClientResult<(SecretValue, u64)> {
         let item = self.open_item(loc)?;
-        let f = match field {
-            Some(name) => item
-                .field(name)
-                .ok_or_else(|| ClientError::NotFound(format!("field {name:?}")))?,
-            None => item
-                .fields()
-                .iter()
-                .find(|f| f.kind() == FieldKind::Totp && !f.is_empty())
-                .ok_or_else(|| ClientError::NotFound("a one-time password field".into()))?,
-        };
+        let f = totp_source(&item, field)?;
         let FieldValue::Secret(secret) = f.value() else {
             return Err(ClientError::Invalid("not a one-time password field".into()));
         };
@@ -3185,6 +3176,29 @@ impl Unlocked {
             SecretValue::new(secrecy::ExposeSecret::expose_secret(&code).to_owned()),
             totp.seconds_remaining(now),
         ))
+    }
+
+    /// `NotFound`, as [`Self::totp`] says it, for an item without the field
+    /// it reads (`field`, or the first filled `totp` one), without making a
+    /// code: what `view` without `reveal` already shows (the fields' kinds,
+    /// and which are filled). `klavd` checks it before it asks for presence.
+    pub fn totp_field(&self, loc: ItemLocation, field: Option<&str>) -> ClientResult<()> {
+        totp_source(&self.open_item(loc)?, field).map(|_| ())
+    }
+}
+
+/// The field [`Unlocked::totp`] reads: `field`, or the first filled `totp`
+/// one.
+fn totp_source<'a>(item: &'a Item, field: Option<&str>) -> ClientResult<&'a Field> {
+    match field {
+        Some(name) => item
+            .field(name)
+            .ok_or_else(|| ClientError::NotFound(format!("field {name:?}"))),
+        None => item
+            .fields()
+            .iter()
+            .find(|f| f.kind() == FieldKind::Totp && !f.is_empty())
+            .ok_or_else(|| ClientError::NotFound("a one-time password field".into())),
     }
 }
 
