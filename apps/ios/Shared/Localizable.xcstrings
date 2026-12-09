@@ -3686,7 +3686,6 @@
         }
       }
     },
-    "Allow in my sandboxes": null,
     "Allow in sandboxes…": {
       "comment": "Opens a sandbox issuer's profiles with this credential's or MCP server's profile checked",
       "localizations": {
@@ -10219,7 +10218,6 @@
         }
       }
     },
-    "Its proxy address is unknown; manage it from the agent’s page first.": null,
     "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.": {
       "comment": "Allow for sandbox issuers: an issuer whose own grant names no address for the proxy, which the share can't give the profile to",
       "localizations": {
@@ -13306,7 +13304,6 @@
         }
       }
     },
-    "No issuer will be updated.": null,
     "No item matches.": {
       "localizations": {
         "es": {
@@ -18075,7 +18072,6 @@
         }
       }
     },
-    "Sandbox issuers": null,
     "Sandbox issuers always run on your own infrastructure — for example, an always-on mini PC on your home network (like an orchestrator) or a CI runner. They start sandboxes and connect them to Sentinel.": {
       "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 2, what a sandbox issuer is",
       "localizations": {
@@ -19378,7 +19374,6 @@
         }
       }
     },
-    "Share “%@” with %@": null,
     "Show": {
       "localizations": {
         "es": {
@@ -22699,7 +22694,6 @@
         }
       }
     },
-    "This share also adds the profile to its issuer grant.": null,
     "This statement can’t be approved that way. Nothing was approved.": {
       "comment": "SQL approval card or Activity row (ADR 0052 §9.6)",
       "localizations": {
@@ -28433,5 +28427,6 @@
         }
       }
     }
-  }
+  },
+  "version": "1.0"
 }
