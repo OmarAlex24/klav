@@ -171,9 +171,10 @@ pub fn env_pairs(listeners: &[Listener]) -> Vec<(String, String)> {
 }
 
 /// Binds one listener per profile of `listed`, in name order, from `base`
-/// up. A port that is taken, or a transport the proxy does not open yet,
-/// turns that listener off with its reason: the secret is already spent,
-/// so nothing here fails the claim.
+/// up (or on distinct OS-assigned ephemeral ports when `base == 0`). A port
+/// that is taken, or a transport the proxy does not open yet, turns that
+/// listener off with its reason: the secret is already spent, so nothing
+/// here fails the claim.
 pub async fn bind(base: u16, listed: &[Listed]) -> Vec<(Listener, Option<TcpListener>)> {
     let mut sorted: Vec<&Listed> = listed.iter().collect();
     sorted.sort_by(|a, b| a.profile.cmp(&b.profile));
@@ -186,10 +187,15 @@ pub async fn bind(base: u16, listed: &[Listed]) -> Vec<(Listener, Option<TcpList
             port: None,
             off: None,
         };
-        let Some(port) = u16::try_from(i).ok().and_then(|i| base.checked_add(i)) else {
-            listener.off = Some("no port left above the first one".into());
-            out.push((listener, None));
-            continue;
+        let port = if base == 0 {
+            0
+        } else {
+            let Some(port) = u16::try_from(i).ok().and_then(|i| base.checked_add(i)) else {
+                listener.off = Some("no port left above the first one".into());
+                out.push((listener, None));
+                continue;
+            };
+            port
         };
         match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(tcp) => {
@@ -523,6 +529,18 @@ mod tests {
         )));
         assert!(lines.contains("# alpha also serves logs"));
         assert!(!lines.to_ascii_lowercase().contains("password="));
+    }
+
+    #[tokio::test]
+    async fn bind_zero_assigns_distinct_ephemeral_ports() {
+        let bound = bind(0, &[listed("ro"), listed("app")]).await;
+        assert_eq!(bound.len(), 2);
+        assert_eq!(bound[0].0.profile, "app");
+        assert_eq!(bound[1].0.profile, "ro");
+        let p0 = bound[0].0.port.expect("app bound");
+        let p1 = bound[1].0.port.expect("ro bound");
+        assert!(p0 != 0 && p1 != 0 && p0 != p1, "ports: {p0}, {p1}");
+        assert!(bound[0].1.is_some() && bound[1].1.is_some());
     }
 
     #[test]
