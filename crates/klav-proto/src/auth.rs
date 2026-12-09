@@ -417,6 +417,34 @@ pub struct DeviceFormat {
     pub format_version: u32,
 }
 
+/// `PUT /v1/account/format-floor` (ADR 0057 stage B, step 6): raises the
+/// account's format version floor. Only to `2` today; the same floor again
+/// is a no-op and a lower one is `409`. The server refuses it (`409`)
+/// unless every active device reports [`DEVICE_FORMAT_V2`], every vault the
+/// account owns has an owner wrap (`0x09`) as its only key and every active
+/// agent's grant holds version-2 keys only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormatFloor {
+    /// The floor asked for.
+    pub format_version_floor: u32,
+}
+
+/// The answer to [`FormatFloor`]: the floor the account has now and when
+/// it went to `2` (Unix ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormatFloorState {
+    /// The account's floor.
+    pub format_version_floor: u32,
+    /// When it went to `2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutover_at: Option<i64>,
+}
+
+/// The highest floor a server takes ([`FormatFloor`]): the latest format
+/// version a device can report as fully read.
+pub const MAX_FORMAT_VERSION_FLOOR: u32 = DEVICE_FORMAT_V2;
+
 /// Where the server sends a device's push notifications (APNs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

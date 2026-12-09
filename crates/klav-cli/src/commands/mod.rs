@@ -19,6 +19,7 @@ pub(crate) mod import;
 pub(crate) mod inject;
 pub(crate) mod item;
 pub(crate) mod log;
+pub(crate) mod pqc;
 pub(crate) mod presence;
 pub(crate) mod proxy;
 pub(crate) mod proxy_local;

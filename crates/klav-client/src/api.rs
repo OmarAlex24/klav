@@ -359,6 +359,18 @@ pub async fn error(res: Response) -> ClientError {
     {
         return ClientError::QuotaExceeded(b.message.clone());
     }
+    // The account's format version floor is above what this device runs
+    // (ADR 0057 stage B): its data is in a format newer than this build's,
+    // "update Klav", never corruption. Only after this build reported its
+    // own version ([`crate::session::Unlocked::authed`]), so the floor is
+    // above it.
+    if let Some(b) = body.as_ref()
+        && b.error == ErrorCode::UpdateRequired
+    {
+        return ClientError::UnsupportedVersion(
+            u8::try_from(crate::CLIENT_FORMAT_VERSION.saturating_add(1)).unwrap_or(u8::MAX),
+        );
+    }
     // A wrong master password to delete the account (ADR 0037 §1): never a
     // `401`, which would read as the end of the session.
     if let Some(b) = body.as_ref()

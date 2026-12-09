@@ -2470,6 +2470,7 @@ fn person_write(request: &Request) -> bool {
             | Request::BridgePair { .. }
             | Request::BridgeChangeApply { .. }
             | Request::BridgeRevoke { .. }
+            | Request::PqcCutover { .. }
             | Request::ResumeAgents { .. }
             | Request::DenyAgent { .. }
             | Request::AgentRotateConfirm { .. }
@@ -2538,6 +2539,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::BridgeChangePreview { .. }
         | Request::BridgeExposeCheck { .. }
         | Request::BridgeTargetsCheck { .. }
+        | Request::PqcStatus
+        | Request::PqcInventory
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -2617,6 +2620,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::BridgeChangeApply { .. }
         | Request::BridgeRevoke { .. }
         | Request::BridgeTargetsMac { .. }
+        | Request::PqcCutover { .. }
         | Request::PauseAgents { .. }
         | Request::ResumeAgents { .. }
         | Request::ConfirmPresence { .. }
@@ -3937,6 +3941,7 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::SecretRequestIssuerOff { password, .. }
         | Request::PrivateBridgesOn { password, .. }
         | Request::BridgePair { password, .. }
+        | Request::PqcCutover { password }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
         // A file that only takes targets away from the verified one on
@@ -5965,6 +5970,23 @@ async fn dispatch(
                 .map_err(|m| e(ClientError::Invalid(m)))?,
                 warnings,
             )
+        }
+        Request::PqcStatus => ok(u.pqc_status().await.map_err(e)?, warnings),
+        Request::PqcInventory => ok(u.pqc_inventory().await.map_err(e)?, warnings),
+        Request::PqcCutover { password } => {
+            // Checked here, before presence: a cutover that cannot start
+            // asks for nothing, and one already done is a no-op.
+            let status = u.pqc_status().await.map_err(e)?;
+            if !status.complete {
+                if !status.blockers.is_empty() {
+                    return Err(e(ClientError::Invalid(format!(
+                        "the post-quantum cutover cannot start: {}",
+                        status.blockers.join("; ")
+                    ))));
+                }
+                confirm(Prompt::PqcCutover, password)?;
+            }
+            ok(u.pqc_cutover().await.map_err(e)?, warnings)
         }
         Request::SecretRequestIssuerOff { request, password } => {
             let all = u.secret_requests(true).await.map_err(e)?;

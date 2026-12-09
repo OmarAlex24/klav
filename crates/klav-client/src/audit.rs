@@ -360,6 +360,11 @@ fn rule(e: &AuditEvent) -> Option<(ActorKind, Backing)> {
         "agent.egress_pinned" => (Person, Backing::Account),
         "agent.denied" | "item.created" | "item.updated" | "item.trashed" | "item.restored"
         | "item.purged" | "project.rotated" => (Person, Backing::Server),
+        // ADR 0057 stage B: a vault key rotated to an owner wrap alone, and
+        // the account's format version floor raised. The server attests
+        // them; the wrap itself is signed by the account and checked on
+        // every sync (spec §8.3).
+        "vault.key_rotated" | "account.format_floor_raised" => (Person, Backing::Server),
         // A device of the person logs a sign-in with a passkey (ADR 0020
         // §10, `POST /v1/audit/person`): only the server attests it, and it
         // never carries a host.

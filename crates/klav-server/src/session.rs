@@ -22,9 +22,20 @@ const REFRESH_PREFIX: &str = "krt_";
 /// request).
 const LAST_SEEN_GRANULARITY_MS: i64 = 60_000;
 
+/// Routes a device below its account's format version floor may still
+/// call (ADR 0057 stage B): reporting a newer version, which lifts the
+/// refusal, and signing out.
+const BELOW_FLOOR_ROUTES: [(&str, &str); 2] = [
+    ("PUT", "/v1/devices/current/format"),
+    ("POST", "/v1/auth/logout"),
+];
+
 /// An authenticated caller. Extracting it validates the bearer token,
 /// checks that neither the session nor the device is revoked or expired, and
-/// applies the per-account rate limit.
+/// applies the per-account rate limit. A device that reported a format
+/// version below its account's floor (the person finished ADR 0057's
+/// cutover) is refused with `426 update_required` everywhere but
+/// [`BELOW_FLOOR_ROUTES`]: it runs a Klav that would misread the account.
 #[derive(Debug, Clone)]
 pub(crate) struct Auth {
     pub(crate) account_id: AccountId,
@@ -48,8 +59,10 @@ impl FromRequestParts<AppState> for Auth {
         let digest = digest_str(token);
         let now = now_ms();
         let row = sqlx::query(
-            "SELECT s.id, s.account_id, s.device_id, s.access_expires_at, d.last_seen_at \
+            "SELECT s.id, s.account_id, s.device_id, s.access_expires_at, d.last_seen_at, \
+             d.format_version, a.format_version_floor \
              FROM sessions s JOIN devices d ON d.id = s.device_id \
+             JOIN accounts a ON a.id = s.account_id \
              WHERE s.access_digest = $1 AND s.revoked_at IS NULL \
                AND d.revoked_at IS NULL AND s.access_expires_at > $2",
         )
@@ -73,6 +86,17 @@ impl FromRequestParts<AppState> for Auth {
                 burst: rl.account_burst,
             },
         )?;
+        let format_version: i64 = row.try_get("format_version")?;
+        let floor: i64 = row.try_get("format_version_floor")?;
+        if format_version < floor
+            && !BELOW_FLOOR_ROUTES
+                .iter()
+                .any(|(method, path)| parts.method.as_str() == *method && parts.uri.path() == *path)
+        {
+            return Err(ApiError::update_required(
+                u32::try_from(floor).unwrap_or(u32::MAX),
+            ));
+        }
         let last_seen: i64 = row.try_get("last_seen_at")?;
         if now - last_seen > LAST_SEEN_GRANULARITY_MS {
             sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2")

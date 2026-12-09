@@ -321,6 +321,10 @@ pub(crate) enum Prompt<'a> {
     /// Turn the account's secret requests from sandboxes
     /// (`sandbox_secret_requests`) on (ADR 0053 §9). Nothing turns them off.
     SandboxSecretRequestsOn,
+    /// Start (or finish) the account's post-quantum cutover (ADR 0057
+    /// stage B): new vault and project keys, agents granted again, and
+    /// the account's floor raised. Nothing undoes it.
+    PqcCutover,
     /// Stop the sandboxes `issuer` starts through the credential proxy
     /// `proxy` from asking for secrets (ADR 0053 §3.3, T297): fixed text,
     /// the names the server lists, never a field of the proposal.
@@ -1072,6 +1076,14 @@ impl Prompt<'_> {
                 name(issuer),
                 name(proxy)
             ),
+            (Prompt::PqcCutover, Lang::En) => {
+                "move your account to post-quantum encryption: new vault and project keys, your agents granted again (Klav apps older than this one stop opening it)"
+                    .to_owned()
+            }
+            (Prompt::PqcCutover, Lang::Es) => {
+                "pasar tu cuenta al cifrado post-cuántico: llaves de bóveda y de proyecto nuevas y tus agentes autorizados otra vez (las apps de Klav anteriores a esta dejan de abrirla)"
+                    .to_owned()
+            }
             (Prompt::PgGuardOn, Lang::Es) => {
                 "activar la protección de Postgres en tu cuenta (las apps de Klav antiguas no la leen)"
                     .to_owned()

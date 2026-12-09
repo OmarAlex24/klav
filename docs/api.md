@@ -59,6 +59,7 @@ SQL, rutas de archivos, trazas):
 | 409 | `too_many_sandboxes` | El emisor ya tiene tantos sandboxes vivos como le permite el grant del proxy (§8.8) |
 | 409 | `sandbox_claimed` | El sandbox ya se reclamó (§8.8) |
 | 413 | `payload_too_large` | Cuerpo mayor que el límite |
+| 426 | `update_required` | La cuenta terminó su corte post-cuántico (ADR [0057](decisiones/0057-post-quantum-cryptography.md) etapa B) y el dispositivo que llama reportó una versión de formato menor que el piso de la cuenta (§3, §5.5): todas las rutas menos `PUT /v1/devices/current/format` y `POST /v1/auth/logout` lo rechazan. El mensaje dice «Update Klav on this device»; un cliente anterior, que no conoce el código, muestra el estado: `Upgrade Required` |
 | 429 | `too_many_requests` | *Rate limit*; trae `Retry-After` en segundos |
 | 500 | `internal` | Error interno (el detalle queda solo en el log) |
 | 503 | `unavailable` | Saturación temporal (p. ej. demasiados logins a medio hacer) |
@@ -408,6 +409,13 @@ Dispositivos:
   versión anterior de Klav reinstalada reporta menos). Los dispositivos
   revocados no cuentan. `oldest_format_version` es la más baja entre los
   activos, y `/v1/sync` la resume (§5.2).
+  **Después del corte** (capa 11, §5.5): una versión menor que el piso de la
+  cuenta se guarda igual (la cuenta ve que ese dispositivo está atrasado) y la
+  respuesta es `426 update_required`; desde entonces el servidor rechaza a ese
+  dispositivo en todas las rutas menos esta y `POST /v1/auth/logout`, hasta
+  que reporte el piso otra vez. Un dispositivo que inicia sesión después del
+  corte empieza en `1`: un cliente de esta capa, ante el primer `426`, reporta
+  su versión una vez y repite la petición; uno anterior se queda en el `426`.
 - `DELETE /v1/devices/{device_id}` → `204`. Revoca el dispositivo y todas sus
   sesiones. Sus flujos SSE se cierran en menos de 30 s. También borra su token
   de *push*.
@@ -562,13 +570,14 @@ proyecto.
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /v1/vaults` | — | `{ "vaults": [Vault] }` (sin las borradas; esas aparecen en `/v1/sync`) |
-| `POST /v1/vaults` | `{ "id", "meta", "shared_key", "shared_key_signature", "owner_wrap"? }` | `201 Vault`; `400` sin firma, si no verifica o si `owner_wrap` no es válida |
+| `POST /v1/vaults` | `{ "id", "meta", "shared_key", "shared_key_signature", "shared_key_generation"?, "owner_wrap"? }` | `201 Vault`; `400` sin firma, si no verifica, si `owner_wrap` no es válida, o si la forma de la llave no es la del piso de la cuenta (abajo) |
 | `GET /v1/vaults/{id}` | — | `Vault` |
 | `PUT /v1/vaults/{id}` | `{ "version", "meta" }` | `Vault` (solo el dueño) |
 | `DELETE /v1/vaults/{id}` | — | `204` (solo el dueño; se puede restaurar durante `trash_days`) |
 | `POST /v1/vaults/{id}/restore` | — | `Vault` (solo el dueño); `404` si ya se purgó |
 | `PUT /v1/vaults/{id}/signature` | `{ "shared_key_signature" }` | `Vault` (solo el dueño): firma una bóveda anterior a la firma; `409` si ya tiene otra |
-| `PUT /v1/vaults/{id}/owner-wrap` | `OwnerWrap` | `Vault` (solo el dueño): guarda la envoltura del dueño junto al `0x20` (etapa A); `400` si no es válida, `409` si ya tiene otra |
+| `PUT /v1/vaults/{id}/owner-wrap` | `OwnerWrap` | `Vault` (solo el dueño): guarda la envoltura del dueño junto al `0x20` (etapa A); `400` si no es válida, `409` si ya tiene otra o si la llave ya es una envoltura sola (etapa B) |
+| `POST /v1/vaults/{id}/rotate-key` | `RotateVaultKey` | `Vault` (solo el dueño, también una bóveda borrada que espera su purga): rota la llave a una envoltura del dueño sola, con comparación atómica (etapa B, abajo) |
 | `GET /v1/vaults/{id}/members` | — | `{ "members": [Member] }` |
 
 `Vault` = `{ id, owner_account_id, role, revision, version, meta, shared_key,
@@ -580,9 +589,9 @@ vault_id)`.
 `shared_key_generation` (ADR [0057](decisiones/0057-post-quantum-cryptography.md)
 §2) es la generación de un `shared_key` que sea la envoltura simétrica del
 dueño (`kind = 0x09`, §5.3 de la especificación), la que atan su AAD y su
-firma: la forma de la etapa B, cuando el `0x20` desaparece (capa 11). Ningún
-servidor lo manda todavía. Los clientes ya lo leen: no usan un `0x09` sin él,
-y rechazan un `0x20` que lo traiga.
+firma: la forma de la etapa B, cuando el `0x20` desaparece (capa 11, abajo).
+Solo viene con un `0x09`. Los clientes no usan un `0x09` sin él, y rechazan
+un `0x20` que lo traiga.
 
 **Etapa A: la envoltura del dueño junto al `0x20`** (ADR 0057 §5, capa 06).
 `owner_wrap` = `OwnerWrap` = `{ "wrapped_key", "generation", "signature" }`:
@@ -627,6 +636,57 @@ dispositivos que todavía no leen `0x09`; uno anterior ignora el campo.
   dispositivo abre la bóveda con la envoltura, avisa y **nunca lo firma**, para
   no darles a los dispositivos anteriores, con la firma de la cuenta, una llave
   que pudo elegir el servidor (T335).
+
+**Etapa B: la rotación a la envoltura sola** (ADR 0057 §5, capa 11).
+`POST /v1/vaults/{id}/rotate-key` con `RotateVaultKey` = `{
+"expected_generation"?, "expected_revision", "shared_key", "generation",
+"signature", "version", "meta", "projects": [ { "project_id", "version",
+"wrapped_key" } ], "items"?: [ { "item_id", "version", "overview", "details" }
+] }` cambia la llave de la bóveda por una nueva cuya única copia es la
+envoltura del dueño, y guarda en la **misma transacción** todo lo que la
+llave vieja sellaba directamente:
+
+- `shared_key` es el `0x09` de la llave nueva (74 bytes), `generation` su
+  generación y `signature` la firma `klav/v2/sig/vault-key` de la cuenta en
+  esa generación (64 bytes): `400` si no tiene esa forma, no verifica o
+  `generation` no es exactamente `expected_generation + 1` (`1` sin ella).
+- **Comparación atómica (CAS):** `expected_generation` debe ser la generación
+  que tiene el servidor (la del `0x09` si el `shared_key` ya es uno, si no la
+  de `owner_wrap`, y ninguna para un `0x20` solo), y `expected_revision` la
+  revisión de la bóveda que el cliente sincronizó. Lo comprueba bajo el
+  candado de la bóveda; si no coinciden, `409`. De dos dispositivos que rotan a
+  la vez, uno recibe `200` y el otro `409`, sincroniza y ve la bóveda ya rotada.
+- `meta` (`0x12`) es el nombre sellado con la llave nueva para `version`, la
+  versión actual más uno (`409` con `current_version` si no).
+- `projects` es **cada proyecto vivo** de la bóveda, en su versión actual, con
+  la misma llave de proyecto envuelta con la llave nueva (`0x02`): uno que
+  falte, sobre o tenga otra versión es `409`, para que ningún proyecto quede
+  bajo la llave vieja. La versión del proyecto no cambia (la llave tampoco).
+- `items` son los elementos cuyo `details` guardan una llave de passkey
+  (`0x15`) o un historial de contraseñas (`0x16`), sellados otra vez por el
+  cliente con la llave nueva, como su siguiente versión y con la misma llave
+  de elemento (el `wrapped_key` no cambia; la versión anterior pasa al
+  historial, como en cualquier escritura). El servidor no ve dentro de
+  `details`: la revisión esperada le garantiza que el cliente los preparó con
+  todo lo que hay en la bóveda.
+- Antes de nada, todos los dispositivos activos de la cuenta deben reportar
+  la versión de formato `2` (`409` si no).
+- El `0x20` y la envoltura de la etapa A se **borran** de la base de datos
+  (`owner_wrap` vuelve a `NULL`); la respuesta y `/v1/sync` traen el `0x09`
+  como `shared_key`, con `shared_key_generation` y `shared_key_signature`, y
+  sin `owner_wrap`. Se registra `vault.key_rotated` (§9) en la misma
+  transacción. Cuenta contra la cuota de datos de la bóveda como cualquier
+  versión nueva.
+
+`/signature` ya no aplica a una bóveda rotada (`400`: no hay `0x20` que
+firmar) y `/owner-wrap` es `409`.
+
+**El piso de la cuenta** (§5.5). Mientras es `1`, `POST /v1/vaults` exige el
+`0x20` (con su firma, y con `owner_wrap` si el cliente lo manda) y rechaza un
+`0x09` solo (`400`). Cuando es `2`, exige la envoltura sola: `shared_key` un
+`0x09` de 74 bytes, `shared_key_generation = 1`, `shared_key_signature` la
+firma `klav/v2/sig/vault-key` en la generación `1` y sin `owner_wrap`; un
+`0x20` es `400`.
 
 `shared_key_signature` es la firma Ed25519 de la cuenta dueña sobre
 `shared_key` (64 bytes, etiqueta `klav/v1/sig/vault-key`, §8.3 de la
@@ -854,7 +914,9 @@ se serializan, así que las revisiones se asignan en orden de confirmación.
   formatos v2, §3) si el servidor tiene otra,
   publica la identidad v2 si falta (y avisa si la que hay no es la suya) y
   escribe las envolturas que faltan (§4.1); un fallo ahí es un aviso, nunca
-  hace fallar la sincronización.
+  hace fallar la sincronización. Desde la capa 11, `formats` trae también
+  `format_version_floor` (el piso de la cuenta, `1` si falta) y
+  `cutover_at`? (cuándo pasó a `2`, en milisegundos Unix) (§5.5).
 - `GET /v1/vaults/{v}/changes?since=<rev>` → `Changes`:
 
 ```json
@@ -919,6 +981,32 @@ Solo recibes avisos de bóvedas de las que eres miembro. Los avisos llevan IDs
 y revisiones, nunca contenido. Cada 15 s llega un comentario para mantener
 viva la conexión. El flujo se cierra cuando vence el token de acceso o se
 revoca la sesión o el dispositivo: reconecta con un token nuevo.
+
+### 5.5 El corte post-cuántico y el piso de la cuenta (ADR 0057 etapa B)
+
+La cuenta tiene un **piso de versión de formato**, `1` hasta que la persona
+termina el corte y `2` después, que nunca baja.
+
+- `PUT /v1/account/format-floor` `{ "format_version_floor" }` →
+  `{ "format_version_floor", "cutover_at"? }`. Solo `1` o `2` (`400` fuera de
+  ese rango); el mismo piso otra vez no hace nada y uno menor es `409`. Para
+  subirlo a `2`, el servidor comprueba, bajo el candado de la cuenta, que
+  (1) todos los dispositivos activos reportan `2`, (2) cada bóveda de la
+  cuenta (también una borrada que espera su purga) tiene como única llave su
+  envoltura `0x09` (ningún `0x20` ni `owner_wrap`), y (3) ningún grant activo
+  guarda una llave `0x21` o `0x23` en versión 1; si algo falla, `409` con el
+  motivo. Guarda `pqc_cutover_at` y registra `account.format_floor_raised`
+  (§9).
+- Con el piso en `2`: `POST /v1/vaults` solo acepta la envoltura sola (§4.1),
+  un grant con alguna llave en versión 1 es `400` (comprobado bajo el candado
+  de la cuenta, §8.1), y un dispositivo por debajo del piso recibe
+  `426 update_required` en todas las rutas menos el reporte de su versión y
+  el cierre de sesión (§3).
+- Nada de esto empieza el corte: lo hace un dispositivo de la persona, con
+  presencia, con `klav pqc cutover` (o `pqc_cutover` de `klavd`), que rota
+  cada bóveda (§4.1), cada llave de proyecto (§4.2) y la de cada elemento que
+  un agente tiene por sí solo, vuelve a otorgar los grants en versión 2 y
+  solo entonces sube el piso.
 
 ## 6. Adjuntos
 
@@ -1090,7 +1178,9 @@ Los formatos firmados están en la especificación §13.
     82 bytes) o en v2 (`0x02 ‖ 0x21`, 1170 bytes, ADR 0057 capa 07); otra
     versión, otro tipo o la longitud de la otra versión dan `400`, y una
     `shared_key` v2 (también `0x23`) para un agente sin identidad v2
-    guardada, también `400`;
+    guardada, también `400`; con el piso de la cuenta en `2` (§5.5), una
+    `shared_key` v1, `0x21` o `0x23`, es `400` (lo comprueba bajo el candado
+    de la cuenta, el mismo con el que se sube el piso);
   - que la política nombre bóvedas y proyectos solo por ID (`400` si no);
   - que el payload sea `v: 1`, o `v: 2` con sus reglas (especificación
     §13.4, `400` si no): un grant por elemento lleva `items` y ningún
@@ -2130,7 +2220,12 @@ registrado.
     `agents.paused`, `agents.resumed`, `sandbox.issued`, `sandbox.claimed`,
     `sandbox.revoked`, `sandbox.revoke_requested`, `sandbox.store_reset`,
     `secret_request.created`, `secret_request.decided`, `device.linked`,
-    `bridge.connected` o `bridge.conflict`;
+    `bridge.connected`, `bridge.conflict`,
+    `vault.key_rotated` (la rotación de una llave de bóveda a la envoltura
+    sola, con `vault_id` y `outcome` `generation N, P projects, I items`,
+    §4.1) o `account.format_floor_raised` (el piso de la cuenta, con
+    `outcome` `format version N`, §5.5); estos dos los atestigua el servidor,
+    como `project.rotated`;
   - `vault_id?`, `project_id?`, `item_id?`, `permission?`;
   - `bridge_id?` y `bridge_target?` (solo en los informes de un puente y en
     el `agent.access` sin elemento de un perfil `auth_none`, §8.18);

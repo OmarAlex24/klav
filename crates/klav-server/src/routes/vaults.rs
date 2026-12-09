@@ -10,6 +10,7 @@ use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::crypto::{share, wrap};
 use klav_core::ids::{AccountId, ProjectId, VaultId};
 use klav_proto::Blob;
+use klav_proto::auth::DEVICE_FORMAT_V2;
 use klav_proto::vault::{
     CreateProject, CreateVault, Member, MemberList, MemberType, OwnerWrap, Project, ProjectList,
     Role, SignVaultKey, UpdateProject, UpdateVault, Vault, VaultList,
@@ -51,7 +52,7 @@ pub(super) fn router() -> Router<AppState> {
 
 const VAULT_COLUMNS: &str = "v.id, v.owner_account_id, v.revision, v.version, v.meta, \
      v.created_at, v.updated_at, v.deleted_at, m.role, m.shared_key, m.shared_key_signature, \
-     m.owner_wrap, m.owner_wrap_generation, m.owner_wrap_signature";
+     m.owner_wrap, m.owner_wrap_generation, m.owner_wrap_signature, m.shared_key_generation";
 
 fn vault_from_row(row: &AnyRow) -> ApiResult<Vault> {
     Ok(Vault {
@@ -66,8 +67,16 @@ fn vault_from_row(row: &AnyRow) -> ApiResult<Vault> {
             .try_get::<Option<Vec<u8>>, _>("shared_key_signature")?
             .map(Blob::new),
         // Stage A (ADR 0057 §5) keeps `shared_key` a `0x20` and the owner's
-        // `0x09` beside it; a `0x09` `shared_key` is stage B's layout.
-        shared_key_generation: None,
+        // `0x09` beside it; a `0x09` `shared_key` with its generation is
+        // stage B's layout (`rotate-key`, or a vault created after the
+        // cutover).
+        shared_key_generation: row
+            .try_get::<Option<i64>, _>("shared_key_generation")?
+            .map(|g| {
+                u32::try_from(g)
+                    .map_err(|_| ApiError::Internal("vault key generation out of range".into()))
+            })
+            .transpose()?,
         owner_wrap: owner_wrap_from_row(row)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -103,22 +112,44 @@ async fn check_owner_wrap(
     vault: VaultId,
     wrap: &OwnerWrap,
 ) -> ApiResult<()> {
+    check_wrap_fields(
+        state,
+        account,
+        vault,
+        wrap,
+        [
+            "owner_wrap.wrapped_key",
+            "owner_wrap.generation",
+            "owner_wrap.signature",
+        ],
+    )
+    .await
+}
+
+/// [`check_owner_wrap`], naming the fields as the request does.
+async fn check_wrap_fields(
+    state: &AppState,
+    account: AccountId,
+    vault: VaultId,
+    wrap: &OwnerWrap,
+    [blob, generation, signature]: [&str; 3],
+) -> ApiResult<()> {
     validate::exact(
         &wrap.wrapped_key,
         Kind::VaultKeyWrap,
         wrap::VAULT_KEY_WRAP_LEN,
-        "owner_wrap.wrapped_key",
+        blob,
     )?;
     if wrap.generation != STAGE_A_GENERATION {
         return Err(ApiError::bad_request(format!(
-            "owner_wrap.generation: must be {STAGE_A_GENERATION} in stage A"
+            "{generation}: must be {STAGE_A_GENERATION}"
         )));
     }
     let bytes: [u8; SIGNATURE_LEN] = wrap
         .signature
         .as_bytes()
         .try_into()
-        .map_err(|_| ApiError::bad_request("owner_wrap.signature: expected 64 bytes"))?;
+        .map_err(|_| ApiError::bad_request(format!("{signature}: expected 64 bytes")))?;
     wrap::verify_owner_vault_key(
         &account_identity(state, account).await?,
         &VaultContext { account, vault },
@@ -126,7 +157,7 @@ async fn check_owner_wrap(
         wrap.wrapped_key.as_bytes(),
         &Signature::from_bytes(bytes),
     )
-    .map_err(|_| ApiError::bad_request("owner_wrap.signature does not verify"))
+    .map_err(|_| ApiError::bad_request(format!("{signature} does not verify")))
 }
 
 /// The only generation an owner wrap stored beside a `0x20` may have
@@ -176,35 +207,105 @@ async fn list_vaults(State(state): State<AppState>, auth: Auth) -> ApiResult<Jso
     Ok(Json(VaultList { vaults }))
 }
 
-async fn create_vault(
-    State(state): State<AppState>,
-    auth: Auth,
-    ApiJson(req): ApiJson<CreateVault>,
-) -> ApiResult<(StatusCode, Json<Vault>)> {
+/// The two shapes `POST /v1/vaults` takes, by the account's format version
+/// floor (ADR 0057 stage B): before the cutover a `0x20` (with the owner
+/// wrap beside it from stage A on), after it the owner wrap alone, at
+/// generation 1.
+async fn check_created_key(
+    state: &AppState,
+    account: AccountId,
+    req: &CreateVault,
+) -> ApiResult<bool> {
+    if req.shared_key.as_bytes().get(1) == Some(&(Kind::VaultKeyWrap as u8)) {
+        validate::exact(
+            &req.shared_key,
+            Kind::VaultKeyWrap,
+            wrap::VAULT_KEY_WRAP_LEN,
+            "shared_key",
+        )?;
+        if req.owner_wrap.is_some() {
+            return Err(ApiError::bad_request(
+                "owner_wrap: a vault whose key is an owner wrap has no second one",
+            ));
+        }
+        if req.shared_key_generation != Some(STAGE_A_GENERATION) {
+            return Err(ApiError::bad_request(format!(
+                "shared_key_generation: a new vault's owner wrap is at generation {STAGE_A_GENERATION}"
+            )));
+        }
+        check_wrap_fields(
+            state,
+            account,
+            req.id,
+            &OwnerWrap {
+                wrapped_key: req.shared_key.clone(),
+                generation: STAGE_A_GENERATION,
+                signature: req.shared_key_signature.clone(),
+            },
+            [
+                "shared_key",
+                "shared_key_generation",
+                "shared_key_signature",
+            ],
+        )
+        .await?;
+        return Ok(true);
+    }
     validate::exact(
         &req.shared_key,
         Kind::SharedVaultKey,
         share::SHARED_KEY_LEN,
         "shared_key",
     )?;
-    check_meta(&state, &req.meta)?;
+    if req.shared_key_generation.is_some() {
+        return Err(ApiError::bad_request(
+            "shared_key_generation: only an owner wrap (0x09) has a generation",
+        ));
+    }
     check_vault_key_signature(
-        &state,
-        auth.account_id,
+        state,
+        account,
         req.id,
         &req.shared_key,
         &req.shared_key_signature,
     )
     .await?;
     if let Some(wrap) = &req.owner_wrap {
-        check_owner_wrap(&state, auth.account_id, req.id, wrap).await?;
+        check_owner_wrap(state, account, req.id, wrap).await?;
     }
+    Ok(false)
+}
+
+async fn create_vault(
+    State(state): State<AppState>,
+    auth: Auth,
+    ApiJson(req): ApiJson<CreateVault>,
+) -> ApiResult<(StatusCode, Json<Vault>)> {
+    check_meta(&state, &req.meta)?;
+    let wrapped_only = check_created_key(&state, auth.account_id, &req).await?;
     let now = now_ms();
     let mut tx = state.db().pool.begin().await?;
     // The account's lock first (ADR 0048 §3.2), as every write that can
     // grow the account takes it: two vaults created at once can't both fit
     // in the last free place.
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
+    // Under the account's lock, as the floor is raised: after the cutover
+    // only an owner wrap, before it never one alone (a device that reads
+    // only `0x20` may still use the account).
+    let (floor, _) = super::cutover::format_floor(&mut *tx, auth.account_id).await?;
+    match (floor >= DEVICE_FORMAT_V2, wrapped_only) {
+        (true, false) => {
+            return Err(ApiError::bad_request(
+                "shared_key: this account finished its post-quantum cutover, so a new vault's key is an owner wrap (0x09) at generation 1, never a 0x20",
+            ));
+        }
+        (false, true) => {
+            return Err(ApiError::bad_request(
+                "shared_key: a vault's key is an owner wrap alone only after the account's post-quantum cutover",
+            ));
+        }
+        _ => {}
+    }
     crate::quota::check(
         &mut tx,
         &state.config().limits,
@@ -234,8 +335,8 @@ async fn create_vault(
     sqlx::query(
         "INSERT INTO vault_members (vault_id, member_type, member_id, role, shared_key, \
          shared_key_signature, owner_wrap, owner_wrap_generation, owner_wrap_signature, \
-         revision, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11)",
+         shared_key_generation, revision, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12)",
     )
     .bind(req.id.to_string())
     .bind(MEMBER_ACCOUNT)
@@ -246,6 +347,7 @@ async fn create_vault(
     .bind(wrap.as_ref().map(|w| w.wrapped_key.as_bytes().to_vec()))
     .bind(wrap.as_ref().map(|w| i64::from(w.generation)))
     .bind(wrap.as_ref().map(|w| w.signature.as_bytes().to_vec()))
+    .bind(req.shared_key_generation.map(i64::from))
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
@@ -374,6 +476,13 @@ async fn put_owner_wrap(
     let current = fetch_vault(&state, &auth, vault_id).await?;
     if current.owner_account_id != auth.account_id {
         return Err(ApiError::Forbidden);
+    }
+    // After a rotation (stage B) the owner wrap is the vault's only key:
+    // never a second one beside it.
+    if current.shared_key.as_bytes().get(1) == Some(&(Kind::VaultKeyWrap as u8)) {
+        return Err(ApiError::conflict(
+            "the vault's key is already an owner wrap: there is no 0x20 to keep one beside",
+        ));
     }
     check_owner_wrap(&state, auth.account_id, vault_id, &req).await?;
     let refuse = || ApiError::conflict("the vault already has another key wrap");

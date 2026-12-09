@@ -131,6 +131,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::BridgePair { .. }
         | Request::BridgeChangeApply { .. }
         | Request::BridgeTargetsMac { .. }
+        | Request::PqcCutover { .. }
         | Request::ResumeAgents { .. }
         | Request::CancelAccountDeletion { .. }
         | Request::ConfirmPresence { .. }
@@ -235,6 +236,8 @@ pub(crate) fn gate(request: &Request) -> Gate {
         | Request::BridgeTargetsCheck { .. }
         // Revoking only takes access away: no presence (ADR 0058 §5.1).
         | Request::BridgeRevoke { .. }
+        | Request::PqcStatus
+        | Request::PqcInventory
         | Request::PauseAgents { .. }
         | Request::AuditLog { .. }
         | Request::VerifyAudit

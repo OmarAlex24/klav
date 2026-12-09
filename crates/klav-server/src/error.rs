@@ -157,6 +157,18 @@ impl ApiError {
         )
     }
 
+    /// `426 update_required` (ADR 0057 stage B): the account's format
+    /// version floor is above what the calling device reported.
+    pub(crate) fn update_required(floor: u32) -> Self {
+        Self::Coded(
+            StatusCode::UPGRADE_REQUIRED,
+            ErrorCode::UpdateRequired,
+            format!(
+                "this account moved to Klav's post-quantum formats (version {floor}) and this device runs an older Klav: Update Klav on this device"
+            ),
+        )
+    }
+
     /// `403 quota_exceeded` with a message naming the limit, the use and the
     /// maximum (ADR 0048 §3.2).
     pub(crate) fn quota_exceeded(message: String) -> Self {

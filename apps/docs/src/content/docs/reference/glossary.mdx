@@ -26,6 +26,7 @@ This page defines the terms Klav uses in its apps, its command line and these do
 - **Pause:** stop every agent, or one, until you resume them. The server refuses what a paused agent asks. See [Pause, change or revoke an agent](/agents/pause-and-revoke/).
 - **Pending change:** a new password from an assisted password change that isn't confirmed yet. The "Pending change" card asks whether to use the new one or keep the current one.
 - **Permission:** what an agent may do with an item: `list`, `fill`, `inject`, `totp`, `reveal`, `create`, `update`, `delete`, `passkey` or `rotate`. See [How agents work](/agents/how-agents-work/#the-grant-projects-and-permissions).
+- **Post-quantum cutover:** the step you take, once every device and agent runs an updated Klav, that moves your account to post-quantum encryption for good: new vault and project keys, your agents' keys again in hybrid X-Wing, and Klav apps older than that version told to update. See [Move to post-quantum encryption](/security/post-quantum-cutover/).
 - **Project:** a group of items inside a vault. A grant gives an agent whole projects.
 - **Quota:** a server's limit on what one account keeps: vaults, items, encrypted vault data or attachment space. See [Create an account](/get-started/create-an-account/#when-an-account-reaches-its-limits).
 - **Reference:** an item's address, such as `klav://Personal/General/github.com`. You can give it to an agent or commit it to a repository instead of the secret.

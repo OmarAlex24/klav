@@ -470,7 +470,9 @@ async fn check_grant(
             )));
         }
     }
-    // Shared keys in v1 (82 bytes) or v2 (1170 bytes, ADR 0057 layer 07).
+    // Shared keys in v1 (82 bytes) or v2 (1170 bytes, ADR 0057 layer 07);
+    // only v2 once the person's cutover raised the account's floor (stage
+    // B, checked in `grant` under the account's lock).
     let mut v2_keys = false;
     // The private bridges a `v: 7` grant names (ADR 0058 §2.1): active
     // agents of this account, each with the identity it registered, the one
@@ -502,13 +504,14 @@ async fn check_grant(
                 item.item_id, item.project_id, item.vault_id
             )));
         }
-        v2_keys |= validate::exact_v1_or_v2(
+        let version = validate::exact_v1_or_v2(
             &item.shared_key,
             Kind::SharedItemKey,
             SHARED_KEY_LEN,
             SHARED_KEY_V2_LEN,
             "shared_key",
-        )? == FORMAT_VERSION_V2;
+        )?;
+        v2_keys |= version == FORMAT_VERSION_V2;
     }
     for project in &payload.projects {
         require_member(state, project.vault_id, auth.account_id).await?;
@@ -527,13 +530,14 @@ async fn check_grant(
                 project.project_id, project.vault_id
             )));
         }
-        v2_keys |= validate::exact_v1_or_v2(
+        let version = validate::exact_v1_or_v2(
             &project.shared_key,
             Kind::SharedProjectKey,
             SHARED_KEY_LEN,
             SHARED_KEY_V2_LEN,
             "shared_key",
-        )? == FORMAT_VERSION_V2;
+        )?;
+        v2_keys |= version == FORMAT_VERSION_V2;
         validate::sized(
             &project.labels,
             Kind::GrantLabels,
@@ -549,6 +553,7 @@ async fn check_grant(
             "shared_key: format version 2 for an agent without a v2 identity",
         ));
     }
+
     let signature: [u8; SIGNATURE_LEN] = grant
         .signature
         .as_bytes()
@@ -653,6 +658,18 @@ async fn grant(
         .bind(auth.account_id.to_string())
         .execute(&mut *tx)
         .await?;
+    // Under the lock the cutover raises the floor with (ADR 0057 stage B):
+    // after it, no grant stores a classical key again.
+    if super::cutover::grant_has_v1_keys(&payload)
+        && super::cutover::format_floor(&mut *tx, auth.account_id)
+            .await?
+            .0
+            >= klav_proto::auth::DEVICE_FORMAT_V2
+    {
+        return Err(ApiError::bad_request(
+            "shared_key: format version 1 after the account's post-quantum cutover (keys are sealed in version 2 only)",
+        ));
+    }
     let updated = sqlx::query(
         "UPDATE agents SET status = $1, grant_version = $2, grant_payload = $3, \
          grant_signature = $4, granted_at = $5, approved_at = COALESCE(approved_at, $5) \

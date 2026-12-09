@@ -97,6 +97,18 @@ Todo vive en `$KLAV_HOME`. Por defecto es
   no abre sigue protegiendo lo que protegía, y si el archivo existe y no
   abre, todo valor pide presencia y no se firma un grant que conserve
   permisos hasta la siguiente sincronización.
+- `vault-keys.bin` guarda, por bóveda, la generación más alta de la
+  envoltura del dueño (`0x09`) que este dispositivo aceptó y el SHA-256 de
+  esa envoltura (ADR 0057, capas 04 y 11): una generación menor, o **otra
+  envoltura en una generación ya aceptada**, hace fallar la sincronización
+  como *rollback*. Va sellado con la llave local (propósito `vault-keys`),
+  aparte de `cache.bin`. `sync --reset-cache` conserva las generaciones y
+  olvida solo las envolturas fijadas, que se vuelven a fijar con la primera
+  que se vea en cada generación.
+- `pqc-cutover.bin` guarda lo que este dispositivo aún debe del corte
+  post-cuántico que empezó (§3): proyectos y elementos por rotar y grants
+  por volver a otorgar. Sellado con la llave local (propósito
+  `pqc-cutover`); se borra cuando no queda nada.
 - En disco no hay contraseñas, tokens ni títulos en claro.
 - `health.json` guarda los ajustes de la salud de la bóveda (la consulta de
   contraseñas filtradas, apagada por defecto); no es secreto.
@@ -141,6 +153,9 @@ klav account set-server URL                  # mover la cuenta a otra URL
 klav account delete                          # borrar la cuenta en 7 días (solo en una terminal)
 klav account delete --cancel                 # cancelarlo, desde cualquier dispositivo (Touch ID o contraseña)
 klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia de este dispositivo
+klav pqc status [--json]                     # dónde está la cuenta en el corte post-cuántico
+klav pqc cutover [--yes] [--json]            # hacer (o terminar) el corte: Touch ID o contraseña
+klav pqc inventory [--json]                  # lo que conviene rotar en cada proveedor
 ```
 
 - **`signup`** crea la cuenta y la bóveda "Personal" con su proyecto
@@ -163,7 +178,10 @@ klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia 
   nuevo con `--emergency-kit`).
 - **`sync --reset-cache`** olvida la copia local de las bóvedas y las marcas
   que detectan un *rollback* (T7) y vuelve a descargar todo. Conserva los
-  agentes revocados y las llaves de bóveda ya firmadas. Pide confirmación;
+  agentes revocados, las llaves de bóveda ya firmadas y la generación más
+  alta de cada envoltura del dueño, y olvida qué envoltura exacta aceptó en
+  cada generación (para un servidor restaurado de una copia en la que otro
+  dispositivo volvió a envolver la llave en la misma generación). Pide confirmación;
   sin terminal hace falta `--yes`. Úsalo solo si el servidor se restauró de
   una copia en la que confías.
 - Una bóveda que el servidor deja de listar no se borra de la copia local:
@@ -204,6 +222,44 @@ klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia 
   Que todos digan `up to date` no inicia el corte: lo inicia la persona.
   `klav sync` avisa cuando añade la envoltura del dueño (`0x09`) a una bóveda;
   los dispositivos sin actualizar las siguen abriendo igual.
+- **El corte post-cuántico** (ADR
+  [0057](decisiones/0057-post-quantum-cryptography.md) §5, etapa B, capa 11).
+  Nunca empieza solo: lo empieza la persona con `klav pqc cutover`.
+  - `klav pqc status` sincroniza y dice si el corte puede empezar: los
+    dispositivos activos que aún leen solo la versión 1, los agentes activos
+    (Sentinel incluido) sin una identidad v2 que verifique, los que aún
+    tienen llaves v1 (el corte se las vuelve a dar en v2), las bóvedas que
+    aún tienen un `0x20`, los proyectos y elementos que faltan por rotar y
+    las passkeys guardadas sin red en este dispositivo que aún no se subieron.
+    Con `--json`, `PqcStatus` con `blockers`, `ready_for_cutover` y `complete`.
+    No cambia nada.
+  - `klav pqc cutover` se niega a empezar mientras haya un dispositivo o un
+    agente atrasado (los nombra; revocarlo también lo destraba), y nunca se
+    salta uno. Después explica lo que hace y pide escribir `Start the
+    cutover` (sin terminal hace falta `--yes`) y, con `klavd`, Touch ID o la
+    contraseña maestra (sin `klavd`, la contraseña con la que la CLI acaba de
+    desbloquear). Entonces: rota la llave de cada bóveda a una envoltura del
+    dueño sola (`0x09`, generación siguiente; el servidor borra el `0x20`),
+    con su nombre, las llaves de sus proyectos y los historiales de
+    contraseñas y las passkeys sellados otra vez en el mismo cambio; rota
+    cada llave de proyecto de esas bóvedas y la de cada elemento que un
+    agente tiene por sí solo; vuelve a otorgar a cada agente y al proxy de
+    credenciales sus grants con llaves v2; y sube el piso de la cuenta a `2`.
+    Desde entonces las bóvedas nuevas son solo `0x09` y una versión de Klav
+    anterior a esta recibe «Update Klav» en vez de abrir la cuenta a medias.
+  - Se puede **reanudar**: si se corta (red, cierre, un `409` de otro
+    dispositivo), `klav pqc cutover` otra vez termina lo que falta, en este
+    dispositivo o en otro. Lo que este dispositivo debe se guarda en
+    `pqc-cutover.bin` (§2). Un proyecto de una bóveda borrada queda pendiente
+    con un aviso: si se restaura, otra pasada lo rota.
+  - `klav pqc inventory` lista, sin valores, los elementos cuya versión
+    actual se escribió antes del corte (todos, si aún no se hizo), agrupados
+    por lo que hay que hacer en el proveedor: contraseñas, passkeys, API
+    keys y tokens, credenciales de bases de datos, llaves SSH, variables de
+    entorno, tarjetas, semillas de códigos y otros. El corte no borra las
+    copias que alguien ya guardó de los textos cifrados viejos: lo que siga
+    importando se cambia en el proveedor y luego en Klav. Con `--json`,
+    `ProviderInventory`.
 - **El servidor** ([ADR 0028](decisiones/0028-servidor-por-defecto-klav-dev.md)):
   - Sin `--server` ni `KLAV_SERVER`, `signup` y `login` usan
     `https://api.klav.dev` (klav.dev). Está fijado en el binario: ninguna

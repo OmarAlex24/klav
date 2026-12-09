@@ -76,6 +76,17 @@ pub struct AccountFormats {
     /// Its cross-signature by the v1 identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_identity_v2_signature: Option<Blob>,
+    /// The account's format version floor (ADR 0057 stage B): `1` until
+    /// the person's cutover ends, then `2`, never lower again. From `2`,
+    /// the server refuses devices below it (`426 update_required`), new
+    /// vaults are `0x09` only and grants carry no version-1 key. `1` from
+    /// a server before layer 11.
+    #[serde(default = "crate::auth::device_format_v1")]
+    pub format_version_floor: u32,
+    /// When the floor went to `2` (Unix ms): the provider-rotation
+    /// inventory lists what was last changed before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutover_at: Option<i64>,
 }
 
 /// Query of `GET /v1/vaults/{vault_id}/changes`.

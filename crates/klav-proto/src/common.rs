@@ -98,6 +98,11 @@ pub enum ErrorCode {
     /// through for it, and the proxy tells the bridge to stop retrying
     /// (403, ADR 0058 §2.3, §2.5).
     BridgeRevoked,
+    /// The account's format version floor is above the version this device
+    /// reported (ADR 0057 stage B): the device runs an older Klav and must
+    /// update before it reads or writes the account (426). Older clients,
+    /// which do not know the code, show the status: `Upgrade Required`.
+    UpdateRequired,
 }
 
 /// Body of every non-2xx JSON response.

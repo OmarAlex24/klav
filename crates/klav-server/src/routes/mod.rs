@@ -13,6 +13,7 @@ mod audit;
 mod auth;
 mod auto_invites;
 pub(crate) mod bridges;
+mod cutover;
 mod devices;
 mod health;
 mod items;
@@ -36,6 +37,7 @@ pub(crate) fn router(max_attachment_chunk: usize) -> Router<AppState> {
         .merge(auth::router())
         .merge(auto_invites::router())
         .merge(bridges::router())
+        .merge(cutover::router())
         .merge(devices::router())
         .merge(vaults::router())
         .merge(items::router())

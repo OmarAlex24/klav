@@ -89,7 +89,8 @@ pub struct AuditEvent {
     /// `item.restored`, `item.purged`, `project.rotated`, `passkey.used`,
     /// `agents.paused`, `agents.resumed`, `agent.egress_pinned`, `sandbox.issued`,
     /// `sandbox.claimed`, `sandbox.revoked`, `sandbox.revoke_requested`,
-    /// `device.linked`, `bridge.connected`, `bridge.conflict`.
+    /// `device.linked`, `bridge.connected`, `bridge.conflict`, `vault.key_rotated`,
+    /// `account.format_floor_raised`.
     pub action: String,
     /// Vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]

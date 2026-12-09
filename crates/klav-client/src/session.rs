@@ -45,6 +45,9 @@ use crate::state::{
 use crate::sync::{self, SyncReport};
 use crate::vault_key::{self, KeyTrust};
 
+/// Where a device reports its coarse format version (ADR 0057 §5).
+const DEVICE_FORMAT_PATH: &str = "/v1/devices/current/format";
+
 /// Refresh the access token when it has less than this left (ms).
 const REFRESH_MARGIN_MS: i64 = 30_000;
 /// The token exchange of [`Unlocked::refresh`], serialised with other
@@ -617,7 +620,7 @@ pub struct Unlocked {
     pub(crate) seen_proofs: Vec<(AgentId, [u8; 16], i64)>,
     /// Registrations queued without network (the iOS passkey outbox, ADR
     /// 0020 §11), merged over the cache by item until the app uploads them.
-    queued: HashMap<ItemId, (VaultId, WireItem)>,
+    pub(crate) queued: HashMap<ItemId, (VaultId, WireItem)>,
     /// While the outbox is being sent, the cache shows the server's versions only.
     pub(crate) outbox_paused: bool,
     /// How this device reaches Klav Cloud's proxy (ADR 0051).
@@ -887,6 +890,33 @@ impl Unlocked {
         path: &str,
         body: &Body<'_>,
     ) -> ClientResult<reqwest::Response> {
+        let res = match self.authed_once(method.clone(), path, body).await {
+            Err(ClientError::SessionExpired) => return Err(self.session_ended()),
+            other => other?,
+        };
+        if res.status() != StatusCode::UPGRADE_REQUIRED || path == DEVICE_FORMAT_PATH {
+            return Ok(res);
+        }
+        // The account's format version floor is above what the server holds
+        // for this device (ADR 0057 stage B): a device that logged in after
+        // the person's cutover and has not reported yet. This build reports
+        // its own version once and tries again; a floor above this build
+        // keeps refusing, as "update Klav" (`ClientError::UnsupportedVersion`).
+        let report = self
+            .authed_once(
+                Method::PUT,
+                DEVICE_FORMAT_PATH,
+                &Body::json(&DeviceFormat {
+                    format_version: crate::CLIENT_FORMAT_VERSION,
+                })?,
+            )
+            .await;
+        match report {
+            Err(ClientError::SessionExpired) => return Err(self.session_ended()),
+            Err(e) => return Err(e),
+            Ok(r) if !r.status().is_success() => return Err(api::error(r).await),
+            Ok(_) => {}
+        }
         match self.authed_once(method, path, body).await {
             Err(ClientError::SessionExpired) => Err(self.session_ended()),
             other => other,
@@ -1189,13 +1219,20 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Forgets every cached vault and the rollback marks (T7), keeping the
-    /// revoked agents and which vault keys were signed, then syncs from
+    /// Forgets every cached vault and the rollback marks (T7), and the
+    /// owner wraps pinned per generation in `vault-keys.bin` (never the
+    /// generations), keeping the revoked agents and which vault keys were
+    /// signed, then syncs from
     /// scratch. The way out for a device whose marks a hostile server
     /// poisoned (every sync refused as a rollback), or that keeps copies of
     /// vaults the server no longer lists. Until the next sync this device
     /// detects no rollback older than now: the caller warns the person.
     pub async fn reset_cache(&mut self) -> ClientResult<SyncReport> {
+        // The wraps pinned per generation go too (the generations stay): a
+        // server restored from a backup may hold another wrap, signed by the
+        // account, at a generation this device trusted (ADR 0057 layer 11).
+        self.vault_key_generations
+            .forget_digests(&self.home, &self.local_key, &self.ctx)?;
         let reset = self.cache.reset();
         reset.save(&self.home, &self.local_key, &self.ctx)?;
         self.cache = reset;
@@ -1397,7 +1434,7 @@ impl Unlocked {
             && let Err(e) = self
                 .send_empty(
                     Method::PUT,
-                    "/v1/devices/current/format",
+                    DEVICE_FORMAT_PATH,
                     &DeviceFormat {
                         format_version: crate::CLIENT_FORMAT_VERSION,
                     },
@@ -1565,6 +1602,14 @@ impl Unlocked {
     ) -> ClientResult<()> {
         let res = self.authed(method, path, &Body::json(body)?).await?;
         api::empty(res).await
+    }
+
+    /// Whether the account finished ADR 0057's cutover (stage B): its
+    /// format version floor, as the last sync said, is 2.
+    pub(crate) fn cut_over(&self) -> bool {
+        self.formats
+            .as_ref()
+            .is_some_and(|f| f.format_version_floor >= klav_proto::auth::DEVICE_FORMAT_V2)
     }
 
     /// Where the account stands on ADR 0057's formats, as the last sync
@@ -1845,29 +1890,46 @@ impl Unlocked {
             account: self.account.account_id,
             vault: id,
         };
-        let shared = share_vault_key(self.identity.public(), &ctx, &key)?;
-        let signature = sign_vault_key(&self.identity, &ctx, &shared)?;
-        // Stage A (ADR 0057 §5): the `0x20` for devices that do not read
-        // `0x09` yet, and the owner wrap of the same key beside it, to a
-        // server that takes one. With any other, the sync below writes it.
-        let owner_wrap = match self.formats {
-            Some(_) => Some(vault_key::owner_wrap(&self.identity, &ctx, &key)?),
-            None => None,
+        // After the person's cutover (ADR 0057 stage B, the account's floor
+        // is 2): the owner wrap alone, at generation 1, and no `0x20`.
+        // Before it, stage A's dual write (ADR 0057 §5): the `0x20` for
+        // devices that do not read `0x09` yet, and the owner wrap of the
+        // same key beside it, to a server that takes one. With any other,
+        // the sync below writes it.
+        let (shared, body) = if self.cut_over() {
+            let wrap = vault_key::owner_wrap(&self.identity, &ctx, &key)?;
+            let body = CreateVault {
+                id,
+                meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
+                shared_key: wrap.wrapped_key.clone(),
+                shared_key_signature: wrap.signature,
+                shared_key_generation: Some(wrap.generation),
+                owner_wrap: None,
+            };
+            (wrap.wrapped_key.into_bytes(), body)
+        } else {
+            let shared = share_vault_key(self.identity.public(), &ctx, &key)?;
+            let signature = sign_vault_key(&self.identity, &ctx, &shared)?;
+            let owner_wrap = match self.formats {
+                Some(_) => Some(vault_key::owner_wrap(&self.identity, &ctx, &key)?),
+                None => None,
+            };
+            let body = CreateVault {
+                id,
+                meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
+                shared_key: Blob::new(shared.clone()),
+                shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
+                shared_key_generation: None,
+                owner_wrap,
+            };
+            (shared, body)
         };
-        let created: klav_proto::vault::Vault = self
-            .send_json(
-                Method::POST,
-                "/v1/vaults",
-                &CreateVault {
-                    id,
-                    meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
-                    shared_key: Blob::new(shared.clone()),
-                    shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
-                    owner_wrap: owner_wrap.clone(),
-                },
-            )
-            .await?;
-        if created.shared_key.as_bytes() != shared.as_slice() || created.owner_wrap != owner_wrap {
+        let created: klav_proto::vault::Vault =
+            self.send_json(Method::POST, "/v1/vaults", &body).await?;
+        if created.shared_key.as_bytes() != shared.as_slice()
+            || created.owner_wrap != body.owner_wrap
+            || created.shared_key_generation != body.shared_key_generation
+        {
             return Err(ClientError::Security(format!(
                 "vault {id}: the server answered with another key than the one created"
             )));
@@ -2424,6 +2486,35 @@ impl Unlocked {
             .vaults
             .get(&vault)
             .and_then(|v| v.items.get(&item))
+    }
+
+    /// What the provider-rotation inventory needs of every item this
+    /// device opens, Klav's own aside ([`crate::cutover`]).
+    pub(crate) fn list_all_items(&self) -> Vec<crate::cutover::InventorySummary> {
+        self.items
+            .iter()
+            .filter(|(_, e)| !e.is_system())
+            .map(|(id, e)| {
+                let mut hosts: Vec<String> = e
+                    .overview
+                    .urls
+                    .iter()
+                    .filter_map(|u| klav_core::site::item_host(u))
+                    .collect();
+                hosts.sort();
+                hosts.dedup();
+                crate::cutover::InventorySummary {
+                    id: *id,
+                    vault: e.vault,
+                    project: e.project,
+                    title: e.overview.title.clone(),
+                    kind: e.overview.kind,
+                    hosts,
+                    passkey: e.overview.passkey.is_some(),
+                    trashed: e.trashed,
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn item_parts(
@@ -3622,6 +3713,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned_on_disk(&unlocked), Some(3));
+        // Another wrap at generation 3, validly signed: a server that
+        // swaps the wrap without raising the generation, or a rotation that
+        // lost the server's compare-and-swap (ADR 0057 layer 11). Its
+        // digest is not the pinned one: a rollback, never trusted.
+        refused(
+            sync_once(&mut unlocked, vault_id, 2, wrap_at(3, 3)).await,
+            "is not the one this device already trusted",
+        );
+        assert_eq!(unlocked.cache.vaults[&vault_id].revision, 2);
 
         // Unlocking again: the cache and the file are read from disk.
         let relock = |unlocked: &mut Unlocked| {
@@ -3658,7 +3758,18 @@ mod tests {
         // this long-lived session refuses 4 without restarting.
         let mut other = vault_key::Generations::load(&home, &unlocked.local_key, &ctx);
         other
-            .raise(&[(vault_id, 5)], &home, &unlocked.local_key, &ctx)
+            .raise(
+                &[(
+                    vault_id,
+                    vault_key::Pin {
+                        generation: 5,
+                        digest: None,
+                    },
+                )],
+                &home,
+                &unlocked.local_key,
+                &ctx,
+            )
             .unwrap();
         refused(
             sync_once(&mut unlocked, vault_id, 2, wrap_at(3, 4)).await,

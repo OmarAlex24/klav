@@ -1013,6 +1013,41 @@ impl Item {
         self.passkey.take()
     }
 
+    /// Seals again, from vault key `old` to `new` (ADR 0057 stage B), what
+    /// this item keeps sealed with its vault's key: the passkey's private
+    /// key (`0x15`) and the password record (`0x16`). Everything else stays
+    /// as it is. Whether the item held either; an item that holds neither
+    /// is untouched. Either blob that does not open with `old` fails the
+    /// whole item: nothing is left half under each key.
+    pub fn reseal_vault_sealed(
+        &mut self,
+        old: &crate::crypto::keys::VaultKey,
+        new: &crate::crypto::keys::VaultKey,
+        ctx: &crate::crypto::context::VaultContext,
+    ) -> Result<bool, ModelError> {
+        let passkey = self
+            .passkey
+            .as_ref()
+            .map(|p| p.reseal(old, new, ctx, self.id))
+            .transpose()?;
+        let record = self
+            .password_record
+            .as_deref()
+            .map(|blob| {
+                super::record::PasswordRecord::open(old, ctx, self.id, blob)
+                    .map(|r| r.seal(new, ctx, self.id))
+            })
+            .transpose()?;
+        let changed = passkey.is_some() || record.is_some();
+        if passkey.is_some() {
+            self.passkey = passkey;
+        }
+        if record.is_some() {
+            self.password_record = record;
+        }
+        Ok(changed)
+    }
+
     /// The overview: what `list` may see.
     pub fn overview(&self) -> Overview {
         Overview {
@@ -1576,6 +1611,71 @@ mod tests {
         .err()
         .expect("truncated JSON is rejected");
         assert!(!err.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn a_vault_key_rotation_reseals_the_passkey_and_the_record_and_nothing_else() {
+        use crate::crypto::context::VaultContext;
+        use crate::crypto::keys::VaultKey;
+        use crate::ids::{AccountId, VaultId};
+        use crate::model::passkey::{Passkey, PasskeyAccount};
+        use crate::model::record::PasswordRecord;
+
+        let ctx = VaultContext {
+            account: AccountId::generate(),
+            vault: VaultId::generate(),
+        };
+        let (old, new) = (VaultKey::generate(), VaultKey::generate());
+        let mut item = login();
+        // Neither: untouched.
+        let before = item.encode_sections();
+        assert!(!item.reseal_vault_sealed(&old, &new, &ctx).unwrap());
+        assert_eq!(item.encode_sections().0, before.0);
+        assert_eq!(*item.encode_sections().1, *before.1);
+
+        let mut record = PasswordRecord::new();
+        record.push("password", &SecretValue::new("old"), None, 1);
+        item.set_password_record(Some(record.seal(&old, &ctx, item.id())))
+            .unwrap();
+        let (passkey, private) = Passkey::create(
+            &old,
+            &ctx,
+            item.id(),
+            &PasskeyAccount {
+                rp_id: "example.com",
+                rp_name: Some("Example"),
+                user_handle: &[7; 16],
+                user_name: "ana",
+                user_display_name: None,
+                created_at: 1,
+            },
+        )
+        .unwrap();
+        item.set_passkey(passkey.clone()).unwrap();
+        let mut rotated = item.clone();
+        assert!(rotated.reseal_vault_sealed(&old, &new, &ctx).unwrap());
+        // Both open with the new key only, to the same contents.
+        let blob = rotated.password_record().unwrap();
+        assert!(PasswordRecord::open(&old, &ctx, item.id(), blob).is_err());
+        let reopened = PasswordRecord::open(&new, &ctx, item.id(), blob).unwrap();
+        assert_eq!(*reopened.encode(), *record.encode());
+        let moved = rotated.passkey().unwrap();
+        assert!(moved.open_key(&old, &ctx, item.id()).is_err());
+        assert_eq!(
+            moved.open_key(&new, &ctx, item.id()).unwrap().public_key(),
+            private.public_key()
+        );
+        assert_eq!(moved.credential_id(), passkey.credential_id());
+        assert_eq!(moved.summary(), passkey.summary());
+        // The overview (what `list` sees) and the URLs are the same.
+        assert_eq!(rotated.encode_sections().0, item.encode_sections().0);
+        assert_eq!(rotated.urls(), item.urls());
+        // A blob the old key does not open fails the item and changes
+        // nothing.
+        let mut wrong = item.clone();
+        assert!(wrong.reseal_vault_sealed(&new, &old, &ctx).is_err());
+        assert_eq!(wrong.password_record(), item.password_record());
+        assert_eq!(wrong.passkey(), item.passkey());
     }
 
     #[test]
