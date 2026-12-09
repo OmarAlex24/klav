@@ -87,6 +87,17 @@ fn manifest_with(
     signer: &FakeReleaseKey,
     pad: usize,
 ) -> SignedManifest {
+    manifest_at_epoch(seq, 0, images, signer, pad)
+}
+
+/// [`manifest_with`] with a `seed_epoch` (ADR 0051 §4.4, ADR 0057 §4.2).
+fn manifest_at_epoch(
+    seq: u64,
+    seed_epoch: u32,
+    images: &[(&Image, &str)],
+    signer: &FakeReleaseKey,
+    pad: usize,
+) -> SignedManifest {
     let images: Vec<String> = images
         .iter()
         .map(|(img, status)| {
@@ -101,7 +112,7 @@ fn manifest_with(
         })
         .collect();
     let json = format!(
-        r#"{{"v":1,"seq":{seq},"seed_epoch":0,"issued_at_ms":{},"expires_at_ms":{},"endpoint":"{ENDPOINT}","server":"api.klav.dev","images":[{}],"parent_roles":["{}"],"egress":["203.0.113.10/32"]}}{}"#,
+        r#"{{"v":1,"seq":{seq},"seed_epoch":{seed_epoch},"issued_at_ms":{},"expires_at_ms":{},"endpoint":"{ENDPOINT}","server":"api.klav.dev","images":[{}],"parent_roles":["{}"],"egress":["203.0.113.10/32"]}}{}"#,
         now() - 60_000,
         now() + 20 * DAY_MS,
         images.join(","),
@@ -365,8 +376,8 @@ async fn the_seed_moves_only_to_an_approved_image_never_down() {
     assert_eq!(current.load_manifest(m7), Err("manifest_rollback"));
 }
 
-/// A joiner's seal request against `holder`, with a document of `img` and
-/// `manifest`; the refusal's `reason`, or `None` when it was sealed.
+/// A v2 joiner's seal request against `holder`, with a document of `img`
+/// and `manifest`; the refusal's `reason`, or `None` when it was sealed.
 async fn seal_with(
     world: &World,
     holder_api: &str,
@@ -385,10 +396,11 @@ async fn seal_with(
         .json()
         .await
         .expect("json");
+    let key = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
     let document = world.nitro.attest(&FakeAttestation {
         pcrs: &img.pcrs,
         timestamp_ms: now(),
-        public_key: Some(&[9; 32]),
+        public_key: Some(&key.attested_public_key()),
         user_data: None,
         nonce: Some(hello.nonce.as_bytes()),
     });
@@ -401,6 +413,7 @@ async fn seal_with(
                 manifest: String::from_utf8(manifest.bytes.clone()).expect("utf8"),
                 signature: manifest.signature_hex(),
             },
+            xwing_ek: key.xwing_ek().map(|ek| Blob::new(ek.to_vec())),
         })
         .send()
         .await
@@ -412,6 +425,639 @@ async fn seal_with(
     let body: serde_json::Value = res.json().await.expect("json");
     assert_eq!(body["error"], "klav_handoff_refused");
     Some(body["reason"].as_str().expect("reason").to_owned())
+}
+
+// ------------------------------------------------------ hand-off v2 --
+
+/// What a joiner's own seal request against `holder_api` gets: the sealed
+/// `0x28` and the holder's nonce, or the refusal's status and reason. The
+/// document attests `img`, the holder's nonce and `public_key`; `xwing_ek`
+/// goes beside it (ADR 0057 §4.2). The joiner's nonce is `[3; 32]`.
+async fn seal_raw(
+    world: &World,
+    holder_api: &str,
+    img: &Image,
+    manifest: &SignedManifest,
+    public_key: &[u8],
+    xwing_ek: Option<Vec<u8>>,
+) -> Result<(Vec<u8>, Vec<u8>), (u16, String)> {
+    let client = reqwest::Client::new();
+    let hello: HelloAnswer = client
+        .post(format!("{holder_api}/v1/handoff/hello"))
+        .json(&HelloRequest {
+            nonce: Blob::new(vec![3; 32]),
+        })
+        .send()
+        .await
+        .expect("hello")
+        .json()
+        .await
+        .expect("json");
+    let document = world.nitro.attest(&FakeAttestation {
+        pcrs: &img.pcrs,
+        timestamp_ms: now(),
+        public_key: Some(public_key),
+        user_data: None,
+        nonce: Some(hello.nonce.as_bytes()),
+    });
+    let res = client
+        .post(format!("{holder_api}/v1/handoff/seal"))
+        .json(&SealRequest {
+            session: hello.session,
+            document: Blob::new(document),
+            manifest: ManifestWire {
+                manifest: String::from_utf8(manifest.bytes.clone()).expect("utf8"),
+                signature: manifest.signature_hex(),
+            },
+            xwing_ek: xwing_ek.map(Blob::new),
+        })
+        .send()
+        .await
+        .expect("seal");
+    let status = res.status().as_u16();
+    if res.status().is_success() {
+        let sealed: super::engine::SealAnswer = res.json().await.expect("sealed");
+        return Ok((sealed.sealed.into_bytes(), hello.nonce.into_bytes()));
+    }
+    let body: serde_json::Value = res.json().await.unwrap_or_default();
+    Err((status, body["reason"].as_str().unwrap_or("").to_owned()))
+}
+
+/// A holder with a seed, manifest 7 (both images) and two enrolled
+/// accounts, serving its API.
+async fn holder_of(world: &World, img: &Image, m: &SignedManifest) -> (Arc<Enclave>, String) {
+    let holder = world.enclave(img);
+    holder.start_fresh().expect("seed");
+    holder.load_manifest(m.clone()).expect("manifest");
+    for n in [1, 2] {
+        holder.enroll_for_test(enrollment(n)).expect("enroll");
+    }
+    let holder_api = api(&holder).await;
+    (holder, holder_api)
+}
+
+fn same_seed(a: &Enclave, b: &Enclave) -> bool {
+    let seed =
+        |e: &Enclave| klav_core::nitro::fake::seed_bytes(&e.seed_for_test().expect("a seed"));
+    seed(a) == seed(b)
+}
+
+/// ADR 0057 §4.2: a v2 holder and a v2 joiner hand off through X-Wing. The
+/// joiner attests the 34-byte commitment, sends its key beside the
+/// document, and gets a `0x02 ‖ 0x28` whose seed and state are the
+/// holder's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_v2_holder_hands_the_seed_to_a_v2_joiner_through_x_wing() {
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m7 = manifest(7, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(7, &m7);
+    let (holder, holder_api) = holder_of(&world, &old, &m7).await;
+
+    let joiner = world.enclave(&new);
+    joiner
+        .join(&holder_api, &reqwest::Client::new())
+        .await
+        .expect("join");
+    assert!(same_seed(&holder, &joiner), "the same seed");
+    let mut names = joiner.channel_names();
+    names.sort();
+    let mut expected = holder.channel_names();
+    expected.sort();
+    assert_eq!(names, expected, "the same accounts");
+    assert_eq!(names.len(), 2);
+
+    // The same exchange by hand: the blob is v2 and opens to the seed and
+    // the state.
+    let key = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    let (blob, holder_nonce) = seal_raw(
+        &world,
+        &holder_api,
+        &new,
+        &m7,
+        &key.attested_public_key(),
+        key.xwing_ek().map(|ek| ek.to_vec()),
+    )
+    .await
+    .expect("sealed");
+    assert_eq!(blob[..2], [0x02, 0x28]);
+    let (seed, state) = key
+        .open(&blob, &old.pcrs[0], &new.pcrs[0], &[3; 32], &holder_nonce)
+        .expect("opens");
+    assert_eq!(
+        klav_core::nitro::fake::seed_bytes(&seed),
+        klav_core::nitro::fake::seed_bytes(&holder.seed_for_test().expect("seed"))
+    );
+    let state = super::registry::SharedState::decode(&state).expect("state");
+    assert_eq!(state.enrollments.len(), 2);
+}
+
+/// ADR 0057 §4.2, rolling deployment: the one v1 hand-off is an older
+/// holder's (its hello has neither `user_data` nor `public_key`) to a new
+/// joiner, which reads from that hello that it must not send an X-Wing
+/// key. A v2 holder never hands off in v1: it refuses a joiner of an older
+/// image (a 32-byte X25519 key), which never joins it legitimately anyway,
+/// since a joiner's image is never older than its holder's.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_older_holder_hands_off_in_v1() {
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m7 = manifest(7, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(7, &m7);
+    let client = reqwest::Client::new();
+
+    // An older holder, a new joiner (the first deployment of this layer).
+    let (older_holder, older_api) = holder_of(&world, &old, &m7).await;
+    older_holder.act_as_v1_image_for_test();
+    let joiner = world.enclave(&new);
+    joiner.join(&older_api, &client).await.expect("join");
+    assert!(same_seed(&older_holder, &joiner));
+    assert_eq!(joiner.channel_names().len(), 2);
+    // The same exchange by hand: the blob is v1 and opens with the X25519
+    // key.
+    let v1 = klav_core::nitro::JoinerHandoffKey::for_holder(1).expect("key");
+    let (blob, holder_nonce) = seal_raw(
+        &world,
+        &older_api,
+        &new,
+        &m7,
+        &v1.attested_public_key(),
+        None,
+    )
+    .await
+    .expect("sealed");
+    assert_eq!(blob[..2], [0x01, 0x28]);
+    v1.open(&blob, &old.pcrs[0], &new.pcrs[0], &[3; 32], &holder_nonce)
+        .expect("a v1 hand-off opens");
+
+    // That older holder fails closed on a v2 joiner's request: its
+    // unknown `xwing_ek` field, and a 34-byte commitment it would never
+    // take for an X25519 key.
+    let v2 = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    assert_eq!(
+        seal_raw(
+            &world,
+            &older_api,
+            &new,
+            &m7,
+            &v2.attested_public_key(),
+            None
+        )
+        .await
+        .err(),
+        Some((403, "public_key".to_owned()))
+    );
+    assert_eq!(
+        seal_raw(
+            &world,
+            &older_api,
+            &new,
+            &m7,
+            &v2.attested_public_key(),
+            v2.xwing_ek().map(|ek| ek.to_vec())
+        )
+        .await
+        .err()
+        .map(|(status, _)| status),
+        Some(422)
+    );
+
+    // A v2 holder, an older joiner: refused, nothing sealed.
+    let (_holder, holder_api) = holder_of(&world, &old, &m7).await;
+    let older_joiner = world.enclave(&new);
+    older_joiner.act_as_v1_image_for_test();
+    let err = older_joiner
+        .join(&holder_api, &client)
+        .await
+        .expect_err("a v2 holder never seals in v1");
+    assert!(
+        err.contains("(403): klav_handoff_refused public_key"),
+        "{err}"
+    );
+    assert!(!older_joiner.has_seed());
+    assert_eq!(
+        seal_raw(
+            &world,
+            &holder_api,
+            &new,
+            &m7,
+            &v1.attested_public_key(),
+            None
+        )
+        .await
+        .err(),
+        Some((403, "public_key".to_owned()))
+    );
+}
+
+/// ADR 0057 §4.2: a v2 holder seals nothing to a key the joiner's document
+/// does not vouch for, nor to a malformed one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_v2_holder_refuses_a_swapped_missing_or_unexpected_x_wing_key() {
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m7 = manifest(7, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(7, &m7);
+    let (_holder, holder_api) = holder_of(&world, &old, &m7).await;
+    let v2 = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    let other = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    let commitment = v2.attested_public_key();
+    let ek = |key: &klav_core::nitro::JoinerHandoffKey| key.xwing_ek().map(|ek| ek.to_vec());
+    let refused = |r: Result<(Vec<u8>, Vec<u8>), (u16, String)>| r.err();
+    // The parent swaps the X-Wing key beside the document.
+    assert_eq!(
+        refused(seal_raw(&world, &holder_api, &new, &m7, &commitment, ek(&other)).await),
+        Some((403, "key_mismatch".to_owned()))
+    );
+    // Or drops it.
+    assert_eq!(
+        refused(seal_raw(&world, &holder_api, &new, &m7, &commitment, None).await),
+        Some((403, "xwing_ek".to_owned()))
+    );
+    // A v1 key, alone or with an X-Wing key beside it: a v2 holder never
+    // seals in v1.
+    for xwing_ek in [None, ek(&v2)] {
+        assert_eq!(
+            refused(seal_raw(&world, &holder_api, &new, &m7, &[9; 32], xwing_ek).await),
+            Some((403, "public_key".to_owned()))
+        );
+    }
+    // An X-Wing key of the wrong length.
+    assert_eq!(
+        refused(
+            seal_raw(
+                &world,
+                &holder_api,
+                &new,
+                &m7,
+                &commitment,
+                Some(vec![1; 1215])
+            )
+            .await
+        ),
+        Some((403, "xwing_ek".to_owned()))
+    );
+    // Another header or length in `public_key`.
+    let mut v1_header = commitment.clone();
+    v1_header[0] = 0x01;
+    let mut other_kind = commitment.clone();
+    other_kind[1] = 0x21;
+    for bad in [
+        v1_header,
+        other_kind,
+        vec![9; 33],
+        commitment[..33].to_vec(),
+    ] {
+        assert_eq!(
+            refused(seal_raw(&world, &holder_api, &new, &m7, &bad, ek(&v2)).await),
+            Some((403, "public_key".to_owned()))
+        );
+    }
+    // And the honest request seals.
+    assert!(
+        seal_raw(&world, &holder_api, &new, &m7, &commitment, ek(&v2))
+            .await
+            .is_ok()
+    );
+}
+
+/// Forges a document for the joiner's nonce, as any enclave of a listed
+/// image could sign one.
+type ForgeHello = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
+
+/// How [`HandoffTamper`] changes the hand-off between a joiner and its holder.
+#[derive(Clone)]
+enum Tampering {
+    /// Replace the hello's document with the holder's own `GET /v1/attest`
+    /// document for this account and the joiner's nonce: signed by the
+    /// holder's image, with the account's binding in `user_data`.
+    HelloFromAttest(AccountId),
+    /// Replace the hello's document with another one for the joiner's
+    /// nonce.
+    HelloDocument(ForgeHello),
+    /// Flip the last byte of the sealed `0x28`.
+    FlipSealed,
+    /// Replace the joiner's `xwing_ek` with another key.
+    SwapKey(Vec<u8>),
+    /// Drop the joiner's `xwing_ek`.
+    DropKey,
+}
+
+/// A parent in the middle of a hand-off (ADR 0051: the parent relays the
+/// enclaves' bytes and is not trusted).
+struct HandoffTamper {
+    upstream: String,
+    http: reqwest::Client,
+    how: Tampering,
+}
+
+async fn tamper_handoff(
+    axum::extract::State(t): axum::extract::State<Arc<HandoffTamper>>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    let (parts, body) = req.into_parts();
+    let body = axum::body::to_bytes(body, 1 << 20).await.expect("body");
+    let path = parts.uri.path().to_owned();
+    let seal = path == "/v1/handoff/seal";
+    let hello = path == "/v1/handoff/hello";
+    let joiner_nonce = hello.then(|| {
+        let request: HelloRequest = serde_json::from_slice(&body).expect("hello");
+        request.nonce
+    });
+    let body = if seal {
+        let mut json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        match &t.how {
+            Tampering::SwapKey(key) => json["xwing_ek"] = Blob::new(key.clone()).to_text().into(),
+            Tampering::DropKey => {
+                json.as_object_mut().expect("object").remove("xwing_ek");
+            }
+            Tampering::FlipSealed | Tampering::HelloFromAttest(_) | Tampering::HelloDocument(_) => {
+            }
+        }
+        serde_json::to_vec(&json).expect("json").into()
+    } else {
+        body
+    };
+    let res = t
+        .http
+        .post(format!("{}{path}", t.upstream))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .expect("forward");
+    let status = res.status().as_u16();
+    let mut bytes = res.bytes().await.expect("answer").to_vec();
+    if seal && status == 200 && matches!(t.how, Tampering::FlipSealed) {
+        let mut json: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let mut sealed = Blob::from_text(json["sealed"].as_str().expect("sealed"))
+            .expect("blob")
+            .into_bytes();
+        let last = sealed.len() - 1;
+        sealed[last] ^= 1;
+        json["sealed"] = Blob::new(sealed).to_text().into();
+        bytes = serde_json::to_vec(&json).expect("json");
+    }
+    if let Some(nonce) = joiner_nonce.filter(|_| status == 200) {
+        let document = match &t.how {
+            Tampering::HelloFromAttest(account) => {
+                let answer: AttestAnswer = t
+                    .http
+                    .get(format!(
+                        "{}/v1/attest?account={account}&nonce={}",
+                        t.upstream,
+                        nonce.to_text()
+                    ))
+                    .send()
+                    .await
+                    .expect("attest")
+                    .json()
+                    .await
+                    .expect("json");
+                Some(answer.document)
+            }
+            Tampering::HelloDocument(forge) => Some(Blob::new(forge(nonce.as_bytes()))),
+            _ => None,
+        };
+        if let Some(document) = document {
+            let mut json: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+            json["document"] = document.to_text().into();
+            bytes = serde_json::to_vec(&json).expect("json");
+        }
+    }
+    axum::response::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(bytes))
+        .expect("response")
+}
+
+async fn handoff_parent(holder_api: &str, how: Tampering) -> String {
+    let state = Arc::new(HandoffTamper {
+        upstream: holder_api.to_owned(),
+        http: reqwest::Client::new(),
+        how,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = axum::Router::new()
+        .fallback(tamper_handoff)
+        .with_state(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+/// ADR 0057 §4.2 end to end, through a parent that tampers: a swapped or
+/// dropped X-Wing key is refused by the holder, and a changed sealed blob
+/// does not open on the joiner. The joiner never holds a seed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tampering_parent_never_moves_the_seed_in_v2() {
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m7 = manifest(7, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(7, &m7);
+    let (_holder, holder_api) = holder_of(&world, &old, &m7).await;
+    let other = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    for (how, expected) in [
+        (
+            Tampering::SwapKey(other.xwing_ek().expect("ek").to_vec()),
+            "key_mismatch",
+        ),
+        (Tampering::DropKey, "xwing_ek"),
+        (Tampering::FlipSealed, "does not open"),
+    ] {
+        let parent = handoff_parent(&holder_api, how).await;
+        let joiner = world.enclave(&new);
+        let err = joiner
+            .join(&parent, &reqwest::Client::new())
+            .await
+            .expect_err("tampered");
+        assert!(err.contains(expected), "{err}");
+        assert!(!joiner.has_seed());
+    }
+}
+
+/// ADR 0057 §4.2, a parent that downgrades a hand-off between two v2
+/// enclaves (review probe): it swaps the hello's document for the holder's
+/// own `GET /v1/attest` document for the joiner's nonce, which the
+/// holder's image signed but with an account's binding in `user_data`
+/// instead of the v2 marker. The joiner refuses it as no hello; and the
+/// holder, asked for a v1 hand-off through that same parent, refuses it:
+/// nothing is ever sealed in v1.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_cannot_downgrade_a_hand_off_between_v2_enclaves() {
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m7 = manifest(7, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(7, &m7);
+    let (_holder, holder_api) = holder_of(&world, &old, &m7).await;
+    let parent = handoff_parent(
+        &holder_api,
+        Tampering::HelloFromAttest(enrollment(1).account_id),
+    )
+    .await;
+
+    let joiner = world.enclave(&new);
+    let err = joiner
+        .join(&parent, &reqwest::Client::new())
+        .await
+        .expect_err("downgraded");
+    assert!(err.contains("the holder: not_a_hello"), "{err}");
+    assert!(!joiner.has_seed());
+
+    // A joiner the parent did fool would send a 32-byte X25519 key and no
+    // X-Wing key: the v2 holder refuses it.
+    let v1 = klav_core::nitro::JoinerHandoffKey::for_holder(1).expect("key");
+    assert_eq!(
+        seal_raw(&world, &parent, &new, &m7, &v1.attested_public_key(), None)
+            .await
+            .err(),
+        Some((403, "public_key".to_owned()))
+    );
+}
+
+/// The second review probe: the parent swaps the hello's document for a
+/// joiner-shaped one (a hand-off key in `public_key`, no `user_data`),
+/// signed for the holder's image with the joiner's nonce. Neither a v2
+/// commitment nor a v1 key passes for an older holder's hello.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joiner_shaped_document_is_no_holder_hello() {
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let m7 = manifest(7, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(7, &m7);
+    let (_holder, holder_api) = holder_of(&world, &old, &m7).await;
+    let v2 = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    for public_key in [v2.attested_public_key(), vec![9; 32]] {
+        let nitro = Arc::clone(&world.nitro);
+        let pcrs = old.pcrs;
+        let forge: ForgeHello = Arc::new(move |nonce: &[u8]| {
+            nitro.attest(&FakeAttestation {
+                pcrs: &pcrs,
+                timestamp_ms: now(),
+                public_key: Some(&public_key),
+                user_data: None,
+                nonce: Some(nonce),
+            })
+        });
+        let parent = handoff_parent(&holder_api, Tampering::HelloDocument(forge)).await;
+        let joiner = world.enclave(&new);
+        let err = joiner
+            .join(&parent, &reqwest::Client::new())
+            .await
+            .expect_err("not a hello");
+        assert!(err.contains("the holder: not_a_hello"), "{err}");
+        assert!(!joiner.has_seed());
+    }
+}
+
+/// ADR 0057 §4.2 and the runbook's planned `seed_epoch + 1` rotation: a
+/// manifest with the next `seed_epoch`, a genesis with a new seed, and the
+/// standby joining it through the v2 hand-off. The rotated pair shares the
+/// new seed (and service key), never the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seed_epoch_rotation_moves_the_new_seed_through_v2() {
+    let world = World::new().await;
+    let img = image("0.13.0");
+    let signer = FakeReleaseKey::new(RELEASE);
+    let m7 = manifest_at_epoch(7, 0, &[(&img, "current")], &signer, 0);
+    world.repo.publish(7, &m7);
+    let client = reqwest::Client::new();
+    let status = |base: String| {
+        let client = client.clone();
+        async move {
+            let answer: StatusAnswer = client
+                .get(format!("{base}/v1/status"))
+                .send()
+                .await
+                .expect("status")
+                .json()
+                .await
+                .expect("json");
+            answer.service_key.expect("a service key")
+        }
+    };
+
+    // Epoch 0: the zone in service and its standby.
+    let (first, first_api) = holder_of(&world, &img, &m7).await;
+    let standby = world.enclave(&img);
+    standby.join(&first_api, &client).await.expect("join");
+    assert!(same_seed(&first, &standby));
+    let old_key = status(first_api.clone()).await;
+
+    // The rotation: manifest 8 with seed_epoch 1, a genesis with a new
+    // seed, and the standby re-joined from it, in v2.
+    let m8 = manifest_at_epoch(8, 1, &[(&img, "current")], &signer, 0);
+    world.repo.publish(8, &m8);
+    let genesis = world.enclave(&img);
+    genesis.start_fresh().expect("a new seed");
+    genesis.load_manifest(m8.clone()).expect("manifest 8");
+    let genesis_api = api(&genesis).await;
+    let rejoined = world.enclave(&img);
+    rejoined.join(&genesis_api, &client).await.expect("join");
+    assert!(same_seed(&genesis, &rejoined));
+    assert!(!same_seed(&first, &rejoined), "the old seed did not move");
+    let rejoined_api = api(&rejoined).await;
+    let new_key = status(rejoined_api.clone()).await;
+    assert_eq!(new_key, status(genesis_api.clone()).await);
+    assert_ne!(new_key, old_key, "a new seed is a new service key");
+    let wire: ManifestWire = client
+        .get(format!("{rejoined_api}/v1/manifest"))
+        .send()
+        .await
+        .expect("manifest")
+        .json()
+        .await
+        .expect("json");
+    let served: serde_json::Value = serde_json::from_str(&wire.manifest).expect("manifest json");
+    assert_eq!(served["seed_epoch"], 1);
+    assert_eq!(served["seq"], 8);
+    // The rotated seed moved in v2.
+    let key = klav_core::nitro::JoinerHandoffKey::for_holder(2).expect("key");
+    let (blob, _) = seal_raw(
+        &world,
+        &genesis_api,
+        &img,
+        &m8,
+        &key.attested_public_key(),
+        key.xwing_ek().map(|ek| ek.to_vec()),
+    )
+    .await
+    .expect("sealed");
+    assert_eq!(blob[..2], [0x02, 0x28]);
+}
+
+/// The largest v2 seal request (a 16 KiB document, a 64 KiB manifest whose
+/// every byte JSON must escape, and the 1216-byte X-Wing key) fits the
+/// hand-off body limit, which is above the API's.
+#[test]
+fn the_largest_v2_seal_request_fits_the_hand_off_body_limit() {
+    use super::engine::{MAX_API_BODY, MAX_HANDOFF_BODY};
+    let request = SealRequest {
+        session: Blob::new(vec![1; 16]),
+        document: Blob::new(vec![2; klav_core::nitro::MAX_DOCUMENT_LEN]),
+        manifest: ManifestWire {
+            manifest: "\"".repeat(klav_core::nitro::MAX_MANIFEST_LEN),
+            signature: "a".repeat(128),
+        },
+        xwing_ek: Some(Blob::new(vec![
+            3;
+            klav_core::crypto::v2::XWING_PUBLIC_KEY_LEN
+        ])),
+    };
+    let size = serde_json::to_vec(&request).expect("json").len();
+    assert!(size > MAX_API_BODY, "{size}");
+    assert!(size <= MAX_HANDOFF_BODY, "{size} > {MAX_HANDOFF_BODY}");
 }
 
 /// ADR 0051 §4.2 step 2: a manifest the release authority signed but did
@@ -494,6 +1140,7 @@ async fn only_a_published_manifest_moves_the_seed() {
                 manifest: String::from_utf8(m7.bytes.clone()).expect("utf8"),
                 signature: m7.signature_hex(),
             },
+            xwing_ek: None,
         })
         .send()
         .await

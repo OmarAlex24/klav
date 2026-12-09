@@ -12,7 +12,7 @@ How to run Klav Cloud's hosted credential proxy on AWS Nitro Enclaves ([ADR 0051
 5. [The standby: joining the second zone](#5-the-standby-joining-the-second-zone)
 6. [Rolling upgrade](#6-rolling-upgrade)
 7. [Failover when the zone in service fails](#7-failover-when-the-zone-in-service-fails)
-8. [Revoking an image, and total loss](#8-revoking-an-image-and-total-loss)
+8. [Revoking an image, total loss, and the planned rotation](#8-revoking-an-image-and-total-loss)
 9. [Monitoring and routine](#9-monitoring-and-routine)
 10. [Hand test on AWS before going live](#10-hand-test-on-aws-before-going-live)
 
@@ -176,6 +176,12 @@ From release R1 (running on both zones) to R2. The hand-off only goes to an imag
 
 Never stop the last enclave holding the current seed. Check the standby has joined before you touch the zone in service.
 
+**The post-quantum hand-off (ADR 0057 §4.2, layer 10).** From the release that contains layer 10, a holder says in its signed hello document that it seals the hand-off in version 2 (`user_data = 02 28`). A joiner of that release then attests a 34-byte commitment to a one-time X-Wing key, sends the key beside the document, and takes the seed in hybrid X-Wing HPKE (`0x02 ‖ 0x28`). Nothing to configure, and no order to follow beyond this section's:
+- **The first upgrade to that release** runs the steps above unchanged. In step 3 the new standby joins an older holder: there is no marker in that holder's document, so the joiner uses X25519 and the hand-off goes in v1, as before. In step 5 the old zone joins the new one in v2.
+- **Every upgrade after it** goes in v2 both ways. A holder of this release never hands off in v1: it refuses a joiner that attests an X25519 key (`public_key`). That leaves nobody out, since a joiner's image is never older than its holder's (`downgrade`): an image from before layer 10 can't join a holder of this release anyway.
+- A joiner never falls back to v1 on its own: only an older holder's signed hello, with neither `user_data` nor `public_key`, makes it use X25519, and the parent cannot change it. Any other document in its place, such as the same holder's `GET /v1/attest` answer, is refused (`not_a_hello`). A refused hand-off moves nothing: the joiner retries and gives up, and the standby never answers `/v1/manifest` with 200. The reasons (`key_mismatch`, `xwing_ek` or `public_key` on the holder, `not_a_hello` on the joiner: something between the enclaves changed the joiner's key or the holder's hello) stay inside the enclaves, like their other logs (§1). Between two enclaves of this release that is not a version problem: treat it as an incident.
+- Once both zones run this release, do the planned rotation of §8.3 during the beta.
+
 ## 7. Failover when the zone in service fails
 1. The signal: alarm `…-no-healthy-target` or `…-status-check-failed` for the zone in service, or `https://proxy.klav.dev/v1/manifest` answering anything but 200. **A rebooted or auto-recovered parent in service does not trip the health alarm:** its new enclave accepts connections at once (`/healthz` 200) while it has no seed (`503 klav_hosted_starting`), and its join image dials `proxy.klav.dev`, which routes back to itself, so it can never join while its zone is in service. It retries for about 5 minutes, then gives up. Check `/v1/manifest` after any event on the zone in service.
 2. Check the standby on `b`: `/v1/manifest` 200.
@@ -201,6 +207,20 @@ What happens to people is in ADR 0051 §4.4: sandboxes fail with `klav_proxy_unr
 4. Join the standby (§5).
 5. People re-enroll from the layer-5 sheet. The enclave registers a **new** agent (new `agent_id`, so a new `a<agent_id>.proxy.klav.dev`), the device re-wraps every credential and re-signs the issuers, and revokes the old agent. A per-account reset (`generation + 1`, §3.2) is the same flow for one account.
 6. Post a status note: what happened, and that no key left an enclave (or, after a compromise, which tokens to rotate).
+
+### 8.3 Planned `seed_epoch + 1` rotation (beta, ADR 0057 §4.2)
+The seed that moved before layer 10 travelled at least once in the v1 hand-off (X25519 only), through the parents. To bound what a recorded copy of that traffic could ever open, and to rehearse §8.2 before the hosted proxy leaves beta, Klav replaces the seed on purpose once every enclave runs layer 10. It is §8.2 run on purpose, with both zones healthy:
+
+1. **Check both zones run a release with layer 10.** `nitro-cli describe-enclaves` on each parent, and the PCRs against `images.json`. Make sure the standby is joined (§5).
+2. **Tell people first.** Each person must set the hosted proxy up again after the rotation (§8.2 step 5): post a status note with the date, and expect sandboxes on Klav Cloud to stop until they do.
+3. **Publish a manifest with `seed_epoch` + 1** (§2.3), keeping the current images `current`, but **don't POST it to `a`**. Only the enclave with the new seed may serve it: a device that read `seed_epoch` + 1 from `a`, which still holds the old seed, would set up against the seed being retired and never be asked again after the switch. Skip the routine manifest POSTs and the daily standby re-join of §9 until step 6 (restarting the join unit on `b` between steps 4 and 5 would make it join `a` and discard the new seed).
+4. **Genesis on the standby (`b`), not on the zone in service.** Stop its enclave (`nitro-cli terminate-enclave --enclave-name klav-proxy`), start the genesis image by hand (§4 steps 2–3) and POST the new manifest to `b` alone (§4 step 3, on `b`'s parent). It makes a new seed and a new service key. `a` keeps serving the old seed under the current manifest.
+5. **Switch.** Read the new service key from `b`'s `GET /v1/status`, set `KLAV_HOSTED_PROXY_SERVICE_KEY` on `api.klav.dev` (§4 step 4), and swap `in_service` (`a = false`, `b = true`, §7 step 3). From here every device reads `seed_epoch` + 1 from `b`, and every enroll goes to the new seed. A device that set up against `a` before the switch finds its account missing under a higher `seed_epoch`, and is asked to set it up again.
+6. **Retire the old seed.** On `a`: `nitro-cli terminate-enclave --enclave-name klav-proxy`, then `systemctl restart klav-enclave.service`. Its join image joins `b` (the new seed) in v2 and takes `b`'s manifest with it, so `a` never served `seed_epoch` + 1 with the old seed. Check `GET /v1/status` on `a` shows the new key. No enclave may keep the old seed: the old seed's holder must be stopped before anything joins, or a joiner could take the old seed from it.
+7. **People re-enroll** (§8.2 step 5): their devices see `seed_epoch` go up and show "set it up again"; the new agent is re-wrapped and the old one revoked.
+8. **Record it** in ADR 0051 §18 and tick the "forced total loss" line of §10: the dates, the manifest `seq` and `seed_epoch`, the new service key's first 8 hex digits, that `a` serves that key after joining `b` (both run this release, so that join went in v2), and how long sandboxes were down.
+
+`cargo test -p klav-proxy --features enclave-testkit,nitro-parent` runs this path with fake NSMs: a manifest with `seed_epoch` + 1, a genesis with a new seed, and the standby joining it through the v2 hand-off with the new service key, never the old seed (`a_seed_epoch_rotation_moves_the_new_seed_through_v2`). Real Nitro hardware runs it only at deploy time, by this section.
 
 ## 9. Monitoring and routine
 - **Alarms** (`terraform/alarms.tf`): no healthy target, an unhealthy target, failed status checks, and automatic recovery on a failed system check. Point `alarm_actions` at an SNS topic that pages.
@@ -228,5 +248,6 @@ Each item needs evidence in the PR (commands and output; never a secret). What r
 - [x] The standby joins (§5), and `/v1/manifest` answers 200 on it (verified in 2 s on both zone `b` and zone `a`, preserving the live `service_key`).
 - [ ] Losing a zone: stop the zone in service (`nitro-cli terminate-enclave`), fail over (§7), and a running sandbox goes on working, or claims again without `theft` if it started before the standby's last join. Record how long sandboxes were down.
 - [ ] Rolling upgrade (§6) with a sandbox calling a provider in a loop: count failed calls during the switch. ADR 0051 asks for none. If some fail, record how many and how long. *(First live upgrade `23f82370` → `a41b8e94` under manifest 3 ran on 2026-11-27 with 36/36 `200 OK` probes on `/v1/status` across the NLB swap; a live sandbox loop during the switch is still to be measured.)*
-- [ ] Forced total loss (§8.2): both enclaves stopped, genesis with `seed_epoch` + 1, the new service key set on the server, a device shows the set-up-again sheet, and re-wrapping restores a sandbox.
+- [ ] Forced total loss (§8.2): both enclaves stopped, genesis with `seed_epoch` + 1, the new service key set on the server, a device shows the set-up-again sheet, and re-wrapping restores a sandbox. The planned rotation of §8.3 counts, once its standby joined the new seed in v2.
+- [ ] The v2 hand-off on real hardware (ADR 0057 §4.2): once both zones run a release with layer 10, a re-join of the standby succeeds and both zones serve the same `service_key` (two enclaves of that release hand off only in v2).
 - [ ] Load: a 1-vCPU, 2-GiB enclave under the beta's expected load (ADR 0051 §13).

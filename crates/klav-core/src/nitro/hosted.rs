@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use super::attestation::Pcr;
 use crate::crypto::CryptoError;
-use crate::crypto::encoding::{Kind, Tuple, strip_header};
+use crate::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, Kind, Tuple, strip_header};
 use crate::crypto::hosted::{HostedRegistration, HostedServicePublic};
 use crate::crypto::identity::{IdentityKeyPair, PublicIdentity};
 use crate::crypto::random;
@@ -299,7 +299,7 @@ fn split_handoff(plaintext: &[u8]) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), C
 /// a key the attestation does not vouch for:
 /// `0x02 ‖ 0x28 ‖ enc(1120) ‖ HPKE(seed(32) ‖ state) ‖ tag(16)`, with
 /// `info` = [`handoff_info_v2`] and `aad = header`. Only call it after
-/// [`super::verify_handoff_peer`] accepted the joiner.
+/// [`super::verify_handoff_peer_v2`] accepted the joiner.
 pub fn seal_handoff_v2(
     seed: &HostedSeed,
     state: &[u8],
@@ -347,6 +347,91 @@ pub fn open_handoff_v2(
         "hand-off v2 length",
     )?;
     split_handoff(&plaintext)
+}
+
+/// The joining enclave's one-time key, by the hand-off version the holder
+/// attested (ADR 0057 §4.2): X25519 for a v1 holder, X-Wing for a v2 one.
+/// Not `Debug`, `Display` or `Clone`; the private halves are zeroized on
+/// drop.
+pub enum JoinerHandoffKey {
+    /// For a holder of an older image (no hand-off version attested).
+    V1(HandoffKey),
+    /// For a holder that attested [`super::HANDOFF_HELLO_V2`].
+    V2(Box<XWingKeyPair>),
+}
+
+impl JoinerHandoffKey {
+    /// A fresh key for a holder that seals `version` (1 or 2); another
+    /// version is [`CryptoError::UnsupportedVersion`].
+    pub fn for_holder(version: u8) -> Result<Self, CryptoError> {
+        match version {
+            FORMAT_VERSION_V1 => Ok(Self::V1(HandoffKey::generate())),
+            FORMAT_VERSION_V2 => Ok(Self::V2(Box::new(XWingKeyPair::generate()))),
+            other => Err(CryptoError::UnsupportedVersion(other)),
+        }
+    }
+
+    /// The hand-off version of this key.
+    pub fn version(&self) -> u8 {
+        match self {
+            Self::V1(_) => FORMAT_VERSION_V1,
+            Self::V2(_) => FORMAT_VERSION_V2,
+        }
+    }
+
+    /// What the joiner attests in `public_key`: the 32-byte X25519 key, or
+    /// the 34-byte commitment to the X-Wing key (which does not fit the
+    /// NSM's 1024-byte field).
+    pub fn attested_public_key(&self) -> Vec<u8> {
+        match self {
+            Self::V1(key) => key.public().to_vec(),
+            Self::V2(key) => v2::handoff_key_commitment_v2(key.public_key()).to_vec(),
+        }
+    }
+
+    /// The 1216-byte X-Wing key the joiner sends beside the document (v2).
+    pub fn xwing_ek(&self) -> Option<&[u8; XWING_PUBLIC_KEY_LEN]> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2(key) => Some(key.public_key()),
+        }
+    }
+
+    /// Opens the holder's `0x28` with this key and the `info` of its
+    /// version ([`handoff_info`] or [`handoff_info_v2`]; the same fields).
+    /// A blob of the other version fails (`UnsupportedVersion`): an
+    /// attested v2 joiner never takes a v1 hand-off.
+    pub fn open(
+        &self,
+        blob: &[u8],
+        holder_pcr0: &Pcr,
+        joiner_pcr0: &Pcr,
+        holder_document_nonce: &[u8],
+        joiner_document_nonce: &[u8],
+    ) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), CryptoError> {
+        match self {
+            Self::V1(key) => open_handoff(
+                key,
+                blob,
+                &handoff_info(
+                    holder_pcr0,
+                    joiner_pcr0,
+                    holder_document_nonce,
+                    joiner_document_nonce,
+                ),
+            ),
+            Self::V2(key) => open_handoff_v2(
+                key,
+                blob,
+                &handoff_info_v2(
+                    holder_pcr0,
+                    joiner_pcr0,
+                    holder_document_nonce,
+                    joiner_document_nonce,
+                ),
+            ),
+        }
+    }
 }
 
 /// What an attestation's `user_data` must equal for `account`'s hosted

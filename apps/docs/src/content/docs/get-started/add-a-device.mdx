@@ -134,7 +134,7 @@ If you run your own server, update it before your devices: a Klav server from be
 
 `klav device ls` lists your devices, and so do Settings › Devices on the iPhone and Settings › Account on the Mac. A device added this way is marked "added with a code from" the device that approved it.
 
-In the CLI, the KLAV column says whether each device runs a Klav that reads the post-quantum formats ("up to date") or still needs an update ("needs update"); it stays empty for removed devices. Until the Klav release that reads all of them ships, every device says "needs update". Every device keeps opening your vaults either way; update the ones that need it before the post-quantum cutover, which you start yourself once it ships.
+In the CLI, the KLAV column says whether each device runs a Klav that reads the post-quantum formats ("up to date") or still needs an update ("needs update"); it stays empty for removed devices. A device says "up to date" once it runs a Klav that reads them and has synced; one that says "needs update" runs an older Klav. Every device keeps opening your vaults either way; update the ones that need it before the post-quantum cutover, which you start yourself once it ships.
 
 ## Removing a device
 

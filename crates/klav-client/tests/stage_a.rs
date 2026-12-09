@@ -1,7 +1,8 @@
 //! ADR 0057 stage A end to end (layer 06): an updated device and an older
-//! one share an account. The updated device stays at format version 1
-//! (it reads no version-2 HPKE envelope yet), publishes the account's v2
-//! identity, and writes the owner's `0x09` wrap beside the `0x20` of every
+//! one share an account. The updated device reports format version 2
+//! (from layer 10 it reads every v2 format) while the older one stays at
+//! 1, so the account is not ready for stage B; it publishes the account's
+//! v2 identity, and writes the owner's `0x09` wrap beside the `0x20` of every
 //! vault, new or old; the older device keeps opening every vault through
 //! the `0x20`; once the updated device trusted a wrap, the server cannot
 //! take that vault back to the `0x20` alone; and a fresh device never signs
@@ -255,16 +256,17 @@ async fn an_updated_and_an_older_device_share_one_account() {
     let account = new.account().account_id;
     let v1 = PublicIdentity::decode(new.account().public_identity.as_bytes()).expect("identity");
 
-    // Two syncs: the first publishes the v2 identity, the second reads it
-    // back. This build reads no version-2 HPKE envelope yet (layers 07–10),
-    // so it is at format version 1, as a device that never reported: no
-    // device is ready for stage B.
+    // Two syncs: the first publishes the v2 identity and reports this
+    // build's format version, the second reads both back. This build reads
+    // every v2 format (layer 10), so it is at 2; the older device never
+    // reported and counts as 1: the account is not ready for stage B.
+    assert_eq!(klav_client::CLIENT_FORMAT_VERSION, 2);
     new.sync().await.expect("sync");
     new.sync().await.expect("sync");
     let formats = new.formats().expect("this server tracks formats").clone();
-    assert_eq!(formats.device_format_version, 1, "layer 06 reports 1");
+    assert_eq!(formats.device_format_version, 2, "layer 10 reports 2");
     assert_eq!(formats.oldest_device_format_version, 1);
-    assert_eq!(formats.devices_to_update, 2);
+    assert_eq!(formats.devices_to_update, 1, "the older device");
     let listed = v2::PublicIdentityV2::decode(
         formats
             .public_identity_v2
@@ -293,14 +295,14 @@ async fn an_updated_and_an_older_device_share_one_account() {
     assert_eq!(devices.oldest_format_version, Some(1));
     assert_eq!(
         versions(&devices),
-        [("laptop".to_owned(), 1), ("old phone".to_owned(), 1)]
+        [("laptop".to_owned(), 2), ("old phone".to_owned(), 1)]
     );
     // The older device never learns any of it.
     old.sync().await.expect("older sync");
     assert!(old.formats().is_none());
 
-    // Had both devices reported 2 (a build that reads every v2 format),
-    // the account would be ready for stage B...
+    // Once the older device reports 2 too (updated to this build), the
+    // account is ready for stage B...
     let account_id = account.to_string();
     with_db(&mut server, |pool| async move {
         sqlx::query("UPDATE devices SET format_version = 2 WHERE account_id = $1")
@@ -326,8 +328,31 @@ async fn an_updated_and_an_older_device_share_one_account() {
         ),
         (2, 2, 0)
     );
-    // ...but this build does not read them all: that sync reported 1
-    // again, and the account is held back by this device.
+    // ...and nothing starts it: the next sync changes nothing, and the
+    // owner's `0x20` stays beside its wrap (checked below). A server that
+    // drops this device's report back to 1 gets 2 again at the next sync.
+    new.sync().await.expect("sync");
+    let still = new.formats().expect("formats").clone();
+    assert_eq!(
+        (
+            still.device_format_version,
+            still.oldest_device_format_version,
+            still.devices_to_update
+        ),
+        (2, 2, 0)
+    );
+    let account_id = account.to_string();
+    with_db(&mut server, |pool| async move {
+        sqlx::query(
+            "UPDATE devices SET format_version = 1 WHERE account_id = $1 AND name = 'laptop'",
+        )
+        .bind(account_id)
+        .execute(&pool)
+        .await
+        .expect("forget the report");
+    })
+    .await;
+    new.sync().await.expect("sync");
     new.sync().await.expect("sync");
     let back = new.formats().expect("formats").clone();
     assert_eq!(
@@ -336,11 +361,11 @@ async fn an_updated_and_an_older_device_share_one_account() {
             back.oldest_device_format_version,
             back.devices_to_update
         ),
-        (1, 1, 1)
+        (2, 2, 0)
     );
     assert_eq!(
         versions(&new.devices().await.expect("devices")),
-        [("laptop".to_owned(), 1), ("old phone".to_owned(), 2)]
+        [("laptop".to_owned(), 2), ("old phone".to_owned(), 2)]
     );
 
     // "Personal" carries both: the `0x20` and the owner wrap at generation 1.
