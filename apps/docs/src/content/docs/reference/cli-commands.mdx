@@ -145,3 +145,7 @@ Explained in [Connect an agent](/agents/connect-an-agent/) and [Use secrets with
 | `8` | You asked to delete the account: every agent stops |
 
 `klav run` and `klav agent run` exit with the code of the command they ran.
+
+## Release downloads
+
+`klav release verify-download --tag vX.Y.Z --min-version X.Y.Z --file TARBALL --checksums SHA256SUMS --sig SHA256SUMS.sig` verifies an official Linux tarball locally. It checks the release authority's Ed25519 signature over the exact checksum file and tag, the tarball's SHA-256 and filename, and rollback protection (`release_tag >= min_version`, with semver prerelease ordering). It needs no account, vault unlock, daemon or server; verification failures exit 3.

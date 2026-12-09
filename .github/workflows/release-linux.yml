@@ -3,14 +3,17 @@ name: Linux release build
 # The Linux binaries of a release (docs/releasing.md §6). Run by hand only,
 # from the Actions tab or `gh workflow run release-linux.yml -f sha=<SHA>`:
 # never on a push or a pull request, because each run is a paid Boat machine
-# (ADR 0034). It publishes nothing. It leaves three artifacts on the run, kept
-# a while:
+# (ADR 0034). It publishes nothing. It leaves these artifacts on the run:
 #   - klav-linux-x86_64 (7 days): the public tarball (klav, klavd,
 #     klav-native-host) and its SHA-256, for
 #     `scripts/release/kit.mjs assemble --linux`;
 #   - klav-server-linux-x86_64 (7 days): klav-server with its systemd unit
 #     and example configuration (ADR 0048 §5.2), and its SHA-256, for
 #     `scripts/release/kit.mjs assemble --server-linux`;
+#   - klav-bridge-dist (7 days): the official release-input tarballs
+#     klav-forward-linux-{x86_64,aarch64}.tar.gz and
+#     klav-bridge-linux-{x86_64,aarch64}.tar.gz, for
+#     `scripts/release/kit.mjs assemble --bridge-dist` (ADR 0058 §5.2);
 #   - klav-sandbox-linux-x86_64 (1 day): klav-forward and klav-proxy (a
 #     tarball with a folder `sandbox/`), for testing agent sandboxes; not
 #     part of a release. Once the repository is public, any signed-in GitHub
@@ -38,9 +41,9 @@ jobs:
   build:
     name: linux release build
     runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-latest' }}
-    # A fat-LTO release build of six binaries: the first run (2026-11-16),
-    # with five, took 2 min 46 s in all, about 145 s of it the build
-    # (docs/releasing.md §6). Boat bills every second; this bounds a hung run.
+    # A fat-LTO release build of the Linux binaries, plus the aarch64
+    # cross-build of the forwarder and bridge. Boat bills every second; this
+    # bounds a hung run.
     timeout-minutes: 60
     permissions:
       contents: read # check out the commit
@@ -88,23 +91,20 @@ jobs:
             exit 1
           fi
           # The build identity (docs/releasing.md §6): the commit and its
-          # committer time, which klav --version prints.
+          # committer time, which the binaries print.
           commit_time=$(git show -s --format=%ct "$SHA")
           docker build --platform linux/amd64 -f deploy/linux/Dockerfile \
             --build-arg KLAV_BUILD_COMMIT="$SHA" \
             --build-arg KLAV_BUILD_COMMIT_TIME="$commit_time" \
             --target export --output "type=local,dest=$RUNNER_TEMP/out" .
-          # The tarball's klav must name this commit; a commit without the
-          # build identity (PR #385) builds binaries that don't.
-          status=0
-          version=$("$RUNNER_TEMP/out/klav-linux-x86_64/klav" --version 2>&1) || status=$?
-          if [[ $status -ne 0 || $version != *"${SHA:0:12}"* ]]; then
-            echo "::error::klav --version should contain ${SHA:0:12}, but it printed (exit $status): $version"
-            exit 1
-          fi
-          echo "klav --version: $version"
-          # The server and the sandbox binaries carry the same build identity.
-          for bin in klav-server-linux-x86_64/klav-server sandbox/klav-forward sandbox/klav-proxy; do
+          # The x86_64 binaries with a version command must name this commit; a
+          # commit without the build identity (PR #385) builds binaries that
+          # don't. klav-native-host has no standalone version command. The aarch64
+          # binaries cannot execute on this host; they are compiled in the
+          # same docker build with the same identity arguments.
+          for bin in klav-linux-x86_64/klav klav-linux-x86_64/klavd \
+            klav-server-linux-x86_64/klav-server sandbox/klav-forward sandbox/klav-proxy \
+            dist/klav-forward-linux-x86_64/klav-forward dist/klav-bridge-linux-x86_64/klav-bridge; do
             status=0
             version=$("$RUNNER_TEMP/out/$bin" --version 2>&1) || status=$?
             if [[ $status -ne 0 || $version != *"${SHA:0:12}"* ]]; then
@@ -114,13 +114,18 @@ jobs:
             echo "$bin --version: $version"
           done
           # The floor is glibc 2.36 (Debian 12): no binary may need a newer
-          # glibc symbol than that (docs/releasing.md §6).
+          # glibc symbol than that (docs/releasing.md §6). glibc.txt lines
+          # are "<arch>/<name> GLIBC_<newest>"; the aarch64 lines come from
+          # the cross objdump.
           while read -r bin glibc; do
             if [[ $glibc != GLIBC_* ]] || [[ $(printf '%s\n' "${glibc#GLIBC_}" 2.36 | sort -V | tail -1) != 2.36 ]]; then
               echo "::error::$bin needs ${glibc:-no glibc symbol}; the floor is GLIBC_2.36"
               exit 1
             fi
           done < "$RUNNER_TEMP/out/glibc.txt"
+          for line in x86_64/klav-forward aarch64/klav-forward x86_64/klav-bridge aarch64/klav-bridge; do
+            grep -q "^$line GLIBC_" "$RUNNER_TEMP/out/glibc.txt" || { echo "::error::glibc.txt lacks $line"; exit 1; }
+          done
 
       - name: Package
         env:
@@ -138,7 +143,12 @@ jobs:
           for bin in klav-forward klav-proxy; do
             test -x "$out/sandbox/$bin"
           done
-          mkdir -p "$RUNNER_TEMP/public" "$RUNNER_TEMP/server" "$RUNNER_TEMP/sandbox"
+          for arch in x86_64 aarch64; do
+            test -x "$out/dist/klav-forward-linux-$arch/klav-forward"
+            test -x "$out/dist/klav-bridge-linux-$arch/klav-bridge"
+            test -f "$out/dist/klav-bridge-linux-$arch/klav-bridge.service"
+          done
+          mkdir -p "$RUNNER_TEMP/public" "$RUNNER_TEMP/server" "$RUNNER_TEMP/sandbox" "$RUNNER_TEMP/bridge-dist"
           # ustar headers, as scripts/release/kit.mjs reads them; root-owned
           # and in name order, so the archive doesn't carry the runner's user.
           tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name \
@@ -150,30 +160,32 @@ jobs:
           # A tarball here too: an artifact's zip drops the executable bit.
           tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name \
             -C "$out" -czf "$RUNNER_TEMP/sandbox/klav-sandbox-linux-x86_64.tar.gz" sandbox
+          for kind in forward bridge; do
+            for arch in x86_64 aarch64; do
+              tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name \
+                -C "$out/dist" -czf "$RUNNER_TEMP/bridge-dist/klav-$kind-linux-$arch.tar.gz" \
+                "klav-$kind-linux-$arch"
+              (cd "$RUNNER_TEMP/bridge-dist" && sha256sum "klav-$kind-linux-$arch.tar.gz" > "klav-$kind-linux-$arch.tar.gz.sha256")
+            done
+          done
           {
             echo "## Linux release build"
             echo
             echo "Commit \`$SHA\`. Nothing was published."
             echo
-            echo "**klav-linux-x86_64** (the public tarball):"
-            echo
-            echo '```'
-            cat "$RUNNER_TEMP/public/klav-linux-x86_64.tar.gz.sha256"
-            echo '```'
-            echo
-            echo "**klav-server-linux-x86_64** (klav-server, its systemd unit and example configuration):"
-            echo
-            echo '```'
-            cat "$RUNNER_TEMP/server/klav-server-linux-x86_64.tar.gz.sha256"
-            echo '```'
-            echo
+            for f in "$RUNNER_TEMP/public"/*.sha256 "$RUNNER_TEMP/server"/*.sha256 "$RUNNER_TEMP/bridge-dist"/*.sha256; do
+              echo '```'
+              cat "$f"
+              echo '```'
+              echo
+            done
             echo "Newest glibc symbol each binary needs (the floor is 2.36):"
             echo
             echo '```'
             cat "$out/glibc.txt"
             echo '```'
             echo
-            echo "**klav-sandbox-linux-x86_64** holds klav-forward and klav-proxy, for testing agent sandboxes. It is not part of a release, and it is kept 1 day: once the repository is public, any signed-in GitHub user can download it while it is kept."
+            echo "**klav-bridge-dist** holds the four official klav-forward and klav-bridge release inputs (x86_64 and aarch64). **klav-sandbox-linux-x86_64** holds klav-forward and klav-proxy, for testing agent sandboxes. It is not part of a release, and it is kept 1 day."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the public tarball
@@ -189,6 +201,14 @@ jobs:
         with:
           name: klav-server-linux-x86_64
           path: ${{ runner.temp }}/server/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload the forward and bridge release inputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: klav-bridge-dist
+          path: ${{ runner.temp }}/bridge-dist/
           retention-days: 7
           if-no-files-found: error
 

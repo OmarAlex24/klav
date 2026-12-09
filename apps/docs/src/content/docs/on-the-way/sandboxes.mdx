@@ -156,6 +156,8 @@ On a Mac, the Klav app does it for you. In Sentinel › Setup, turn on **Share l
 
 On a Mac, the bridge runs as you, and its key sits in your login keychain. Touch ID or your password confirms every service it may reach, and catches accidental edits to its list. Another program running as you could still swap the keychain item, put back an older signed list or read the bridge's key. To keep a bridge out of your user's reach, run `klav-bridge` as a `systemd` service on Linux, where root owns its list of services and the bridge's user can only read it.
 
+On a Linux machine, install the verified binary first: download `/download/forward-linux-amd64` or `/download/forward-linux-arm64` for a sandbox image, or `/download/bridge-linux-amd64` or `/download/bridge-linux-arm64` for a private bridge host, together with `/download/checksums` and `/download/checksums.sig`. Then verify the exact release with `scripts/release/verify-download.sh` (or `klav release verify-download` where Klav is already installed) before unpacking it. The bridge tarball also carries `klav-bridge.service` for systemd.
+
 On a Linux machine, from your device in the CLI:
 
 1. On the bridge's host, `klav-bridge init --name home-lan --json > bridge.json` shows 6 words.

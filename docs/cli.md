@@ -631,6 +631,19 @@ klav generate -t pin [--pin-length 6]
   rellena con las versiones guardadas del elemento. `klav item history`
   las lista sin valores (hasta 100 por campo) y `--reveal N` imprime una.
 
+### Verificar una descarga de release
+
+`klav release verify-download` comprueba localmente un tarball oficial de Linux antes de ejecutarlo. No desbloquea la bóveda, no usa `klavd` y no contacta ningún servidor:
+
+```sh
+klav release verify-download \
+  --tag v0.17.0 --min-version 0.17.0 \
+  --file klav-forward-linux-x86_64.tar.gz \
+  --checksums SHA256SUMS --sig SHA256SUMS.sig
+```
+
+La comprobación exige, en este orden: que `--tag` sea semver estricto con la `v` de los tags de release; que no sea anterior a `--min-version` (semver estricto sin `v`; las prereleases ordenan antes que la estable, como en semver); que `SHA256SUMS.sig` sea una firma Ed25519 cruda de 64 bytes de una de las llaves públicas de la autoridad de release fijadas en `klav-core`; que la firma cubra exactamente `tuple("klav/v1/sig/release-checksums", tag, SHA-256(SHA256SUMS))`; que `SHA256SUMS` tenga el formato estricto del kit; que el nombre base de `--file` aparezca una sola vez; y que su SHA-256 coincida. Una manipulación, una llave o tag equivocados o un rollback salen con código 3. Las mismas reglas están en `scripts/release/verify-download.sh` para una máquina Linux limpia donde `klav` aún no está instalado.
+
 ### Salud de la bóveda
 
 ```sh

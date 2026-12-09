@@ -25,6 +25,7 @@ pub(crate) mod proxy_local;
 pub(crate) mod proxy_pg;
 pub(crate) mod proxy_preset;
 pub(crate) mod proxy_sandboxes;
+pub(crate) mod release;
 pub(crate) mod run;
 pub(crate) mod sandbox;
 pub(crate) mod secret_request;

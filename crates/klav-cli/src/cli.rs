@@ -90,6 +90,10 @@ pub(crate) enum Command {
     /// and granting or taking away credentials one by one (person side).
     #[command(subcommand)]
     Proxy(ProxyCommand),
+    /// Verified release downloads (ADR 0058 §5.2). Local-only; it never
+    /// unlocks the vault or contacts a server.
+    #[command(subcommand)]
+    Release(ReleaseCommand),
     /// Private bridges (ADR 0058): let sandboxes reach services on your
     /// own network through `klav-bridge`, which dials out to the credential
     /// proxy. Pair one, choose what it serves, list, pause or revoke it.
@@ -1290,6 +1294,37 @@ pub(crate) enum ProxyCommand {
     /// with `klav proxy issuer add --secret-requests`.
     #[command(subcommand, name = "sandbox-secret-requests")]
     SandboxSecretRequests(ProxySandboxSecretRequestsCommand),
+}
+
+/// `klav release …`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ReleaseCommand {
+    /// Verify a release tarball against the signed SHA256SUMS of its exact
+    /// tag, and reject a rollback below --min-version.
+    VerifyDownload(ReleaseVerifyDownloadArgs),
+}
+
+/// `klav release verify-download`.
+#[derive(Debug, Args)]
+pub(crate) struct ReleaseVerifyDownloadArgs {
+    /// Exact release tag, such as v0.17.0.
+    #[arg(long, value_name = "TAG")]
+    pub(crate) tag: String,
+    /// Oldest acceptable release, strict semver without the leading v.
+    #[arg(long, value_name = "SEMVER")]
+    pub(crate) min_version: String,
+    /// Downloaded tarball to verify.
+    #[arg(long, value_name = "TARBALL")]
+    pub(crate) file: PathBuf,
+    /// Downloaded SHA256SUMS.
+    #[arg(long, value_name = "SHA256SUMS")]
+    pub(crate) checksums: PathBuf,
+    /// Downloaded raw 64-byte SHA256SUMS.sig.
+    #[arg(long, value_name = "SHA256SUMS.sig")]
+    pub(crate) sig: PathBuf,
+    /// Test-only release authority public key override (32 bytes, lowercase hex).
+    #[arg(long, hide = true, value_name = "HEX")]
+    pub(crate) release_key: Vec<String>,
 }
 
 /// `klav bridge …` (ADR 0058 §5.1): the person's side of private bridges.

@@ -7,12 +7,13 @@
 //! ```
 //!
 //! Signed offline with the release authority's Ed25519 key, the same keys
-//! as the enclave manifest's (`nitro::RELEASE_AUTHORITY_KEYS`, ADR 0051
+//! as the enclave manifest's ([`RELEASE_AUTHORITY_KEYS`], ADR 0051
 //! §11.5), so [`verify_release_checksums`] takes the raw 32-byte public keys
 //! in that form. The tag is inside the message, so a signature for one
 //! release never vouches for another release's files; refusing a tag older
 //! than the one a caller asked for (`--min-version`) is the caller's check.
 
+use data_encoding::HEXLOWER;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +26,27 @@ pub const LABEL_RELEASE_CHECKSUMS: &str = "klav/v1/sig/release-checksums";
 pub const MAX_RELEASE_TAG: usize = 64;
 /// Largest `SHA256SUMS` signed or verified: a few dozen lines in practice.
 pub const MAX_CHECKSUMS_LEN: usize = 1024 * 1024;
+
+/// The release authority's Ed25519 public keys (ADR 0051 §11.5, ADR 0058
+/// §5.2), in `[active, backup]` order: the active key, kept in Omar's Klav
+/// vault, and the backup, kept offline. They are here, not behind the
+/// `nitro-attestation` feature, because verifying a downloaded release must
+/// not pull X.509 into the CLI or WASM. `deploy/nitro/Dockerfile.enclave`'s
+/// `KLAV_ENCLAVE_RELEASE_KEYS` lists the same two, in the same order.
+pub const RELEASE_AUTHORITY_KEYS: &[[u8; 32]] = &[
+    // Active: a8aa68a51a5d6cee7b2c2789cea049ac1c6a2f80d98d1416ddc49fcf074abc45
+    [
+        0xa8, 0xaa, 0x68, 0xa5, 0x1a, 0x5d, 0x6c, 0xee, 0x7b, 0x2c, 0x27, 0x89, 0xce, 0xa0, 0x49,
+        0xac, 0x1c, 0x6a, 0x2f, 0x80, 0xd9, 0x8d, 0x14, 0x16, 0xdd, 0xc4, 0x9f, 0xcf, 0x07, 0x4a,
+        0xbc, 0x45,
+    ],
+    // Backup: b25c2385c2179b8fd404e12b513ab512aa2048ec14b4b03bfb62d08c0e189e88
+    [
+        0xb2, 0x5c, 0x23, 0x85, 0xc2, 0x17, 0x9b, 0x8f, 0xd4, 0x04, 0xe1, 0x2b, 0x51, 0x3a, 0xb5,
+        0x12, 0xaa, 0x20, 0x48, 0xec, 0x14, 0xb4, 0xb0, 0x3b, 0xfb, 0x62, 0xd0, 0x8c, 0x0e, 0x18,
+        0x9e, 0x88,
+    ],
+];
 
 /// Whether `tag` is a release tag: `vMAJOR.MINOR.PATCH`, each a decimal
 /// number, optionally followed by `-` and a suffix of ASCII letters, digits
@@ -70,6 +92,12 @@ pub fn release_checksums_message(tag: &str, sha256sums: &[u8]) -> Result<Vec<u8>
     )
 }
 
+/// Lowercase hex SHA-256 of a downloaded release file. Hashing lives here
+/// because every Klav cryptographic primitive lives in `klav-core`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    HEXLOWER.encode(Sha256::digest(bytes).as_slice())
+}
+
 /// A release-authority signing key, for the offline signer. Not `Debug`,
 /// not `Clone`; the key is wiped when dropped.
 pub struct ReleaseSigningKey(SigningKey);
@@ -80,7 +108,7 @@ impl ReleaseSigningKey {
         Self(SigningKey::from_bytes(seed))
     }
 
-    /// Its public half, in the form of `nitro::RELEASE_AUTHORITY_KEYS`.
+    /// Its public half, in the form of [`RELEASE_AUTHORITY_KEYS`].
     pub fn public(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
@@ -93,7 +121,7 @@ impl ReleaseSigningKey {
 }
 
 /// Verifies `signature` over the checksums of release `tag` under any of
-/// `keys` (raw Ed25519 public keys, `nitro::RELEASE_AUTHORITY_KEYS` in
+/// `keys` (raw Ed25519 public keys, [`RELEASE_AUTHORITY_KEYS`] in
 /// production). Strict verification: no malleable signature, no
 /// small-order key. No key, a tag or file the message refuses, and a
 /// signature none of the keys made all fail.
@@ -121,6 +149,23 @@ mod tests {
     use super::*;
 
     const SUMS: &[u8] = b"0f343b0931126a20f133d67c2b018a3b5e4b9d1c0e0c3c9c3f0a8e3c1f2b3c4d  klav-bridge-linux-x86_64.tar.gz\n";
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn authority_keys_are_the_pinned_pair() {
+        assert_eq!(
+            hex(&RELEASE_AUTHORITY_KEYS[0]),
+            "a8aa68a51a5d6cee7b2c2789cea049ac1c6a2f80d98d1416ddc49fcf074abc45"
+        );
+        assert_eq!(
+            hex(&RELEASE_AUTHORITY_KEYS[1]),
+            "b25c2385c2179b8fd404e12b513ab512aa2048ec14b4b03bfb62d08c0e189e88"
+        );
+        assert_eq!(RELEASE_AUTHORITY_KEYS.len(), 2);
+    }
 
     #[test]
     fn tags_follow_the_release_kit() {

@@ -336,3 +336,8 @@ set up (never repeat any part of a secret), that you're connected and which
 projects you got, how many items were imported, that the export file is
 deleted, what Vault Health found, and which repositories now use
 `klav.toml`.
+
+Verified forward and bridge downloads
+-------------------------------------
+
+Official Linux releases also carry `klav-forward-linux-{x86_64,aarch64}.tar.gz` and `klav-bridge-linux-{x86_64,aarch64}.tar.gz` at `/download/forward-linux-amd64`, `/download/forward-linux-arm64`, `/download/bridge-linux-amd64` and `/download/bridge-linux-arm64`. Before unpacking one, verify it with `klav release verify-download --tag vX.Y.Z --min-version X.Y.Z --file TARBALL --checksums SHA256SUMS --sig SHA256SUMS.sig`; on a clean machine without Klav, use `scripts/release/verify-download.sh` from the repository with the same arguments. Verification checks the pinned release authority's Ed25519 signature over the exact checksum file and tag, the tarball hash and name, and rejects releases older than the minimum.

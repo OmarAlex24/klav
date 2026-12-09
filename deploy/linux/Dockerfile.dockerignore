@@ -1,6 +1,7 @@
 # Build context for deploy/linux/Dockerfile (BuildKit reads this file instead
 # of the root .dockerignore): the workspace manifests, crates/, skill/ and
-# the server tarball's two files in deploy/server/, nothing else.
+# the server tarball's two files in deploy/server/ and the bridge unit in
+# deploy/bridge/, nothing else.
 *
 !Cargo.toml
 !Cargo.lock
@@ -8,4 +9,5 @@
 !skill/
 !deploy/server/klav-server.service
 !deploy/server/server.toml.example
+!deploy/bridge/klav-bridge.service
 crates/**/target/

@@ -35,8 +35,8 @@ use klav_client::Home;
 use crate::cli::{Cli, Command};
 use crate::commands::{
     account, agent, bridge, client, deletion, device, env, extension, generate, generated, health,
-    import, inject, item, log, presence as presence_command, proxy, run as run_command, sandbox,
-    secret_request, skill as skill_command, task, vault,
+    import, inject, item, log, presence as presence_command, proxy, release, run as run_command,
+    sandbox, secret_request, skill as skill_command, task, vault,
 };
 use crate::context::Ctx;
 use crate::error::CliResult;
@@ -45,6 +45,9 @@ use crate::input::Input;
 async fn run(cli: Cli) -> CliResult<()> {
     if let Command::Generate(args) = cli.command {
         return generate::generate_cmd(args, cli.no_daemon).await;
+    }
+    if let Command::Release(crate::cli::ReleaseCommand::VerifyDownload(args)) = cli.command {
+        return release::verify_download_cmd(args).await;
     }
     let home = Home::from_env()?;
     let mut ctx = Ctx::new(home, Input::new(cli.password_stdin), cli.no_daemon);
@@ -81,7 +84,7 @@ async fn run(cli: Cli) -> CliResult<()> {
         Command::Skill(cmd) => skill_command::skill_cmd(&mut ctx, cmd),
         Command::Generated(cmd) => generated::generated_cmd(&mut ctx, cmd).await,
         Command::Health(args) => health::health_cmd(&mut ctx, args).await,
-        Command::Generate(_) => unreachable!("handled above"),
+        Command::Generate(_) | Command::Release(_) => unreachable!("handled above"),
     }
 }
 
