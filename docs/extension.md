@@ -235,22 +235,19 @@ login, with the best of the item's hosts:
    (`mail.example.com` doesn't get the one for `accounts.example.com`), an IP
    is never a parent and the page's `www.` isn't removed: `www.1password.com`
    is a sibling of `my.1password.com`. No PSL.
-4. **Related** (ADR 0025 §5): the page and the item's host are in one group
-   of `site::EQUIVALENT_DOMAINS`, a short offline table of the domains one
-   company signs in to with the same account (a `gmail.com` or
-   `accounts.google.com` login on `mail.google.com`, `youtube.com` or
-   `aistudio.google.com`; `live.com` on `login.microsoftonline.com`), or the
-   item was saved for a sign-in host (`accounts.`, `login.`, `signin.`,
-   `auth.`, `id.`, `sso.`) and the page is under the domain it serves (a
-   `login.example.com` login on `app.example.com`). Only that way round: a
-   page called `login.example.com` gets nothing of `app.example.com`'s.
-   Nothing on a `site::SHARED_HOSTS` host is related: hosting suffixes
-   (`github.io`, `vercel.app`, `pages.dev`, `netlify.app`,
-   `herokuapp.com`, `appspot.com`, `googleusercontent.com`,
-   `cloudfront.net`…), services with a subdomain per customer (`okta.com`,
-   `auth0.com`…) and the hosts of a listed company that serve other
-   people's pages (`docs.google.com`, `sites.google.com`,
-   `forms.office.com`, `cloudapp.azure.com`…).
+4. **Related** (ADR 0025 §5): the page and the item's host are both under
+   the domains of one group of `site::EQUIVALENT_DOMAINS`, a curated offline
+   table of the domains one company signs in to with the same account (a
+   `gmail.com` or `accounts.google.com` login on `mail.google.com`,
+   `youtube.com` or `aistudio.google.com`; `live.com` on
+   `login.microsoftonline.com`), and neither is one of that group's known
+   user-content hosts (`docs.google.com`, `sites.google.com`,
+   `drive.usercontent.google.com`, `storage.cloud.google.com`,
+   `lookerstudio.google.com`, `forms.office.com`, `forms.cloud.microsoft`,
+   `customervoice.microsoft.com`, `cloudapp.azure.com`,
+   `logic.azure.com`…). It fails closed: a domain outside the table relates
+   to nothing, so a `login.example.com` login is nothing to
+   `app.example.com`, in either direction.
 
 `suggest` returns the exact ones in `logins` and then the subdomain ones, and by
 title within each. That order wins over any other: on
@@ -264,6 +261,8 @@ separately, in `parent`, and the **related** ones in `related`, each with
   my.1password.com" (or "Saved for accounts.google.com") before the
   username, so a long username never cuts the saved host off. The menu doesn't say "No Klav login is for…" if there is one
   there. Only in the top frame: in an `iframe` the groups don't show.
+  The search lists them once: a related login isn't repeated under
+  "Other logins".
 - **Only with the person's click.** The sign-in card and everything that is
   filled without choosing use only `logins`, so the first thing offered
   is never a parent or related one. When one is chosen, the *background*
@@ -301,8 +300,15 @@ each with "Email only, no password":
 
 - `suggest` returns them in `emails`: the usernames of logins that look like
   an address (wherever those logins are for) and the `email` of identities,
-  lowercase, each once, the most used first, at most five. A page Klav never
-  fills gets none.
+  as they were saved, each once whatever its case (the casing first seen is
+  kept), the most used first, at most five. A page Klav never fills gets
+  none.
+- Only in the top frame or a frame of its own site: the *background*
+  (`suggestionsFor`) gives a frame the addresses only when its host is the
+  top page's host, a subdomain of it or its parent domain (`hostRelation`,
+  no PSL). Someone else's frame inside the page (an ad's form from
+  `ads.tracker.example` inside `news.example`) gets `emails: []`, and
+  `menu_email` from it finds nothing to type.
 - The content script marks the menu with `email` (`takesEmail` in
   `content/detect.ts`) on a username or e-mail box in a form without a
   password box, or on one that says it wants an e-mail (`type=email`,

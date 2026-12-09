@@ -77,9 +77,9 @@ pub struct Suggestions {
     /// picks one. Never to agents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent: Vec<Suggestion>,
-    /// Logins of a related site of the page (ADR 0025 §5): another domain
-    /// of the same company (`gmail.com` on `accounts.google.com`), or a
-    /// sibling of the sign-in host they were saved for. Their own group,
+    /// Logins of a related site of the page (ADR 0025 §5): another host of
+    /// the same company in `site::EQUIVALENT_DOMAINS` (`gmail.com` or
+    /// `mail.google.com` on `accounts.google.com`). Their own group,
     /// «Related sites», with the saved host in `site`; filled only when the
     /// person picks one. Never to agents. Absent from an older klavd: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -97,8 +97,9 @@ pub struct Suggestions {
     /// Identities and addresses.
     pub identities: Vec<Suggestion>,
     /// The email addresses saved in the vault (ADR 0025 §6): the usernames
-    /// of logins that are email addresses and the email of identities,
-    /// lowercase, each once, the most used first, at most [`EMAILS`]. For
+    /// of logins that are email addresses and the email of identities, as
+    /// they were saved, each once whatever its case, the most used first, at
+    /// most [`EMAILS`]. For
     /// a step that asks only for the account, on any fillable page: the
     /// extension types the one the person picks, and nothing else. Never a
     /// password or another value. Absent from an older klavd: none.
@@ -109,8 +110,8 @@ pub struct Suggestions {
 /// How many saved email addresses [`Unlocked::suggest`] offers.
 pub const EMAILS: usize = 5;
 
-/// `text` as an email address, lowercase, when it is one: something before
-/// one `@`, a domain with a dot inside it, no spaces.
+/// `text` as an email address, as it was saved (only trimmed), when it is
+/// one: something before one `@`, a domain with a dot inside it, no spaces.
 fn email_address(text: &str) -> Option<String> {
     let text = text.trim();
     let (local, domain) = text.split_once('@')?;
@@ -119,17 +120,21 @@ fn email_address(text: &str) -> Option<String> {
         && labels.len() >= 2
         && labels.iter().all(|l| !l.is_empty() && !l.contains('@'))
         && !text.chars().any(|c| c.is_whitespace() || c.is_control());
-    ok.then(|| text.to_lowercase())
+    ok.then(|| text.to_owned())
 }
 
-/// The [`EMAILS`] addresses seen most often, each once; the same count by
-/// address.
+/// The [`EMAILS`] addresses seen most often, each once: the same address in
+/// another case counts as the same one, and is offered as it was first seen
+/// (the field gets what the person saved). The same count by address.
 fn most_used(seen: Vec<String>) -> Vec<String> {
-    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut counts = std::collections::BTreeMap::<String, (String, usize)>::new();
     for email in seen {
-        *counts.entry(email).or_default() += 1;
+        counts
+            .entry(email.to_lowercase())
+            .or_insert_with(|| (email, 0))
+            .1 += 1;
     }
-    let mut emails: Vec<(String, usize)> = counts.into_iter().collect();
+    let mut emails: Vec<(String, usize)> = counts.into_values().collect();
     emails.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     emails.into_iter().take(EMAILS).map(|(e, _)| e).collect()
 }
@@ -549,7 +554,7 @@ mod tests {
     fn only_email_addresses_are_offered_as_emails() {
         assert_eq!(
             email_address(" Ana.Perez@Example.com ").as_deref(),
-            Some("ana.perez@example.com")
+            Some("Ana.Perez@Example.com")
         );
         assert_eq!(
             email_address("ana+shop@mail.example.co.uk").as_deref(),
@@ -589,6 +594,16 @@ mod tests {
         assert_eq!(offered[0], "ana@x.io");
         assert_eq!(offered[1], "alias00@relay.example");
         assert!(most_used(Vec::new()).is_empty());
+        // One address in two cases: once, counted together, as first seen.
+        assert_eq!(
+            most_used(seen(&[
+                "Ana@Example.com",
+                "b@x.io",
+                "ana@example.com",
+                "ANA@EXAMPLE.COM"
+            ])),
+            ["Ana@Example.com", "b@x.io"]
+        );
     }
 
     /// `code_names_page` for a code with this title, issuer and URLs, on `url`.

@@ -185,22 +185,42 @@ function hostOf(url: string): string | undefined {
 }
 
 /**
+ * Whether a frame at `url` belongs to the site of the page on top (`top`):
+ * the same host, a subdomain of it or its parent domain, by klav-core's
+ * rule (no Public Suffix List, so a sibling such as `idmsa.apple.com`
+ * inside `appleid.apple.com` does not count). Both must be pages Klav fills.
+ */
+async function ofTopSite(url: string, top: string): Promise<boolean> {
+  const core = await klavCore();
+  const host = core.fillableHost(url);
+  if (!host || !core.fillableHost(top)) return false;
+  const relation = core.hostRelation(host, [top]);
+  return relation === "exact" || relation === "subdomain" || relation === "parent";
+}
+
+/**
  * What matches a frame. A login, or a one-time code saved on its own, goes
  * to a frame inside another page only if it also matches the page on top
  * (the address bar the person sees): a framed sign-in of the same site
  * (`idmsa.apple.com` inside `appleid.apple.com`, for an item of
  * `apple.com`), never an item of the framed site inside someone else's page.
+ * The saved email addresses (ADR 0025 §6) go only to a frame of the top
+ * page's own site (`ofTopSite`), never to someone else's frame inside it
+ * (an ad's form inside a news site).
  */
 async function suggestionsFor(f: Frame): Promise<Suggestions> {
   const s = await bridge.call<Suggestions>({ op: "suggest", url: f.url });
   if (f.frameId === 0) return s;
   // Logins saved for a subdomain or for a related site (ADR 0025) only for
   // the page on top, where the person sees the address.
-  const framed = { ...s, parent: [], related: [] };
+  const framed: Suggestions = { ...s, parent: [], related: [] };
   const codes = s.codes ?? [];
-  if (s.logins.length === 0 && codes.length === 0) return framed;
+  const emails = s.emails ?? [];
+  if (s.logins.length === 0 && codes.length === 0 && emails.length === 0) return framed;
   const top = await whereIs(f.tabId).catch(() => undefined);
-  if (!top) return { ...framed, logins: [], codes: [] };
+  if (!top) return { ...framed, logins: [], codes: [], emails: [] };
+  if (emails.length > 0 && !(await ofTopSite(f.url, top.url))) framed.emails = [];
+  if (s.logins.length === 0 && codes.length === 0) return framed;
   const onTop = await bridge.call<Suggestions>({ op: "suggest", url: top.url });
   const logins = new Set(onTop.logins.map((l) => l.id));
   const topCodes = new Set((onTop.codes ?? []).map((c) => c.id));

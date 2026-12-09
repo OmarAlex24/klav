@@ -44,8 +44,9 @@ vi.mock("../src/shared/wasm", () => ({
         if (hosts.includes(host)) return "exact";
         if (hosts.some((h) => host.endsWith(`.${h}`))) return "subdomain";
         if (hosts.some((h) => h.endsWith(`.${host}`))) return "parent";
-        // A sibling of a sign-in host (ADR 0025 §5), enough for these tests.
-        return hosts.some((h) => h.startsWith("accounts.") && host.endsWith(h.slice("accounts".length))) ? "related" : undefined;
+        // One group of the curated table (ADR 0025 §5), enough for these tests.
+        const google = (h: string): boolean => h === "google.com" || h.endsWith(".google.com") || h === "gmail.com";
+        return google(host) && hosts.some(google) ? "related" : undefined;
       },
     };
   },
@@ -726,6 +727,46 @@ describe("a saved email address (ADR 0025 §6)", () => {
     clear = false;
     expect(await pick(menuId, "ana@example.com")).toMatchObject({ ok: false, error: { code: "covered" } });
     expect(toTabs.some((t) => t.message.type === "fill_email")).toBe(false);
+  });
+
+  it("offers none in someone else's frame inside the page, and types none there", async () => {
+    tabUrl.set(13, "https://news.example/article");
+    const ad = { ...content(13, 4), url: "https://ads.tracker.example/form" };
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, ad);
+    const state = await value<{ suggestions: { emails?: string[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.emails).toEqual([]);
+    expect(await pick(menuId, "ana@example.com")).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(toTabs.some((t) => t.message.type === "fill_email")).toBe(false);
+  });
+
+  it("offers them in a frame of the page's own site, with the casing they were saved with", async () => {
+    tabUrl.set(14, "https://news.example/article");
+    daemon = (r) => {
+      if (r.op === "status") return unlocked;
+      if (r.op === "suggest") return { logins: [], cards: [], identities: [], emails: ["Ana@Example.com"] };
+      return null;
+    };
+    const own = { ...content(14, 5), url: "https://login.news.example/form" };
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, own);
+    const state = await value<{ suggestions: { emails?: string[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+    expect(state.suggestions.emails).toEqual(["Ana@Example.com"]);
+    await value({ type: "menu_email", menuId, email: "Ana@Example.com" }, page("menu.html", `#${menuId}`));
+    expect(toTabs.filter((t) => t.message.type === "fill_email").map((t) => t.message.value)).toEqual(["Ana@Example.com"]);
+  });
+
+  it("offers none in a frame when the page on top does not answer", async () => {
+    // No top frame of this tab says where it is: nothing for the frame.
+    const lost = { ...content(15, 6), url: "https://news.example/frame" };
+    const send = chrome.tabs as { sendMessage: (tabId: number, message: Record<string, unknown>) => Promise<unknown> };
+    const original = send.sendMessage;
+    send.sendMessage = (tabId, message) => (message.type === "where" ? Promise.reject(new Error("no frame")) : original(tabId, message));
+    try {
+      const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login", email: true }, lost);
+      const state = await value<{ suggestions: { emails?: string[] } }>({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+      expect(state.suggestions.emails).toEqual([]);
+    } finally {
+      send.sendMessage = original;
+    }
   });
 });
 

@@ -5,8 +5,11 @@
  * as `localhost` (the item's site) or `127.0.0.1` (a look-alike); a site
  * started with `name: "127.0.0.1"` swaps the two. A form post the test told
  * the site to refuse (`refuse`) answers 422 with the site's error message.
+ * A site started with `tls` serves the same pages over HTTPS, for a test
+ * that maps real names to it in Chromium (relacionados.spec.ts).
  */
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 
 const page = (title: string, body: string): string => `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>${title}</title>
@@ -156,11 +159,11 @@ export interface Site {
   close(): Promise<void>;
 }
 
-export async function startSite(options: { name?: "localhost" | "127.0.0.1" } = {}): Promise<Site> {
+export async function startSite(options: { name?: "localhost" | "127.0.0.1"; tls?: { key: Buffer; cert: Buffer } } = {}): Promise<Site> {
   const posts: URLSearchParams[] = [];
   const refused = new Map<string, string>();
   const favicons: { host: string; referer?: string }[] = [];
-  const server: Server = createServer((req, res) => {
+  const handle = (req: IncomingMessage, res: ServerResponse): void => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     if (req.method === "POST") {
       let body = "";
@@ -198,16 +201,18 @@ export async function startSite(options: { name?: "localhost" | "127.0.0.1" } = 
     const html = pages[path];
     res.writeHead(html ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
     res.end(html ?? "not found");
-  });
+  };
+  const server: Server = options.tls ? createTlsServer(options.tls, handle) : createServer(handle);
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
   const name = options.name ?? "localhost";
   const other = name === "localhost" ? "127.0.0.1" : "localhost";
+  const scheme = options.tls ? "https" : "http";
   return {
     port,
-    url: (path) => `http://${name}:${String(port)}${path}`,
-    lookAlike: (path) => `http://${other}:${String(port)}${path}`,
+    url: (path) => `${scheme}://${name}:${String(port)}${path}`,
+    lookAlike: (path) => `${scheme}://${other}:${String(port)}${path}`,
     posts,
     refuse: (path, message) => {
       refused.set(path, message);

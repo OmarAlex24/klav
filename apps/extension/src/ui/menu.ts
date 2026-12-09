@@ -312,7 +312,7 @@ function showSuggestions(state: MenuState): void {
     // A field that takes the account: the saved addresses, after every
     // login, without the ones a login offered here already has (ADR 0025 §6).
     const usernames = new Set([...(s?.logins ?? []), ...parent, ...related].map((l) => l.username?.toLowerCase()));
-    const emails = state.email ? (s?.emails ?? []).filter((e) => !usernames.has(e)) : [];
+    const emails = state.email ? (s?.emails ?? []).filter((e) => !usernames.has(e.toLowerCase())) : [];
     if (emails.length > 0) {
       body.push(h("h2", { class: "section-title" }, t("group_emails")), h("div", { class: "list" }, ...emails.map((e) => emailChoice(e, slot))));
     }

@@ -143,6 +143,12 @@ mod tests {
             "https://mail.google.com/",
             vec!["accounts.google.com".into()]
         ));
+        // Only the curated table relates hosts: a sign-in host of another
+        // domain relates to none of its siblings.
+        assert_eq!(
+            host_relation("evil.squarespace.com", vec!["login.squarespace.com".into()]),
+            None
+        );
         let out: serde_json::Value = serde_json::from_str(&generate("{}", "{}").unwrap()).unwrap();
         assert_eq!(out["value"].as_str().map(str::len), Some(20));
         assert_eq!(out["strength"], "very_strong");

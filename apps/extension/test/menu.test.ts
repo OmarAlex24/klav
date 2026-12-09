@@ -103,18 +103,19 @@ describe("the menu of a sign-in field (ADR 0025 §5 and §6)", () => {
   });
 
   it("offers the saved emails only on a field that takes the account, after the logins, without a login's own", async () => {
+    // Addresses come as they were saved: a login's own counts in any case.
     const suggestions = {
       host: "news.example",
-      logins: [item("l1", "login", "News", { username: "Ana@Example.com" })],
+      logins: [item("l1", "login", "News", { username: "ana@example.com" })],
       cards: [],
       identities: [],
-      emails: ["ana@example.com", "work@example.net"],
+      emails: ["Ana@Example.com", "Work@Example.net"],
     };
     let root = await menu({ role: "login", suggestions });
     expect(titles(root)).toEqual(["News"]);
     expect(sections(root)).toEqual([]);
     root = await menu({ role: "login", email: true, suggestions });
-    expect(titles(root)).toEqual(["News", "work@example.net"]);
+    expect(titles(root)).toEqual(["News", "Work@Example.net"]);
     expect(sections(root)).toEqual(["Saved email addresses"]);
     expect(root.textContent).toContain("Email only, no password");
   });

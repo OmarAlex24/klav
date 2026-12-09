@@ -286,9 +286,9 @@ export interface Suggestions {
    */
   parent?: Suggestion[];
   /**
-   * Logins of a related site of the page (ADR 0025 §5): another domain of
-   * the same company (`gmail.com` on `accounts.google.com`), or a sibling of
-   * the sign-in host they were saved for. Their own group, «Related sites»,
+   * Logins of a related site of the page (ADR 0025 §5): another host of the
+   * same company in klav-core's curated table (`gmail.com` on
+   * `accounts.google.com`), nothing outside it. Their own group, «Related sites»,
    * with the saved host in view; filled only when the person picks one,
    * never by itself or for agents. An older klavd leaves it out: none.
    */
