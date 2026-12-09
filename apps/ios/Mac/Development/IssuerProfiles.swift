@@ -616,14 +616,20 @@ struct IssuerProfilesSheet: View {
 enum SandboxIssuerChoice: Equatable {
     /// It can get the profile with this share.
     case available
+    /// Paused (ADR 0033 §7): it can get the profile, but its sandboxes
+    /// can't use it until it's resumed, so it starts unchecked.
+    case paused
     /// It already has the profile, and keeps it.
     case alreadyAllowed
     /// It carries 6 profiles, the most an issuer may.
     case atLimit
+    /// Its own grant names no address for this proxy (`klav proxy use`
+    /// clears it), so its sandboxes couldn't reach the proxy.
+    case noAddress
     /// Pending, or no longer listed by the server: its own sheet first.
     case unavailable
 
-    var canChoose: Bool { self == .available }
+    var canChoose: Bool { self == .available || self == .paused }
 
     /// `replacing`: the profile the chosen item has with the proxy now,
     /// which the share replaces (nil for an item it doesn't hold). Under
@@ -632,13 +638,15 @@ enum SandboxIssuerChoice: Equatable {
     static func of(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> SandboxIssuerChoice {
         if row.profiles.contains(profile) { return .alreadyAllowed }
         guard row.active else { return .unavailable }
+        if row.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noAddress }
         if row.profiles.filter({ $0 != replacing }).count >= IssuerDraft.profileLimit { return .atLimit }
-        return .available
+        return row.paused ? .paused : .available
     }
 
     /// Checked before the person touches it: for a new profile, every
-    /// issuer that can take it; replacing one, those that have the one it
-    /// replaces, so a new name doesn't take it from them.
+    /// issuer that can take it and isn't paused; replacing one, those that
+    /// have the one it replaces, so a new name doesn't take it from them.
+    /// `SandboxIssuerPicks` checks the first `limit` of them.
     static func checkedByDefault(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> Bool {
         guard of(row, profile: profile, replacing: replacing) == .available else { return false }
         return replacing.map { row.profiles.contains($0) } ?? true
@@ -646,34 +654,56 @@ enum SandboxIssuerChoice: Equatable {
 }
 
 /// Which issuers a sheet has checked: the person's choices over the
-/// defaults of `SandboxIssuerChoice`.
+/// defaults of `SandboxIssuerChoice`, never more than `limit`.
 struct SandboxIssuerPicks: Equatable {
+    /// Most issuers one share gives the profile to: klavd's Touch ID dialog
+    /// names each one (`MAX_GRANT_TO_ISSUERS` in klav-client).
+    static let limit = 4
+
     /// By agent ID; absent: its default.
     var overrides: [String: Bool] = [:]
 
-    func isOn(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> Bool {
+    /// The checked issuers that gain the profile, in the rows' order: of
+    /// those checked by default, only the first `limit` start checked.
+    private func chosen(_ rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> [String] {
+        var defaults = 0
+        var out: [String] = []
+        for row in rows where SandboxIssuerChoice.of(row, profile: profile, replacing: replacing).canChoose {
+            var byDefault = SandboxIssuerChoice.checkedByDefault(row, profile: profile, replacing: replacing)
+            if byDefault {
+                defaults += 1
+                byDefault = defaults <= Self.limit
+            }
+            if overrides[row.agentId] ?? byDefault { out.append(row.agentId) }
+        }
+        return Array(out.prefix(Self.limit))
+    }
+
+    func isOn(_ row: ProxyIssuerRowInfo, in rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> Bool {
         switch SandboxIssuerChoice.of(row, profile: profile, replacing: replacing) {
         case .alreadyAllowed: return true
-        case .available:
-            return overrides[row.agentId]
-                ?? SandboxIssuerChoice.checkedByDefault(row, profile: profile, replacing: replacing)
-        case .atLimit, .unavailable: return false
+        case .available, .paused: return chosen(rows, profile: profile, replacing: replacing).contains(row.agentId)
+        case .atLimit, .noAddress, .unavailable: return false
         }
     }
 
-    mutating func toggle(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) {
-        guard SandboxIssuerChoice.of(row, profile: profile, replacing: replacing).canChoose else { return }
-        overrides[row.agentId] = !isOn(row, profile: profile, replacing: replacing)
+    /// Whether the person can check or uncheck it now: one that can get the
+    /// profile, unless `limit` others are checked already.
+    func canToggle(_ row: ProxyIssuerRowInfo, in rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> Bool {
+        guard SandboxIssuerChoice.of(row, profile: profile, replacing: replacing).canChoose else { return false }
+        let picked = chosen(rows, profile: profile, replacing: replacing)
+        return picked.contains(row.agentId) || picked.count < Self.limit
+    }
+
+    mutating func toggle(_ row: ProxyIssuerRowInfo, in rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) {
+        guard canToggle(row, in: rows, profile: profile, replacing: replacing) else { return }
+        overrides[row.agentId] = !isOn(row, in: rows, profile: profile, replacing: replacing)
     }
 
     /// What the share sends in `grantToIssuers`: the checked issuers that
-    /// gain the profile with it.
+    /// gain the profile with it, `limit` at most.
     func grantToIssuers(_ rows: [ProxyIssuerRowInfo], profile: String, replacing: String?) -> [String] {
-        rows.filter {
-            SandboxIssuerChoice.of($0, profile: profile, replacing: replacing) == .available
-                && isOn($0, profile: profile, replacing: replacing)
-        }
-        .map(\.agentId)
+        chosen(rows, profile: profile, replacing: replacing)
     }
 }
 
@@ -709,15 +739,22 @@ enum SandboxIssuerWords {
         return using.isEmpty ? .notEnabled : .usedBy(using)
     }
 
-    /// Under an issuer the sheet can't check, why.
+    /// Under an issuer the sheet can't check, or doesn't check by default,
+    /// why.
     static func note(_ choice: SandboxIssuerChoice) -> String? {
         switch choice {
         case .available: return nil
+        case .paused: return String(localized: "Paused. Its sandboxes can use it once you resume it.")
         case .alreadyAllowed: return String(localized: "Already allowed")
         case .atLimit: return String(localized: "At the 6-profile limit")
+        case .noAddress:
+            return String(localized: "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.")
         case .unavailable: return String(localized: "Finish its setup from the agent’s page first.")
         }
     }
+
+    /// Under an issuer the person can't check because `limit` others are.
+    static let atShareLimit = String(localized: "Up to 4 issuers get it at once. Uncheck one to choose this one.")
 
     /// In the review, from klavd's preview and not from what the sheet
     /// sent: the issuers that gain the profile, then those that keep it.
@@ -759,9 +796,12 @@ struct SandboxIssuersSection: View {
 
     private func issuerRow(_ row: ProxyIssuerRowInfo) -> some View {
         let choice = SandboxIssuerChoice.of(row, profile: profile, replacing: replacing)
-        let on = picks.isOn(row, profile: profile, replacing: replacing)
+        let on = picks.isOn(row, in: issuers, profile: profile, replacing: replacing)
+        let canToggle = picks.canToggle(row, in: issuers, profile: profile, replacing: replacing)
+        let note = SandboxIssuerWords.note(choice)
+            ?? (choice.canChoose && !canToggle ? SandboxIssuerWords.atShareLimit : nil)
         return Button {
-            picks.toggle(row, profile: profile, replacing: replacing)
+            picks.toggle(row, in: issuers, profile: profile, replacing: replacing)
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -771,19 +811,19 @@ struct SandboxIssuersSection: View {
                         Text(verbatim: String(localized: "\(Int64(row.profiles.count)) / 6 profiles"))
                             .font(.ui(11.5)).foregroundStyle(Palette.gris)
                     }
-                    if let note = SandboxIssuerWords.note(choice) {
+                    if let note {
                         Text(verbatim: note).font(.ui(12)).foregroundStyle(Palette.gris)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
-                Mark(on: on).opacity(choice.canChoose || choice == .alreadyAllowed ? 1 : 0.45)
+                Mark(on: on).opacity(canToggle || choice == .alreadyAllowed ? 1 : 0.45)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!choice.canChoose)
+        .disabled(!canToggle)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }

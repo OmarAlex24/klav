@@ -882,7 +882,7 @@ final class AgentGrantsTests: XCTestCase {
     private func sampleIssuerDraft() -> IssuerDraft {
         IssuerDraft(row: ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code",
                                             profiles: ["northflank"], url: "tls://proxy.example:9443",
-                                            maxTtlSecs: 28_800, maxLive: 3))
+                                            maxTtlSecs: 28_800, maxLive: 3, active: true))
     }
 
     func testIssuerDraftValidationAndProfileCap() throws {
@@ -913,7 +913,7 @@ final class AgentGrantsTests: XCTestCase {
     func testIssuerDraftDetectsNoChangeAndBuildsTheSpec() throws {
         let row = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code",
                                      profiles: ["northflank"], url: "tls://proxy.example:9443",
-                                     maxTtlSecs: 28_800, maxLive: 3)
+                                     maxTtlSecs: 28_800, maxLive: 3, active: true)
         XCTAssertEqual(IssuerDraft(row: row), IssuerDraft(row: row))
         var draft = IssuerDraft(row: row)
         draft.toggle("maple")
@@ -940,7 +940,8 @@ final class AgentGrantsTests: XCTestCase {
     }
 
     private let t3Row = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
-                                           url: "tls://100.104.57.126:9443", maxTtlSecs: 28_800, maxLive: 3)
+                                           url: "tls://100.104.57.126:9443", maxTtlSecs: 28_800, maxLive: 3,
+                                           active: true)
 
     func testAnAgentThatIsNotAnIssuerYetGetsTheAddFlow() {
         // A standard agent, with an own proxy whose other issuer signs an address.
@@ -1013,7 +1014,7 @@ final class AgentGrantsTests: XCTestCase {
 
         // A row whose grant names no address starts from the channel too.
         let unsigned = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
-                                          url: "", maxTtlSecs: 28_800, maxLive: 3)
+                                          url: "", maxTtlSecs: 28_800, maxLive: 3, active: true)
         XCTAssertEqual(target.startURL(unsigned), "tls://a6f1c.proxy.klav.dev:443")
         XCTAssertEqual(target.startURL(t3Row), "tls://100.104.57.126:9443")
     }

@@ -80,6 +80,10 @@ pub const MAX_GRANT_HOST_LEN: usize = 64;
 /// shows a header other than `authorization` and a field other than the
 /// main secret in full.
 pub const MAX_GRANT_HEADER_LEN: usize = 32;
+/// Most sandbox issuers one grant gives its profile to
+/// (`grant_to_issuers`): `klavd`'s confirmation names each one, so who
+/// gains it is never cut. The rest get it from `klav proxy issuer add`.
+pub const MAX_GRANT_TO_ISSUERS: usize = 4;
 
 /// Hosts that belong to providers that also host apps, with the
 /// provider's name: a token for one of them could reach the proxy itself
@@ -155,7 +159,8 @@ pub struct ProxyCredentialSpec {
     pub pg: Option<PgSpec>,
     /// Sandbox issuers that get this profile in the same signed grant
     /// (ADR 0036 §4): each must already be an active issuer of the proxy's
-    /// grant, which keeps its limits and only gains the profile's name.
+    /// grant, which keeps its limits and only gains the profile's name; at
+    /// most [`MAX_GRANT_TO_ISSUERS`], each named in `klavd`'s confirmation.
     /// Never makes an issuer. Empty for every other grant, so a spec
     /// without it is the bytes an older `klavd` takes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -558,6 +563,11 @@ pub struct ProxyIssuerView {
     /// again, with its words, finishes a change that stopped halfway).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<AgentStatus>,
+    /// The server says a pause is in effect on it, its own or the
+    /// account-wide one (ADR 0033 §7): it starts no sandbox until resumed.
+    /// Absent from an older `klavd`: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The proxy's profiles its sandboxes may use.
     pub profiles: Vec<String>,
     /// Longest TTL it may give a sandbox, in seconds.
@@ -1569,20 +1579,31 @@ impl Unlocked {
         // A profile replaced under the same name stays the issuers'.
         let mut losses = keep_issuers(&mut request, issuers_before.clone());
         let agents = self.agents().await?;
+        let mut warnings = Vec::new();
         // The issuers the person chose get it too, in this same grant.
+        let revoked: Vec<AgentId> = spec
+            .grant_to_issuers
+            .iter()
+            .copied()
+            .filter(|id| self.cache.revocations.contains_key(id))
+            .collect();
         let adding = add_profile_to_issuers(
             &mut request,
-            &issuers_before,
-            &spec.grant_to_issuers,
+            &IssuersAsked {
+                wanted: &spec.grant_to_issuers,
+                proxy: grant.id,
+                before: &issuers_before,
+                agents: &agents,
+                revoked: &revoked,
+            },
             &profile.name,
-            &agents,
             &mut losses,
+            &mut warnings,
         )?;
         request.local_clients = clients_before.clone();
         keep_local_clients(&mut request);
         request.policy.rules.extend(rules);
         ensure_value_denies(&mut request.policy);
-        let mut warnings = Vec::new();
         let issuers_losing = issuer_loss_warnings(&losses, &agents, &mut warnings);
         let local_clients_losing =
             local_client_loss_warnings(&clients_before, &request.local_clients, &mut warnings);
@@ -3076,48 +3097,78 @@ fn agent_names(ids: &[AgentId], agents: &[crate::agents::AgentView]) -> Vec<Stri
         .collect()
 }
 
-/// Gives `profile` to the issuers in `wanted`, in the request a grant
-/// signs (ADR 0036 §4): `klav proxy grant` with `grant_to_issuers`. Each
-/// must be an issuer of the proxy's signed grant (`before`) that the
-/// server lists as active; nothing here makes an issuer or changes its
-/// identity, limits or opt-ins, and an issuer's own grant (where its
-/// sandboxes reach the proxy) does not change. One the request already
-/// gives the profile to keeps it once; one left with no profile by this
-/// grant (its only one replaced under another name) comes back with this
-/// one, and no longer stops being an issuer. Returns the issuers that gain
-/// it, in the order asked.
+/// The issuers a grant's `grant_to_issuers` asks for, and what each is
+/// checked against.
+struct IssuersAsked<'a> {
+    /// The agent IDs asked for, in order (a repeat counts once).
+    wanted: &'a [AgentId],
+    /// The proxy whose grant this is.
+    proxy: AgentId,
+    /// Its issuers, as its signed grant lists them before this change.
+    before: &'a [klav_proto::agent::SandboxIssuer],
+    /// The account's agents, as the server lists them.
+    agents: &'a [crate::agents::AgentView],
+    /// Those asked for that were revoked from this device
+    /// (`revocations.bin`): never again, whatever the server still says.
+    revoked: &'a [AgentId],
+}
+
+/// Gives `profile` to the issuers `asked` wants, in the request a grant
+/// signs (ADR 0036 §4): `klav proxy grant` with `grant_to_issuers`. At
+/// most [`MAX_GRANT_TO_ISSUERS`], so `klavd`'s confirmation names each.
+/// Each must be an issuer of the proxy's signed grant that the server
+/// lists as active and this device never revoked; nothing here makes an
+/// issuer or changes its identity, limits or opt-ins, and an issuer's own
+/// grant (where its sandboxes reach the proxy) does not change. One that
+/// gains it while paused, or whose own grant names no address for this
+/// proxy, gets a warning: its sandboxes can't use it yet. One the request
+/// already gives the profile to keeps it once; one left with no profile
+/// by this grant (its only one replaced under another name) comes back
+/// with this one, and no longer stops being an issuer. Returns the issuers
+/// that gain it, in the order asked.
 fn add_profile_to_issuers(
     request: &mut ItemGrantRequest,
-    before: &[klav_proto::agent::SandboxIssuer],
-    wanted: &[AgentId],
+    asked: &IssuersAsked<'_>,
     profile: &str,
-    agents: &[crate::agents::AgentView],
     losses: &mut [IssuerLoss],
+    warnings: &mut Vec<String>,
 ) -> ClientResult<Vec<AgentId>> {
-    let mut adding = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for &id in wanted {
-        if !seen.insert(id) {
-            continue;
+    let mut wanted: Vec<AgentId> = Vec::new();
+    for id in asked.wanted {
+        if !wanted.contains(id) {
+            wanted.push(*id);
         }
-        let listed = agents.iter().find(|a| a.id == id);
+    }
+    if wanted.len() > MAX_GRANT_TO_ISSUERS {
+        return Err(ClientError::Invalid(format!(
+            "one grant gives its profile to at most {MAX_GRANT_TO_ISSUERS} sandbox issuers, so the confirmation can name each: give {profile} to the rest with `klav proxy issuer add`"
+        )));
+    }
+    let mut adding = Vec::new();
+    for id in wanted {
+        let listed = asked.agents.iter().find(|a| a.id == id);
         let name = listed.map_or_else(|| id.to_string(), |a| format!("{:?}", a.name));
-        let Some(signed) = before.iter().find(|i| i.agent_id == id) else {
+        if asked.revoked.contains(&id) {
+            return Err(ClientError::Security(format!(
+                "agent {name} was revoked from this device, so it can't get the profile {profile}"
+            )));
+        }
+        let Some(signed) = asked.before.iter().find(|i| i.agent_id == id) else {
             return Err(ClientError::Invalid(format!(
                 "agent {name} is not a sandbox issuer of the proxy, so it can't get the profile {profile} here: make it one with `klav proxy issuer add` first"
             )));
         };
-        match listed.map(|a| a.status) {
-            Some(AgentStatus::Active) => {}
-            Some(AgentStatus::Pending) => {
+        let issuer = match listed {
+            Some(a) if a.status == AgentStatus::Active => a,
+            Some(a) if a.status == AgentStatus::Pending => {
                 return Err(ClientError::Invalid(format!(
                     "the sandbox issuer {name} is pending: finish making it an issuer with `klav proxy issuer add`, comparing its words, then give it the profile {profile}"
                 )));
             }
-            Some(other) => {
+            Some(a) => {
                 return Err(ClientError::Invalid(format!(
                     "the sandbox issuer {name} is {}: only an active issuer can get the profile {profile}",
-                    other.as_str()
+                    a.status.as_str()
                 )));
             }
             None => {
@@ -3125,32 +3176,42 @@ fn add_profile_to_issuers(
                     "the sandbox issuer {name} is no longer on the server: only an active issuer can get the profile {profile}"
                 )));
             }
-        }
+        };
         match request.issuers.iter_mut().find(|i| i.agent_id == id) {
-            Some(issuer) if issuer.profiles.iter().any(|p| p == profile) => {}
-            Some(issuer) => {
-                if issuer.profiles.len() >= MAX_ISSUER_PROFILES {
+            Some(held) if held.profiles.iter().any(|p| p == profile) => continue,
+            Some(held) => {
+                if held.profiles.len() >= MAX_ISSUER_PROFILES {
                     return Err(ClientError::Invalid(format!(
                         "the sandbox issuer {name} already has {MAX_ISSUER_PROFILES} profiles, the most one may have: take one away with `klav proxy issuer add` first"
                     )));
                 }
-                issuer.profiles.push(profile.to_owned());
-                adding.push(id);
+                held.profiles.push(profile.to_owned());
             }
             None => {
-                let mut issuer = signed.clone();
-                issuer.profiles = vec![profile.to_owned()];
-                request.issuers.push(issuer);
+                let mut back = signed.clone();
+                back.profiles = vec![profile.to_owned()];
+                request.issuers.push(back);
                 for loss in losses.iter_mut().filter(|l| l.0 == id) {
                     loss.2 = false;
                 }
-                adding.push(id);
             }
+        }
+        adding.push(id);
+        if issuer.paused.is_some() {
+            warnings.push(format!(
+                "the sandbox issuer {name} is paused: it gets the profile {profile} with this grant, and its sandboxes can use it once you resume it"
+            ));
+        }
+        if issuer_url(issuer, asked.proxy).is_none() {
+            warnings.push(format!(
+                "the sandbox issuer {name} has no address for this proxy in its own grant (`klav proxy use` clears it, or this device can't read that grant): it gets the profile {profile}, but its sandboxes can't reach the proxy until `klav proxy issuer add --url` gives it one"
+            ));
         }
     }
     // In the signed grant's order: one that came back takes its place.
     request.issuers.sort_by_key(|i| {
-        before
+        asked
+            .before
             .iter()
             .position(|b| b.agent_id == i.agent_id)
             .unwrap_or(usize::MAX)
@@ -3224,23 +3285,31 @@ fn issuer_views(
         .iter()
         .map(|i| {
             let listed = agents.iter().find(|a| a.id == i.agent_id);
-            let url = listed
-                .and_then(|a| a.grant.as_ref())
-                .and_then(|g| g.sandbox.as_ref())
-                .and_then(|s| s.proxy.as_ref())
-                .filter(|p| p.agent_id == proxy_id)
-                .map(|p| p.url.clone());
             ProxyIssuerView {
                 agent_id: i.agent_id,
                 name: listed.map(|a| a.name.clone()),
                 status: listed.map(|a| a.status),
+                paused: listed.is_some_and(|a| a.paused.is_some()),
                 profiles: i.profiles.clone(),
                 max_ttl_secs: i.max_ttl_secs,
                 max_live: i.max_live,
-                url,
+                url: listed.and_then(|a| issuer_url(a, proxy_id)),
             }
         })
         .collect()
+}
+
+/// Where the issuer's own verified grant tells it a sandbox reaches
+/// `proxy_id`: none when this device cannot read that grant, or it names
+/// no proxy (`klav proxy use` re-signs it so) or another one.
+fn issuer_url(issuer: &crate::agents::AgentView, proxy_id: AgentId) -> Option<String> {
+    issuer
+        .grant
+        .as_ref()
+        .and_then(|g| g.sandbox.as_ref())
+        .and_then(|s| s.proxy.as_ref())
+        .filter(|p| p.agent_id == proxy_id)
+        .map(|p| p.url.clone())
 }
 
 fn credential_view(
@@ -3334,8 +3403,13 @@ mod tests {
         }
     }
 
+    /// The proxy of the `grant_to_issuers` tests.
+    const PROXY: AgentId = AgentId::from_bytes([9; 16]);
+
+    /// An agent as the server lists it, its own grant telling its
+    /// sandboxes where `PROXY` is.
     fn listed(id: AgentId, name: &str, status: AgentStatus) -> crate::agents::AgentView {
-        serde_json::from_value(serde_json::json!({
+        let mut agent: crate::agents::AgentView = serde_json::from_value(serde_json::json!({
             "id": id,
             "name": name,
             "status": status,
@@ -3343,7 +3417,25 @@ mod tests {
             "created_at": 0,
             "expires_at": 0,
         }))
-        .expect("agent view")
+        .expect("agent view");
+        agent.grant = Some(crate::agents::GrantView {
+            version: 1,
+            issued_at: 0,
+            projects: Vec::new(),
+            items: Vec::new(),
+            profiles: Vec::new(),
+            policy: Policy::default(),
+            v: 3,
+            issuers: Vec::new(),
+            sandbox: Some(klav_proto::agent::IssuerGrant {
+                proxy: Some(klav_proto::agent::SandboxProxy {
+                    agent_id: PROXY,
+                    public_identity: Blob::new(vec![6; 66]),
+                    url: "tls://proxy.example:9443".into(),
+                }),
+            }),
+        });
+        agent
     }
 
     fn signed_issuer(id: AgentId, profiles: &[&str]) -> klav_proto::agent::SandboxIssuer {
@@ -3357,9 +3449,31 @@ mod tests {
         }
     }
 
+    /// `add_profile_to_issuers` for `PROXY`, with what it warns.
+    fn give(
+        request: &mut ItemGrantRequest,
+        before: &[klav_proto::agent::SandboxIssuer],
+        wanted: &[AgentId],
+        agents: &[crate::agents::AgentView],
+        revoked: &[AgentId],
+        losses: &mut [IssuerLoss],
+    ) -> (ClientResult<Vec<AgentId>>, Vec<String>) {
+        let mut warnings = Vec::new();
+        let asked = IssuersAsked {
+            wanted,
+            proxy: PROXY,
+            before,
+            agents,
+            revoked,
+        };
+        let adding = add_profile_to_issuers(request, &asked, "zenith", losses, &mut warnings);
+        (adding, warnings)
+    }
+
     /// `grant_to_issuers` (ADR 0036 §4): each issuer gains the profile in
     /// the request the grant signs, keeping its identity, limits and
-    /// opt-in; one that has it keeps it once; nobody else changes.
+    /// opt-in; one that has it keeps it once; nobody else changes, and
+    /// nothing is said about an active issuer its sandboxes can reach.
     #[test]
     fn grant_to_issuers_adds_the_profile_and_keeps_every_limit() {
         let t3 = AgentId::generate();
@@ -3381,16 +3495,16 @@ mod tests {
         };
         let mut losses = Vec::new();
         // Asked twice, and `ci` already has it: added once, to `t3` only.
-        let adding = add_profile_to_issuers(
+        let (adding, warnings) = give(
             &mut request,
             &before,
             &[t3, ci, t3],
-            "zenith",
             &agents,
+            &[],
             &mut losses,
-        )
-        .expect("added");
-        assert_eq!(adding, [t3]);
+        );
+        assert_eq!(adding.expect("added"), [t3]);
+        assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(request.issuers[0].profiles, ["northflank", "zenith"]);
         assert_eq!(request.issuers[1].profiles, ["maple", "zenith"]);
         assert_eq!(request.issuers[2], before[2], "not asked: unchanged");
@@ -3406,9 +3520,9 @@ mod tests {
             issuers: before.clone(),
             ..ItemGrantRequest::default()
         };
-        let none = add_profile_to_issuers(&mut same, &before, &[], "zenith", &agents, &mut losses)
-            .expect("nothing asked");
-        assert!(none.is_empty());
+        let (none, warnings) = give(&mut same, &before, &[], &agents, &[], &mut losses);
+        assert!(none.expect("nothing asked").is_empty());
+        assert!(warnings.is_empty());
         assert_eq!(same.issuers, before);
     }
 
@@ -3440,15 +3554,15 @@ mod tests {
                 issuers: before.clone(),
                 ..ItemGrantRequest::default()
             };
-            let err = add_profile_to_issuers(
+            let (err, _) = give(
                 &mut request,
                 &before,
                 &[t3, wanted],
-                "zenith",
                 &agents,
+                &[],
                 &mut Vec::new(),
-            )
-            .expect_err("refused");
+            );
+            let err = err.expect_err("refused");
             let text = err.to_string();
             assert!(matches!(err, ClientError::Invalid(_)), "{text}");
             assert!(text.contains(needle), "{needle:?} in {text}");
@@ -3461,6 +3575,178 @@ mod tests {
         refused(pending, "\"half-done\" is pending");
         refused(revoked, "\"gone\" is revoked");
         refused(full, "already has 6 profiles");
+    }
+
+    /// An issuer revoked from this device (`revocations.bin`) never gets
+    /// the profile, even while the server still lists it as active and the
+    /// proxy's grant still names it; the request is left as it was.
+    #[test]
+    fn grant_to_issuers_refuses_an_issuer_revoked_from_this_device() {
+        let t3 = AgentId::generate();
+        let ci = AgentId::generate();
+        let before = vec![
+            signed_issuer(t3, &["northflank"]),
+            signed_issuer(ci, &["maple"]),
+        ];
+        let agents = [
+            listed(t3, "t3-code", AgentStatus::Active),
+            listed(ci, "ci", AgentStatus::Active),
+        ];
+        let mut request = ItemGrantRequest {
+            issuers: before.clone(),
+            ..ItemGrantRequest::default()
+        };
+        let (err, _) = give(
+            &mut request,
+            &before,
+            &[ci],
+            &agents,
+            &[ci],
+            &mut Vec::new(),
+        );
+        let err = err.expect_err("revoked here");
+        let text = err.to_string();
+        assert!(matches!(err, ClientError::Security(_)), "{text}");
+        assert!(
+            text.contains("\"ci\" was revoked from this device"),
+            "{text}"
+        );
+        assert_eq!(request.issuers, before, "nothing given");
+    }
+
+    /// At most `MAX_GRANT_TO_ISSUERS` issuers gain the profile in one
+    /// grant, so `klavd`'s dialog names every one; repeats count once.
+    #[test]
+    fn grant_to_issuers_gives_the_profile_to_four_at_most() {
+        let ids: Vec<AgentId> = (0..=MAX_GRANT_TO_ISSUERS)
+            .map(|_| AgentId::generate())
+            .collect();
+        let before: Vec<_> = ids.iter().map(|id| signed_issuer(*id, &["nf"])).collect();
+        let agents: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| listed(*id, &format!("issuer-{n}"), AgentStatus::Active))
+            .collect();
+        let mut request = ItemGrantRequest {
+            issuers: before.clone(),
+            ..ItemGrantRequest::default()
+        };
+        let (err, _) = give(&mut request, &before, &ids, &agents, &[], &mut Vec::new());
+        let err = err.expect_err("five");
+        let text = err.to_string();
+        assert!(matches!(err, ClientError::Invalid(_)), "{text}");
+        assert!(text.contains("at most 4 sandbox issuers"), "{text}");
+        assert_eq!(request.issuers, before, "nothing given");
+        // Four, the first one asked twice: all four gain it.
+        let mut four = ids[..MAX_GRANT_TO_ISSUERS].to_vec();
+        four.push(ids[0]);
+        let (adding, _) = give(&mut request, &before, &four, &agents, &[], &mut Vec::new());
+        assert_eq!(adding.expect("four"), ids[..MAX_GRANT_TO_ISSUERS]);
+    }
+
+    /// An issuer that is paused, or whose own grant names no address for
+    /// this proxy (`klav proxy use` re-signed it with `proxy: null`, or it
+    /// names another proxy), still gains the profile, with a warning that
+    /// its sandboxes can't use it yet.
+    #[test]
+    fn grant_to_issuers_warns_about_a_paused_or_unaddressed_issuer() {
+        let paused = AgentId::generate();
+        let cleared = AgentId::generate();
+        let elsewhere = AgentId::generate();
+        let before = vec![
+            signed_issuer(paused, &["nf"]),
+            signed_issuer(cleared, &["nf"]),
+            signed_issuer(elsewhere, &["nf"]),
+        ];
+        let mut asleep = listed(paused, "asleep", AgentStatus::Active);
+        asleep.paused = Some(klav_proto::agent::AgentPaused {
+            scope: klav_proto::agent::PauseScope::Agent,
+            since: 0,
+            until: None,
+        });
+        let mut no_proxy = listed(cleared, "no-proxy", AgentStatus::Active);
+        if let Some(sandbox) = no_proxy.grant.as_mut().and_then(|g| g.sandbox.as_mut()) {
+            sandbox.proxy = None;
+        }
+        let mut other_proxy = listed(elsewhere, "other-proxy", AgentStatus::Active);
+        if let Some(proxy) = other_proxy
+            .grant
+            .as_mut()
+            .and_then(|g| g.sandbox.as_mut())
+            .and_then(|s| s.proxy.as_mut())
+        {
+            proxy.agent_id = AgentId::generate();
+        }
+        let agents = [asleep, no_proxy, other_proxy];
+        let mut request = ItemGrantRequest {
+            issuers: before.clone(),
+            ..ItemGrantRequest::default()
+        };
+        let (adding, warnings) = give(
+            &mut request,
+            &before,
+            &[paused, cleared, elsewhere],
+            &agents,
+            &[],
+            &mut Vec::new(),
+        );
+        assert_eq!(adding.expect("given"), [paused, cleared, elsewhere]);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("the sandbox issuer \"asleep\" is paused"),
+            "{warnings:?}"
+        );
+        for (warning, name) in warnings[1..].iter().zip(["no-proxy", "other-proxy"]) {
+            assert!(
+                warning.starts_with(&format!(
+                    "the sandbox issuer {name:?} has no address for this proxy"
+                )),
+                "{warning}"
+            );
+        }
+        // Asked again, with the profile now theirs: nothing changes or warns.
+        let (again, warnings) = give(
+            &mut request,
+            &before,
+            &[paused, cleared],
+            &agents,
+            &[],
+            &mut Vec::new(),
+        );
+        assert!(again.expect("kept").is_empty());
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// `klav proxy status` and the apps: each issuer says whether a pause
+    /// is in effect on it, and where its own grant reaches this proxy.
+    #[test]
+    fn issuer_views_say_paused_and_the_address() {
+        let t3 = AgentId::generate();
+        let ci = AgentId::generate();
+        let mut asleep = listed(ci, "ci", AgentStatus::Active);
+        asleep.paused = Some(klav_proto::agent::AgentPaused {
+            scope: klav_proto::agent::PauseScope::All,
+            since: 0,
+            until: None,
+        });
+        let agents = [listed(t3, "t3-code", AgentStatus::Active), asleep];
+        let views = issuer_views(
+            PROXY,
+            &[signed_issuer(t3, &["nf"]), signed_issuer(ci, &["nf"])],
+            &agents,
+        );
+        assert!(!views[0].paused);
+        assert!(views[1].paused);
+        assert_eq!(views[0].url.as_deref(), Some("tls://proxy.example:9443"));
+        // Another proxy's issuer has no address for this one.
+        let other = issuer_views(AgentId::generate(), &[signed_issuer(t3, &["nf"])], &agents);
+        assert_eq!(other[0].url, None);
+        // Absent from an older `klavd`: not paused.
+        let mut bytes = serde_json::to_value(&views[0]).unwrap();
+        assert!(bytes.get("paused").is_none());
+        bytes["paused"] = serde_json::json!(true);
+        let back: ProxyIssuerView = serde_json::from_value(bytes).unwrap();
+        assert!(back.paused);
     }
 
     /// An issuer whose only profile this grant renames would stop being
@@ -3478,7 +3764,7 @@ mod tests {
         let mut request = ItemGrantRequest {
             profiles: vec![
                 ProxyProfile {
-                    name: "northflank".into(),
+                    name: "zenith".into(),
                     ..credential_profile(ItemId::generate(), &spec()).unwrap().0
                 },
                 ProxyProfile {
@@ -3491,16 +3777,8 @@ mod tests {
         let mut losses = keep_issuers(&mut request, before.clone());
         assert_eq!(losses, [(t3, vec!["nf".to_owned()], true)]);
         assert_eq!(request.issuers.len(), 1, "t3 dropped");
-        let adding = add_profile_to_issuers(
-            &mut request,
-            &before,
-            &[t3],
-            "northflank",
-            &agents,
-            &mut losses,
-        )
-        .expect("added");
-        assert_eq!(adding, [t3]);
+        let (adding, _) = give(&mut request, &before, &[t3], &agents, &[], &mut losses);
+        assert_eq!(adding.expect("added"), [t3]);
         assert_eq!(losses, [(t3, vec!["nf".to_owned()], false)]);
         assert_eq!(
             request
@@ -3511,7 +3789,7 @@ mod tests {
             [t3, ci],
             "back in its place"
         );
-        assert_eq!(request.issuers[0].profiles, ["northflank"]);
+        assert_eq!(request.issuers[0].profiles, ["zenith"]);
         assert_eq!(request.issuers[0].max_live, 7);
         assert!(request.issuers[0].secret_requests);
     }

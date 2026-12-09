@@ -1837,26 +1837,22 @@ fn issuers_keeping(lang: Lang, n: usize) -> String {
 }
 
 /// `sandbox issuer “t3-code” gets it too`, for at least one name: the
-/// issuers the person chose to give the profile in this same grant, by
-/// name (two at most, then how many more; the sheet before named all).
+/// issuers the person chose to give the profile in this same grant, each
+/// one by name, never "and N more" (the sheet that asked is not trusted to
+/// have shown them). `klav-client` caps them at
+/// [`klav_client::proxy_admin::MAX_GRANT_TO_ISSUERS`], so the dialog stays
+/// readable.
 fn issuers_adding(lang: Lang, names: &[String]) -> String {
     // Quoted after `clean`, which would turn the quotes into `'`.
-    let shown: Vec<String> = names
-        .iter()
-        .take(MAX_PLACES)
-        .map(|n| name(n, lang))
-        .collect();
+    let mut quoted: Vec<String> = names.iter().map(|n| name(n, lang)).collect();
     let and = match lang {
         Lang::En => "and",
         Lang::Es => "y",
     };
-    let who = match (shown.as_slice(), names.len().saturating_sub(MAX_PLACES)) {
-        ([one], 0) => one.clone(),
-        ([a, b], 0) => format!("{a} {and} {b}"),
-        (shown, more) => match lang {
-            Lang::En => format!("{} {and} {more} more", shown.join(", ")),
-            Lang::Es => format!("{} {and} {more} más", shown.join(", ")),
-        },
+    let who = match quoted.pop() {
+        Some(last) if quoted.is_empty() => last,
+        Some(last) => format!("{} {and} {last}", quoted.join(", ")),
+        None => String::new(),
     };
     match (lang, names.len()) {
         (Lang::En, 1) => format!("sandbox issuer {who} gets it too"),
@@ -3522,9 +3518,23 @@ mod tests {
         );
     }
 
-    /// `grant_to_issuers`: the dialog names the issuers that gain the
-    /// profile in the same grant, in both languages, two at most and how
-    /// many more; a Postgres grant names them too.
+    /// The longest issuers part: as many issuers as one grant gives a
+    /// profile to, each with the longest name shown, in both languages.
+    #[test]
+    fn the_longest_issuers_part() {
+        let names = vec!["n".repeat(MAX_NAME + 20); klav_client::proxy_admin::MAX_GRANT_TO_ISSUERS];
+        assert_eq!(
+            (
+                issuers_adding(Lang::En, &names).chars().count(),
+                issuers_adding(Lang::Es, &names).chars().count()
+            ),
+            (204, 220)
+        );
+    }
+
+    /// `grant_to_issuers`: the dialog names every issuer that gains the
+    /// profile in the same grant, in both languages, never "and N more";
+    /// a Postgres grant names them too.
     #[test]
     fn a_grant_names_the_issuers_that_gain_the_profile() {
         fn grant<'a>(
@@ -3572,13 +3582,14 @@ mod tests {
             es.ends_with("; el emisor de sandboxes «sandbox-issuer» también lo recibe"),
             "{es}"
         );
-        // Two at most, cleaned like every name from outside.
+        // Two, cleaned like every name from outside.
         let two = ["t3-code".to_owned(), "ci\u{202e}-runner".to_owned()];
         let en = grant(&two, &get, &paths, None).reason(Lang::En, None);
         assert!(
             en.ends_with("sandbox issuers “t3-code” and “ci-runner” get it too"),
             "{en}"
         );
+        // Three and four: each one named, none hidden behind "and N more".
         let three = [
             "t3-code".to_owned(),
             "ci \"runner\"".to_owned(),
@@ -3586,15 +3597,39 @@ mod tests {
         ];
         let en = grant(&three, &get, &paths, None).reason(Lang::En, None);
         assert!(
-            en.ends_with("sandbox issuers “t3-code”, “ci 'runner'” and 1 more get it too"),
+            en.ends_with("sandbox issuers “t3-code”, “ci 'runner'” and “mini-pc” get it too"),
             "{en}"
         );
         let es = grant(&three, &get, &paths, None).reason(Lang::Es, None);
         assert!(
             es.ends_with(
-                "los emisores de sandboxes «t3-code», «ci 'runner'» y 1 más también lo reciben"
+                "los emisores de sandboxes «t3-code», «ci 'runner'» y «mini-pc» también lo reciben"
             ),
             "{es}"
+        );
+        let four = [
+            "t3-code".to_owned(),
+            "ci".to_owned(),
+            "mini-pc".to_owned(),
+            "northflank-runner".to_owned(),
+        ];
+        assert_eq!(four.len(), klav_client::proxy_admin::MAX_GRANT_TO_ISSUERS);
+        for lang in [Lang::En, Lang::Es] {
+            let text = grant(&four, &get, &paths, None).reason(lang, None);
+            for name in &four {
+                assert!(text.contains(&lang.quote(name)), "{name} in {text}");
+            }
+            assert!(
+                !text.contains(" more ") && !text.contains(" más "),
+                "{text}"
+            );
+        }
+        let en = grant(&four, &get, &paths, None).reason(Lang::En, None);
+        assert!(
+            en.ends_with(
+                "sandbox issuers “t3-code”, “ci”, “mini-pc” and “northflank-runner” get it too"
+            ),
+            "{en}"
         );
         // None asked: the dialog is the one it was.
         let none = grant(&[], &get, &paths, None).reason(Lang::En, None);

@@ -273,15 +273,17 @@ final class ShareCredentialTests: XCTestCase {
 
     // MARK: Sandbox issuers (ADR 0036 §4)
 
-    private func issuerRow(profiles: [String], active: Bool = true,
+    private func issuerRow(profiles: [String], active: Bool = true, paused: Bool = false,
+                           url: String = "tls://proxy.example:9443",
                            agentId: String = "a41c9e07-58b2-4d36-9e1f-0c7b3a5d2e84",
                            name: String = "t3code") -> ProxyIssuerRowInfo {
-        ProxyIssuerRowInfo(agentId: agentId, name: name, profiles: profiles, url: "tls://proxy.example:9443",
-                           maxTtlSecs: 28_800, maxLive: 3, active: active)
+        ProxyIssuerRowInfo(agentId: agentId, name: name, profiles: profiles, url: url,
+                           maxTtlSecs: 28_800, maxLive: 3, active: active, paused: paused)
     }
 
     /// A new profile: every issuer that can take it starts checked; one
-    /// that has it, is at its 6 or is pending can't be checked.
+    /// that has it, is at its 6, has no proxy address or is pending can't
+    /// be checked; a paused one can, but starts unchecked.
     func testANewProfileChecksEveryIssuerThatCanTakeIt() {
         let room = issuerRow(profiles: ["northflank"])
         XCTAssertEqual(SandboxIssuerChoice.of(room, profile: "maple", replacing: nil), .available)
@@ -295,7 +297,23 @@ final class ShareCredentialTests: XCTestCase {
         let pending = issuerRow(profiles: ["northflank"], active: false)
         XCTAssertEqual(SandboxIssuerChoice.of(pending, profile: "maple", replacing: nil), .unavailable)
         XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(pending, profile: "maple", replacing: nil))
+        // `klav proxy use` left its own grant with no address for this proxy.
+        let unaddressed = issuerRow(profiles: ["northflank"], url: " ")
+        XCTAssertEqual(SandboxIssuerChoice.of(unaddressed, profile: "maple", replacing: nil), .noAddress)
+        XCTAssertFalse(SandboxIssuerChoice.of(unaddressed, profile: "maple", replacing: nil).canChoose)
+        XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(unaddressed, profile: "maple", replacing: nil))
+        XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(unaddressed, profile: "nf", replacing: "northflank"),
+                       "not even when it has the profile a new name replaces")
+        let paused = issuerRow(profiles: ["northflank"], paused: true)
+        XCTAssertEqual(SandboxIssuerChoice.of(paused, profile: "maple", replacing: nil), .paused)
+        XCTAssertTrue(SandboxIssuerChoice.of(paused, profile: "maple", replacing: nil).canChoose)
+        XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(paused, profile: "maple", replacing: nil))
+        XCTAssertFalse(SandboxIssuerChoice.checkedByDefault(paused, profile: "maple", replacing: "northflank"),
+                       "not even when it has the profile a new name replaces")
         XCTAssertNil(SandboxIssuerWords.note(.available))
+        XCTAssertEqual(SandboxIssuerWords.note(.paused), "Paused. Its sandboxes can use it once you resume it.")
+        XCTAssertEqual(SandboxIssuerWords.note(.noAddress),
+                       "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.")
         XCTAssertEqual(SandboxIssuerWords.note(.alreadyAllowed), "Already allowed")
         XCTAssertEqual(SandboxIssuerWords.note(.atLimit), "At the 6-profile limit")
         XCTAssertEqual(SandboxIssuerWords.note(.unavailable), "Finish its setup from the agent’s page first.")
@@ -316,25 +334,76 @@ final class ShareCredentialTests: XCTestCase {
     }
 
     /// What the share sends: the checked issuers that gain the profile,
-    /// the person's choice over the default; one that has it or is pending
-    /// can't be toggled.
+    /// the person's choice over the default; one that has it, is pending or
+    /// has no proxy address can't be toggled, and a paused one only when
+    /// the person checks it.
     func testTheShareSendsOnlyTheCheckedIssuersThatGainIt() {
         let t3 = issuerRow(profiles: ["northflank"], agentId: "a1", name: "t3code")
         let ci = issuerRow(profiles: ["northflank"], agentId: "a2", name: "ci")
         let has = issuerRow(profiles: ["maple"], agentId: "a3", name: "mini-pc")
         let pending = issuerRow(profiles: ["northflank"], active: false, agentId: "a4", name: "half-done")
-        let rows = [t3, ci, has, pending]
+        let unaddressed = issuerRow(profiles: ["northflank"], url: "", agentId: "a5", name: "moved")
+        let paused = issuerRow(profiles: ["northflank"], paused: true, agentId: "a6", name: "asleep")
+        let rows = [t3, ci, has, pending, unaddressed, paused]
         var picks = SandboxIssuerPicks()
         XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a1", "a2"])
-        picks.toggle(ci, profile: "maple", replacing: nil)
-        picks.toggle(has, profile: "maple", replacing: nil)
-        picks.toggle(pending, profile: "maple", replacing: nil)
-        XCTAssertFalse(picks.isOn(ci, profile: "maple", replacing: nil))
-        XCTAssertTrue(picks.isOn(has, profile: "maple", replacing: nil), "it keeps it")
-        XCTAssertFalse(picks.isOn(pending, profile: "maple", replacing: nil))
+        picks.toggle(ci, in: rows, profile: "maple", replacing: nil)
+        picks.toggle(has, in: rows, profile: "maple", replacing: nil)
+        picks.toggle(pending, in: rows, profile: "maple", replacing: nil)
+        picks.toggle(unaddressed, in: rows, profile: "maple", replacing: nil)
+        XCTAssertFalse(picks.isOn(ci, in: rows, profile: "maple", replacing: nil))
+        XCTAssertTrue(picks.isOn(has, in: rows, profile: "maple", replacing: nil), "it keeps it")
+        XCTAssertFalse(picks.isOn(pending, in: rows, profile: "maple", replacing: nil))
+        XCTAssertFalse(picks.isOn(unaddressed, in: rows, profile: "maple", replacing: nil))
+        XCTAssertFalse(picks.canToggle(unaddressed, in: rows, profile: "maple", replacing: nil))
+        XCTAssertFalse(picks.isOn(paused, in: rows, profile: "maple", replacing: nil))
         XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a1"])
-        picks.toggle(ci, profile: "maple", replacing: nil)
-        XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a1", "a2"])
+        picks.toggle(ci, in: rows, profile: "maple", replacing: nil)
+        picks.toggle(paused, in: rows, profile: "maple", replacing: nil)
+        XCTAssertTrue(picks.isOn(paused, in: rows, profile: "maple", replacing: nil))
+        XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a1", "a2", "a6"])
+    }
+
+    /// klavd's Touch ID names each issuer that gains the profile, so one
+    /// share reaches 4 at most: the first 4 start checked, a fifth can't be
+    /// checked until one of them is unchecked, and the sheet says why.
+    func testOneShareGivesTheProfileToFourIssuersAtMost() {
+        let rows = (1...5).map { issuerRow(profiles: ["northflank"], agentId: "a\($0)", name: "issuer-\($0)") }
+        var picks = SandboxIssuerPicks()
+        XCTAssertEqual(SandboxIssuerPicks.limit, 4)
+        XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a1", "a2", "a3", "a4"])
+        XCTAssertFalse(picks.isOn(rows[4], in: rows, profile: "maple", replacing: nil))
+        XCTAssertFalse(picks.canToggle(rows[4], in: rows, profile: "maple", replacing: nil))
+        picks.toggle(rows[4], in: rows, profile: "maple", replacing: nil)
+        XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a1", "a2", "a3", "a4"],
+                       "a fifth is refused")
+        picks.toggle(rows[0], in: rows, profile: "maple", replacing: nil)
+        XCTAssertTrue(picks.canToggle(rows[4], in: rows, profile: "maple", replacing: nil))
+        picks.toggle(rows[4], in: rows, profile: "maple", replacing: nil)
+        XCTAssertEqual(picks.grantToIssuers(rows, profile: "maple", replacing: nil), ["a2", "a3", "a4", "a5"])
+        XCTAssertFalse(picks.canToggle(rows[0], in: rows, profile: "maple", replacing: nil))
+        XCTAssertEqual(SandboxIssuerWords.atShareLimit, "Up to 4 issuers get it at once. Uncheck one to choose this one.")
+    }
+
+    /// As klavd: a fifth issuer in one grant is refused before anything is
+    /// signed, and a paused or unaddressed one gets a warning.
+    func testTheSampleRefusesAFifthIssuerAndWarnsAboutPausedOnes() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let row = try XCTUnwrap(engine.sampleIssuers.first)
+        var spec = try XCTUnwrap(proxyPresets().first { $0.name == "maple" }).spec
+        engine.sampleIssuers = (1...5).map {
+            issuerRow(profiles: ["northflank"], agentId: "a\($0)", name: "issuer-\($0)")
+        }
+        spec.grantToIssuers = engine.sampleIssuers.map(\.agentId)
+        XCTAssertThrowsError(try engine.proxyGrantPreview(itemId: stripe, spec: spec)) { error in
+            guard case KlavError.Invalid = error else { return XCTFail("\(error)") }
+        }
+        engine.sampleIssuers = [issuerRow(profiles: row.profiles, paused: true, agentId: row.agentId, name: "t3code")]
+        spec.grantToIssuers = [row.agentId]
+        let preview = try engine.proxyGrantPreview(itemId: stripe, spec: spec)
+        XCTAssertEqual(preview.issuersAdding, ["t3code"])
+        XCTAssertTrue(preview.warnings.contains { $0.hasPrefix("the sandbox issuer \"t3code\" is paused") },
+                      "\(preview.warnings)")
     }
 
     /// One grant and one presence: the profile and the issuer's new profile

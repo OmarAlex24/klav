@@ -1677,6 +1677,7 @@ mod tests {
             agent_id: AgentId::from_bytes([2; 16]),
             name: name.map(str::to_owned),
             status,
+            paused: false,
             profiles: vec!["railway".into(), "northflank".into()],
             max_ttl_secs: 8 * 3600,
             max_live: 2,

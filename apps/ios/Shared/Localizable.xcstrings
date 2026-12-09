@@ -9828,6 +9828,17 @@
         }
       }
     },
+    "Its sandboxes can’t reach this proxy yet: set its proxy address from the agent’s page first.": {
+      "comment": "Allow for sandbox issuers: an issuer whose own grant names no address for the proxy, which the share can't give the profile to",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sus sandboxes aún no pueden llegar a este proxy: primero indica la dirección del proxy desde la página del agente."
+          }
+        }
+      }
+    },
     "Its secrets can’t be read or used anymore, and Klav deletes it for good soon. Until then, you can extend it or make it permanent.": {
       "comment": "An expired temporary credential, before its purge (ADR 0056)",
       "localizations": {
@@ -15231,6 +15242,17 @@
         }
       }
     },
+    "Paused. Its sandboxes can use it once you resume it.": {
+      "comment": "Allow for sandbox issuers: a paused issuer, which the share can give the profile to but doesn't check by default",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa. Sus sandboxes podrán usarlo cuando lo reanudes."
+          }
+        }
+      }
+    },
     "Paused: the proxy confirms it when agents resume.": {
       "localizations": {
         "es": {
@@ -17219,16 +17241,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Emisor de sandboxes"
-          }
-        }
-      }
-    },
-    "Sandbox issuers": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Emisores de sandboxes"
           }
         }
       }
@@ -22383,6 +22395,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hasta %lld a la vez, cada uno por %@ como máximo"
+          }
+        }
+      }
+    },
+    "Up to 4 issuers get it at once. Uncheck one to choose this one.": {
+      "comment": "Allow for sandbox issuers: under an issuer the person can't check because 4 others already are",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo reciben como mucho 4 emisores a la vez. Desmarca uno para elegir este."
           }
         }
       }

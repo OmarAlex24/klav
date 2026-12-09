@@ -167,9 +167,15 @@ pub struct ProxyIssuerRowInfo {
     pub max_live: u32,
     /// The server lists it as active: a share can give it a profile in the
     /// same grant (`grant_to_issuers`). Pending (a change that stopped
-    /// halfway), or no longer listed, it can't until that is fixed.
-    #[uniffi(default = true)]
+    /// halfway), or no longer listed, it can't until that is fixed. False
+    /// unless said: a row that doesn't say is never offered.
+    #[uniffi(default = false)]
     pub active: bool,
+    /// A pause is in effect on it, its own or the account-wide one (ADR
+    /// 0033 §7): its sandboxes can't start until it is resumed, so a share
+    /// doesn't check it by default.
+    #[uniffi(default = false)]
+    pub paused: bool,
 }
 
 pub(crate) fn row_info(view: &ProxyIssuerView) -> ProxyIssuerRowInfo {
@@ -185,6 +191,7 @@ pub(crate) fn row_info(view: &ProxyIssuerView) -> ProxyIssuerRowInfo {
         max_ttl_secs: view.max_ttl_secs,
         max_live: view.max_live,
         active: view.status == Some(klav_proto::agent::AgentStatus::Active),
+        paused: view.paused,
     }
 }
 
@@ -346,6 +353,7 @@ mod tests {
             agent_id: AgentId::generate(),
             name: Some("t3code".into()),
             status: Some(AgentStatus::Active),
+            paused: false,
             profiles: vec!["northflank".into(), "maple".into()],
             max_ttl_secs: 8 * 3_600,
             max_live: 3,
@@ -372,6 +380,17 @@ mod tests {
             view.status = status;
             assert!(!row_info(&view).active, "{status:?}");
         }
+    }
+
+    /// A paused issuer says so, for the share not to check it by default.
+    #[test]
+    fn a_row_says_whether_its_issuer_is_paused() {
+        let mut view = issuer_row(None);
+        assert!(!row_info(&view).paused);
+        view.paused = true;
+        let row = row_info(&view);
+        assert!(row.paused);
+        assert!(row.active, "paused is still active");
     }
 
     #[test]

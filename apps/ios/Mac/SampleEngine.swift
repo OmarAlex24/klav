@@ -108,7 +108,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// them.
     var sampleIssuers: [ProxyIssuerRowInfo] = UserDefaults.standard.string(forKey: "KlavSampleIssuers") == "none" ? [] : [
         ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
-                           url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3)
+                           url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3, active: true)
     ]
     /// Every issuer add/remove asked, in order.
     private(set) var issuerAddCalls: [String] = []
@@ -3184,17 +3184,30 @@ extension SampleEngine {
         if host.hasSuffix("northflank.com") {
             warnings.append("\(host) belongs to Northflank, which also hosts apps: if klav-proxy runs on Northflank, this token could reach the proxy's own service and its key (ADR 0036 §11). Run the proxy elsewhere, or use a token that cannot reach the proxy's project")
         }
-        // As klav-client: only an active issuer of the proxy's grant gets
-        // the profile in the same grant, and one that has it keeps it once.
+        // As klav-client: at most 4 issuers, each an active issuer of the
+        // proxy's grant, get the profile in the same grant; one that has it
+        // keeps it once, and a paused or unaddressed one gets a warning.
+        var asked: [String] = []
+        for id in spec.grantToIssuers where !asked.contains(id) { asked.append(id) }
+        guard asked.count <= SandboxIssuerPicks.limit else {
+            throw KlavError.Invalid(message: "one grant gives its profile to at most 4 sandbox issuers, so the confirmation can name each: give \(spec.profile) to the rest with `klav proxy issuer add`")
+        }
         var adding: [String] = []
-        for id in spec.grantToIssuers where !adding.contains(id) {
+        for id in asked {
             guard let issuer = proxy.issuers.first(where: { $0.agentId == id }) else {
                 throw KlavError.Invalid(message: "agent \(id) is not a sandbox issuer of the proxy, so it can't get the profile \(spec.profile) here: make it one with `klav proxy issuer add` first")
             }
             guard issuer.active else {
                 throw KlavError.Invalid(message: "the sandbox issuer \"\(issuer.name)\" is pending: finish making it an issuer with `klav proxy issuer add`, comparing its words, then give it the profile \(spec.profile)")
             }
-            if !issuer.profiles.contains(spec.profile) { adding.append(id) }
+            guard !issuer.profiles.contains(spec.profile) else { continue }
+            adding.append(id)
+            if issuer.paused {
+                warnings.append("the sandbox issuer \"\(issuer.name)\" is paused: it gets the profile \(spec.profile) with this grant, and its sandboxes can use it once you resume it")
+            }
+            if issuer.url.isEmpty {
+                warnings.append("the sandbox issuer \"\(issuer.name)\" has no address for this proxy in its own grant (`klav proxy use` clears it, or this device can't read that grant): it gets the profile \(spec.profile), but its sandboxes can't reach the proxy until `klav proxy issuer add --url` gives it one")
+            }
         }
         let issuersAdding = proxy.issuers.filter { adding.contains($0.agentId) }.map(\.name)
         let issuersKeeping = proxy.issuers.filter { $0.profiles.contains(spec.profile) }.map(\.name)
@@ -3331,7 +3344,7 @@ extension SampleEngine {
             guard let row = listed ?? candidate.flatMap({ item -> ProxyIssuerRowInfo? in
                 guard !item.credentialProxy, grants[item.id]?.readOnly != .proxy else { return nil }
                 return ProxyIssuerRowInfo(agentId: item.id, name: item.name, profiles: [], url: "",
-                                          maxTtlSecs: 8 * 3_600, maxLive: 3)
+                                          maxTtlSecs: 8 * 3_600, maxLive: 3, active: true)
             }) else {
                 throw KlavError.Invalid(message: "agent \(agent) cannot be an issuer")
             }
@@ -3379,7 +3392,7 @@ extension SampleEngine {
             let row = ProxyIssuerRowInfo(agentId: preview.issuerId, name: preview.issuer,
                                          profiles: spec.profiles, url: spec.url,
                                          maxTtlSecs: spec.maxTtlSecs ?? 28_800,
-                                         maxLive: spec.maxLive ?? 3)
+                                         maxLive: spec.maxLive ?? 3, active: true)
             if let index = sampleIssuers.firstIndex(where: { $0.agentId == preview.issuerId }) {
                 sampleIssuers[index] = row
             } else {
