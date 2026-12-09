@@ -50,8 +50,8 @@ pub(crate) const TUNNEL_HOST: &str = "metadata.test";
 const IMDS_HOST: &str = "imds.test";
 const SECOND: Duration = Duration::from_secs(1);
 
-type Io = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
-type Ws = WebSocketStream<Io>;
+pub(crate) type Io = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+pub(crate) type Ws = WebSocketStream<Io>;
 
 /// One request as the fake provider saw it.
 #[derive(Debug, Clone)]
@@ -92,7 +92,7 @@ pub(crate) struct NfFake {
 }
 
 impl Provider {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let cert = CertificateDer::from(include_bytes!("../tests/fixtures/leaf.der").to_vec());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             include_bytes!("../tests/fixtures/leaf.key.der").to_vec(),
@@ -475,7 +475,7 @@ pub(crate) async fn world(setup: Setup) -> World {
     let mut items = vec![loc];
     let mut profiles = vec![ProxyProfile {
         name: "northflank".into(),
-        item_id: loc.item,
+        item_id: Some(loc.item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -492,13 +492,16 @@ pub(crate) async fn world(setup: Setup) -> World {
             max_secs: None,
         }),
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }];
     let mut sandbox_profiles = vec!["northflank"];
     if let Some(pg) = pg_loc {
         items.push(pg);
         profiles.push(ProxyProfile {
             name: "postgres".into(),
-            item_id: pg.item,
+            item_id: Some(pg.item),
             field: None,
             header: String::new(),
             prefix: String::new(),
@@ -520,6 +523,9 @@ pub(crate) async fn world(setup: Setup) -> World {
                 write_item_id: None,
                 allow_cleartext_over_tls: false,
             }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         });
         sandbox_profiles.push("postgres");
     }
@@ -535,6 +541,7 @@ pub(crate) async fn world(setup: Setup) -> World {
                 },
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
+                bridges: Vec::new(),
             },
             &pairing,
         )
@@ -588,10 +595,12 @@ pub(crate) async fn world(setup: Setup) -> World {
                 _ => s,
             }
         },
-        move |routes| match layered {
+        // With the state, as the enclave's engine wires it: a call to a
+        // profile signed to wait long is admitted as a stream.
+        move |routes, _state| match layered {
             #[cfg(feature = "enclave")]
             Some(q) => routes.layer(axum::middleware::from_fn_with_state(
-                q,
+                crate::enclave::quota::Gate::new(q).with_state(Arc::clone(_state)),
                 crate::enclave::quota::enforce,
             )),
             _ => routes,
@@ -632,7 +641,7 @@ pub(crate) async fn world(setup: Setup) -> World {
 
 /// A whole answer on `io`: the status, the lowercased head and the body
 /// (`content-length` or chunked).
-async fn answer<S: AsyncRead + Unpin>(io: &mut S) -> (u16, String, String) {
+pub(crate) async fn answer<S: AsyncRead + Unpin>(io: &mut S) -> (u16, String, String) {
     let read = async {
         let head = read_head(io).await.expect("read").expect("an answer");
         let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
@@ -701,7 +710,7 @@ impl World {
     }
 }
 
-async fn handshake_on(
+pub(crate) async fn handshake_on(
     io: Io,
     host: &str,
     path: &str,
@@ -742,7 +751,7 @@ fn refused(e: WsError) -> (u16, String, String) {
 }
 
 /// The next data or close message, skipping pings and pongs.
-async fn next_data(ws: &mut Ws) -> Option<Message> {
+pub(crate) async fn next_data(ws: &mut Ws) -> Option<Message> {
     tokio::time::timeout(5 * SECOND, async {
         loop {
             match ws.next().await {
@@ -757,7 +766,7 @@ async fn next_data(ws: &mut Ws) -> Option<Message> {
 }
 
 /// The close a tunnel ended with: its code and reason.
-fn close_of(m: Option<Message>) -> (u16, String) {
+pub(crate) fn close_of(m: Option<Message>) -> (u16, String) {
     match m {
         Some(Message::Close(Some(f))) => (u16::from(f.code), f.reason.as_str().to_owned()),
         other => panic!("not a close: {other:?}"),
@@ -1258,6 +1267,78 @@ async fn in_klav_cloud_tunnels_count_egress_and_hold_the_account_cap() {
     );
 }
 
+/// Review of layer 4, A1: Klav Cloud admits a call to a profile signed to
+/// wait long (300 s) as a stream before its provider is called, in mode
+/// (a) and in mode (b) alike (mode (b)'s router sees `/`, so the profile
+/// is the one its `CONNECT` chose), with no `Accept` asking for a stream.
+/// With the account's one stream slot taken, both are refused with `429
+/// klav_rate_limited` and the provider sees neither; with the slot free,
+/// the same calls go through.
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn in_klav_cloud_a_long_profile_is_admitted_before_its_provider_in_both_modes() {
+    let quotas = Arc::new(crate::enclave::quota::Quotas::new(
+        crate::enclave::quota::QuotaLimits {
+            sse_streams: 1,
+            ..crate::enclave::quota::QuotaLimits::default()
+        },
+    ));
+    let w = world(Setup {
+        cloud: Some(Arc::clone(&quotas)),
+        ..Setup::default()
+    })
+    .await;
+    w.state
+        .set_profile_request_timeout("northflank", Some(Duration::from_secs(300)));
+    assert!(w.state.waits_long("northflank"));
+    let mode_a = || async {
+        let mut raw = Raw::with(&w.key, w.addr).await;
+        raw.send(
+            b"GET /northflank/v1/echo HTTP/1.1\r\nhost: 127.0.0.1:8790\r\nauthorization: Bearer klav-placeholder\r\n\r\n",
+        )
+        .await
+        .expect("send");
+        let (status, head, body) = raw.whole(10 * SECOND).await.expect("an answer");
+        (status, format!("{head}{body}"))
+    };
+    let mode_b = || async {
+        let mut io = w.open(&w.api()).await.expect("connect");
+        io.write_all(
+            format!(
+                "GET /v1/echo HTTP/1.1\r\nhost: {}\r\nauthorization: Bearer klav-placeholder\r\n\r\n",
+                w.api()
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("write");
+        let (status, head, body) = answer(&mut io).await;
+        (status, format!("{head}{body}"))
+    };
+
+    // The account's one slot, taken as by a stream open elsewhere.
+    let held = quotas.take_stream().expect("the slot");
+    let before = w.provider.requests().len();
+    for (mode, (status, answer)) in [("a", mode_a().await), ("b", mode_b().await)] {
+        assert_eq!(status, 429, "mode ({mode}): {answer}");
+        assert!(
+            answer.contains("klav-error: klav_rate_limited"),
+            "mode ({mode}): {answer}"
+        );
+    }
+    assert_eq!(w.provider.requests().len(), before, "no provider call");
+    assert_eq!(quotas.open_streams(), 1);
+
+    // The slot free: both reach the provider, and give it back at their
+    // headers (not a stream).
+    drop(held);
+    for (mode, (status, answer)) in [("a", mode_a().await), ("b", mode_b().await)] {
+        assert_eq!(status, 200, "mode ({mode}): {answer}");
+    }
+    assert_eq!(w.provider.requests().len(), before + 2);
+    assert_eq!(quotas.open_streams(), 0);
+}
+
 /// A resolver for the parent that names the tunnel host on loopback.
 #[cfg(feature = "nitro-parent")]
 pub(crate) struct ParentLookup;
@@ -1512,7 +1593,7 @@ async fn pg_connect_to(w: &World, profile: &str) -> Io {
 }
 
 /// Messages up to `ReadyForQuery` (or the end), and every byte read.
-async fn pg_until_ready(io: &mut Io, bytes: &mut Vec<u8>) -> Vec<crate::pg::wire::Msg> {
+pub(crate) async fn pg_until_ready(io: &mut Io, bytes: &mut Vec<u8>) -> Vec<crate::pg::wire::Msg> {
     use crate::pg::wire;
     let mut got = Vec::new();
     while let Ok(Ok(m)) =
@@ -1528,7 +1609,7 @@ async fn pg_until_ready(io: &mut Io, bytes: &mut Vec<u8>) -> Vec<crate::pg::wire
     got
 }
 
-fn pg_error(msgs: &[crate::pg::wire::Msg]) -> Option<String> {
+pub(crate) fn pg_error(msgs: &[crate::pg::wire::Msg]) -> Option<String> {
     msgs.iter()
         .find(|m| m.tag == b'E')
         .map(|m| String::from_utf8_lossy(&m.body).into_owned())
@@ -1538,7 +1619,7 @@ async fn pg_startup(io: &mut Io, bytes: &mut Vec<u8>) -> Vec<crate::pg::wire::Ms
     pg_startup_on(io, "app", bytes).await
 }
 
-async fn pg_startup_on(
+pub(crate) async fn pg_startup_on(
     io: &mut Io,
     database: &str,
     bytes: &mut Vec<u8>,
@@ -1552,7 +1633,11 @@ async fn pg_startup_on(
     pg_until_ready(io, bytes).await
 }
 
-async fn pg_query(io: &mut Io, sql: &str, bytes: &mut Vec<u8>) -> Vec<crate::pg::wire::Msg> {
+pub(crate) async fn pg_query(
+    io: &mut Io,
+    sql: &str,
+    bytes: &mut Vec<u8>,
+) -> Vec<crate::pg::wire::Msg> {
     io.write_all(&crate::pg::wire::query(sql).encode())
         .await
         .expect("query");

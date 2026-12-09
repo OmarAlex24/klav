@@ -68,7 +68,7 @@ fn tools(patterns: &[&str]) -> Vec<ToolPattern> {
 fn profile(name: &str, item: ItemId, host: &str, mcp: Option<&str>) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -80,6 +80,9 @@ fn profile(name: &str, item: ItemId, host: &str, mcp: Option<&str>) -> ProxyProf
         }),
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 

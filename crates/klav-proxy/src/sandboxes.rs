@@ -841,7 +841,7 @@ async fn channel_request(
         .channel_name()
         .ok_or(IssuerError::OtherChannel)?
         .to_owned();
-    if crate::claims::key_state(state, key).await != crate::claims::KeyState::Never {
+    if crate::claims::key_state(state, key).await != crate::claims::KeyState::Unbound {
         return Err(IssuerError::SandboxConnection);
     }
     let (parts, body) = req.into_parts();

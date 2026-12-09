@@ -397,6 +397,8 @@ pub fn proxy_spec_from_proposal(proposal: &ProxyProposal, field: &str) -> ProxyC
         tunnel: None,
         pg: None,
         grant_to_issuers: Vec::new(),
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 

@@ -35,12 +35,13 @@
 //! Key exchange (ADR 0057 §1, layer 02): both ends offer the hybrid
 //! `X25519MLKEM768` group first ([`ChannelKxPolicy::PreferHybrid`], the
 //! default), so a peer that asks for classical X25519 first still connects
-//! with it during the compatibility window. Only the proxy side can require
-//! the hybrid group today ([`ChannelKxPolicy::RequireHybrid`] through
+//! with it during the compatibility window. The proxy side can require
+//! the hybrid group ([`ChannelKxPolicy::RequireHybrid`] through
 //! [`server_config_with_policy`], which `klav-proxy serve
 //! --channel-require-hybrid` sets): a forwarder that cannot negotiate it
 //! fails the handshake, never falls back. The forwarder always prefers;
-//! its policy is crate-private, for the tests of builds of every age.
+//! `klav-bridge` always requires it ([`client_config_with_policy`], ADR
+//! 0058 §2.2).
 //! [`negotiated_kx_group`] tells which group a live connection got.
 
 use std::collections::HashMap;
@@ -234,10 +235,12 @@ pub fn client_config(signer: TlsSigner, pin: [u8; PIN_LEN]) -> Result<ClientConf
     client_config_with_policy(signer, pin, ChannelKxPolicy::PreferHybrid)
 }
 
-/// [`client_config`] with the key-exchange policy `kx`. Crate-private: no
-/// forwarder setting requires the hybrid group yet, and the tests use it to
-/// play forwarders of every age.
-pub(crate) fn client_config_with_policy(
+/// [`client_config`] with the key-exchange policy `kx`. No forwarder
+/// setting requires the hybrid group yet (the tests use it to play
+/// forwarders of every age); `klav-bridge` requires it on its hop from day
+/// one ([`ChannelKxPolicy::RequireHybrid`], ADR 0058 §2.2), so a proxy that
+/// cannot negotiate `X25519MLKEM768` fails the handshake.
+pub fn client_config_with_policy(
     signer: TlsSigner,
     pin: [u8; PIN_LEN],
     kx: ChannelKxPolicy,

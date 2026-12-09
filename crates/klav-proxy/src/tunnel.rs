@@ -71,6 +71,11 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// Longest a frame may wait for its reader before the tunnel is broken.
 const SEND_WAIT: Duration = Duration::from_secs(60);
 
+/// The provider's side of a tunnel: `reqwest`'s upgraded connection to a
+/// public tunnel host, or hyper's over a private bridge's stream (ADR 0058
+/// §2.4).
+pub(crate) type UpstreamIo = Box<dyn crate::channel::ChannelIo>;
+
 /// The long-lived connections' places (ADR 0052 §4): `cap` at once in
 /// all, and [`SANDBOX_LONG_LIVED`] per sandbox, apart from the call slots.
 pub(crate) struct LongLivedSlots {
@@ -443,10 +448,18 @@ async fn handshake(
     slot: &RelaySlot,
 ) -> Result<Response, ProxyError> {
     let not_handshake = ProxyError::NotAllowed(NotAllowed::TunnelOnly);
-    let client = state
-        .tunnel_client()
-        .cloned()
-        .ok_or(ProxyError::NotAllowed(NotAllowed::TunnelsOff))?;
+    // A public tunnel host goes through the tunnels' client; a bridge
+    // profile's through its private bridge (ADR 0058 §2.4). Either way,
+    // only while the account's switch is on.
+    let client = match &profile.bridge {
+        Some(_) if state.proxy_tunnels_on() => None,
+        _ => Some(
+            state
+                .tunnel_client()
+                .cloned()
+                .ok_or(ProxyError::NotAllowed(NotAllowed::TunnelsOff))?,
+        ),
+    };
     let tunnel = profile.tunnel.clone().ok_or(not_handshake.clone())?;
     let sandbox = caller
         .sandbox()
@@ -492,8 +505,9 @@ async fn handshake(
         .ok_or(ProxyError::TunnelsFull)?;
     // A call slot for the handshake only: the open tunnel holds its own.
     let permit = state.take_slots(Some(sandbox)).await?;
-    // Registered before the server is asked, as every call (T295).
-    let cut = state.register_cut(Some(sandbox));
+    // Registered before the server is asked, as every call (T295), and
+    // with its private bridge, if any.
+    let cut = state.register_cut_on(Some(sandbox), profile.bridge_target());
     state.check_rates(profile, Some(sandbox))?;
     let mut headers = crate::proxy::forwarded_headers(&parts.headers, &profile.header);
     for name in &TOOL_HANDSHAKE_HEADERS {
@@ -501,7 +515,7 @@ async fn handshake(
     }
     let opened = open_upstream(
         state,
-        &client,
+        client.as_ref(),
         UpstreamHandshake {
             profile,
             caller,
@@ -523,7 +537,15 @@ async fn handshake(
             cut,
         } => (*ws, chosen, granted, cut),
         Upstreamed::Refused { res, granted, cut } => {
-            let sent = crate::proxy::sent(state, profile, res, granted, permit, cut);
+            let sent = crate::proxy::sent(
+                state,
+                profile,
+                res,
+                granted,
+                permit,
+                cut,
+                state.request_timeout(),
+            );
             return crate::proxy::respond(sent, true, None);
         }
     };
@@ -590,14 +612,14 @@ pub(crate) enum Upstreamed {
     /// `101`, checked: the provider's side, the protocol it chose, what
     /// the access gave and the cut registered before it.
     Open {
-        ws: Box<WebSocketStream<reqwest::Upgraded>>,
+        ws: Box<WebSocketStream<UpstreamIo>>,
         chosen: Option<HeaderValue>,
         granted: crate::proxy::Granted,
         cut: crate::cuts::CutHandle,
     },
     /// Any other status, as it came.
     Refused {
-        res: reqwest::Response,
+        res: crate::proxy::UpstreamResponse,
         granted: crate::proxy::Granted,
         cut: crate::cuts::CutHandle,
     },
@@ -608,9 +630,15 @@ pub(crate) enum Upstreamed {
 /// and no extension; the provider's `101` is checked ([`check_answer`])
 /// and its side framed with the tunnels' caps ([`config`]). `cut` was
 /// registered before the server is asked (T295).
+///
+/// A bridge profile's handshake (ADR 0058 §2.4) goes over the proxy's own
+/// HTTP/1.1 client on a `ws` stream through its private bridge, with the
+/// TLS the profile signs terminated here: the same request, the same
+/// checks of the answer, and the same codec on the upgraded stream. `client`
+/// is the tunnels' client for a public tunnel host.
 pub(crate) async fn open_upstream(
     state: &ProxyState,
-    client: &reqwest::Client,
+    client: Option<&reqwest::Client>,
     hs: UpstreamHandshake<'_>,
     cut: crate::cuts::CutHandle,
 ) -> Result<Upstreamed, ProxyError> {
@@ -657,29 +685,87 @@ pub(crate) async fn open_upstream(
                 .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
         );
     }
+    // A tunnel always carries a credential: a credential-less profile has
+    // none (the grant's checks).
+    let credential = credential.ok_or(ProxyError::NotAllowed(NotAllowed::Policy))?;
     headers.insert(profile.header.clone(), credential);
     let (started, expiry) = (granted.started, granted.expiry);
-    let request = client.get(url).headers(headers).send();
     let mut cut = cut;
-    let answer = tokio::select! {
-        biased;
-        reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
-        () = crate::proxy::sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
-        answer = tokio::time::timeout_at(started + state.request_timeout(), request) => answer,
-    };
-    let res = match answer {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(crate::proxy::send_error(&e))),
-        Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+    let res: crate::proxy::UpstreamResponse = match (&profile.bridge, client) {
+        (Some(route), _) => {
+            headers.insert(
+                header::HOST,
+                HeaderValue::from_str(host)
+                    .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
+            );
+            let target = match query {
+                Some(q) => format!("{path}?{q}"),
+                None => path.to_owned(),
+            };
+            let request = crate::bridge::ws_call(
+                state,
+                profile,
+                route,
+                caller.sandbox(),
+                crate::bridge::HttpRequest {
+                    method: Method::GET,
+                    target,
+                    headers,
+                    body: crate::proxy::CountedBody::empty(),
+                },
+            );
+            let answer = tokio::select! {
+                biased;
+                reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
+                () = crate::proxy::sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+                answer = tokio::time::timeout_at(started + state.request_timeout(), request) => answer,
+            };
+            match answer {
+                Ok(Ok(res)) => crate::proxy::UpstreamResponse::Bridge(res),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+            }
+        }
+        (None, Some(client)) => {
+            let request = client.get(url).headers(headers).send();
+            let answer = tokio::select! {
+                biased;
+                reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
+                () = crate::proxy::sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+                answer = tokio::time::timeout_at(started + state.request_timeout(), request) => answer,
+            };
+            match answer {
+                Ok(Ok(res)) => crate::proxy::UpstreamResponse::Public(res),
+                Ok(Err(e)) => {
+                    return Err(ProxyError::UpstreamBlocked(crate::proxy::send_error(&e)));
+                }
+                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+            }
+        }
+        (None, None) => return Err(ProxyError::NotAllowed(NotAllowed::TunnelsOff)),
     };
     if res.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
         return Ok(Upstreamed::Refused { res, granted, cut });
     }
     let chosen = check_answer(res.headers(), &upstream_key, protocols)?;
+    let upgrade = async {
+        match res {
+            crate::proxy::UpstreamResponse::Public(res) => res
+                .upgrade()
+                .await
+                .map(|up| Box::new(up) as UpstreamIo)
+                .map_err(|_| ()),
+            crate::proxy::UpstreamResponse::Bridge(res) => res
+                .upgrade()
+                .await
+                .map(|up| Box::new(TokioIo::new(up)) as UpstreamIo)
+                .map_err(|_| ()),
+        }
+    };
     let upgraded = tokio::select! {
         biased;
         reason = cut.cut() => return Err(crate::proxy::cut_error(reason)),
-        up = tokio::time::timeout(UPGRADE_WAIT, res.upgrade()) => match up {
+        up = tokio::time::timeout(UPGRADE_WAIT, upgrade) => match up {
             Ok(Ok(up)) => up,
             _ => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
         },
@@ -775,7 +861,7 @@ impl Scanner {
 /// value.
 pub(crate) struct Relay {
     tool: hyper::upgrade::OnUpgrade,
-    upstream: WebSocketStream<reqwest::Upgraded>,
+    upstream: WebSocketStream<UpstreamIo>,
     scanner: Scanner,
     idle: Duration,
     deadline: tokio::time::Instant,
@@ -901,6 +987,7 @@ pub(crate) async fn run(relay: Relay, mut outside: watch::Receiver<Option<Outsid
                 reason = cut.cut() => ctl.stop(Stop::Cut(1008, match reason {
                     crate::cuts::CutReason::SandboxEnded => "klav_sandbox_revoked",
                     crate::cuts::CutReason::Paused => "klav_agents_paused",
+                    crate::cuts::CutReason::BridgeGone => "klav_bridge_offline",
                 })),
                 () = tokio::time::sleep_until(deadline) => ctl.stop(if at_expiry {
                     Stop::Cut(1008, "klav_sandbox_expired")
@@ -1264,7 +1351,8 @@ mod tests {
     fn tunnel_profile(name: &str, upstream: &str, hosts: &[&str], mcp: bool) -> Profile {
         Profile {
             name: name.into(),
-            item: klav_core::ids::ItemId::generate(),
+            resource: crate::profiles::ProfileResource::Item(klav_core::ids::ItemId::generate()),
+            bridge: None,
             field: None,
             header: header::AUTHORIZATION,
             prefix: "Bearer ".into(),
@@ -1286,6 +1374,7 @@ mod tests {
                 idle: Duration::from_secs(900),
                 max: Duration::from_secs(3600),
             }),
+            request_timeout: None,
         }
     }
 

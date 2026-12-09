@@ -54,7 +54,7 @@ fn rule(effect: Effect, scope: Scope) -> Rule {
 fn api_profile(item: ItemId) -> ProxyProfile {
     ProxyProfile {
         name: "api".into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -63,13 +63,16 @@ fn api_profile(item: ItemId) -> ProxyProfile {
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 
 fn pg_profile(item: ItemId) -> ProxyProfile {
     ProxyProfile {
         name: "postgres".into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: String::new(),
         prefix: String::new(),
@@ -88,6 +91,9 @@ fn pg_profile(item: ItemId) -> ProxyProfile {
             write_item_id: None,
             allow_cleartext_over_tls: false,
         }),
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 

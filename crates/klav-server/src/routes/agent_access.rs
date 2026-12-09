@@ -16,16 +16,17 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use klav_core::bridge::BridgeTargetRef;
 use klav_core::ids::{AgentId, ApprovalId, AttachmentId, ItemId, ProjectId, TaskId, VaultId};
 use klav_core::policy::{self, Effect, Permission, Policy, Target};
 use klav_proto::Blob;
 use klav_proto::agent::{
     AccessGranted, AccessRequest, AgentAsk, AgentAsked, AgentAttachment, AgentCreateItem,
     AgentItems, AgentProjectItems, AgentTrashItem, AgentTrashed, AgentUpdateItem, AgentWritten,
-    ApprovalCaller, ApprovalInfo, ApprovalRequest, ApprovalStatus, Claims, GrantPayload,
-    LocalClient, MAX_AGENT_ATTACHMENTS_BYTES, MAX_APPROVAL_ITEMS, MAX_APPROVAL_WAIT_SECS,
-    MAX_REASON, MAX_SEALED_BLOB, PasskeyAccess, PendingApproval, PersonVersion, ProxyProfile,
-    sealed_blob_ok, sealed_kind_for,
+    ApprovalCaller, ApprovalInfo, ApprovalRequest, ApprovalStatus, BridgeGrant, Claims,
+    GrantPayload, LocalClient, MAX_AGENT_ATTACHMENTS_BYTES, MAX_APPROVAL_ITEMS,
+    MAX_APPROVAL_WAIT_SECS, MAX_REASON, MAX_SEALED_BLOB, PasskeyAccess, PendingApproval,
+    PersonVersion, ProxyProfile, sealed_blob_ok, sealed_kind_for,
 };
 use klav_proto::audit::{ActorKind, AuditEvent};
 use klav_proto::task::TaskStatus;
@@ -85,6 +86,8 @@ pub(crate) struct Grant {
     pub(crate) profiles: Vec<ProxyProfile>,
     /// The credential proxy's local clients (ADR 0049 §3.2).
     pub(crate) local_clients: Vec<LocalClient>,
+    /// The credential proxy's private bridges (`v: 7`, ADR 0058 §2.1).
+    pub(crate) bridges: Vec<BridgeGrant>,
 }
 
 impl Grant {
@@ -130,23 +133,84 @@ pub(crate) async fn grant_of(state: &AppState, agent: AgentId) -> ApiResult<Gran
             .collect(),
         profiles: payload.profiles,
         local_clients: payload.local_clients,
+        bridges: payload.bridges,
     })
 }
 
 impl Grant {
-    /// A proxied call against the item's tunnel profiles (ADR 0052 §3),
+    /// The profiles a call reaches (ADR 0058 §3.3): with an item, that
+    /// item's (one profile per item); without one, the credential-less
+    /// (`auth_none`) profile of `target`, the only one of its target.
+    fn profiles_of<'a>(
+        &'a self,
+        item: Option<ItemId>,
+        target: Option<&'a BridgeTargetRef>,
+    ) -> impl Iterator<Item = &'a ProxyProfile> + 'a {
+        self.profiles.iter().filter(move |p| match item {
+            Some(item) => p.item_id == Some(item),
+            None => {
+                p.item_id.is_none()
+                    && p.auth_none
+                    && target.is_some_and(|t| p.bridge_target().as_ref() == Some(t))
+            }
+        })
+    }
+
+    /// The bridge target a `proxy` call on `item` goes through, if its
+    /// profile goes through a private bridge (`v: 7`, ADR 0058 §2.4, §3.1):
+    /// one profile per item, so one bridge, which the call itself never
+    /// names (spec §13.4: a call with an item carries no bridge claims).
+    /// A Postgres profile's `write_item_id` (ADR 0052 §8) goes through its
+    /// profile's bridge too: a statement on the write credential reaches the
+    /// same database.
+    pub(crate) fn bridge_of_item(&self, item: ItemId) -> Option<BridgeTargetRef> {
+        self.profiles
+            .iter()
+            .filter(|p| {
+                p.item_id == Some(item)
+                    || p.pg.as_ref().and_then(|pg| pg.write_item_id) == Some(item)
+            })
+            .find_map(ProxyProfile::bridge_target)
+    }
+
+    /// The bridge target `action` goes through (ADR 0058 §3): its claims'
+    /// for a credential-less call, its item's profile's for a `proxy` call
+    /// with an item, and none for anything else.
+    fn bridge_of(&self, action: &Action<'_>) -> Option<BridgeTargetRef> {
+        if action.permission != Permission::Proxy {
+            return None;
+        }
+        match action.item {
+            Some(item) => self.bridge_of_item(item),
+            None => action.claims.bridge_target_ref(),
+        }
+    }
+
+    /// The bridge of this grant `target` names, if it serves that target.
+    pub(crate) fn bridge_for(&self, target: &BridgeTargetRef) -> Option<&BridgeGrant> {
+        self.bridges
+            .iter()
+            .find(|b| b.agent_id == target.bridge() && b.serves(target.target()))
+    }
+
+    /// A proxied call against the tunnel profiles it reaches (ADR 0052 §3),
     /// checked before anything is evaluated or logged (`400`), as a local
     /// client is: a handshake (`upgrade`) goes only to a tunnel host of a
-    /// profile of `item`, under that tunnel's path prefix, and a tunnel host
-    /// takes nothing but a handshake. The policy judges the rest; this keeps
-    /// a wide host rule from letting a handshake reach a host the person
-    /// never signed as a tunnel host. Grants without tunnels change nothing.
-    fn check_tunnel_target(&self, item: ItemId, claims: &Claims) -> ApiResult<()> {
+    /// profile of `item` (or of the credential-less profile of `target`,
+    /// which never has one, ADR 0058 §3.3), under that tunnel's path
+    /// prefix, and a tunnel host takes nothing but a handshake. The policy
+    /// judges the rest; this keeps a wide host rule from letting a handshake
+    /// reach a host the person never signed as a tunnel host. Grants without
+    /// tunnels change nothing.
+    fn check_tunnel_target(
+        &self,
+        item: Option<ItemId>,
+        target: Option<&BridgeTargetRef>,
+        claims: &Claims,
+    ) -> ApiResult<()> {
         let domain = claims.domain.as_deref().unwrap_or_default();
         let tunnel = self
-            .profiles
-            .iter()
-            .filter(|p| p.item_id == item)
+            .profiles_of(item, target)
             .filter_map(|p| p.tunnel.as_ref())
             .find(|t| t.host_for(domain).is_some());
         match (claims.upgrade, tunnel) {
@@ -175,11 +239,16 @@ impl Grant {
 
     /// Whether the proxy's grant lets local client `name` use the MCP
     /// profile of `item` (ADR 0049 §3.2): what the server checks
-    /// `AccessRequest::local_client` against.
-    fn local_client_may_use(&self, name: &str, item: ItemId) -> bool {
-        self.profiles
-            .iter()
-            .filter(|p| p.item_id == item && p.mcp.is_some())
+    /// `AccessRequest::local_client` against. A credential-less profile
+    /// (`target`, ADR 0058 §3.3) never has MCP, so never a local client.
+    fn local_client_may_use(
+        &self,
+        name: &str,
+        item: Option<ItemId>,
+        target: Option<&BridgeTargetRef>,
+    ) -> bool {
+        self.profiles_of(item, target)
+            .filter(|p| p.mcp.is_some())
             .any(|p| {
                 self.local_clients
                     .iter()
@@ -218,6 +287,18 @@ pub(crate) const MAX_CLAIMED_TAG: usize = 128;
 /// start, which normalizes it and runs the rest after, and `passkey`,
 /// which refuses one not in normal form.
 pub(crate) fn check_http_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    // A private bridge's credential-less call (ADR 0058 §3.3), in its
+    // grammar: `proxy` only, both fields and a target name, the HTTP
+    // request the proxy builds, and nothing of tags, MCP, upgrades or
+    // Postgres. Refused (`400`) on every route before anything is evaluated
+    // or logged; the account's switch is checked before this
+    // ([`check_bridge_switch`]), and only `access` without an item takes
+    // them (`AccessRequest::target_shape_ok`).
+    if !claims.bridge_fields_ok(permission) {
+        return Err(ApiError::bad_request(
+            "claims.bridge_id and claims.bridge_target go together, only with proxy, a target name and the HTTP request the proxy builds, and never with tags, MCP, upgrade or Postgres claims",
+        ));
+    }
     check_pg_claims(permission, claims)?;
     check_upgrade_claims(permission, claims)?;
     let http = claims.method.is_some() || claims.path.is_some();
@@ -273,6 +354,20 @@ pub(crate) async fn check_pg_switch(
             .is_none()
     {
         return Err(ApiError::pg_guard_off());
+    }
+    Ok(())
+}
+
+/// `400 private_bridges_off` for a `claims.bridge_*` claim while the
+/// account's `private_bridges` switch is off (ADR 0058 §7), whatever the
+/// permission and the route. Without one, nothing is read.
+pub(crate) async fn check_bridge_switch(
+    state: &AppState,
+    account: klav_core::ids::AccountId,
+    claims: &Claims,
+) -> ApiResult<()> {
+    if claims.uses_bridge() {
+        crate::routes::account::require_private_bridges(&state.db().pool, account).await?;
     }
     Ok(())
 }
@@ -548,6 +643,11 @@ fn policy_request(action: &Action<'_>, now: i64) -> policy::Request {
         // Only while the account's `pg_guard` switch is on, in its grammar
         // (`check_pg_claims`); a class the policy judges deny-only.
         sql_class: action.claims.sql_class(),
+        // Only on a credential-less call, which never goes through here
+        // (`bridge_access`): a call with an item carries no bridge claims
+        // (`AccessRequest::target_shape_ok`) and is judged by its item. With
+        // both, no rule would ever let it through.
+        bridge_target: action.claims.bridge_target_ref(),
         now: now_secs(now),
     }
 }
@@ -925,9 +1025,11 @@ pub(crate) async fn gate(
 
 /// Logs an agent action and its outcome (design §6): the agent's signed
 /// request goes with it.
+#[allow(clippy::too_many_arguments)]
 async fn record(
     state: &AppState,
     auth: &AgentAuth,
+    grant: &Grant,
     action: &Action<'_>,
     kind: &str,
     outcome: &str,
@@ -935,7 +1037,8 @@ async fn record(
     task_id: Option<TaskId>,
 ) -> ApiResult<()> {
     let event = agent_event(auth, action, kind, outcome, approval_id, task_id);
-    append_agent_event(state, auth, action, outcome, event).await
+    let bridge = grant.bridge_of(action);
+    append_agent_event(state, auth, action.sandbox, bridge.as_ref(), outcome, event).await
 }
 
 /// The event of an agent action and its outcome, with the agent's signed
@@ -965,25 +1068,34 @@ fn agent_event(
     }
     event.approval_id = approval_id;
     event.agent_proof = Some(auth.proof.clone());
+    // A credential-less bridge call (ADR 0058 §3.3) names its bridge and
+    // target as signed; a call with an item names none (its claims carry
+    // none), so its event keeps its bytes.
+    event.bridge_id = action.claims.bridge_id;
+    event.bridge_target.clone_from(&action.claims.bridge_target);
     event
 }
 
-/// Appends `event`, the agent's `outcome` on `action` (see [`record`]).
+/// Appends `event`, the agent's `outcome` on an action for `sandbox`
+/// through `bridge` (see [`record`]).
 async fn append_agent_event(
     state: &AppState,
     auth: &AgentAuth,
-    action: &Action<'_>,
+    sandbox: Option<klav_core::ids::SandboxId>,
+    bridge: Option<&BridgeTargetRef>,
     outcome: &str,
     mut event: AuditEvent,
 ) -> ApiResult<()> {
-    let Some(sandbox) = action.sandbox.filter(|_| outcome == "allow") else {
+    if outcome != "allow" || (sandbox.is_none() && bridge.is_none()) {
         return audit::append(state, auth.account_id, event).await.map(drop);
-    };
-    // A sandbox's allowed call: the barrier again, in the transaction that
-    // logs it, under the account's lock (ADR 0036 E3.3). An end or a
-    // person's revocation committed before this lock is seen here, so the
-    // chain never shows an allowed call for a sandbox after its revocation;
-    // the check before the policy only spares the work.
+    }
+    // A sandbox's allowed call, or one through a private bridge: the
+    // barriers again, in the transaction that logs it, under the account's
+    // lock (ADR 0036 E3.3, ADR 0058 §2.3). An end, a person's revocation or
+    // a pause committed before this lock is seen here, so the chain never
+    // shows an allowed call for a sandbox after its revocation, nor through
+    // a bridge after its revocation or inside its pause; the checks before
+    // the policy only spare the work.
     let now = crate::db::now_ms();
     let mut extra = audit::alerts(state, &event, now).await?;
     event.alerts.append(&mut extra);
@@ -993,7 +1105,13 @@ async fn append_agent_event(
     // revoked meanwhile gets the extractor's answer (`403 forbidden`), not
     // its sandbox's (`append_in` would refuse it after the barrier too).
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
-    crate::routes::sandboxes::barrier(&mut tx, auth, sandbox, now).await?;
+    if let Some(sandbox) = sandbox {
+        crate::routes::sandboxes::barrier(&mut tx, auth, sandbox, now).await?;
+    }
+    if let Some(bridge) = bridge {
+        crate::routes::bridges::bridge_works(&mut tx, auth.account_id, bridge.bridge(), now)
+            .await?;
+    }
     audit::append_in(&mut tx, auth.account_id, &mut event, now).await?;
     tx.commit().await?;
     Ok(())
@@ -1014,6 +1132,7 @@ pub(crate) async fn checked(
     probe: bool,
 ) -> ApiResult<Gate> {
     check_pg_switch(state, auth.account_id, action.claims).await?;
+    check_bridge_switch(state, auth.account_id, action.claims).await?;
     check_claims(action.permission, action.claims)?;
     check_tunnels_switch(state, auth.account_id, action.claims).await?;
     let result = gate(
@@ -1029,21 +1148,24 @@ pub(crate) async fn checked(
     .await;
     match &result {
         Ok(Gate::Allow { approval, task }) => {
-            let logged = record(state, auth, action, kind, "allow", *approval, *task).await;
+            let logged = record(state, auth, grant, action, kind, "allow", *approval, *task).await;
             if let (
                 Err(
                     ApiError::Paused(_)
                     | ApiError::Unauthorized
                     | ApiError::BadRequest(_)
                     | ApiError::Forbidden
-                    | ApiError::AccountDeleting(_),
+                    | ApiError::AccountDeleting(_)
+                    | ApiError::Coded(_, klav_proto::ErrorCode::BridgeRevoked, _),
                 ),
                 Some(id),
             ) = (&logged, approval)
                 && !probe
             {
-                // Paused while in flight (ADR 0033 §7.6), revoked or with
-                // the account's deletion asked for meanwhile (both seen
+                // Paused while in flight (ADR 0033 §7.6), revoked (the
+                // agent, or the private bridge the call goes through, ADR
+                // 0058 §2.3) or with the account's deletion asked for
+                // meanwhile (all seen
                 // under the account's lock as the action is logged), or
                 // refused as it was logged (its signed time out of the
                 // window by then): the action did not happen, so an
@@ -1060,7 +1182,17 @@ pub(crate) async fn checked(
         // it.
         Ok(Gate::Pending(_)) => {}
         Err(ApiError::Denied(_)) => {
-            record(state, auth, action, kind, "deny", approval_id, task_id).await?;
+            record(
+                state,
+                auth,
+                grant,
+                action,
+                kind,
+                "deny",
+                approval_id,
+                task_id,
+            )
+            .await?;
         }
         Err(_) => {}
     }
@@ -1437,6 +1569,7 @@ async fn ask(
         record(
             state,
             auth,
+            grant,
             action,
             kind,
             "ask",
@@ -1866,6 +1999,29 @@ async fn passkey_access(
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
+    // A call without an item, or with bridge claims, is a private bridge's
+    // (ADR 0058 §3.3): only while the account's `private_bridges` switch is
+    // on (`400 private_bridges_off`), and only in one shape: an item and no
+    // bridge claims, or no item and a credential-less `proxy` call that
+    // names its bridge target and nothing only an item has (`400`). Refused
+    // before anything is evaluated or logged; a call with an item and no
+    // bridge claims never reads the switch.
+    if req.item_id.is_none() || req.claims.uses_bridge() {
+        crate::routes::account::require_private_bridges(&state.db().pool, auth.account_id).await?;
+    }
+    if !req.target_shape_ok() {
+        return Err(ApiError::bad_request(match req.item_id {
+            Some(_) => {
+                "a call with item_id carries no claims.bridge_id or claims.bridge_target: its item's profile says where it goes"
+            }
+            None => {
+                "a call without item_id is a credential-less bridge call: proxy, claims.bridge_id and claims.bridge_target with the host, method and path the proxy builds, and no tags, MCP, upgrade, Postgres, approval_id, task_id, attachments, items or local_client"
+            }
+        }));
+    }
+    let Some(item_id) = req.item_id else {
+        return bridge_access(&state, &auth, &req).await;
+    };
     if !matches!(
         req.permission,
         Permission::List
@@ -1956,19 +2112,34 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
     // A local client the proxy's grant does not have for this item's MCP
     // profile is refused (`400`), never evaluated or logged (ADR 0049 §3.2).
     if let Some(name) = req.local_client.as_deref()
-        && !grant.local_client_may_use(name, req.item_id)
+        && !grant.local_client_may_use(name, Some(item_id), None)
     {
         return Err(ApiError::bad_request(
             "local_client is not a local client of this proxy's grant for this item's MCP profile",
         ));
     }
     if req.permission == Permission::Proxy {
-        grant.check_tunnel_target(req.item_id, &req.claims)?;
+        grant.check_tunnel_target(Some(item_id), None, &req.claims)?;
+        // A call through a profile that goes through a private bridge (ADR
+        // 0058 §2.3, §3.1): only while that bridge is an active agent of the
+        // account (`403 bridge_revoked`) and not paused (`403
+        // agents_paused`), refused before anything is evaluated or logged.
+        // An allowed call checks it again when it is logged (`record`).
+        if let Some(target) = grant.bridge_of_item(item_id) {
+            let mut conn = state.db().pool.acquire().await?;
+            crate::routes::bridges::bridge_works(
+                &mut conn,
+                auth.account_id,
+                target.bridge(),
+                crate::db::now_ms(),
+            )
+            .await?;
+        }
     }
     let item = if req.permission == Permission::Proxy {
-        granted_proxy_item(&state, &grant, req.item_id).await?
+        granted_proxy_item(&state, &grant, item_id).await?
     } else {
-        granted_item(&state, &grant, req.item_id).await?
+        granted_item(&state, &grant, item_id).await?
     };
     if req.permission == Permission::Passkey {
         return passkey_access(&state, &auth, &grant, &item, &req, &reason).await;
@@ -2037,7 +2208,7 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
                 && person_version.is_none()
                 && sole_author(&state, item.id, auth.agent_id, item.version).await?;
             Ok(Json(AccessGranted {
-                item,
+                item: Some(item),
                 attachments,
                 approval_id: approval,
                 person_version,
@@ -2046,6 +2217,124 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
             .into_response())
         }
     }
+}
+
+/// `access` without an item: a private bridge's credential-less call (ADR
+/// 0058 §3.3), already in its shape (`AccessRequest::target_shape_ok`) with
+/// the account's `private_bridges` switch on.
+///
+/// The proxy's grant must have the bridge, the target among the bridge's
+/// and a credential-less (`auth_none`) profile for it (`404` otherwise, as
+/// an item the grant lacks), and the bridge must be an active agent of the
+/// account (`403 bridge_revoked`) and not paused (`403 agents_paused`), all
+/// before anything is evaluated or logged. Then the policy decides with no
+/// item, vault or project and the bridge target: `allow` or `deny`, never
+/// `ask` (no approval names a call without an item, ADR 0058 §3.3; the
+/// policy denies one that would ask). The outcome is logged with no item,
+/// the bridge and the target, and the proxy's signed request; an allowed
+/// call is logged under the account's lock with the bridge (and sandbox)
+/// checked again, and answered `200` with no item.
+async fn bridge_access(
+    state: &AppState,
+    auth: &AgentAuth,
+    req: &AccessRequest,
+) -> ApiResult<Response> {
+    check_claims(req.permission, &req.claims)?;
+    let reason = check_reason(&req.reason)?;
+    let target = req
+        .claims
+        .bridge_target_ref()
+        .ok_or_else(|| ApiError::bad_request("claims.bridge_target is not a target name"))?;
+    // The second barrier for sandboxes (ADR 0036 E3.3), as on a call with an
+    // item.
+    if let Some(sandbox) = req.sandbox {
+        let now = crate::db::now_ms();
+        let mut tx = state.db().pool.begin().await?;
+        crate::routes::sandboxes::lock_account(&mut tx, auth.account_id).await?;
+        crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
+        crate::routes::sandboxes::barrier(&mut tx, auth, sandbox, now).await?;
+        tx.commit().await?;
+    }
+    let grant = load_grant(state, auth).await?;
+    if grant.bridge_for(&target).is_none()
+        || grant.profiles_of(None, Some(&target)).next().is_none()
+    {
+        return Err(ApiError::NotFound);
+    }
+    // Neither ever matches a credential-less profile (no MCP, no tunnel):
+    // kept so the two checks cover every profile a call reaches.
+    if let Some(name) = req.local_client.as_deref()
+        && !grant.local_client_may_use(name, None, Some(&target))
+    {
+        return Err(ApiError::bad_request(
+            "local_client is not a local client of this proxy's grant for this profile",
+        ));
+    }
+    grant.check_tunnel_target(None, Some(&target), &req.claims)?;
+    {
+        let mut conn = state.db().pool.acquire().await?;
+        crate::routes::bridges::bridge_works(
+            &mut conn,
+            auth.account_id,
+            target.bridge(),
+            crate::db::now_ms(),
+        )
+        .await?;
+    }
+    let now = now_ms();
+    // In no vault or project: the nil IDs, which no grant names (a rule
+    // with `vaults` or `projects` never matches a bridge target anyway).
+    let request = policy::Request {
+        permission: Permission::Proxy,
+        vault: Target {
+            id: VaultId::from_bytes([0; 16]),
+            name: String::new(),
+        },
+        project: Target {
+            id: ProjectId::from_bytes([0; 16]),
+            name: String::new(),
+        },
+        tags: Vec::new(),
+        domain: req.claims.domain.clone(),
+        item: None,
+        method: req.claims.method.clone(),
+        path: req.claims.path.clone(),
+        mcp_tool: None,
+        upgrade: None,
+        sql_class: None,
+        bridge_target: Some(target.clone()),
+        now: now_secs(now),
+    };
+    // `ask` never happens here: `Policy::check_proxy` refuses an `ask` rule
+    // with `bridge_targets`, and `policy::evaluate` denies a bridge call
+    // whose decision would ask. Anything but `allow` is a `deny`.
+    let allowed = policy::evaluate(&grant.policy, &request).effect == Effect::Allow;
+    let outcome = if allowed { "allow" } else { "deny" };
+    let mut event = AuditEvent::new(ActorKind::Agent, "agent.access");
+    event.agent_id = Some(auth.agent_id);
+    event.permission = Some(Permission::Proxy);
+    event.outcome = Some(outcome.to_owned());
+    event.reason = Some(reason);
+    event.domain.clone_from(&req.claims.domain);
+    event.method.clone_from(&req.claims.method);
+    event.path.clone_from(&req.claims.path);
+    event.bridge_id = req.claims.bridge_id;
+    event.bridge_target.clone_from(&req.claims.bridge_target);
+    event.agent_proof = Some(auth.proof.clone());
+    append_agent_event(state, auth, req.sandbox, Some(&target), outcome, event).await?;
+    if !allowed {
+        return Err(ApiError::Denied(
+            "the policy denies `proxy` here".to_owned(),
+        ));
+    }
+    Ok(Json(AccessGranted {
+        item: None,
+        attachments: Vec::new(),
+        approval_id: None,
+        person_version: None,
+        sole_author: false,
+    })
+    .into_response())
 }
 
 /// The other items of an `inject` on an environment (ADR 0032 §3.1),

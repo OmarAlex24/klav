@@ -109,6 +109,14 @@ pub struct GrantView {
     /// null` when the account has none it may use).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<IssuerGrant>,
+    /// On the credential proxy's grant (`v: 7`, ADR 0058 §2.1): the private
+    /// bridges that may attach to it. Absent from an older `klavd`: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<klav_proto::agent::BridgeGrant>,
+    /// On a private bridge's own keyless grant (`v: 7`): the proxy it
+    /// attaches to. Absent from an older `klavd`: not a bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<klav_proto::agent::BridgeSelfGrant>,
 }
 
 /// An item granted one by one, with its current title.
@@ -483,6 +491,8 @@ impl Unlocked {
             v: payload.v,
             issuers: payload.issuers,
             sandbox: payload.sandbox,
+            bridges: payload.bridges,
+            bridge: payload.bridge,
         }
     }
 
@@ -498,6 +508,77 @@ impl Unlocked {
     ) -> ClientResult<AgentView> {
         let prepared = self.prepare_grant(id, request, pairing_code).await?;
         self.grant_prepared(prepared).await
+    }
+
+    /// Approves a private bridge (ADR 0058 §2.1): a keyless grant `v: 7`
+    /// that carries only `bridge: { proxy }`, naming the credential proxy
+    /// it attaches to (`None` while it has none), and no project, item,
+    /// profile or rule. `pairing_code` is what the person compared with
+    /// the bridge's words. The proxy still verifies the bridge itself,
+    /// against its own grant's `bridges`.
+    pub async fn approve_bridge(
+        &mut self,
+        id: AgentId,
+        proxy: Option<AgentId>,
+        pairing_code: &str,
+    ) -> ClientResult<AgentView> {
+        let info = self.agent_info(id).await?;
+        match info.status {
+            AgentStatus::Pending | AgentStatus::Active => {}
+            other => {
+                return Err(ClientError::Invalid(format!(
+                    "agent {} is {}; it cannot be approved",
+                    info.name,
+                    other.as_str()
+                )));
+            }
+        }
+        let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
+        if !agent::pairing_code_matches(&public, pairing_code) {
+            return Err(ClientError::Security(format!(
+                "the pairing words of agent {} do not match; do not approve it",
+                info.name
+            )));
+        }
+        let version = match &info.grant {
+            Some(g) => {
+                let payload = self.open_grant(id, &public, g)?;
+                if payload.bridge.is_none()
+                    && (!payload.projects.is_empty()
+                        || !payload.items.is_empty()
+                        || !payload.profiles.is_empty())
+                {
+                    return Err(ClientError::Invalid(format!(
+                        "agent {} holds keys; a private bridge is a new agent with none",
+                        info.name
+                    )));
+                }
+                payload.version
+            }
+            None => 0,
+        };
+        let payload = GrantPayload {
+            v: klav_proto::agent::GRANT_PAYLOAD_VERSION_BRIDGES,
+            account_id: self.account.account_id,
+            agent_id: id,
+            version: version + 1,
+            issued_at: now_ms(),
+            policy: Policy {
+                rules: Vec::new(),
+                expires_at: None,
+            },
+            projects: Vec::new(),
+            items: Vec::new(),
+            profiles: Vec::new(),
+            issuers: Vec::new(),
+            sandbox: None,
+            local_clients: Vec::new(),
+            released: Vec::new(),
+            bridges: Vec::new(),
+            bridge: Some(klav_proto::agent::BridgeSelfGrant { proxy }),
+        };
+        let recipient = share_recipient(&info, &public)?;
+        self.upload_grant(id, &recipient, payload).await
     }
 
     /// The checks of [`Self::approve_agent`], without signing: the
@@ -665,6 +746,8 @@ impl Unlocked {
             sandbox,
             local_clients: Vec::new(),
             released: Vec::new(),
+            bridges: Vec::new(),
+            bridge: None,
         };
         payload.v = payload.version_after(slot.floor);
         self.upload_grant(id, recipient, payload).await

@@ -69,7 +69,9 @@ ADR 0051 §11.5 calls for two Ed25519 keys: the **active** key, a Klav vault ite
    ```
 3. **Backup key:** do the same with the title `klav-release-authority-backup`. Then move it out of the everyday vault: export its PEM once to two encrypted offline media (an encrypted USB drive in a safe, and a paper printout of the PEM in a separate place), and delete the item from the Mac's vault. The backup signs only if the active key is lost or stolen. It must not live on the same machine.
 4. **Pin both public keys in one PR** (ADR 0051 §14), done for the current keys:
-   - `crates/klav-core/src/nitro/manifest.rs`: `RELEASE_AUTHORITY_KEYS = &[active, backup]`;
+   - `crates/klav-core/src/crypto/release.rs`: `RELEASE_AUTHORITY_KEYS = &[active, backup]`;
+   - `scripts/release/verify-download.sh`: the same `[active, backup]` public keys;
+   - `scripts/release/kit.mjs`: the same `[active, backup]` public keys;
    - `deploy/nitro/Dockerfile.enclave`: `ENV KLAV_ENCLAVE_RELEASE_KEYS="<active hex>,<backup hex>"`.
 
    Both are part of the image, and so of PCR0 and PCR2. Only images built from that commit onward can start. The pinned keys:
@@ -165,7 +167,7 @@ From release R1 (running on both zones) to R2. The hand-off only goes to an imag
    curl -sf -X POST -H 'content-type: application/json' --data "$body" http://127.0.0.1:8443/v1/manifest
    ```
 3. **Standby (`b`) to R2:** install R2's bundle (`install.sh`, no `--start`), then `systemctl restart klav-enclave.service`. The R2 enclave joins from `a` (R1). Wait for `/v1/manifest` 200 on `b`.
-4. **Switch right away** (ADR 0051 §16: the hand-off goes right before the old enclave leaves the load balancer). Swap `in_service` (`a = false`, `b = true`) and run `terraform apply`. The apply registers `b` and deregisters `a`. `a` keeps its open connections for `deregistration_delay_seconds` (60 s), and new connections go to `b` once it passes two health checks (about 20 s). Whether connections fail in that gap is **not measured yet** (§10).
+4. **Switch right away** (ADR 0051 §16: the hand-off goes right before the old enclave leaves the load balancer). Swap `in_service` (`a = false`, `b = true`) and run `terraform apply`. The apply registers `b` and deregisters `a`. `a` keeps its open connections for `deregistration_delay_seconds` (60 s), then the load balancer closes the channel's (`connection_termination`, §7), and new connections go to `b` once it passes two health checks (about 20 s). Whether connections fail in that gap is **not measured yet** (§10).
 5. **The old zone (`a`) to R2:** first confirm `b` serves (`/v1/manifest` 200 through `https://proxy.klav.dev`). Install R2's bundle on `a`, then stop its enclave explicitly and start the unit:
    ```sh
    nitro-cli terminate-enclave --enclave-name klav-proxy   # needed after genesis: that enclave was started by hand, not by the unit
@@ -186,6 +188,7 @@ Never stop the last enclave holding the current seed. Check the standby has join
 1. The signal: alarm `…-no-healthy-target` or `…-status-check-failed` for the zone in service, or `https://proxy.klav.dev/v1/manifest` answering anything but 200. **A rebooted or auto-recovered parent in service does not trip the health alarm:** its new enclave accepts connections at once (`/healthz` 200) while it has no seed (`503 klav_hosted_starting`), and its join image dials `proxy.klav.dev`, which routes back to itself, so it can never join while its zone is in service. It retries for about 5 minutes, then gives up. Check `/v1/manifest` after any event on the zone in service.
 2. Check the standby on `b`: `/v1/manifest` 200.
 3. Swap `in_service` and run `terraform apply`. Sandboxes claimed after the standby's last join must claim again, and some may end as `theft` (§1). Tell affected people to start their sandbox again.
+   The apply deregisters the failed zone's parent. The channel target group has `connection_termination = true` (`terraform/nlb.tf`, ADR 0058 §2.5): once `deregistration_delay_seconds` (60 s) passes, the load balancer closes that parent's open channel connections instead of leaving them on a drained target, so long-lived ones (an SSE stream, and private bridges once they ship) reconnect to the zone in service. Streams still open on the old zone are cut then, with an error; a client starts its call again. The channel listener's `tcp_idle_timeout_seconds = 660` (the default for a TCP listener is 350 s) keeps a connection that waits up to 600 s for a provider's first byte, the same 660 s as the parent's relay and `klav-forward`. Both settings come from `terraform apply`; check them with `aws elbv2 describe-target-group-attributes` (`deregistration_delay.connection_termination.enabled`) and `aws elbv2 describe-listener-attributes` (`tcp.idle_timeout.seconds`).
 4. Repair `a` (reboot it, or let AWS recover it), then **after the swap** start its join explicitly: `nitro-cli terminate-enclave --enclave-name klav-proxy; systemctl restart klav-enclave.service`. The join at boot has already given up, or failed against itself. Check `/v1/manifest` 200 on `a`, which is now the standby.
 5. If both zones fail at once, that is a total loss (§8.2).
 

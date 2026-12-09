@@ -329,6 +329,28 @@ Sentinel › Credentials step 2.
 How the enclave is verified, and what each option trusts:
 <https://klav.dev/security>.
 
+## Verified forward and bridge downloads
+
+Official Linux releases also carry
+`klav-forward-linux-{x86_64,aarch64}.tar.gz` and
+`klav-bridge-linux-{x86_64,aarch64}.tar.gz` at
+`/download/forward-linux-amd64`, `/download/forward-linux-arm64`,
+`/download/bridge-linux-amd64` and `/download/bridge-linux-arm64`.
+Before unpacking one, download `SHA256SUMS` and `SHA256SUMS.sig`, then
+verify it with:
+
+```sh
+klav release verify-download --tag vX.Y.Z --min-version <known-min> \
+  --file TARBALL --checksums SHA256SUMS --sig SHA256SUMS.sig
+```
+
+On a clean machine without Klav, use `scripts/release/verify-download.sh`
+from a verified checkout of the repository with the same arguments. The
+tag is the exact release you downloaded; `<known-min>` is the oldest
+release you have decided to accept. Verification checks the pinned release
+authority's Ed25519 signature over the exact checksum file and tag, the
+tarball hash and name, and rejects releases older than the minimum.
+
 ## When you're done
 
 Tell the person, in a few lines: what's installed, that their account is

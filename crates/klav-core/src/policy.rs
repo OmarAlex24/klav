@@ -42,6 +42,22 @@
 //! prefixes on segment boundaries ([`PathPrefix`]): the destinations of the
 //! credential proxy (ADR 0036 §2).
 //!
+//! # Private bridges (ADR 0058 §3.3)
+//!
+//! A credential-less bridge request (`auth_none`) has no item: it names a
+//! [`BridgeTargetRef`] in [`Request::bridge_target`] instead. Matching is
+//! strict in both directions:
+//!
+//! * a rule with `bridge_targets` matches only such a request, naming one of
+//!   them, never a request about an item (even though its `items` is empty);
+//! * such a request is matched by a rule without `bridge_targets` only if
+//!   that rule denies, names no items, vaults or projects, and its other
+//!   dimensions match ([`evaluate`]).
+//!
+//! [`Policy::check_proxy`] keeps `bridge_targets` to `proxy` rules that
+//! allow or deny (never `ask`: an approval names a vault and a project) and
+//! never mixes them with `items` or anything else only an item has.
+//!
 //! # What the server can check
 //!
 //! The server never sees names, tags or URLs (they are encrypted), so it
@@ -56,6 +72,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::bridge::{BridgeTargetRef, MAX_SCOPE_BRIDGE_TARGETS};
 use crate::ids::{ItemId, ProjectId, VaultId};
 use crate::model::reference::Selector;
 
@@ -1129,6 +1146,15 @@ pub struct Scope {
     /// matches only a request with one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sql_classes: Vec<SqlClass>,
+    /// Targets of private bridges, as `"<bridge_id_hex>/<target>"` (ADR
+    /// 0058 §3.3). Only in `proxy` rules that allow or deny, in a grant
+    /// payload `v: 7`, at most [`MAX_SCOPE_BRIDGE_TARGETS`], each once, and
+    /// never with items, vaults, projects, tags, MCP tools, upgrades or SQL
+    /// classes ([`Policy::check_proxy`]). A rule with them matches only a
+    /// credential-less bridge request naming one of them (module docs).
+    /// Omitted when empty, so every rule without them keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_targets: Vec<BridgeTargetRef>,
 }
 
 fn selects<I: PartialEq>(selector: &Selector<I>, target: &Target<I>) -> bool {
@@ -1142,6 +1168,11 @@ impl Scope {
     /// Whether the dimensions the server can always see (vault, project,
     /// time) match.
     fn matches_location(&self, request: &Request) -> bool {
+        // A credential-less bridge request has no item, so it is in no
+        // vault or project: a rule that names one never matches it.
+        if request.is_bridge_request() && (!self.vaults.is_empty() || !self.projects.is_empty()) {
+            return false;
+        }
         (self.vaults.is_empty() || self.vaults.iter().any(|s| selects(s, &request.vault)))
             && (self.projects.is_empty()
                 || self.projects.iter().any(|s| selects(s, &request.project)))
@@ -1149,7 +1180,8 @@ impl Scope {
     }
 
     /// Whether the scope constrains what only a request about one item
-    /// says: its tags, host, item, method or path.
+    /// or one bridge target says: its tags, host, item, method, path or
+    /// bridge target.
     fn needs_claims(&self) -> bool {
         !self.tags.is_empty()
             || !self.domains.is_empty()
@@ -1159,6 +1191,7 @@ impl Scope {
             || !self.mcp_tools.is_empty()
             || !self.upgrades.is_empty()
             || !self.sql_classes.is_empty()
+            || !self.bridge_targets.is_empty()
     }
 
     /// Whether the scope names HTTP methods or path prefixes: only `proxy`
@@ -1184,6 +1217,12 @@ impl Scope {
     /// may carry them (ADR 0052 §10).
     pub fn uses_sql(&self) -> bool {
         !self.sql_classes.is_empty()
+    }
+
+    /// Whether the scope names bridge targets: only a grant payload `v: 7`
+    /// may carry them (ADR 0058 §7).
+    pub fn uses_bridges(&self) -> bool {
+        !self.bridge_targets.is_empty()
     }
 
     /// Whether the scope names vaults or projects only by ID (what the
@@ -1230,6 +1269,13 @@ impl Scope {
                 || request
                     .sql_class
                     .is_some_and(|class| self.sql_classes.contains(&class)))
+            // Never a request about an item, even though `items` is empty.
+            && (self.bridge_targets.is_empty()
+                || (request.item.is_none()
+                    && request
+                        .bridge_target
+                        .as_ref()
+                        .is_some_and(|target| self.bridge_targets.contains(target))))
     }
 }
 
@@ -1367,7 +1413,7 @@ pub enum ProxyRuleError {
     #[error("only `proxy` rules may name HTTP methods or path prefixes, not `{0}` rules")]
     HttpOutsideProxy(Permission),
     /// A `proxy` rule that can allow without naming its items.
-    #[error("a `proxy` rule that allows or asks must name its items")]
+    #[error("a `proxy` rule that allows or asks must name its items or its bridge targets")]
     NoItems,
     /// A `proxy` rule that can allow without naming its hosts, or with `*`.
     #[error("a `proxy` rule that allows or asks must name its hosts, and `*` is not a host")]
@@ -1392,6 +1438,25 @@ pub enum ProxyRuleError {
     /// would never apply (ADR 0052 §7).
     #[error("a rule with SQL classes names no methods, path prefixes, MCP tools or upgrades")]
     SqlWithHttp,
+    /// Bridge targets in a rule that is not `proxy` (ADR 0058 §3.3).
+    #[error("only `proxy` rules may name bridge targets, not `{0}` rules")]
+    BridgeTargetsOutsideProxy(Permission),
+    /// Bridge targets in a rule that also names items, or anything only a
+    /// request about an item has: vaults, projects, tags, MCP tools,
+    /// upgrades or SQL classes (ADR 0058 §3.3).
+    #[error(
+        "a rule with bridge targets names no items, vaults, projects, tags, MCP tools, upgrades or SQL classes"
+    )]
+    BridgeTargetsWithItems,
+    /// Bridge targets in a rule that asks: an approval names the vault and
+    /// project of an item, and a credential-less request has neither (ADR
+    /// 0058 §3.3).
+    #[error("a rule with bridge targets allows or denies; it never asks")]
+    BridgeTargetsAsk,
+    /// More than [`MAX_SCOPE_BRIDGE_TARGETS`] bridge targets in one rule,
+    /// or one of them twice.
+    #[error("a rule names at most 16 bridge targets, each once")]
+    TooManyBridgeTargets,
 }
 
 impl Policy {
@@ -1432,6 +1497,12 @@ impl Policy {
         self.rules.iter().any(|r| r.scope.uses_sql())
     }
 
+    /// Whether some rule names bridge targets: the policy needs a grant
+    /// payload `v: 7` (ADR 0058 §7).
+    pub fn uses_bridges(&self) -> bool {
+        self.rules.iter().any(|r| r.scope.uses_bridges())
+    }
+
     /// Whether some rule can let `proxy` through.
     pub fn may_proxy(&self) -> bool {
         self.rules
@@ -1445,8 +1516,13 @@ impl Policy {
     ///
     /// * only `proxy` rules name methods or path prefixes (any rule may name
     ///   items, ADR 0032 §4.1);
-    /// * a `proxy` rule that allows or asks names its items and its hosts,
-    ///   none of them `*` or an IP address ([`is_ip_literal`]);
+    /// * a `proxy` rule that allows or asks names its items (or its bridge
+    ///   targets) and its hosts, none of them `*` or an IP address
+    ///   ([`is_ip_literal`]);
+    /// * only `proxy` rules name bridge targets (ADR 0058 §3.3), at most
+    ///   [`MAX_SCOPE_BRIDGE_TARGETS`] and each once, in a rule that allows or
+    ///   denies and names no items, vaults, projects, tags, MCP tools,
+    ///   upgrades or SQL classes;
     /// * with such a rule, `reveal`, `inject` and `fill` are always `deny`:
     ///   they have rules and every one of them denies. Their defaults are
     ///   not enough, since `inject` and `fill` allow by default.
@@ -1469,8 +1545,11 @@ impl Policy {
             {
                 return Err(ProxyRuleError::SqlWithHttp);
             }
+            if rule.scope.uses_bridges() {
+                check_bridge_rule(rule)?;
+            }
             if rule.permission == Permission::Proxy && rule.effect != Effect::Deny {
-                if rule.scope.items.is_empty() {
+                if rule.scope.items.is_empty() && rule.scope.bridge_targets.is_empty() {
                     return Err(ProxyRuleError::NoItems);
                 }
                 if rule.scope.domains.is_empty() || rule.scope.domains.iter().any(|d| d.is_any()) {
@@ -1583,6 +1662,36 @@ impl Policy {
     }
 }
 
+/// The rules of a rule that names bridge targets (ADR 0058 §3.3): `proxy`,
+/// allow or deny, at most [`MAX_SCOPE_BRIDGE_TARGETS`] targets each once,
+/// and nothing only a request about an item has.
+fn check_bridge_rule(rule: &Rule) -> Result<(), ProxyRuleError> {
+    let scope = &rule.scope;
+    if rule.permission != Permission::Proxy {
+        return Err(ProxyRuleError::BridgeTargetsOutsideProxy(rule.permission));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if scope.bridge_targets.len() > MAX_SCOPE_BRIDGE_TARGETS
+        || !scope.bridge_targets.iter().all(|t| seen.insert(t))
+    {
+        return Err(ProxyRuleError::TooManyBridgeTargets);
+    }
+    if !scope.items.is_empty()
+        || !scope.vaults.is_empty()
+        || !scope.projects.is_empty()
+        || !scope.tags.is_empty()
+        || scope.uses_mcp()
+        || scope.uses_upgrades()
+        || scope.uses_sql()
+    {
+        return Err(ProxyRuleError::BridgeTargetsWithItems);
+    }
+    if rule.effect == Effect::Ask {
+        return Err(ProxyRuleError::BridgeTargetsAsk);
+    }
+    Ok(())
+}
+
 /// A vault or project as seen by the request: ID and current name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target<I> {
@@ -1621,8 +1730,22 @@ pub struct Request {
     /// for the session itself (ADR 0052 §9.2, §9.4). Only rules that name
     /// it can let it through; such a request has no method or path.
     pub sql_class: Option<SqlClass>,
+    /// The bridge target of a credential-less bridge call (`auth_none`, ADR
+    /// 0058 §3.3), with `item: None` and `proxy`: only rules with
+    /// `bridge_targets` that name it can let it through. A call through a
+    /// bridge profile with an item is judged by its item and leaves this
+    /// `None`; a request with both is never let through by a rule.
+    pub bridge_target: Option<BridgeTargetRef>,
     /// Current Unix time in seconds.
     pub now: u64,
+}
+
+impl Request {
+    /// Whether this is a credential-less bridge request: no item, and a
+    /// bridge target.
+    pub fn is_bridge_request(&self) -> bool {
+        self.item.is_none() && self.bridge_target.is_some()
+    }
 }
 
 /// Why a decision was reached.
@@ -1704,7 +1827,8 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
             .as_deref()
             .is_some_and(|tool| request.permission != Permission::Proxy || !tool_name_ok(tool))
         || (request.upgrade.is_some() && request.permission != Permission::Proxy)
-        || (request.sql_class.is_some() && request.permission != Permission::Proxy);
+        || (request.sql_class.is_some() && request.permission != Permission::Proxy)
+        || (request.bridge_target.is_some() && !bridge_request_ok(request));
     // ADR 0049 §5.3 (Q3): a request that names an MCP tool is matched by a
     // rule without `mcp_tools` only if that rule denies, so the rule that
     // lets the MCP session through never allows a tool by itself, and a
@@ -1719,6 +1843,10 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
     // rule without `sql_classes` only if that rule denies, so no HTTP rule
     // ever lets a statement through.
     let sql = request.sql_class.is_some();
+    // ADR 0058 §3.3, the same mechanism once more: a credential-less bridge
+    // request is matched by a rule without `bridge_targets` only if that
+    // rule denies, so no item rule ever lets it through.
+    let bridge = request.bridge_target.is_some();
     let mut has_rules = false;
     let mut best: Option<(u8, usize)> = None;
     // The first inherited rule that matches (ADR 0032 §3.1).
@@ -1741,6 +1869,7 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
             || (tool_call && rule.scope.mcp_tools.is_empty() && rule.effect != Effect::Deny)
             || (upgrade && rule.scope.upgrades.is_empty() && rule.effect != Effect::Deny)
             || (sql && rule.scope.sql_classes.is_empty() && rule.effect != Effect::Deny)
+            || (bridge && rule.scope.bridge_targets.is_empty() && rule.effect != Effect::Deny)
         {
             continue;
         }
@@ -1750,14 +1879,23 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         }
     }
     let decision = match (has_rules, best) {
-        // No default ever lets a tool call, an upgrade or a statement
-        // through: only a rule that names it does.
-        (false, _) if tool_call || upgrade || sql => deny(Reason::OutOfScope),
+        // No default ever lets a tool call, an upgrade, a statement or a
+        // bridge target through: only a rule that names it does.
+        (false, _) if tool_call || upgrade || sql || bridge => deny(Reason::OutOfScope),
         (false, _) => Decision {
             effect: request.permission.default_effect(),
             reason: Reason::Default,
             once: false,
         },
+        // ADR 0058 §3.3: a rule with bridge targets never asks.
+        // `Policy::check_proxy` refuses one; one that skipped the check
+        // denies instead of asking.
+        (true, Some((_, index)))
+            if policy.rules[index].effect == Effect::Ask
+                && !policy.rules[index].scope.bridge_targets.is_empty() =>
+        {
+            deny(Reason::Rule(index))
+        }
         (true, Some((_, index))) => {
             let rule = &policy.rules[index];
             Decision {
@@ -1768,14 +1906,20 @@ pub fn evaluate(policy: &Policy, request: &Request) -> Decision {
         }
         (true, None) => deny(Reason::OutOfScope),
     };
-    match protected {
+    let decision = match protected {
         Some(index) if decision.strictness() < strictness(Effect::Ask, true) => Decision {
             effect: Effect::Ask,
             reason: Reason::Rule(index),
             once: true,
         },
         _ => decision,
+    };
+    // Nobody approves a credential-less bridge call: it is allowed or
+    // denied, never asked (ADR 0058 §3.3).
+    if bridge && decision.effect == Effect::Ask {
+        return deny(decision.reason);
     }
+    decision
 }
 
 /// Methods `proxy` never forwards, whatever the rules say: `CONNECT` would
@@ -1803,6 +1947,19 @@ fn proxy_request_ok(request: &Request) -> bool {
         .as_deref()
         .is_some_and(|m| is_http_method(m) && !PROXY_REFUSED_METHODS.contains(&m))
         && request.path.as_deref().is_some_and(is_canonical_path)
+}
+
+/// Whether a request with a bridge target has the shape of a
+/// credential-less bridge call (ADR 0058 §3.3): `proxy`, no item, no tags,
+/// and nothing of MCP, upgrades or SQL. Anything else is never let through
+/// by a rule.
+fn bridge_request_ok(request: &Request) -> bool {
+    request.permission == Permission::Proxy
+        && request.item.is_none()
+        && request.tags.is_empty()
+        && request.mcp_tool.is_none()
+        && request.upgrade.is_none()
+        && request.sql_class.is_none()
 }
 
 /// The most permissive effect `request` could get for **some** tags and
@@ -1913,6 +2070,7 @@ mod tests {
                 mcp_tool: None,
                 upgrade: None,
                 sql_class: None,
+                bridge_target: None,
                 now: NOW,
             }
         }
@@ -3141,6 +3299,7 @@ mod tests {
                     mcp_tools: Vec::new(),
                     upgrades: Vec::new(),
                     sql_classes: Vec::new(),
+                    bridge_targets: Vec::new(),
                 },
             )
     }
@@ -3365,6 +3524,7 @@ mod tests {
                     mcp_tool: None,
                     upgrade: None,
                     sql_class: None,
+                    bridge_target: None,
                     now,
                 },
             )
@@ -4695,6 +4855,517 @@ mod tests {
                 ..as_sql(request, class)
             };
             prop_assert_eq!(evaluate(&policy, &request).effect, Effect::Deny);
+        }
+    }
+
+    // ------------------------------------------------- private bridges --
+
+    const BRIDGE_HEX: &str = "09090909090909090909090909090909";
+    const BRIDGE_HOST: &str = "qwen4.lan";
+
+    fn target(name: &str) -> BridgeTargetRef {
+        format!("{BRIDGE_HEX}/{name}").parse().unwrap()
+    }
+
+    fn bridge_scope(targets: &[&str]) -> Scope {
+        Scope {
+            bridge_targets: targets.iter().map(|t| target(t)).collect(),
+            domains: vec![BRIDGE_HOST.parse().unwrap()],
+            ..Scope::default()
+        }
+    }
+
+    /// A credential-less bridge call, as the proxy builds it.
+    fn bridge_call(w: &World, name: &str) -> Request {
+        Request {
+            tags: Vec::new(),
+            domain: Some(BRIDGE_HOST.into()),
+            item: None,
+            method: Some("POST".into()),
+            path: Some("/v1/chat/completions".into()),
+            bridge_target: Some(target(name)),
+            ..w.request(Permission::Proxy)
+        }
+    }
+
+    /// A call through a profile with an item, to the same host.
+    fn item_call(w: &World, item: ItemId) -> Request {
+        Request {
+            item: Some(item),
+            bridge_target: None,
+            ..bridge_call(w, "qwen4")
+        }
+    }
+
+    fn denying_values(mut rules: Vec<Rule>) -> Policy {
+        for permission in [Permission::Reveal, Permission::Inject, Permission::Fill] {
+            rules.push(Rule::new(permission, Effect::Deny));
+        }
+        Policy {
+            rules,
+            expires_at: None,
+        }
+    }
+
+    #[test]
+    fn a_bridge_rule_matches_only_a_bridge_call_for_its_targets() {
+        let w = World::new();
+        let item = ItemId::from_bytes([5; 16]);
+        let policy = denying_values(vec![scoped(
+            Permission::Proxy,
+            Effect::Allow,
+            bridge_scope(&["qwen4"]),
+        )]);
+        assert_eq!(policy.check_proxy(), Ok(()));
+        let d = evaluate(&policy, &bridge_call(&w, "qwen4"));
+        assert_eq!((d.effect, d.reason), (Effect::Allow, Reason::Rule(0)));
+        // Another target of the same bridge, or the same name on another.
+        assert_eq!(
+            evaluate(&policy, &bridge_call(&w, "cliproxy")).reason,
+            Reason::OutOfScope
+        );
+        let other_bridge = Request {
+            bridge_target: Some(
+                "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a/qwen4"
+                    .parse::<BridgeTargetRef>()
+                    .unwrap(),
+            ),
+            ..bridge_call(&w, "qwen4")
+        };
+        assert_eq!(evaluate(&policy, &other_bridge).effect, Effect::Deny);
+        // Never a call about an item, though the rule names no items: not
+        // with the item alone, nor with the item and the bridge target.
+        let d = evaluate(&policy, &item_call(&w, item));
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::OutOfScope));
+        let both = Request {
+            item: Some(item),
+            ..bridge_call(&w, "qwen4")
+        };
+        assert!(!policy.rules[0].scope.matches(&both));
+        assert_eq!(evaluate(&policy, &both).effect, Effect::Deny);
+    }
+
+    /// Belt and braces for `check_proxy` (ADR 0058 §3.3): an `ask` or
+    /// `ask once` rule with bridge targets that skipped the check denies,
+    /// and so does an inherited `ask` over a bridge call.
+    #[test]
+    fn an_unchecked_ask_on_bridge_targets_denies() {
+        let w = World::new();
+        for once in [false, true] {
+            let mut ask = scoped(Permission::Proxy, Effect::Ask, bridge_scope(&["qwen4"]));
+            ask.once = once;
+            let policy = denying_values(vec![
+                scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"])),
+                ask,
+            ]);
+            assert!(policy.check_proxy().is_err());
+            let d = evaluate(&policy, &bridge_call(&w, "qwen4"));
+            assert_eq!(
+                (d.effect, d.reason, d.once),
+                (Effect::Deny, Reason::Rule(1), false)
+            );
+        }
+        // Whatever made the decision an `ask`, here an inherited rule that
+        // tightens an `allow`, a bridge call never asks.
+        let mut inherited = scoped(Permission::Proxy, Effect::Ask, bridge_scope(&["qwen4"]));
+        inherited.once = true;
+        inherited.origin = Some(RuleOrigin::Protected);
+        let policy = denying_values(vec![
+            scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"])),
+            inherited,
+        ]);
+        let d = evaluate(&policy, &bridge_call(&w, "qwen4"));
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::Rule(1)));
+    }
+
+    #[test]
+    fn a_bridge_call_passes_no_rule_without_bridge_targets() {
+        let w = World::new();
+        let item = ItemId::from_bytes([5; 16]);
+        let item_rule = scoped(
+            Permission::Proxy,
+            Effect::Allow,
+            Scope {
+                items: vec![item],
+                domains: vec![BRIDGE_HOST.parse().unwrap()],
+                ..Scope::default()
+            },
+        );
+        // An item rule lets the item's call through, never a bridge call.
+        let policy = denying_values(vec![item_rule.clone()]);
+        assert_eq!(
+            evaluate(&policy, &item_call(&w, item)).effect,
+            Effect::Allow
+        );
+        assert_eq!(
+            evaluate(&policy, &bridge_call(&w, "qwen4")).reason,
+            Reason::OutOfScope
+        );
+        // Not even a rule with no scope at all, unless it denies.
+        for effect in [Effect::Allow, Effect::Ask] {
+            let open = Policy {
+                rules: vec![Rule::new(Permission::Proxy, effect)],
+                expires_at: None,
+            };
+            assert_eq!(
+                evaluate(&open, &bridge_call(&w, "qwen4")).effect,
+                Effect::Deny
+            );
+        }
+        // No rules for the permission: no default lets it through, even
+        // one that allows.
+        for permission in [Permission::List, Permission::Inject, Permission::Proxy] {
+            let request = Request {
+                permission,
+                ..bridge_call(&w, "qwen4")
+            };
+            assert_eq!(
+                evaluate(&Policy::default(), &request).effect,
+                Effect::Deny,
+                "{permission}"
+            );
+        }
+        // A deny rule without items or bridge targets denies it.
+        let policy = denying_values(vec![
+            scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"])),
+            scoped(Permission::Proxy, Effect::Deny, domains(&[BRIDGE_HOST])),
+        ]);
+        let d = evaluate(&policy, &bridge_call(&w, "qwen4"));
+        assert_eq!((d.effect, d.reason), (Effect::Deny, Reason::Rule(1)));
+        // A deny rule that names a vault, a project or an item never
+        // matches it: a bridge call is in no vault or project.
+        for scope in [
+            Scope {
+                vaults: vec![Selector::Id(w.trabajo)],
+                ..Scope::default()
+            },
+            Scope {
+                projects: vec![Selector::Id(w.acme)],
+                ..Scope::default()
+            },
+            Scope {
+                items: vec![item],
+                ..Scope::default()
+            },
+        ] {
+            let policy = denying_values(vec![
+                scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"])),
+                scoped(Permission::Proxy, Effect::Deny, scope.clone()),
+            ]);
+            assert!(!policy.rules[1].scope.matches(&bridge_call(&w, "qwen4")));
+            assert_eq!(
+                evaluate(&policy, &bridge_call(&w, "qwen4")).effect,
+                Effect::Allow,
+                "{scope:?}"
+            );
+            // Those dimensions on the bridge rule itself never match.
+            let mut rule = scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"]));
+            rule.scope.vaults = scope.vaults.clone();
+            rule.scope.projects = scope.projects.clone();
+            rule.scope.items = scope.items.clone();
+            assert!(!rule.scope.matches(&bridge_call(&w, "qwen4")));
+        }
+    }
+
+    #[test]
+    fn a_bridge_call_has_one_shape() {
+        let w = World::new();
+        let policy = denying_values(vec![scoped(
+            Permission::Proxy,
+            Effect::Allow,
+            bridge_scope(&["qwen4"]),
+        )]);
+        let base = bridge_call(&w, "qwen4");
+        let malformed = [
+            Request {
+                permission: Permission::Inject,
+                ..base.clone()
+            },
+            Request {
+                tags: vec!["prod".into()],
+                ..base.clone()
+            },
+            Request {
+                mcp_tool: Some("get_x".into()),
+                ..base.clone()
+            },
+            Request {
+                upgrade: Some(Upgrade::Websocket),
+                ..base.clone()
+            },
+            Request {
+                sql_class: Some(SqlClass::Read),
+                method: None,
+                path: None,
+                ..base.clone()
+            },
+            Request {
+                method: Some("TRACE".into()),
+                ..base.clone()
+            },
+            Request {
+                path: Some("/v1/../x".into()),
+                ..base.clone()
+            },
+        ];
+        for request in malformed {
+            assert_eq!(
+                evaluate(&policy, &request).effect,
+                Effect::Deny,
+                "{request:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_proxy_keeps_bridge_rules_to_their_shape() {
+        let bridge = |effect, scope| denying_values(vec![scoped(Permission::Proxy, effect, scope)]);
+        assert_eq!(
+            bridge(Effect::Allow, bridge_scope(&["qwen4", "cliproxy"])).check_proxy(),
+            Ok(())
+        );
+        assert_eq!(
+            bridge(Effect::Deny, bridge_scope(&["qwen4"])).check_proxy(),
+            Ok(())
+        );
+        let deny_only = Scope {
+            domains: Vec::new(),
+            ..bridge_scope(&["qwen4"])
+        };
+        assert_eq!(
+            bridge(Effect::Deny, deny_only.clone()).check_proxy(),
+            Ok(())
+        );
+        assert_eq!(
+            bridge(Effect::Allow, deny_only).check_proxy(),
+            Err(ProxyRuleError::NoHosts)
+        );
+        let ip = Scope {
+            domains: vec!["192.168.1.211".parse().unwrap()],
+            ..bridge_scope(&["qwen4"])
+        };
+        assert_eq!(
+            bridge(Effect::Allow, ip).check_proxy(),
+            Err(ProxyRuleError::IpHost)
+        );
+        assert_eq!(
+            bridge(Effect::Ask, bridge_scope(&["qwen4"])).check_proxy(),
+            Err(ProxyRuleError::BridgeTargetsAsk)
+        );
+        let once = denying_values(vec![Rule {
+            once: true,
+            ..scoped(Permission::Proxy, Effect::Ask, bridge_scope(&["qwen4"]))
+        }]);
+        assert_eq!(once.check_proxy(), Err(ProxyRuleError::BridgeTargetsAsk));
+        let item = ItemId::from_bytes([5; 16]);
+        let mixed = [
+            Scope {
+                items: vec![item],
+                ..bridge_scope(&["qwen4"])
+            },
+            Scope {
+                vaults: vec![Selector::Id(VaultId::from_bytes([1; 16]))],
+                ..bridge_scope(&["qwen4"])
+            },
+            Scope {
+                projects: vec![Selector::Id(ProjectId::from_bytes([3; 16]))],
+                ..bridge_scope(&["qwen4"])
+            },
+            Scope {
+                tags: vec!["prod".into()],
+                ..bridge_scope(&["qwen4"])
+            },
+            Scope {
+                mcp_tools: vec!["get_*".parse().unwrap()],
+                ..bridge_scope(&["qwen4"])
+            },
+            Scope {
+                upgrades: vec![Upgrade::Websocket],
+                ..bridge_scope(&["qwen4"])
+            },
+            Scope {
+                sql_classes: vec![SqlClass::Read],
+                ..bridge_scope(&["qwen4"])
+            },
+        ];
+        for scope in mixed {
+            for effect in [Effect::Allow, Effect::Deny] {
+                assert_eq!(
+                    bridge(effect, scope.clone()).check_proxy(),
+                    Err(ProxyRuleError::BridgeTargetsWithItems),
+                    "{scope:?}"
+                );
+            }
+        }
+        for permission in [Permission::Inject, Permission::Reveal, Permission::List] {
+            let outside = Policy {
+                rules: vec![scoped(permission, Effect::Deny, bridge_scope(&["qwen4"]))],
+                expires_at: None,
+            };
+            assert_eq!(
+                outside.check_proxy(),
+                Err(ProxyRuleError::BridgeTargetsOutsideProxy(permission))
+            );
+        }
+        let names: Vec<String> = (0..17).map(|i| format!("t{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(
+            bridge(Effect::Allow, bridge_scope(&refs[..16])).check_proxy(),
+            Ok(())
+        );
+        assert_eq!(
+            bridge(Effect::Allow, bridge_scope(&refs)).check_proxy(),
+            Err(ProxyRuleError::TooManyBridgeTargets)
+        );
+        assert_eq!(
+            bridge(Effect::Allow, bridge_scope(&["qwen4", "qwen4"])).check_proxy(),
+            Err(ProxyRuleError::TooManyBridgeTargets)
+        );
+        // An inherited rule never names bridge targets.
+        let mut protected = Rule::protected(Permission::Inject, vec![item]);
+        protected.scope.bridge_targets = vec![target("qwen4")];
+        let policy = Policy {
+            rules: vec![protected],
+            expires_at: None,
+        };
+        assert!(policy.check_once().is_err());
+    }
+
+    #[test]
+    fn bridge_targets_keep_every_other_rule_byte_for_byte() {
+        let item_rule = scoped(
+            Permission::Proxy,
+            Effect::Allow,
+            Scope {
+                items: vec![ItemId::from_bytes([5; 16])],
+                domains: vec!["api.example.com".parse().unwrap()],
+                ..Scope::default()
+            },
+        );
+        let json = serde_json::to_string(&item_rule).unwrap();
+        assert!(!json.contains("bridge_targets"), "{json}");
+        let bridge_rule = scoped(Permission::Proxy, Effect::Allow, bridge_scope(&["qwen4"]));
+        let json = serde_json::to_value(&bridge_rule).unwrap();
+        assert_eq!(
+            json["scope"]["bridge_targets"],
+            serde_json::json!([format!("{BRIDGE_HEX}/qwen4")])
+        );
+        assert_eq!(serde_json::from_value::<Rule>(json).unwrap(), bridge_rule);
+        let policy = Policy {
+            rules: vec![item_rule, bridge_rule],
+            expires_at: None,
+        };
+        assert!(policy.uses_bridges());
+        assert!(!policy.needs_v5());
+        for bad in [
+            serde_json::json!(["09090909-0909-0909-0909-090909090909/qwen4"]),
+            serde_json::json!([format!("{BRIDGE_HEX}/Qwen4")]),
+            serde_json::json!([BRIDGE_HEX]),
+            serde_json::json!("qwen4"),
+        ] {
+            let scope = serde_json::json!({ "bridge_targets": bad });
+            assert!(serde_json::from_value::<Scope>(scope).is_err(), "{bad}");
+        }
+    }
+
+    fn bridge_policy() -> impl Strategy<Value = Policy> {
+        (
+            policy(),
+            prop::collection::vec(
+                prop::sample::subsequence(vec![target("qwen4"), target("cliproxy")], 0..3),
+                6,
+            ),
+        )
+            .prop_map(|(mut policy, targets)| {
+                for (rule, targets) in policy.rules.iter_mut().zip(targets) {
+                    rule.scope.bridge_targets = targets;
+                }
+                policy
+            })
+    }
+
+    /// A request as the proxy sends it for a credential-less profile.
+    fn as_bridge(request: Request, name: &str) -> Request {
+        Request {
+            permission: Permission::Proxy,
+            tags: Vec::new(),
+            item: None,
+            mcp_tool: None,
+            upgrade: None,
+            sql_class: None,
+            bridge_target: Some(target(name)),
+            ..request
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
+
+        /// A request without a bridge target gets what it got before ADR
+        /// 0058 from the same policy with every bridge rule taken out.
+        #[test]
+        fn prop_without_a_bridge_target_bridge_rules_never_apply(policy in bridge_policy(), request in request()) {
+            prop_assert!(request.bridge_target.is_none());
+            let mut without = policy.clone();
+            without.rules.retain(|r| r.scope.bridge_targets.is_empty());
+            let had = |p: &Policy| p.rules.iter().any(|r| r.permission == request.permission);
+            if had(&policy) == had(&without) {
+                let (a, b) = (evaluate(&policy, &request), evaluate(&without, &request));
+                prop_assert_eq!((a.effect, a.once), (b.effect, b.once));
+            }
+        }
+
+        /// A bridge call passes only through a live `proxy` rule that names
+        /// its target and no item; never by a default or another rule.
+        #[test]
+        fn prop_a_bridge_call_passes_only_by_a_rule_that_names_its_target(
+            policy in bridge_policy(),
+            request in request(),
+            name in prop::sample::select(vec!["qwen4", "cliproxy", "pg-lan"]),
+        ) {
+            let request = as_bridge(request, name);
+            let decision = evaluate(&policy, &request);
+            if decision.effect != Effect::Deny {
+                let Reason::Rule(i) = decision.reason else {
+                    return Err(TestCaseError::fail(format!("{decision:?} without a rule")));
+                };
+                let rule = &policy.rules[i];
+                prop_assert!(rule.scope.bridge_targets.contains(&target(name)));
+                prop_assert!(rule.scope.items.is_empty());
+                prop_assert!(rule.scope.matches(&request) && !rule.expired(request.now));
+            }
+        }
+
+        /// Item rules never let a bridge call through.
+        #[test]
+        fn prop_item_rules_never_allow_a_bridge_call(
+            policy in policy(),
+            request in request(),
+            name in prop::sample::select(vec!["qwen4", "cliproxy"]),
+        ) {
+            prop_assert_eq!(evaluate(&policy, &as_bridge(request, name)).effect, Effect::Deny);
+        }
+
+        /// A request about an item never passes by a bridge rule, with or
+        /// without a bridge target of its own.
+        #[test]
+        fn prop_bridge_rules_never_allow_an_item(
+            policy in bridge_policy(),
+            request in request(),
+            with_target in any::<bool>(),
+        ) {
+            let request = Request {
+                item: Some(request.item.unwrap_or(ItemId::from_bytes([5; 16]))),
+                bridge_target: with_target.then(|| target("qwen4")),
+                ..request
+            };
+            let decision = evaluate(&policy, &request);
+            if let Reason::Rule(i) = decision.reason
+                && decision.effect != Effect::Deny
+            {
+                prop_assert!(policy.rules[i].scope.bridge_targets.is_empty());
+                prop_assert!(!with_target);
+            }
         }
     }
 }

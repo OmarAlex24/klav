@@ -397,7 +397,7 @@ async fn a_statement_is_pushed_only_once_its_sealed_sql_arrives() {
         &[(&vault, &project, item.id(), &key)],
         vec![ProxyProfile {
             name: "postgres".into(),
-            item_id: item.id(),
+            item_id: Some(item.id()),
             field: None,
             header: String::new(),
             prefix: String::new(),
@@ -416,6 +416,9 @@ async fn a_statement_is_pushed_only_once_its_sealed_sql_arrives() {
                 write_item_id: None,
                 allow_cleartext_over_tls: false,
             }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         }],
     );
     let mut payload: klav_proto::agent::GrantPayload =

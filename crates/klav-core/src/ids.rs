@@ -148,6 +148,12 @@ define_id!(
     /// item or secret field update for the person to enter on their device.
     SecretRequestId
 );
+define_id!(
+    /// Identifies one running `klav-bridge` process (ADR 0058 §2.3): chosen
+    /// at random when it starts and signed into every attach, so the proxy
+    /// tells a reconnection of the same process from a clone.
+    BridgeInstanceId
+);
 
 #[cfg(test)]
 mod tests {

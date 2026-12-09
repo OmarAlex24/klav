@@ -103,7 +103,7 @@ impl Unlocked {
         let asked: AccessRequest = serde_json::from_slice(body)
             .map_err(|_| ClientError::Invalid("the agent's request: body".into()))?;
         if asked.permission != Permission::Passkey
-            || asked.item_id != step.item_id
+            || asked.item_id != Some(step.item_id)
             || asked.task_id != Some(step.task_id)
         {
             return Err(denied(

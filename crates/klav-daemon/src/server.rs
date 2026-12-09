@@ -2466,6 +2466,10 @@ fn person_write(request: &Request) -> bool {
             | Request::PgGuardOn { .. }
             | Request::SandboxSecretRequestsOn { .. }
             | Request::SecretRequestIssuerOff { .. }
+            | Request::PrivateBridgesOn { .. }
+            | Request::BridgePair { .. }
+            | Request::BridgeChangeApply { .. }
+            | Request::BridgeRevoke { .. }
             | Request::ResumeAgents { .. }
             | Request::DenyAgent { .. }
             | Request::AgentRotateConfirm { .. }
@@ -2526,6 +2530,14 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::PgGuardOlder
         | Request::SandboxSecretRequests
         | Request::SandboxSecretRequestsOlder
+        | Request::PrivateBridges
+        | Request::PrivateBridgesOlder
+        | Request::Bridges
+        | Request::BridgePairPreview { .. }
+        | Request::BridgeDescriptor { .. }
+        | Request::BridgeChangePreview { .. }
+        | Request::BridgeExposeCheck { .. }
+        | Request::BridgeTargetsCheck { .. }
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -2600,6 +2612,11 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::PgGuardOn { .. }
         | Request::SandboxSecretRequestsOn { .. }
         | Request::SecretRequestIssuerOff { .. }
+        | Request::PrivateBridgesOn { .. }
+        | Request::BridgePair { .. }
+        | Request::BridgeChangeApply { .. }
+        | Request::BridgeRevoke { .. }
+        | Request::BridgeTargetsMac { .. }
         | Request::PauseAgents { .. }
         | Request::ResumeAgents { .. }
         | Request::ConfirmPresence { .. }
@@ -3918,8 +3935,19 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::PgGuardOn { password, .. }
         | Request::SandboxSecretRequestsOn { password, .. }
         | Request::SecretRequestIssuerOff { password, .. }
+        | Request::PrivateBridgesOn { password, .. }
+        | Request::BridgePair { password, .. }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
+        // A file that only takes targets away from the verified one on
+        // disk asks nothing, and only the handler knows (it reads and
+        // verifies that file): counted as one that may.
+        Request::BridgeTargetsMac { password, .. } => password.is_none(),
+        // Only a change that widens asks (ADR 0058 §5.1): taking targets,
+        // profiles or the bridge away never does.
+        Request::BridgeChangeApply {
+            change, password, ..
+        } => change.widens() && password.is_none(),
         // Only a change that lowers the protection asks, and only the
         // handler knows (ADR 0032 §3): counted as one that may.
         Request::EnvironmentSave { password, .. } | Request::EnvironmentTrash { password, .. } => {
@@ -4536,6 +4564,8 @@ fn needs_split_sync(request: &Request) -> bool {
             | Request::ProxyTunnelsOlder
             | Request::PgGuardOlder
             | Request::SandboxSecretRequestsOlder
+            | Request::PrivateBridgesOlder
+            | Request::Bridges
     )
 }
 
@@ -4575,6 +4605,9 @@ fn concurrent_read(request: &Request) -> bool {
             | Request::PgGuardOlder
             | Request::SandboxSecretRequests
             | Request::SandboxSecretRequestsOlder
+            | Request::PrivateBridges
+            | Request::PrivateBridgesOlder
+            | Request::Bridges
             | Request::SandboxList
             | Request::SandboxListFlagged
             | Request::SandboxListChecked
@@ -4688,6 +4721,12 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
                 .await,
             warnings,
         ),
+        Request::PrivateBridges => ok(u.private_bridges_state().await.map_err(e)?, warnings),
+        Request::PrivateBridgesOlder => ok(
+            u.may_hold_older_than_private_bridges_after_sync().await,
+            warnings,
+        ),
+        Request::Bridges => ok(u.bridges_after_sync().await.map_err(e)?, warnings),
         Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
         Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
         Request::SandboxListChecked => ok(
@@ -5742,6 +5781,190 @@ async fn dispatch(
             confirm(Prompt::SandboxSecretRequestsOn, password)?;
             u.turn_sandbox_secret_requests_on().await.map_err(e)?;
             ok(true, warnings)
+        }
+        Request::PrivateBridges => ok(u.private_bridges_state().await.map_err(e)?, warnings),
+        Request::PrivateBridgesOlder => ok(u.may_hold_older_than_private_bridges().await, warnings),
+        Request::PrivateBridgesOn {
+            every_device_updated,
+            password,
+        } => {
+            // As `ProxyTunnelsOn`: checked here, never taken from a sheet.
+            match u.private_bridges_state().await.map_err(e)? {
+                None => {
+                    return Err(e(ClientError::Invalid(
+                        "this Klav server is older than private bridges (ADR 0058): update the server first".into(),
+                    )));
+                }
+                Some(true) => return ok(true, warnings),
+                Some(false) => {}
+            }
+            if !every_device_updated && u.may_hold_older_than_private_bridges().await {
+                return Err(e(ClientError::Invalid(format!(
+                    "{}. Then confirm that every device is updated",
+                    klav_client::bridges::OLDER_CLIENTS_BRIDGES
+                ))));
+            }
+            confirm(Prompt::PrivateBridgesOn, password)?;
+            u.turn_private_bridges_on().await.map_err(e)?;
+            ok(true, warnings)
+        }
+        Request::Bridges => ok(u.bridges().await.map_err(e)?, warnings),
+        Request::BridgePairPreview { pairing } => ok(
+            u.prepare_bridge_pair(&pairing)
+                .await
+                .map_err(e)?
+                .view()
+                .clone(),
+            warnings,
+        ),
+        Request::BridgePair {
+            pairing,
+            every_device_updated,
+            password,
+        } => {
+            // Checked again here, words included: what the caller showed
+            // authorises nothing. The prompt names the bridge, the words
+            // of the key it brings and the proxy.
+            let prepared = u.prepare_bridge_pair(&pairing).await.map_err(e)?;
+            prepared
+                .require_updated_devices(every_device_updated)
+                .map_err(e)?;
+            let view = prepared.view();
+            confirm(
+                Prompt::BridgePair {
+                    bridge: &view.name,
+                    words: &view.pairing_code,
+                    proxy: &view.proxy,
+                    targets: &view.targets,
+                },
+                password,
+            )?;
+            let mut warnings = warnings;
+            warnings.extend(view.warnings.iter().cloned());
+            ok(u.commit_bridge_pair(prepared).await.map_err(e)?, warnings)
+        }
+        Request::BridgeDescriptor { bridge, proxy_url } => ok(
+            u.bridge_descriptor(bridge, proxy_url.as_deref())
+                .await
+                .map_err(e)?,
+            warnings,
+        ),
+        Request::BridgeChangePreview { change } => ok(
+            u.prepare_bridge_change(&change, PairingCheck::InPrompt)
+                .await
+                .map_err(e)?
+                .view()
+                .clone(),
+            warnings,
+        ),
+        Request::BridgeExposeCheck { bridge, targets } => ok(
+            u.bridge_expose_state(bridge, &targets).await.map_err(e)?,
+            warnings,
+        ),
+        Request::BridgeChangeApply {
+            change,
+            base_version,
+            every_device_updated,
+            shown_words,
+            password,
+        } => {
+            let prepared = u
+                .prepare_bridge_change(&change, PairingCheck::InPrompt)
+                .await
+                .map_err(e)?;
+            let view = prepared.view();
+            if view.base_version != base_version {
+                return Err(e(ClientError::Invalid(format!(
+                    "the grant of the proxy {:?} changed since it was shown (version {}); run it again",
+                    view.agent, view.base_version
+                ))));
+            }
+            // As `ProxyGrant`: a proxy without a grant shows its words,
+            // and the key must still be the one whose words were shown.
+            if view.first && shown_words.as_deref() != Some(view.pairing_code.as_str()) {
+                return Err(e(ClientError::Security(format!(
+                    "the key of the proxy {:?} is not the one whose words were shown; nothing signed. Run it again and compare the words",
+                    view.agent
+                ))));
+            }
+            prepared
+                .require_updated_devices(every_device_updated)
+                .map_err(e)?;
+            // Only what widens asks (ADR 0058 §5.1): taking targets,
+            // profiles or a bridge away is the safe direction.
+            let bridge = view.bridge.clone().unwrap_or_default();
+            match &change {
+                klav_client::bridges::BridgeChange::Expose { .. } => {
+                    let added: Vec<String> = view
+                        .targets_after
+                        .iter()
+                        .filter(|t| !view.targets_before.contains(t))
+                        .cloned()
+                        .collect();
+                    confirm(
+                        Prompt::BridgeTargets {
+                            bridge: &bridge,
+                            targets: &added,
+                        },
+                        password,
+                    )?;
+                }
+                klav_client::bridges::BridgeChange::AuthNone(spec) => {
+                    let host = view
+                        .profile
+                        .as_ref()
+                        .and_then(|p| p.profile.upstream_host())
+                        .map(|(h, _)| h)
+                        .unwrap_or_default();
+                    confirm(
+                        Prompt::BridgeProfile {
+                            bridge: &bridge,
+                            target: &spec.target,
+                            host: &host,
+                        },
+                        password,
+                    )?;
+                }
+                klav_client::bridges::BridgeChange::Unexpose { .. }
+                | klav_client::bridges::BridgeChange::Remove { .. }
+                | klav_client::bridges::BridgeChange::RemoveProfile { .. } => {}
+            }
+            let mut warnings = warnings;
+            warnings.extend(view.warnings.iter().cloned());
+            ok(u.commit_bridge_change(prepared).await.map_err(e)?, warnings)
+        }
+        Request::BridgeRevoke { bridge } => ok(u.revoke_bridge(bridge).await.map_err(e)?, warnings),
+        Request::BridgeTargetsMac {
+            targets_json,
+            password,
+        } => {
+            // Refused before any prompt where there is nothing to sign
+            // with. The rest is `bridge_mac::sign_targets`: the format,
+            // the file on disk it replaces, the prompt, the signature.
+            crate::bridge_mac::available().map_err(|m| not_supported(&m))?;
+            let disk = crate::bridge_mac::Files::mac().map_err(|m| e(ClientError::Invalid(m)))?;
+            let signed = crate::bridge_mac::sign_targets(
+                &crate::bridge_mac::Keychain,
+                &disk,
+                &targets_json,
+                |m| e(ClientError::Invalid(m)),
+                |prompt| confirm(prompt, password),
+            )?;
+            ok(signed, warnings)
+        }
+        Request::BridgeTargetsCheck { targets_json } => {
+            crate::bridge_mac::available().map_err(|m| not_supported(&m))?;
+            let disk = crate::bridge_mac::Files::mac().map_err(|m| e(ClientError::Invalid(m)))?;
+            ok(
+                crate::bridge_mac::check_targets(
+                    &crate::bridge_mac::Keychain,
+                    &disk,
+                    &targets_json,
+                    Lang::current(),
+                )
+                .map_err(|m| e(ClientError::Invalid(m)))?,
+                warnings,
+            )
         }
         Request::SecretRequestIssuerOff { request, password } => {
             let all = u.secret_requests(true).await.map_err(e)?;
@@ -6831,6 +7054,8 @@ mod tests {
             tunnels_first: false,
             turns_pg_guard_on: false,
             pg_first: false,
+            turns_private_bridges_on: false,
+            bridges_first: false,
             turns_proxy_tunnels_on: false,
         };
         let shown = GrantShown::of(&view);
@@ -6849,7 +7074,7 @@ mod tests {
         let profile =
             |upstream: &str, header: &str, field: Option<&str>| klav_proto::agent::ProxyProfile {
                 name: "api".into(),
-                item_id: ItemId::from_bytes([2; 16]),
+                item_id: Some(ItemId::from_bytes([2; 16])),
                 field: field.map(str::to_owned),
                 header: header.into(),
                 prefix: "Bearer ".into(),
@@ -6858,6 +7083,9 @@ mod tests {
                 mcp: None,
                 tunnel: None,
                 pg: None,
+                auth_none: false,
+                bridge: None,
+                request_timeout_secs: None,
             };
         let credential = view.credential.as_mut().expect("credential");
         credential.profile = Some(profile("https://api.example.com", "authorization", None));
@@ -7316,6 +7544,9 @@ impl GrantShown {
                         klav_proto::agent::PgTransport::NorthflankAddon {
                             project, addon, ..
                         } => format!("Northflank {project}/{addon}"),
+                        klav_proto::agent::PgTransport::Bridge { target, host, .. } => {
+                            format!("{host} through private bridge target {target}")
+                        }
                     },
                     databases: pg.databases.clone(),
                     read_only: credential.rules.iter().any(|r| {

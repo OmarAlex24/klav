@@ -22,8 +22,8 @@ use klav_core::model::seal_item;
 use klav_core::policy::Policy;
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AgentInfo, AgentStatus, GRANT_PAYLOAD_VERSION_ITEMS, GrantLabels, GrantPayload, GrantedItem,
-    LocalClient, ProxyProfile, SandboxIssuer, SignedGrant,
+    AgentInfo, AgentStatus, BridgeGrant, GRANT_PAYLOAD_VERSION_ITEMS, GrantLabels, GrantPayload,
+    GrantedItem, LocalClient, ProxyProfile, SandboxIssuer, SignedGrant,
 };
 use klav_proto::vault::{Item as WireItem, RewrappedAttachmentKey, UpdateItem};
 use reqwest::Method;
@@ -56,6 +56,11 @@ pub struct ItemGrantRequest {
     /// over.
     #[serde(default)]
     pub local_clients: Vec<LocalClient>,
+    /// The private bridges that may attach to this proxy (`v: 7`, ADR 0058
+    /// §2.1), each with the targets it serves. A change to the credentials
+    /// carries them over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<BridgeGrant>,
 }
 
 /// Result of [`Unlocked::grant_items`].
@@ -197,7 +202,9 @@ impl Unlocked {
         pairing_code: &str,
         expected: Option<u64>,
     ) -> ClientResult<ItemGrantReport> {
-        if request.items.is_empty() {
+        // A proxy whose bridges serve only profiles without a credential
+        // shares no item (ADR 0058 §2.1); every other grant shares one.
+        if request.items.is_empty() && !request.profiles.iter().any(|p| p.auth_none) {
             return Err(ClientError::Invalid("grant at least one item".into()));
         }
         self.sync().await?;
@@ -293,6 +300,8 @@ impl Unlocked {
             sandbox: None,
             local_clients: request.local_clients,
             released: Vec::new(),
+            bridges: request.bridges,
+            bridge: None,
         };
         // At least 2 (it is a per-item grant), 3 only while it carries
         // issuers.

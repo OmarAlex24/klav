@@ -304,7 +304,8 @@ pub struct ProfileView {
     pub item_id: String,
     /// Where it sends requests.
     pub upstream: String,
-    /// The header the value goes in.
+    /// The header the value goes in; empty for a credential-less bridge
+    /// profile (`auth_none`), which injects none.
     pub header: String,
     /// Calls per minute.
     pub rate_per_minute: u32,
@@ -322,9 +323,13 @@ pub async fn status(home: &Home, name: &str, env: &StartEnv) -> ClientResult<Sta
                 .into_iter()
                 .map(|p| ProfileView {
                     name: p.name.clone(),
-                    item_id: p.item.to_string(),
+                    item_id: p.resource.to_string(),
                     upstream: p.upstream.origin(),
-                    header: p.header.as_str().to_owned(),
+                    header: if p.item().is_some() {
+                        p.header.as_str().to_owned()
+                    } else {
+                        String::new()
+                    },
                     rate_per_minute: p.rate_per_minute,
                 })
                 .collect()
@@ -1030,7 +1035,9 @@ fn refresh_kind(e: &ClientError) -> &'static str {
     }
 }
 
-async fn shutdown() {
+/// `SIGTERM` or Ctrl-C: the proxy stops (Klav Cloud's enclave drains its
+/// private bridges first, ADR 0058 §2.5).
+pub(crate) async fn shutdown() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };

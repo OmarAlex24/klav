@@ -92,7 +92,7 @@ fn proxy_policy(railway: ItemId, northflank: ItemId) -> Policy {
 fn profile(name: &str, item: ItemId, host: &str) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -101,6 +101,9 @@ fn profile(name: &str, item: ItemId, host: &str) -> ProxyProfile {
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 
@@ -286,7 +289,7 @@ async fn a_per_item_grant_is_checked_when_uploaded() {
     // A profile for an item the grant does not share, toward a host no
     // rule reaches, or twice the same name.
     let mut p = w.payload();
-    p.profiles[0].item_id = w.bank;
+    p.profiles[0].item_id = Some(w.bank);
     assert_eq!(w.post(&p).await, StatusCode::BAD_REQUEST);
     let mut p = w.payload();
     p.profiles[0].upstream = "https://evil.example.com".into();
@@ -312,7 +315,7 @@ async fn a_per_item_grant_is_checked_when_uploaded() {
     let mut p = w.payload();
     p.items[0].item_id = ItemId::generate();
     p.policy.rules[0].scope.items = vec![p.items[0].item_id];
-    p.profiles[0].item_id = p.items[0].item_id;
+    p.profiles[0].item_id = Some(p.items[0].item_id);
     assert_eq!(w.post(&p).await, StatusCode::BAD_REQUEST);
     let other = w.server.create_project(&w.ana, &w.vault).await;
     let mut p = w.payload();
@@ -357,7 +360,7 @@ async fn the_proxy_reaches_only_its_items_where_the_rules_say() {
         .await;
     assert_eq!(res.status(), StatusCode::OK);
     let granted: klav_proto::agent::AccessGranted = res.json().await.expect("granted");
-    let wire = granted.item;
+    let wire = granted.item.expect("an item");
     let item = open_item(
         &w.railway.1,
         &w.vault.item_ctx(w.project.id, railway),
@@ -1255,6 +1258,8 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
         }),
         local_clients: Vec::new(),
         released: Vec::new(),
+        bridges: Vec::new(),
+        bridge: None,
     };
     let post = |agent: &TestAgent, payload: &GrantPayload| {
         let signed = TestServer::sign_payload(&w.ana, agent, payload);

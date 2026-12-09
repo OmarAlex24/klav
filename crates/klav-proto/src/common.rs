@@ -87,6 +87,17 @@ pub enum ErrorCode {
     /// and the account's `sandbox_secret_requests` switch is off (400, ADR
     /// 0053 §9).
     SandboxSecretRequestsOff,
+    /// The request carries something of a private bridge (a grant `v: 7`,
+    /// an access without `item_id`, `claims.bridge_id` or
+    /// `claims.bridge_target`, or a bridge report on
+    /// `/v1/agent/bridge/…`), and the account's `private_bridges` switch is
+    /// off (400, ADR 0058 §7).
+    PrivateBridgesOff,
+    /// The private bridge a credential proxy names is revoked, denied or no
+    /// longer an agent of the account: nothing more is recorded or let
+    /// through for it, and the proxy tells the bridge to stop retrying
+    /// (403, ADR 0058 §2.3, §2.5).
+    BridgeRevoked,
 }
 
 /// Body of every non-2xx JSON response.

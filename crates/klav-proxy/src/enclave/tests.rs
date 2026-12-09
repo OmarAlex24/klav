@@ -2020,7 +2020,7 @@ async fn each_quota_trips_cleanly() {
 }
 
 /// The middleware alone, on a router of its own: the day's egress and the
-/// SSE cap.
+/// SSE cap, which refuses a stream over it and never closes an open one.
 #[tokio::test]
 async fn egress_and_stream_quotas_trip() {
     use axum::body::Body;
@@ -2046,7 +2046,7 @@ async fn egress_and_stream_quotas_trip() {
             }),
         )
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&quotas),
+            super::quota::Gate::new(Arc::clone(&quotas)),
             super::quota::enforce,
         ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2083,22 +2083,28 @@ async fn egress_and_stream_quotas_trip() {
         sse_streams: 1,
         ..QuotaLimits::default()
     }));
+    // How many calls reached the stream's "provider".
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&reached);
     let app = axum::Router::new()
         .route(
             "/p/sse",
-            get(|| async {
-                let ticks = futures_util::stream::unfold(0u32, |n| async move {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    Some((Ok::<_, std::io::Error>(format!("data: {n}\n\n")), n + 1))
-                });
-                axum::response::Response::builder()
-                    .header("content-type", "text/event-stream")
-                    .body(Body::from_stream(ticks))
-                    .expect("response")
+            get(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {
+                    let ticks = futures_util::stream::unfold(0u32, |n| async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Some((Ok::<_, std::io::Error>(format!("data: {n}\n\n")), n + 1))
+                    });
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(ticks))
+                        .expect("response")
+                }
             }),
         )
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&quotas),
+            super::quota::Gate::new(Arc::clone(&quotas)),
             super::quota::enforce,
         ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2108,31 +2114,50 @@ async fn egress_and_stream_quotas_trip() {
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let first = client
-        .get(format!("http://{addr}/p/sse"))
+    let sse = |accept: Option<&'static str>| {
+        let req = client.get(format!("http://{addr}/p/sse"));
+        match accept {
+            Some(a) => req.header("accept", a),
+            None => req,
+        }
         .send()
-        .await
-        .expect("sse");
-    let mut first = first;
+    };
+    let mut first = sse(Some("text/event-stream")).await.expect("sse");
     assert!(first.chunk().await.expect("chunk").is_some());
-    // A second stream: the first, the oldest, ends.
-    let second = client
-        .get(format!("http://{addr}/p/sse"))
-        .send()
-        .await
-        .expect("sse");
-    let mut second = second;
-    assert!(second.chunk().await.expect("chunk").is_some());
-    let ended = tokio::time::timeout(5 * SECOND, async {
-        while let Ok(Some(_)) = first.chunk().await {}
-    })
-    .await;
-    assert!(ended.is_ok(), "the oldest stream closed");
-    assert!(
-        second.chunk().await.expect("chunk").is_some(),
-        "the newest goes on"
+    // A second stream over the cap (ADR 0058 §4, audit A16): refused
+    // before its provider is called, and the first goes on.
+    let second = sse(Some("text/event-stream")).await.expect("sse");
+    assert_eq!(second.status(), 429);
+    assert_eq!(
+        second
+            .headers()
+            .get("klav-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("klav_rate_limited")
     );
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A stream nobody asked for: its provider was called, the answer is
+    // refused all the same.
+    let unasked = sse(None).await.expect("sse");
+    assert_eq!(unasked.status(), 429);
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 2);
+    for _ in 0..5 {
+        assert!(
+            tokio::time::timeout(5 * SECOND, first.chunk())
+                .await
+                .expect("in time")
+                .expect("not cut")
+                .is_some(),
+            "the open stream goes on"
+        );
+    }
     assert_eq!(quotas.open_streams(), 1);
+    drop(first);
+    let begun = std::time::Instant::now();
+    while quotas.open_streams() > 0 && begun.elapsed() < 5 * SECOND {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(quotas.open_streams(), 0, "its slot came back");
 }
 
 // ------------------------------------------------------------ layer 3b --
@@ -2648,6 +2673,8 @@ async fn the_account_caps_trip_deterministically_and_release() {
         queue_wait: 2 * SECOND,
         buffer_bytes: 1000,
         max_body: 512,
+        // Not the state's own one hour: the account's proxy takes it.
+        sse_max: 42 * 60 * SECOND,
         ..QuotaLimits::default()
     };
     let enclave = world.enclave_with(&img, &server.url, limits);
@@ -2673,6 +2700,8 @@ async fn the_account_caps_trip_deterministically_and_release() {
     fwd.claim(&h.package).await.expect("claim");
     let state = enclave.state_of(h.account_id).await.expect("state");
     assert_eq!((state.free_slots(), state.free_buffer()), (2, 1000));
+    // A stream lives as long as the account's quota says (ADR 0058 §4).
+    assert_eq!(state.stream_limits().0, limits.sse_max);
 
     // Calls at once: both of the account's slots held, as by two calls in
     // flight. A third waits its turn, then gets `503` with `retry_after`.
@@ -2707,7 +2736,7 @@ async fn the_account_caps_trip_deterministically_and_release() {
 
     // Bodies held at once: 900 of the 1000 bytes held; a 200-byte body
     // doesn't fit, and fits once they are given back.
-    let budget = Arc::clone(state.body_budget().expect("budget"));
+    let budget = Arc::clone(state.body_budget());
     let held = Arc::clone(&budget)
         .try_acquire_many_owned(900)
         .expect("held");
@@ -2776,6 +2805,61 @@ async fn the_account_caps_trip_deterministically_and_release() {
     assert_eq!(answer_of(&mut within).await.0, 200);
     eventually("everything came back", || {
         state.free_buffer() == 1000 && state.free_slots() == 2
+    })
+    .await;
+    drop(h.person);
+}
+
+/// Review of layer 4, N1, on Klav Cloud: the account's body budget counts
+/// a body its provider answered without reading, until the provider reads
+/// it or the caller leaves; a provider that reads first never holds it
+/// for its stream ([`crate::e2e_tests::an_unread_body_stays_counted`],
+/// through the sandbox's forwarder).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_body_holds_the_accounts_budget_until_it_is_sent() {
+    const BUDGET: usize = 32 * 1024 * 1024;
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let limits = QuotaLimits {
+        buffer_bytes: BUDGET,
+        max_body: BUDGET,
+        ..QuotaLimits::default()
+    };
+    let enclave = world.enclave_with(&img, &server.url, limits);
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let addr = channel(&enclave).await;
+    let upstream = Upstream::start().await;
+    let h = enroll_and_start(
+        &server,
+        &dir,
+        &enclave,
+        &api_base,
+        "ana@example.com",
+        "tok_live_unread_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let (fwd, local) = forwarder(&h.package, addr, sni(&h.channel)).await;
+    fwd.claim(&h.package).await.expect("claim");
+    let state = enclave.state_of(h.account_id).await.expect("state");
+    assert_eq!(state.free_buffer(), BUDGET);
+    crate::e2e_tests::an_unread_body_stays_counted(
+        &format!("http://127.0.0.1:{local}/northflank"),
+        &upstream,
+        &state,
+        BUDGET,
+        45 * SECOND,
+    )
+    .await;
+    eventually("every call slot came back", || {
+        state.free_slots() == QuotaLimits::default().upstream_calls
     })
     .await;
     drop(h.person);
@@ -4845,3 +4929,6 @@ async fn the_view_and_secret_requests_count_toward_the_accounts_rate() {
     assert_eq!(call(port, &unknown).await.0, 429);
     drop((a.person, a.issuer, fwd));
 }
+
+#[cfg(feature = "nitro-parent")]
+mod bridges;

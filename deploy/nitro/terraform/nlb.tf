@@ -41,6 +41,11 @@ resource "aws_lb_target_group" "channel" {
   vpc_id               = local.vpc_id
   preserve_client_ip   = true # the parent's per-IP limit (ADR 0051 §3.3)
   deregistration_delay = var.deregistration_delay_seconds
+  # A deregistered parent's open channel connections are closed once the
+  # delay ends, so long-lived ones (streams, private bridges) move to the
+  # zone in service instead of staying on the drained one (ADR 0058 §2.5,
+  # runbook §7).
+  connection_termination = true
 
   health_check {
     protocol            = "HTTP"
@@ -56,6 +61,11 @@ resource "aws_lb_listener" "channel" {
   load_balancer_arn = aws_lb.channel.arn
   port              = 443
   protocol          = "TCP"
+  # A call may wait up to 600 s for a provider's first byte (a profile's
+  # request_timeout_secs, ADR 0058 §4) with no byte on the wire: idle up to
+  # 660 s, the same as the parent's relay and klav-forward. The TCP
+  # listener's default is 350 s.
+  tcp_idle_timeout_seconds = 660
 
   default_action {
     type             = "forward"

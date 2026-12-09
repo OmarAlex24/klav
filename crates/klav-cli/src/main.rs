@@ -34,9 +34,9 @@ use klav_client::Home;
 
 use crate::cli::{Cli, Command};
 use crate::commands::{
-    account, agent, client, deletion, device, env, extension, generate, generated, health, import,
-    inject, item, log, presence as presence_command, proxy, run as run_command, sandbox,
-    secret_request, skill as skill_command, task, vault,
+    account, agent, bridge, client, deletion, device, env, extension, generate, generated, health,
+    import, inject, item, log, presence as presence_command, proxy, release, run as run_command,
+    sandbox, secret_request, skill as skill_command, task, vault,
 };
 use crate::context::Ctx;
 use crate::error::CliResult;
@@ -45,6 +45,9 @@ use crate::input::Input;
 async fn run(cli: Cli) -> CliResult<()> {
     if let Command::Generate(args) = cli.command {
         return generate::generate_cmd(args, cli.no_daemon).await;
+    }
+    if let Command::Release(crate::cli::ReleaseCommand::VerifyDownload(args)) = cli.command {
+        return release::verify_download_cmd(args).await;
     }
     let home = Home::from_env()?;
     let mut ctx = Ctx::new(home, Input::new(cli.password_stdin), cli.no_daemon);
@@ -69,6 +72,7 @@ async fn run(cli: Cli) -> CliResult<()> {
         Command::Inject(args) => inject::inject_cmd(&mut ctx, args).await,
         Command::Agent(cmd) => agent::agent_cmd(&mut ctx, cmd).await,
         Command::Proxy(cmd) => proxy::proxy_cmd(&mut ctx, cmd).await,
+        Command::Bridge(cmd) => bridge::bridge_cmd(&mut ctx, cmd).await,
         Command::Sandbox(cmd) => sandbox::sandbox_cmd(&ctx, cmd).await,
         Command::Approval(cmd) => agent::approval_cmd(&mut ctx, cmd).await,
         Command::Task(cmd) => task::task_cmd(&mut ctx, cmd).await,
@@ -80,7 +84,7 @@ async fn run(cli: Cli) -> CliResult<()> {
         Command::Skill(cmd) => skill_command::skill_cmd(&mut ctx, cmd),
         Command::Generated(cmd) => generated::generated_cmd(&mut ctx, cmd).await,
         Command::Health(args) => health::health_cmd(&mut ctx, args).await,
-        Command::Generate(_) => unreachable!("handled above"),
+        Command::Generate(_) | Command::Release(_) => unreachable!("handled above"),
     }
 }
 
@@ -89,21 +93,40 @@ async fn run(cli: Cli) -> CliResult<()> {
 /// bundle's `klav` helper (ADR 0036, layer 11), and `klav proxy local
 /// init` runs itself that way.
 fn started_as_proxy() -> bool {
-    std::env::args_os().next().is_some_and(|arg0| {
-        std::path::Path::new(&arg0)
-            .file_name()
-            .is_some_and(|name| name == PROXY_ARGV0)
-    })
+    started_as(PROXY_ARGV0)
 }
 
 /// The `argv[0]` that makes this binary the credential proxy.
 pub(crate) const PROXY_ARGV0: &str = "klav-proxy";
 
+/// Whether this process was started as `klav-bridge` (its `argv[0]`): the
+/// Mac app's bridge LaunchAgent runs the private bridge that way, from the
+/// bundle's `klav` helper, and the app runs its `init`, `pair` and `status`
+/// that way too (ADR 0058 §5.1, layer 7).
+fn started_as_bridge() -> bool {
+    started_as(BRIDGE_ARGV0)
+}
+
+/// The `argv[0]` that makes this binary the private bridge.
+const BRIDGE_ARGV0: &str = "klav-bridge";
+
+/// Whether `argv[0]`'s file name is `name`.
+fn started_as(name: &str) -> bool {
+    std::env::args_os().next().is_some_and(|arg0| {
+        std::path::Path::new(&arg0)
+            .file_name()
+            .is_some_and(|file| file == name)
+    })
+}
+
 fn main() -> ExitCode {
-    // First, before any thread: the proxy hardens its memory before its
-    // runtime starts (ADR 0044 §3.1).
+    // First, before any thread: the proxy and the bridge harden their
+    // memory before their runtime starts (ADR 0044 §3.1).
     if started_as_proxy() {
         return klav_proxy::cli::main(build::version());
+    }
+    if started_as_bridge() {
+        return klav_bridge::cli::main(build::version());
     }
     let cli = Cli::parse();
     let runtime = match tokio::runtime::Builder::new_multi_thread()

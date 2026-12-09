@@ -76,6 +76,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::channel::{Peer, fixed};
 use crate::claims::{Bound, ChannelError};
+use crate::profiles::Profile;
 use crate::proxy::ProxyState;
 
 /// Where a sandbox raises a request, and `/{id}` reads one.
@@ -715,7 +716,7 @@ fn own_item(state: &ProxyState, bound: &Bound, name: &str) -> Result<ItemId, Ref
     let profiles = state.profiles();
     profiles
         .get(name)
-        .map(|p| p.item)
+        .and_then(Profile::item)
         .or_else(|| profiles.pg(name).map(|p| p.item))
         .ok_or(Refused::NoProfile)
 }
@@ -1092,7 +1093,7 @@ async fn outcome(
                     .iter()
                     .chain(bound.attached.iter())
                     .find(|n| {
-                        profiles.get(n).map(|p| p.item) == Some(item)
+                        profiles.get(n).and_then(Profile::item) == Some(item)
                             || profiles.pg(n).map(|p| p.item) == Some(item)
                     })
                     .cloned()

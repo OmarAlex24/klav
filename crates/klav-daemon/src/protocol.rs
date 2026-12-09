@@ -713,6 +713,119 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
     },
+    /// The account's `private_bridges` switch (ADR 0058 §7): `true` or
+    /// `false`, or `null` from a server older than private bridges.
+    PrivateBridges,
+    /// Whether turning private bridges on needs the person's word that
+    /// every device and the proxy are updated: as `proxy_tunnels_older`.
+    PrivateBridgesOlder,
+    /// Turns the account's `private_bridges` switch on (ADR 0058 §7), as
+    /// `proxy_tunnels_on`. Nothing turns it off. Answer: `true`.
+    PrivateBridgesOn {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every_device_updated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// The account's private bridges, the proxy whose grant lists them,
+    /// their targets, profiles and state (ADR 0058 §5.1, `klav bridge
+    /// ls`). Answer: [`klav_client::bridges::BridgeList`]. No presence.
+    Bridges,
+    /// What pairing a bridge would do (`klav bridge pair`), without
+    /// changing anything: the words of the key it brings, the proxy, where
+    /// the bridge reaches it, the switch. Answer:
+    /// [`klav_client::bridges::BridgePairView`].
+    BridgePairPreview {
+        pairing: klav_client::bridges::BridgePairing,
+    },
+    /// Pairs a bridge `klav-bridge init` made (ADR 0058 §2.1): registers it
+    /// if needed, approves it with a keyless grant naming the account's
+    /// proxy after the words in `pairing` match its key, adds its targets
+    /// to the proxy's grant when that grant has profiles, and answers its
+    /// `kbr1_` descriptor. Asks for presence, naming the bridge and its
+    /// words. Turning the switch on needs `every_device_updated` when the
+    /// account may hold something older. Answer:
+    /// [`klav_client::bridges::BridgePairReport`].
+    BridgePair {
+        pairing: klav_client::bridges::BridgePairing,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every_device_updated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// The `kbr1_` descriptor of a paired bridge (`klav bridge
+    /// reconnect`): changes nothing, carries no secret, no presence.
+    /// Answer: [`klav_client::bridges::BridgeDescriptorView`].
+    BridgeDescriptor {
+        bridge: klav_core::ids::AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proxy_url: Option<String>,
+    },
+    /// What a change to the proxy's grant for a bridge would sign (its
+    /// targets, a profile without a credential, taking it out), without
+    /// signing or asking. Answer: [`klav_client::bridges::BridgeChangeView`].
+    BridgeChangePreview {
+        change: klav_client::bridges::BridgeChange,
+    },
+    /// What exposing `targets` of `bridge` would do to the proxy's grant
+    /// (ADR 0058 §5.1), as a state: it widens (preview it with
+    /// `bridge_change_preview`), the grant already lists them, or the proxy
+    /// holds no profile yet (the first credential shared through the
+    /// bridge adds it). Changes nothing, no presence. Answer:
+    /// [`klav_client::bridges::BridgeExposeState`].
+    BridgeExposeCheck {
+        bridge: klav_core::ids::AgentId,
+        targets: Vec<String>,
+    },
+    /// Signs a bridge change. `base_version` (and `shown_words`, while the
+    /// proxy has no grant) are what the preview showed: nothing is signed
+    /// if they changed. Asks for presence only when it widens (more
+    /// targets, a profile); narrowing never asks. Answer:
+    /// [`klav_client::item_grants::ItemGrantReport`].
+    BridgeChangeApply {
+        change: klav_client::bridges::BridgeChange,
+        base_version: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every_device_updated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown_words: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// Revokes a bridge at once and takes it out of the proxy's grant with
+    /// the profiles through it (`klav bridge revoke`). No presence: it only
+    /// takes access away. Answer: [`klav_client::bridges::BridgeRevokeReport`].
+    BridgeRevoke {
+        bridge: klav_core::ids::AgentId,
+    },
+    /// Signs the exact bytes of a bridge's local `targets.json` for the
+    /// Mac's LaunchAgent (ADR 0058 §3.2): `0x01 ‖ HMAC-SHA256` with this
+    /// Mac's bridge key, made on first use and kept in the login keychain.
+    /// `klavd` refuses, before any prompt, a file `klav-bridge` would
+    /// refuse (`TargetsFile::check`). It compares the file with the one it
+    /// replaces, which it reads itself from the bridge's folder and
+    /// verifies with its key (never one the caller names), and asks for
+    /// presence naming every target added, moved or turned on, in full;
+    /// with no verified file there, every enabled target, saying so. Only
+    /// a file that strictly takes targets away from the verified one
+    /// (disabled, removed, fewer streams: ADR 0058 §3.3) asks nothing. On
+    /// another system: `not_supported` (a Linux bridge's file is root's).
+    /// Answer: [`BridgeTargetsMac`].
+    BridgeTargetsMac {
+        targets_json: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// What `bridge_targets_mac` would do with `targets_json`, asking and
+    /// signing nothing (ADR 0058 §3.2): the same checks, whether the file
+    /// on disk verifies, whether it would ask, every target the prompt
+    /// would name and the prompt's text. The Mac app shows that text on its
+    /// password sheet where there is no Touch ID, and starts no change from
+    /// a file on disk this doesn't verify. No presence; on another system,
+    /// `not_supported`. Answer: [`BridgeTargetsCheck`].
+    BridgeTargetsCheck {
+        targets_json: String,
+    },
     /// The card's "Don't let `<issuer>`'s sandboxes ask again" (ADR 0053
     /// §3.3, T297): re-signs the proxy's grant with the opt-in of the issuer
     /// whose sandbox raised `request` turned off. The issuer comes from the
@@ -1645,6 +1758,66 @@ pub enum ErrorCode {
     BrowserAmbiguous,
     /// Anything else.
     Internal,
+}
+
+/// What `klavd` found where a Mac bridge's `targets.json` goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetsOnDisk {
+    /// No file yet.
+    Nothing,
+    /// A valid file whose `targets.json.mac` this Mac's key verifies.
+    Verified,
+    /// A file `klavd` could not verify.
+    Unverified,
+}
+
+/// One target a [`BridgeTargetsCheck`] names, in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedTarget {
+    pub name: String,
+    pub addr: String,
+    pub enabled: bool,
+}
+
+/// `bridge_targets_check`'s answer (ADR 0058 §3.2). Not secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeTargetsCheck {
+    /// The file on disk the new one would replace.
+    pub before: TargetsOnDisk,
+    /// Why it could not be verified, when it couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
+    /// Signing would ask for presence (Touch ID or the master password).
+    pub asks: bool,
+    /// Every target the prompt names, sorted by name; empty when it
+    /// wouldn't ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<NamedTarget>,
+    /// The prompt's text, in the Mac's language, when it would ask: the
+    /// predicate macOS shows after "klavd is trying to".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// `bridge_targets_mac`'s answer (ADR 0058 §3.2): the bytes to write as
+/// `targets.json.mac` next to the `targets.json` that was signed. Not
+/// secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeTargetsMac {
+    /// `0x01 ‖ HMAC-SHA256` (33 bytes).
+    pub mac: klav_proto::Blob,
+    /// The enabled targets the signed file serves, as `name (address)`.
+    pub targets: Vec<String>,
+    /// Why the file it replaced on disk could not be verified (no tag, a
+    /// tag that doesn't match, not a valid file): the prompt then named
+    /// every enabled target and said so. Absent after a verified file or
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
 }
 
 /// Mode-A device-link inspection returned by `device_link_inspect`.

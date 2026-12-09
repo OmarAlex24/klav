@@ -66,6 +66,11 @@ run "one_serving_one_standby_by_default" {
   }
 
   assert {
+    condition     = aws_lb_listener.channel.tcp_idle_timeout_seconds == 660 && aws_lb_target_group.channel.connection_termination == true
+    error_message = "The channel keeps a silent connection 660 s and closes a drained parent's connections (ADR 0058)."
+  }
+
+  assert {
     condition     = keys(aws_lb_target_group_attachment.channel) == ["a"] && keys(aws_lb_target_group_attachment.api) == ["a"]
     error_message = "Only zone a serves; zone b is the standby."
   }

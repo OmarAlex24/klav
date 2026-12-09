@@ -210,6 +210,7 @@ pub(crate) async fn purge_expired(state: &AppState, now: i64) -> ApiResult<Purge
     .await?;
     report.sessions = sessions.rows_affected();
     crate::agentauth::purge_nonces(state, now).await?;
+    crate::routes::bridges::purge_attach_nonces(state, now).await?;
     // Tasks past their expiry end here if nobody looked at them (ADR 0021 §9).
     let tasks = crate::routes::tasks::sweep(state, crate::routes::tasks::Sweep::All, now).await?;
     if tasks > 0 {

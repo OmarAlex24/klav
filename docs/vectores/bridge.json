@@ -1,0 +1,828 @@
+{
+  "cases": [
+    {
+      "digest_input": "000000166b6c61762f76312f6272696467652f7461726765747300000008636c6970726f78790000000670672d6c616e000000057177656e34",
+      "name": "targets-digest",
+      "refused": [
+        [],
+        [
+          "qwen4",
+          "qwen4"
+        ],
+        [
+          "Qwen4"
+        ],
+        [
+          "pg_lan"
+        ],
+        [
+          "pg.lan"
+        ],
+        [
+          "pg/lan"
+        ],
+        [
+          "4qwen"
+        ],
+        [
+          "a234567890123456789012345678901234"
+        ],
+        [
+          "t00",
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24",
+          "t25",
+          "t26",
+          "t27",
+          "t28",
+          "t29",
+          "t30",
+          "t31",
+          "t32"
+        ]
+      ],
+      "sorted": [
+        "cliproxy",
+        "pg-lan",
+        "qwen4"
+      ],
+      "targets": [
+        "qwen4",
+        "cliproxy",
+        "pg-lan"
+      ],
+      "targets_digest": "7595db128b17dc6438b0b7f8deaa4561c40978a99be7e4097be56ff877933b87"
+    },
+    {
+      "accepted": [
+        "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4",
+        "7db6cd0b08e7fdcddea54ff5b6360cfd/pg-lan",
+        "00000000000000000000000000000000/a"
+      ],
+      "name": "target-refs",
+      "parsed": [
+        {
+          "bridge_agent_id": "7db6cd0b08e7fdcddea54ff5b6360cfd",
+          "target": "qwen4"
+        },
+        {
+          "bridge_agent_id": "7db6cd0b08e7fdcddea54ff5b6360cfd",
+          "target": "pg-lan"
+        },
+        {
+          "bridge_agent_id": "00000000000000000000000000000000",
+          "target": "a"
+        }
+      ],
+      "refused": [
+        "",
+        "qwen4",
+        "/qwen4",
+        "7db6cd0b08e7fdcddea54ff5b6360cfd/",
+        "7DB6CD0B08E7FDCDDEA54FF5B6360CFD/qwen4",
+        "7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd/qwen4",
+        "7db6cd0b08e7fdcddea54ff5b6360c/qwen4",
+        "7db6cd0b08e7fdcddea54ff5b6360cfd0/qwen4",
+        "7db6cd0b08e7fdcddea54ff5b6360cfd/Qwen4",
+        "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4/x",
+        "7db6cd0b08e7fdcddea54ff5b6360cfd/pg_lan",
+        " 7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "verify-full": {
+            "sni": "api.internal.lan"
+          }
+        },
+        {
+          "pinned-spki": {
+            "sni": "qwen4.lan",
+            "spki_sha256": "KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM"
+          }
+        },
+        "none"
+      ],
+      "name": "bridge-tls",
+      "protects_credentials": [
+        true,
+        true,
+        false
+      ],
+      "refused": [
+        {
+          "verify-full": {
+            "sni": "192.168.1.211"
+          }
+        },
+        {
+          "verify-full": {
+            "sni": "Qwen4.lan"
+          }
+        },
+        {
+          "verify-full": {
+            "sni": ""
+          }
+        },
+        {
+          "verify-full": {
+            "insecure": true,
+            "sni": "qwen4.lan"
+          }
+        },
+        {
+          "pinned-spki": {
+            "sni": "qwen4.lan",
+            "spki_sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "pinned-spki": {
+            "sni": "qwen4.lan",
+            "spki_sha256": "281b58915416c7e56488644f730db685c1cd7ffb79fb6367ee2b8addd69ba103"
+          }
+        },
+        {
+          "pinned-spki": {
+            "sni": "qwen4.lan"
+          }
+        },
+        "off",
+        "verify-full"
+      ]
+    },
+    {
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "at_ms": 1796600000000,
+      "attach_body": "{\"at_ms\":1796600000000,\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"conn_seq\":1,\"instance_id\":\"62650281-da6c-3e4d-a3f7-af0e63f856ed\",\"nonce\":\"xtSEzReaMkUZ-u5MddBvQA\",\"signature\":\"yP3Pm-tqFd9NSUqaRaW_k86hes3I-Wd7FYwgzWXopRO0PnnjHu9dDP_EFimx7u668TlphIrVEIdVQesOquB8AQ\",\"targets\":[\"cliproxy\",\"internal-api\",\"qwen4\"],\"v\":1}",
+      "bridge_agent_id": "7db6cd0b08e7fdcddea54ff5b6360cfd",
+      "bridge_ed25519_seed": "1f0f734ac6613b5433a4d84645923c829991e2e8afd523692d13c07ac5ed77ce",
+      "bridge_public_identity": "01052aad740ba664019a0fd6736a26d53b60506bfa37b8dad1b2b1d69c619c5c1666526034ba829ee1f6bb78fa1101b7f6ddff5b6c612ba0c0ff9278a0157c198c6e",
+      "bridge_x25519_seed": "ea0a1f279de13c9b21d20d3379e7177e7a29549b846a739612a4cd1b1194db8c",
+      "channel_ed25519_public": "42b25b0f3e96d582687541c3a1b67b4f7f6840b17e8c92907430fc63126cad17",
+      "channel_key_digest": "083a3b06e87b4b6ba58460ddc54cf0553728d4dfdd388eaf06707037e0513095",
+      "channel_name": "a49f8511562395a33e4db3d011a6c1537.proxy.klav.dev",
+      "conn_seq": 1,
+      "instance_id": "62650281da6c3e4da3f7af0e63f856ed",
+      "message": "000000196b6c61762f76312f7369672f6272696467652d61747461636800000010a7745fc9c1fb8daabf635acb32603f6c0000001049f8511562395a33e4db3d011a6c1537000000107db6cd0b08e7fdcddea54ff5b6360cfd00000020083a3b06e87b4b6ba58460ddc54cf0553728d4dfdd388eaf06707037e0513095000000306134396638353131353632333935613333653464623364303131613663313533372e70726f78792e6b6c61762e6465760000001062650281da6c3e4da3f7af0e63f856ed00000008000000000000000100000008000001a24db46e0000000010c6d484cd179a324519faee4c75d06f4000000020ed1cd08e82a68edd3be9f0e6b820aa8ba897faca08e8709bf48de006de05bb06",
+      "name": "bridge-attach",
+      "negative": [
+        {
+          "account_id": "b09966761ba739af0f88c36eb7f582a1",
+          "why": "another account"
+        },
+        {
+          "proxy_agent_id": "4d1fd140bda26ea1641894f5d1a59615",
+          "why": "another proxy"
+        },
+        {
+          "bridge_agent_id": "4d1fd140bda26ea1641894f5d1a59615",
+          "why": "another bridge"
+        },
+        {
+          "channel_ed25519_public": "b4303f6e2e6f828a268fab33067420205824810a2075e3c5be249a45b5408bbe",
+          "why": "another channel key"
+        },
+        {
+          "channel_name": "a00000000000000000000000000000000.proxy.klav.dev",
+          "why": "another channel name"
+        },
+        {
+          "instance_id": "40b6aae45ea53b783cf327444e2a6fe6",
+          "why": "another instance"
+        },
+        {
+          "conn_seq": 2,
+          "why": "the next connection"
+        },
+        {
+          "at_ms": 1796600000001,
+          "why": "one millisecond later"
+        },
+        {
+          "nonce": "e0a030d3c60446bd4b6f21e0d3671506",
+          "why": "another nonce"
+        },
+        {
+          "targets": [
+            "qwen4",
+            "cliproxy"
+          ],
+          "why": "one target fewer"
+        }
+      ],
+      "nonce": "c6d484cd179a324519faee4c75d06f40",
+      "proxy_agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "signature": "c8fdcf9beb6a15df4d494a9a45a5bf93cea17acdc8f9677b158c20cd65e8a513b43e79e31eef5d0cffc41629b1eeeebaf13969848ad510875541eb0eaae07c01",
+      "targets": [
+        "qwen4",
+        "cliproxy",
+        "internal-api"
+      ],
+      "targets_digest": "ed1cd08e82a68edd3be9f0e6b820aa8ba897faca08e8709bf48de006de05bb06"
+    },
+    {
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "bridge_agent_id": "7db6cd0b08e7fdcddea54ff5b6360cfd",
+      "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDM",
+      "descriptor_bytes": "01a7745fc9c1fb8daabf635acb32603f6c49f8511562395a33e4db3d011a6c15377db6cd0b08e7fdcddea54ff5b6360cfdde7a25228564e1f25c726aa27704feff06064d5207d613bc6046d39448f061450000003a746c733a2f2f6134396638353131353632333935613333653464623364303131613663313533372e70726f78792e6b6c61762e6465763a343433",
+      "name": "bridge-descriptor",
+      "negative": [
+        {
+          "descriptor": "kbr2_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDM",
+          "error": "must start with kbr1_",
+          "why": "another prefix"
+        },
+        {
+          "descriptor": "kbr1_Aqd0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDM",
+          "error": "unknown bridge descriptor version",
+          "why": "another version"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDMA",
+          "error": "address length does not match",
+          "why": "trailing byte"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NA",
+          "error": "address length does not match",
+          "why": "one byte short"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFF_____3RsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDM",
+          "error": "address length does not match",
+          "why": "address length past the end"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3SfhRFWI5WjPk2z0BGmwVN956JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDM",
+          "error": "names two different agents",
+          "why": "the proxy is the bridge"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAGmh0dHBzOi8vcHJveHkua2xhdi5kZXY6NDQz",
+          "error": "proxy address must be tls://host:port",
+          "why": "address with another scheme"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFF",
+          "error": "is too short",
+          "why": "shorter than its fixed part"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAA__-_Q",
+          "error": "address is not text",
+          "why": "address that is not UTF-8"
+        },
+        {
+          "descriptor": "kbr1_!!!!",
+          "error": "is not base64url",
+          "why": "not base64url"
+        },
+        {
+          "descriptor": "kbr1_Aad0X8nB-42qv2NayzJgP2xJ-FEVYjlaM-TbPQEabBU3fbbNCwjn_c3epU_1tjYM_d56JSKFZOHyXHJqoncE_v8GBk1SB9YTvGBG05RI8GFFAAAAOnRsczovL2E0OWY4NTExNTYyMzk1YTMzZTRkYjNkMDExYTZjMTUzNy5wcm94eS5rbGF2LmRldjo0NDM=",
+          "error": "is not base64url",
+          "why": "padded base64url"
+        }
+      ],
+      "proxy_agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "proxy_ed25519_seed": "a19461aca3b30f3fafdd938e9d022973a39f1d6eab2527259347050131fdf9a7",
+      "proxy_pin": "de7a25228564e1f25c726aa27704feff06064d5207d613bc6046d39448f06145",
+      "proxy_url": "tls://a49f8511562395a33e4db3d011a6c1537.proxy.klav.dev:443",
+      "proxy_x25519_seed": "fb8a6d831f8de86033afed466acc2fcc7b1a8cc7f5c6c5c8d5f8d200d8697664"
+    },
+    {
+      "message": "0000001d6b6c61762f76312f7369672f72656c656173652d636865636b73756d730000000776302e31372e30000000205fc5be84181ac19552f63eb15fa50e4ac5b004dce87fc3d1ae7a040c7520e6a0",
+      "name": "release-checksums",
+      "refused_tags": [
+        "",
+        "0.17.0",
+        "v0.17",
+        "v0.17.0-",
+        "v0.17.0-beta_1",
+        "V0.17.0",
+        "v0.17.0\n",
+        "latest"
+      ],
+      "release_key_seed": "cdbe5e2927a5da98f461309d5c5d49aaabd6a2dc02e5b43c1cf051dff0e5c9bf",
+      "release_public_key": "808b5a460209458e04f6684542408e9dcc009c3594b78db58e098ea7cf60d6b1",
+      "release_tag": "v0.17.0",
+      "sha256sums": "ab393c6c60a7d17ee4cdc271bfa5f48824b143d26132ca1bc4c1a49e7e700284  klav-bridge-linux-aarch64.tar.gz\n2910a804864b36cd60389df78c431e3a1af7199c698bcc8cc8156857a4e9d417  klav-bridge-linux-x86_64.tar.gz\n435905d90a3b391818c67d2efd9dc722f765eb893d8c0325cdff2cf581bf6ccd  klav-forward-linux-aarch64.tar.gz\n79aa66b9488485e83d319a6d1ea98dedf91a7c2fe2a8643c319b67fea3915283  klav-forward-linux-x86_64.tar.gz\n",
+      "sha256sums_digest": "5fc5be84181ac19552f63eb15fa50e4ac5b004dce87fc3d1ae7a040c7520e6a0",
+      "signature": "8d7faa3c5a9544986f6e9cf9e1d41d7949bed29648f3e7147532dd79f023fa0faadeec9407770ada7edaf9ee1b1633a064db4084938188423259625eb800740b"
+    },
+    {
+      "key": "1d819d2f373fbd9f9d9576b0c1d778d14a10bd531cb2da7db1d98b2dd4f5d130",
+      "mac": "011bf4a6e38f4441401743504c4bb5a67bfbaf503d2cb94183a3eb87bbe62af9fb",
+      "mac_input": "0000001a6b6c61762f76312f6272696467652f746172676574732d6d6163000000867b2276223a312c2274617267657473223a5b7b226e616d65223a22636c6970726f7879222c226b696e64223a2268747470222c2261646472223a223139322e3136382e312e3234383a38333137222c22656e61626c6564223a747275652c226d61785f73747265616d73223a33322c22726571756972655f746c73223a66616c73657d5d7d0a",
+      "name": "targets-mac",
+      "targets_json": "{\"v\":1,\"targets\":[{\"name\":\"cliproxy\",\"kind\":\"http\",\"addr\":\"192.168.1.248:8317\",\"enabled\":true,\"max_streams\":32,\"require_tls\":false}]}\n"
+    },
+    {
+      "effects": [
+        "allow",
+        "deny",
+        "deny",
+        "deny",
+        "deny",
+        "deny"
+      ],
+      "errors": [
+        "bridge_targets_with_items",
+        "bridge_targets_ask",
+        "bridge_targets_outside_proxy",
+        "bridge_targets_with_items",
+        "too_many_bridge_targets",
+        "no_hosts"
+      ],
+      "invalid_policies": [
+        {
+          "policy": {
+            "rules": [
+              {
+                "effect": "allow",
+                "permission": "proxy",
+                "scope": {
+                  "bridge_targets": [
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+                  ],
+                  "domains": [
+                    "qwen4.lan"
+                  ],
+                  "items": [
+                    "ae104093-b2bc-7af4-cc7b-24ac6a135c2e"
+                  ]
+                }
+              }
+            ]
+          },
+          "why": "items and bridge_targets"
+        },
+        {
+          "policy": {
+            "rules": [
+              {
+                "effect": "ask",
+                "permission": "proxy",
+                "scope": {
+                  "bridge_targets": [
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+                  ],
+                  "domains": [
+                    "qwen4.lan"
+                  ]
+                }
+              }
+            ]
+          },
+          "why": "ask on bridge_targets"
+        },
+        {
+          "policy": {
+            "rules": [
+              {
+                "effect": "deny",
+                "permission": "inject",
+                "scope": {
+                  "bridge_targets": [
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+                  ]
+                }
+              }
+            ]
+          },
+          "why": "bridge_targets outside proxy"
+        },
+        {
+          "policy": {
+            "rules": [
+              {
+                "effect": "deny",
+                "permission": "proxy",
+                "scope": {
+                  "bridge_targets": [
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+                  ],
+                  "vaults": [
+                    "be95de59-b617-0357-25a0-62fdf46a63f1"
+                  ]
+                }
+              }
+            ]
+          },
+          "why": "a vault with bridge_targets"
+        },
+        {
+          "policy": {
+            "rules": [
+              {
+                "effect": "deny",
+                "permission": "proxy",
+                "scope": {
+                  "bridge_targets": [
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4",
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+                  ]
+                }
+              }
+            ]
+          },
+          "why": "a target twice"
+        },
+        {
+          "policy": {
+            "rules": [
+              {
+                "effect": "allow",
+                "permission": "proxy",
+                "scope": {
+                  "bridge_targets": [
+                    "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+                  ]
+                }
+              }
+            ]
+          },
+          "why": "an allow without hosts"
+        }
+      ],
+      "item_id": "ae104093b2bc7af4cc7b24ac6a135c2e",
+      "name": "policy-isolation",
+      "policy": {
+        "rules": [
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "backboard.railway.app"
+              ],
+              "items": [
+                "c0ef1745-472f-70d1-965d-6c2983fb4c1b"
+              ],
+              "methods": [
+                "POST"
+              ],
+              "path_prefixes": [
+                "/graphql"
+              ]
+            }
+          },
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "bridge_targets": [
+                "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4"
+              ],
+              "domains": [
+                "qwen4.lan"
+              ],
+              "methods": [
+                "GET",
+                "POST"
+              ],
+              "path_prefixes": [
+                "/v1"
+              ]
+            }
+          },
+          {
+            "effect": "allow",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "api.internal.lan"
+              ],
+              "items": [
+                "ae104093-b2bc-7af4-cc7b-24ac6a135c2e"
+              ],
+              "methods": [
+                "GET"
+              ]
+            }
+          },
+          {
+            "effect": "deny",
+            "permission": "proxy",
+            "scope": {
+              "domains": [
+                "qwen4.lan"
+              ],
+              "path_prefixes": [
+                "/v1/admin"
+              ]
+            }
+          },
+          {
+            "effect": "deny",
+            "permission": "reveal"
+          },
+          {
+            "effect": "deny",
+            "permission": "inject"
+          },
+          {
+            "effect": "deny",
+            "permission": "fill"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "bridge_target": "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4",
+          "domain": "qwen4.lan",
+          "item": null,
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "why": "credential-less call to its target"
+        },
+        {
+          "bridge_target": "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4",
+          "domain": "qwen4.lan",
+          "item": null,
+          "method": "POST",
+          "path": "/v1/admin/x",
+          "why": "credential-less call under a denied path"
+        },
+        {
+          "bridge_target": "7db6cd0b08e7fdcddea54ff5b6360cfd/cliproxy",
+          "domain": "qwen4.lan",
+          "item": null,
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "why": "credential-less call to another target"
+        },
+        {
+          "bridge_target": null,
+          "domain": "qwen4.lan",
+          "item": "ae104093b2bc7af4cc7b24ac6a135c2e",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "why": "item call to the bridge rule's host"
+        },
+        {
+          "bridge_target": "7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4",
+          "domain": "qwen4.lan",
+          "item": "ae104093b2bc7af4cc7b24ac6a135c2e",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "why": "item call with a bridge target too"
+        },
+        {
+          "bridge_target": null,
+          "domain": "qwen4.lan",
+          "item": null,
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "why": "call with neither"
+        }
+      ]
+    },
+    {
+      "account_ed25519_seed": "dacabdfa8db78e01f10e71da2c94a1761681106227b4da4dd268cb2a585488aa",
+      "account_id": "a7745fc9c1fb8daabf635acb32603f6c",
+      "account_public_identity": "01053d7ca7369531fb2bbe203337b706b895b5c7e107c1e064335c3e639118e99b69854d534ffaf68fa7aaa3dab224c194e65f4c720668770d92426c0dd34946cb9f",
+      "account_x25519_seed": "1414c89d82bee4b2ff052841b9e3bf6e96f1f92f49e65f55d64729cc394f871b",
+      "agent_ed25519_seed": "a19461aca3b30f3fafdd938e9d022973a39f1d6eab2527259347050131fdf9a7",
+      "agent_id": "49f8511562395a33e4db3d011a6c1537",
+      "agent_public_identity": "010508fe8864dc3e1eaf0a7a982eaa7aaaa93d40b38dd4992bbd224f26c2ca860172c9886b6c30437999a6dd40f0166f9953d7d89a15e99cf2b8df286c6f42e74788",
+      "agent_x25519_seed": "fb8a6d831f8de86033afed466acc2fcc7b1a8cc7f5c6c5c8d5f8d200d8697664",
+      "grant_message": "000000176b6c61762f76312f7369672f6167656e742d6772616e7400000010a7745fc9c1fb8daabf635acb32603f6c0000001049f8511562395a33e4db3d011a6c153700000042010508fe8864dc3e1eaf0a7a982eaa7aaaa93d40b38dd4992bbd224f26c2ca860172c9886b6c30437999a6dd40f0166f9953d7d89a15e99cf2b8df286c6f42e7478800000a637b226163636f756e745f6964223a2261373734356663392d633166622d386461612d626636332d356163623332363033663663222c226167656e745f6964223a2234396638353131352d363233392d356133332d653464622d336430313161366331353337222c2262726964676573223a5b7b226167656e745f6964223a2237646236636430622d303865372d666463642d646561352d346666356236333630636664222c226c6162656c223a22686f6d652d6c616e222c226d61785f73747265616d73223a33322c227075626c69635f6964656e74697479223a22415155717258514c706d51426d675f5763326f6d31547467554776364e376a6130624b78317078686e4677575a6c4a674e4c71436e75483275336a36455147333974335f573278684b3644415f354a346f42563847597875222c2274617267657473223a5b227177656e34222c22636c6970726f7879222c22696e7465726e616c2d617069225d7d5d2c226973737565645f6174223a313830303030303030303030302c226974656d73223a5b7b226974656d5f6964223a2263306566313734352d343732662d373064312d393635642d366332393833666234633162222c226f776e65725f6163636f756e745f6964223a2261373734356663392d633166622d386461612d626636332d356163623332363033663663222c2270726f6a6563745f6964223a2264326162643436642d303934332d623237392d663564652d343638386139303036663634222c227368617265645f6b6579223a224153505362426e4243754e37536a334e486f6a6f72763668564e4f5f6e4a7674532d6867733436586e484973624c71694e3852573444565338357874556934685f44664f7a33343572783538396d5f414a444f3150396f384f6878374a575968495a3173624a6734524a56643741222c227661756c745f6964223a2262653935646535392d623631372d303335372d323561302d363266646634366136336631227d2c7b226974656d5f6964223a2261653130343039332d623262632d376166342d636337622d323461633661313335633265222c226f776e65725f6163636f756e745f6964223a2261373734356663392d633166622d386461612d626636332d356163623332363033663663222c2270726f6a6563745f6964223a2264326162643436642d303934332d623237392d663564652d343638386139303036663634222c227368617265645f6b6579223a224153506c4b7737727933394131676d517a41444442766550707630416a3254657171315945397573375a4558544d33665a4a53535351366e3245556c336e4c657257445a5473686c792d4e6d6a6b47676876776957636f64476247427a5474413830494a4963586c4d6e52624777222c227661756c745f6964223a2262653935646535392d623631372d303335372d323561302d363266646634366136336631227d5d2c22706f6c696379223a7b2272756c6573223a5b7b22656666656374223a22616c6c6f77222c227065726d697373696f6e223a2270726f7879222c2273636f7065223a7b22646f6d61696e73223a5b226261636b626f6172642e7261696c7761792e617070225d2c226974656d73223a5b2263306566313734352d343732662d373064312d393635642d366332393833666234633162225d2c226d6574686f6473223a5b22504f5354225d2c22706174685f7072656669786573223a5b222f6772617068716c225d7d7d2c7b22656666656374223a22616c6c6f77222c227065726d697373696f6e223a2270726f7879222c2273636f7065223a7b226272696467655f74617267657473223a5b2237646236636430623038653766646364646561353466663562363336306366642f7177656e34225d2c22646f6d61696e73223a5b227177656e342e6c616e225d2c226d6574686f6473223a5b22474554222c22504f5354225d2c22706174685f7072656669786573223a5b222f7631225d7d7d2c7b22656666656374223a22616c6c6f77222c227065726d697373696f6e223a2270726f7879222c2273636f7065223a7b22646f6d61696e73223a5b226170692e696e7465726e616c2e6c616e225d2c226974656d73223a5b2261653130343039332d623262632d376166342d636337622d323461633661313335633265225d2c226d6574686f6473223a5b22474554225d7d7d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a2270726f7879222c2273636f7065223a7b22646f6d61696e73223a5b227177656e342e6c616e225d2c22706174685f7072656669786573223a5b222f76312f61646d696e225d7d7d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a2272657665616c227d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a22696e6a656374227d2c7b22656666656374223a2264656e79222c227065726d697373696f6e223a2266696c6c227d5d7d2c2270726f66696c6573223a5b7b226669656c64223a2270617373776f7264222c22686561646572223a22617574686f72697a6174696f6e222c226974656d5f6964223a2263306566313734352d343732662d373064312d393635642d366332393833666234633162222c226e616d65223a227261696c776179222c22707265666978223a2242656172657220222c22726174655f7065725f6d696e757465223a33302c22757073747265616d223a2268747470733a2f2f6261636b626f6172642e7261696c7761792e617070227d2c7b22617574685f6e6f6e65223a747275652c22627269646765223a7b226272696467655f6167656e745f6964223a2237646236636430622d303865372d666463642d646561352d346666356236333630636664222c22746172676574223a227177656e34222c22746c73223a226e6f6e65227d2c226e616d65223a227177656e34222c22726174655f7065725f6d696e757465223a3630302c22726571756573745f74696d656f75745f73656373223a3630302c22757073747265616d223a2268747470733a2f2f7177656e342e6c616e227d2c7b22627269646765223a7b226272696467655f6167656e745f6964223a2237646236636430622d303865372d666463642d646561352d346666356236333630636664222c22746172676574223a22696e7465726e616c2d617069222c22746c73223a7b2270696e6e65642d73706b69223a7b22736e69223a226170692e696e7465726e616c2e6c616e222c2273706b695f736861323536223a224b4274596b565157782d566b69475250637732326863484e665f74352d324e6e3769754b336461626f514d227d7d7d2c22686561646572223a22617574686f72697a6174696f6e222c226974656d5f6964223a2261653130343039332d623262632d376166342d636337622d323461633661313335633265222c226e616d65223a22696e7465726e616c2d617069222c22707265666978223a2242656172657220222c22726571756573745f74696d656f75745f73656373223a3330302c22757073747265616d223a2268747470733a2f2f6170692e696e7465726e616c2e6c616e227d5d2c2270726f6a65637473223a5b5d2c2276223a372c2276657273696f6e223a317d",
+      "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+      "grant_signature": "b5dc317e544d1edef6c651c0d5fdc1be811291514db0be561cee12a0223a8eb57003754db149624ed79041769a25e2adef1cc7d86ddfa5877fa59464e4f2b701",
+      "name": "bridge-grant",
+      "proxy_public_identity": "010508fe8864dc3e1eaf0a7a982eaa7aaaa93d40b38dd4992bbd224f26c2ca860172c9886b6c30437999a6dd40f0166f9953d7d89a15e99cf2b8df286c6f42e74788",
+      "refused_payloads": [
+        {
+          "error": "never none",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":\"none\"},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a profile with an item and tls none"
+        },
+        {
+          "error": "an auth_none profile has no item",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "auth_none with an item"
+        },
+        {
+          "error": "a profile without an item is auth_none",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "no item without auth_none"
+        },
+        {
+          "error": "only a bridge profile goes without a credential",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "auth_none without a bridge"
+        },
+        {
+          "error": "an auth_none profile has no header",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"header\":\"authorization\",\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "auth_none with a header"
+        },
+        {
+          "error": "/ollama is not a target of the grant's bridges",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"ollama\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge target the bridge does not serve"
+        },
+        {
+          "error": "/qwen4 is not a target of the grant's bridges",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"4d1fd140-bda2-6ea1-6418-94f5d1a59615\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge that is not in the grant"
+        },
+        {
+          "error": "a rule with bridge targets names no items",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a rule mixing items and bridge_targets"
+        },
+        {
+          "error": "it never asks",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"ask\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "ask on bridge_targets"
+        },
+        {
+          "error": "only `proxy` rules may name bridge targets",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"]}},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "bridge_targets on a rule that is not proxy"
+        },
+        {
+          "error": "which no bridge of the grant serves",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/ollama\"],\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a rule naming a target no bridge serves"
+        },
+        {
+          "error": "no proxy rule with bridge_targets lets",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"other.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "no rule reaches the credential-less profile"
+        },
+        {
+          "error": "already has a credential-less profile",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4-twin\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "two credential-less profiles on one target"
+        },
+        {
+          "error": "request_timeout_secs must be 1–600",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":601,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a request timeout past 600 s"
+        },
+        {
+          "error": "invalid public identity",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQU\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge with an invalid identity"
+        },
+        {
+          "error": "target \"qwen4\" is repeated",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"qwen4\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge with a repeated target"
+        },
+        {
+          "error": "is the proxy itself",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge that is the proxy itself"
+        },
+        {
+          "error": "unknown field `address`",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"address\":\"192.168.1.211:8012\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "an unknown field in a bridge"
+        },
+        {
+          "error": "must be version 7",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"}],\"projects\":[],\"v\":6,\"version\":1}",
+          "why": "version 6"
+        },
+        {
+          "error": "must be version 7",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\"},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"}],\"projects\":[],\"v\":6,\"version\":1}",
+          "why": "version 6 with only the bridge rule"
+        }
+      ]
+    },
+    {
+      "accepted_payloads": [
+        {
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":\"verify-full\",\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "tls": "verify-full"
+        },
+        {
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "tls": {
+            "pinned-spki": {
+              "spki_sha256": "cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk"
+            }
+          }
+        },
+        {
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":\"none\",\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "tls": "none"
+        }
+      ],
+      "name": "bridge-pg-grant",
+      "refused_payloads": [
+        {
+          "error": "must be version 7",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":6,\"version\":1}",
+          "why": "pinned-spki in version 6"
+        },
+        {
+          "error": "must be version 7",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":5,\"version\":1}",
+          "why": "pinned-spki in version 5"
+        },
+        {
+          "error": "a direct transport always verifies TLS (verify-full)",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"direct\":{\"host\":\"db.home.lan\",\"port\":5432}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "pinned-spki on a direct transport"
+        },
+        {
+          "error": "spki_sha256 must be 32 bytes",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a pin of 31 bytes"
+        },
+        {
+          "error": "spki_sha256 must be 32 bytes",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"71ccebb32e877d857b4a4cc2285bda3f0fb2441fb78f2ca6f05cb8b419034939\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a pin in hex"
+        },
+        {
+          "error": "unknown field `sni`",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"sni\":\"db.home.lan\",\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a pin with a server name"
+        },
+        {
+          "error": "cleartext passwords only over a direct transport",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"allow_cleartext_over_tls\":true,\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "cleartext over a bridge with pinned-spki"
+        },
+        {
+          "error": "cleartext passwords only over a direct transport",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"allow_cleartext_over_tls\":true,\"databases\":[\"app\"],\"tls\":\"verify-full\",\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "cleartext over a bridge with verify-full"
+        },
+        {
+          "error": "a Postgres profile has no header, prefix, field, upstream, rate, MCP, tunnel, bridge",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"pg-lan\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge transport and an HTTP bridge together"
+        },
+        {
+          "error": "serves both HTTP and Postgres profiles",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"49f85115-6239-5a33-e4db-3d011a6c1537\",\"bridges\":[{\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"label\":\"home-lan\",\"max_streams\":32,\"public_identity\":\"AQUqrXQLpmQBmg_Wc2om1TtgUGv6N7ja0bKx1pxhnFwWZlJgNLqCnuH2u3j6EQG39t3_W2xhK6DA_5J4oBV8GYxu\",\"targets\":[\"qwen4\",\"cliproxy\",\"internal-api\",\"pg-lan\"]}],\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPSbBnBCuN7Sj3NHojorv6hVNO_nJvtS-hgs46XnHIsbLqiN8RW4DVS85xtUi4h_DfOz345rx589m_AJDO1P9o8Ohx7JWYhIZ1sbJg4RJVd7A\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPs0w17YZhVr2Dx83rgEWTo0KTkEaRnuMYidpZe4kkadvp2q7_iXup6A7HSwnXIEH2Z1LJ7XaPmCPn20ACplEWSlrop8AzQrUbrheq-iAUcmA\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"db.home.lan\"],\"items\":[\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\"],\"sql_classes\":[\"read\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"backboard.railway.app\"],\"items\":[\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\"],\"methods\":[\"POST\"],\"path_prefixes\":[\"/graphql\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"bridge_targets\":[\"7db6cd0b08e7fdcddea54ff5b6360cfd/qwen4\"],\"domains\":[\"qwen4.lan\"],\"methods\":[\"GET\",\"POST\"],\"path_prefixes\":[\"/v1\"]}},{\"effect\":\"allow\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"api.internal.lan\"],\"items\":[\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\"],\"methods\":[\"GET\"]}},{\"effect\":\"deny\",\"permission\":\"proxy\",\"scope\":{\"domains\":[\"qwen4.lan\"],\"path_prefixes\":[\"/v1/admin\"]}},{\"effect\":\"deny\",\"permission\":\"reveal\"},{\"effect\":\"deny\",\"permission\":\"inject\"},{\"effect\":\"deny\",\"permission\":\"fill\"}]},\"profiles\":[{\"field\":\"password\",\"header\":\"authorization\",\"item_id\":\"c0ef1745-472f-70d1-965d-6c2983fb4c1b\",\"name\":\"railway\",\"prefix\":\"Bearer \",\"rate_per_minute\":30,\"upstream\":\"https://backboard.railway.app\"},{\"auth_none\":true,\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"qwen4\",\"tls\":\"none\"},\"name\":\"qwen4\",\"rate_per_minute\":600,\"request_timeout_secs\":600,\"upstream\":\"https://qwen4.lan\"},{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"target\":\"internal-api\",\"tls\":{\"pinned-spki\":{\"sni\":\"api.internal.lan\",\"spki_sha256\":\"KBtYkVQWx-VkiGRPcw22hcHNf_t5-2Nn7iuK3daboQM\"}}},\"header\":\"authorization\",\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"name\":\"internal-api\",\"prefix\":\"Bearer \",\"request_timeout_secs\":300,\"upstream\":\"https://api.internal.lan\"},{\"item_id\":\"e1d0d6a3-cda7-5501-4bf3-f320e2e54533\",\"name\":\"pg-lan\",\"pg\":{\"databases\":[\"app\"],\"tls\":{\"pinned-spki\":{\"spki_sha256\":\"cczrsy6HfYV7SkzCKFvaPw-yRB-3jyym8Fy4tBkDSTk\"}},\"transport\":{\"bridge\":{\"bridge_agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"host\":\"db.home.lan\",\"target\":\"internal-api\"}},\"user_field\":\"username\"}}],\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a pg target that also serves HTTP"
+        }
+      ]
+    },
+    {
+      "description": "A private bridge's own keyless grant (v: 7, ADR 0058 §2.1): only `bridge` with the proxy it attaches to (or null), and no project, item, profile, issuer, sandbox, local client, bridge or policy rule.",
+      "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}",
+      "name": "bridge-self-grant",
+      "refused_payloads": [
+        {
+          "error": "must be version 7",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":6,\"version\":1}",
+          "why": "a bridge's grant at v: 6"
+        },
+        {
+          "error": "a private bridge's grant is keyless",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"items\":[{\"item_id\":\"ae104093-b2bc-7af4-cc7b-24ac6a135c2e\",\"owner_account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"project_id\":\"d2abd46d-0943-b279-f5de-4688a9006f64\",\"shared_key\":\"ASPlKw7ry39A1gmQzADDBvePpv0Aj2Teqq1YE9us7ZEXTM3fZJSSSQ6n2EUl3nLerWDZTshly-NmjkGghvwiWcodGbGBzTtA80IJIcXlMnRbGw\",\"vault_id\":\"be95de59-b617-0357-25a0-62fdf46a63f1\"}],\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge's grant with an item"
+        },
+        {
+          "error": "a private bridge's grant is keyless",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"49f85115-6239-5a33-e4db-3d011a6c1537\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[{\"effect\":\"deny\",\"permission\":\"reveal\",\"scope\":{}}]},\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge's grant with a policy rule"
+        },
+        {
+          "error": "a private bridge cannot attach to itself",
+          "grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\"},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}",
+          "why": "a bridge's grant that names itself as its proxy"
+        }
+      ],
+      "unassigned_grant_payload": "{\"account_id\":\"a7745fc9-c1fb-8daa-bf63-5acb32603f6c\",\"agent_id\":\"7db6cd0b-08e7-fdcd-dea5-4ff5b6360cfd\",\"bridge\":{\"proxy\":null},\"issued_at\":1800000000000,\"policy\":{\"rules\":[]},\"projects\":[],\"v\":7,\"version\":1}"
+    }
+  ],
+  "description": "Private bridges (ADR 0058): target names and the targets digest, bridge target references, BridgeTls, the signed bridge-attach with tampered fields, the kbr1_ descriptor, the release-checksums signature, the targets.json.mac of a bridge's local targets, strict bidirectional bridge_targets isolation in the policy, a signed grant v: 7 with payloads that must be refused, each with the error it is refused with (credentialed profile with tls none, auth_none with an item, mixing items and bridge_targets, ask on bridge_targets), and Postgres through a bridge (verify-full, pinned-spki and none accepted; pinned-spki before v: 7 or off a bridge, a bad pin, cleartext, and a bridge transport next to an HTTP bridge refused), and a private bridge's own keyless grant (accepted with or without a proxy; v: 6, an item, a policy rule, or itself as its proxy refused)",
+  "encoding": "Los campos binarios van en hexadecimal; las cadenas de texto en UTF-8.",
+  "format_version": 1,
+  "spec": "docs/especificacion-cripto.md §13.19, §13.20"
+}

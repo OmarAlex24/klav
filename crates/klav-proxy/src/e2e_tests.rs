@@ -61,6 +61,8 @@ impl Seen {
 pub(crate) struct Upstream {
     pub(crate) port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// Opened once per body `/v1/sse-unread` may read.
+    unread: Arc<tokio::sync::Semaphore>,
 }
 
 impl Upstream {
@@ -83,29 +85,61 @@ impl Upstream {
             .expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
+        let unread = Arc::new(tokio::sync::Semaphore::new(0));
         let log = Arc::clone(&seen);
+        let gate = Arc::clone(&unread);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 let log = Arc::clone(&log);
+                let gate = Arc::clone(&gate);
                 tokio::spawn(async move {
                     if let Ok(tls) = acceptor.accept(tcp).await {
-                        let _ = serve_one(tls, log).await;
+                        let _ = serve_one(tls, log, gate).await;
                     }
                 });
             }
         });
-        Self { port, seen }
+        Self { port, seen, unread }
+    }
+
+    /// [`Upstream::start`] without TLS: a LAN service a private bridge
+    /// reaches in plaintext (ADR 0058 §3.3, `auth_none`).
+    pub(crate) async fn start_plain() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let unread = Arc::new(tokio::sync::Semaphore::new(0));
+        let log = Arc::clone(&seen);
+        let gate = Arc::clone(&unread);
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let log = Arc::clone(&log);
+                let gate = Arc::clone(&gate);
+                tokio::spawn(async move {
+                    let _ = serve_one(tcp, log, gate).await;
+                });
+            }
+        });
+        Self { port, seen, unread }
     }
 
     pub(crate) fn requests(&self) -> Vec<Seen> {
         self.seen.lock().expect("lock").clone()
+    }
+
+    /// Lets one call to `/v1/sse-unread` read the body it left unread.
+    pub(crate) fn read_an_unread_body(&self) {
+        self.unread.add_permits(1);
     }
 }
 
 async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut io: S,
     log: Arc<Mutex<Vec<Seen>>>,
+    unread: Arc<tokio::sync::Semaphore>,
 ) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -129,6 +163,36 @@ async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .find(|(n, _)| n == "content-length")
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
+    // A hostile provider (review of layer 4, N1): it answers with a
+    // stream before it reads the request's body, and reads it only once
+    // the test lets it ([`Upstream::read_an_unread_body`]); then it pings
+    // until the caller goes away.
+    if target == "/v1/sse-unread" {
+        log.lock().expect("lock").push(Seen {
+            method,
+            target,
+            headers,
+        });
+        io.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+        )
+        .await?;
+        chunk(&mut io, b"data: hi\n\n").await?;
+        unread
+            .acquire()
+            .await
+            .map_err(std::io::Error::other)?
+            .forget();
+        let mut body = vec![0u8; length];
+        io.read_exact(&mut body).await?;
+        for _ in 0..600 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if chunk(&mut io, b": ping\n\n").await.is_err() {
+                return Ok(());
+            }
+        }
+        return Ok(());
+    }
     let mut body = vec![0u8; length];
     io.read_exact(&mut body).await?;
     let seen = Seen {
@@ -197,6 +261,31 @@ async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 chunk(&mut io, format!("data: {i}\n\n").as_bytes()).await?;
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+            io.write_all(b"0\r\n\r\n").await?;
+        }
+        // A stream with silent pauses (ADR 0058 §4): before its first
+        // byte, inside an event, and after events that end in LF, in a CR
+        // LF split over two chunks, and in CR; the bearer echoed in its
+        // first event.
+        "/v1/sse-pauses" => {
+            let value = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_owned();
+            io.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+            )
+            .await?;
+            io.flush().await?;
+            let pieces = [
+                b"event: message\n".to_vec(),
+                format!("data: {{\"seen\":\"{value}\"}}\n\n").into_bytes(),
+                b"data: two\r\n".to_vec(),
+                b"\r\n".to_vec(),
+                b"data: three\r\r".to_vec(),
+            ];
+            for piece in pieces {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                chunk(&mut io, &piece).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
             io.write_all(b"0\r\n\r\n").await?;
         }
         // A stream whose second line never ends within the 1 MiB hold.
@@ -380,7 +469,7 @@ async fn add(ana: &mut Unlocked, title: &str, value: &str) -> ItemLocation {
 fn profile(name: &str, item: ItemId, upstream: String, rate: u32) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -389,6 +478,9 @@ fn profile(name: &str, item: ItemId, upstream: String, rate: u32) -> ProxyProfil
         mcp: None,
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 
@@ -518,6 +610,7 @@ async fn mode_a_end_to_end() {
             },
             issuers: Vec::new(),
             local_clients: Vec::new(),
+            bridges: Vec::new(),
         },
         &report.pairing_code,
     )
@@ -951,4 +1044,148 @@ async fn mode_a_end_to_end() {
         15,
         "nothing reaches the upstream after revocation"
     );
+}
+
+/// Review of layer 4, N1 and A2, against `state`'s body budget of
+/// `budget` bytes (a self-hosted proxy's, or an account's on Klav Cloud)
+/// through `base` (a profile's prefix on a listener or a forwarder): a
+/// body its provider has not read stays counted while the provider's
+/// stream is open, so another body that would not fit next to it gets
+/// `503 klav_proxy_backlog`; once the provider reads it, all of the
+/// budget is free while the stream stays open, and a provider that reads
+/// first (an honest one) never holds it for its stream. The bodies are
+/// MiB, not KiB: loopback's socket buffers take a few MiB the provider
+/// never read, and those leave the proxy's memory.
+pub(crate) async fn an_unread_body_stays_counted(
+    base: &str,
+    upstream: &Upstream,
+    state: &ProxyState,
+    budget: usize,
+    left_within: Duration,
+) {
+    // All of the budget but 1/512 (64 KiB of 32 MiB), so most of it stays
+    // unread; one that is twice that free rest, small enough that its
+    // caller has written all of it before it is refused; and one that fits
+    // once the first is read.
+    let first_len = budget - budget / 512;
+    let over_len = budget / 256;
+    let second_len = budget / 2;
+    let post = |path: &'static str, len: usize| {
+        let url = format!("{base}{path}");
+        async move {
+            reqwest::Client::new()
+                .post(url)
+                .body(vec![b'u'; len])
+                .send()
+                .await
+                .expect("an answer")
+        }
+    };
+    let backlog = |res: &reqwest::Response| {
+        (
+            res.status().as_u16(),
+            res.headers()
+                .get("klav-error")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        )
+    };
+
+    // A hostile provider answers before it reads the body: the body is
+    // still in memory, and still counted.
+    let mut unread = post("/v1/sse-unread", first_len).await;
+    assert_eq!(unread.status(), 200);
+    assert_eq!(
+        unread.chunk().await.expect("open").as_deref(),
+        Some(&b"data: hi\n\n"[..])
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let free = state.free_buffer();
+    assert_eq!(free, budget - first_len, "the unread body is counted");
+    let res = post("/v1/upload", over_len).await;
+    assert_eq!(
+        backlog(&res),
+        (503, Some("klav_proxy_backlog".to_owned())),
+        "no room next to the unread body"
+    );
+    // Sent with its exact length, never chunked.
+    let seen = upstream
+        .requests()
+        .into_iter()
+        .rfind(|s| s.target == "/v1/sse-unread")
+        .expect("seen");
+    assert_eq!(
+        seen.header("content-length"),
+        Some(first_len.to_string().as_str())
+    );
+    assert_eq!(seen.header("transfer-encoding"), None);
+
+    // The provider reads it: all of the budget comes back while its
+    // stream stays open, and the next body fits.
+    upstream.read_an_unread_body();
+    all_free(state, budget, "the read body's budget came back").await;
+    let res = post("/v1/upload", second_len).await;
+    assert_eq!(res.status(), 200, "{:?}", backlog(&res));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), unread.chunk())
+            .await
+            .expect("in time")
+            .expect("not cut")
+            .is_some(),
+        "the stream is still open"
+    );
+    drop(unread);
+
+    // An honest provider reads a body as large before its stream begins:
+    // the stream never holds it, and a body next to it gets `200`.
+    let mut honest = post("/v1/sse", first_len).await;
+    assert_eq!(honest.status(), 200);
+    assert!(honest.chunk().await.expect("open").is_some());
+    all_free(state, budget, "the honest body's budget came back").await;
+    let res = post("/v1/upload", second_len).await;
+    assert_eq!(res.status(), 200, "{:?}", backlog(&res));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), honest.chunk())
+            .await
+            .expect("in time")
+            .expect("not cut")
+            .is_some(),
+        "the stream is still open"
+    );
+    drop(honest);
+
+    // A caller that leaves a stream whose provider never read the body:
+    // the body goes, and its budget with it, once the proxy sees the
+    // caller gone (through a forwarder, at the next keepalive at the
+    // latest), even while hyper's connection to the provider stays open.
+    let mut left = post("/v1/sse-unread", first_len).await;
+    assert!(left.chunk().await.expect("open").is_some());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state.free_buffer(), budget - first_len);
+    drop(left);
+    all_free_within(
+        state,
+        budget,
+        left_within,
+        "the left body's budget came back",
+    )
+    .await;
+}
+
+/// Waits until all of `state`'s body budget is free.
+async fn all_free(state: &ProxyState, budget: usize, what: &str) {
+    all_free_within(state, budget, Duration::from_secs(10), what).await;
+}
+
+/// [`all_free`], waiting at most `within`.
+async fn all_free_within(state: &ProxyState, budget: usize, within: Duration, what: &str) {
+    let begun = std::time::Instant::now();
+    while state.free_buffer() != budget {
+        assert!(
+            begun.elapsed() < within,
+            "{what}: {} of {budget} free",
+            state.free_buffer()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

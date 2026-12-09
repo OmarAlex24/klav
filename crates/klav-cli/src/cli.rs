@@ -90,6 +90,15 @@ pub(crate) enum Command {
     /// and granting or taking away credentials one by one (person side).
     #[command(subcommand)]
     Proxy(ProxyCommand),
+    /// Verified release downloads (ADR 0058 §5.2). Local-only; it never
+    /// unlocks the vault or contacts a server.
+    #[command(subcommand)]
+    Release(ReleaseCommand),
+    /// Private bridges (ADR 0058): let sandboxes reach services on your
+    /// own network through `klav-bridge`, which dials out to the credential
+    /// proxy. Pair one, choose what it serves, list, pause or revoke it.
+    #[command(subcommand)]
+    Bridge(BridgeCommand),
     /// Sandboxes an issuer agent starts through the account's credential
     /// proxy (ADR 0036 §4): their API keys stay with the proxy (agent side).
     #[command(subcommand)]
@@ -1287,6 +1296,187 @@ pub(crate) enum ProxyCommand {
     SandboxSecretRequests(ProxySandboxSecretRequestsCommand),
 }
 
+/// `klav release …`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ReleaseCommand {
+    /// Verify a release tarball against the signed SHA256SUMS of its exact
+    /// tag, and reject a rollback below --min-version.
+    VerifyDownload(ReleaseVerifyDownloadArgs),
+}
+
+/// `klav release verify-download`.
+#[derive(Debug, Args)]
+pub(crate) struct ReleaseVerifyDownloadArgs {
+    /// Exact release tag, such as v0.17.0.
+    #[arg(long, value_name = "TAG")]
+    pub(crate) tag: String,
+    /// Oldest acceptable release, strict semver without the leading v.
+    #[arg(long, value_name = "SEMVER")]
+    pub(crate) min_version: String,
+    /// Downloaded tarball to verify.
+    #[arg(long, value_name = "TARBALL")]
+    pub(crate) file: PathBuf,
+    /// Downloaded SHA256SUMS.
+    #[arg(long, value_name = "SHA256SUMS")]
+    pub(crate) checksums: PathBuf,
+    /// Downloaded raw 64-byte SHA256SUMS.sig.
+    #[arg(long, value_name = "SHA256SUMS.sig")]
+    pub(crate) sig: PathBuf,
+    /// Debug-build-only test release authority public key override (32 bytes, lowercase hex).
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_name = "HEX")]
+    pub(crate) unsafe_test_release_key: Vec<String>,
+}
+
+/// `klav bridge …` (ADR 0058 §5.1): the person's side of private bridges.
+/// Pairing and widening ask for Touch ID; pausing, unexposing and revoking
+/// never do. Nothing printed is a secret: a `kbr1_` descriptor carries the
+/// account, the proxy's ID, pin and address, and the bridge's ID.
+#[derive(Debug, Subcommand)]
+pub(crate) enum BridgeCommand {
+    /// Whether the account's private bridges are on, the proxy they attach
+    /// to, and how to pair the first one.
+    Setup(BridgeSetupArgs),
+    /// Turn the account's private bridges on. Nothing turns them off.
+    Enable(ProxyTunnelsEnableArgs),
+    /// Pair a bridge `klav-bridge init` made: compare its 6 words, approve
+    /// it for the account's proxy, and print the `kbr1_` descriptor for
+    /// `klav-bridge pair`. Asks for Touch ID.
+    Pair(Box<BridgePairArgs>),
+    /// The account's bridges: the proxy, the targets its grant lets each
+    /// serve, the profiles through them, and active/paused/revoked.
+    Ls(JsonFlag),
+    /// Let a bridge serve more targets through the proxy (adds it to the
+    /// proxy's grant if needed). Asks for Touch ID.
+    Expose(BridgeExposeArgs),
+    /// Stop a bridge serving targets, with the profiles through them. No
+    /// Touch ID: it only takes access away.
+    Unexpose(BridgeTargetsArgs),
+    /// Revoke a bridge now and take it out of the proxy's grant with every
+    /// profile through it. No Touch ID. The proxy cuts it within 35 s.
+    Revoke(BridgeArgs),
+    /// Pause a bridge now (no Touch ID); the proxy cuts it within 35 s.
+    Pause(BridgeArgs),
+    /// Resume a paused bridge. Asks for Touch ID.
+    Resume(BridgeArgs),
+    /// Print a paired bridge's `kbr1_` descriptor again (its host moved or
+    /// lost it). Changes nothing.
+    Reconnect(BridgeReconnectArgs),
+    /// On a Mac: sign a bridge's local targets.json for its LaunchAgent
+    /// (writes `FILE.mac` next to it). Asks for Touch ID, naming each
+    /// target and address.
+    SignTargets(BridgeSignTargetsArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeSetupArgs {
+    /// Turn private bridges on if they are off (needs it when the account
+    /// has another device or a proxy).
+    #[arg(long = "every-device-is-updated")]
+    pub(crate) every_device_updated: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgePairArgs {
+    /// What `klav-bridge init --json` printed, or its `bridge.json` (`-`
+    /// reads standard input). Its words are never taken from it: compare
+    /// them with the bridge's screen (`--words` or the question asked).
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["agent_id", "public_identity"])]
+    pub(crate) from: Option<String>,
+    /// The bridge agent's ID (`bridge_agent_id`), without `--from`.
+    #[arg(long, value_name = "ID", requires_all = ["public_identity", "name"])]
+    pub(crate) agent_id: Option<String>,
+    /// The bridge's public identity (base64url), without `--from`.
+    #[arg(long, value_name = "BASE64URL")]
+    pub(crate) public_identity: Option<String>,
+    /// The bridge's name, without `--from` (or to rename it).
+    #[arg(long)]
+    pub(crate) name: Option<String>,
+    /// The 6 words `klav-bridge init` showed on the bridge's host (asked
+    /// if missing).
+    #[arg(long, value_name = "WORDS")]
+    pub(crate) words: Option<String>,
+    /// A target the proxy's grant lets it serve (repeatable); added now
+    /// when the proxy already holds a profile.
+    #[arg(long = "target", value_name = "NAME")]
+    pub(crate) targets: Vec<String>,
+    /// Its label in the proxy's grant (default: its name).
+    #[arg(long)]
+    pub(crate) label: Option<String>,
+    /// The account's proxy, as a check: refused unless it is this one.
+    #[arg(long, value_name = "PROXY")]
+    pub(crate) proxy: Option<String>,
+    /// Where the bridge reaches the proxy: `tls://HOST:PORT` (default: Klav
+    /// Cloud's channel, or the address the proxy's issuers use).
+    #[arg(long, value_name = "URL")]
+    pub(crate) proxy_url: Option<String>,
+    /// Turn private bridges on if they are off: every device and
+    /// klav-proxy run a Klav with private bridges.
+    #[arg(long = "every-device-is-updated")]
+    pub(crate) every_device_updated: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeArgs {
+    /// The bridge: name, label or ID (`klav bridge ls`).
+    pub(crate) bridge: String,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeExposeArgs {
+    /// The bridge: name, label or ID.
+    pub(crate) bridge: String,
+    /// Target names (`a-z 0-9 -`), as its targets.json names them.
+    #[arg(required = true)]
+    pub(crate) targets: Vec<String>,
+    /// Its label in the proxy's grant when it joins it (default: its name).
+    #[arg(long)]
+    pub(crate) label: Option<String>,
+    /// Every device and klav-proxy run a Klav with private bridges: needed
+    /// for the proxy's first grant with bridges.
+    #[arg(long = "every-device-is-updated")]
+    pub(crate) every_device_updated: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeTargetsArgs {
+    /// The bridge: name, label or ID.
+    pub(crate) bridge: String,
+    /// Target names to stop serving.
+    #[arg(required = true)]
+    pub(crate) targets: Vec<String>,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeReconnectArgs {
+    /// The bridge: name, label or ID.
+    pub(crate) bridge: String,
+    /// Where it reaches the proxy, if it changed: `tls://HOST:PORT`.
+    #[arg(long, value_name = "URL")]
+    pub(crate) proxy_url: Option<String>,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeSignTargetsArgs {
+    /// The bridge's targets.json (`~/Library/Application
+    /// Support/Klav/bridge/targets.json`).
+    pub(crate) file: std::path::PathBuf,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
 /// `klav proxy sandbox-secret-requests …` (ADR 0053 §9).
 #[derive(Debug, Subcommand)]
 pub(crate) enum ProxySandboxSecretRequestsCommand {
@@ -1586,8 +1776,9 @@ pub(crate) struct ProxyUseArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ProxyGrantArgs {
-    /// The item: title, ID or `vault/project/item`.
-    pub(crate) item: String,
+    /// The item: title, ID or `vault/project/item`. Not with `--auth-none`.
+    #[arg(required_unless_present = "auth_none", conflicts_with = "auth_none")]
+    pub(crate) item: Option<String>,
     /// Start from a provider's profile: `northflank` (GET, POST and PATCH
     /// on api.northflank.com; DELETE asks you; PUT is refused; nothing in
     /// it guards role or token changes by path, so a POST or PATCH that
@@ -1606,14 +1797,14 @@ pub(crate) struct ProxyGrantArgs {
     pub(crate) preset: Option<String>,
     /// Profile name: the first segment of the proxy's local URL
     /// (`http://127.0.0.1:8790/<profile>/…`).
-    #[arg(long, required_unless_present = "preset")]
+    #[arg(long, required_unless_present_any = ["preset", "auth_none"])]
     pub(crate) profile: Option<String>,
     /// Where requests go: `https://host` or `https://host:port`.
-    #[arg(long, required_unless_present_any = ["preset", "mcp_url"], conflicts_with = "mcp_url")]
+    #[arg(long, required_unless_present_any = ["preset", "mcp_url", "auth_none"], conflicts_with = "mcp_url")]
     pub(crate) upstream: Option<String>,
     /// The header the value goes in (`authorization`; with `--mcp-url`,
     /// `authorization` unless given).
-    #[arg(long, required_unless_present_any = ["preset", "mcp_url"])]
+    #[arg(long, required_unless_present_any = ["preset", "mcp_url", "auth_none"])]
     pub(crate) header: Option<String>,
     /// An MCP profile (ADR 0049): the remote MCP server's URL,
     /// `https://host[:port]/path`. The proxy forwards only that path, reads
@@ -1740,6 +1931,37 @@ pub(crate) struct ProxyGrantArgs {
     /// request, inside the verified TLS. Prefer moving the role to SCRAM.
     #[arg(long, requires = "pg_direct")]
     pub(crate) pg_cleartext: bool,
+    /// A private bridge's target (ADR 0058): `BRIDGE/TARGET`, the bridge
+    /// by name, label or ID as `klav bridge ls` shows it. The proxy's
+    /// grant gets the bridge or the target if it lacks it. With an item,
+    /// the proxy terminates TLS toward the target (`--bridge-tls`); with
+    /// `--preset postgres`, the database is reached through it.
+    #[arg(long, value_name = "BRIDGE/TARGET", conflicts_with_all = ["pg_direct", "pg_northflank_addon", "mcp_url"])]
+    pub(crate) bridge: Option<String>,
+    /// TLS the proxy runs toward the bridge's target: `verify[:SNI]` (web
+    /// PKI roots, the upstream's host unless SNI), `pinned-spki:HEX[:SNI]`
+    /// (only the leaf whose SubjectPublicKeyInfo hashes to HEX, a SHA-256
+    /// of 64 hex digits), or `none` (only with `--auth-none`: no
+    /// credential crosses the bridge, but the traffic is plaintext on its
+    /// host). Default: `verify`, or `none` with `--auth-none`.
+    #[arg(long, value_name = "MODE", requires = "bridge")]
+    pub(crate) bridge_tls: Option<String>,
+    /// A profile with no credential through `--bridge` (ADR 0058 §3.3): no
+    /// item, header or prefix; `--method` and `--path-prefix` say what
+    /// goes through, never asking. `--upstream` is the host the rules
+    /// match and the `Host` the proxy writes (default `https://TARGET`);
+    /// it is never dialed.
+    #[arg(long, requires = "bridge")]
+    pub(crate) auth_none: bool,
+    /// Seconds the proxy waits for the response headers (1–600; default
+    /// 120): `300` for a model that thinks before it answers.
+    #[arg(long = "request-timeout", value_name = "SECS")]
+    pub(crate) request_timeout: Option<u64>,
+    /// With `--preset postgres --bridge`: the database's host name, what
+    /// the SQL rules match and `--pg-tls verify-full` checks (default: the
+    /// target's name). The bridge decides where the bytes go.
+    #[arg(long, value_name = "HOST", requires = "bridge")]
+    pub(crate) pg_bridge_host: Option<String>,
     /// The proxy's 6 pairing words, for its first credential (asked if
     /// missing).
     #[arg(long, value_name = "WORDS")]

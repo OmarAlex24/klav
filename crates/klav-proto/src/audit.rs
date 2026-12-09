@@ -89,7 +89,7 @@ pub struct AuditEvent {
     /// `item.restored`, `item.purged`, `project.rotated`, `passkey.used`,
     /// `agents.paused`, `agents.resumed`, `agent.egress_pinned`, `sandbox.issued`,
     /// `sandbox.claimed`, `sandbox.revoked`, `sandbox.revoke_requested`,
-    /// `device.linked`.
+    /// `device.linked`, `bridge.connected`, `bridge.conflict`.
     pub action: String,
     /// Vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +187,16 @@ pub struct AuditEvent {
     /// spec §13.14): kept in the audit log while `proposal_blob` is discarded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_digest: Option<Blob>,
+    /// The private bridge (ADR 0058 §7): in `bridge.connected` and
+    /// `bridge.conflict`, the bridge the proxy signed for; in an
+    /// `agent.access` without an item, the `claims.bridge_id` the proxy
+    /// signed. Absent everywhere else, so every other event keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_id: Option<AgentId>,
+    /// In an `agent.access` without an item: the `claims.bridge_target` the
+    /// proxy signed (a target name, never an address).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_target: Option<String>,
 }
 
 impl AuditEvent {
@@ -228,6 +238,8 @@ impl AuditEvent {
             sandbox_ids: Vec::new(),
             secret_request_id: None,
             proposal_digest: None,
+            bridge_id: None,
+            bridge_target: None,
         }
     }
 }
@@ -369,6 +381,14 @@ pub enum AgentRoute {
     /// which is discarded after decision or expiry, so the audit event omits
     /// `agent_proof.body` and retains `proposal_digest` and `reason`.
     SecretRequestCreate,
+    /// `POST /v1/agent/bridge/attached`: the credential proxy verified a
+    /// private bridge's attach (`bridge.connected`, ADR 0058 §2.3). The
+    /// body carries the bridge's own signed attach, so the log checks both
+    /// signatures.
+    BridgeConnected,
+    /// `POST /v1/agent/bridge/conflict`: two live instances of one bridge
+    /// attached to the proxy (`bridge.conflict`, ADR 0058 §2.3).
+    BridgeConflict,
 }
 
 impl AgentRoute {
@@ -388,6 +408,8 @@ impl AgentRoute {
             "sandbox.revoked" => Self::SandboxRevoke,
             "sandbox.store_reset" => Self::SandboxStoreReset,
             "secret_request.created" => Self::SecretRequestCreate,
+            "bridge.connected" => Self::BridgeConnected,
+            "bridge.conflict" => Self::BridgeConflict,
             "rotate.confirmed" | "rotate.cancelled" if e.actor == ActorKind::Agent => {
                 Self::RotateFinish
             }
@@ -412,7 +434,15 @@ impl AgentRoute {
                 | Self::SandboxClaim
                 | Self::SandboxRevoke
                 | Self::SandboxStoreReset
+                | Self::BridgeConnected
+                | Self::BridgeConflict
         )
+    }
+
+    /// A private bridge's attach or conflict, as the proxy reports it (ADR
+    /// 0058 §2.3).
+    pub fn is_bridge(self) -> bool {
+        matches!(self, Self::BridgeConnected | Self::BridgeConflict)
     }
 
     /// A step of a sandbox's life, or a new store of its proxy.
@@ -464,6 +494,8 @@ impl AgentRoute {
             Self::SecretRequestCreate => {
                 proof.method == "POST" && path == "/v1/agent/secret-requests"
             }
+            Self::BridgeConnected => proof.method == "POST" && path == crate::bridge::PATH_ATTACHED,
+            Self::BridgeConflict => proof.method == "POST" && path == crate::bridge::PATH_CONFLICT,
             Self::RotateFinish => {
                 let step = if e.action == "rotate.confirmed" {
                     "/confirm"
@@ -581,5 +613,54 @@ mod tests {
         assert_eq!(sr_route, AgentRoute::SecretRequestCreate);
         assert!(!sr_route.needs_body());
         assert!(sr_route.matches(&sr, &sr_proof));
+    }
+
+    /// ADR 0058 §7: a bridge's attach and conflict are the proxy's signed
+    /// routes, each kept with its body, and nothing else is theirs.
+    #[test]
+    fn bridge_reports_are_agent_routes() {
+        for (action, path, want) in [
+            (
+                "bridge.connected",
+                crate::bridge::PATH_ATTACHED,
+                AgentRoute::BridgeConnected,
+            ),
+            (
+                "bridge.conflict",
+                crate::bridge::PATH_CONFLICT,
+                AgentRoute::BridgeConflict,
+            ),
+        ] {
+            let (e, proof) = signed(action, "POST", path);
+            let route = AgentRoute::of(&e).unwrap();
+            assert_eq!(route, want);
+            assert!(route.needs_body() && route.is_bridge() && !route.is_sandbox());
+            assert!(route.matches(&e, &proof));
+            for (method, other) in [
+                ("PUT", path.to_owned()),
+                ("POST", format!("{path}?x=1")),
+                ("POST", format!("{path}/")),
+                ("POST", "/v1/agent/access".to_owned()),
+            ] {
+                let (_, proof) = signed(action, method, &other);
+                assert!(!route.matches(&e, &proof), "{method} {other}");
+            }
+        }
+        assert!(!AgentRoute::Access.is_bridge());
+    }
+
+    /// The bridge fields are omitted when absent: every event logged before
+    /// them keeps its bytes.
+    #[test]
+    fn bridge_fields_keep_older_events_byte_for_byte() {
+        let e = AuditEvent::new(ActorKind::Agent, "agent.access");
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(!json.contains("bridge"), "{json}");
+        let mut with = e.clone();
+        with.bridge_id = Some(AgentId::from_bytes([3; 16]));
+        with.bridge_target = Some("qwen4".into());
+        let json = serde_json::to_string(&with).unwrap();
+        let back: AuditEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, with);
     }
 }

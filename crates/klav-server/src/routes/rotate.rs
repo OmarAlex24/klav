@@ -171,6 +171,9 @@ async fn start(
     // A `pg_*` claim while the account's `pg_guard` is off answers
     // `400 pg_guard_off`, as on every agent route (ADR 0052 §10).
     crate::routes::agent_access::check_pg_switch(&state, auth.account_id, &req.claims).await?;
+    // So does a `bridge_*` claim while `private_bridges` is off (ADR 0058
+    // §7); with it on, `check_http_claims` refuses it on `rotate`.
+    crate::routes::agent_access::check_bridge_switch(&state, auth.account_id, &req.claims).await?;
     crate::routes::agent_access::check_http_claims(Permission::Rotate, &req.claims)?;
     let reason = check_reason(&req.reason)?;
     let host = req

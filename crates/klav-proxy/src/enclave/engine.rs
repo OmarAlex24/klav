@@ -152,8 +152,7 @@ impl Account {
 
 /// An account's running proxy.
 struct Serving {
-    /// Also held by its tasks; the tests read it.
-    #[cfg_attr(not(all(test, feature = "enclave-testkit")), allow(dead_code))]
+    /// Also held by its tasks; the drain and the tests read it.
     state: Arc<ProxyState>,
     tx: mpsc::Sender<(Accepted, Peer)>,
     slots: Arc<Semaphore>,
@@ -487,12 +486,17 @@ impl Enclave {
             None => (crate::sandboxes::Sandboxes::in_memory(clock), None, 0),
         };
         let quotas = Arc::clone(&account.quotas);
+        let bridge_quotas = Arc::clone(&account.quotas);
         let state = ProxyState::new(session, self.config.upstream.clone(), local_port)
             .with_tunnel_client(self.config.tunnels.clone())
             // The account's tunnels at once, and their bytes, both ways,
             // against its egress of the day (ADR 0052 §4).
             .with_long_lived_cap(limits.tunnels)
-            .with_tunnel_bytes(Arc::new(move |n| quotas.count_egress(n)));
+            .with_tunnel_bytes(Arc::new(move |n| quotas.count_egress(n)))
+            // Its private bridges at once, and every byte through them
+            // (ADR 0058 §4).
+            .with_bridge_cap(limits.bridges)
+            .with_bridge_bytes(Arc::new(move |n| bridge_quotas.count_egress(n)));
         let state = match heartbeats {
             Some(heartbeats) => state.with_heartbeats(heartbeats),
             None => state,
@@ -508,6 +512,10 @@ impl Enclave {
                 .with_channel_name(account.name.clone())
                 .with_sandboxes(sandboxes)
                 .with_max_body(limits.max_body)
+                // A stream lives as long as the account's quota lets it
+                // (ADR 0058 §4): the state's own cap would otherwise end it
+                // sooner, silently.
+                .with_stream_max(limits.sse_max)
                 .with_account_live_cap(limits.live_sandboxes)
                 .with_account_budget(
                     limits.upstream_calls,
@@ -538,7 +546,7 @@ impl Enclave {
         let routes = crate::channel::router(Arc::clone(&state))
             .merge(crate::sandboxes::channel_router(Arc::clone(&state)))
             .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&account.quotas),
+                quota::Gate::new(Arc::clone(&account.quotas)).with_state(Arc::clone(&state)),
                 quota::enforce,
             ));
         let mut tasks = Vec::new();
@@ -662,11 +670,12 @@ impl Enclave {
                     tracing::debug!("channel handshake refused or timed out");
                     return;
                 };
-                let (name, key) = {
+                let (name, key, kx) = {
                     let conn = tls.get_ref().1;
                     (
                         conn.server_name().map(str::to_ascii_lowercase),
                         peer_key(conn),
+                        klav_forward::channel::negotiated_kx_group(conn),
                     )
                 };
                 let (Some(name), Some(key)) = (name, key) else {
@@ -689,6 +698,8 @@ impl Enclave {
                 let peer = Peer {
                     addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
                     key,
+                    kx,
+                    sni: Some(Arc::from(name.as_str())),
                 };
                 let _ = serving.tx.send((accepted, peer)).await;
             });
@@ -857,6 +868,21 @@ impl Enclave {
     }
 
     /// Serves `enrollment` without asking the server (hand-off tests).
+    /// Drains every account's private bridges (ADR 0058 §2.5): each gets an
+    /// HTTP/2 `GOAWAY`, and its streams the grace to finish.
+    pub async fn drain_bridges(&self) {
+        let accounts: Vec<Arc<Account>> = read(&self.accounts).values().cloned().collect();
+        for account in accounts {
+            let serving = account.serving.lock().await.clone();
+            if let Some(serving) = serving {
+                serving
+                    .state
+                    .bridges()
+                    .end_all(&serving.state, crate::bridge::Gone::Draining);
+            }
+        }
+    }
+
     #[cfg(all(test, feature = "enclave-testkit"))]
     pub(crate) fn enroll_for_test(&self, enrollment: Enrollment) -> Result<String, String> {
         let seed = self.seed().ok_or("no seed")?;

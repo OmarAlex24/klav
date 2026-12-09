@@ -29,6 +29,11 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `SO_KEEPALIVE` on the TCP channel connections, and on `klav-nitro-parent`'s
+# TCP sockets through `klav_forward::keepalive` (ADR 0058 §4, §8): default
+# features, which have the idle time and the interval on Linux and macOS.
+# Not cryptographic; already locked through tokio.
+socket2 = "0.6.5"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 zeroize = "1.9"
 

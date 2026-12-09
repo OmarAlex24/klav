@@ -14,6 +14,7 @@
 //! limits and mode (a), on a loopback-only listener.
 
 pub mod app;
+pub mod bridge;
 pub mod channel;
 pub mod claims;
 pub mod cli;
@@ -37,11 +38,14 @@ pub mod proxy;
 pub mod rate;
 pub mod sandbox_requests;
 pub mod sandboxes;
+mod sse_keepalive;
 #[cfg(any(feature = "enclave", feature = "nitro-parent"))]
 pub mod transport;
 mod tunnel;
 mod view;
 
+#[cfg(test)]
+mod bridge_e2e_tests;
 #[cfg(test)]
 mod channel_e2e_tests;
 #[cfg(test)]

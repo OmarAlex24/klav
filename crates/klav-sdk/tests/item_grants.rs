@@ -162,7 +162,7 @@ fn request(items: &[ItemLocation]) -> ItemGrantRequest {
         items: items.to_vec(),
         profiles: vec![ProxyProfile {
             name: "railway".into(),
-            item_id: items[0].item,
+            item_id: Some(items[0].item),
             field: Some("password".into()),
             header: "authorization".into(),
             prefix: "Bearer ".into(),
@@ -171,10 +171,14 @@ fn request(items: &[ItemLocation]) -> ItemGrantRequest {
             mcp: None,
             tunnel: None,
             pg: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         }],
         policy: proxy_policy(&items.iter().map(|l| l.item).collect::<Vec<_>>()),
         issuers: Vec::new(),
         local_clients: Vec::new(),
+        bridges: Vec::new(),
     }
 }
 
@@ -186,7 +190,7 @@ async fn proxied(session: &Session, item: ItemId) -> Result<Item, ClientError> {
             Method::POST,
             "/v1/agent/access",
             Some(&AccessRequest {
-                item_id: item,
+                item_id: Some(item),
                 permission: Permission::Proxy,
                 reason: "deploy".into(),
                 claims: Claims {
@@ -209,7 +213,7 @@ async fn proxied(session: &Session, item: ItemId) -> Result<Item, ClientError> {
         .items
         .get(&item)
         .ok_or_else(|| ClientError::NotFound("item key".into()))?;
-    let wire = granted.item;
+    let wire = granted.item.expect("an item");
     Ok(open_item(
         &key.key,
         &key.ctx,

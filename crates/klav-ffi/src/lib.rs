@@ -43,6 +43,7 @@ use serde::Serialize;
 
 mod activity;
 mod biometric;
+mod bridges;
 mod codes;
 #[cfg(feature = "daemon")]
 mod daemon;
@@ -69,6 +70,16 @@ pub use activity::{
     UseHow, VerifyInfo,
 };
 pub use biometric::{KeystoreError, KeystoreKey, KeystoreWrap, PlatformKeystore};
+pub use bridges::{
+    AuthNoneProfileInput, BridgeChangeInput, BridgeChangePreviewInfo, BridgeChangeResultInfo,
+    BridgeDescriptorInfo, BridgeExposeStateInfo, BridgeInfo, BridgeListInfo, BridgePairInput,
+    BridgePairPreviewInfo, BridgePairResultInfo, BridgeProfileInfo, BridgeProfileInput,
+    BridgeRevokeInfo, BridgeStateInfo, BridgeTlsInput,
+};
+#[cfg(feature = "daemon")]
+pub use bridges::{
+    BridgeNamedTargetInfo, BridgeTargetsCheckInfo, BridgeTargetsMacInfo, BridgeTargetsOnDiskInfo,
+};
 pub use codes::{CodeLink, CodeLinkInfo, CodeSaveOutcome, CodeState, CodeTarget, NewCodeLogin};
 #[cfg(feature = "daemon")]
 pub use daemon::{BrowserLink, DaemonEngine, DaemonInfo};

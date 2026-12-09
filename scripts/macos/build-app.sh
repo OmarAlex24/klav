@@ -62,9 +62,11 @@ dist="$target/macos/dist"
 helpers=(klav klavd klav-native-host)
 head=""
 
-# Budget (ADR 0027 §5), in bytes.
+# Budget (ADR 0027 §5), in bytes. The app went from 66 to 72 MB with ADR
+# 0058's private bridge (layer 7: 67.6 MB `adhoc` on macOS arm64, DMG
+# 29.9 MB, 2026-12-08; docs/macos.md §7). The DMG stays at 32 MB.
 max_dmg=$((32 * 1000 * 1000))
-max_app=$((66 * 1000 * 1000))
+max_app=$((72 * 1000 * 1000))
 
 if [[ "$mode" == release ]]; then
   # A release names its commit (docs/macos.md §3): HEAD, with nothing
@@ -99,7 +101,8 @@ trap 'rm -rf "$work"' EXIT
 # Argon2id/BLAKE2 at 3), without symbols and with link-time optimization
 # across crates, so Klav.app and the DMG stay within ADR 0027 §5's budget.
 # klav is also the credential proxy when started as `klav-proxy` (its
-# LaunchAgent, ADR 0036 layer 11): no helper of its own.
+# LaunchAgent, ADR 0036 layer 11) and the private bridge when started as
+# `klav-bridge` (ADR 0058 layer 7): no helper of their own.
 if [[ "${KLAV_SKIP_CARGO:-0}" != 1 ]]; then
   step "helpers (cargo build --release)"
   cargo build --release --locked -p klav-cli -p klav-daemon \
@@ -188,7 +191,7 @@ for name in klav klav-native-host klavd.app; do
   codesign --force ${timestamp[@]+"${timestamp[@]}"} --options runtime --identifier "dev.klav.${name%.app}" \
     --sign "$identity" "$app/Contents/Helpers/$name"
 done
-for plist in dev.klav.klavd.plist dev.klav.proxy.plist; do
+for plist in dev.klav.klavd.plist dev.klav.proxy.plist dev.klav.bridge.plist; do
   [[ -f "$app/Contents/Library/LaunchAgents/$plist" ]] || { echo "missing LaunchAgents/$plist" >&2; exit 1; }
 done
 [[ "$(readlink "$app/Contents/Helpers/klavd")" == klavd.app/Contents/MacOS/klavd ]] || {

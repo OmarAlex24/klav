@@ -331,7 +331,7 @@ pub(crate) async fn live_for_attach(
 /// The proxy itself, checked again under the lock, in the extractor's
 /// order (its status, then a deletion, then a pause): the extractor checked
 /// before the lock.
-async fn proxy_may_act(tx: &mut Tx<'_>, auth: &AgentAuth, now: i64) -> ApiResult<()> {
+pub(crate) async fn proxy_may_act(tx: &mut Tx<'_>, auth: &AgentAuth, now: i64) -> ApiResult<()> {
     proxy_still_active(tx, auth, now).await?;
     crate::deletion::refuse_if_deleting(&mut **tx, auth.account_id).await?;
     crate::pause::refuse_if_paused(&mut **tx, auth.account_id, auth.agent_id, now).await

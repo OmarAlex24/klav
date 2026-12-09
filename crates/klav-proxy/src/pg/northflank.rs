@@ -130,7 +130,8 @@ impl Addon {
                 team: team.clone(),
                 port: *port,
             }),
-            klav_proto::agent::PgTransport::Direct { .. } => None,
+            klav_proto::agent::PgTransport::Direct { .. }
+            | klav_proto::agent::PgTransport::Bridge { .. } => None,
         }
     }
 
@@ -531,7 +532,7 @@ impl StateTunnels {
             .map_err(access_error)?;
         let opened = crate::tunnel::open_upstream(
             &self.state,
-            &client,
+            Some(&client),
             UpstreamHandshake {
                 profile: &profile,
                 caller: &self.caller,

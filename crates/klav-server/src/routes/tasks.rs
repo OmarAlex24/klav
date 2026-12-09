@@ -1081,6 +1081,7 @@ fn no_ask_once(policy: &Policy, decision: &TaskDecision, now: i64) -> ApiResult<
                 upgrade: None,
                 sql_class: None,
                 now: u64::try_from(now / 1000).unwrap_or(0),
+                bridge_target: None,
             };
             if policy.may_require_once(&request) {
                 return Err(ApiError::bad_request(format!(

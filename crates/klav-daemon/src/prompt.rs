@@ -29,6 +29,27 @@ const MAX_PLACES: usize = 2;
 /// 2026-11-10, F4): the sheet already showed every line.
 const MAX_WIDENING: usize = 3;
 
+/// A target of a Mac bridge's `targets.json`, as
+/// [`Prompt::BridgeTargetsMac`] names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShownTarget {
+    pub(crate) name: String,
+    pub(crate) addr: String,
+    pub(crate) enabled: bool,
+}
+
+/// What `klavd` found where a Mac bridge's new `targets.json` goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetsBefore {
+    /// No file yet: the first one.
+    Nothing,
+    /// A file and a `targets.json.mac` this Mac's key verifies.
+    Verified,
+    /// A file `klavd` could not verify (no tag, a tag that does not match,
+    /// unreadable or not a valid file).
+    Unverified,
+}
+
 /// The language of the prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lang {
@@ -304,6 +325,42 @@ pub(crate) enum Prompt<'a> {
     /// `proxy` from asking for secrets (ADR 0053 §3.3, T297): fixed text,
     /// the names the server lists, never a field of the proposal.
     IssuerSecretRequestsOff { issuer: &'a str, proxy: &'a str },
+    /// Turn the account's private bridges (`private_bridges`) on (ADR 0058
+    /// §7). Nothing turns them off.
+    PrivateBridgesOn,
+    /// Pair a private bridge with the credential proxy (ADR 0058 §2.1): its
+    /// name and the 6 words of its key, the proxy's name, and every target
+    /// it adds, none left out.
+    BridgePair {
+        bridge: &'a str,
+        words: &'a str,
+        proxy: &'a str,
+        targets: &'a [String],
+    },
+    /// Let a private bridge serve `targets` through the proxy (ADR 0058
+    /// §2.1): every name the grant adds, which their grammar keeps to
+    /// `a-z 0-9 -`, none left out.
+    BridgeTargets {
+        bridge: &'a str,
+        targets: &'a [String],
+    },
+    /// Let sandboxes reach `host` with no credential through a bridge's
+    /// `target` (ADR 0058 §3.3), both in full.
+    BridgeProfile {
+        bridge: &'a str,
+        target: &'a str,
+        host: &'a str,
+    },
+    /// Sign the private bridge's local targets on this Mac (ADR 0058
+    /// §3.2): every target in `targets` as `name (address)`, in full, never
+    /// cut and never "and N more". After a file `klavd` verified, the ones
+    /// the new file adds, moves or turns on; otherwise every one of the file
+    /// (disabled ones as such, here and after a verified file),
+    /// and the prompt says when the file on disk could not be verified.
+    BridgeTargetsMac {
+        targets: &'a [ShownTarget],
+        before: TargetsBefore,
+    },
     /// Approve an agent or replace its grant, with its projects as
     /// `vault/project`.
     Grant {
@@ -1018,6 +1075,91 @@ impl Prompt<'_> {
             (Prompt::PgGuardOn, Lang::Es) => {
                 "activar la protección de Postgres en tu cuenta (las apps de Klav antiguas no la leen)"
                     .to_owned()
+            }
+            (Prompt::PrivateBridgesOn, Lang::En) => {
+                "turn on private bridges for your account (older Klav apps can’t read them)"
+                    .to_owned()
+            }
+            (Prompt::PrivateBridgesOn, Lang::Es) => {
+                "activar los puentes privados en tu cuenta (las apps de Klav antiguas no los leen)"
+                    .to_owned()
+            }
+            (
+                Prompt::BridgePair {
+                    bridge,
+                    words,
+                    proxy,
+                    targets,
+                },
+                Lang::En,
+            ) => format!(
+                "pair the private bridge {} ({}) with your credential proxy {}{}",
+                name(bridge),
+                clean(words, MAX_NAME * 2),
+                name(proxy),
+                if targets.is_empty() {
+                    String::new()
+                } else {
+                    format!(", serving {}", every_name(targets, lang))
+                }
+            ),
+            (
+                Prompt::BridgePair {
+                    bridge,
+                    words,
+                    proxy,
+                    targets,
+                },
+                Lang::Es,
+            ) => format!(
+                "vincular el puente privado {} ({}) con tu proxy de credenciales {}{}",
+                name(bridge),
+                clean(words, MAX_NAME * 2),
+                name(proxy),
+                if targets.is_empty() {
+                    String::new()
+                } else {
+                    format!(", que sirve {}", every_name(targets, lang))
+                }
+            ),
+            (Prompt::BridgeTargets { bridge, targets }, Lang::En) => format!(
+                "let the private bridge {} serve {} to your sandboxes",
+                name(bridge),
+                every_name(targets, lang)
+            ),
+            (Prompt::BridgeTargets { bridge, targets }, Lang::Es) => format!(
+                "dejar que el puente privado {} sirva {} a tus sandboxes",
+                name(bridge),
+                every_name(targets, lang)
+            ),
+            (
+                Prompt::BridgeProfile {
+                    bridge,
+                    target,
+                    host,
+                },
+                Lang::En,
+            ) => format!(
+                "let your sandboxes reach {} with no credential, through {} of the private bridge {}",
+                clean(host, usize::MAX),
+                clean(target, usize::MAX),
+                name(bridge)
+            ),
+            (
+                Prompt::BridgeProfile {
+                    bridge,
+                    target,
+                    host,
+                },
+                Lang::Es,
+            ) => format!(
+                "dejar que tus sandboxes lleguen a {} sin credencial, por {} del puente privado {}",
+                clean(host, usize::MAX),
+                clean(target, usize::MAX),
+                name(bridge)
+            ),
+            (Prompt::BridgeTargetsMac { targets, before }, lang) => {
+                local_targets(targets, before, lang)
             }
             (Prompt::ProxyTunnelsOn, Lang::Es) => {
                 "activar los túneles WebSocket en tu cuenta (las apps de Klav antiguas no los leen)"
@@ -2094,6 +2236,70 @@ fn name(text: &str, lang: Lang) -> String {
         .to_owned();
     }
     lang.quote(&text)
+}
+
+/// `a, b and c`: every item, none left out and none cut. For what a
+/// person must see whole before Touch ID (ADR 0058 §3.2, T351): a private
+/// bridge's targets, which are few (at most 32) and short.
+fn every(items: &[String], lang: Lang) -> String {
+    let and = match lang {
+        Lang::En => "and",
+        Lang::Es => "y",
+    };
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {and} {last}", rest.join(", ")),
+    }
+}
+
+/// [`every`] of names a grant's grammar keeps to `a-z 0-9 -`, made safe
+/// to show but never cut.
+fn every_name(names: &[String], lang: Lang) -> String {
+    let cleaned: Vec<String> = names.iter().map(|n| clean(n, usize::MAX)).collect();
+    every(&cleaned, lang)
+}
+
+/// [`Prompt::BridgeTargetsMac`]: each target as `name (address)`, whole.
+fn local_targets(targets: &[ShownTarget], before: TargetsBefore, lang: Lang) -> String {
+    let items: Vec<String> = targets
+        .iter()
+        .map(|t| {
+            let name = clean(&t.name, usize::MAX);
+            let addr = clean(&t.addr, usize::MAX);
+            match (t.enabled, lang) {
+                (true, _) => format!("{name} ({addr})"),
+                (false, Lang::En) => format!("{name} ({addr}, turned off)"),
+                (false, Lang::Es) => format!("{name} ({addr}, apagado)"),
+            }
+        })
+        .collect();
+    let what = match (items.is_empty(), lang) {
+        (true, Lang::En) => {
+            "sign the targets of the private bridge on this Mac, which reach no service".to_owned()
+        }
+        (true, Lang::Es) => {
+            "firmar los destinos del puente privado de este Mac, que no llegan a ningún servicio"
+                .to_owned()
+        }
+        (false, Lang::En) => format!(
+            "let the private bridge on this Mac reach {}",
+            every(&items, lang)
+        ),
+        (false, Lang::Es) => format!(
+            "dejar que el puente privado de este Mac llegue a {}",
+            every(&items, lang)
+        ),
+    };
+    match (before, lang) {
+        (TargetsBefore::Unverified, Lang::En) => format!(
+            "{what} (its targets file on this Mac couldn’t be verified, so every service in the new file is named)"
+        ),
+        (TargetsBefore::Unverified, Lang::Es) => format!(
+            "{what} (no se pudo verificar su archivo de destinos en este Mac, así que se nombran todos los servicios del archivo nuevo)"
+        ),
+        (TargetsBefore::Nothing | TargetsBefore::Verified, _) => what,
+    }
 }
 
 /// "Personal/Release, Work/API and 3 more".
@@ -4098,5 +4304,186 @@ mod tests {
             text,
             "let agents fill in a browser until Klav locks, starting with “evil' and approve”'s fill of “Git'Hub'”"
         );
+    }
+
+    /// Private bridges (ADR 0058 §5.1, §3.2): the five prompts, in both
+    /// languages.
+    #[test]
+    fn the_private_bridge_prompts_say_what_each_one_signs() {
+        let both = |p: Prompt<'_>| (p.reason(Lang::En, None), p.reason(Lang::Es, None));
+        assert_eq!(
+            both(Prompt::PrivateBridgesOn),
+            (
+                "turn on private bridges for your account (older Klav apps can’t read them)"
+                    .to_owned(),
+                "activar los puentes privados en tu cuenta (las apps de Klav antiguas no los leen)"
+                    .to_owned()
+            )
+        );
+        let targets = ["qwen4".to_owned(), "cliproxy".to_owned()];
+        assert_eq!(
+            both(Prompt::BridgePair {
+                bridge: "home-lan",
+                words: "amber canyon velvet orbit maple tide",
+                proxy: "klav-proxy",
+                targets: &targets,
+            }),
+            (
+                "pair the private bridge “home-lan” (amber canyon velvet orbit maple tide) with your credential proxy “klav-proxy”, serving qwen4 and cliproxy".to_owned(),
+                "vincular el puente privado «home-lan» (amber canyon velvet orbit maple tide) con tu proxy de credenciales «klav-proxy», que sirve qwen4 y cliproxy".to_owned()
+            )
+        );
+        assert_eq!(
+            both(Prompt::BridgePair {
+                bridge: "home-lan",
+                words: "a b c d e f",
+                proxy: "klav-proxy",
+                targets: &[],
+            })
+            .0,
+            "pair the private bridge “home-lan” (a b c d e f) with your credential proxy “klav-proxy”"
+        );
+        assert_eq!(
+            both(Prompt::BridgeTargets {
+                bridge: "home-lan",
+                targets: &targets,
+            }),
+            (
+                "let the private bridge “home-lan” serve qwen4 and cliproxy to your sandboxes"
+                    .to_owned(),
+                "dejar que el puente privado «home-lan» sirva qwen4 y cliproxy a tus sandboxes"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            both(Prompt::BridgeProfile {
+                bridge: "home-lan",
+                target: "qwen4",
+                host: "qwen4.localhost",
+            }),
+            (
+                "let your sandboxes reach qwen4.localhost with no credential, through qwen4 of the private bridge “home-lan”".to_owned(),
+                "dejar que tus sandboxes lleguen a qwen4.localhost sin credencial, por qwen4 del puente privado «home-lan»".to_owned()
+            )
+        );
+        let local = |name: &str, addr: &str, enabled: bool| ShownTarget {
+            name: name.into(),
+            addr: addr.into(),
+            enabled,
+        };
+        let shown = [
+            local("ollama", "127.0.0.1:11434", true),
+            local("pg-lan", "192.168.1.50:5432", false),
+        ];
+        assert_eq!(
+            both(Prompt::BridgeTargetsMac {
+                targets: &shown,
+                before: TargetsBefore::Verified,
+            }),
+            (
+                "let the private bridge on this Mac reach ollama (127.0.0.1:11434) and pg-lan (192.168.1.50:5432, turned off)".to_owned(),
+                "dejar que el puente privado de este Mac llegue a ollama (127.0.0.1:11434) y pg-lan (192.168.1.50:5432, apagado)".to_owned()
+            )
+        );
+        assert_eq!(
+            both(Prompt::BridgeTargetsMac {
+                targets: &shown[..1],
+                before: TargetsBefore::Unverified,
+            }),
+            (
+                "let the private bridge on this Mac reach ollama (127.0.0.1:11434) (its targets file on this Mac couldn’t be verified, so every service in the new file is named)".to_owned(),
+                "dejar que el puente privado de este Mac llegue a ollama (127.0.0.1:11434) (no se pudo verificar su archivo de destinos en este Mac, así que se nombran todos los servicios del archivo nuevo)".to_owned()
+            )
+        );
+        assert_eq!(
+            both(Prompt::BridgeTargetsMac {
+                targets: &[],
+                before: TargetsBefore::Nothing,
+            }),
+            (
+                "sign the targets of the private bridge on this Mac, which reach no service"
+                    .to_owned(),
+                "firmar los destinos del puente privado de este Mac, que no llegan a ningún servicio"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// T351 (finding 1.1 of the layer-7 review): what a person confirms for
+    /// a bridge is never cut. Every target, with its whole address however
+    /// long, and never "and N more".
+    #[test]
+    fn the_private_bridge_prompts_never_cut_a_target_or_an_address() {
+        let long_host = format!("{}.internal.example.com", "inference-gateway-".repeat(8));
+        let shown: Vec<ShownTarget> = [
+            ("ollama", "127.0.0.1:11434".to_owned()),
+            ("pg-lan", "[fd12:3456:789a:1::50]:5432".to_owned()),
+            ("cliproxy", "192.168.1.248:8317".to_owned()),
+            (
+                "qwen4",
+                "[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:8012".to_owned(),
+            ),
+            (
+                "internal-api-with-a-long-name-32",
+                format!("{long_host}:443"),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, addr)| ShownTarget {
+            name: name.into(),
+            addr,
+            enabled: true,
+        })
+        .collect();
+        let names: Vec<String> = shown.iter().map(|t| t.name.clone()).collect();
+        for before in [
+            TargetsBefore::Nothing,
+            TargetsBefore::Verified,
+            TargetsBefore::Unverified,
+        ] {
+            for lang in [Lang::En, Lang::Es] {
+                let text = Prompt::BridgeTargetsMac {
+                    targets: &shown,
+                    before,
+                }
+                .reason(lang, None);
+                for t in &shown {
+                    let whole = format!("{} ({})", t.name, t.addr);
+                    assert!(text.contains(&whole), "{whole} in {text}");
+                }
+                assert!(!text.contains('…'), "{text}");
+                assert!(!text.contains("more") && !text.contains("más"), "{text}");
+            }
+        }
+        for lang in [Lang::En, Lang::Es] {
+            let texts = [
+                Prompt::BridgeTargets {
+                    bridge: "home-lan",
+                    targets: &names,
+                }
+                .reason(lang, None),
+                Prompt::BridgePair {
+                    bridge: "home-lan",
+                    words: "amber canyon velvet orbit maple tide",
+                    proxy: "klav-proxy",
+                    targets: &names,
+                }
+                .reason(lang, None),
+                Prompt::BridgeProfile {
+                    bridge: "home-lan",
+                    target: "internal-api-with-a-long-name-32",
+                    host: &long_host,
+                }
+                .reason(lang, None),
+            ];
+            for text in &texts {
+                assert!(!text.contains('…'), "{text}");
+                assert!(!text.contains("more") && !text.contains("más"), "{text}");
+            }
+            for name in &names {
+                assert!(texts[0].contains(name.as_str()) && texts[1].contains(name.as_str()));
+            }
+            assert!(texts[2].contains(&long_host), "{}", texts[2]);
+        }
     }
 }

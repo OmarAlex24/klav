@@ -24,6 +24,8 @@
 //   --server-linux FILE klav-server-linux-x86_64.tar.gz, from the same CI build
 //                       (optional): klav-server, its systemd unit and example
 //                       configuration
+//   --bridge-dist DIR   the CI artifact holding the four official
+//                       klav-forward/klav-bridge tarballs for x86_64 and aarch64
 //   --out DIR           default target/release-kit/<tag>
 // It then prints the command that signs the appcast for this tag. Signing
 // is the owner's step; this script never signs, notarizes, tags or uploads.
@@ -32,8 +34,9 @@
 // appcast pointing at this tag's Klav.dmg with its exact length and version,
 // and both of its EdDSA signatures verifying with the Mac app's public key
 // (KLAV_SPARKLE_PUBLIC_KEY in apps/ios/Config/Base.xcconfig). Then it writes
-// SHA256SUMS. It prints the upload steps, tag on the commit RELEASE.txt
-// names; it runs none.
+// SHA256SUMS. When SHA256SUMS.sig is not there yet it prints the offline
+// signing command instead of the upload steps; once the signature verifies,
+// it prints the upload steps, tag on the commit RELEASE.txt names; it runs none.
 //
 // firefox adds Mozilla's signed .xpi to a release that is already sealed (the
 // signature can take a day): it checks that nothing changed since seal and
@@ -45,7 +48,7 @@
 //
 // No dependencies: it reads the zip and tar files itself, and checks Sparkle's
 // Ed25519 signatures with Node's own crypto. It verifies signatures; it never
-// makes one.
+// makes one. scripts/release/sign-checksums.sh signs SHA256SUMS offline.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -66,7 +69,9 @@ import { gunzipSync, inflateRawSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TARGET = resolve(process.env.CARGO_TARGET_DIR || join(ROOT, "target"));
-const TAG = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
+const SEMVER_ID = "(?:0|[1-9]\\d*|[0-9A-Za-z]*[A-Za-z][0-9A-Za-z]*)";
+const TAG = new RegExp(`^v((?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${SEMVER_ID}(?:\\.${SEMVER_ID})*)?)$`);
+const MAX_RELEASE_TAG = 64;
 const FIREFOX_ID = "klav@klav.dev";
 const XCCONFIG = join(ROOT, "apps", "ios", "Config", "Base.xcconfig");
 
@@ -84,19 +89,65 @@ export const ASSETS = {
   firefox: "klav-extension-firefox.xpi",
   linux: "klav-linux-x86_64.tar.gz",
   server_linux: "klav-server-linux-x86_64.tar.gz",
+  forward_linux_x86_64: "klav-forward-linux-x86_64.tar.gz",
+  forward_linux_aarch64: "klav-forward-linux-aarch64.tar.gz",
+  bridge_linux_x86_64: "klav-bridge-linux-x86_64.tar.gz",
+  bridge_linux_aarch64: "klav-bridge-linux-aarch64.tar.gz",
   info: "RELEASE.txt",
   sums: "SHA256SUMS",
+  sums_sig: "SHA256SUMS.sig",
 };
+
+// klav_core::crypto::release::RELEASE_AUTHORITY_KEYS, byte for byte.
+// pinned-keys.test.mjs compares these values with klav-core,
+// verify-download.sh and Dockerfile.enclave; docs/vectores/bridge.json uses
+// test keys instead, so never edit one production pin without the others.
+export const RELEASE_AUTHORITY_KEYS = [
+  "a8aa68a51a5d6cee7b2c2789cea049ac1c6a2f80d98d1416ddc49fcf074abc45",
+  "b25c2385c2179b8fd404e12b513ab512aa2048ec14b4b03bfb62d08c0e189e88",
+];
+
+/** klav/v1/sig/release-checksums tuple bytes (docs/especificacion-cripto.md §13.20). */
+export function releaseChecksumsMessage(tag, sumsBytes) {
+  const label = Buffer.from("klav/v1/sig/release-checksums", "utf8");
+  const tagBytes = Buffer.from(tag, "utf8");
+  const digest = createHash("sha256").update(sumsBytes).digest();
+  const len = (n) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(n);
+    return b;
+  };
+  return Buffer.concat([len(label.length), label, len(tagBytes.length), tagBytes, len(digest.length), digest]);
+}
+
+/** Whether a raw 64-byte Ed25519 signature verifies with one release authority key. */
+export function verifiesReleaseChecksums(tag, sumsBytes, signature, keys = RELEASE_AUTHORITY_KEYS) {
+  if (!Buffer.isBuffer(signature) || signature.length !== 64) return false;
+  const message = releaseChecksumsMessage(tag, sumsBytes);
+  return keys.some((hex) => {
+    if (!/^[0-9a-f]{64}$/.test(hex)) return false;
+    const raw = Buffer.from(hex, "hex");
+    const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+    return verify(null, message, key, signature);
+  });
+}
 /** What the Linux tarball holds, under klav-linux-x86_64/. */
 export const LINUX_BINARIES = ["klav", "klavd", "klav-native-host"];
 /** What the server tarball holds, under klav-server-linux-x86_64/. */
 export const SERVER_LINUX_FILES = ["klav-server", "klav-server.service", "server.toml.example"];
 /** Of those, the ones that must be executable. */
 const SERVER_LINUX_BINARIES = ["klav-server"];
+/** The bridge-dist CI artifact holds one official tarball for each of these. */
+export const BRIDGE_DIST_TARBALLS = [
+  ["forward_linux_x86_64", "klav-forward-linux-x86_64", ["klav-forward"], ["klav-forward"]],
+  ["forward_linux_aarch64", "klav-forward-linux-aarch64", ["klav-forward"], ["klav-forward"]],
+  ["bridge_linux_x86_64", "klav-bridge-linux-x86_64", ["klav-bridge", "klav-bridge.service"], ["klav-bridge"]],
+  ["bridge_linux_aarch64", "klav-bridge-linux-aarch64", ["klav-bridge", "klav-bridge.service"], ["klav-bridge"]],
+];
 
 /** The flags each command takes. Anything else, or a flag given twice, fails. */
 export const FLAGS = {
-  assemble: ["tag", "chromium", "dmg", "extension", "firefox-xpi", "linux", "server-linux", "out"],
+  assemble: ["tag", "chromium", "dmg", "extension", "firefox-xpi", "linux", "server-linux", "bridge-dist", "out"],
   seal: ["tag", "out"],
   firefox: ["tag", "xpi", "extension", "out"],
 };
@@ -123,6 +174,8 @@ export function defaults() {
     repo: process.env.KLAV_RELEASE_REPO || "OmarAlex24/klav",
     /** The key every Mac app build checks updates with (SUPublicEDKey). */
     sparklePublicKey: () => readSparklePublicKey(XCCONFIG),
+    /** Tests sign with a made-up key; production uses only the pinned keys. */
+    releaseAuthorityKeys: RELEASE_AUTHORITY_KEYS,
     git: () => gitState(ROOT),
   };
 }
@@ -302,8 +355,9 @@ export function parseArgs(argv) {
 }
 
 function tagOf(opts) {
-  const m = String(opts.tag ?? "").match(TAG);
-  if (!m) fail("--tag must look like v0.9.0 (or v0.9.0-beta.1)");
+  const text = String(opts.tag ?? "");
+  const m = text.length <= MAX_RELEASE_TAG ? text.match(TAG) : null;
+  if (!m) fail("--tag must be strict semver with its leading v, at most 64 bytes, without leading zeroes or empty prerelease identifiers (v0.9.0 or v0.9.0-beta.1)");
   return { tag: opts.tag, version: m[1] };
 }
 
@@ -408,14 +462,24 @@ export function assemble(opts, log = console.log, ctx = {}) {
   const serverLinux = opts["server-linux"]
     ? checkTarball(opts["server-linux"], "klav-server-linux-x86_64", SERVER_LINUX_FILES, SERVER_LINUX_BINARIES)
     : null;
+  const bridgeDist = opts["bridge-dist"] ? resolve(opts["bridge-dist"]) : null;
+  const bridgeTarballs = new Map();
+  if (bridgeDist) {
+    if (!statSync(bridgeDist, { throwIfNoEntry: false })?.isDirectory()) fail(`${bridgeDist} is not the klav-bridge-dist artifact directory`);
+    for (const [asset, folder, files, binaries] of BRIDGE_DIST_TARBALLS) {
+      const file = join(bridgeDist, ASSETS[asset]);
+      bridgeTarballs.set(asset, checkTarball(file, folder, files, binaries));
+    }
+  }
 
   // Everything is checked: only now is anything in `out` removed.
-  prepareOut(out, [dmg, xpi, linux, serverLinux, extDir, firefoxZip, chromiumZip]);
+  prepareOut(out, [dmg, xpi, linux, serverLinux, bridgeDist, extDir, firefoxZip, chromiumZip]);
   copyFileSync(dmg, join(out, ASSETS.dmg));
   if (xpi) copyFileSync(xpi, join(out, ASSETS.firefox));
   if (chromiumZip) copyFileSync(chromiumZip, join(out, ASSETS.chromium));
   if (linux) copyFileSync(linux, join(out, ASSETS.linux));
   if (serverLinux) copyFileSync(serverLinux, join(out, ASSETS.server_linux));
+  for (const [asset, file] of bridgeTarballs) copyFileSync(file, join(out, ASSETS[asset]));
 
   const info = [
     `Klav ${tag}`,
@@ -428,6 +492,8 @@ export function assemble(opts, log = console.log, ctx = {}) {
       : "  chromium: none",
     `linux: ${linux ? `${ASSETS.linux} (${LINUX_BINARIES.join(", ")})` : "none"}`,
     `server-linux: ${serverLinux ? `${ASSETS.server_linux} (${SERVER_LINUX_FILES.join(", ")})` : "none"}`,
+    `forward-linux: ${bridgeTarballs.size ? `${ASSETS.forward_linux_x86_64}, ${ASSETS.forward_linux_aarch64}` : "none"}`,
+    `bridge-linux: ${bridgeTarballs.size ? `${ASSETS.bridge_linux_x86_64}, ${ASSETS.bridge_linux_aarch64}` : "none"}`,
     "",
   ].join("\n");
   writeFileSync(join(out, ASSETS.info), info);
@@ -466,9 +532,9 @@ function firefoxLine(xpi, firefoxZip) {
     : `  firefox: none yet (${basename(firefoxZip)} waits for Mozilla's signature; add it with \`kit.mjs firefox\`)`;
 }
 
-/** SHA256SUMS over every other file of the kit, sorted; returns those files. */
+/** SHA256SUMS over every other file of the kit except its own signature, sorted. */
 function writeSums(out) {
-  const files = readdirSync(out).filter((f) => f !== ASSETS.sums).sort();
+  const files = readdirSync(out).filter((f) => f !== ASSETS.sums && f !== ASSETS.sums_sig).sort();
   const sums = files.map((f) => `${sha256(readFileSync(join(out, f)))}  ${f}`).join("\n") + "\n";
   writeFileSync(join(out, ASSETS.sums), sums);
   return { files, sums };
@@ -543,8 +609,16 @@ function edVerifies(publicKey, data, signature) {
   return sig !== null && verify(null, data, key, sig);
 }
 
+/** The runbook's offline signing command: the key crosses one fifo once and never touches the disk. */
+function logChecksumSigningCommand(log, tag, sumsPath) {
+  log("  d=$(mktemp -d)");
+  log(`  klav inject -r 'klav://Personal/General/klav-release-authority-active/key' --fifo -o "$d/k.pem" --ttl 2m &`);
+  log(`  scripts/release/sign-checksums.sh --tag ${q(tag)} --checksums ${q(sumsPath)} --key-file "$d/k.pem" --release-key ${RELEASE_AUTHORITY_KEYS[0]}`);
+  log(`  rm -rf "$d"`);
+}
+
 export function seal(opts, log = console.log, ctx = {}) {
-  const { repo, sparklePublicKey } = { ...defaults(), ...ctx };
+  const { repo, sparklePublicKey, releaseAuthorityKeys } = { ...defaults(), ...ctx };
   const { tag, version } = tagOf(opts);
   const out = outOf(opts, tag);
   if (!existsSync(out)) fail(`no kit at ${out}: run assemble first`);
@@ -582,43 +656,61 @@ export function seal(opts, log = console.log, ctx = {}) {
   }
 
   const { files, sums } = writeSums(out);
+  const sigPath = join(out, ASSETS.sums_sig);
+  const hasChecksumsSig = existsSync(sigPath);
+  if (hasChecksumsSig) {
+    const sig = readFileSync(sigPath);
+    if (!verifiesReleaseChecksums(tag, Buffer.from(sums, "utf8"), sig, releaseAuthorityKeys)) {
+      fail(`${ASSETS.sums_sig} does not verify for ${tag} with a pinned release authority key: sign the final SHA256SUMS again with scripts/release/sign-checksums.sh`);
+    }
+  }
 
   log(`Klav ${tag}, sealed in ${out}:`);
   log(sums.replace(/^/gm, "  ").trimEnd());
+  if (!hasChecksumsSig) {
+    log(`\n${ASSETS.sums} is final. Sign it offline (docs/releasing.md, "Publish"), then run seal again:`);
+    logChecksumSigningCommand(log, tag, join(out, ASSETS.sums));
+    return { out, commit, files: [...files, ASSETS.sums], signed: false };
+  }
   log(`\nThe owner's steps (docs/releasing.md, "Publish"): nothing here runs them. Write the notes in NOTES.md first.`);
   log(`  gh release create ${q(tag)} --repo ${q(repo)} --target ${commit} --draft --title ${q(`Klav ${version}`)} --notes-file NOTES.md \\`);
-  log(`    ${[...files, ASSETS.sums].map((f) => q(join(out, f))).join(" \\\n    ")}`);
+  log(`    ${[...files, ASSETS.sums, ASSETS.sums_sig].map((f) => q(join(out, f))).join(" \\\n    ")}`);
   log(`  then check the draft and publish it; ${ASSETS.dmg} goes up with the appcast, so the feed never names a missing file.`);
   log(`  The tag names ${commit}, the commit assemble ran on: build the Mac app and run the Linux workflow from that same commit.`);
-  return { out, commit, files: [...files, ASSETS.sums] };
+  return { out, commit, files: [...files, ASSETS.sums, ASSETS.sums_sig], signed: true };
 }
 
 /**
  * A sealed kit, unchanged: every file SHA256SUMS lists is there with its
  * hash, and nothing else is, apart from SHA256SUMS and the Firefox file.
  */
-function checkSealed(out) {
+function checkSealed(out, tag, keys = RELEASE_AUTHORITY_KEYS) {
   const listed = new Map();
   for (const line of readFileSync(join(out, ASSETS.sums), "utf8").split("\n").filter(Boolean)) {
     const m = line.match(/^([0-9a-f]{64}) {2}(.+)$/);
     if (!m) fail(`unreadable line in ${join(out, ASSETS.sums)}: ${line}`);
     listed.set(m[2], m[1]);
   }
-  const stray = readdirSync(out).filter((f) => f !== ASSETS.sums && f !== ASSETS.firefox && !listed.has(f));
+  const stray = readdirSync(out).filter((f) => f !== ASSETS.sums && f !== ASSETS.sums_sig && f !== ASSETS.firefox && !listed.has(f));
   if (stray.length) fail(`not in the sealed ${ASSETS.sums}, remove: ${stray.join(", ")}`);
   const missing = [...listed.keys()].filter((f) => !existsSync(join(out, f)));
   if (missing.length) fail(`missing since seal: ${missing.join(", ")}: assemble and seal again`);
   const changed = [...listed].filter(([f, hash]) => sha256(readFileSync(join(out, f))) !== hash).map(([f]) => f);
   if (changed.length) fail(`changed since seal: ${changed.join(", ")}: assemble and seal again`);
+  const sigPath = join(out, ASSETS.sums_sig);
+  if (!existsSync(sigPath)) fail(`${ASSETS.sums_sig} is missing: finish signing the sealed kit first`);
+  if (!verifiesReleaseChecksums(tag, readFileSync(join(out, ASSETS.sums)), readFileSync(sigPath), keys)) {
+    fail(`${ASSETS.sums_sig} does not verify for ${tag}: the checksum file changed or the signature is not the release authority's`);
+  }
 }
 
 export function addFirefox(opts, log = console.log, ctx = {}) {
-  const { repo } = { ...defaults(), ...ctx };
+  const { repo, releaseAuthorityKeys } = { ...defaults(), ...ctx };
   const { tag } = tagOf(opts);
   const out = outOf(opts, tag);
   if (!existsSync(join(out, ASSETS.sums))) fail(`no sealed kit at ${out}: assemble and seal the release first`);
   if (!opts.xpi) fail("--xpi is the signed file from addons.mozilla.org");
-  checkSealed(out);
+  checkSealed(out, tag, releaseAuthorityKeys);
   const extDir = resolve(opts.extension ?? join(TARGET, "extension"));
   const zips = [...checkedSums(extDir)].filter((f) => f.endsWith("-firefox.zip"));
   if (zips.length !== 1) fail(`expected one *-firefox.zip in ${extDir}/SHA256SUMS, found ${zips.length || "none"}`);
@@ -627,14 +719,17 @@ export function addFirefox(opts, log = console.log, ctx = {}) {
   if (inside(xpi, out)) fail(`${xpi} is inside the kit: keep the downloaded .xpi elsewhere`);
   checkXpi(xpi, firefoxZip);
   copyFileSync(xpi, join(out, ASSETS.firefox));
+  rmSync(join(out, ASSETS.sums_sig), { force: true });
   const info = readFileSync(join(out, ASSETS.info), "utf8").replace(/^ {2}firefox: .*$/m, firefoxLine(xpi, firefoxZip));
   writeFileSync(join(out, ASSETS.info), info);
   const { sums } = writeSums(out);
   log(`Added ${ASSETS.firefox} to ${out}:`);
   log(sums.replace(/^/gm, "  ").trimEnd());
-  log(`\nThe owner's step (docs/releasing.md §2, step 10): nothing here runs it.`);
+  log(`\n${ASSETS.sums} changed, so sign it offline again before uploading: nothing here runs these steps.`);
+  logChecksumSigningCommand(log, tag, join(out, ASSETS.sums));
+  log("  Do not run the upload until the signing command exits 0; the old signature is invalid now.");
   log(`  gh release upload ${q(tag)} --repo ${q(repo)} --clobber \\`);
-  log(`    ${[ASSETS.firefox, ASSETS.info, ASSETS.sums].map((f) => q(join(out, f))).join(" \\\n    ")}`);
+  log(`    ${[ASSETS.firefox, ASSETS.info, ASSETS.sums, ASSETS.sums_sig].map((f) => q(join(out, f))).join(" \\\n    ")}`);
   return { out };
 }
 

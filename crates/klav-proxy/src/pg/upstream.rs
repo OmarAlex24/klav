@@ -36,6 +36,16 @@ pub(crate) struct Credential {
     pub(crate) password: SecretString,
 }
 
+/// A Postgres profile's way to its database through a private bridge (ADR
+/// 0058 §2.4): one `pg` stream to its target for each connection. The
+/// bridge, not the host name, decides where the bytes go.
+pub(crate) trait BridgeDial: Send + Sync {
+    /// A new stream to the target.
+    fn open(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Box<dyn ChannelIo>, UpstreamError>>;
+}
+
 /// How the proxy reaches a database host.
 #[derive(Clone)]
 pub(crate) enum Dialer {
@@ -47,6 +57,9 @@ pub(crate) enum Dialer {
     /// refuses every address that is not public (ADR 0051 §1.2).
     #[cfg_attr(not(feature = "enclave"), allow(dead_code))]
     Egress(SocketAddr),
+    /// Through a private bridge to the profile's target (`PgTransport::
+    /// Bridge`, ADR 0058 §2.4): never resolved or dialed here.
+    Bridge(Arc<dyn BridgeDial>),
 }
 
 /// Where and how a session goes upstream.
@@ -443,8 +456,21 @@ async fn connect_tls(
     host: &str,
     port: u16,
 ) -> Result<(Box<dyn ChannelIo>, Option<Vec<u8>>), UpstreamError> {
-    let tcp = dial(&up.dialer, host, port).await?;
-    upgrade_tls(up, Box::new(tcp), host).await
+    let io = dial_io(&up.dialer, host, port).await?;
+    upgrade_tls(up, io, host).await
+}
+
+/// A connection to `host:port` through `dialer`: TCP, or a private
+/// bridge's stream (where `host` and `port` only name the database).
+pub(crate) async fn dial_io(
+    dialer: &Dialer,
+    host: &str,
+    port: u16,
+) -> Result<Box<dyn ChannelIo>, UpstreamError> {
+    match dialer {
+        Dialer::Bridge(bridge) => bridge.open().await,
+        _ => Ok(Box::new(dial(dialer, host, port).await?)),
+    }
 }
 
 /// `SSLRequest` on `io`, a fresh connection (TCP, or a Northflank tunnel),
@@ -548,6 +574,8 @@ pub(crate) async fn dial(
                 Err(UpstreamError::Unreachable)
             }
         }
+        // Never TCP: [`dial_io`] opens a bridge's stream.
+        Dialer::Bridge(_) => Err(UpstreamError::Unreachable),
     }
 }
 

@@ -230,6 +230,7 @@ fn decide(policy: &Policy, listing: &EnvironmentListing, now: u64) -> Decision {
             now,
             upgrade: None,
             sql_class: None,
+            bridge_target: None,
         },
     )
 }
@@ -335,6 +336,7 @@ pub(crate) async fn reference_warnings(
                     now,
                     upgrade: None,
                     sql_class: None,
+                    bridge_target: None,
                 },
             );
             if decision.effect == Effect::Deny {

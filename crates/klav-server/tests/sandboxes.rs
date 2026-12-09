@@ -120,7 +120,7 @@ async fn account_on(server: std::sync::Arc<TestServer>, email: &str) -> World {
         &[(&vault, &project, railway.id(), &key)],
         vec![ProxyProfile {
             name: "railway".into(),
-            item_id: railway.id(),
+            item_id: Some(railway.id()),
             field: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
@@ -129,6 +129,9 @@ async fn account_on(server: std::sync::Arc<TestServer>, email: &str) -> World {
             mcp: None,
             tunnel: None,
             pg: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         }],
     );
     let proxy_v2: GrantPayload = serde_json::from_slice(signed.payload.as_bytes()).expect("grant");
@@ -195,6 +198,8 @@ impl World {
             }),
             local_clients: Vec::new(),
             released: Vec::new(),
+            bridges: Vec::new(),
+            bridge: None,
         };
         self.post(
             &self.issuer,
@@ -892,6 +897,8 @@ async fn an_issuer_listed_but_not_active_or_not_naming_the_proxy_is_refused() {
         sandbox: Some(IssuerGrant { proxy: None }),
         local_clients: Vec::new(),
         released: Vec::new(),
+        bridges: Vec::new(),
+        bridge: None,
     };
     w.post(
         &w.issuer,
@@ -1034,6 +1041,8 @@ async fn an_issuer_that_names_no_proxy_is_gone_for_the_proxy() {
         sandbox: Some(IssuerGrant { proxy: None }),
         local_clients: Vec::new(),
         released: Vec::new(),
+        bridges: Vec::new(),
+        bridge: None,
     };
     w.post(
         &w.issuer,

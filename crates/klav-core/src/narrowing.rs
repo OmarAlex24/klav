@@ -202,6 +202,11 @@ fn scope_inside(inner: &Scope, outer: &Scope) -> bool {
         // applies only to a statement, one without only denies it.
         && inner.sql_classes.is_empty() == outer.sql_classes.is_empty()
         && subset(&inner.sql_classes, &outer.sql_classes)
+        // And for bridge targets (ADR 0058 §3.3): a rule with them applies
+        // only to a credential-less bridge request, one without only
+        // denies it.
+        && inner.bridge_targets.is_empty() == outer.bridge_targets.is_empty()
+        && subset(&inner.bridge_targets, &outer.bridge_targets)
 }
 
 #[cfg(test)]
@@ -414,6 +419,14 @@ mod tests {
     fn project(i: u8) -> ProjectId {
         ProjectId::from_bytes([i + 10; 16])
     }
+    fn bridge_target(i: u8) -> crate::bridge::BridgeTargetRef {
+        crate::bridge::BridgeTargetRef::new(
+            crate::ids::AgentId::from_bytes([9; 16]),
+            ["qwen4", "cliproxy", "pg-lan"][usize::from(i)],
+        )
+        .unwrap()
+    }
+
     fn item(i: u8) -> ItemId {
         ItemId::from_bytes([i + 20; 16])
     }
@@ -464,6 +477,7 @@ mod tests {
             ),
             picks(vec![crate::policy::Upgrade::Websocket]),
             picks(crate::policy::SqlClass::ALL.to_vec()),
+            picks(vec![bridge_target(0), bridge_target(1)]),
         )
             .prop_map(
                 |(
@@ -476,6 +490,7 @@ mod tests {
                     mcp_tools,
                     upgrades,
                     sql_classes,
+                    bridge_targets,
                 )| Scope {
                     vaults,
                     projects,
@@ -486,6 +501,7 @@ mod tests {
                     mcp_tools,
                     upgrades,
                     sql_classes,
+                    bridge_targets,
                     ..Scope::default()
                 },
             )
@@ -523,29 +539,33 @@ mod tests {
             prop::option::of(prop::sample::select(vec!["get_logs", "get_x", "delete_x"])),
             prop::option::of(Just(crate::policy::Upgrade::Websocket)),
             prop::option::of(prop::sample::select(crate::policy::SqlClass::ALL.to_vec())),
+            prop::option::of(0u8..3),
         )
             .prop_map(
-                |(permission, v, p, tags, domain, it, offset, tool, upgrade, sql_class)| Request {
-                    permission,
-                    vault: Target {
-                        id: vault(v),
-                        name: format!("v{v}"),
-                    },
-                    project: Target {
-                        id: project(p),
-                        name: format!("p{p}"),
-                    },
-                    tags,
-                    domain: domain.map(str::to_owned),
-                    item: it.map(item),
-                    // A statement has no HTTP target (ADR 0052 §9.2).
-                    method: sql_class.is_none().then(|| "GET".into()),
-                    path: sql_class.is_none().then(|| "/v1".into()),
-                    mcp_tool: tool.map(str::to_owned),
-                    upgrade,
-                    sql_class,
-                    // Before, at and after each expiry, across a week of hours.
-                    now: T0 - 3600 + offset,
+                |(permission, v, p, tags, domain, it, offset, tool, upgrade, sql_class, bridge)| {
+                    Request {
+                        permission,
+                        vault: Target {
+                            id: vault(v),
+                            name: format!("v{v}"),
+                        },
+                        project: Target {
+                            id: project(p),
+                            name: format!("p{p}"),
+                        },
+                        tags,
+                        domain: domain.map(str::to_owned),
+                        item: it.map(item),
+                        // A statement has no HTTP target (ADR 0052 §9.2).
+                        method: sql_class.is_none().then(|| "GET".into()),
+                        path: sql_class.is_none().then(|| "/v1".into()),
+                        mcp_tool: tool.map(str::to_owned),
+                        upgrade,
+                        sql_class,
+                        bridge_target: bridge.map(bridge_target),
+                        // Before, at and after each expiry, across a week of hours.
+                        now: T0 - 3600 + offset,
+                    }
                 },
             )
     }

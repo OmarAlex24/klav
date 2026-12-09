@@ -443,7 +443,7 @@ async fn proxy_agent_is_refused() {
         &[(&w.vault, &w.project, item.id(), &item_key)],
         vec![ProxyProfile {
             name: "railway".into(),
-            item_id: item.id(),
+            item_id: Some(item.id()),
             field: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
@@ -452,6 +452,9 @@ async fn proxy_agent_is_refused() {
             mcp: None,
             tunnel: None,
             pg: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         }],
     );
     assert_eq!(

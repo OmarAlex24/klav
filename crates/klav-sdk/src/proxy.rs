@@ -14,13 +14,14 @@
 use std::time::Duration;
 
 use klav_client::{ClientError, ClientResult};
-use klav_core::ids::{ApprovalId, ItemId};
+use klav_core::bridge::BridgeTargetRef;
+use klav_core::ids::{ApprovalId, ItemId, ProjectId, VaultId};
 use klav_core::model::{Item, SealedItem, check_server_expiry, is_expired, open_item};
 use klav_core::policy::{self, Decision, Effect, Permission, Target};
 use klav_proto::agent::{AccessGranted, AccessRequest, ApprovalStatus, Claims, PendingApproval};
 use reqwest::{Method, StatusCode};
 
-use crate::session::{Session, forbidden, now_secs};
+use crate::session::{Session, now_secs};
 
 /// What one proxied request is: the item it needs and where it goes.
 #[derive(Debug, Clone)]
@@ -84,6 +85,26 @@ impl PgCall<'_> {
     }
 }
 
+/// One proxied request through a private bridge's credential-less profile
+/// (`auth_none`, ADR 0058 §3.3): no item, so nothing is decrypted; the
+/// server judges the bridge target, host, method and path, logs the call
+/// with no item, and answers `allow` or `deny`, never `ask`.
+#[derive(Debug, Clone)]
+pub struct BridgeCall<'a> {
+    /// The profile's bridge and target.
+    pub target: &'a BridgeTargetRef,
+    /// The profile's nominal upstream host, normalized.
+    pub host: &'a str,
+    /// The request method, exactly as sent.
+    pub method: &'a str,
+    /// The request path without query, exactly as sent.
+    pub path: &'a str,
+    /// Why: kept in the audit log.
+    pub reason: &'a str,
+    /// The sandbox the call comes from, if any.
+    pub sandbox: Option<klav_core::ids::SandboxId>,
+}
+
 /// What the server answered.
 pub enum ProxyAccess {
     /// The item, decrypted, and the approval the server used, if any.
@@ -137,8 +158,119 @@ impl Session {
                 mcp_tool: call.mcp_tool.map(str::to_owned),
                 upgrade: call.upgrade,
                 sql_class: call.pg.map(|pg| pg.sql_class()),
+                bridge_target: None,
             },
         )
+    }
+
+    /// The policy decision for a credential-less bridge call (ADR 0058
+    /// §3.3) under the grant of this session: no item, vault or project
+    /// (the nil IDs, which no rule names), and the bridge target.
+    pub fn evaluate_bridge(&self, call: &BridgeCall<'_>) -> Decision {
+        policy::evaluate(
+            &self.grant.payload.policy,
+            &policy::Request {
+                permission: Permission::Proxy,
+                vault: Target {
+                    id: VaultId::from_bytes([0; 16]),
+                    name: String::new(),
+                },
+                project: Target {
+                    id: ProjectId::from_bytes([0; 16]),
+                    name: String::new(),
+                },
+                tags: Vec::new(),
+                domain: Some(call.host.to_owned()),
+                item: None,
+                method: Some(call.method.to_owned()),
+                path: Some(call.path.to_owned()),
+                now: now_secs(),
+                mcp_tool: None,
+                upgrade: None,
+                sql_class: None,
+                bridge_target: Some(call.target.clone()),
+            },
+        )
+    }
+
+    /// Asks the server whether a credential-less call through a private
+    /// bridge may go (ADR 0058 §3.3): `POST /v1/agent/access` with no
+    /// `item_id` and `claims.bridge_id`/`bridge_target`. Nothing is
+    /// decrypted: the profile injects no value. Asked even when the policy
+    /// here denies, so that the server logs the denial.
+    ///
+    /// Errors: [`ClientError::Denied`] when either policy refuses,
+    /// [`ClientError::Paused`] when the proxy or the bridge is paused, an
+    /// [`ClientError::Api`] with `bridge_revoked` when the bridge is
+    /// revoked, [`ClientError::Security`] when the server answers with
+    /// what a call without an item never gets (an item, an approval).
+    pub async fn proxy_access_bridge(&self, call: &BridgeCall<'_>) -> ClientResult<()> {
+        crate::text::check_declared("reason", call.reason)?;
+        let decision = self.evaluate_bridge(call);
+        let denied = || {
+            ClientError::Denied(format!(
+                "the policy does not allow {} {} on {} through bridge target {}",
+                call.method,
+                call.path,
+                call.host,
+                call.target.target()
+            ))
+        };
+        let body = AccessRequest {
+            item_id: None,
+            permission: Permission::Proxy,
+            reason: call.reason.trim().to_owned(),
+            claims: Claims {
+                domain: Some(call.host.to_owned()),
+                method: Some(call.method.to_owned()),
+                path: Some(call.path.to_owned()),
+                bridge_id: Some(call.target.bridge()),
+                bridge_target: Some(call.target.target().to_owned()),
+                ..Claims::default()
+            },
+            approval_id: None,
+            task_id: None,
+            include_attachments: false,
+            sandbox: call.sandbox,
+            local_client: None,
+            items: Vec::new(),
+        };
+        let bytes =
+            serde_json::to_vec(&body).map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(Method::POST, "/v1/agent/access", Some(&bytes))
+            .await?;
+        match res.status() {
+            StatusCode::FORBIDDEN => Err(forbidden_or_bridge(res, call.sandbox.is_some()).await),
+            StatusCode::UNAUTHORIZED => Err(ClientError::Api {
+                status: 401,
+                code: None,
+                message: "the server refused the proxy's signature (revoked or unknown agent, or a clock off by more than 5 minutes)".into(),
+                current_version: None,
+            }),
+            // No approval ever names a call without an item.
+            StatusCode::ACCEPTED => Err(ClientError::Security(
+                "the server asked for an approval of a call without an item, which never asks"
+                    .into(),
+            )),
+            _ if decision.effect == Effect::Deny => Err(denied()),
+            _ => {
+                let granted: AccessGranted = klav_client::api::json(res).await?;
+                if granted.item.is_some() || granted.approval_id.is_some() {
+                    return Err(ClientError::Security(
+                        "the server answered a call without an item with an item or an approval"
+                            .into(),
+                    ));
+                }
+                // The local policy never asks for a bridge call: `ask` is
+                // refused at signing, and `evaluate` denies one that would.
+                if decision.effect != Effect::Allow {
+                    return Err(denied());
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Asks the server for `call.item` for this one request and opens it.
@@ -177,7 +309,7 @@ impl Session {
         // Asked even when the policy here denies, so that the server logs
         // the denial (and alerts); nothing is decrypted then.
         let body = AccessRequest {
-            item_id: call.item,
+            item_id: Some(call.item),
             permission: Permission::Proxy,
             reason: call.reason.trim().to_owned(),
             claims: Claims {
@@ -192,6 +324,8 @@ impl Session {
                 pg_class: call.pg.and_then(|pg| pg.class),
                 pg_verbs: call.pg.map(|pg| pg.verbs.to_vec()).unwrap_or_default(),
                 pg_sql: call.pg.and_then(|pg| pg.sql.map(str::to_owned)),
+                bridge_id: None,
+                bridge_target: None,
             },
             approval_id: None,
             task_id: None,
@@ -218,25 +352,10 @@ impl Session {
                 })
             }
             // A sandbox's call the server bars keeps its code: the proxy
-            // ends nothing on it, and tells the sandbox it is over.
-            StatusCode::FORBIDDEN if call.sandbox.is_some() => {
-                Err(match klav_client::api::json::<serde_json::Value>(res).await {
-                    Err(
-                        e @ ClientError::Api {
-                            code: Some(klav_proto::ErrorCode::SandboxRevoked),
-                            ..
-                        },
-                    ) => e,
-                    Err(ClientError::Paused(p)) => ClientError::Paused(p),
-                    Err(ClientError::AccountDeleting(at)) => ClientError::AccountDeleting(at),
-                    Err(ClientError::Api { message, .. }) => ClientError::Denied(format!(
-                        "the server refused it; {}",
-                        crate::text::untrusted(&message)
-                    )),
-                    _ => ClientError::Denied("the server refused it; forbidden".into()),
-                })
-            }
-            StatusCode::FORBIDDEN => Err(forbidden(res).await),
+            // ends nothing on it, and tells the sandbox it is over. A call
+            // through a revoked private bridge keeps its code too: the
+            // proxy closes that bridge (ADR 0058 §2.3).
+            StatusCode::FORBIDDEN => Err(forbidden_or_bridge(res, call.sandbox.is_some()).await),
             // Passed on as a `401`, so the proxy tells it apart from a
             // denial by its status, not by its words.
             StatusCode::UNAUTHORIZED => Err(ClientError::Api {
@@ -251,7 +370,13 @@ impl Session {
                 if decision.effect == Effect::Ask {
                     self.proxy_backed(call, granted.approval_id).await?;
                 }
-                let wire = &granted.item;
+                // An answer without the item is for a call without one,
+                // which this call is not: the server is wrong or lying.
+                let Some(wire) = granted.item.as_ref() else {
+                    return Err(ClientError::Security(
+                        "the server granted the call without the item it is for".into(),
+                    ));
+                };
                 if wire.id != call.item
                     || wire.vault_id != granted_key.ctx.vault
                     || wire.project_id != granted_key.ctx.project
@@ -390,6 +515,51 @@ impl Session {
             )));
         }
         Ok(())
+    }
+}
+
+/// A `403` on a proxied call. `bridge_revoked` (ADR 0058 §2.3), and for a
+/// sandbox's call `sandbox_revoked`, keep their code; a pause and an
+/// account's deletion their own errors; anything else is a denial with the
+/// server's words marked as its own.
+async fn forbidden_or_bridge(res: reqwest::Response, sandbox: bool) -> ClientError {
+    if !sandbox {
+        return match klav_client::api::json::<serde_json::Value>(res).await {
+            Err(
+                e @ ClientError::Api {
+                    code: Some(klav_proto::ErrorCode::BridgeRevoked),
+                    ..
+                },
+            ) => e,
+            Err(ClientError::Paused(p)) => ClientError::Paused(p),
+            Err(ClientError::AccountDeleting(at)) => ClientError::AccountDeleting(at),
+            Err(ClientError::QuotaExceeded(message) | ClientError::Api { message, .. }) => {
+                ClientError::Denied(format!(
+                    "the server refused it; {}",
+                    crate::text::untrusted(&message)
+                ))
+            }
+            _ => ClientError::Denied("the server refused it; forbidden".into()),
+        };
+    }
+    match klav_client::api::json::<serde_json::Value>(res).await {
+        Err(
+            e @ ClientError::Api {
+                code:
+                    Some(
+                        klav_proto::ErrorCode::SandboxRevoked
+                        | klav_proto::ErrorCode::BridgeRevoked,
+                    ),
+                ..
+            },
+        ) => e,
+        Err(ClientError::Paused(p)) => ClientError::Paused(p),
+        Err(ClientError::AccountDeleting(at)) => ClientError::AccountDeleting(at),
+        Err(ClientError::Api { message, .. }) => ClientError::Denied(format!(
+            "the server refused it; {}",
+            crate::text::untrusted(&message)
+        )),
+        _ => ClientError::Denied("the server refused it; forbidden".into()),
     }
 }
 

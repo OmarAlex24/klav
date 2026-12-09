@@ -1151,7 +1151,7 @@ async fn a_revoked_sandbox_is_refused_before_the_server_takes_its_end() {
     assert_eq!(state.sandboxes().live().await, 0, "served no more");
     assert_eq!(state.sandboxes().unsent().await, 1, "the end waits");
     assert!(matches!(
-        crate::claims::claim(&state, started.sandbox_id, &package.secret, [7; 32]).await,
+        crate::claims::claim(&state, started.sandbox_id, &package.secret, [7; 32], None).await,
         Err(crate::claims::ChannelError::Revoked)
     ));
     // A failed send keeps the end: another try while paused changes nothing.

@@ -7,7 +7,7 @@ import Foundation
 /// another install without asking, and can be done again from Settings.
 @MainActor
 final class Installer: ObservableObject {
-    enum Step: Hashable { case daemon, cli, hosts, account, uninstall, login, extensionDownload, proxy }
+    enum Step: Hashable { case daemon, cli, hosts, account, uninstall, login, extensionDownload, proxy, bridge }
 
     /// A browser's manifest, from `klav extension host-status`.
     struct Manifest: Decodable, Equatable, Identifiable {
@@ -70,6 +70,11 @@ final class Installer: ObservableObject {
     @Published private(set) var agent: AgentState = .notRegistered
     /// The credential proxy's LaunchAgent (ADR 0036, layer 11).
     @Published private(set) var proxyAgent: AgentState = .notRegistered
+    /// The private bridge's LaunchAgent (ADR 0058 §5.1, layer 7).
+    @Published private(set) var bridgeAgent: AgentState = .notRegistered
+    /// When this app last started the bridge: a `status.json` older than
+    /// that is about a run before it.
+    private(set) var bridgeStartedAt: Date?
     /// «Open Klav at login»: what macOS says of the app as a login item,
     /// read again on each refresh and when the app comes to the front (the
     /// person may change it in System Settings). Off by default.
@@ -374,6 +379,7 @@ final class Installer: ObservableObject {
         }.value
         self.helpersMissing = helpersMissing
         proxyAgent = await Task.detached { system.proxyAgentState() }.value
+        bridgeAgent = await Task.detached { system.bridgeAgentState() }.value
         installedBrowsers = installed
         (agent, otherDaemon, link, _, _, helperTrust, openAtLogin, unpackedExtensionURL) = state
         setManifests(state.4, read: hostRead)
@@ -674,8 +680,10 @@ final class Installer: ObservableObject {
             try? engine.shutdown()
             try await Task.sleep(for: .milliseconds(300))
             try system.restartAgent()
-            // The proxy runs the same bundle's klav: the update's too.
+            // The proxy and the bridge run the same bundle's klav: the
+            // update's too.
             if system.proxyAgentState() == .enabled { try? system.restartProxyAgent() }
+            if system.bridgeAgentState() == .enabled { try? system.restartBridgeAgent() }
         }.value
         return true
     }
@@ -707,6 +715,40 @@ final class Installer: ObservableObject {
             let system = system
             try await Task.detached { try system.unregisterProxyAgent() }.value
             proxyAgent = await Task.detached { system.proxyAgentState() }.value
+        }
+    }
+
+    // MARK: The private bridge on this Mac (ADR 0058 §5.1, layer 7)
+
+    /// Registers the bridge's LaunchAgent, or starts it again when it is
+    /// registered (it reads `targets.json` only when it starts): `klav-bridge
+    /// serve --if-configured --targets-mac-keychain`, from the bundle's
+    /// `klav`, at every login. Until the bridge is paired and serves a
+    /// target, it exits at once and stays off.
+    func startBridge() async {
+        await step(.bridge) {
+            let system = system
+            bridgeStartedAt = Date()
+            try await Task.detached {
+                if system.bridgeAgentState() == .enabled {
+                    try system.restartBridgeAgent()
+                } else {
+                    try system.registerBridgeAgent()
+                }
+            }.value
+            bridgeAgent = await Task.detached { system.bridgeAgentState() }.value
+            if bridgeAgent == .requiresApproval { system.openLoginItems() }
+        }
+    }
+
+    /// Takes the bridge's LaunchAgent off: the bridge stops, and sandboxes
+    /// reach none of this Mac's services until it starts again. Nothing is
+    /// revoked and nothing asks.
+    func stopBridge() async {
+        await step(.bridge, undoes: true) {
+            let system = system
+            try await Task.detached { try system.unregisterBridgeAgent() }.value
+            bridgeAgent = await Task.detached { system.bridgeAgentState() }.value
         }
     }
 
@@ -1074,8 +1116,9 @@ final class Installer: ObservableObject {
 
     // MARK: Uninstalling (ADR 0027 §4.1)
 
-    /// Takes off the LaunchAgent, `klavd`, the browsers' manifests and the
-    /// link; `KLAV_HOME` (the Secret Key, the cache) only with `deleteHome`.
+    /// Takes off the LaunchAgents (`klavd`'s, the proxy's and the bridge's),
+    /// the browsers' manifests and the link; `KLAV_HOME` (the Secret Key,
+    /// the cache) only with `deleteHome`.
     func uninstall(engine: MacEngine, deleteHome: Bool) async -> Bool {
         var done = false
         await step(.uninstall) {
@@ -1095,6 +1138,16 @@ final class Installer: ObservableObject {
                 if system.proxyAgentState() != .notRegistered {
                     do { try system.unregisterProxyAgent() } catch where system.proxyAgentState() != .notRegistered {
                         left.append(String(localized: "macOS didn’t take the credential proxy off Login Items: \(error.localizedDescription)"))
+                    }
+                }
+                // The private bridge's LaunchAgent (ADR 0058, layer 7). Its
+                // files stay in ~/Library/Application Support/Klav/bridge
+                // unless `deleteHome` takes them with KLAV_HOME (one folder
+                // on a case-insensitive disk); revoking it is the
+                // account's, from any device.
+                if system.bridgeAgentState() != .notRegistered {
+                    do { try system.unregisterBridgeAgent() } catch where system.bridgeAgentState() != .notRegistered {
+                        left.append(String(localized: "macOS didn’t take the private bridge off Login Items: \(error.localizedDescription)"))
                     }
                 }
                 if system.appLoginState() != .notRegistered {

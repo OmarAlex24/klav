@@ -119,6 +119,29 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         ? .running(info: SandboxSamples.localProxy) : .notRunning(registered: false)
     /// What `localProxyRevoke` was asked, in order (`all` for every one).
     private(set) var localRevokeCalls: [String] = []
+    /// Private bridges (ADR 0058, layer 7): this Mac's (Ollama and a
+    /// Postgres), a Linux one on the home network, paused, and an old one
+    /// revoked. `-KlavSampleBridges none` starts without any.
+    var sampleBridges: [BridgeInfo] = UserDefaults.standard.string(forKey: "KlavSampleBridges") == "none"
+        ? [] : BridgeSamples.bridges
+    /// The bridges paused alone (the sample's pauses list only agents).
+    var pausedBridges: Set<String> = [BridgeSamples.homeLan]
+    /// What each bridge call was asked, in order: `revoke <id>`,
+    /// `change <case>`, `pair <id>`, and `sign asked`, `sign asked
+    /// unverified` (the file on disk didn't verify) or `sign narrowed`.
+    private(set) var bridgeCalls: [String] = []
+    /// The `targets.json` the sample signed last, which the app writes next
+    /// to its MAC: what klavd reads from disk and verifies, never anything
+    /// the app sends. `nil` before the first one.
+    private var targetsOnDisk: String?
+    /// Tests: the file on disk doesn't verify (edited after it was signed,
+    /// another key, no MAC), so signing names every target.
+    var targetsOnDiskUnverified = false
+    /// Tests: Sentinel holds no profile yet (a fresh proxy), so a service
+    /// with a credential can't be listed in its grant by itself.
+    var proxyHoldsNoProfile = false
+    /// Tests: Sentinel itself isn't approved yet (no grant at all).
+    var proxyNotApproved = false
     private var agentList: [AgentItem]
     private var breachCheck = false
     private let touchID: Bool
@@ -1994,6 +2017,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         if pauseFails { throw KlavError.DaemonUnavailable(message: "klavd is not running") }
         mutex.lock()
         defer { mutex.unlock() }
+        if let agentId, sampleBridges.contains(where: { $0.id == agentId }) { pausedBridges.insert(agentId) }
         pauses.removeAll { $0.agentId == agentId }
         pauses.append(PauseInfo(agentId: agentId, sinceMs: Self.now, untilMs: untilMs, local: !unlocked,
                                 serverUnsupported: false))
@@ -2003,6 +2027,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     func resumeAgentsWithPassword(agentId: String?, password: String?) throws -> [PauseInfo] {
         try presence(true, password)
         return try locked {
+            if let agentId { pausedBridges.remove(agentId) }
             pauses.removeAll { $0.agentId == agentId }
             return pauses
         }
@@ -2671,6 +2696,21 @@ final class SampleSystem: MacSystem, @unchecked Sendable {
     }
     func unregisterProxyAgent() throws { mutex.lock(); proxyState = .notRegistered; mutex.unlock() }
     func restartProxyAgent() throws { mutex.lock(); proxyRestarts += 1; mutex.unlock() }
+
+    /// The private bridge's LaunchAgent (ADR 0058, layer 7): a flag too.
+    private var bridgeState: AgentState = .notRegistered
+    /// What registering the bridge's agent leaves; `.notFound` for a build
+    /// without its plist.
+    var bridgeRegistersAs: AgentState = .enabled
+    private(set) var bridgeRestarts = 0
+    func bridgeAgentState() -> AgentState { mutex.lock(); defer { mutex.unlock() }; return bridgeState }
+    func registerBridgeAgent() throws {
+        mutex.lock(); defer { mutex.unlock() }
+        if bridgeRegistersAs == .notFound { throw SetupError.failed("no plist") }
+        bridgeState = bridgeRegistersAs
+    }
+    func unregisterBridgeAgent() throws { mutex.lock(); bridgeState = .notRegistered; mutex.unlock() }
+    func restartBridgeAgent() throws { mutex.lock(); bridgeRestarts += 1; mutex.unlock() }
     /// Times System Settings › Login Items was opened.
     private(set) var loginItemsOpened = 0
     func openLoginItems() { mutex.lock(); loginItemsOpened += 1; mutex.unlock() }
@@ -2718,6 +2758,19 @@ final class SampleSystem: MacSystem, @unchecked Sendable {
         after?()
         return result
     }
+
+    /// `klav` started as another program (`klav-bridge`), under the same
+    /// rule: only with test folders.
+    func run(_ tool: URL, argv0: String, _ arguments: [String], environment: [String: String]) throws -> ToolResult {
+        var effective = ProcessInfo.processInfo.environment
+        for (key, value) in environment { effective[key] = value }
+        if let why = SampleSafety.problem(environment: effective) { throw SetupError.failed(why) }
+        mutex.lock(); argv0Runs.append(([argv0] + arguments).joined(separator: " ")); mutex.unlock()
+        return try runTool(tool, argv0: argv0, arguments, environment: environment)
+    }
+
+    /// Each `run(argv0:)`, as its command line.
+    private(set) var argv0Runs: [String] = []
 
     private var hostStatusFailure: String?
     private var afterHostStatus: (@Sendable () -> Void)?
@@ -3010,6 +3063,273 @@ extension SandboxSamples {
                                  claimed: false, connected: false, lastSeenMs: nil),
             ],
             unsentEnds: 0)
+    }
+}
+
+// MARK: - Private bridges (ADR 0058, layer 7)
+
+/// The sample's bridges: what `klav bridge ls` shows of an account with
+/// one on this Mac and one under systemd on the home network.
+enum BridgeSamples {
+    static let mac = "6f1d2c3b-8a94-4e57-b1c2-0d3e4f5a6b7c"
+    static let homeLan = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+    static let oldNas = "3a4b5c6d-7e8f-4091-a2b3-c4d5e6f7a8b9"
+
+    static var bridges: [BridgeInfo] {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let day: Int64 = 86_400_000
+        let ollama = BridgeProfileInfo(profile: "ollama", target: "ollama", kind: "http", tls: "none", sni: nil,
+                                       authNone: true, itemId: nil, host: "ollama.localhost", requestTimeoutSecs: 300)
+        let qwen = BridgeProfileInfo(profile: "qwen4", target: "qwen4", kind: "http", tls: "none", sni: nil,
+                                     authNone: true, itemId: nil, host: "qwen4.lan", requestTimeoutSecs: 300)
+        let cliproxy = BridgeProfileInfo(profile: "cliproxy", target: "cliproxy", kind: "http", tls: "pinned-spki",
+                                         sni: "cliproxy.lan", authNone: false, itemId: "i-nf", host: "cliproxy.lan",
+                                         requestTimeoutSecs: 300)
+        return [
+            BridgeInfo(id: mac, name: "Ana’s MacBook Pro", state: .active,
+                       pairingWords: "amber canyon velvet orbit maple tide", proxyId: SandboxSamples.proxy,
+                       proxy: "klav-proxy", label: nil, listed: true, targets: ["ollama", "postgres"], maxStreams: 64,
+                       profiles: [ollama], createdAtMs: now - 3 * day, approvedAtMs: now - 3 * day, revokedAtMs: nil),
+            BridgeInfo(id: homeLan, name: "home-lan", state: .active,
+                       pairingWords: "quartz ember lantern harbor willow drift", proxyId: SandboxSamples.proxy,
+                       proxy: "klav-proxy", label: "home-lan", listed: true, targets: ["cliproxy", "qwen4"],
+                       maxStreams: 64, profiles: [cliproxy, qwen], createdAtMs: now - 12 * day,
+                       approvedAtMs: now - 12 * day, revokedAtMs: nil),
+            BridgeInfo(id: oldNas, name: "old-nas", state: .revoked,
+                       pairingWords: "cedar pebble falcon meadow ripple stone", proxyId: SandboxSamples.proxy,
+                       proxy: "klav-proxy", label: nil, listed: false, targets: [], maxStreams: nil, profiles: [],
+                       createdAtMs: now - 40 * day, approvedAtMs: now - 40 * day, revokedAtMs: now - 20 * day),
+        ]
+    }
+
+    /// The sample's `targets.json.mac`: not a MAC, a tag the sample can
+    /// recognize (the sample has no keychain).
+    static func tag(_ json: String) -> Data {
+        Data([0x01]) + Data(String(json.hashValue, radix: 16).utf8.prefix(32))
+    }
+}
+
+extension SampleEngine {
+    func bridges() throws -> BridgeListInfo {
+        try locked {
+            let listed = sampleBridges.map { bridge -> BridgeInfo in
+                var shown = bridge
+                if bridge.state == .active && (pausedBridges.contains(bridge.id) || pauses.contains { $0.agentId == bridge.id }) {
+                    shown.state = .paused
+                }
+                return shown
+            }
+            return BridgeListInfo(privateBridges: true, proxyId: SandboxSamples.proxy, proxy: "klav-proxy",
+                                  hosted: false, bridges: listed, warnings: [])
+        }
+    }
+
+    func bridgePairPreview(input: BridgePairInput) throws -> BridgePairPreviewInfo {
+        try locked {
+            BridgePairPreviewInfo(bridgeId: input.agentId, name: input.name, pairingWords: input.words,
+                                  proxyId: SandboxSamples.proxy, proxy: "klav-proxy",
+                                  proxyUrl: "tls://a7c1e2f90.proxy.klav.dev:443", registers: true, targets: input.targets,
+                                  turnsPrivateBridgesOn: false, needsEveryDeviceUpdated: false, warnings: [])
+        }
+    }
+
+    func pairBridgeWithPassword(input: BridgePairInput, everyDeviceUpdated: Bool,
+                                password: String?) throws -> BridgePairResultInfo {
+        try presence(true, password)
+        return try locked {
+            bridgeCalls.append("pair \(input.agentId)")
+            sampleBridges.removeAll { $0.id == input.agentId }
+            let now = Self.now
+            sampleBridges.insert(BridgeInfo(id: input.agentId, name: input.name, state: .active, pairingWords: input.words,
+                                            proxyId: SandboxSamples.proxy, proxy: "klav-proxy", label: nil, listed: true,
+                                            targets: [], maxStreams: 64, profiles: [], createdAtMs: now,
+                                            approvedAtMs: now, revokedAtMs: nil), at: 0)
+            let descriptor = BridgeDescriptorInfo(bridgeId: input.agentId, proxyId: SandboxSamples.proxy,
+                                                  proxyUrl: "tls://a7c1e2f90.proxy.klav.dev:443",
+                                                  proxyPin: String(repeating: "ab", count: 32),
+                                                  descriptor: "kbr1_sample")
+            return BridgePairResultInfo(bridgeId: input.agentId, name: input.name, descriptor: descriptor,
+                                        targetsAdded: false, grantError: nil, notes: [])
+        }
+    }
+
+    /// As klav-client's gate: the first bridge in the proxy's grant makes
+    /// it a `v: 7` grant older Klav apps can't read, so a change that
+    /// widens needs the person's word that every device and proxy is
+    /// updated. The sample has another device, so it always may.
+    private var bridgesFirst: Bool { !sampleBridges.contains(where: \.listed) }
+
+    func bridgeChangePreview(change: BridgeChangeInput) throws -> BridgeChangePreviewInfo {
+        try locked {
+            let (bridgeId, after, profile) = sampleChange(change)
+            let before = sampleBridges.first { $0.id == bridgeId }?.targets ?? []
+            return BridgeChangePreviewInfo(
+                proxyId: SandboxSamples.proxy, proxy: "klav-proxy", first: false, pairingWords: SampleCredentialProxy.ownWords,
+                baseVersion: 7, bridgeId: bridgeId, bridge: sampleBridges.first { $0.id == bridgeId }?.name,
+                targetsBefore: before, targetsAfter: after ?? before, profile: profile, profileHost: profile.map { "\($0).localhost" },
+                profilesRemoved: [], itemsRemoved: [], issuersLosing: [], widens: Self.widens(change),
+                turnsPrivateBridgesOn: false, needsEveryDeviceUpdated: Self.widens(change) && bridgesFirst, warnings: [])
+        }
+    }
+
+    func applyBridgeChangeWithPassword(change: BridgeChangeInput, baseVersion: UInt64, everyDeviceUpdated: Bool,
+                                       shownWords: String?, password: String?) throws -> BridgeChangeResultInfo {
+        let first = try locked { Self.widens(change) && bridgesFirst }
+        if first && !everyDeviceUpdated {
+            throw KlavError.Invalid(message: "older Klav apps can't read a grant with private bridges. Then confirm that every device is updated")
+        }
+        try presence(Self.widens(change), password)
+        return try locked {
+            let (bridgeId, after, _) = sampleChange(change)
+            if let index = sampleBridges.firstIndex(where: { $0.id == bridgeId }), let after {
+                sampleBridges[index].targets = after
+                sampleBridges[index].listed = !after.isEmpty
+            }
+            bridgeCalls.append("change \(Self.name(change))")
+            return BridgeChangeResultInfo(granted: true, complete: true, grantVersion: baseVersion + 1, failed: nil)
+        }
+    }
+
+    func revokeBridge(bridgeId: String) throws -> BridgeRevokeInfo {
+        try locked {
+            bridgeCalls.append("revoke \(bridgeId)")
+            guard let index = sampleBridges.firstIndex(where: { $0.id == bridgeId }) else {
+                throw KlavError.NotFound(message: "no bridge \(bridgeId)")
+            }
+            let removed = sampleBridges[index].profiles.map(\.profile)
+            sampleBridges[index].state = .revoked
+            sampleBridges[index].listed = false
+            sampleBridges[index].targets = []
+            sampleBridges[index].profiles = []
+            sampleBridges[index].revokedAtMs = Self.now
+            pausedBridges.remove(bridgeId)
+            return BridgeRevokeInfo(bridgeId: bridgeId, revoked: true, removedFromGrant: true,
+                                    profilesRemoved: removed, grantError: nil, grantNote: nil)
+        }
+    }
+
+    /// As klav-client's `expose_state`: no grant yet, no profile yet, a
+    /// target reached without a credential, already listed, or the grant
+    /// widens.
+    func bridgeExposeCheck(bridgeId: String, targets: [String]) throws -> BridgeExposeStateInfo {
+        try locked {
+            if proxyNotApproved { return .noGrantYet }
+            if proxyHoldsNoProfile { return .noProfileYet }
+            let bridge = sampleBridges.first { $0.id == bridgeId }
+            if let bridge, bridge.profiles.contains(where: { $0.authNone && targets.contains($0.target) }) {
+                return .listedWithoutCredential
+            }
+            let listed = bridge?.targets ?? []
+            return targets.allSatisfy(listed.contains) ? .alreadyListed : .widens
+        }
+    }
+
+    /// As klavd's `bridge_targets_check`: what signing would ask, in its
+    /// words, asking and signing nothing.
+    func checkBridgeTargets(targetsJson: String) throws -> BridgeTargetsCheckInfo {
+        try locked {
+            let file = try JSONDecoder().decode(BridgeTargetsFile.self, from: Data(targetsJson.utf8))
+            let before: BridgeTargetsOnDiskInfo
+            var named = file.targets
+            var unverified: String?
+            if targetsOnDiskUnverified {
+                before = .unverified
+                unverified = "its targets.json.mac doesn't match it"
+            } else if let onDisk = targetsOnDisk {
+                before = .verified
+                let old = (try? JSONDecoder().decode(BridgeTargetsFile.self, from: Data(onDisk.utf8)))?.targets ?? []
+                named = file.targets.filter { t in
+                    !old.contains { b in
+                        b.name == t.name && b.kind == t.kind && b.addr == t.addr && b.requireTls == t.requireTls
+                            && t.maxStreams <= b.maxStreams && (b.enabled || !t.enabled)
+                    }
+                }
+            } else {
+                before = .nothing
+            }
+            let asks = before != .verified || !named.isEmpty
+            let items = named.map { $0.enabled ? "\($0.name) (\($0.addr))" : "\($0.name) (\($0.addr), turned off)" }
+            var prompt: String?
+            if asks {
+                let list = items.count > 1 ? items.dropLast().joined(separator: ", ") + " and " + items.last! : items.first ?? ""
+                prompt = "let the private bridge on this Mac reach \(list)"
+                    + (before == .unverified ? " (its targets file on this Mac couldn’t be verified, so every service in the new file is named)" : "")
+            }
+            return BridgeTargetsCheckInfo(before: before, unverified: unverified, asks: asks,
+                                          named: asks ? named.map { BridgeNamedTargetInfo(name: $0.name, addr: $0.addr, enabled: $0.enabled) } : [],
+                                          prompt: prompt)
+        }
+    }
+
+    /// As klavd: Touch ID, unless the file it reads on disk verifies and
+    /// the new one strictly takes targets away from it. The app names no
+    /// previous file.
+    func signBridgeTargetsWithPassword(targetsJson: String, password: String?) throws -> BridgeTargetsMacInfo {
+        let (narrows, unverified) = try locked { () -> (Bool, String?) in
+            if targetsOnDiskUnverified { return (false, "its targets.json.mac doesn't match it") }
+            guard let onDisk = targetsOnDisk else { return (false, nil) }
+            return (Self.narrows(from: onDisk, to: targetsJson), nil)
+        }
+        try presence(!narrows, password)
+        return try locked {
+            bridgeCalls.append(narrows ? "sign narrowed" : unverified == nil ? "sign asked" : "sign asked unverified")
+            targetsOnDisk = targetsJson
+            targetsOnDiskUnverified = false
+            let file = try? JSONDecoder().decode(BridgeTargetsFile.self, from: Data(targetsJson.utf8))
+            return BridgeTargetsMacInfo(mac: BridgeSamples.tag(targetsJson),
+                                        targets: (file?.enabled ?? []).map { "\($0.name) (\($0.addr))" },
+                                        unverified: unverified)
+        }
+    }
+
+    /// What a change does to its bridge's targets, and the profile it
+    /// writes.
+    private func sampleChange(_ change: BridgeChangeInput) -> (String?, [String]?, String?) {
+        func targets(_ id: String) -> [String] { sampleBridges.first { $0.id == id }?.targets ?? [] }
+        switch change {
+        case .expose(let id, let added, _):
+            return (id, Array(Set(targets(id) + added)).sorted(), nil)
+        case .unexpose(let id, let removed):
+            return (id, targets(id).filter { !removed.contains($0) }, nil)
+        case .remove(let id):
+            return (id, [], nil)
+        case .authNone(let profile):
+            return (profile.bridgeId, Array(Set(targets(profile.bridgeId) + [profile.target])).sorted(), profile.profile)
+        case .removeProfile:
+            return (nil, nil, nil)
+        }
+    }
+
+    private static func widens(_ change: BridgeChangeInput) -> Bool {
+        switch change {
+        case .expose, .authNone: return true
+        case .unexpose, .remove, .removeProfile: return false
+        }
+    }
+
+    private static func name(_ change: BridgeChangeInput) -> String {
+        switch change {
+        case .expose: return "expose"
+        case .unexpose: return "unexpose"
+        case .remove: return "remove"
+        case .authNone: return "auth-none"
+        case .removeProfile: return "remove-profile"
+        }
+    }
+
+    /// klavd's rule (`bridge_mac::narrows`): every target of the new file
+    /// is in the old one, the same, with no more streams, and on there if
+    /// it is on here. Only disabling, removing or fewer streams narrows.
+    static func narrows(from previous: String, to next: String) -> Bool {
+        let decoder = JSONDecoder()
+        guard let before = try? decoder.decode(BridgeTargetsFile.self, from: Data(previous.utf8)),
+              let after = try? decoder.decode(BridgeTargetsFile.self, from: Data(next.utf8)) else { return false }
+        return after.targets.allSatisfy { t in
+            before.targets.contains { b in
+                b.name == t.name && b.kind == t.kind && b.addr == t.addr && b.requireTls == t.requireTls
+                    && t.maxStreams <= b.maxStreams && (b.enabled || !t.enabled)
+            }
+        }
     }
 }
 

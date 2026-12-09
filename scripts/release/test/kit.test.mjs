@@ -30,6 +30,7 @@ import {
   readAppcast,
   readSparklePublicKey,
   readZip,
+  releaseChecksumsMessage,
   seal,
   splitSignedFeed,
 } from "../kit.mjs";
@@ -48,12 +49,16 @@ const keyPair = () => {
 const KEY = keyPair();
 const OTHER_KEY = keyPair();
 const edSign = (bytes, key = KEY) => sign(null, bytes, key.privateKey).toString("base64");
+const releasePublicHex = (key = KEY) => Buffer.from(key.public64, "base64").toString("hex");
+const signReleaseSums = (out, key = KEY, tag = TAG) => {
+  writeFileSync(join(out, ASSETS.sums_sig), sign(null, releaseChecksumsMessage(tag, readFileSync(join(out, ASSETS.sums))), key.privateKey));
+};
 
 // Git variables inherited from a hook or a worktree (GIT_DIR, GIT_INDEX_FILE,
 // GIT_WORK_TREE, ...) would point the gitState test at another repository.
 for (const name of Object.keys(process.env)) if (name.startsWith("GIT_")) delete process.env[name];
 
-const CTX = { repo: "OmarAlex24/klav", sparklePublicKey: () => KEY.public64, git: () => ({ commit: COMMIT, dirty: false }) };
+const CTX = { repo: "OmarAlex24/klav", sparklePublicKey: () => KEY.public64, releaseAuthorityKeys: [releasePublicHex()], git: () => ({ commit: COMMIT, dirty: false }) };
 
 // Everything lives here; removed after the suite, also when it fails. target/
 // is ignored by git (and may be a link to another disk: it is never replaced).
@@ -165,10 +170,21 @@ function inputs({ chromiumKey = DEV_KEY, storeKey = null, chromiumVersion = "0.1
   writeFileSync(tarball, tarGz(linux, linuxTypes));
   const serverTarball = join(d, "klav-server-linux-x86_64.tar.gz");
   writeFileSync(serverTarball, tarGz(server, serverTypes));
+  const bridgeDist = join(d, "bridge-dist");
+  mkdirSync(bridgeDist);
+  const bridgeDefs = [
+    [ASSETS.forward_linux_x86_64, "klav-forward-linux-x86_64", ["klav-forward"]],
+    [ASSETS.forward_linux_aarch64, "klav-forward-linux-aarch64", ["klav-forward"]],
+    [ASSETS.bridge_linux_x86_64, "klav-bridge-linux-x86_64", ["klav-bridge", "klav-bridge.service"]],
+    [ASSETS.bridge_linux_aarch64, "klav-bridge-linux-aarch64", ["klav-bridge", "klav-bridge.service"]],
+  ];
+  for (const [asset, folder, files] of bridgeDefs) {
+    writeFileSync(join(bridgeDist, asset), tarGz(Object.fromEntries(files.map((f) => [`${folder}/${f}`, f.endsWith(".service") ? 0o644 : 0o755]))));
+  }
   // What addons.mozilla.org gives back: the same files plus its signature.
   const xpi = join(d, "klav-0.1.0-signed.xpi");
   writeFileSync(xpi, zip({ ...firefoxFiles, "META-INF/cose.sig": "sig", "META-INF/mozilla.rsa": "rsa", "META-INF/manifest.mf": "mf" }));
-  return { d, dmg, ext, tarball, serverTarball, xpi, firefoxFiles, firefoxZip: join(ext, "klav-0.1.0-firefox.zip"), out: join(d, "kit") };
+  return { d, dmg, ext, tarball, serverTarball, bridgeDist, xpi, firefoxFiles, firefoxZip: join(ext, "klav-0.1.0-firefox.zip"), out: join(d, "kit") };
 }
 
 /**
@@ -300,6 +316,22 @@ describe("assemble", () => {
     assert.throws(run(inputs({ firefoxId: "evil@example.com" }), "none"), /klav@klav\.dev/);
   });
 
+  test("copies the four forward and bridge tarballs from the bridge-dist artifact", () => {
+    const i = inputs();
+    assemble({ tag: TAG, chromium: "none", dmg: i.dmg, extension: i.ext, "bridge-dist": i.bridgeDist, out: i.out }, quiet, CTX);
+    for (const asset of [ASSETS.forward_linux_x86_64, ASSETS.forward_linux_aarch64, ASSETS.bridge_linux_x86_64, ASSETS.bridge_linux_aarch64]) {
+      assert.deepEqual(readFileSync(join(i.out, asset)), readFileSync(join(i.bridgeDist, asset)), asset);
+    }
+    const info = readFileSync(join(i.out, ASSETS.info), "utf8");
+    assert.match(info, /forward-linux: klav-forward-linux-x86_64\.tar\.gz, klav-forward-linux-aarch64\.tar\.gz/);
+    assert.match(info, /bridge-linux: klav-bridge-linux-x86_64\.tar\.gz, klav-bridge-linux-aarch64\.tar\.gz/);
+    rmSync(join(i.bridgeDist, ASSETS.bridge_linux_aarch64));
+    assert.throws(
+      () => assemble({ tag: TAG, chromium: "none", dmg: i.dmg, extension: i.ext, "bridge-dist": i.bridgeDist, out: join(i.d, "other-kit") }, quiet, CTX),
+      /no file at/,
+    );
+  });
+
   test("the Linux tarball needs every binary, executable, as a regular file", () => {
     const run = (i) => () => assemble({ tag: TAG, chromium: "none", dmg: i.dmg, extension: i.ext, linux: i.tarball, out: i.out }, quiet, CTX);
     assert.throws(run(inputs({ linux: { "klav-linux-x86_64/klav": 0o755 } })), /klav-linux-x86_64\/klavd/);
@@ -398,10 +430,17 @@ describe("seal", () => {
   test("writes SHA256SUMS once both signatures verify, and prints a tag on the recorded commit", () => {
     const i = ready();
     writeFileSync(join(i.out, ASSETS.appcast), appcast({ dmg: i.dmgBytes }));
+    const unsignedLines = [];
+    seal({ tag: TAG, out: i.out }, (l) => unsignedLines.push(l), CTX);
+    const unsignedText = unsignedLines.join("\n");
+    assert.match(unsignedText, /klav inject -r 'klav:\/\/Personal\/General\/klav-release-authority-active\/key' --fifo -o "\$d\/k\.pem" --ttl 2m &/);
+    assert.match(unsignedText, /--key-file "\$d\/k\.pem" --release-key /);
+    assert.doesNotMatch(unsignedText, /klav item get|--key-file -/);
+    signReleaseSums(i.out);
     const lines = [];
     const { files, commit } = seal({ tag: TAG, out: i.out }, (l) => lines.push(l), CTX);
     assert.equal(commit, COMMIT);
-    assert.deepEqual(files, ["Klav.dmg", "RELEASE.txt", "appcast.xml", "klav-extension-chromium.zip", "SHA256SUMS"]);
+    assert.deepEqual(files, ["Klav.dmg", "RELEASE.txt", "appcast.xml", "klav-extension-chromium.zip", "SHA256SUMS", "SHA256SUMS.sig"]);
     const sums = readFileSync(join(i.out, ASSETS.sums), "utf8").trim().split("\n");
     assert.equal(sums.length, 4);
     for (const line of sums) {
@@ -411,6 +450,18 @@ describe("seal", () => {
     const text = lines.join("\n");
     assert.match(text, /gh release create v0\.9\.0 --repo OmarAlex24\/klav --target 0123456789abcdef0123456789abcdef01234567 --draft --title 'Klav 0\.9\.0' --notes-file NOTES\.md/);
     assert.doesNotMatch(text, /<notes>/);
+  });
+
+  test("refuses a checksum signature for another key, tag or checksum file", () => {
+    const i = ready();
+    writeFileSync(join(i.out, ASSETS.appcast), appcast({ dmg: i.dmgBytes }));
+    seal({ tag: TAG, out: i.out }, quiet, CTX);
+    signReleaseSums(i.out, OTHER_KEY);
+    assert.throws(() => seal({ tag: TAG, out: i.out }, quiet, CTX), /SHA256SUMS\.sig does not verify/);
+    signReleaseSums(i.out, KEY, "v0.8.0");
+    assert.throws(() => seal({ tag: TAG, out: i.out }, quiet, CTX), /SHA256SUMS\.sig does not verify/);
+    signReleaseSums(i.out);
+    seal({ tag: TAG, out: i.out }, quiet, CTX);
   });
 
   test("lists both Linux tarballs in SHA256SUMS", () => {
@@ -535,6 +586,8 @@ describe("firefox", () => {
     assemble({ tag: TAG, chromium: "dev", dmg: i.dmg, extension: i.ext, out: i.out }, quiet, CTX);
     writeFileSync(join(i.out, ASSETS.appcast), appcast({ dmg: readFileSync(join(i.out, ASSETS.dmg)) }));
     seal({ tag: TAG, out: i.out }, quiet, CTX);
+    signReleaseSums(i.out);
+    seal({ tag: TAG, out: i.out }, quiet, CTX);
     return i;
   };
 
@@ -544,12 +597,22 @@ describe("firefox", () => {
     assert.throws(() => addFirefox({ tag: TAG, xpi: i.xpi, extension: i.ext, out: i.out }, quiet, CTX), /no sealed kit/);
     writeFileSync(join(i.out, ASSETS.appcast), appcast({ dmg: readFileSync(join(i.out, ASSETS.dmg)) }));
     seal({ tag: TAG, out: i.out }, quiet, CTX);
-    addFirefox({ tag: TAG, xpi: i.xpi, extension: i.ext, out: i.out }, quiet, CTX);
+    signReleaseSums(i.out);
+    seal({ tag: TAG, out: i.out }, quiet, CTX);
+    const firefoxLines = [];
+    addFirefox({ tag: TAG, xpi: i.xpi, extension: i.ext, out: i.out }, (l) => firefoxLines.push(l), CTX);
+    assert.equal(existsSync(join(i.out, ASSETS.sums_sig)), false, "the stale pre-Firefox signature must be removed");
+    const firefoxText = firefoxLines.join("\n");
+    assert.match(firefoxText, /klav inject -r 'klav:\/\/Personal\/General\/klav-release-authority-active\/key' --fifo -o "\$d\/k\.pem" --ttl 2m &/);
+    assert.match(firefoxText, /--key-file "\$d\/k\.pem" --release-key /);
+    assert.doesNotMatch(firefoxText, /klav item get|--key-file -/);
     assert.deepEqual(readFileSync(join(i.out, ASSETS.firefox)), readFileSync(i.xpi));
     assert.match(readFileSync(join(i.out, ASSETS.info), "utf8"), /firefox: klav-extension-firefox\.xpi \(signed/);
     const names = readFileSync(join(i.out, ASSETS.sums), "utf8").trim().split("\n").map((l) => l.split("  ")[1]);
     assert.deepEqual(names, ["Klav.dmg", "RELEASE.txt", "appcast.xml", "klav-extension-chromium.zip", "klav-extension-firefox.xpi"]);
-    // Again, with the same file: what it added is now part of the seal.
+    // Again, with the same file: what it added is now part of the seal,
+    // once its changed checksum file is signed again.
+    signReleaseSums(i.out);
     addFirefox({ tag: TAG, xpi: i.xpi, extension: i.ext, out: i.out }, quiet, CTX);
   });
 
@@ -707,6 +770,11 @@ describe("readers", () => {
       Buffer.from("not a zip"),
     ];
     for (const bytes of bad) assert.throws(() => readZip(bytes), KitError);
+  });
+
+  test("the release-checksums tuple is the exact bridge vector", () => {
+    const vector = JSON.parse(readFileSync(join(ROOT, "docs/vectores/bridge.json"), "utf8")).cases.find((c) => c.name === "release-checksums");
+    assert.equal(releaseChecksumsMessage(vector.release_tag, Buffer.from(vector.sha256sums, "utf8")).toString("hex"), vector.message);
   });
 
   test("the appcast as appcast.sh writes it, and its signature block as Sparkle reads it", () => {

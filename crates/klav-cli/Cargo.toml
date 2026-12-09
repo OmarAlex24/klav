@@ -28,8 +28,14 @@ klav-sdk.workspace = true
 # `klav` helper instead of a helper of its own, which would put the DMG
 # over ADR 0027 §5's 25 MB (ADR 0036, layer 11). No crate new to the lock.
 klav-proxy.workspace = true
+# The private bridge, run when this binary starts as `klav-bridge`
+# (argv[0]): the Mac app's bridge LaunchAgent, the same way as the proxy,
+# so the DMG carries no helper of its own for it (ADR 0058 §5.1, §10). No
+# crate new to the lock.
+klav-bridge.workspace = true
 clap = { version = "4.6", features = ["derive", "env"] }
 csv = "1.4"
+data-encoding = "2.11"
 nix = { version = "0.31", default-features = false, features = ["fs", "hostname", "signal", "term", "user"] }
 rpassword = "7.5"
 secrecy = "0.10"

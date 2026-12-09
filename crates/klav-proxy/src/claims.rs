@@ -61,6 +61,15 @@ pub struct Channel {
     /// Whether the server logged the claim (`sandbox.claimed`). Until it
     /// does, only this key may claim again.
     pub logged: bool,
+    /// What its forwarder said of its own idle limit in the claim
+    /// (`relay_idle_secs`, ADR 0058 §4): calls of this key wait for a
+    /// provider at most 30 s less ([`crate::proxy::relay_cap`]). Absent
+    /// for a forwarder from before, whose calls wait at most 200 s, and
+    /// so absent in a file a proxy from before wrote. A proxy from before
+    /// refuses a file that has it (its reader rejects unknown fields); a
+    /// hand-off never goes to an older image (runbook §6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_idle_secs: Option<u64>,
 }
 
 /// A `theft` end the proxy could not confirm the server logged: when it
@@ -183,6 +192,9 @@ pub enum ChannelError {
     BadRequest,
     /// A claim's body over [`crate::channel::MAX_CLAIM_BODY`].
     TooLarge,
+    /// The key is an attached private bridge's: it never claims a sandbox
+    /// (ADR 0058 §2.3).
+    BridgeKey,
 }
 
 /// A sandbox bound to a channel key, as a call over the channel sees it.
@@ -212,6 +224,11 @@ pub struct Bound {
     /// status answer, which an older forwarder reads.
     #[serde(skip)]
     pub attached: Vec<String>,
+    /// The idle limit its forwarder claimed with ([`Channel`]), which
+    /// bounds how long its calls wait for a provider (ADR 0058 §4). `None`
+    /// for a forwarder from before. Never in an answer.
+    #[serde(skip)]
+    pub relay_idle_secs: Option<u64>,
 }
 
 impl Bound {
@@ -224,6 +241,7 @@ impl Bound {
             hosts: Vec::new(),
             pg: Vec::new(),
             attached: Vec::new(),
+            relay_idle_secs: None,
         }
     }
 
@@ -259,11 +277,11 @@ pub async fn bound(state: &ProxyState, key: &[u8; 32]) -> Result<Bound, ChannelE
             .end_of(key)
             .map_or(ChannelError::Revoked, ChannelError::Ended)
     };
-    let Some(id) = store
+    let Some((id, relay_idle_secs)) = store
         .channels
         .iter()
         .find(|c| c.logged && c.channel_key_sha256.as_bytes() == key.as_slice())
-        .map(|c| c.sandbox_id)
+        .map(|c| (c.sandbox_id, c.relay_idle_secs))
     else {
         return Err(gone(&store));
     };
@@ -279,27 +297,36 @@ pub async fn bound(state: &ProxyState, key: &[u8; 32]) -> Result<Bound, ChannelE
     }
     let mut found = Bound::of(s);
     found.attached = store.requests.attached_to(id);
+    found.relay_idle_secs = relay_idle_secs;
     store.last_seen.insert(id, now);
     store.ever_bound.insert(*key);
     Ok(found)
 }
 
-/// Where a channel key stands, for the channel's connection limits.
+/// Where a channel key stands, for the channel's connection limits and
+/// its routes (ADR 0058 §2.3: a bridge's key never reaches a sandbox's
+/// route, nor a sandbox's the bridge's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyState {
     /// Bound to a live sandbox.
-    Live,
+    LiveSandbox,
+    /// A private bridge's attached connection's key.
+    LiveBridge,
     /// Bound to a sandbox since the proxy started, and that sandbox is no
     /// longer live (stopped, revoked, expired, ended).
     Ended,
-    /// Never bound since the proxy started.
-    Never,
+    /// Bound to nothing live, and never to a sandbox since the proxy
+    /// started.
+    Unbound,
 }
 
 /// Where `key` stands, without counting it as activity.
 pub async fn key_state(state: &ProxyState, key: &[u8; 32]) -> KeyState {
     if is_bound(state, key).await {
-        return KeyState::Live;
+        return KeyState::LiveSandbox;
+    }
+    if state.bridges().has_key(key) {
+        return KeyState::LiveBridge;
     }
     if state
         .sandboxes()
@@ -311,7 +338,7 @@ pub async fn key_state(state: &ProxyState, key: &[u8; 32]) -> KeyState {
     {
         KeyState::Ended
     } else {
-        KeyState::Never
+        KeyState::Unbound
     }
 }
 
@@ -350,12 +377,15 @@ enum Step {
 }
 
 /// Claims `sandbox` with `secret` for the channel key `key` (the SHA-256
-/// of its SPKI, as the TLS handshake proved it).
+/// of its SPKI, as the TLS handshake proved it). `relay_idle_secs` is what
+/// the forwarder said of its own idle limit (ADR 0058 §4), kept with the
+/// key; a claim again by the same key says it again.
 pub async fn claim(
     state: &ProxyState,
     sandbox: SandboxId,
     secret: &SandboxSecret,
     key: [u8; 32],
+    relay_idle_secs: Option<u64>,
 ) -> Result<Bound, ChannelError> {
     let sandboxes = state.sandboxes();
     let step = {
@@ -381,6 +411,12 @@ pub async fn claim(
         let claimed = s.claimed_at.is_some();
         if store.claiming.contains(&sandbox) {
             return Err(ChannelError::Busy);
+        }
+        // A bridge's key never becomes a sandbox's: decided under the
+        // store's lock, which an attach holds while it takes a key too
+        // (`bridge::attach`), so the two never both win the same key.
+        if state.bridges().has_key(&key) {
+            return Err(ChannelError::BridgeKey);
         }
         let record = store.channels.iter().find(|c| c.sandbox_id == sandbox);
         // One channel key, one sandbox (ADR 0036 §5: `klav-forward up`
@@ -414,6 +450,7 @@ pub async fn claim(
                     sandbox_id: sandbox,
                     channel_key_sha256: Blob::new(key.to_vec()),
                     logged: false,
+                    relay_idle_secs,
                 });
                 if let Err(e) = sandboxes.save_channels(&store) {
                     tracing::error!(error = %e, "could not save the sandbox channels");
@@ -423,6 +460,23 @@ pub async fn claim(
                 Step::Log { fresh: true }
             }
         };
+        // The same key claiming again (a retry, or its forwarder started
+        // again): what it says of its idle limit now is what holds. Saved
+        // here only for a claim already done; a claim to log is saved with
+        // its outcome.
+        if matches!(step, Step::Done(_) | Step::Log { fresh: false })
+            && let Some(c) = store
+                .channels
+                .iter_mut()
+                .find(|c| c.sandbox_id == sandbox && c.relay_idle_secs != relay_idle_secs)
+        {
+            c.relay_idle_secs = relay_idle_secs;
+            if matches!(step, Step::Done(_))
+                && let Err(e) = sandboxes.save_channels(&store)
+            {
+                tracing::error!(error = %e, "could not save the sandbox channels");
+            }
+        }
         if matches!(step, Step::Log { .. }) {
             store.claiming.push(sandbox);
         }

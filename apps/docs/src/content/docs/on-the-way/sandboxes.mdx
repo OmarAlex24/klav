@@ -137,6 +137,36 @@ Each commit appears twice, once for each of its two images (`join`, which the en
 
 Opening it beyond invited beta accounts, the price of that tier, and running both of its zones at once. Today one zone serves and the other is on standby.
 
+## Long answers and streams
+
+A model can think for minutes before its first word, and pause in the middle of a stream. Through the proxy, yours or Klav Cloud's:
+
+- **A stream stays open up to 60 minutes,** and is cut after 5 minutes in which the provider sends nothing.
+- **Silence keeps the connection alive.** When your tool has received nothing for 30 seconds, because the provider is quiet or a line is still arriving, the proxy sends an empty comment line, only between two events, never inside one. Clients of server-sent events ignore it, and every hop on the way sees traffic. It doesn't stretch the 5 minutes: only the provider's own bytes count for those.
+- **More calls at once:** 12 per sandbox, so parallel subagents don't queue behind each other.
+- **Klav Cloud Sentinel holds up to 24 streams per account.** When all 24 are open, a call that asks for a stream (`Accept: text/event-stream`), or goes to a profile that waits more than 120 seconds for its provider, such as a model's, gets `429 klav_rate_limited` before Klav Cloud calls the provider, so it costs nothing. A stream that a short-timeout profile returns without being asked is checked when its headers arrive: it gets the same `429`, but the provider was already called. Either way, no open stream is closed to make room.
+
+Update `klav-forward` in your sandbox templates. An older one still works, but through it the proxy never waits more than 200 seconds for a provider's answer, so it answers before that forwarder would cut the silent connection.
+
+## Private bridges
+
+A private bridge lets your sandboxes reach a service on your own network, such as a local model, a Postgres or an internal API, without opening a port: `klav-bridge` runs next to the service and dials out to your credential proxy.
+
+On a Mac, the Klav app does it for you. In Sentinel › Setup, turn on **Share local services with my sandboxes**: Klav makes this Mac's bridge, pairs it with Touch ID and runs it in the background. Then add a service: **Ollama**, a **Local LLM** that speaks the OpenAI or Anthropic API, **Local Postgres** or **Custom**. Adding one asks for Touch ID twice, or for your master password on a Mac without Touch ID: first for this Mac's list of services, naming every service it changes and its address, then for your proxy's grant. A service that needs a credential, such as Local Postgres, asks only once when your proxy's grant already lists it or holds no profile yet; in the second case the sheet shows the `klav proxy grant --bridge` command that shares its first credential. Turning a service back on asks once; turning it off or removing it asks nothing. Your first service changes the proxy's grant to a format older Klav apps can't read, so the sheet asks you to confirm that every device and proxy is updated before anything is signed. Sandboxes call a model at `http://127.0.0.1:8790/ollama/…`, with no credential anywhere. The first time the bridge starts, macOS may ask whether `klav` may use its key in your keychain: choose Always Allow.
+
+On a Mac, the bridge runs as you, and its key sits in your login keychain. Touch ID or your password confirms every service it may reach, and catches accidental edits to its list. Another program running as you could still swap the keychain item, put back an older signed list or read the bridge's key. To keep a bridge out of your user's reach, run `klav-bridge` as a `systemd` service on Linux, where root owns its list of services and the bridge's user can only read it.
+
+On a Linux machine, install the verified binary first: download `/download/forward-linux-amd64` or `/download/forward-linux-arm64` for a sandbox image, or `/download/bridge-linux-amd64` or `/download/bridge-linux-arm64` for a private bridge host, together with `/download/checksums` and `/download/checksums.sig`. Then verify the exact release with `scripts/release/verify-download.sh` (or `klav release verify-download` where Klav is already installed) before unpacking it. The bridge tarball also carries `klav-bridge.service` for systemd.
+
+On a Linux machine, from your device in the CLI:
+
+1. On the bridge's host, `klav-bridge init --name home-lan --json > bridge.json` shows 6 words.
+2. On your device, `klav bridge pair --from bridge.json --target qwen4` checks those words with you, asks for Touch ID and prints a `kbr1_…` descriptor. It holds no secret: your account, the proxy's ID, pin and address, and the bridge's ID.
+3. On the bridge's host, `klav-bridge pair --descriptor kbr1_…`, then `sudo klav-bridge expose qwen4 http://192.168.1.211:8012` and `klav-bridge serve`.
+4. Share a profile through it: `klav proxy grant --auth-none --bridge home-lan/qwen4 --method POST --path-prefix /v1 --request-timeout 300` for a service that needs no credential, or `klav proxy grant ITEM --bridge home-lan/api --bridge-tls verify …` to inject one. A credential only ever travels inside TLS your proxy terminates, so the bridge's host never sees it.
+
+`klav bridge ls` shows each bridge, what it serves and whether it is active, paused or revoked, and so do Sentinel › Setup on the Mac and Agents on the iPhone. Pausing and revoking a bridge, from any of them, take effect without Touch ID or Face ID, and the proxy cuts the bridge within 35 seconds; a credential that went through it keeps its key, since the bridge never saw it. The first bridge turns your account's private bridges on: every device and `klav-proxy` need a Klav that knows them.
+
 ## WebSocket tunnels
 
 Some tools open a WebSocket tunnel to the provider, such as `northflank forward` to reach a database. Klav sends those through the sandbox's `HTTPS_PROXY`, so the proxy adds the token to the tunnel's handshake and the sandbox still holds none.

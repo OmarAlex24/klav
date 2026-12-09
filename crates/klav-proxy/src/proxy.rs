@@ -16,7 +16,9 @@
 //! 2026-11-19, the MCP gate): the request timeout covers only its headers,
 //! it may stay open [`STREAM_MAX`] at most and [`STREAM_IDLE`] without a
 //! piece, its redactor emits through each line end, and it is cut when its
-//! sandbox ends or the person pauses the agents.
+//! sandbox ends or the person pauses the agents. While its provider is
+//! silent, a comment goes out between two events every [`SSE_KEEPALIVE`]
+//! (ADR 0058 §4, [`crate::sse_keepalive`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -36,26 +38,60 @@ use tokio::sync::RwLock;
 
 use crate::errors::{Blocked, NotAllowed, ProxyError};
 use crate::net::RefusedAddress;
-use crate::profiles::{self, Profile, Profiles};
+use crate::profiles::{self, Profile, ProfileResource, Profiles};
 use crate::rate::RateLimits;
 
-/// Largest request body the proxy forwards (it is read whole first).
-pub const DEFAULT_MAX_BODY: usize = 10 * 1024 * 1024;
+/// Largest request body the proxy forwards (it is read whole first): large
+/// prompts with images (ADR 0058 §4).
+pub const DEFAULT_MAX_BODY: usize = 32 * 1024 * 1024;
+/// Bytes of request bodies a self-hosted proxy holds in memory at once,
+/// over all its calls (ADR 0058 §4): [`MAX_IN_FLIGHT`] bodies of
+/// [`DEFAULT_MAX_BODY`] would be 1 GiB. Never less than `--max-body`, so
+/// one body of that size always fits an idle proxy
+/// ([`ProxyState::with_max_body`]). Each piece of a body takes its bytes
+/// as it arrives and gives them back once the body is sent or its call
+/// ends ([`CountedBody`]); a body that does not fit gets `503
+/// klav_proxy_backlog`. Klav Cloud's proxy has
+/// the account's own budget instead ([`ProxyState::with_account_budget`]).
+pub const DEFAULT_BODY_BUFFER_BUDGET: usize = 128 * 1024 * 1024;
 /// Longest a call to the provider may take, answer included. For a stream
-/// (`text/event-stream`), only until its headers: then [`STREAM_MAX`].
+/// (`text/event-stream`), only until its headers: then [`STREAM_MAX`]. A
+/// profile may sign its own (`request_timeout_secs`, up to 600 s, ADR 0058
+/// §4); a sandbox's call waits less when its forwarder would cut the
+/// connection first ([`relay_cap`]).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest a stream (`text/event-stream`) may stay open, counted from when
-/// its redactor took the value (ADR 0036 §7, note of 2026-11-19). It never
-/// outlives its sandbox either.
-pub const STREAM_MAX: Duration = Duration::from_secs(15 * 60);
+/// its redactor took the value (ADR 0036 §7, note of 2026-11-19): as long
+/// as Klav Cloud's quota for a stream (ADR 0058 §4). It never outlives its
+/// sandbox either.
+pub const STREAM_MAX: Duration = Duration::from_secs(60 * 60);
 /// Longest a stream waits for the provider's next piece, and for the
-/// caller to take the previous one: [`BODY_IDLE`] for a stream.
-pub const STREAM_IDLE: Duration = Duration::from_secs(2 * 60);
+/// caller to take the previous one: [`BODY_IDLE`] for a stream. Only the
+/// provider's bytes count: a keepalive ([`SSE_KEEPALIVE`]) never does. A
+/// profile that signs a longer `request_timeout_secs` waits that long, up
+/// to [`MAX_STREAM_IDLE`] (a model may think for minutes mid-stream).
+pub const STREAM_IDLE: Duration = Duration::from_secs(5 * 60);
+/// The longest [`STREAM_IDLE`] a profile's `request_timeout_secs` may give
+/// its streams.
+pub const MAX_STREAM_IDLE: Duration = Duration::from_secs(10 * 60);
+/// How long a stream's caller may get nothing (its provider silent, or a
+/// line still held by the redactor) before a keepalive comment (`: \n\n`)
+/// goes out, and between two of them: only between two events
+/// ([`crate::sse_keepalive`], ADR 0058 §4).
+pub const SSE_KEEPALIVE: Duration = Duration::from_secs(30);
+/// Longest a call from a forwarder from before ADR 0058 (its claim says
+/// no `relay_idle_secs`) waits for its provider: that forwarder cuts a
+/// connection silent for 240 s, so the proxy answers first.
+pub const LEGACY_FORWARDER_TIMEOUT: Duration = Duration::from_secs(200);
+/// How much sooner than the idle limit its forwarder claimed with a
+/// sandbox's call stops waiting for its provider ([`relay_cap`]).
+pub const RELAY_HEADROOM: Duration = Duration::from_secs(30);
 /// Requests handled at once. Each may hold a request body of up to
-/// `--max-body` in memory, and a redactor with the value until its answer
-/// ends (the request timeout, or [`STREAM_MAX`] for a stream); one over
-/// the limit gets `429 klav_rate_limited`.
-pub const MAX_IN_FLIGHT: usize = 16;
+/// `--max-body` in memory (all of them together at most
+/// [`DEFAULT_BODY_BUFFER_BUDGET`]), and a redactor with the value until its
+/// answer ends (the request timeout, or [`STREAM_MAX`] for a stream); one
+/// over the limit gets `429 klav_rate_limited`.
+pub const MAX_IN_FLIGHT: usize = 32;
 /// Connections open at once on the local listener; one more waits until
 /// another closes.
 pub const MAX_CONNECTIONS: usize = 64;
@@ -67,8 +103,9 @@ pub const BODY_IDLE: Duration = Duration::from_secs(60);
 /// Calls a minute from one sandbox, over all its profiles (ADR 0036 §8).
 pub const SANDBOX_RATE_PER_MINUTE: u32 = 60;
 /// Of the [`MAX_IN_FLIGHT`] requests, how many one sandbox may hold at
-/// once: a sandbox never takes every slot.
-pub const SANDBOX_IN_FLIGHT: usize = 4;
+/// once: a sandbox never takes every slot, and its parallel subagents each
+/// get one (ADR 0058 §4).
+pub const SANDBOX_IN_FLIGHT: usize = 12;
 /// Longest the proxy waits for the caller's next piece of a request body.
 /// The whole body also has to arrive within the request timeout.
 pub const REQUEST_BODY_IDLE: Duration = Duration::from_secs(10);
@@ -163,15 +200,23 @@ pub struct ProxyState {
     profiles: std::sync::RwLock<Profiles>,
     client: reqwest::Client,
     limits: RateLimits,
-    seen: Mutex<HashMap<ItemId, Seen>>,
+    /// What it remembers of each profile's resource between calls (ADR
+    /// 0058 §3.3, audit B2): only items have versions and tags.
+    seen: Mutex<HashMap<ProfileResource, Seen>>,
     /// Approvals asked for and not yet used, by request (query included),
     /// with when they expire: a retry of the same request checks it instead
     /// of asking the person again.
     pending: Mutex<HashMap<String, (ApprovalId, i64)>>,
     max_body: usize,
     request_timeout: Duration,
-    /// [`STREAM_MAX`] and [`STREAM_IDLE`] (tests shorten them).
+    /// [`STREAM_MAX`] and [`STREAM_IDLE`] (tests shorten them; Klav Cloud's
+    /// proxy has its quota's `sse_max`).
     stream_limits: std::sync::RwLock<(Duration, Duration)>,
+    /// [`SSE_KEEPALIVE`], in ms (tests shorten it).
+    sse_keepalive_ms: std::sync::atomic::AtomicU64,
+    /// Tests: another [`LEGACY_FORWARDER_TIMEOUT`].
+    #[cfg(test)]
+    legacy_forwarder_timeout: Mutex<Option<Duration>>,
     /// The calls in flight, to cut when their sandbox ends or the person
     /// pauses the agents.
     cuts: Arc<crate::cuts::Cuts>,
@@ -182,6 +227,10 @@ pub struct ProxyState {
     /// loopback listener is refused; the issuer API and the channel stay.
     no_local_calls: bool,
     in_flight: Arc<tokio::sync::Semaphore>,
+    /// The bytes of request bodies held at once
+    /// ([`DEFAULT_BODY_BUFFER_BUDGET`], or the account's on Klav Cloud's
+    /// proxy): each piece of a body takes its bytes as it arrives.
+    body_buffer: Arc<tokio::sync::Semaphore>,
     /// Each sandbox's own share of `in_flight` ([`SANDBOX_IN_FLIGHT`]).
     sandbox_in_flight: Mutex<HashMap<klav_core::ids::SandboxId, Arc<tokio::sync::Semaphore>>>,
     /// [`REQUEST_BODY_IDLE`], in ms (tests shorten it).
@@ -278,6 +327,8 @@ pub struct ProxyState {
     /// uses 443.
     #[cfg(test)]
     tunnel_port: Mutex<Option<u16>>,
+    /// The private bridges attached to its channel (ADR 0058 §2.3).
+    bridges: crate::bridge::Bridges,
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -285,15 +336,16 @@ pub struct ProxyState {
 /// - **calls to providers at once:** [`ProxyState`]'s `in_flight` is sized
 ///   to it, and a call over it waits its turn for `queue_wait`, then gets
 ///   `503 klav_proxy_backlog`;
-/// - **bytes of request bodies held at once:** each piece of a body takes
-///   its bytes from `buffer` as it arrives, and a body that does not fit
-///   gets `503 klav_proxy_backlog`.
+/// - **bytes of request bodies held at once:** [`ProxyState`]'s
+///   `body_buffer` is sized to it: each piece of a body takes its bytes as
+///   it arrives, and a body that does not fit gets `503
+///   klav_proxy_backlog`.
 ///
 /// Both are taken only once the call is known to come from a sandbox bound
-/// to its key, and are given back when the call's answer ends, or when the
-/// caller goes away first.
+/// to its key. A call's slot is given back when its answer ends, or when
+/// the caller goes away first; its body's bytes once the body is sent (or
+/// the call ends first, [`CountedBody`]).
 struct AccountBudget {
-    buffer: Arc<tokio::sync::Semaphore>,
     queue_wait: Duration,
 }
 
@@ -302,7 +354,7 @@ struct AccountBudget {
 pub(crate) enum BodyError {
     /// Over the body limit, whether it said its length or not.
     TooLarge,
-    /// The account's budget for bodies held at once is full.
+    /// The budget for bodies held at once is full.
     Budget,
     /// It stalled, broke, or took longer than the request may.
     Broken,
@@ -324,10 +376,16 @@ impl ProxyState {
             max_body: DEFAULT_MAX_BODY,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             stream_limits: std::sync::RwLock::new((STREAM_MAX, STREAM_IDLE)),
+            sse_keepalive_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(SSE_KEEPALIVE.as_millis()).unwrap_or(u64::MAX),
+            ),
+            #[cfg(test)]
+            legacy_forwarder_timeout: Mutex::new(None),
             cuts: Arc::new(crate::cuts::Cuts::default()),
             local_port,
             no_local_calls: false,
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
+            body_buffer: Arc::new(tokio::sync::Semaphore::new(DEFAULT_BODY_BUFFER_BUDGET)),
             sandbox_in_flight: Mutex::new(HashMap::new()),
             #[cfg(test)]
             access_gate: Mutex::new(None),
@@ -365,7 +423,51 @@ impl ProxyState {
             tunnel_bytes: None,
             #[cfg(test)]
             tunnel_port: Mutex::new(None),
+            bridges: crate::bridge::Bridges::default(),
         }
+    }
+
+    /// The private bridges attached to its channel.
+    pub(crate) fn bridges(&self) -> &crate::bridge::Bridges {
+        &self.bridges
+    }
+
+    /// Klav Cloud's quota (ADR 0058 §4): at most `cap` distinct private
+    /// bridges of the account attached at once; a reconnect of one of them
+    /// always fits.
+    pub fn with_bridge_cap(self, cap: usize) -> Self {
+        self.bridges.set_cap(cap);
+        self
+    }
+
+    /// Counts every byte through a private bridge's streams with `count`:
+    /// Klav Cloud's egress of the day (ADR 0058 §4).
+    pub fn with_bridge_bytes(self, count: Arc<dyn Fn(usize) + Send + Sync>) -> Self {
+        self.bridges.set_bytes(count);
+        self
+    }
+
+    /// The private bridge `agent` as the proxy's current grant lists it.
+    pub(crate) async fn bridge_grant(
+        &self,
+        agent: klav_core::ids::AgentId,
+    ) -> Option<klav_proto::agent::BridgeGrant> {
+        self.session
+            .read()
+            .await
+            .grant()
+            .payload
+            .bridges
+            .iter()
+            .find(|b| b.agent_id == agent)
+            .cloned()
+    }
+
+    /// The proxy's account and agent IDs.
+    pub(crate) async fn ids(&self) -> Option<(klav_core::ids::AccountId, klav_core::ids::AgentId)> {
+        let session = self.session.read().await;
+        let payload = &session.grant().payload;
+        Some((payload.account_id, payload.agent_id))
     }
 
     /// Opens WebSocket tunnels through `client` (HTTP/1.1 only:
@@ -381,6 +483,12 @@ impl ProxyState {
         self.tunnel_client
             .as_ref()
             .filter(|_| self.proxy_tunnels.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Whether the account's `proxy_tunnels` switch was on at the last
+    /// refresh (ADR 0052 §10).
+    pub(crate) fn proxy_tunnels_on(&self) -> bool {
+        self.proxy_tunnels.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Sets what the last refresh said of the `proxy_tunnels` switch
@@ -503,7 +611,7 @@ impl ProxyState {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&item)
+            .get(&ProfileResource::Item(item))
             .map(|s| (s.version, s.tags.clone()))
             .unwrap_or_default()
     }
@@ -513,7 +621,7 @@ impl ProxyState {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(item, Seen { version, tags });
+            .insert(ProfileResource::Item(item), Seen { version, tags });
     }
 
     /// The tags of `item` as last delivered (empty before the first call).
@@ -521,7 +629,7 @@ impl ProxyState {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&item)
+            .get(&ProfileResource::Item(item))
             .map(|s| s.tags.clone())
             .unwrap_or_default()
     }
@@ -571,8 +679,10 @@ impl ProxyState {
             .store(paused, std::sync::atomic::Ordering::SeqCst);
         // Every call in flight, a stream above all, ends with the pause
         // (ADR 0036 §7, note of 2026-11-19): a new one is refused anyway.
+        // So does every private bridge (ADR 0058 §2.3).
         if paused {
             self.cuts.cut_all_paused();
+            self.bridges.end_all(self, crate::bridge::Gone::Paused);
         }
     }
 
@@ -590,6 +700,17 @@ impl ProxyState {
         self.cuts.register(sandbox)
     }
 
+    /// [`Self::register_cut`] for a call through a private bridge's target
+    /// (`None`: one through none): cut with the bridge, or with the target
+    /// when the grant stops listing it, too.
+    pub(crate) fn register_cut_on(
+        &self,
+        sandbox: Option<klav_core::ids::SandboxId>,
+        bridge: Option<crate::cuts::BridgeTarget>,
+    ) -> crate::cuts::CutHandle {
+        self.cuts.register_on(sandbox, bridge)
+    }
+
     /// Shortens [`STREAM_MAX`] and [`STREAM_IDLE`] (tests).
     #[cfg(test)]
     pub(crate) fn set_stream_limits(&self, max: Duration, idle: Duration) {
@@ -599,11 +720,115 @@ impl ProxyState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = (max, idle);
     }
 
-    fn stream_limits(&self) -> (Duration, Duration) {
+    /// Lets a stream stay open `max` at most instead of [`STREAM_MAX`]:
+    /// Klav Cloud's proxy gives its streams as long as its quota does
+    /// (`sse_max`, ADR 0058 §4), never less.
+    pub fn with_stream_max(self, max: Duration) -> Self {
+        {
+            let mut limits = self
+                .stream_limits
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            limits.0 = max;
+        }
+        self
+    }
+
+    pub(crate) fn stream_limits(&self) -> (Duration, Duration) {
         *self
             .stream_limits
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How long a stream's provider may be silent before a keepalive.
+    fn sse_keepalive(&self) -> Duration {
+        Duration::from_millis(
+            self.sse_keepalive_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Another [`SSE_KEEPALIVE`] (tests).
+    #[cfg(test)]
+    pub(crate) fn set_sse_keepalive(&self, every: Duration) {
+        self.sse_keepalive_ms.store(
+            u64::try_from(every.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Gives the profile `name` the `request_timeout_secs` a newer grant
+    /// would sign (tests).
+    #[cfg(test)]
+    pub(crate) fn set_profile_request_timeout(&self, name: &str, timeout: Option<Duration>) {
+        if let Some(p) = self
+            .profiles
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(name)
+        {
+            p.request_timeout = timeout;
+        }
+    }
+
+    /// Another [`LEGACY_FORWARDER_TIMEOUT`] (tests).
+    #[cfg(test)]
+    pub(crate) fn set_legacy_forwarder_timeout(&self, timeout: Duration) {
+        *self
+            .legacy_forwarder_timeout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(timeout);
+    }
+
+    /// How long `caller`'s call through `profile` waits for the provider's
+    /// answer headers (and for a whole answer that is not a stream): the
+    /// profile's signed `request_timeout_secs`, or the proxy's own; for a
+    /// sandbox, never longer than its forwarder keeps a silent connection
+    /// ([`relay_cap`], ADR 0058 §4).
+    pub(crate) fn request_timeout_for(&self, profile: &Profile, caller: &Caller) -> Duration {
+        let wanted = profile.request_timeout.unwrap_or(self.request_timeout);
+        match caller {
+            Caller::Local => wanted,
+            Caller::Sandbox { bound, .. } => {
+                #[cfg(test)]
+                if bound.relay_idle_secs.is_none()
+                    && let Some(legacy) = *self
+                        .legacy_forwarder_timeout
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                {
+                    return wanted.min(legacy);
+                }
+                wanted.min(relay_cap(bound.relay_idle_secs))
+            }
+        }
+    }
+
+    /// Whether a call to the profile `name` (mode (a) names it in the
+    /// path, mode (b) by the connection's `CONNECT`) goes to a profile
+    /// signed to wait longer than [`DEFAULT_REQUEST_TIMEOUT`] for its
+    /// provider (an LLM's or a bridge's, ADR 0058 §4): its answer is most
+    /// likely a long stream.
+    #[cfg_attr(not(feature = "enclave"), allow(dead_code))]
+    pub(crate) fn waits_long(&self, name: &str) -> bool {
+        self.profiles
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .and_then(|p| p.request_timeout)
+            .is_some_and(|t| t > DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    /// How long a stream of `profile` waits for its provider's next piece:
+    /// [`STREAM_IDLE`], or the profile's signed `request_timeout_secs` when
+    /// that is longer, up to [`MAX_STREAM_IDLE`] (ADR 0058 §4).
+    pub(crate) fn stream_idle_for(&self, profile: &Profile) -> Duration {
+        let idle = self.stream_limits().1;
+        match profile.request_timeout {
+            Some(signed) if signed > STREAM_IDLE => idle.max(signed.min(MAX_STREAM_IDLE)),
+            _ => idle,
+        }
     }
 
     /// Cuts the calls in flight that a refusal of the server says are over:
@@ -613,6 +838,50 @@ impl ProxyState {
         let Some(sandbox) = sandbox else {
             return;
         };
+        self.cut_sandboxes_for(sandbox, e).await;
+    }
+
+    /// [`Self::cut_for`], and the private bridge the call went through when
+    /// the server says it is revoked or paused (ADR 0058 §2.3): it is
+    /// closed at once, every call through it cut, without waiting for the
+    /// next refresh.
+    ///
+    /// The server's `agents_paused` does not say whose pause it is: the
+    /// bridge's, this proxy's, or the sandbox's issuer's. A refresh asks
+    /// (the grant's refusal for the proxy, `paused_bridges` for the bridge)
+    /// and closes the bridge only when it, or the proxy, is the one paused;
+    /// otherwise it is the issuer's, and only its sandboxes' calls are cut,
+    /// as for a public profile. The bridge stays for every other caller.
+    pub(crate) async fn cut_for_call(
+        &self,
+        sandbox: Option<klav_core::ids::SandboxId>,
+        bridge: Option<klav_core::ids::AgentId>,
+        e: &ProxyError,
+    ) {
+        if let Some(bridge) = bridge {
+            match e {
+                ProxyError::BridgeRevoked => {
+                    self.bridges.end(self, bridge, crate::bridge::Gone::Revoked);
+                    return;
+                }
+                ProxyError::AgentsPaused => {
+                    if let Err(err) = self.refresh().await {
+                        tracing::warn!(
+                            kind = redacted_kind(&err),
+                            "could not ask the server whose pause refused a private bridge's call"
+                        );
+                    }
+                    if self.paused() || self.bridges.held(bridge) {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.cut_for(sandbox, e).await;
+    }
+
+    async fn cut_sandboxes_for(&self, sandbox: klav_core::ids::SandboxId, e: &ProxyError) {
         match e {
             ProxyError::SandboxRevoked => self.cuts.cut_sandboxes(&[sandbox]),
             ProxyError::AgentsPaused => {
@@ -931,42 +1200,61 @@ impl ProxyState {
         queue_wait: Duration,
     ) -> Self {
         self.in_flight = Arc::new(tokio::sync::Semaphore::new(calls.max(1)));
-        self.account_budget = Some(AccountBudget {
-            buffer: Arc::new(tokio::sync::Semaphore::new(
-                buffer_bytes.min(tokio::sync::Semaphore::MAX_PERMITS),
-            )),
-            queue_wait,
-        });
+        self.body_buffer = Arc::new(tokio::sync::Semaphore::new(
+            buffer_bytes.min(tokio::sync::Semaphore::MAX_PERMITS),
+        ));
+        self.account_budget = Some(AccountBudget { queue_wait });
         self
     }
 
-    /// The account's budget for request bodies, when there is one.
-    pub(crate) fn body_budget(&self) -> Option<&Arc<tokio::sync::Semaphore>> {
-        self.account_budget.as_ref().map(|b| &b.buffer)
+    /// Holds at most `bytes` of request bodies at once instead of
+    /// [`DEFAULT_BODY_BUFFER_BUDGET`] (tests).
+    #[cfg(test)]
+    pub(crate) fn with_body_buffer_budget(mut self, bytes: usize) -> Self {
+        self.body_buffer = Arc::new(tokio::sync::Semaphore::new(bytes));
+        self
     }
 
-    /// Bytes of the account's body budget not held now (tests).
-    #[cfg(all(test, feature = "enclave-testkit"))]
+    /// The budget for request bodies held at once.
+    pub(crate) fn body_budget(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.body_buffer
+    }
+
+    /// Bytes of the body budget not held now (tests).
+    #[cfg(test)]
     pub(crate) fn free_buffer(&self) -> usize {
-        self.body_budget().map_or(0, |b| b.available_permits())
+        self.body_buffer.available_permits()
     }
 
     /// What a body that was not read whole gets: Klav Cloud's proxy says
-    /// which limit; a self-hosted one answers as it always did.
+    /// which limit; a self-hosted one answers as it always did, and says
+    /// when its own budget for bodies is full.
     pub(crate) fn body_refusal(&self, e: BodyError) -> ProxyError {
-        match (e, self.account_budget.is_some()) {
+        let hosted = self.account_budget.is_some();
+        match (e, hosted) {
             (BodyError::TooLarge, true) => ProxyError::BodyTooLarge,
-            (BodyError::Budget, _) => ProxyError::Backlog {
+            (BodyError::Budget, true) => ProxyError::Backlog {
                 retry_after: 1,
                 why: crate::errors::Backlog::Memory,
+            },
+            (BodyError::Budget, false) => ProxyError::Backlog {
+                retry_after: 1,
+                why: crate::errors::Backlog::ProxyMemory,
             },
             _ => ProxyError::NotAllowed(NotAllowed::Malformed),
         }
     }
 
-    /// Sets the request body limit.
+    /// Sets the request body limit. A self-hosted proxy's body budget
+    /// ([`DEFAULT_BODY_BUFFER_BUDGET`]) grows to it when it is larger, so a
+    /// body of `--max-body` always fits an idle proxy; Klav Cloud's keeps
+    /// the account's ([`ProxyState::with_account_budget`]).
     pub fn with_max_body(mut self, max_body: usize) -> Self {
         self.max_body = max_body;
+        let wanted = max_body.min(tokio::sync::Semaphore::MAX_PERMITS);
+        if self.account_budget.is_none() && self.body_buffer.available_permits() < wanted {
+            self.body_buffer = Arc::new(tokio::sync::Semaphore::new(wanted));
+        }
         self
     }
 
@@ -1081,7 +1369,8 @@ impl ProxyState {
         Ok(Slots {
             _all: all,
             _own: own,
-            _buffer: None,
+            buffer: None,
+            sending: None,
         })
     }
 
@@ -1175,11 +1464,16 @@ impl ProxyState {
         method: &str,
         path: &str,
     ) -> NotAllowed {
+        // A credential-less profile's rules name its bridge target, never
+        // an item: the server's wide reason stays.
+        let Some(item) = profile.item() else {
+            return NotAllowed::ServerDenied;
+        };
         let session = self.session.read().await;
         let now = u64::try_from(klav_core_now_ms() / 1000).unwrap_or(0);
         outside_rules(
             &session.grant().payload.policy,
-            profile.item,
+            item,
             host,
             method,
             path,
@@ -1229,33 +1523,39 @@ impl ProxyState {
             .profiles
             .iter()
             .any(|p| p.pg.is_some());
-        let (gone, gateway, tunnels_on, pg_on, requests_on) = if !issuers && !mcp && !tunnels && !pg
-        {
-            (Vec::new(), false, false, false, false)
-        } else {
-            let res = session
-                .agent()
-                .send(reqwest::Method::GET, "/v1/agent/me", None)
-                .await?;
-            let me: klav_proto::agent::AgentMe = klav_client::api::json(res).await?;
-            if me.id != session.agent().id() {
-                return Err(ClientError::Security(
-                    "the server answered for another agent".into(),
-                ));
-            }
-            // What the next proposal or statement is sealed in follows the
-            // account's devices (ADR 0057 layer 08); the account's v2
-            // identity is verified with the pinned account key at sealing.
-            session.agent().note_formats(me.formats.as_ref());
-            (
-                if issuers { me.gone_issuers } else { Vec::new() },
-                me.mcp_gateway == Some(true),
-                me.proxy_tunnels == Some(true),
-                me.pg_guard == Some(true),
-                // Only sandboxes ask, and only a proxy with issuers has any.
-                issuers && me.sandbox_secret_requests == Some(true),
-            )
-        };
+        // Its private bridges (ADR 0058 §2.1): which are gone or paused.
+        let bridges = !session.grant().payload.bridges.is_empty();
+        let mut bridge_states = (Vec::new(), Vec::new());
+        let (gone, gateway, tunnels_on, pg_on, requests_on) =
+            if !issuers && !mcp && !tunnels && !pg && !bridges {
+                (Vec::new(), false, false, false, false)
+            } else {
+                let res = session
+                    .agent()
+                    .send(reqwest::Method::GET, "/v1/agent/me", None)
+                    .await?;
+                let me: klav_proto::agent::AgentMe = klav_client::api::json(res).await?;
+                if me.id != session.agent().id() {
+                    return Err(ClientError::Security(
+                        "the server answered for another agent".into(),
+                    ));
+                }
+                // What the next proposal or statement is sealed in follows the
+                // account's devices (ADR 0057 layer 08); the account's v2
+                // identity is verified with the pinned account key at sealing.
+                session.agent().note_formats(me.formats.as_ref());
+                if bridges {
+                    bridge_states = (me.gone_bridges.clone(), me.paused_bridges.clone());
+                }
+                (
+                    if issuers { me.gone_issuers } else { Vec::new() },
+                    me.mcp_gateway == Some(true),
+                    me.proxy_tunnels == Some(true),
+                    me.pg_guard == Some(true),
+                    // Only sandboxes ask, and only a proxy with issuers has any.
+                    issuers && me.sandbox_secret_requests == Some(true),
+                )
+            };
         drop(session);
         *self.gone_issuers.lock().unwrap_or_else(|e| e.into_inner()) = gone;
         self.mcp_gateway
@@ -1265,6 +1565,9 @@ impl ProxyState {
         self.pg().set_guard(pg_on);
         self.sandbox_secret_requests
             .store(requests_on, std::sync::atomic::Ordering::SeqCst);
+        // The Bridge Guard at once, not 5 s later (ADR 0058 §2.3).
+        self.bridges.set_states(bridge_states.0, bridge_states.1);
+        crate::bridge::enforce(self).await;
         Ok(())
     }
 }
@@ -1369,7 +1672,7 @@ fn approval_key(
     let mcp = mcp.map(|m| (m.tool, m.args, m.local_client));
     format!(
         "{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}",
-        profile.item,
+        profile.resource,
         target.host(profile),
         target.upgrade(),
         method,
@@ -1607,6 +1910,11 @@ fn map_client_error(e: &ClientError) -> ProxyError {
             code: Some(klav_proto::ErrorCode::SandboxRevoked),
             ..
         } => ProxyError::SandboxRevoked,
+        // The private bridge the call goes through (ADR 0058 §2.3).
+        ClientError::Api {
+            code: Some(klav_proto::ErrorCode::BridgeRevoked),
+            ..
+        } => ProxyError::BridgeRevoked,
         // The server refused the proxy's own signature (`klav_sdk::proxy`
         // passes its `401` through as it is).
         ClientError::Api { status: 401, .. } => ProxyError::NotAllowed(NotAllowed::ProxyRefused),
@@ -1716,16 +2024,20 @@ pub(crate) async fn forward_to(
     {
         return Err(ProxyError::NotAllowed(NotAllowed::Malformed));
     }
-    // Held until the answer ends: they bound the bodies in memory and the
-    // redactors holding the value. Taken, and the body read, before the
+    // The slots are held until the answer ends (they bound the redactors
+    // holding the value), the body's bytes until the body is sent
+    // ([`CountedBody`]). Taken, and the body read, before the
     // rates: a call refused for a slot, or for a body that stalls, never
     // spends a rate (review of #306, N3).
     let mut permit = state.take_slots(caller.sandbox()).await?;
     // Registered before the server is asked for the item: an end of the
     // sandbox or a pause from here on cuts this call, its answer included
     // (ADR 0036 §7, note of 2026-11-19). One that came before is the
-    // server's refusal, or the check of the sandbox after the access.
-    let cut = state.cuts.register(caller.sandbox());
+    // server's refusal, or the check of the sandbox after the access. A
+    // call through a private bridge is cut with the bridge too.
+    let cut = state
+        .cuts
+        .register_on(caller.sandbox(), profile.bridge_target());
     let idle = Duration::from_millis(
         state
             .request_body_idle_ms
@@ -1775,9 +2087,53 @@ pub(crate) struct Outgoing<'a> {
     pub(crate) mcp: Option<McpClaims<'a>>,
 }
 
+/// A provider's answer (ADR 0058 §2.4, audit B4): from a public upstream
+/// through `reqwest`, or from a target behind a private bridge through the
+/// proxy's own HTTP/1.1 client over the bridge's stream. Everything after
+/// it (redirect refusal, the encodings, the redactor, the keepalives, MCP,
+/// the cuts) reads it the same way.
+pub(crate) enum UpstreamResponse {
+    /// A public upstream's.
+    Public(reqwest::Response),
+    /// A bridge target's.
+    Bridge(crate::bridge::BridgeResponse),
+}
+
+impl From<reqwest::Response> for UpstreamResponse {
+    fn from(res: reqwest::Response) -> Self {
+        Self::Public(res)
+    }
+}
+
+impl UpstreamResponse {
+    /// Its status.
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
+            Self::Public(res) => res.status(),
+            Self::Bridge(res) => res.status(),
+        }
+    }
+
+    /// Its headers.
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        match self {
+            Self::Public(res) => res.headers(),
+            Self::Bridge(res) => res.headers(),
+        }
+    }
+
+    /// The next piece of its body; `None` at its end.
+    pub(crate) async fn chunk(&mut self) -> std::io::Result<Option<Bytes>> {
+        match self {
+            Self::Public(res) => res.chunk().await.map_err(std::io::Error::other),
+            Self::Bridge(res) => res.chunk().await,
+        }
+    }
+}
+
 /// The upstream's answer, with what its body needs.
 pub(crate) struct Sent {
-    pub(crate) res: reqwest::Response,
+    pub(crate) res: UpstreamResponse,
     redactor: Redactor,
     tally: Tally,
     held: Held,
@@ -1825,13 +2181,25 @@ pub(crate) async fn authorize(
     caller: &Caller,
     asked: Asked<'_>,
     cut: &crate::cuts::CutHandle,
-) -> Result<(HeaderValue, Granted), ProxyError> {
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
     // A refusal comes back narrowed to the path or the method by
-    // [`refused`], which logs the same decision it returns.
-    let item = match access(state, profile, &asked, caller.sandbox()).await {
+    // [`refused`], which logs the same decision it returns. A
+    // credential-less bridge profile (`auth_none`, ADR 0058 §3.3) has no
+    // item: the server judges its bridge target, and nothing is decrypted.
+    let asked_item = match profile.item() {
+        Some(item) => access(state, profile, item, &asked, caller.sandbox())
+            .await
+            .map(Some),
+        None => bridge_access(state, profile, &asked, caller.sandbox())
+            .await
+            .map(|()| None),
+    };
+    let item = match asked_item {
         Ok(item) => item,
         Err(e) => {
-            state.cut_for(caller.sandbox(), &e).await;
+            state
+                .cut_for_call(caller.sandbox(), profile.bridge_id(), &e)
+                .await;
             return Err(e);
         }
     };
@@ -1863,6 +2231,18 @@ pub(crate) async fn authorize(
     if let Some(reason) = cut.reason() {
         return Err(cut_error(reason));
     }
+    let Some(item) = item else {
+        // Credential-less: no value to inject or redact. The redactor holds
+        // none and passes every piece on as it comes.
+        return Ok((
+            None,
+            Granted {
+                redactor: Redactor::whole_values(std::iter::empty::<&str>()),
+                started: tokio::time::Instant::now(),
+                expiry,
+            },
+        ));
+    };
     // A temporary item expires on this machine's wall clock, online or
     // not (ADR 0056). Its value may not be put into a header at the
     // boundary, and no answer already in flight may outlive it.
@@ -1881,7 +2261,7 @@ pub(crate) async fn authorize(
     let redactor = Redactor::whole_values([secret.as_str()]);
     drop(secret);
     Ok((
-        credential,
+        Some(credential),
         Granted {
             redactor,
             started,
@@ -1898,7 +2278,7 @@ pub(crate) async fn send_upstream(
     profile: &Profile,
     caller: &Caller,
     out: Outgoing<'_>,
-    permit: Slots,
+    mut permit: Slots,
     cut: crate::cuts::CutHandle,
 ) -> Result<Sent, ProxyError> {
     let Outgoing {
@@ -1929,42 +2309,113 @@ pub(crate) async fn send_upstream(
         header::ACCEPT_ENCODING,
         HeaderValue::from_static("identity"),
     );
-    headers.insert(profile.header.clone(), credential);
+    if let Some(credential) = credential {
+        headers.insert(profile.header.clone(), credential);
+    }
     let upstream_method = Method::from_bytes(method.as_bytes())
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
     // The request timeout covers the headers here, and the body in
-    // [`respond`] unless the answer is a stream.
-    let request = state
-        .client
-        .request(upstream_method, url)
-        .headers(headers)
-        .body(body)
-        .send();
+    // [`respond`] unless the answer is a stream: the profile's, bounded by
+    // what the caller's forwarder keeps open (ADR 0058 §4).
+    let timeout = state.request_timeout_for(profile, caller);
+    // The body holds its share of the budget until hyper has taken its
+    // last bytes or the call ends, not until the answer's headers: a
+    // provider may answer before it reads the body, and the body stays in
+    // memory as long as it does not (review of layer 4, N1). Sent with its
+    // exact length, never chunked; nothing resends it (no redirects, no
+    // retries). A bridge call's body is the same [`CountedBody`], so the
+    // budget counts it alike.
+    let body = if body.is_empty() {
+        permit.drop_body();
+        CountedBody::empty()
+    } else {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+        permit.send_body(body)
+    };
     let mut cut = cut;
     let (started, expiry) = (granted.started, granted.expiry);
-    let answer = tokio::select! {
-        biased;
-        reason = cut.cut() => return Err(cut_error(reason)),
-        () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
-        answer = tokio::time::timeout_at(started + state.request_timeout, request) => answer,
+    let res = match &profile.bridge {
+        None => {
+            let request = state
+                .client
+                .request(upstream_method, url)
+                .headers(headers)
+                .body(reqwest::Body::wrap(body))
+                .send();
+            let answer = tokio::select! {
+                biased;
+                reason = cut.cut() => return Err(cut_error(reason)),
+                () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+                answer = tokio::time::timeout_at(started + timeout, request) => answer,
+            };
+            match answer {
+                Ok(Ok(res)) => UpstreamResponse::Public(res),
+                Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
+                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+            }
+        }
+        // Through a private bridge (ADR 0058 §2.4): the same request,
+        // origin-form, over the proxy's own stream to the bridge target,
+        // with TLS the proxy terminates when the profile signs it.
+        Some(route) => {
+            let target = match query {
+                Some(q) => format!("{path}?{q}"),
+                None => path.to_owned(),
+            };
+            let request = crate::bridge::http_call(
+                state,
+                profile,
+                route,
+                caller.sandbox(),
+                crate::bridge::HttpRequest {
+                    method: upstream_method,
+                    target,
+                    headers,
+                    body,
+                },
+            );
+            let answer = tokio::select! {
+                biased;
+                reason = cut.cut() => return Err(cut_error(reason)),
+                () = sleep_until_or_never(expiry) => return Err(ProxyError::SandboxExpired),
+                answer = tokio::time::timeout_at(started + timeout, request) => answer,
+            };
+            match answer {
+                Ok(Ok(res)) => UpstreamResponse::Bridge(res),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+            }
+        }
     };
-    let res = match answer {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
-        Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
-    };
-    Ok(sent(state, profile, res, granted, permit, cut))
+    Ok(sent(state, profile, res, granted, permit, cut, timeout))
+}
+
+/// The longest a sandbox's call may wait for its provider before its
+/// forwarder would cut the silent connection (ADR 0058 §4, audit A12):
+/// [`RELAY_HEADROOM`] less than the idle limit the forwarder claimed with,
+/// or [`LEGACY_FORWARDER_TIMEOUT`] for one that said none (a forwarder from
+/// before, which cuts at 240 s). At least a second.
+pub(crate) fn relay_cap(relay_idle_secs: Option<u64>) -> Duration {
+    match relay_idle_secs {
+        None => LEGACY_FORWARDER_TIMEOUT,
+        Some(secs) => Duration::from_secs(secs)
+            .saturating_sub(RELAY_HEADROOM)
+            .max(Duration::from_secs(1)),
+    }
 }
 
 /// An upstream answer with what its body needs ([`respond`]): its
 /// redactor, its tally, and what the call holds until the body ends.
+/// `request_timeout` bounds an answer that is not a stream, counted from
+/// when the value came into memory.
 pub(crate) fn sent(
     state: &ProxyState,
     profile: &Profile,
-    res: reqwest::Response,
+    res: UpstreamResponse,
     granted: Granted,
     permit: Slots,
     cut: crate::cuts::CutHandle,
+    request_timeout: Duration,
 ) -> Sent {
     let Granted {
         redactor,
@@ -1977,15 +2428,15 @@ pub(crate) fn sent(
         partial: 0,
         counts: Arc::clone(&state.counts),
     };
-    let (stream_max, stream_idle) = state.stream_limits();
     let held = Held {
         permit,
         cut,
         started,
         expiry,
-        request_timeout: state.request_timeout,
-        stream_max,
-        stream_idle,
+        request_timeout,
+        stream_max: state.stream_limits().0,
+        stream_idle: state.stream_idle_for(profile),
+        keepalive: state.sse_keepalive(),
     };
     Sent {
         res,
@@ -2000,6 +2451,7 @@ pub(crate) fn cut_error(reason: crate::cuts::CutReason) -> ProxyError {
     match reason {
         crate::cuts::CutReason::SandboxEnded => ProxyError::SandboxRevoked,
         crate::cuts::CutReason::Paused => ProxyError::AgentsPaused,
+        crate::cuts::CutReason::BridgeGone => ProxyError::BridgeOffline,
     }
 }
 
@@ -2022,6 +2474,8 @@ pub(crate) struct Held {
     request_timeout: Duration,
     stream_max: Duration,
     stream_idle: Duration,
+    /// [`SSE_KEEPALIVE`], for a stream.
+    keepalive: Duration,
 }
 
 /// How long an answer's body may take, and how it is cut.
@@ -2033,6 +2487,9 @@ pub(crate) struct BodyLimits {
     deadline: tokio::time::Instant,
     /// Cuts it when its sandbox ends or the person pauses the agents.
     cut: Option<crate::cuts::CutHandle>,
+    /// For a stream: how long the provider may be silent before a
+    /// keepalive goes out between two events ([`SSE_KEEPALIVE`]).
+    keepalive: Option<Duration>,
 }
 
 /// Whether the answer is a stream: `Content-Type: text/event-stream`, with
@@ -2045,19 +2502,123 @@ pub(crate) fn is_event_stream(headers: &HeaderMap) -> bool {
         .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
-/// What a request holds until its answer ends.
+/// What a request holds until its answer ends; its body's share of the
+/// body budget only until the body is sent ([`CountedBody`]).
 pub(crate) struct Slots {
     _all: tokio::sync::OwnedSemaphorePermit,
     _own: Option<tokio::sync::OwnedSemaphorePermit>,
-    /// The bytes of the account's body budget the request's body holds.
-    _buffer: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The bytes of the body budget the request's body holds while it is
+    /// read and checked.
+    buffer: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The body on its way upstream, emptied when the call ends.
+    sending: Option<SendingGuard>,
+}
+
+/// Bytes of a request body handed to hyper at once: a copy, so what hyper
+/// still has queued never keeps the whole body alive.
+const BODY_PIECE: usize = 64 * 1024;
+
+/// A body on its way upstream and its share of the body budget, until it
+/// is sent or its call ends.
+type SendingSlot = Arc<Mutex<Option<(Bytes, Option<tokio::sync::OwnedSemaphorePermit>)>>>;
+
+/// Empties the [`SendingSlot`] when the call ends: hyper's connection may
+/// outlive the call while a provider that never reads keeps it open, and
+/// the body must not.
+struct SendingGuard(SendingSlot);
+
+impl Drop for SendingGuard {
+    fn drop(&mut self) {
+        drop(self.0.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+}
+
+/// A request body on its way upstream ([`Slots::send_body`]), holding its
+/// share of the body budget while it is in memory: until hyper has taken
+/// its last piece, or the call ends. A provider that answers before it
+/// reads the body, and then never reads it, keeps it counted while the
+/// call lasts (review of layer 4, N1); one that reads it first gives it
+/// back before its stream begins. The body goes in copied pieces of
+/// [`BODY_PIECE`] bytes, and hyper takes the next only when its write
+/// buffer has room, so after the last one only those few pieces remain
+/// uncounted, never the body itself.
+pub(crate) struct CountedBody {
+    slot: SendingSlot,
+    sent: usize,
+    len: usize,
+}
+
+impl CountedBody {
+    /// A body with nothing to send, holding nothing.
+    pub(crate) fn empty() -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(None)),
+            sent: 0,
+            len: 0,
+        }
+    }
+}
+
+impl http_body::Body for CountedBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        let this = &mut *self;
+        if this.sent >= this.len {
+            return std::task::Poll::Ready(None);
+        }
+        let mut slot = this.slot.lock().unwrap_or_else(|e| e.into_inner());
+        // The call ended before the body was sent: never a short body.
+        let Some((body, _)) = slot.as_ref() else {
+            return std::task::Poll::Ready(Some(Err(std::io::Error::other("the call ended"))));
+        };
+        let end = this.len.min(this.sent.saturating_add(BODY_PIECE));
+        let piece = Bytes::copy_from_slice(body.get(this.sent..end).unwrap_or_default());
+        this.sent = end;
+        if this.sent >= this.len {
+            // The last piece is taken: the body leaves memory with its
+            // share of the budget.
+            drop(slot.take());
+        }
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.sent >= self.len
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        let left = self.len.saturating_sub(self.sent);
+        http_body::SizeHint::with_exact(u64::try_from(left).unwrap_or(u64::MAX))
+    }
 }
 
 impl Slots {
-    /// Keeps the body's share of the account's budget until the answer
-    /// ends.
+    /// Keeps the body's share of the body budget (the self-hosted proxy's,
+    /// or the account's on Klav Cloud's) while the body is in memory:
+    /// until [`Slots::send_body`] hands it to the body on its way.
     pub(crate) fn hold(&mut self, buffer: Option<tokio::sync::OwnedSemaphorePermit>) {
-        self._buffer = buffer;
+        self.buffer = buffer;
+    }
+
+    /// The body that goes upstream, with its share of the budget: both go
+    /// once hyper has taken its last bytes, or when the call ends first
+    /// (it failed, was cut, its caller left, or its answer ended), never
+    /// when a stream's answer ends an hour later (ADR 0058 §4).
+    pub(crate) fn send_body(&mut self, body: Bytes) -> CountedBody {
+        let len = body.len();
+        let slot: SendingSlot = Arc::new(Mutex::new(Some((body, self.buffer.take()))));
+        self.sending = Some(SendingGuard(Arc::clone(&slot)));
+        CountedBody { slot, sent: 0, len }
+    }
+
+    /// Gives the body's share of the budget back: there is no body to send.
+    pub(crate) fn drop_body(&mut self) {
+        self.buffer = None;
     }
 
     /// A slot of its own (tests).
@@ -2068,23 +2629,24 @@ impl Slots {
                 .try_acquire_owned()
                 .expect("permit"),
             _own: None,
-            _buffer: None,
+            buffer: None,
+            sending: None,
         }
     }
 }
 
 /// The caller's body, at most `max` bytes, each piece within `idle` and the
 /// whole within `total`. A caller that stops in the middle of a body never
-/// holds its slots for long. With `budget` (Klav Cloud's proxy), each piece
-/// takes its bytes from it as it arrives; the permit returned holds them
-/// until it is dropped, and a body that stops on the way gives them back
-/// at once.
+/// holds its slots for long. Each piece takes its bytes from `budget` (the
+/// self-hosted proxy's, or the account's on Klav Cloud's) as it arrives;
+/// the permit returned holds them until it is dropped, and a body that
+/// stops on the way gives them back at once.
 pub(crate) async fn read_body(
     body: Body,
     max: usize,
     idle: Duration,
     total: Duration,
-    budget: Option<&Arc<tokio::sync::Semaphore>>,
+    budget: &Arc<tokio::sync::Semaphore>,
 ) -> Result<(Bytes, Option<tokio::sync::OwnedSemaphorePermit>), BodyError> {
     use futures_util::StreamExt;
     let read = async {
@@ -2099,9 +2661,7 @@ pub(crate) async fn read_body(
                     if out.len().saturating_add(piece.len()) > max {
                         return Err(BodyError::TooLarge);
                     }
-                    if let Some(budget) = budget
-                        && !piece.is_empty()
-                    {
+                    if !piece.is_empty() {
                         let n = u32::try_from(piece.len()).map_err(|_| BodyError::Budget)?;
                         let taken = Arc::clone(budget)
                             .try_acquire_many_owned(n)
@@ -2128,6 +2688,7 @@ pub(crate) async fn read_body(
 async fn access(
     state: &ProxyState,
     profile: &Profile,
+    item: ItemId,
     asked: &Asked<'_>,
     sandbox: Option<klav_core::ids::SandboxId>,
 ) -> Result<Box<klav_core::model::Item>, ProxyError> {
@@ -2197,7 +2758,7 @@ async fn access(
             .seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&profile.item)
+            .get(&ProfileResource::Item(item))
             .cloned()
             .unwrap_or_default();
         let (got, in_grant) = {
@@ -2205,8 +2766,8 @@ async fn access(
             // `proxy_access` refuses an item its grant does not have
             // before the server is asked: read under the same guard, for
             // the log.
-            let in_grant = session.grant().items.contains_key(&profile.item);
-            let mut call = profile.call(method, path, &seen.tags, sandbox);
+            let in_grant = session.grant().items.contains_key(&item);
+            let mut call = profile.call(item, method, path, &seen.tags, sandbox);
             if let Target::Tunnel(host) = target {
                 call.host = host;
                 call.upgrade = target.upgrade();
@@ -2220,15 +2781,19 @@ async fn access(
             (session.proxy_access(&call, seen.version).await, in_grant)
         };
         match got {
-            Ok(ProxyAccess::Granted { item, version, .. }) => {
+            Ok(ProxyAccess::Granted {
+                item: opened,
+                version,
+                ..
+            }) => {
                 state.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    profile.item,
+                    ProfileResource::Item(item),
                     Seen {
                         version,
-                        tags: item.tags().to_vec(),
+                        tags: opened.tags().to_vec(),
                     },
                 );
-                return Ok(item);
+                return Ok(opened);
             }
             Ok(ProxyAccess::Pending {
                 approval_id,
@@ -2274,6 +2839,58 @@ async fn access(
                 );
             }
         }
+    }
+}
+
+/// Asks the server whether a credential-less bridge call may go (ADR 0058
+/// §3.3): no item, so nothing is opened or injected; the server judges the
+/// bridge target, host, method and path, and logs the call with no item.
+/// Only a plain HTTP call: a credential-less profile never carries MCP or a
+/// tunnel (the grant's checks), and is refused here if one asks.
+async fn bridge_access(
+    state: &ProxyState,
+    profile: &Profile,
+    asked: &Asked<'_>,
+    sandbox: Option<klav_core::ids::SandboxId>,
+) -> Result<(), ProxyError> {
+    let target = profile
+        .bridge
+        .as_ref()
+        .and_then(profiles::BridgeRoute::target_ref)
+        .ok_or(ProxyError::NotAllowed(NotAllowed::Policy))?;
+    if asked.mcp.is_some() || asked.target.upgrade().is_some() {
+        return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+    }
+    let got = {
+        let session = state.session.read().await;
+        session
+            .proxy_access_bridge(&klav_sdk::BridgeCall {
+                target: &target,
+                host: &profile.upstream.host,
+                method: asked.method,
+                path: asked.path,
+                reason: if sandbox.is_some() {
+                    "credential proxy call from a sandbox through a private bridge"
+                } else {
+                    "credential proxy call through a private bridge"
+                },
+                sandbox,
+            })
+            .await
+    };
+    match got {
+        Ok(()) => Ok(()),
+        Err(e) => Err(refused(
+            state,
+            profile,
+            asked.target,
+            asked.method,
+            asked.path,
+            sandbox,
+            &e,
+            Origin::Asked,
+        )
+        .await),
     }
 }
 
@@ -2452,6 +3069,7 @@ fn log_refused(
                 ProxyError::AgentsPaused => "agents_paused",
                 ProxyError::SandboxRevoked => "sandbox_revoked",
                 ProxyError::NotAllowed(NotAllowed::ProxyRefused) => "proxy_refused",
+                ProxyError::BridgeRevoked => "bridge_revoked",
                 _ => "server_denied",
             };
             tracing::warn!(method = %method, sandbox, profile, error, reason, "the server refused the call");
@@ -2644,18 +3262,20 @@ pub(crate) fn respond(
         Body::empty()
     } else {
         let stream = is_event_stream(res.headers());
-        let (redactor, idle, longest) = if stream {
+        let (redactor, idle, longest, keepalive) = if stream {
             // Each event goes out with the chunk that ends it (step M2).
             (
                 StreamRedactor::by_lines(redactor),
                 held.stream_idle,
                 held.stream_max,
+                Some(held.keepalive),
             )
         } else {
             (
                 StreamRedactor::new(redactor),
                 BODY_IDLE,
                 held.request_timeout,
+                None,
             )
         };
         let mut deadline = held.started + longest;
@@ -2666,6 +3286,7 @@ pub(crate) fn respond(
             idle,
             deadline,
             cut: Some(held.cut),
+            keepalive,
         };
         redacted_body(res, redactor, tally, held.permit, limits, transform)
     };
@@ -2679,7 +3300,11 @@ pub(crate) fn respond(
 /// waits at most `limits.idle` ([`BODY_IDLE`], or [`STREAM_IDLE`] for a
 /// stream) for the provider's next chunk and for the caller to take the
 /// last one, then cuts the answer and drops the redactor (which holds the
-/// value). It is also cut at `limits.deadline`, when its sandbox ends or
+/// value). With `limits.keepalive` (a stream), each time the caller got
+/// nothing for that long (the provider silent, or a line it sends in
+/// pieces still held), a keepalive comment goes out if what was sent so
+/// far ends between two events ([`crate::sse_keepalive`]): it never moves
+/// the wait for the provider. It is also cut at `limits.deadline`, when its sandbox ends or
 /// the person pauses the agents, and as soon as the proxy sees the caller
 /// went away (its slots come back then): through the channel, which takes
 /// a half-close, that is when a write to it fails. A body the redactor cannot hold, one that
@@ -2688,7 +3313,7 @@ pub(crate) fn respond(
 /// finish the chunked body, so the caller sees a broken transfer, never a
 /// short answer that looks whole, and never an unredacted piece.
 fn redacted_body(
-    mut res: reqwest::Response,
+    mut res: UpstreamResponse,
     mut redactor: StreamRedactor,
     tally: Tally,
     permit: Slots,
@@ -2699,6 +3324,7 @@ fn redacted_body(
         idle,
         deadline,
         cut: mut cut_handle,
+        keepalive,
     } = limits;
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     // Set only once the last piece is in the channel: a channel that
@@ -2715,16 +3341,45 @@ fn redacted_body(
         let tx = tx;
         let until = tokio::time::sleep_until(deadline);
         tokio::pin!(until);
+        // A stream's bytes as they leave, after the redactor and the
+        // transform: where they stand between two events.
+        let mut events = keepalive.map(|every| (crate::sse_keepalive::Tracker::new(), every));
+        // A keepalive is due `every` after the caller last got bytes: a
+        // provider's piece the redactor or the transform holds (a line not
+        // ended yet) sends nothing, so it moves nothing here.
+        let mut next_keepalive = keepalive.map(|every| tokio::time::Instant::now() + every);
         loop {
+            // Only a piece from the provider starts this wait again: a
+            // keepalive never does, so a provider silent for `idle` ends
+            // the answer whatever went out meanwhile.
+            let silent_until = tokio::time::Instant::now() + idle;
             // `None`: cut (the deadline, the sandbox's end, a pause) or the
             // caller went away. The channel then closes without its last
             // piece, which the caller reads as a broken answer.
-            let got = tokio::select! {
-                biased;
-                _ = cut_or_never(&mut cut_handle) => None,
-                () = &mut until => None,
-                () = tx.closed() => None,
-                got = tokio::time::timeout(idle, res.chunk()) => Some(got),
+            let got = loop {
+                tokio::select! {
+                    biased;
+                    _ = cut_or_never(&mut cut_handle) => break None,
+                    () = &mut until => break None,
+                    () = tx.closed() => break None,
+                    got = tokio::time::timeout_at(silent_until, res.chunk()) => break Some(got),
+                    () = sleep_until_or_never(next_keepalive) => {
+                        let Some((events, every)) = events.as_mut() else {
+                            break None;
+                        };
+                        next_keepalive = Some(tokio::time::Instant::now() + *every);
+                        if events.state() != crate::sse_keepalive::State::AtBoundary {
+                            continue;
+                        }
+                        // A caller that has not taken the last piece yet
+                        // has bytes to read: no keepalive then.
+                        match tx.try_send(Ok(Bytes::from_static(crate::sse_keepalive::KEEPALIVE))) {
+                            Ok(()) => events.keepalive(),
+                            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break None,
+                        }
+                    }
+                }
             };
             let piece = match got {
                 None => Err(None),
@@ -2752,6 +3407,9 @@ fn redacted_body(
                         held.extend_from_slice(&end);
                         last = held;
                     }
+                    if let Some((events, _)) = events.as_mut() {
+                        last = events.finish(last);
+                    }
                     let sent = tokio::select! {
                         biased;
                         _ = cut_or_never(&mut cut_handle) => false,
@@ -2768,7 +3426,22 @@ fn redacted_body(
             let (piece, end) = match piece {
                 // Nothing to emit yet (a line not ended, a held tail).
                 Ok(bytes) if bytes.is_empty() => continue,
-                Ok(bytes) => (Ok(bytes), false),
+                Ok(bytes) => {
+                    let bytes = match events.as_mut() {
+                        Some((events, every)) => {
+                            // After an early keepalive, without a leading
+                            // BOM ([`crate::sse_keepalive`]).
+                            let out = events.outgoing(bytes);
+                            if out.is_empty() {
+                                continue;
+                            }
+                            next_keepalive = Some(tokio::time::Instant::now() + *every);
+                            out
+                        }
+                        None => bytes,
+                    };
+                    (Ok(bytes), false)
+                }
                 Err(Some(e)) => (Err(e), true),
                 Err(None) => {
                     tally.count += redactor.replaced() as u64;
@@ -3182,6 +3855,7 @@ pub(crate) mod tests {
             idle,
             deadline: tokio::time::Instant::now() + Duration::from_secs(3600),
             cut: None,
+            keepalive: None,
         };
         body_with(res, StreamRedactor::new(Redactor::new([SECRET])), limits)
     }
@@ -3195,7 +3869,7 @@ pub(crate) mod tests {
             partial: 0,
             counts: Arc::new(crate::counts::Counts::in_memory()),
         };
-        redacted_body(res, redactor, tally, Slots::single(), limits, None)
+        redacted_body(res.into(), redactor, tally, Slots::single(), limits, None)
     }
 
     /// A provider's answer fed piece by piece through the sender, as a
@@ -3234,6 +3908,7 @@ pub(crate) mod tests {
             idle: Duration::from_secs(5),
             deadline: tokio::time::Instant::now() + deadline,
             cut,
+            keepalive: None,
         }
     }
 
@@ -3301,6 +3976,388 @@ pub(crate) mod tests {
             next_piece(&mut body, Duration::from_secs(5)).await,
             Some(Err(()))
         );
+    }
+
+    /// A stream's limits with a keepalive every [`TICK`] and `idle`.
+    fn keepalive_limits(idle: Duration) -> BodyLimits {
+        BodyLimits {
+            idle,
+            deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+            cut: None,
+            keepalive: Some(TICK),
+        }
+    }
+
+    /// The keepalive interval of these tests.
+    const TICK: Duration = Duration::from_millis(80);
+    /// Several keepalive intervals.
+    const PAUSE: Duration = Duration::from_millis(500);
+    const KEEPALIVE: &[u8] = crate::sse_keepalive::KEEPALIVE;
+
+    /// What `body` sends during `wait`: its bytes, and whether it broke.
+    async fn sent_during(body: &mut Body, wait: Duration) -> (Vec<u8>, bool) {
+        use http_body_util::BodyExt;
+        let until = tokio::time::Instant::now() + wait;
+        let mut out = Vec::new();
+        loop {
+            match tokio::time::timeout_at(until, body.frame()).await {
+                Err(_) | Ok(None) => return (out, false),
+                Ok(Some(Err(_))) => return (out, true),
+                Ok(Some(Ok(frame))) => {
+                    out.extend_from_slice(&frame.into_data().unwrap_or_default());
+                }
+            }
+        }
+    }
+
+    /// `bytes` without its leading keepalives, and how many there were.
+    fn after_keepalives(mut bytes: &[u8]) -> (&[u8], usize) {
+        let mut n = 0;
+        while let Some(rest) = bytes.strip_prefix(KEEPALIVE) {
+            bytes = rest;
+            n += 1;
+        }
+        (bytes, n)
+    }
+
+    /// The events a WHATWG event stream parser dispatches from `bytes`:
+    /// `(type, data)` for each, comments left out. Line ends are CR LF, LF
+    /// or CR; an event ends at an empty line.
+    pub(crate) fn sse_events(bytes: &[u8]) -> Vec<(String, String)> {
+        // A BOM is dropped only as the stream's very first bytes.
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let mut lines = Vec::new();
+        let mut line = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\r' | b'\n' => {
+                    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                    }
+                    lines.push(std::mem::take(&mut line));
+                }
+                b => line.push(b),
+            }
+            i += 1;
+        }
+        let (mut events, mut kind, mut data) = (Vec::new(), String::new(), String::new());
+        for line in lines {
+            let line = String::from_utf8(line).expect("utf-8");
+            if line.is_empty() {
+                if !data.is_empty() {
+                    data.pop();
+                    events.push((std::mem::take(&mut kind), std::mem::take(&mut data)));
+                }
+                kind.clear();
+                continue;
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (name, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match name {
+                "data" => {
+                    data.push_str(value);
+                    data.push('\n');
+                }
+                "event" => kind = value.to_owned(),
+                _ => {}
+            }
+        }
+        events
+    }
+
+    /// ADR 0058 §4 (T352): a silent provider's stream gets `: \n\n` only
+    /// between two events: before the first byte, and after an event ended
+    /// in any line end (LF, CR LF split over two chunks, CR); never after a
+    /// field line whose event is still open. The value is redacted as
+    /// before, and what the caller reads parses to the provider's events.
+    #[tokio::test]
+    async fn a_silent_stream_gets_keepalives_only_between_events() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let mut all = Vec::new();
+        let mut step = async |send: &'static [u8]| {
+            if !send.is_empty() {
+                feed.send(send).expect("feed");
+            }
+            let (got, broken) = sent_during(&mut body, PAUSE).await;
+            assert!(!broken);
+            all.extend_from_slice(&got);
+            got
+        };
+        // Before the first byte.
+        let got = step(b"").await;
+        let (rest, n) = after_keepalives(&got);
+        assert!(rest.is_empty() && n >= 2, "{got:?}");
+        // An event's first line, then silence: nothing more.
+        assert_eq!(step(b"event: message\n").await, b"event: message\n");
+        // Its data, with the value: redacted, then keepalives.
+        let got = step(b"data: {\"t\":\"secret-value-0123456789\"}\n\n").await;
+        let line = format!("data: {{\"t\":\"{}\"}}\n\n", klav_sdk::actions::REDACTED);
+        let (rest, n) = after_keepalives(got.strip_prefix(line.as_bytes()).expect("the event"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        // CR LF, its empty line in the next chunk: none in between.
+        assert_eq!(step(b"data: two\r\n").await, b"data: two\r\n");
+        let got = step(b"\r\n").await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"\r\n").expect("the end"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        // A lone CR whose LF comes in the next chunk is still in the event.
+        assert_eq!(step(b"data: three\r").await, b"data: three\r");
+        let got = step(b"\n\r\n").await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"\n\r\n").expect("the end"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        // CR line ends.
+        let got = step(b"data: four\r\r").await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"data: four\r\r").expect("event"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+        drop(feed);
+        let (got, broken) = sent_during(&mut body, PAUSE).await;
+        assert!(!broken, "a clean end");
+        all.extend_from_slice(&got);
+        assert!(!String::from_utf8_lossy(&all).contains(SECRET));
+        let redacted = format!("{{\"t\":\"{}\"}}", klav_sdk::actions::REDACTED);
+        assert_eq!(
+            sse_events(&all),
+            vec![
+                ("message".to_owned(), redacted),
+                (String::new(), "two".to_owned()),
+                (String::new(), "three".to_owned()),
+                (String::new(), "four".to_owned()),
+            ]
+        );
+    }
+
+    /// Without a value to redact (a profile with no credential: every byte
+    /// goes out as it comes), a line cut midway gets no keepalive either:
+    /// the tracker reads what left, not the provider's chunks.
+    #[tokio::test]
+    async fn a_stream_with_nothing_to_redact_gets_no_keepalive_mid_line() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::new(std::iter::empty::<&str>()));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        assert!(after_keepalives(&got).1 >= 2, "before the first byte");
+        feed.send(b"data: par").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        assert_eq!(got, b"data: par", "mid-line: none");
+        feed.send(b"tial\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        assert_eq!(got, b"tial\n", "mid-event: none");
+        feed.send(b"\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(got.strip_prefix(b"\n").expect("the end"));
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+    }
+
+    /// A provider that sends a long line in small pieces, which the
+    /// redactor holds until its end, still leaves the caller with nothing:
+    /// keepalives go out (the caller's bytes end between two events), and
+    /// the line then arrives whole after them.
+    #[tokio::test]
+    async fn a_held_line_arriving_in_pieces_still_gets_keepalives() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        feed.send(b"data: one\n\n").expect("feed");
+        let (got, _) = sent_during(&mut body, Duration::from_millis(40)).await;
+        assert_eq!(got, b"data: one\n\n");
+        let begun = std::time::Instant::now();
+        feed.send(b"data: lo").expect("feed");
+        let mut got = Vec::new();
+        while begun.elapsed() < PAUSE {
+            // A piece every half keepalive: the provider is never silent
+            // for a whole one.
+            feed.send(b"o").expect("feed");
+            got.extend(sent_during(&mut body, TICK / 2).await.0);
+        }
+        let (rest, n) = after_keepalives(&got);
+        assert!(rest.is_empty() && n >= 2, "{got:?}");
+        feed.send(b"ng\n\n").expect("feed");
+        let (got, _) = sent_during(&mut body, Duration::from_millis(40)).await;
+        assert!(
+            got.starts_with(b"data: loo") && got.ends_with(b"ng\n\n"),
+            "{got:?}"
+        );
+    }
+
+    /// An MCP profile's transform emits whole events only: while the
+    /// provider pauses inside an event, the caller has seen none of it, so
+    /// a keepalive may go; the event then arrives whole.
+    #[tokio::test]
+    async fn after_a_transform_keepalives_follow_what_it_emits() {
+        struct WholeEvents(crate::mcp::sse::Reader);
+        impl BodyTransform for WholeEvents {
+            fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, ()> {
+                let events = self.0.push(bytes).map_err(|_| ())?;
+                Ok(events.iter().flat_map(|e| e.to_bytes()).collect())
+            }
+            fn finish(&mut self) -> Result<Vec<u8>, ()> {
+                Ok(Vec::new())
+            }
+        }
+        let (feed, res) = live_upstream();
+        let tally = Tally {
+            profile: "p".into(),
+            count: 0,
+            partial: 0,
+            counts: Arc::new(crate::counts::Counts::in_memory()),
+        };
+        let mut body = redacted_body(
+            res.into(),
+            StreamRedactor::by_lines(Redactor::whole_values([SECRET])),
+            tally,
+            Slots::single(),
+            keepalive_limits(Duration::from_secs(30)),
+            Some(Box::new(WholeEvents(crate::mcp::sse::Reader::default()))),
+        );
+        feed.send(b"event: message\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(&got);
+        assert!(rest.is_empty() && n >= 2, "the event is held: {got:?}");
+        feed.send(b"data: {\"jsonrpc\":\"2.0\"}\n\n").expect("feed");
+        let (got, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(
+            got.strip_prefix(&b"event: message\ndata: {\"jsonrpc\":\"2.0\"}\n\n"[..])
+                .expect("the whole event"),
+        );
+        assert!(rest.is_empty() && n >= 1, "{got:?}");
+    }
+
+    /// Review of layer 4, A7: keepalives that go out before the provider's
+    /// first byte never strand its BOM mid-stream: the caller reads the
+    /// keepalives and the stream without it, which parses as the stream
+    /// alone, also with the BOM a byte a chunk.
+    #[tokio::test]
+    async fn a_bom_after_early_keepalives_is_dropped() {
+        const STREAM: &[u8] = b"\xEF\xBB\xBFevent: message_start\ndata: {\"n\":1}\n\ndata: two\n\n";
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let (early, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(&early);
+        assert!(rest.is_empty() && n >= 2, "{early:?}");
+        for piece in [&STREAM[..1], &STREAM[1..2], &STREAM[2..3], &STREAM[3..]] {
+            feed.send(piece).expect("feed");
+        }
+        drop(feed);
+        let (got, broken) = sent_during(&mut body, Duration::from_secs(5)).await;
+        assert!(!broken);
+        let (rest, _) = after_keepalives(&got);
+        assert_eq!(rest, &STREAM[3..]);
+        let mut all = early;
+        all.extend_from_slice(&got);
+        assert_eq!(sse_events(&all), sse_events(STREAM));
+        assert_eq!(sse_events(STREAM).len(), 2);
+    }
+
+    /// Review of layer 4, A7, for a profile with no credential to redact
+    /// (`auth_none`): its redactor holds no value and passes each piece on
+    /// as it comes, and a BOM split a byte a chunk after early keepalives
+    /// is still dropped.
+    #[tokio::test]
+    async fn a_split_bom_after_early_keepalives_is_dropped_with_no_value_to_redact() {
+        const STREAM: &[u8] = b"\xEF\xBB\xBFdata: {\"n\":1}\n\ndata: two\n\n";
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values(std::iter::empty()));
+        let mut body = body_with(res, redactor, keepalive_limits(Duration::from_secs(30)));
+        let (early, _) = sent_during(&mut body, PAUSE).await;
+        let (rest, n) = after_keepalives(&early);
+        assert!(rest.is_empty() && n >= 2, "{early:?}");
+        for piece in [&STREAM[..1], &STREAM[1..2], &STREAM[2..3], &STREAM[3..]] {
+            feed.send(piece).expect("feed");
+        }
+        drop(feed);
+        let (got, broken) = sent_during(&mut body, Duration::from_secs(5)).await;
+        assert!(!broken);
+        let (rest, _) = after_keepalives(&got);
+        assert_eq!(rest, &STREAM[3..]);
+        let mut all = early;
+        all.extend_from_slice(&got);
+        assert_eq!(sse_events(&all), sse_events(STREAM));
+        assert_eq!(sse_events(STREAM).len(), 2);
+    }
+
+    /// A keepalive never moves the wait for the provider: a provider silent
+    /// for good is cut at the idle limit, with an error, after the
+    /// keepalives that went out meanwhile.
+    #[tokio::test]
+    async fn keepalives_never_keep_a_silent_provider_alive() {
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let idle = Duration::from_millis(600);
+        let mut body = body_with(res, redactor, keepalive_limits(idle));
+        feed.send(b"data: one\n\n").expect("feed");
+        let begun = std::time::Instant::now();
+        let (got, broken) = sent_during(&mut body, Duration::from_secs(5)).await;
+        assert!(broken, "cut, never a clean end");
+        let elapsed = begun.elapsed();
+        assert!(
+            elapsed >= idle && elapsed < Duration::from_secs(2),
+            "{elapsed:?}"
+        );
+        let (rest, n) = after_keepalives(got.strip_prefix(b"data: one\n\n").expect("event"));
+        assert!(rest.is_empty() && n >= 3, "{got:?}");
+        drop(feed);
+    }
+
+    /// A sandbox's call waits for its provider as long as its profile
+    /// signed, but never longer than its forwarder keeps a silent
+    /// connection: 200 s for one from before ADR 0058, 30 s less than the
+    /// idle limit a newer one claimed with (audit A12).
+    #[test]
+    fn a_forwarder_from_before_bounds_a_sandboxs_wait() {
+        assert_eq!(relay_cap(None), Duration::from_secs(200));
+        assert_eq!(relay_cap(Some(660)), Duration::from_secs(630));
+        assert_eq!(relay_cap(Some(240)), Duration::from_secs(210));
+        assert_eq!(relay_cap(Some(10)), Duration::from_secs(1));
+        assert_eq!(
+            relay_cap(Some(klav_forward::forward::CLAIM_RELAY_IDLE_SECS)),
+            Duration::from_secs(630)
+        );
+        assert!(relay_cap(Some(u64::MAX)) >= Duration::from_secs(600));
+    }
+
+    /// ADR 0058 §4: the limits it raised.
+    #[test]
+    fn the_streaming_limits_are_those_of_adr_0058() {
+        assert_eq!(STREAM_MAX, Duration::from_secs(60 * 60));
+        assert_eq!(STREAM_IDLE, Duration::from_secs(300));
+        assert_eq!(MAX_STREAM_IDLE, Duration::from_secs(600));
+        assert_eq!(SSE_KEEPALIVE, Duration::from_secs(30));
+        assert_eq!(SANDBOX_IN_FLIGHT, 12);
+        assert_eq!(MAX_IN_FLIGHT, 32);
+        assert_eq!(DEFAULT_MAX_BODY, 32 * 1024 * 1024);
+        assert_eq!(DEFAULT_BODY_BUFFER_BUDGET, 128 * 1024 * 1024);
+        assert_eq!(klav_forward::forward::RELAY_IDLE, Duration::from_secs(660));
+    }
+
+    /// The self-hosted budget for bodies held at once (ADR 0058 §4): a
+    /// body that would go over it is refused as it arrives, before it is
+    /// held whole, and what a refused or finished body took comes back.
+    #[tokio::test]
+    async fn bodies_held_at_once_stay_within_the_budget() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(1000));
+        let body = |n: usize, pieces: usize| {
+            let piece = Bytes::from(vec![b'x'; n / pieces]);
+            Body::from_stream(futures_util::stream::iter(
+                (0..pieces).map(move |_| Ok::<_, std::io::Error>(piece.clone())),
+            ))
+        };
+        let read = |b: Body| read_body(b, 4096, SHORT, Duration::from_secs(5), &budget);
+        let (first, held) = read(body(600, 3)).await.expect("within the budget");
+        assert_eq!(first.len(), 600);
+        assert_eq!(budget.available_permits(), 400);
+        // A second body over what is left: refused midway, its bytes back.
+        assert_eq!(read(body(600, 3)).await.err(), Some(BodyError::Budget));
+        assert_eq!(budget.available_permits(), 400);
+        let (_, small) = read(body(400, 2)).await.expect("what is left");
+        assert_eq!(budget.available_permits(), 0);
+        drop((held, small));
+        assert_eq!(budget.available_permits(), 1000);
     }
 
     /// The deadline cuts a stream that is still sending, with an error.
@@ -3371,6 +4428,7 @@ pub(crate) mod tests {
             idle: Duration::from_secs(600),
             deadline: tokio::time::Instant::now() + Duration::from_secs(600),
             cut: Some(cuts.register(None)),
+            keepalive: None,
         };
         let body = body_with(res, redactor, limits);
         drop(body);
@@ -3463,7 +4521,8 @@ pub(crate) mod tests {
     fn a_remembered_approval_is_keyed_by_the_exact_query() {
         let profile = Profile {
             name: "p".into(),
-            item: ItemId::generate(),
+            resource: crate::profiles::ProfileResource::Item(ItemId::generate()),
+            bridge: None,
             field: None,
             header: HeaderName::from_static("authorization"),
             prefix: String::new(),
@@ -3474,6 +4533,7 @@ pub(crate) mod tests {
             rate_per_minute: 60,
             mcp: None,
             tunnel: None,
+            request_timeout: None,
         };
         // A sandbox never reuses another's (or this machine's) approval.
         let one = klav_core::ids::SandboxId::generate();

@@ -502,6 +502,7 @@ impl Unlocked {
             upgrade: None,
             sql_class: None,
             now: u64::try_from(now_ms() / 1000).unwrap_or(0),
+            bridge_target: None,
         };
         let decision = policy::evaluate(&grant.policy, &request);
         Decision {

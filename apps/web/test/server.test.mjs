@@ -591,6 +591,11 @@ describe("downloads", () => {
         "/download/extension/chromium": ASSETS.chromium,
         "/download/extension/firefox": ASSETS.firefox,
         "/download/linux": ASSETS.linux,
+        "/download/forward-linux-amd64": "klav-forward-linux-x86_64.tar.gz",
+        "/download/forward-linux-arm64": "klav-forward-linux-aarch64.tar.gz",
+        "/download/bridge-linux-amd64": "klav-bridge-linux-x86_64.tar.gz",
+        "/download/bridge-linux-arm64": "klav-bridge-linux-aarch64.tar.gz",
+        "/download/checksums.sig": ASSETS.sums_sig,
         "/download/checksums": ASSETS.sums,
       };
       assert.deepEqual(Object.keys(want).sort(), Object.keys(DOWNLOADS).sort());
@@ -653,12 +658,38 @@ describe("downloads", () => {
     }
   });
 
+  test("linux opens the forward, bridge and checksum-signature downloads; other switches do not", async () => {
+    const paths = [
+      ["/download/forward-linux-amd64", "klav-forward-linux-x86_64.tar.gz"],
+      ["/download/forward-linux-arm64", "klav-forward-linux-aarch64.tar.gz"],
+      ["/download/bridge-linux-amd64", "klav-bridge-linux-x86_64.tar.gz"],
+      ["/download/bridge-linux-arm64", "klav-bridge-linux-aarch64.tar.gz"],
+      ["/download/checksums.sig", ASSETS.sums_sig],
+    ];
+    const openLinux = await start({ open: "linux", ...silent });
+    try {
+      for (const [path, file] of paths) {
+        assert.equal((await get(openLinux, path)).headers.get("location"), RELEASE + file, path);
+      }
+    } finally {
+      await openLinux.stop();
+    }
+    const openMac = await start({ open: "mac", ...silent });
+    try {
+      for (const [path] of paths) {
+        assert.equal((await get(openMac, path)).headers.get("location"), "/#download", path);
+      }
+    } finally {
+      await openMac.stop();
+    }
+  });
+
   test("each switch opens only its own downloads", async () => {
     const s = await start({ open: "firefox", ...silent });
     try {
       assert.equal((await get(s, "/download/extension/firefox")).headers.get("location"), RELEASE + ASSETS.firefox);
       assert.equal((await get(s, "/download/checksums")).headers.get("location"), RELEASE + ASSETS.sums);
-      for (const path of ["/download/mac", "/download/extension/chromium", "/download/linux", "/download/iphone"]) {
+      for (const path of ["/download/mac", "/download/extension/chromium", "/download/linux", "/download/forward-linux-amd64", "/download/forward-linux-arm64", "/download/bridge-linux-amd64", "/download/bridge-linux-arm64", "/download/checksums.sig", "/download/iphone"]) {
         assert.equal((await get(s, path)).headers.get("location"), "/#download", path);
       }
       assert.equal((await get(s, "/releases/mac/appcast.xml")).status, 404);

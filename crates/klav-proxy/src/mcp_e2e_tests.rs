@@ -347,7 +347,7 @@ fn tool_rules(item: ItemId) -> Vec<Rule> {
 fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
-        item_id: item,
+        item_id: Some(item),
         field: None,
         header: "authorization".into(),
         prefix: "Bearer ".into(),
@@ -359,6 +359,9 @@ fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
         }),
         tunnel: None,
         pg: None,
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
     }
 }
 
@@ -614,6 +617,7 @@ async fn local_clients_through_the_mcp_gateway() {
                 client("claude-code", &claude, &["maple"]),
                 client("cursor", &cursor, &["maple", "linear"]),
             ],
+            bridges: Vec::new(),
         },
         &report.pairing_code,
     )
@@ -1289,6 +1293,7 @@ async fn sandboxes_through_the_mcp_gateway() {
             },
             issuers,
             local_clients: Vec::new(),
+            bridges: Vec::new(),
         },
         &view.pairing_code,
     )

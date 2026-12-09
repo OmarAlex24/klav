@@ -45,8 +45,9 @@ const STATIC = {
  * What KLAV_WEB_OPEN can switch on, each on its own day: `repo` (links to
  * the repository, once it is public), `docs` (links to the docs site at
  * docs.klav.dev, once it is served there), `mac` (the DMG and the appcast),
- * `chromium` (the extension zip), `firefox` (the signed .xpi), `linux` (the CLI tarball)
- * and `iphone` (the TestFlight public link, KLAV_WEB_TESTFLIGHT_URL).
+ * `chromium` (the extension zip), `firefox` (the signed .xpi), `linux` (the CLI,
+ * forwarder and bridge tarballs, and `checksums.sig`) and `iphone` (the
+ * TestFlight public link, KLAV_WEB_TESTFLIGHT_URL).
  */
 export const OPENABLE = ["repo", "docs", "mac", "chromium", "firefox", "linux", "iphone"];
 /** Where the release files live; the names are scripts/release/kit.mjs's ASSETS. */
@@ -58,6 +59,11 @@ export const DOWNLOADS = {
   "/download/extension/chromium": ["chromium", "klav-extension-chromium.zip"],
   "/download/extension/firefox": ["firefox", "klav-extension-firefox.xpi"],
   "/download/linux": ["linux", "klav-linux-x86_64.tar.gz"],
+  "/download/forward-linux-amd64": ["linux", "klav-forward-linux-x86_64.tar.gz"],
+  "/download/forward-linux-arm64": ["linux", "klav-forward-linux-aarch64.tar.gz"],
+  "/download/bridge-linux-amd64": ["linux", "klav-bridge-linux-x86_64.tar.gz"],
+  "/download/bridge-linux-arm64": ["linux", "klav-bridge-linux-aarch64.tar.gz"],
+  "/download/checksums.sig": ["linux", "SHA256SUMS.sig"],
   "/download/checksums": [["mac", "chromium", "firefox", "linux"], "SHA256SUMS"],
 };
 /** TestFlight's public links: https://testflight.apple.com/join/<code>. */

@@ -7,11 +7,13 @@
 //! ([`health`]) and the rule for which pages a login may be filled
 //! into ([`site`]). Behind the feature `nitro-attestation`, `nitro`
 //! verifies Klav Cloud's hosted proxy before a device wraps anything for it
-//! (ADR 0051).
+//! (ADR 0051). [`bridge`] names the targets of a private bridge and how the
+//! proxy protects the hop to them (ADR 0058).
 //!
 //! The byte-level formats implemented here are specified in
 //! `docs/especificacion-cripto.md`; test vectors live in `docs/vectores/`.
 
+pub mod bridge;
 pub mod crypto;
 mod duration;
 pub mod generator;

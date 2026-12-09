@@ -219,6 +219,9 @@ impl PgState {
                         klav_proto::agent::PgTransport::NorthflankAddon {
                             project, addon, ..
                         } => format!("Northflank addon {project}/{addon}"),
+                        klav_proto::agent::PgTransport::Bridge { target, host, .. } => {
+                            format!("private bridge target {target} ({host})")
+                        }
                     },
                     extensions: checked,
                 }

@@ -60,9 +60,12 @@ pub const MAX_REQUEST: usize = 1024 * 1024;
 pub const MAX_ANSWER: usize = sse::MAX_EVENT;
 /// The protocol revisions the proxy speaks: none of them has batches.
 pub const PROTOCOL_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
-/// How long a forwarded request waits for its response: the longest a
-/// stream lives (M3).
-pub const PENDING_TTL: Duration = crate::proxy::STREAM_MAX;
+/// How long a forwarded request waits for its response (M3): 15 minutes,
+/// the longest a stream lived when the gateway was built. Its own number,
+/// not [`crate::proxy::STREAM_MAX`]: a longer stream (60 minutes since ADR
+/// 0058 §4) must not keep four times as many pending requests (audit
+/// A17).
+pub const PENDING_TTL: Duration = Duration::from_secs(15 * 60);
 /// Sessions (and callers without one) the proxy keeps at most; the ones
 /// used least recently go first.
 const MAX_CONVERSATIONS: usize = 1024;
@@ -765,29 +768,33 @@ async fn local_client(
 
 /// The tool rules of `profile`'s item, read under the session's lock.
 async fn judge(state: &ProxyState, profile: &Profile, endpoint: &str) -> ToolJudge {
-    let tags = state.seen_tags(profile.item);
+    let item = profile.item();
+    let tags = item.map(|i| state.seen_tags(i)).unwrap_or_default();
     let session = state.session().await;
     let grant = session.grant();
-    let base = grant.items.get(&profile.item).map(|g| policy::Request {
-        permission: Permission::Proxy,
-        vault: Target {
-            id: g.ctx.vault,
-            name: String::new(),
-        },
-        project: Target {
-            id: g.ctx.project,
-            name: String::new(),
-        },
-        tags,
-        domain: Some(profile.upstream.host.clone()),
-        item: Some(profile.item),
-        method: Some("POST".into()),
-        path: Some(endpoint.to_owned()),
-        now: 0,
-        mcp_tool: None,
-        upgrade: None,
-        sql_class: None,
-    });
+    let base = item
+        .and_then(|i| grant.items.get(&i))
+        .map(|g| policy::Request {
+            permission: Permission::Proxy,
+            vault: Target {
+                id: g.ctx.vault,
+                name: String::new(),
+            },
+            project: Target {
+                id: g.ctx.project,
+                name: String::new(),
+            },
+            tags,
+            domain: Some(profile.upstream.host.clone()),
+            item,
+            method: Some("POST".into()),
+            path: Some(endpoint.to_owned()),
+            now: 0,
+            mcp_tool: None,
+            upgrade: None,
+            sql_class: None,
+            bridge_target: None,
+        });
     ToolJudge {
         policy: grant.payload.policy.clone(),
         base,
@@ -817,6 +824,11 @@ pub(crate) async fn forward(
     profile: Profile,
 ) -> Result<Response, ProxyError> {
     let Some(mcp) = profile.mcp.clone() else {
+        return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+    };
+    // An MCP profile always injects an item's value: a credential-less
+    // profile never carries MCP (ADR 0058 §3.3).
+    let Some(item) = profile.item() else {
         return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
     };
     // 2. Only the endpoint, and only POST, GET and DELETE.
@@ -974,7 +986,7 @@ pub(crate) async fn forward(
                 let args =
                     klav_core::crypto::mcp::digest_text(&klav_core::crypto::mcp::mcp_args_digest(
                         proxy,
-                        profile.item,
+                        item,
                         &call.name,
                         &call.arguments,
                     ));
@@ -1175,6 +1187,15 @@ mod tests {
         }
     }
 
+    /// The pending requests' lifetime stays 15 minutes when streams may
+    /// live 60 (ADR 0058 §4, audit A17).
+    #[test]
+    fn pending_requests_live_apart_from_streams() {
+        assert_eq!(PENDING_TTL, Duration::from_secs(15 * 60));
+        assert_eq!(crate::proxy::STREAM_MAX, Duration::from_secs(60 * 60));
+        assert!(PENDING_TTL < crate::proxy::STREAM_MAX);
+    }
+
     #[test]
     fn a_response_is_taken_once_and_its_own_request_first() {
         let m = McpState::default();
@@ -1285,6 +1306,7 @@ mod tests {
                 mcp_tool: None,
                 upgrade: None,
                 sql_class: None,
+                bridge_target: None,
             }),
         };
         let mcp = Arc::new(McpState::default());

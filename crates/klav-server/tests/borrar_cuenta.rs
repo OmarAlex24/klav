@@ -1184,6 +1184,17 @@ async fn fill(server: &TestServer, creds: &Credentials) -> (Session, TestVault) 
     .execute(&db)
     .await
     .expect("database");
+    // A private bridge's spent attach nonce (ADR 0058 §2.3, migration
+    // 0031).
+    sqlx::query(
+        "INSERT INTO bridge_attach_nonces (bridge_agent_id, nonce, expires_at) \
+         VALUES ($1, 'purge-test', $2)",
+    )
+    .bind(agent.id.to_string())
+    .bind(now + 60_000)
+    .execute(&db)
+    .await
+    .expect("database");
     // Secret request (ADR 0046, migration 0020).
     let secret_request_id = klav_core::ids::SecretRequestId::generate().to_string();
     sqlx::query(

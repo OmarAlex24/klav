@@ -30,12 +30,13 @@ use klav_core::task::TaskRequest;
 use klav_proto::Blob;
 use klav_proto::agent::{
     AccessRequest, AgentAsk, AgentCreateItem, AgentTrashItem, AgentUpdateItem, ApprovalRequest,
-    GrantPayload,
+    BridgeGrant, GrantPayload,
 };
 use klav_proto::audit::{
     ActorKind, AgentProof, AgentRoute, AuditEntry, AuditEvent, AuditHeads, AuditPage, SignHead,
     path_id, signed_near,
 };
+use klav_proto::bridge::{BridgeAttachedRequest, BridgeConflictRequest};
 use klav_proto::rotate::{AgentRotateFinish, AgentRotateStart};
 // The route rule is in the shared table (`AgentRoute::matches`); the
 // tests sign events on it.
@@ -454,6 +455,13 @@ struct Verifier<'a> {
     /// items (ADR 0032 §3.1), earlier in the chain: the agent, the
     /// permission, the environment and the other items it lists.
     bundles: HashMap<ApprovalId, (AgentId, Permission, Option<ItemId>, Vec<ItemId>)>,
+    /// The private bridges of each credential proxy's latest grant the
+    /// account's signature vouches for (ADR 0058 §2.1): the identities a
+    /// `bridge.connected` is checked with.
+    bridges_of: HashMap<AgentId, Vec<BridgeGrant>>,
+    /// `(bridge, attach nonce)` of every `bridge.connected` so far: one
+    /// attach, one event (ADR 0058 §2.3).
+    attach_nonces: HashSet<(AgentId, Vec<u8>)>,
     report: VerifyReport,
 }
 
@@ -526,6 +534,19 @@ impl Verifier<'_> {
                 e.action
             )));
         }
+        // Only a private bridge's events name one (ADR 0058 §7): the
+        // proxy's reports, and an access without an item, whose signed
+        // claims back it (`check_body`).
+        if !matches!(
+            e.action.as_str(),
+            "agent.access" | "bridge.connected" | "bridge.conflict"
+        ) && (e.bridge_id.is_some() || e.bridge_target.is_some())
+        {
+            return Err(tampered(format!(
+                "event {seq} ({}) names a bridge nobody signed",
+                e.action
+            )));
+        }
         if e.agent_proof.is_some() && !matches!(backing, Backing::Agent(_)) {
             return Err(tampered(format!(
                 "event {seq} ({}) carries an agent request it does not take",
@@ -573,6 +594,7 @@ impl Verifier<'_> {
                     AgentRoute::RotateFinish => self.started_change(entry),
                     AgentRoute::SecretRequestCreate => self.secret_request_created(entry),
                     r if r.is_sandbox() => self.sandbox_step(entry, r),
+                    r if r.is_bridge() => self.bridge_step(entry, r),
                     _ => Ok(()),
                 }
             }
@@ -843,11 +865,16 @@ impl Verifier<'_> {
         if e.outcome.as_deref() != Some("allow") {
             return;
         }
-        let held = [None, Some(agent)].into_iter().any(|scope| {
-            self.paused
-                .get(&scope)
-                .is_some_and(|&until| until == 0 || e.at < until)
-        });
+        // A credential-less call's bridge too (ADR 0058 §2.3): the server
+        // refuses a call through a paused bridge.
+        let held = [None, Some(agent)]
+            .into_iter()
+            .chain(e.bridge_id.map(Some))
+            .any(|scope| {
+                self.paused
+                    .get(&scope)
+                    .is_some_and(|&until| until == 0 || e.at < until)
+            });
         if held {
             self.report.warnings.push(format!(
                 "event {} ({}): agent {agent} was allowed while it was paused",
@@ -1178,6 +1205,88 @@ impl Verifier<'_> {
         Ok(())
     }
 
+    /// A private bridge's attach or conflict, as the proxy reported it (ADR
+    /// 0058 §2.3, §7), its body already checked against the event: the
+    /// bridge must be one of the proxy's grant in force (the latest one the
+    /// account's signature vouches for). An attach must also carry the
+    /// bridge's own signature, by the identity that grant names, for this
+    /// account and proxy, close to when it was logged, for targets the grant
+    /// lists, and with a nonce no earlier attach of that bridge used. A step
+    /// while the proxy or the bridge was paused, or after the bridge's
+    /// revocation, is a warning: the server refuses both.
+    fn bridge_step(&mut self, entry: &Entry, route: AgentRoute) -> AuditResult<()> {
+        let e = &entry.event;
+        let seq = entry.seq;
+        let fail = |what: &str| tampered(format!("event {seq} ({}) {what}", e.action));
+        let proxy = e.agent_id.ok_or_else(|| fail("names no proxy"))?;
+        let bridge = e.bridge_id.ok_or_else(|| fail("names no bridge"))?;
+        let body = e
+            .agent_proof
+            .as_ref()
+            .and_then(|p| p.body.as_ref())
+            .ok_or_else(|| fail("lacks the body the proxy signed"))?;
+        let attach = if route == AgentRoute::BridgeConnected {
+            let req: BridgeAttachedRequest = parse_body(entry, body.as_bytes())?;
+            let at = u64::try_from(e.at).unwrap_or(0);
+            if !req.attach.fresh_at(at) {
+                return Err(fail(
+                    "was logged more than 5 minutes from when the bridge signed its attach",
+                ));
+            }
+            if !self
+                .attach_nonces
+                .insert((bridge, req.attach.nonce.as_bytes().to_vec()))
+            {
+                return Err(fail("reports an attach an earlier event already reported"));
+            }
+            Some(req)
+        } else {
+            None
+        };
+        // An unlisted proxy was warned about: nothing it signed, its grant
+        // included, can be checked.
+        if !self.vouched.contains(&proxy) {
+            return Ok(());
+        }
+        let listed = self
+            .bridges_of
+            .get(&proxy)
+            .and_then(|bridges| bridges.iter().find(|b| b.agent_id == bridge))
+            .ok_or_else(|| fail("names a bridge that proxy's grant does not list"))?;
+        if let Some(req) = attach {
+            let identity = PublicIdentity::decode(listed.public_identity.as_bytes())
+                .map_err(|_| fail("names a bridge whose identity in the grant is unreadable"))?;
+            req.verify(&identity, self.account_id, proxy)
+                .map_err(|_| fail("carries an attach the bridge did not sign for this proxy"))?;
+            // At least one the grant lists (ADR 0058 §2.3 step 3): the
+            // proxy serves only those.
+            if !listed.serves_any(&req.attach.targets) {
+                return Err(fail(
+                    "names no target that proxy's grant lists for the bridge",
+                ));
+            }
+            self.report.agent_signatures += 1;
+        }
+        let held = [None, Some(proxy), Some(bridge)].into_iter().any(|scope| {
+            self.paused
+                .get(&scope)
+                .is_some_and(|&until| until == 0 || e.at < until)
+        });
+        if held && route == AgentRoute::BridgeConnected {
+            self.report.warnings.push(format!(
+                "event {seq} ({}): the proxy or the bridge {bridge} was paused",
+                e.action
+            ));
+        }
+        if route == AgentRoute::BridgeConnected && self.revoked.contains_key(&bridge) {
+            self.report.warnings.push(format!(
+                "event {seq} ({}): bridge {bridge} attached after its revocation",
+                e.action
+            ));
+        }
+        Ok(())
+    }
+
     /// Remembers an allowed `rotate.started` (its body already checked).
     fn change_started(&mut self, entry: &Entry) -> AuditResult<()> {
         let e = &entry.event;
@@ -1402,6 +1511,7 @@ impl Verifier<'_> {
                 .is_ok();
                 if ok {
                     self.vouched.insert(agent_id);
+                    self.bridges_of.insert(agent_id, payload.bridges);
                 }
                 ok
             }
@@ -1739,8 +1849,60 @@ fn route_permission(route: AgentRoute) -> Option<Permission> {
         | AgentRoute::SandboxClaim
         | AgentRoute::SandboxRevoke
         | AgentRoute::SandboxStoreReset
-        | AgentRoute::SecretRequestCreate => None,
+        | AgentRoute::SecretRequestCreate
+        | AgentRoute::BridgeConnected
+        | AgentRoute::BridgeConflict => None,
     }
+}
+
+/// A bridge report says nothing but its proxy and its bridge; the rest of
+/// what the proxy signed (and, in an attach, what the bridge signed) stays
+/// in the body, which must be in its format (ADR 0058 §2.3).
+fn check_bridge_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> {
+    let e = &entry.event;
+    let differs = |what: &str| {
+        tampered(format!(
+            "event {} ({}): the {what} differs from what the proxy signed",
+            entry.seq, e.action
+        ))
+    };
+    if e.item_id.is_some()
+        || e.vault_id.is_some()
+        || e.project_id.is_some()
+        || e.permission.is_some()
+        || e.domain.is_some()
+        || e.method.is_some()
+        || e.path.is_some()
+        || e.bridge_target.is_some()
+        || !e.attachments.is_empty()
+    {
+        return Err(differs("target"));
+    }
+    if e.reason.is_some()
+        || e.outcome.is_some()
+        || e.task_id.is_some()
+        || e.approval_id.is_some()
+        || e.lease_until.is_some()
+        || e.decided_at.is_some()
+    {
+        return Err(differs("data"));
+    }
+    // Only as an object: serde also reads a struct from an array, which is
+    // not the body the server takes.
+    let body = if is_json_object(body) { body } else { b"" };
+    let bridge = if route == AgentRoute::BridgeConnected {
+        let req: BridgeAttachedRequest = parse_body(entry, body)?;
+        req.check_format().map_err(|_| differs("attach"))?;
+        req.attach.bridge_agent_id
+    } else {
+        let req: BridgeConflictRequest = parse_body(entry, body)?;
+        req.check_format().map_err(|_| differs("conflict"))?;
+        req.bridge_agent_id
+    };
+    if e.bridge_id != Some(bridge) {
+        return Err(differs("bridge"));
+    }
+    Ok(())
 }
 
 /// A sandbox event says nothing but its proxy and, in an end, the reason
@@ -1840,6 +2002,14 @@ fn no_mcp_claims(entry: &Entry, claims: &klav_proto::agent::Claims) -> AuditResu
     if claims.uses_pg() {
         return Err(pg_refused(entry));
     }
+    // Bridge claims only on a credential-less `access` (ADR 0058 §3.3),
+    // which the server refuses on every route before it logs.
+    if claims.uses_bridge() {
+        return Err(tampered(format!(
+            "event {} ({}): bridge claims on a route that never takes them",
+            entry.seq, entry.event.action
+        )));
+    }
     Ok(())
 }
 
@@ -1847,6 +2017,9 @@ fn no_mcp_claims(entry: &Entry, claims: &klav_proto::agent::Claims) -> AuditResu
 fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> {
     if route.is_sandbox() {
         return check_sandbox_body(entry, route, body);
+    }
+    if route.is_bridge() {
+        return check_bridge_body(entry, route, body);
     }
     let e = &entry.event;
     let differs = |what: &str| {
@@ -1899,9 +2072,35 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
                         entry.seq, e.action
                     )));
                 }
+                // ADR 0058 §3.3: an item and no bridge claims, or no item
+                // and a private bridge's credential-less `proxy` call that
+                // names its bridge and target (`target_shape_ok`); the
+                // server refuses every other shape before it logs.
+                if !req.target_shape_ok() {
+                    return Err(tampered(format!(
+                        "event {} ({}): an access without an item that is not a credential-less bridge call, or with an item and bridge claims, which the server never logs",
+                        entry.seq, e.action
+                    )));
+                }
+                if e.bridge_id != req.claims.bridge_id
+                    || e.bridge_target != req.claims.bridge_target
+                {
+                    return Err(differs("bridge"));
+                }
+                // No item, so no vault, project, attachment, approval or
+                // task either.
+                if req.item_id.is_none()
+                    && (e.vault_id.is_some()
+                        || e.project_id.is_some()
+                        || !e.attachments.is_empty()
+                        || e.approval_id.is_some()
+                        || e.task_id.is_some())
+                {
+                    return Err(differs("target"));
+                }
                 http = (req.claims.method, req.claims.path);
                 (
-                    Some(req.item_id),
+                    req.item_id,
                     Some(req.permission),
                     req.reason,
                     req.claims.domain,
@@ -1993,6 +2192,9 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
             | AgentRoute::SandboxRevoke
             | AgentRoute::SandboxStoreReset => {
                 return check_sandbox_body(entry, route, body);
+            }
+            AgentRoute::BridgeConnected | AgentRoute::BridgeConflict => {
+                return check_bridge_body(entry, route, body);
             }
             AgentRoute::SecretRequestCreate => {
                 let req: CreateSecretRequest = parse_body(entry, body)?;
@@ -2109,6 +2311,8 @@ fn verify_chain(
         paused: HashMap::new(),
         revoked: HashMap::new(),
         bundles: HashMap::new(),
+        bridges_of: HashMap::new(),
+        attach_nonces: HashSet::new(),
         report: VerifyReport::default(),
     };
     let mut previous = GENESIS;
@@ -3644,6 +3848,8 @@ mod tests {
                 sandbox: None,
                 local_clients: Vec::new(),
                 released: Vec::new(),
+                bridges: Vec::new(),
+                bridge: None,
             })
             .unwrap();
             let signature = agent::sign_grant(
@@ -6498,6 +6704,435 @@ mod tests {
         assert_rejected(
             w.check(vec![w.granted(), access], &w.listed()),
             "carries networks nobody signed",
+        );
+    }
+
+    // ------------------------------------- private bridges (ADR 0058) --
+
+    use klav_core::crypto::bridge::sign_bridge_attach;
+    use klav_core::ids::BridgeInstanceId;
+    use klav_proto::bridge::{ATTACH_VERSION, BridgeAttachRequest, PATH_ATTACHED, PATH_CONFLICT};
+
+    const CHANNEL: &str = "a0202020202020202020202020202020202.proxy.klav.dev";
+
+    /// A private bridge of the proxy (`w.agent`): its keys and ID.
+    struct Bridge {
+        id: AgentId,
+        keys: IdentityKeyPair,
+    }
+
+    impl Bridge {
+        fn new() -> Self {
+            Self {
+                id: AgentId::generate(),
+                keys: IdentityKeyPair::generate(),
+            }
+        }
+
+        fn grant(&self, targets: &[&str]) -> BridgeGrant {
+            BridgeGrant {
+                agent_id: self.id,
+                public_identity: Blob::new(self.keys.public().encode().to_vec()),
+                label: "home-lan".into(),
+                targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+                max_streams: None,
+            }
+        }
+    }
+
+    impl World {
+        /// The proxy's grant naming `bridges`, as the account signed it.
+        fn granted_with(&self, bridges: Vec<BridgeGrant>) -> AuditEvent {
+            let payload = serde_json::to_vec(&GrantPayload {
+                v: 7,
+                account_id: self.account,
+                agent_id: self.agent,
+                version: 1,
+                issued_at: AT,
+                policy: klav_core::policy::Policy::default(),
+                projects: Vec::new(),
+                items: Vec::new(),
+                profiles: Vec::new(),
+                issuers: Vec::new(),
+                sandbox: None,
+                local_clients: Vec::new(),
+                released: Vec::new(),
+                bridges,
+                bridge: None,
+            })
+            .unwrap();
+            let signature = agent::sign_grant(
+                &self.keys,
+                &GrantToSign {
+                    account: self.account,
+                    agent: self.agent,
+                    agent_public: self.agent_keys.public(),
+                    payload: &payload,
+                },
+            );
+            let mut e = AuditEvent::new(ActorKind::Person, "agent.granted");
+            e.at = AT;
+            e.agent_id = Some(self.agent);
+            e.signed = Some(Blob::new(payload));
+            e.account_signature = Some(Blob::new(signature.to_bytes().to_vec()));
+            e
+        }
+
+        /// An attach `signer` signed for this account and `proxy`.
+        fn attach_by(
+            &self,
+            bridge: &Bridge,
+            signer: &IdentityKeyPair,
+            proxy: AgentId,
+            at_ms: i64,
+            targets: &[&str],
+        ) -> BridgeAttachRequest {
+            let n = self.nonce.get() + 1;
+            self.nonce.set(n);
+            let mut attach = BridgeAttachRequest {
+                v: ATTACH_VERSION,
+                bridge_agent_id: bridge.id,
+                instance_id: BridgeInstanceId::generate(),
+                conn_seq: 1,
+                at_ms: u64::try_from(at_ms).unwrap(),
+                nonce: Blob::new(vec![n; 16]),
+                targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+                signature: Blob::new(vec![0; 64]),
+            };
+            let to_sign = attach
+                .to_sign(self.account, proxy, [4; 32], CHANNEL)
+                .unwrap();
+            attach.signature = Blob::new(sign_bridge_attach(signer, &to_sign).to_bytes().to_vec());
+            attach
+        }
+
+        fn attach(&self, bridge: &Bridge) -> BridgeAttachRequest {
+            self.attach_by(bridge, &bridge.keys, self.agent, AT, &["qwen4"])
+        }
+
+        /// `bridge.connected` as the server logs it, the proxy's request
+        /// carrying `attach`.
+        fn connected(&self, bridge: &Bridge, attach: &BridgeAttachRequest) -> AuditEvent {
+            let body = serde_json::to_vec(&BridgeAttachedRequest {
+                attach: attach.clone(),
+                channel_name: CHANNEL.into(),
+                channel_key_sha256: Blob::new(vec![4; 32]),
+            })
+            .unwrap();
+            let mut e = self.signed("bridge.connected", "POST", PATH_ATTACHED, Some(&body), AT);
+            e.bridge_id = Some(bridge.id);
+            e
+        }
+
+        fn conflict(&self, bridge: &Bridge, body: serde_json::Value) -> AuditEvent {
+            let body = serde_json::to_vec(&body).unwrap();
+            let mut e = self.signed("bridge.conflict", "POST", PATH_CONFLICT, Some(&body), AT);
+            e.bridge_id = Some(bridge.id);
+            e
+        }
+
+        fn clone_of(&self, bridge: &Bridge) -> AuditEvent {
+            self.conflict(
+                bridge,
+                serde_json::json!({
+                    "bridge_agent_id": bridge.id,
+                    "live_instance_id": BridgeInstanceId::generate(),
+                    "new_instance_id": BridgeInstanceId::generate(),
+                }),
+            )
+        }
+
+        /// A credential-less call through `bridge` (`body` as signed), and
+        /// its event as the server logs it.
+        fn bridge_access(&self, bridge: &Bridge, body: serde_json::Value) -> AuditEvent {
+            let bytes = serde_json::to_vec(&body).unwrap();
+            let mut e = self.signed("agent.access", "POST", "/v1/agent/access", Some(&bytes), AT);
+            e.permission = Some(Permission::Proxy);
+            e.reason = Some("chat".into());
+            e.domain = Some("qwen4.lan".into());
+            e.method = Some("POST".into());
+            e.path = Some("/v1/chat".into());
+            e.outcome = Some("allow".into());
+            e.bridge_id = Some(bridge.id);
+            e.bridge_target = Some("qwen4".into());
+            e
+        }
+
+        fn chat(&self, bridge: &Bridge) -> serde_json::Value {
+            serde_json::json!({
+                "permission": "proxy", "reason": "chat",
+                "claims": {"domain": "qwen4.lan", "method": "POST", "path": "/v1/chat",
+                           "bridge_id": bridge.id, "bridge_target": "qwen4"},
+            })
+        }
+
+        fn listed_with(&self, bridge: &Bridge) -> HashMap<AgentId, PublicIdentity> {
+            let mut listed = self.listed();
+            listed.insert(bridge.id, bridge.keys.public().clone());
+            listed
+        }
+    }
+
+    /// ADR 0058 §7 (audit B3): an attach backs its event with two
+    /// signatures, the proxy's request and the bridge's attach inside it,
+    /// by the identity the proxy's grant names. A conflict and a
+    /// credential-less call verify as the proxy signed them.
+    #[test]
+    fn a_bridges_events_verify_with_both_signatures() {
+        let w = World::new();
+        let b = Bridge::new();
+        let grant = w.granted_with(vec![b.grant(&["qwen4", "internal-api"])]);
+        let report = w
+            .check(
+                vec![
+                    grant.clone(),
+                    w.connected(&b, &w.attach(&b)),
+                    w.clone_of(&b),
+                    w.bridge_access(&b, w.chat(&b)),
+                ],
+                &w.listed_with(&b),
+            )
+            .unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        // Three of the proxy, one of the bridge.
+        assert_eq!(report.agent_signatures, 4);
+        // A target the grant does not list beside one it does: the proxy
+        // serves the one it lists (ADR 0058 §2.3 step 3).
+        let wider = w.attach_by(&b, &b.keys, w.agent, AT, &["ollama", "qwen4"]);
+        let report = w
+            .check(
+                vec![grant.clone(), w.connected(&b, &wider)],
+                &w.listed_with(&b),
+            )
+            .unwrap();
+        assert_eq!(report.agent_signatures, 2);
+        // A proxy the server does not list: nothing it signed, its grant
+        // included, can be checked; a warning, not a failure.
+        let unchecked = w
+            .check(vec![grant, w.connected(&b, &w.attach(&b))], &HashMap::new())
+            .unwrap();
+        assert_eq!(unchecked.agent_signatures, 0);
+        assert!(!unchecked.warnings.is_empty());
+    }
+
+    /// A proxy can't forge a bridge's attach, nor log one twice: the inner
+    /// signature is checked with the grant's identity, for this account and
+    /// proxy, its targets with the grant's, its time with the event's, and
+    /// its nonce once.
+    #[test]
+    fn a_forged_or_replayed_attach_fails() {
+        let w = World::new();
+        let b = Bridge::new();
+        let grant = || w.granted_with(vec![b.grant(&["qwen4"])]);
+        let listed = w.listed_with(&b);
+        let check = |events: Vec<AuditEvent>| w.check(events, &listed);
+        // The bridge's signature broken; the proxy signs the body anyway.
+        let mut broken = w.attach(&b);
+        let mut sig = broken.signature.as_bytes().to_vec();
+        sig[0] ^= 1;
+        broken.signature = Blob::new(sig);
+        assert_rejected(
+            check(vec![grant(), w.connected(&b, &broken)]),
+            "carries an attach the bridge did not sign",
+        );
+        // Signed by another key, or for another proxy.
+        let other = IdentityKeyPair::generate();
+        for attach in [
+            w.attach_by(&b, &other, w.agent, AT, &["qwen4"]),
+            w.attach_by(&b, &b.keys, AgentId::generate(), AT, &["qwen4"]),
+        ] {
+            assert_rejected(
+                check(vec![grant(), w.connected(&b, &attach)]),
+                "carries an attach the bridge did not sign",
+            );
+        }
+        // No target the grant lists, a bridge it does not name.
+        assert_rejected(
+            check(vec![
+                grant(),
+                w.connected(&b, &w.attach_by(&b, &b.keys, w.agent, AT, &["ollama"])),
+            ]),
+            "names no target that proxy's grant lists",
+        );
+        assert_rejected(
+            check(vec![
+                w.granted_with(Vec::new()),
+                w.connected(&b, &w.attach(&b)),
+            ]),
+            "names a bridge that proxy's grant does not list",
+        );
+        assert_rejected(
+            check(vec![w.granted(), w.clone_of(&b)]),
+            "names a bridge that proxy's grant does not list",
+        );
+        // Logged far from when the bridge signed it.
+        let stale = w.attach_by(&b, &b.keys, w.agent, AT - 6 * 60 * 1000, &["qwen4"]);
+        assert_rejected(
+            check(vec![grant(), w.connected(&b, &stale)]),
+            "more than 5 minutes",
+        );
+        // The same attach in two events, each a request the proxy signed.
+        let once = w.attach(&b);
+        assert_rejected(
+            check(vec![
+                grant(),
+                w.connected(&b, &once),
+                w.connected(&b, &once),
+            ]),
+            "reports an attach an earlier event already reported",
+        );
+        // The event names another bridge, or none, or a target.
+        let attach = w.attach(&b);
+        let mut renamed = w.connected(&b, &attach);
+        renamed.bridge_id = Some(AgentId::generate());
+        assert_rejected(check(vec![grant(), renamed]), "the bridge differs");
+        let mut nameless = w.connected(&b, &attach);
+        nameless.bridge_id = None;
+        assert_rejected(check(vec![grant(), nameless]), "the bridge differs");
+        let mut targeted = w.connected(&b, &attach);
+        targeted.bridge_target = Some("qwen4".into());
+        assert_rejected(check(vec![grant(), targeted]), "the target differs");
+        let mut outcome = w.connected(&b, &attach);
+        outcome.outcome = Some("allow".into());
+        assert_rejected(check(vec![grant(), outcome]), "the data differs");
+        // A body that is not an attach report: an array of its fields.
+        let body = serde_json::to_vec(&serde_json::json!([
+            attach,
+            CHANNEL,
+            Blob::new(vec![4; 32])
+        ]))
+        .unwrap();
+        let mut array = w.signed("bridge.connected", "POST", PATH_ATTACHED, Some(&body), AT);
+        array.bridge_id = Some(b.id);
+        assert_rejected(check(vec![grant(), array]), "is not the action's request");
+    }
+
+    /// A conflict names two different instances of the bridge it names.
+    #[test]
+    fn a_conflict_out_of_shape_fails() {
+        let w = World::new();
+        let b = Bridge::new();
+        let grant = || w.granted_with(vec![b.grant(&["qwen4"])]);
+        let one = BridgeInstanceId::generate();
+        let same = w.conflict(
+            &b,
+            serde_json::json!({
+                "bridge_agent_id": b.id, "live_instance_id": one, "new_instance_id": one,
+            }),
+        );
+        assert_rejected(
+            w.check(vec![grant(), same], &w.listed_with(&b)),
+            "the conflict differs",
+        );
+        let other = w.conflict(
+            &b,
+            serde_json::json!({
+                "bridge_agent_id": AgentId::generate(),
+                "live_instance_id": one, "new_instance_id": BridgeInstanceId::generate(),
+            }),
+        );
+        assert_rejected(
+            w.check(vec![grant(), other], &w.listed_with(&b)),
+            "the bridge differs",
+        );
+    }
+
+    /// ADR 0058 §3.3: an access without an item verifies only as a
+    /// credential-less `proxy` call that names its bridge and target, with
+    /// the event naming the same and no item, vault or project.
+    #[test]
+    fn an_access_without_an_item_is_only_a_bridge_call() {
+        let w = World::new();
+        let b = Bridge::new();
+        let grant = || w.granted_with(vec![b.grant(&["qwen4"])]);
+        let listed = w.listed_with(&b);
+        let check = |e: AuditEvent| w.check(vec![grant(), e], &listed);
+        assert!(check(w.bridge_access(&b, w.chat(&b))).is_ok());
+        // No bridge claims, or on another permission, or with an item.
+        let mut bare = w.chat(&b);
+        bare["claims"].as_object_mut().unwrap().remove("bridge_id");
+        bare["claims"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bridge_target");
+        assert_rejected(
+            check(w.bridge_access(&b, bare)),
+            "an access without an item",
+        );
+        let mut fill = w.chat(&b);
+        fill["permission"] = "fill".into();
+        assert_rejected(
+            check(w.bridge_access(&b, fill)),
+            "an access without an item",
+        );
+        let mut with_item = w.chat(&b);
+        with_item["item_id"] = serde_json::json!(w.item);
+        let mut e = w.bridge_access(&b, with_item);
+        e.item_id = Some(w.item);
+        assert_rejected(check(e), "with an item and bridge claims");
+        // The event says another target, no bridge, or an item, a vault.
+        let mut e = w.bridge_access(&b, w.chat(&b));
+        e.bridge_target = Some("internal-api".into());
+        assert_rejected(check(e), "the bridge differs");
+        let mut e = w.bridge_access(&b, w.chat(&b));
+        e.bridge_id = None;
+        assert_rejected(check(e), "the bridge differs");
+        let mut e = w.bridge_access(&b, w.chat(&b));
+        e.item_id = Some(w.item);
+        assert_rejected(check(e), "the item differs");
+        let mut e = w.bridge_access(&b, w.chat(&b));
+        e.vault_id = Some(klav_core::ids::VaultId::generate());
+        assert_rejected(check(e), "the target differs");
+        // A call with an item names no bridge in its event.
+        let mut e = w.access();
+        e.bridge_id = Some(b.id);
+        assert_rejected(check(e), "the bridge differs");
+        // And no other action names one.
+        let mut granted = grant();
+        granted.bridge_id = Some(b.id);
+        assert_rejected(
+            w.check(vec![granted], &listed),
+            "names a bridge nobody signed",
+        );
+    }
+
+    /// An attach while the bridge was paused, or after its revocation, is a
+    /// warning: the server refuses both under the account's lock.
+    #[test]
+    fn a_paused_or_revoked_bridges_attach_is_a_warning() {
+        let w = World::new();
+        let b = Bridge::new();
+        let grant = w.granted_with(vec![b.grant(&["qwen4"])]);
+        let listed = w.listed_with(&b);
+        let report = w
+            .check(
+                vec![
+                    grant.clone(),
+                    w.pause(Some(b.id), true, AT - 10, 0),
+                    w.connected(&b, &w.attach(&b)),
+                ],
+                &listed,
+            )
+            .unwrap();
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("paused"));
+        let report = w
+            .check(
+                vec![
+                    grant,
+                    w.revoked_by(&w.keys, b.id, AT - 10),
+                    w.connected(&b, &w.attach(&b)),
+                ],
+                &listed,
+            )
+            .unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|m| m.contains("after its revocation")),
+            "{:?}",
+            report.warnings
         );
     }
 }

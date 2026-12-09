@@ -24,6 +24,11 @@ struct InstallPaths {
     var daemon: URL { helpers.appendingPathComponent("klavd") }
     var nativeHost: URL { helpers.appendingPathComponent("klav-native-host") }
     var link: URL { linkDirectory.appendingPathComponent("klav") }
+    /// The private bridge's state on this Mac (ADR 0058 §3.2, §5.1): its
+    /// key, descriptor, `targets.json` and `targets.json.mac`, where
+    /// `klav-bridge` looks by default from the `HOME` launchd gives its
+    /// LaunchAgent.
+    var bridgeState: URL { userHome.appendingPathComponent("Library/Application Support/Klav/bridge") }
 
     /// This app's places. In debug builds, `KLAV_HELPERS_DIR`,
     /// `KLAV_CLI_LINK_DIR` and `KLAV_BROWSER_HOME` move them for a test run.
@@ -108,12 +113,25 @@ protocol MacSystem: Sendable {
     func unregisterProxyAgent() throws
     /// Starts the proxy again (`launchctl kickstart -k`), after an update.
     func restartProxyAgent() throws
+    /// The private bridge's LaunchAgent (ADR 0058 §5.1, layer 7):
+    /// `klav-bridge serve --if-configured --targets-mac-keychain`, run by
+    /// the bundle's `klav` (`dev.klav.bridge.plist`). Same states as
+    /// `klavd`'s.
+    func bridgeAgentState() -> AgentState
+    func registerBridgeAgent() throws
+    func unregisterBridgeAgent() throws
+    /// Starts the bridge again (`launchctl kickstart -k`): it reads its
+    /// targets only when it starts.
+    func restartBridgeAgent() throws
     func openLoginItems()
     /// Runs `command` with `/bin/sh` as root, after macOS asks for an
     /// administrator's password. Throws `SetupError.cancelled` when the
     /// person cancels.
     func runAsAdministrator(_ command: String) throws
     func run(_ tool: URL, _ arguments: [String], environment: [String: String]) throws -> ToolResult
+    /// `run` with `argv0` as the program's `argv[0]`: the bundle's `klav`
+    /// started as `klav-bridge`, as its LaunchAgent starts it.
+    func run(_ tool: URL, argv0: String, _ arguments: [String], environment: [String: String]) throws -> ToolResult
     /// The `klav` at each of `candidates` (one per PATH folder): whether it
     /// is there and isn't `appCLI`, and with `contents` which build its file
     /// says it is and where it came from, without running it
@@ -184,6 +202,16 @@ struct LiveSystem: MacSystem {
     func unregisterProxyAgent() throws { try proxyService.unregister() }
     func restartProxyAgent() throws { try kickstart(Self.proxyLabel) }
 
+    static let bridgePlist = "dev.klav.bridge.plist"
+    static let bridgeLabel = "dev.klav.bridge"
+
+    private var bridgeService: SMAppService { SMAppService.agent(plistName: Self.bridgePlist) }
+
+    func bridgeAgentState() -> AgentState { Self.state(of: bridgeService) }
+    func registerBridgeAgent() throws { try bridgeService.register() }
+    func unregisterBridgeAgent() throws { try bridgeService.unregister() }
+    func restartBridgeAgent() throws { try kickstart(Self.bridgeLabel) }
+
     private func kickstart(_ label: String) throws {
         let target = "gui/\(getuid())/\(label)"
         let result = try run(URL(fileURLWithPath: "/bin/launchctl"), ["kickstart", "-k", target], environment: [:])
@@ -207,6 +235,10 @@ struct LiveSystem: MacSystem {
 
     func run(_ tool: URL, _ arguments: [String], environment: [String: String]) throws -> ToolResult {
         try runTool(tool, arguments, environment: environment)
+    }
+
+    func run(_ tool: URL, argv0: String, _ arguments: [String], environment: [String: String]) throws -> ToolResult {
+        try runTool(tool, argv0: argv0, arguments, environment: environment)
     }
 
     /// One reader for the app's life, so its cache outlives each refresh.
@@ -250,6 +282,98 @@ func runTool(_ tool: URL, _ arguments: [String], environment: [String: String]) 
     process.waitUntilExit()
     return ToolResult(status: process.terminationStatus, output: output,
                       errors: String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
+/// What a program printed on one stream, read on its own thread so a
+/// full pipe on the other never blocks it.
+private final class Drained: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func set(_ value: Data) { lock.lock(); data = value; lock.unlock() }
+    var value: Data { lock.lock(); defer { lock.unlock() }; return data }
+}
+
+/// `runTool` with `argv0` as the program's `argv[0]`, which `Process`
+/// always sets to the path: the bundle's `klav` is `klav-bridge` that way
+/// (ADR 0058 §5.1), as launchd starts it from `dev.klav.bridge.plist`.
+/// Only the three standard streams reach the program; its output stays in
+/// memory (`klav-bridge` never prints a secret). Standard output and
+/// standard error are read at the same time, so a program that fills one
+/// pipe while the other is read never deadlocks, and a program still
+/// running after `timeout` seconds is killed and reported. Every
+/// `posix_spawn` call is checked: a failure throws, with nothing started.
+func runTool(_ tool: URL, argv0: String, _ arguments: [String], environment: [String: String],
+             timeout: TimeInterval = 60) throws -> ToolResult {
+    let name = tool.lastPathComponent
+    func check(_ code: Int32, _ call: String) throws {
+        guard code == 0 else {
+            throw SetupError.failed(String(localized: "Couldn’t start \(name): \(call) failed: \(String(cString: strerror(code)))"))
+        }
+    }
+    var env = ProcessInfo.processInfo.environment
+    for (key, value) in environment { env[key] = value }
+    let out = Pipe(), err = Pipe()
+    var actions: posix_spawn_file_actions_t?
+    try check(posix_spawn_file_actions_init(&actions), "posix_spawn_file_actions_init")
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    try check(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0),
+              "posix_spawn_file_actions_addopen")
+    try check(posix_spawn_file_actions_adddup2(&actions, out.fileHandleForWriting.fileDescriptor, 1),
+              "posix_spawn_file_actions_adddup2")
+    try check(posix_spawn_file_actions_adddup2(&actions, err.fileHandleForWriting.fileDescriptor, 2),
+              "posix_spawn_file_actions_adddup2")
+    var attributes: posix_spawnattr_t?
+    try check(posix_spawnattr_init(&attributes), "posix_spawnattr_init")
+    defer { posix_spawnattr_destroy(&attributes) }
+    // None of the app's own descriptors: only the three above.
+    try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)), "posix_spawnattr_setflags")
+    let argv: [UnsafeMutablePointer<CChar>?] = ([argv0] + arguments).map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    defer {
+        for pointer in argv { free(pointer) }
+        for pointer in envp { free(pointer) }
+    }
+    var pid: pid_t = 0
+    let spawned = posix_spawn(&pid, tool.path, &actions, &attributes, argv, envp)
+    // The child has its own copies now: closing these lets the reads below
+    // end when it exits.
+    try? out.fileHandleForWriting.close()
+    try? err.fileHandleForWriting.close()
+    try check(spawned, "posix_spawn")
+    let output = Drained(), errors = Drained()
+    let reading = DispatchGroup()
+    let outHandle = out.fileHandleForReading, errHandle = err.fileHandleForReading
+    DispatchQueue.global(qos: .userInitiated).async(group: reading) { output.set(outHandle.readDataToEndOfFile()) }
+    DispatchQueue.global(qos: .userInitiated).async(group: reading) { errors.set(errHandle.readDataToEndOfFile()) }
+    // Wait for it, at most `timeout`; then kill it and reap it.
+    var status: Int32 = 0
+    var timedOut = false
+    let deadline = Date().addingTimeInterval(timeout)
+    while true {
+        let reaped = waitpid(pid, &status, WNOHANG)
+        if reaped == pid { break }
+        if reaped == -1 && errno != EINTR {
+            throw SetupError.failed(String(localized: "Couldn’t wait for \(name): \(String(cString: strerror(errno)))"))
+        }
+        if Date() >= deadline {
+            timedOut = true
+            kill(pid, SIGKILL)
+            while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+            break
+        }
+        usleep(20_000)
+    }
+    // Its pipes close with it; a descendant holding them is not waited for.
+    _ = reading.wait(timeout: .now() + 5)
+    if timedOut {
+        throw SetupError.failed(String(localized: "\(name) didn’t finish within \(Int(timeout)) seconds and was stopped."))
+    }
+    // WIFEXITED and WEXITSTATUS, macros Swift doesn't import: a signal is
+    // 128 plus its number, as a shell says.
+    let code = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+    return ToolResult(status: code, output: output.value,
+                      errors: String(decoding: errors.value, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
 /// `proc_pidpath`: the executable of a process of this user.
