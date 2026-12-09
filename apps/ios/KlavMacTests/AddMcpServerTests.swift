@@ -182,7 +182,7 @@ final class AddMcpServerTests: XCTestCase {
         let issuer = try XCTUnwrap(proxy.issuers.first)
         var (_, spec) = try zenith(engine)
         var picks = SandboxIssuerPicks()
-        picks.toggle(issuer, profile: spec.profile, replacing: nil)
+        picks.toggle(issuer, in: proxy.issuers, profile: spec.profile, replacing: nil)
         spec.grantToIssuers = picks.grantToIssuers(proxy.issuers, profile: spec.profile, replacing: nil)
         XCTAssertEqual(spec.grantToIssuers, [])
         let preview = try engine.proxyGrantPreview(itemId: stripe, spec: spec)
