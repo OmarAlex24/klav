@@ -44,9 +44,14 @@ struct ActivityPane: View {
         let alerts: Bool, period: Period, item: String?, agent: String?
     }
 
-    /// Reloads when any filter or the account's state moves.
+    /// No filter: what `MacModel.activityCache` keeps (docs/macos.md §14).
+    nonisolated static let unfiltered = Filters(text: "", permissions: [], outcomes: [], alerts: false,
+                                                period: .all, item: nil, agent: nil)
+
+    /// Reloads when any filter or the account's state moves, or a change
+    /// here made the kept first page stale.
     private struct Key: Equatable {
-        let generation: Int, filters: Filters
+        let read: String, filters: Filters
     }
 
     private var filterKey: Filters {
@@ -54,7 +59,7 @@ struct ActivityPane: View {
                 alerts: alertsOnly, period: period, item: model.activityItem, agent: model.activityAgent)
     }
 
-    private var key: Key { Key(generation: model.generation, filters: filterKey) }
+    private var key: Key { Key(read: model.paneReadKey(.activity), filters: filterKey) }
 
     /// The events `lines` stands for: a folded row counts the session
     /// messages it holds, as `klavd` counted them against the limit.
@@ -109,6 +114,9 @@ struct ActivityPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        // The first page with no filter, as the model kept it: it paints
+        // at once, before the read that may refresh it.
+        .onAppear { if shownFilters == nil, filterKey == Self.unfiltered { showKept() } }
         .task(id: key) {
             // New filters start again from one page; the same filters (a
             // change in the account) keep what «Load more» opened.
@@ -161,7 +169,7 @@ struct ActivityPane: View {
         do {
             let report = try await model.run { try $0.verifyAudit() }
             verifyNote = ActivityWords.checked(report)
-            await load(debounce: false)
+            await load(debounce: false, force: true)
         } catch {
             problem = describe(error)
         }
@@ -289,7 +297,8 @@ struct ActivityPane: View {
         loadingMore = false
     }
 
-    private func load(debounce: Bool) async {
+    /// `force`: the kept first page is read again now (after «Verify now»).
+    private func load(debounce: Bool, force: Bool = false) async {
         if debounce {
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
@@ -297,6 +306,16 @@ struct ActivityPane: View {
         loads += 1
         let mine = loads
         let filters = filterKey, limit = limit
+        // No filter and one page: the model's copy, read again only once
+        // it is stale.
+        if filters == Self.unfiltered, limit == Self.pageSize {
+            await model.loadActivity(force: force)
+            if Task.isCancelled || mine != loads { return }
+            if model.activityCache.value != nil { showKept() }
+            problem = model.activityCache.problem
+            loaded = loaded || model.activityCache.settledOnce
+            return
+        }
         let search = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let filter = LogFilterInput(item: model.activityItem, agent: model.activityAgent, vault: nil,
                                     sinceMs: period.since(), untilMs: nil, alerts: alertsOnly,
@@ -316,6 +335,17 @@ struct ActivityPane: View {
         } catch {
             if mine == loads { problem = describe(error) }
         }
+        loaded = true
+    }
+
+    /// The first page with no filter, as the model kept it.
+    private func showKept() {
+        guard let kept = model.activityCache.value else { return }
+        lines = kept.lines
+        days = ActivityWords.days(kept.lines)
+        more = Self.hasMore(kept.lines, limit: Self.pageSize)
+        status = kept.status
+        shownFilters = Self.unfiltered
         loaded = true
     }
 }

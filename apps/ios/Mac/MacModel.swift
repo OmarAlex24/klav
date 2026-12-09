@@ -199,7 +199,7 @@ extension MacModel {
             || (cloudProxy.map { $0.state != .notUsed } ?? false)
             || sandboxList?.proxy != nil
             || localProxyBoard.registered
-            || !(topologyMcp?.servers.isEmpty ?? true)
+            || !(mcpServersCache.value?.servers.isEmpty ?? true)
     }
 }
 
@@ -394,11 +394,10 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var cloudProxyBusy = false
     /// The account's credential proxy and what it holds, read with Klav
     /// Cloud's row: Sentinel › Credentials and an item's «Sentinel» row.
-    @Published var credentialProxy: CredentialProxyInfo?
-    /// The generation `credentialProxy` was last asked for: the enclave
-    /// limits attestations, so it is read once per generation, whichever
-    /// pane or item asks first, and once more after each unlock.
-    var credentialProxyGeneration: Int?
+    /// The enclave limits attestations, so one read stands for
+    /// `PaneRead.credentialProxy.maxAge`, whichever pane or item asks
+    /// first, until an action changes the proxy (`loadCredentialProxy`).
+    var credentialProxy: CredentialProxyInfo? { credentialProxyCache.value }
     /// «Allow credential…» is open over the window, with `sharingItemId`
     /// chosen when an item's page opened it (`allowInSentinel`).
     @Published var sharingCredential = false
@@ -432,14 +431,34 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Moves when the sandboxes are forgotten (signing out, the account
     /// deleted): a read that started before never lands after.
     var sandboxEpoch = 0
-    /// Development › Map (docs/macos.md §13): the reads it makes that no
-    /// other pane keeps, so coming back to the map paints the last
-    /// topology at once while the reads refresh it underneath. Signing
-    /// out forgets them.
-    @Published var topologyMcp: McpServersInfo?
-    @Published var topologyClients: [TopologyClient] = []
-    /// The MCP servers' read answered or failed at least once.
-    @Published var topologyMcpRead = false
+    /// The panes' reads (docs/macos.md §14, `PaneReads.swift`): what each
+    /// read last, kept here so a pane that opens again paints it at once
+    /// and reads again underneath only when it is stale. Names, hosts and
+    /// states, never a value; locking and signing out forget them
+    /// (`forgetPaneCaches`). The map draws from the same copies.
+    @Published var agentsCache = PaneCache<AgentsRead>()
+    @Published var mcpServersCache = PaneCache<McpServersInfo>()
+    @Published var clientsCache = PaneCache<ClientsRead>()
+    @Published var activityCache = PaneCache<ActivityRead>()
+    @Published var healthCache = PaneCache<HealthRead>()
+    @Published var credentialProxyCache = PaneCache<CredentialProxyInfo>()
+    /// The read in flight for each, which later callers wait for.
+    var paneReads: [PaneRead: (id: UUID, task: Task<Void, Never>)] = [:]
+    /// Moves when the panes' reads are forgotten: nothing read before
+    /// lands, and the panes on screen read again (`paneReadKey`).
+    @Published var paneEpoch = 0
+    /// A new revision came while the proxy's status was fresh: it goes
+    /// stale when its age is up (`revisionMoved`).
+    var deferredExpiries: [PaneRead: Task<Void, Never>] = [:]
+    /// Where «Show developer & agent sections» is read for the prefetch.
+    var developerModeDefaults = UserDefaults.standard
+    /// The reads after an unlock (`prefetchAfterUnlock`).
+    var prefetch: Task<Void, Never>?
+    /// `lock()` was asked and `klavd`'s answer isn't applied yet: no pane
+    /// starts a read meanwhile.
+    var lockAsked = false
+    /// The account's agents as the requests' list last said (`noteAgents`).
+    var agentsFingerprint: [String]?
     /// The map's first reads settled, or the map stopped waiting for them:
     /// from then on it draws what it has instead of «Reading…».
     @Published var topologyReady = false
@@ -447,6 +466,10 @@ final class MacModel: ObservableObject, RequestsModel {
     /// Tests: awaited once by the next read after `klavd` answered and
     /// before the list lands (an async suspension, no blocked thread).
     var sandboxReadHold: (@MainActor () async -> Void)?
+    /// Tests: awaited by the next read of each pane after `klavd` answered
+    /// and before it lands, and by the prefetch between its two steps.
+    var paneReadHolds: [PaneRead: @MainActor () async -> Void] = [:]
+    var prefetchHold: (@MainActor () async -> Void)?
     #endif
     /// «Revoke all» open in Development › Sandboxes.
     @Published var revokingAllSandboxes = false
@@ -505,7 +528,10 @@ final class MacModel: ObservableObject, RequestsModel {
     var vaultCurrent: Bool { vaultLoaded && vaultLoadedGeneration == generation }
     /// The list read in flight: the requests, which go to the server,
     /// start after it so the sidebar and the vault list paint first.
-    private var vaultListRead: Task<Bool, Never>?
+    private(set) var vaultListRead: Task<Bool, Never>?
+    /// The requests' read in flight: the prefetch waits for it, as it reads
+    /// the account's agents.
+    private(set) var requestsRead: Task<Void, Never>?
 
     let engine: MacEngine
     /// Signs in or creates the account in this process (ADR 0027 §3).
@@ -520,6 +546,8 @@ final class MacModel: ObservableObject, RequestsModel {
     /// When a live code last read the setting again (`liveCode`).
     private var presenceSettingCheckedAt = Date.distantPast
     private var lastRevision: UInt64?
+    /// The account `klavd` last named, to tell another one from it.
+    private var lastEmail: String?
     private var lastRequests = Date.distantPast
     /// The requests already notified, kept across launches (never in the
     /// tests or on the sample vault).
@@ -714,6 +742,20 @@ final class MacModel: ObservableObject, RequestsModel {
     }
 
     private func apply(_ info: DaemonInfo, askedAt: Date) {
+        // Another account since the last poll (signed out and in again
+        // between two): nothing of the last one stays, and the new one
+        // starts as after an unlock.
+        let otherAccount = lastEmail != nil && info.email != nil && info.email != lastEmail
+        lastEmail = info.email
+        if otherAccount {
+            clearRequests()
+            forgetVaultSnapshot()
+            forgetPaneCaches()
+            forgetSandboxes()
+            lastRequests = .distantPast
+            // The map's sync node names this account's server, not the last.
+            serverUrl = accounts.currentServer()
+        }
         self.info = info
         followKeyChanges(info, askedAt: askedAt)
         if info.accountDeletion != nil || !info.loggedIn || info.accountDeleted
@@ -722,6 +764,7 @@ final class MacModel: ObservableObject, RequestsModel {
         }
         if info.accountDeleted {
             if sandboxList != nil { forgetSandboxes() }
+            if holdsPaneReads { forgetPaneCaches() }
             // Read-only (D-C): only the vault, and nothing for the agents.
             if case .vault = section {} else { section = .vault(.all) }
             if !approvals.isEmpty || !registrations.isEmpty || !tasks.isEmpty { clearRequests() }
@@ -737,6 +780,7 @@ final class MacModel: ObservableObject, RequestsModel {
         } else {
             next = info.unlocked ? .unlocked : .locked
         }
+        let unlockedNow = next == .unlocked && (phase != .unlocked || otherAccount)
         if next != phase {
             phase = next
             // «Unlock Klav to revoke…» and the like stop being true.
@@ -744,18 +788,19 @@ final class MacModel: ObservableObject, RequestsModel {
             if next != .unlocked {
                 clearRequests()
                 forgetVaultSnapshot()
-                // The next unlock reads the account's proxy once more.
-                credentialProxyGeneration = nil
+                // Every pane's read, the account's proxy among them: the
+                // next unlock reads them again.
+                forgetPaneCaches()
             }
             if next == .signedOut {
                 serverUrl = nil
                 forgetSandboxes()
-                forgetTopology()
             } else if serverUrl == nil {
                 // Covers a sign-in made by the CLI while the app was open.
                 serverUrl = accounts.currentServer()
             }
             if next == .unlocked {
+                lockAsked = false
                 resumeRevoking()
                 // Also when klavd was already unlocked (by the CLI, the
                 // extension) as the app started: no unlock here ever runs.
@@ -768,6 +813,9 @@ final class MacModel: ObservableObject, RequestsModel {
         if lastRevision != info.revision {
             lastRevision = info.revision
             generation += 1
+            // A change from here, the CLI or another device: the panes'
+            // reads follow it (docs/macos.md §14).
+            revisionMoved()
         }
         // Once per generation: a no-op while it is read or already read.
         // Before the requests, which go to the server: the sidebar and the
@@ -776,6 +824,9 @@ final class MacModel: ObservableObject, RequestsModel {
         if phase == .unlocked, !info.accountDeleted, Date().timeIntervalSince(lastRequests) >= 10 {
             loadRequests()
         }
+        // After the vault's list and the requests: what the Agents and
+        // Sentinel panes show, quietly (docs/macos.md §14).
+        if unlockedNow, !info.accountDeleted { prefetchAfterUnlock() }
     }
 
     private func forgetSandboxes() {
@@ -788,13 +839,6 @@ final class MacModel: ObservableObject, RequestsModel {
         sandboxNotice = nil
         sandboxEpoch += 1
         sandboxesReadAt = .distantPast
-    }
-
-    private func forgetTopology() {
-        topologyMcp = nil
-        topologyClients = []
-        topologyMcpRead = false
-        topologyReady = false
     }
 
     private func clearRequests() {
@@ -841,9 +885,12 @@ final class MacModel: ObservableObject, RequestsModel {
         }
     }
 
-    /// Something changed here (an edit, a decision): read again now.
+    /// Something changed here (an edit, a decision): read again now. The
+    /// panes' reads it may have moved are stale, so the panes on screen
+    /// read them again while they keep showing what they had.
     func changed() {
         generation += 1
+        invalidate(PaneRead.afterChange)
         loadVaultSnapshot()
         loadRequests()
     }
@@ -937,7 +984,7 @@ final class MacModel: ObservableObject, RequestsModel {
     func loadRequests() {
         lastRequests = Date()
         let listRead = vaultListRead
-        Task {
+        requestsRead = Task {
             // The vault's own list first: it is local, these are not.
             _ = await listRead?.value
             do {
@@ -953,6 +1000,7 @@ final class MacModel: ObservableObject, RequestsModel {
                 // other pending agent is a registration, as before.
                 registrations = Self.registrations(in: agents)
                 knownAgents = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                noteAgents(agents)
                 self.tasks = tasks
                 self.secretRequests = secretReqs.filter { $0.status == "pending" }
                 let live = Set(tasks.map(\.id))
@@ -1032,12 +1080,24 @@ final class MacModel: ObservableObject, RequestsModel {
         askForNotifications()
     }
 
+    /// Locks Klav for everyone. The panes' reads go at once, before
+    /// `klavd` answers, and no pane starts another until its state is in.
+    /// If Klav is still unlocked then (locking failed, or another app
+    /// unlocked it again), the epoch moves once more, so the panes on
+    /// screen read again instead of waiting.
     func lock() {
+        lockAsked = true
+        forgetPaneCaches()
         Task {
             _ = try? await run { try $0.lock() }
             clearRequests()
             forgetVaultSnapshot()
-            refresh()
+            forgetPaneCaches()
+            let asked = Date()
+            let info = await Task.detached(priority: .utility) { [engine] in engine.status() }.value
+            apply(info, askedAt: asked)
+            lockAsked = false
+            if phase == .unlocked { paneEpoch += 1 }
         }
     }
 
@@ -1507,6 +1567,8 @@ final class MacModel: ObservableObject, RequestsModel {
             try await withPresence(reason) { engine, password in
                 saved.value = try engine.fulfillSecretRequestWithPassword(id: id, input: input, password: password)
             } done: { [weak self] in
+                // The proxy holds one more credential: Sentinel reads it again.
+                if input.grantProxy { self?.invalidate(PaneRead.proxyStatus) }
                 self?.secretRequests.removeAll { $0.id == id }
                 let text = saved.value.map { SandboxRequestWords.saved(card, output: $0, attachAsked: input.attachSandbox) }
                 self?.show(Toast(text: text ?? String(localized: "Saved to Klav.")))
@@ -1550,6 +1612,8 @@ final class MacModel: ObservableObject, RequestsModel {
         try await withPresenceResult(SandboxRequestWords.stopIssuerReason) { engine, password in
             try engine.stopIssuerSecretRequestsWithPassword(id: id, password: password)
         } done: { [weak self] complete in
+            // The proxy's grant names the issuer's opt-in: Setup reads it again.
+            self?.invalidate(PaneRead.proxyStatus)
             self?.show(Toast(text: SandboxRequestWords.stoppedIssuer(card, complete: complete)))
         }
     }

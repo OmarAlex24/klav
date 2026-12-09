@@ -458,7 +458,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         // its files, and nothing else.
         guard daemonRunning else {
             return DaemonInfo(running: false, version: nil, pid: nil, loggedIn: loggedIn,
-                              email: loggedIn ? "ana@example.com" : nil, unlocked: false, unlockedWith: nil,
+                              email: loggedIn ? accountEmail : nil, unlocked: false, unlockedWith: nil,
                               idleLockSecs: 0, locksInSecs: nil, touchIdAvailable: false, touchIdEnrolled: false,
                               passwordRequired: nil, revision: 0, syncing: false, browsers: [], agentsPaused: [],
                               accountDeletion: nil, accountDeleted: false, revocations: [],
@@ -466,10 +466,10 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         }
         let seen = UInt64(Self.now - 120_000)
         return DaemonInfo(running: true, version: "0.9.0", pid: 4242, loggedIn: loggedIn,
-                          email: loggedIn ? "ana@example.com" : nil,
+                          email: loggedIn ? accountEmail : nil,
                           unlocked: unlocked, unlockedWith: unlocked ? "touch_id" : nil, idleLockSecs: 900,
                           locksInSecs: unlocked ? 840 : nil, touchIdAvailable: touchID, touchIdEnrolled: touchID,
-                          passwordRequired: nil, revision: 7, syncing: false,
+                          passwordRequired: nil, revision: revision, syncing: false,
                           browsers: [BrowserLink(browser: "Google Chrome", connected: true, atMs: seen)],
                           agentsPaused: pauses.filter { $0.untilMs.map { $0 > Self.now } ?? true },
                           accountDeletion: loggedIn ? deletion : nil, accountDeleted: loggedIn && deleted,
@@ -1940,6 +1940,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func devAgents() throws -> [DevAgentInfo] {
         try locked {
+            readCounts[.agents, default: 0] += 1
             let everyone = pauses.first { $0.agentId == nil }
             return agentList.map { agent in
                 let own = pauses.first { $0.agentId == agent.id }
@@ -2002,6 +2003,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func auditLog(filter: LogFilterInput) throws -> [LogEntryInfo] {
         try locked {
+            readCounts[.activity, default: 0] += 1
             let text = filter.text?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
             let kept = sampleLog().filter { e in
                 (filter.agent.map { a in e.actor == a || e.agentId == a } ?? true)
@@ -2126,6 +2128,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func vaultHealth() throws -> VaultHealthInfo {
         try locked {
+            readCounts[.health, default: 0] += 1
             func h(_ id: String) -> HealthItemInfo {
                 let s = samples.first { $0.info.id == id }!.info
                 return HealthItemInfo(id: s.id, vaultId: s.vaultId, projectId: s.projectId, reference: s.reference,
@@ -2294,6 +2297,37 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     /// Tests: lists read so far.
     private(set) var sandboxListCalls = 0
+
+    /// Tests: `status`'s revision, moved by `bumpRevision` (a change from
+    /// the CLI or another device), and the account's email.
+    private var revision: UInt64 = 7
+    private var accountEmail = "ana@example.com"
+
+    func bumpRevision() {
+        mutex.lock(); revision += 1; mutex.unlock()
+    }
+
+    /// Tests: another account, signed in between two polls.
+    func switchAccount(email: String) {
+        mutex.lock(); accountEmail = email; mutex.unlock()
+    }
+
+    /// Tests: an account with no agent at all (a personal vault).
+    func forgetAgents() {
+        mutex.lock(); agentList = []; mutex.unlock()
+    }
+
+    /// Tests: how many times each pane's read reached the engine
+    /// (docs/macos.md §14); `.clients` runs `klav`, never the engine.
+    private var readCounts: [PaneRead: Int] = [:]
+
+    /// Tests: reading the MCP servers fails with this.
+    var mcpServersFail: KlavError?
+
+    func reads(_ read: PaneRead) -> Int {
+        mutex.lock(); defer { mutex.unlock() }
+        return readCounts[read] ?? 0
+    }
 
     /// Tests: the next lists are this one.
     func setSandboxes(_ list: SandboxListInfo) {
@@ -2977,6 +3011,8 @@ extension SandboxSamples {
 extension SampleEngine {
     func mcpServers() throws -> McpServersInfo {
         try locked {
+            readCounts[.mcpServers, default: 0] += 1
+            if let error = mcpServersFail { throw error }
             let maple = McpServerInfo(
                 profile: "maple", itemId: "i-maple", title: "Maple", upstream: "https://api.maple.dev",
                 endpoint: "/mcp", localUrl: "http://127.0.0.1:8790/maple/mcp",
@@ -3096,7 +3132,10 @@ struct SampleCredentialProxy {
 
 extension SampleEngine {
     func credentialProxy() throws -> CredentialProxyInfo {
-        try locked { proxyNow() }
+        try locked {
+            readCounts[.credentialProxy, default: 0] += 1
+            return proxyNow()
+        }
     }
 
     /// Called with the lock held.

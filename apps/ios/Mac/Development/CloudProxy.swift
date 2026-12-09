@@ -13,33 +13,9 @@ import SwiftUI
 // The proxy on this Mac (Q5 (a)) stays as it is: its row and its Start and
 // Stop come right after, and it keeps serving this Mac's local agents.
 
+// The reads (`loadCredentialProxy`, `loadCloudProxy`) are in
+// PaneReads.swift, with the other panes' (docs/macos.md §14).
 extension MacModel {
-    /// Reads the account's credential proxy and Klav Cloud's row again, in
-    /// one read: klavd checks the manifest and a fresh attestation once
-    /// (the enclave limits attestations per address), so it takes a moment.
-    func loadCloudProxy() async {
-        guard phase == .unlocked else { return }
-        do {
-            let info = try await run { try $0.credentialProxy() }
-            credentialProxy = info
-            cloudProxy = info.hosted
-            cloudProxyProblem = nil
-        } catch {
-            cloudProxyProblem = describe(error)
-        }
-    }
-
-    /// `loadCloudProxy` at most once per generation, whichever asks first:
-    /// Sandboxes, Credentials or an item's «Sentinel» row. Flipping tabs,
-    /// List and Map, or items never asks the enclave again (it limits
-    /// attestations). `ifMissing`: only while nothing was read yet.
-    func loadCredentialProxy(ifMissing: Bool = false) async {
-        if ifMissing, credentialProxy != nil { return }
-        guard credentialProxyGeneration != generation else { return }
-        credentialProxyGeneration = generation
-        await loadCloudProxy()
-    }
-
     /// The account has no Sentinel: its setting says none or, before that
     /// is read, the sandboxes' list names no proxy and nothing is wrong.
     var sentinelNotSetUp: Bool {
@@ -66,6 +42,8 @@ extension MacModel {
                 try engine.hostedProxyActWithPassword(action: action, password: password)
             } done: { [weak self] outcome in
                 guard let self else { return }
+                // The account's proxy changed with it: the panes read it again.
+                self.invalidate(PaneRead.proxyStatus)
                 self.cloudProxy = outcome.info
                 self.cloudProxyNotes = CloudProxyWords.notes(outcome)
                 self.cloudProxyProblem = nil
@@ -93,7 +71,9 @@ struct CloudProxyRow: View {
                 Notice(text: problem).padding(.top, 12)
             }
         }
-        .task(id: model.generation) { await model.loadCloudProxy() }
+        // One read stands for a while (the enclave limits attestations),
+        // whichever pane asks; «Check again» reads it now.
+        .task(id: model.paneReadKey(.credentialProxy)) { await model.loadCredentialProxy() }
     }
 
     @ViewBuilder

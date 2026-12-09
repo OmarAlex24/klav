@@ -10,15 +10,22 @@ import SwiftUI
 /// Nothing here holds a value: the report names items, hosts and reasons.
 struct HealthPane: View {
     @EnvironmentObject private var model: MacModel
-    @State private var report: VaultHealthInfo?
-    @State private var breachCheck: Bool?
-    @State private var problem: String?
+    /// Why preparing the offer failed, until the next report lands.
+    @State private var offerProblem = ActionProblem()
     @State private var breachProblem: String?
     @State private var switching = false
-    @State private var reload = 0
+    /// The breach check as the switch just set it, until a report read
+    /// with it lands: a failed read never puts the old setting back.
+    @State private var breachSet: Bool?
     /// The offer being prepared, and the running fix tasks.
     @State private var offer: ReusedOfferInfo?
     @State private var progress: [TaskProgressInfo] = []
+
+    // The report lives on the model (docs/macos.md §14): coming back paints
+    // it at once, and a stale one is checked again underneath.
+    private var report: VaultHealthInfo? { model.healthCache.value?.report }
+    private var breachCheck: Bool? { breachSet ?? model.healthCache.value?.breachCheck }
+    private var problem: String? { offerProblem.text ?? model.healthCache.problem }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +55,7 @@ struct HealthPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task(id: "\(model.generation)|\(reload)") { await load() }
+        .task(id: model.paneReadKey(.health)) { await load() }
         // Only while the pane is on screen and Klav is unlocked, like the
         // iPhone and the popup.
         .task(id: model.phase) {
@@ -134,45 +141,47 @@ struct HealthPane: View {
     }
 
     private func load() async {
-        do {
-            let settings = try? await model.run { try $0.healthSettings() }
-            breachCheck = settings?.breachCheck
-            report = try await model.run { try $0.vaultHealth() }
-            problem = nil
-            #if DEBUG
-            if Snapshot.takeFixOffer() { await showOffer("ag2") }
-            #endif
-        } catch KlavError.Locked {
-            model.refresh()
-        } catch {
-            problem = describe(error)
-        }
+        await model.loadHealth()
+        settle()
+        #if DEBUG
+        if model.healthCache.value != nil, Snapshot.takeFixOffer() { await showOffer("ag2") }
+        #endif
     }
 
+    /// A report read since the switch, or since the offer failed, landed:
+    /// what it says replaces them.
+    private func settle() {
+        offerProblem.clear(after: model.healthCache)
+        if breachSet != nil, model.healthCache.landed { breachSet = nil }
+    }
+
+    /// Locked: the model forgot the report; the offer and the progress go
+    /// with it.
     private func forget() {
-        report = nil
-        breachCheck = nil
+        breachSet = nil
         offer = nil
         progress = []
-        problem = nil
+        offerProblem.set(nil)
     }
 
     private func showOffer(_ agent: String?) async {
         do {
             offer = try await model.reusedOffer(agent: agent)
-            problem = nil
+            offerProblem.set(nil)
         } catch KlavError.Locked {
             model.refresh()
         } catch {
-            problem = describe(error)
+            offerProblem.set(describe(error))
         }
     }
 
     private func offered(_ task: TaskItem) {
         offer = nil
         model.show(Toast(text: String(localized: "Offered to \(task.agent)")))
-        reload += 1
-        Task { progress = await model.fixProgress() }
+        Task {
+            await model.loadHealth(force: true)
+            progress = await model.fixProgress()
+        }
     }
 
     private func switchBreach(_ on: Bool) {
@@ -181,8 +190,9 @@ struct HealthPane: View {
         Task {
             do {
                 let settings = try await model.run { try $0.setBreachCheck(on: on) }
-                breachCheck = settings.breachCheck
-                reload += 1
+                breachSet = settings.breachCheck
+                await model.loadHealth(force: true)
+                settle()
             } catch {
                 breachProblem = describe(error)
             }

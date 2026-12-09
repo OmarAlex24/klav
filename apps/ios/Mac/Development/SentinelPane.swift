@@ -187,7 +187,7 @@ struct SentinelCredentialsPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task(id: model.generation) { await model.loadCredentialProxy() }
+        .task(id: model.paneReadKey(.credentialProxy)) { await model.loadCredentialProxy() }
     }
 }
 
@@ -268,9 +268,10 @@ private struct SentinelChoice: View {
                 selfHosted
             }
         }
-        // Reads the account's proxy each time Setup opens, as Klav Cloud's
-        // row does: a klav-proxy set up in the terminal shows here.
-        .task(id: model.generation) { await model.loadCloudProxy() }
+        // Reads the account's proxy as Klav Cloud's row does, once it is
+        // older than its age: a klav-proxy set up in the terminal shows
+        // here (its agent moves the requests' list, which invalidates it).
+        .task(id: model.paneReadKey(.credentialProxy)) { await model.loadCredentialProxy() }
     }
 
     // MARK: Klav Cloud Sentinel

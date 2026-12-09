@@ -8,11 +8,9 @@ import SwiftUI
 struct ClientsPane: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
-    @State private var rows: [ClientRow] = []
-    @State private var orchestrators: [OrchestratorRow] = []
-    @State private var skill: SkillStatus?
-    @State private var loaded = false
-    @State private var problem: String?
+    /// Why the last action failed, until the next read lands.
+    @State private var actionProblem = ActionProblem()
+    @State private var missing = false
     @State private var sheet: ClientSheet?
     @State private var skillBusy: String?
     @State private var updatingAllSkills = false
@@ -21,6 +19,17 @@ struct ClientsPane: View {
     #if DEBUG
     @State private var snapped = false
     #endif
+
+    // The list lives on the model with the map's (docs/macos.md §14):
+    // coming back paints it at once, and a stale one is read underneath.
+    private var rows: [ClientRow] { model.clientsCache.value?.list.clients ?? [] }
+    private var orchestrators: [OrchestratorRow] { model.clientsCache.value?.list.orchestrators ?? [] }
+    private var skill: SkillStatus? { model.clientsCache.value?.skill }
+    private var loaded: Bool { missing || model.clientsCache.settledOnce }
+    private var problem: String? {
+        if missing { return String(localized: "This app’s klav isn’t there. Open «Set up this Mac» to put it back.") }
+        return actionProblem.text ?? model.clientsCache.problem
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,7 +69,7 @@ struct ClientsPane: View {
         }
         .sheet(item: $sheet) { which in
             ConnectSheet(row: which.row, connecting: which.connecting, tools: ClientTools(installer)) {
-                Task { await load() }
+                Task { await load(force: true) }
             }
             .environmentObject(model)
             .frame(width: 540, height: 640)
@@ -71,10 +80,11 @@ struct ClientsPane: View {
             }
             .frame(width: 620, height: 640)
         }
-        .task(id: model.generation) { await load() }
-        // «See» from a warning while Clients is already open.
+        .task(id: model.paneReadKey(.clients)) { await load() }
+        // «See» from a warning while Clients is already open: a read that
+        // starts now, as the warning may be newer than the list.
         .onChange(of: "\(model.clientToShow ?? "")|\(model.skillToShow ?? "")") { _, now in
-            if now != "|" { Task { await load() } }
+            if now != "|" { Task { await load(force: true) } }
         }
     }
 
@@ -205,9 +215,10 @@ struct ClientsPane: View {
                 _ = try tools.checkSignature()
                 return try tools.skill(action, in: folder, name: name)
             }.value
-            await load()
+            actionProblem.set(nil)
+            await load(force: true)
         } catch {
-            problem = describe(error)
+            actionProblem.set(describe(error))
         }
         skillBusy = nil
     }
@@ -220,48 +231,38 @@ struct ClientsPane: View {
                 _ = try tools.checkSignature()
                 return try tools.updateSkill()
             }.value
-            await load()
+            actionProblem.set(nil)
+            await load(force: true)
         } catch {
-            problem = describe(error)
+            actionProblem.set(describe(error))
         }
         updatingAllSkills = false
     }
 
-    private func load() async {
+    /// `force`: after a change here, a read that starts now. The model
+    /// sets what changed outside Klav (§4, §6) from each read.
+    private func load(force: Bool = false) async {
         let tools = ClientTools(installer)
-        guard tools.available else {
-            problem = String(localized: "This app’s klav isn’t there. Open «Set up this Mac» to put it back.")
-            loaded = true
-            return
+        missing = !tools.available
+        guard !missing else { return }
+        await model.loadClients(tools, force: force)
+        actionProblem.clear(after: model.clientsCache)
+        guard let read = model.clientsCache.value else { return }
+        // «See» from a warning: the client's summary, or the changes.
+        if let id = model.clientToShow {
+            model.clientToShow = nil
+            if let row = read.list.clients.first(where: { $0.id == id }) { sheet = ClientSheet(row: row, connecting: true) }
         }
-        do {
-            let (list, status) = try await Task.detached(priority: .userInitiated) {
-                (try tools.clientList(), try? tools.skillStatus())
-            }.value
-            rows = list.clients
-            orchestrators = list.orchestrators ?? []
-            skill = status
-            problem = nil
-            model.setClientWarnings(clients: list.clients, skill: status)
-            // «See» from a warning: the client's summary, or the changes.
-            if let id = model.clientToShow {
-                model.clientToShow = nil
-                if let row = list.clients.first(where: { $0.id == id }) { sheet = ClientSheet(row: row, connecting: true) }
-            }
-            if let path = model.skillToShow {
-                model.skillToShow = nil
-                diffing = status?.copies.first { $0.path == path }
-            }
-            #if DEBUG
-            if !snapped, let id = Snapshot.connectSheet, let row = list.clients.first(where: { $0.id == id }) {
-                snapped = true
-                sheet = ClientSheet(row: row, connecting: true)
-            }
-            #endif
-        } catch {
-            problem = describe(error)
+        if let path = model.skillToShow {
+            model.skillToShow = nil
+            diffing = read.skill?.copies.first { $0.path == path }
         }
-        loaded = true
+        #if DEBUG
+        if !snapped, let id = Snapshot.connectSheet, let row = read.list.clients.first(where: { $0.id == id }) {
+            snapped = true
+            sheet = ClientSheet(row: row, connecting: true)
+        }
+        #endif
     }
 }
 

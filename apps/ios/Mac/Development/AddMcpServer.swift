@@ -17,8 +17,10 @@ extension MacModel {
     /// profile, with the same spec: as `shareCredential`, klavd builds the
     /// grant again, refuses if its version, the item or a pending proxy's
     /// words changed, asks for Touch ID (or the master password over the
-    /// sheet) and checks Klav Cloud's attestation again. `changed()` then
-    /// has Development › MCP servers read the proxy again.
+    /// sheet) and checks Klav Cloud's attestation again. Then the proxy is
+    /// read now (`loadCloudProxy`), which makes the MCP servers, from the
+    /// same status, stale too, and the sheet's `done` has Sentinel › MCP
+    /// servers read them again.
     func addMcpServer(_ preview: ProxyGrantPreviewInfo, spec: ProxyGrantSpecInput, everyDeviceUpdated: Bool,
                       done: @escaping @MainActor (ProxyGrantReportInfo) -> Void) async throws {
         let item = preview.itemId, base = preview.baseVersion
@@ -594,7 +596,7 @@ struct AddMcpServerSheet: View {
     private func load() async {
         // The pane's list may not have read the account's proxy yet (the
         // map, or a first open): read it once, here.
-        if model.credentialProxy == nil { await model.loadCloudProxy() }
+        await model.loadCredentialProxy(ifMissing: true)
         do {
             let list = try await model.run { try $0.items(query: ItemQuery()) }
             // As «Allow credential…»: klavd refuses what can't be shared
