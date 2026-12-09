@@ -59,10 +59,10 @@ extension MacModel {
     }
 
     /// The same reads, from the same copies, as the panes they come from
-    /// (docs/macos.md §14): Klav Cloud's attestation once for a while (the
-    /// enclave limits them), the sandboxes' list at most every 30 s. A
-    /// failed read keeps the last answer, so a hiccup doesn't empty a
-    /// column.
+    /// (docs/macos.md §14): the proxy and the MCP servers at most every 90 s
+    /// (with Klav Cloud, each is an attestation, which the enclave limits),
+    /// the sandboxes' list at most every 30 s. A failed read keeps the last
+    /// answer, so a hiccup doesn't empty a column.
     private func readTopology(_ tools: ClientTools) async {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.loadCredentialProxy() }

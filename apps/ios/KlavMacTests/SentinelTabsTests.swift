@@ -40,16 +40,24 @@ final class SentinelTabsTests: XCTestCase {
         XCTAssertEqual(Section(launchName: "proxies"), .proxies, "the old name still lands")
     }
 
+    /// What a read of the account's proxy would land.
+    private func show(_ proxy: CredentialProxyInfo, in model: MacModel) {
+        model.credentialProxyCache.land(proxy, mark: model.credentialProxyCache.mark, at: Date())
+    }
+
+    private var noSentinel: CredentialProxyInfo {
+        CredentialProxyInfo(mode: .none, agentId: nil, agentName: nil, pending: false, canShare: false,
+                            credentials: [], issuers: [], hosted: SampleCloud.notUsed())
+    }
+
     // MARK: No Sentinel yet
 
     func testNoSentinelIsWhatTheAccountSays() async throws {
         let model = MacModel.sample(SampleEngine(locked: true))
         XCTAssertFalse(model.sentinelNotSetUp, "nothing read: no prompt")
-        model.credentialProxy = CredentialProxyInfo(mode: .none, agentId: nil, agentName: nil, pending: false,
-                                                    canShare: false, credentials: [], issuers: [],
-                                                    hosted: SampleCloud.notUsed())
+        show(noSentinel, in: model)
         XCTAssertTrue(model.sentinelNotSetUp)
-        model.credentialProxy = try SampleEngine(locked: false, touchID: true).credentialProxy()
+        show(try SampleEngine(locked: false, touchID: true).credentialProxy(), in: model)
         XCTAssertFalse(model.sentinelNotSetUp, "the account's own klav-proxy")
     }
 
@@ -60,19 +68,17 @@ final class SentinelTabsTests: XCTestCase {
     func testSetupStaysUnfinishedUntilThereIsAnIssuer() throws {
         let model = MacModel.sample(SampleEngine(locked: true))
         XCTAssertFalse(model.sentinelSetupUnfinished, "nothing read: no prompt while it loads")
-        model.credentialProxy = CredentialProxyInfo(mode: .none, agentId: nil, agentName: nil, pending: false,
-                                                    canShare: false, credentials: [], issuers: [],
-                                                    hosted: SampleCloud.notUsed())
+        show(noSentinel, in: model)
         XCTAssertTrue(model.sentinelSetupUnfinished, "no Sentinel")
 
         let engine = SampleEngine(locked: false, touchID: true)
-        model.credentialProxy = try engine.credentialProxy()
+        show(try engine.credentialProxy(), in: model)
         XCTAssertEqual(model.credentialProxy?.mode, .own)
         XCTAssertFalse(model.credentialProxy?.issuers.isEmpty ?? true)
         XCTAssertFalse(model.sentinelSetupUnfinished, "Sentinel and an issuer: done")
 
         engine.sampleIssuers = []
-        model.credentialProxy = try engine.credentialProxy()
+        show(try engine.credentialProxy(), in: model)
         XCTAssertFalse(model.sentinelNotSetUp, "Sentinel is set up")
         XCTAssertTrue(model.sentinelSetupUnfinished, "but no sandbox issuer yet: Setup keeps the prompt")
     }
@@ -168,29 +174,35 @@ final class SentinelTabsTests: XCTestCase {
     // MARK: Reads
 
     /// The account's proxy is read once for a while, whichever tab or item
-    /// asks first (the enclave limits attestations): a new generation or an
-    /// edit asks nothing, and an action on the proxy reads it again.
+    /// asks first (with Klav Cloud, each read is an attestation, which the
+    /// enclave limits): an item or an edit asks nothing, and an action on
+    /// the proxy reads it again.
     func testTheProxyIsReadOnceForAWhile() async throws {
-        let model = try await unlocked()
+        let engine = SampleEngine(locked: false, touchID: true, signedOut: false, deletion: "")
+        let model = MacModel.sample(engine)
+        model.refresh()
+        for _ in 0..<100 where model.phase != .unlocked {
+            try await Task.sleep(for: .milliseconds(30))
+        }
         model.prefetch?.cancel()
         await model.loadCredentialProxy()
         XCTAssertNotNil(model.credentialProxy)
         XCTAssertNotNil(model.credentialProxyCache.fetchedAt)
+        XCTAssertEqual(engine.reads(.credentialProxy), 1)
 
-        model.credentialProxy = nil
         await model.loadCredentialProxy()
-        XCTAssertNil(model.credentialProxy, "a fresh read doesn't ask again")
+        XCTAssertEqual(engine.reads(.credentialProxy), 1, "a fresh read doesn't ask again")
         await model.loadCredentialProxy(ifMissing: true)
-        XCTAssertNil(model.credentialProxy, "nor does an item")
+        XCTAssertEqual(engine.reads(.credentialProxy), 1, "nor does an item")
         model.changed()
-        await model.loadCredentialProxy(ifMissing: true)
-        XCTAssertNil(model.credentialProxy, "nor a change that isn't the proxy's")
+        await model.loadCredentialProxy()
+        XCTAssertEqual(engine.reads(.credentialProxy), 1, "nor a change that isn't the proxy's")
 
+        await model.loadMcpServers()
+        XCTAssertTrue(model.mcpServersCache.current)
         await model.loadCloudProxy()
-        XCTAssertNotNil(model.credentialProxy, "an action on the proxy reads it again")
-        let key = model.paneReadKey(.credentialProxy)
-        await model.loadCredentialProxy(ifMissing: true)
-        XCTAssertEqual(model.paneReadKey(.credentialProxy), key, "an item with it read asks nothing")
+        XCTAssertEqual(engine.reads(.credentialProxy), 2, "an action on the proxy reads it again")
+        XCTAssertFalse(model.mcpServersCache.current, "and the MCP servers, from the same status, go stale")
     }
 
     // MARK: Words

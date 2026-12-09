@@ -12,15 +12,15 @@ import SwiftUI
 /// hosts and patterns only: never a key or a client's token.
 struct McpServersPane: View {
     @EnvironmentObject private var model: MacModel
-    /// Why turning the gateway on failed.
-    @State private var actionProblem: String?
+    /// Why turning the gateway on failed, until the next read lands.
+    @State private var actionProblem = ActionProblem()
     /// «List» or «Map» (docs/macos.md §13); the list by default.
     @AppStorage("KlavMcpView") private var mode: PaneMode = .list
 
     // The list lives on the model with the map's (docs/macos.md §14):
     // coming back paints it at once, and a stale one is read underneath.
     private var info: McpServersInfo? { model.mcpServersCache.value }
-    private var problem: String? { actionProblem ?? model.mcpServersCache.problem }
+    private var problem: String? { actionProblem.text ?? model.mcpServersCache.problem }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,7 +52,7 @@ struct McpServersPane: View {
             }
             }
         }
-        .task(id: model.paneReadKey(.mcpServers)) { await model.loadMcpServers() }
+        .task(id: model.paneReadKey(.mcpServers)) { await load() }
         .task(id: model.generation) { await model.loadLocalProxy() }
         // «Add MCP server…» needs the account's proxy (`canAdd`); Klav
         // Cloud Sentinel's row itself is in Setup. The enclave
@@ -109,6 +109,11 @@ struct McpServersPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private func load() async {
+        await model.loadMcpServers()
+        actionProblem.clear(after: model.mcpServersCache)
+    }
+
     /// After a change here: a read that starts now.
     private func reload() async {
         await model.loadMcpServers(force: true)
@@ -118,7 +123,7 @@ struct McpServersPane: View {
     /// master password) alone. `klavd` checks that again and refuses
     /// without «update every device first» if it changed meanwhile.
     private func turnOnAlone() async {
-        actionProblem = nil
+        actionProblem.set(nil)
         do {
             try await model.withPresenceResult(String(localized: "Turn on the MCP gateway for your account")) { engine, password in
                 try engine.turnMcpGatewayOnWithPassword(everyDeviceUpdated: false, password: password)
@@ -128,7 +133,7 @@ struct McpServersPane: View {
             }
         } catch {
             await reload()
-            actionProblem = describe(error)
+            actionProblem.set(describe(error))
         }
     }
 

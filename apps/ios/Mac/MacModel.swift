@@ -397,10 +397,7 @@ final class MacModel: ObservableObject, RequestsModel {
     /// The enclave limits attestations, so one read stands for
     /// `PaneRead.credentialProxy.maxAge`, whichever pane or item asks
     /// first, until an action changes the proxy (`loadCredentialProxy`).
-    var credentialProxy: CredentialProxyInfo? {
-        get { credentialProxyCache.value }
-        set { credentialProxyCache.replace(newValue) }
-    }
+    var credentialProxy: CredentialProxyInfo? { credentialProxyCache.value }
     /// «Allow credential…» is open over the window, with `sharingItemId`
     /// chosen when an item's page opened it (`allowInSentinel`).
     @Published var sharingCredential = false
@@ -447,8 +444,14 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var credentialProxyCache = PaneCache<CredentialProxyInfo>()
     /// The read in flight for each, which later callers wait for.
     var paneReads: [PaneRead: (id: UUID, task: Task<Void, Never>)] = [:]
-    /// Moves when the panes' reads are forgotten: nothing read before lands.
-    var paneEpoch = 0
+    /// Moves when the panes' reads are forgotten: nothing read before
+    /// lands, and the panes on screen read again (`paneReadKey`).
+    @Published var paneEpoch = 0
+    /// A new revision came while the proxy's status was fresh: it goes
+    /// stale when its age is up (`revisionMoved`).
+    var deferredExpiries: [PaneRead: Task<Void, Never>] = [:]
+    /// Where «Show developer & agent sections» is read for the prefetch.
+    var developerModeDefaults = UserDefaults.standard
     /// The reads after an unlock (`prefetchAfterUnlock`).
     var prefetch: Task<Void, Never>?
     /// `lock()` was asked and `klavd`'s answer isn't applied yet: no pane
@@ -526,6 +529,9 @@ final class MacModel: ObservableObject, RequestsModel {
     /// The list read in flight: the requests, which go to the server,
     /// start after it so the sidebar and the vault list paint first.
     private(set) var vaultListRead: Task<Bool, Never>?
+    /// The requests' read in flight: the prefetch waits for it, as it reads
+    /// the account's agents.
+    private(set) var requestsRead: Task<Void, Never>?
 
     let engine: MacEngine
     /// Signs in or creates the account in this process (ADR 0027 §3).
@@ -539,6 +545,8 @@ final class MacModel: ObservableObject, RequestsModel {
     /// When a live code last read the setting again (`liveCode`).
     private var presenceSettingCheckedAt = Date.distantPast
     private var lastRevision: UInt64?
+    /// The account `klavd` last named, to tell another one from it.
+    private var lastEmail: String?
     private var lastRequests = Date.distantPast
     /// The requests already notified, kept across launches (never in the
     /// tests or on the sample vault).
@@ -733,6 +741,18 @@ final class MacModel: ObservableObject, RequestsModel {
     }
 
     private func apply(_ info: DaemonInfo, askedAt: Date) {
+        // Another account since the last poll (signed out and in again
+        // between two): nothing of the last one stays, and the new one
+        // starts as after an unlock.
+        let otherAccount = lastEmail != nil && info.email != nil && info.email != lastEmail
+        lastEmail = info.email
+        if otherAccount {
+            clearRequests()
+            forgetVaultSnapshot()
+            forgetPaneCaches()
+            forgetSandboxes()
+            lastRequests = .distantPast
+        }
         self.info = info
         followKeyChanges(info, askedAt: askedAt)
         if info.accountDeletion != nil || !info.loggedIn || info.accountDeleted
@@ -757,7 +777,7 @@ final class MacModel: ObservableObject, RequestsModel {
         } else {
             next = info.unlocked ? .unlocked : .locked
         }
-        let unlockedNow = next == .unlocked && phase != .unlocked
+        let unlockedNow = next == .unlocked && (phase != .unlocked || otherAccount)
         if next != phase {
             phase = next
             // «Unlock Klav to revoke…» and the like stop being true.
@@ -790,6 +810,9 @@ final class MacModel: ObservableObject, RequestsModel {
         if lastRevision != info.revision {
             lastRevision = info.revision
             generation += 1
+            // A change from here, the CLI or another device: the panes'
+            // reads follow it (docs/macos.md §14).
+            revisionMoved()
         }
         // Once per generation: a no-op while it is read or already read.
         // Before the requests, which go to the server: the sidebar and the
@@ -958,7 +981,7 @@ final class MacModel: ObservableObject, RequestsModel {
     func loadRequests() {
         lastRequests = Date()
         let listRead = vaultListRead
-        Task {
+        requestsRead = Task {
             // The vault's own list first: it is local, these are not.
             _ = await listRead?.value
             do {
@@ -1054,6 +1077,9 @@ final class MacModel: ObservableObject, RequestsModel {
 
     /// Locks Klav for everyone. The panes' reads go at once, before
     /// `klavd` answers, and no pane starts another until its state is in.
+    /// If Klav is still unlocked then (locking failed, or another app
+    /// unlocked it again), the epoch moves once more, so the panes on
+    /// screen read again instead of waiting.
     func lock() {
         lockAsked = true
         forgetPaneCaches()
@@ -1066,6 +1092,7 @@ final class MacModel: ObservableObject, RequestsModel {
             let info = await Task.detached(priority: .utility) { [engine] in engine.status() }.value
             apply(info, askedAt: asked)
             lockAsked = false
+            if phase == .unlocked { paneEpoch += 1 }
         }
     }
 
@@ -1534,7 +1561,7 @@ final class MacModel: ObservableObject, RequestsModel {
                 saved.value = try engine.fulfillSecretRequestWithPassword(id: id, input: input, password: password)
             } done: { [weak self] in
                 // The proxy holds one more credential: Sentinel reads it again.
-                if input.grantProxy { self?.invalidate([.credentialProxy]) }
+                if input.grantProxy { self?.invalidate(PaneRead.proxyStatus) }
                 self?.secretRequests.removeAll { $0.id == id }
                 let text = saved.value.map { SandboxRequestWords.saved(card, output: $0, attachAsked: input.attachSandbox) }
                 self?.show(Toast(text: text ?? String(localized: "Saved to Klav.")))
@@ -1579,7 +1606,7 @@ final class MacModel: ObservableObject, RequestsModel {
             try engine.stopIssuerSecretRequestsWithPassword(id: id, password: password)
         } done: { [weak self] complete in
             // The proxy's grant names the issuer's opt-in: Setup reads it again.
-            self?.invalidate([.credentialProxy])
+            self?.invalidate(PaneRead.proxyStatus)
             self?.show(Toast(text: SandboxRequestWords.stoppedIssuer(card, complete: complete)))
         }
     }

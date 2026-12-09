@@ -455,7 +455,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         // its files, and nothing else.
         guard daemonRunning else {
             return DaemonInfo(running: false, version: nil, pid: nil, loggedIn: loggedIn,
-                              email: loggedIn ? "ana@example.com" : nil, unlocked: false, unlockedWith: nil,
+                              email: loggedIn ? accountEmail : nil, unlocked: false, unlockedWith: nil,
                               idleLockSecs: 0, locksInSecs: nil, touchIdAvailable: false, touchIdEnrolled: false,
                               passwordRequired: nil, revision: 0, syncing: false, browsers: [], agentsPaused: [],
                               accountDeletion: nil, accountDeleted: false, revocations: [],
@@ -463,10 +463,10 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         }
         let seen = UInt64(Self.now - 120_000)
         return DaemonInfo(running: true, version: "0.9.0", pid: 4242, loggedIn: loggedIn,
-                          email: loggedIn ? "ana@example.com" : nil,
+                          email: loggedIn ? accountEmail : nil,
                           unlocked: unlocked, unlockedWith: unlocked ? "touch_id" : nil, idleLockSecs: 900,
                           locksInSecs: unlocked ? 840 : nil, touchIdAvailable: touchID, touchIdEnrolled: touchID,
-                          passwordRequired: nil, revision: 7, syncing: false,
+                          passwordRequired: nil, revision: revision, syncing: false,
                           browsers: [BrowserLink(browser: "Google Chrome", connected: true, atMs: seen)],
                           agentsPaused: pauses.filter { $0.untilMs.map { $0 > Self.now } ?? true },
                           accountDeletion: loggedIn ? deletion : nil, accountDeleted: loggedIn && deleted,
@@ -2289,6 +2289,25 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     /// Tests: lists read so far.
     private(set) var sandboxListCalls = 0
+
+    /// Tests: `status`'s revision, moved by `bumpRevision` (a change from
+    /// the CLI or another device), and the account's email.
+    private var revision: UInt64 = 7
+    private var accountEmail = "ana@example.com"
+
+    func bumpRevision() {
+        mutex.lock(); revision += 1; mutex.unlock()
+    }
+
+    /// Tests: another account, signed in between two polls.
+    func switchAccount(email: String) {
+        mutex.lock(); accountEmail = email; mutex.unlock()
+    }
+
+    /// Tests: an account with no agent at all (a personal vault).
+    func forgetAgents() {
+        mutex.lock(); agentList = []; mutex.unlock()
+    }
 
     /// Tests: how many times each pane's read reached the engine
     /// (docs/macos.md §14); `.clients` runs `klav`, never the engine.

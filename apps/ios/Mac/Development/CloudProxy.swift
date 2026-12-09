@@ -43,7 +43,7 @@ extension MacModel {
             } done: { [weak self] outcome in
                 guard let self else { return }
                 // The account's proxy changed with it: the panes read it again.
-                self.invalidate([.credentialProxy])
+                self.invalidate(PaneRead.proxyStatus)
                 self.cloudProxy = outcome.info
                 self.cloudProxyNotes = CloudProxyWords.notes(outcome)
                 self.cloudProxyProblem = nil

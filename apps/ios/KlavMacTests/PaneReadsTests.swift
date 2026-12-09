@@ -5,10 +5,12 @@ import XCTest
 
 /// The panes' reads kept on the model (docs/macos.md §14): a pane that
 /// opens again paints what was read and asks `klavd` nothing while it is
-/// fresh; callers that come while a read runs wait for it; a change here
-/// reads again under what is shown; the reads after an unlock warm the
-/// Agents and Sentinel panes; and locking or signing out forgets them all.
-/// Over the sample engine, which counts each read that reaches it.
+/// fresh; callers that come while a read runs wait for it; a change here or
+/// a new revision reads again under what is shown; the reads after an
+/// unlock warm Sentinel; and locking, signing out, the account's deletion
+/// or another account forget them all. Over the sample engine, which counts
+/// each read that reaches it, with «Show developer & agent sections» read
+/// from defaults of the test's own, never the app's.
 @MainActor
 final class PaneReadsTests: XCTestCase {
     private func settle(until done: @escaping @MainActor () -> Bool) async throws {
@@ -22,9 +24,20 @@ final class PaneReadsTests: XCTestCase {
         SampleEngine(locked: locked, touchID: true, signedOut: false, deletion: "")
     }
 
+    /// A model over `engine`, with the switch off unless `developerMode`.
+    private func makeModel(_ engine: SampleEngine, developerMode: Bool = false) -> MacModel {
+        let suite = "dev.klav.tests.panes.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(developerMode, forKey: DeveloperMode.key)
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let model = MacModel.sample(engine)
+        model.developerModeDefaults = defaults
+        return model
+    }
+
     /// Unlocked, without the prefetch: these tests count reads by hand.
     private func unlocked(_ engine: SampleEngine) async throws -> MacModel {
-        let model = MacModel.sample(engine)
+        let model = makeModel(engine)
         model.refresh()
         try await settle { model.phase == .unlocked }
         model.prefetch?.cancel()
@@ -70,6 +83,7 @@ final class PaneReadsTests: XCTestCase {
         XCTAssertNil(model.agentsCache.fetchedAt, when, line: line)
         XCTAssertFalse(model.holdsPaneReads, when, line: line)
         XCTAssertTrue(model.paneReads.isEmpty, when, line: line)
+        XCTAssertTrue(model.deferredExpiries.isEmpty, when, line: line)
         XCTAssertNil(model.prefetch, when, line: line)
         XCTAssertNil(model.agentsFingerprint, when, line: line)
         XCTAssertFalse(model.topologyReady, when, line: line)
@@ -102,14 +116,20 @@ final class PaneReadsTests: XCTestCase {
         XCTAssertEqual(model.agentsCache.value?.agents.map(\.agent.id), agents)
     }
 
-    /// Shows each pane in a window for a moment, as opening its tab does.
+    /// A pane in a window, as opening its tab shows it.
+    private func host(_ pane: AnyView, _ model: MacModel) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: pane.environmentObject(model))
+        return window
+    }
+
+    /// Shows each pane in a window for a moment.
     private func showPanes(_ model: MacModel) async throws {
         let panes: [AnyView] = [AnyView(ActivityPane()), AnyView(HealthPane()), AnyView(SentinelCredentialsPane())]
         for pane in panes {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
-                                  styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: pane.environmentObject(model))
+            let window = host(pane, model)
             try await Task.sleep(for: .milliseconds(250))
             window.close()
         }
@@ -185,8 +205,9 @@ final class PaneReadsTests: XCTestCase {
 
     /// A change here makes what it may have moved stale: the panes on
     /// screen read again (their key moves), showing what they had meanwhile.
-    /// The account's proxy isn't among them: an edit asks the enclave
-    /// nothing, an action on the proxy does.
+    /// The proxy's status (the proxy and the MCP servers; with Klav Cloud,
+    /// an attestation each) isn't among them: an edit reads neither again,
+    /// an action on the proxy does.
     func testAChangeReadsAgainUnderWhatIsShown() async throws {
         let engine = sampleEngine()
         let model = try await unlocked(engine)
@@ -203,6 +224,7 @@ final class PaneReadsTests: XCTestCase {
         XCTAssertFalse(model.agentsCache.isFresh(maxAge: PaneRead.agents.maxAge))
         XCTAssertFalse(model.healthCache.current)
         XCTAssertTrue(model.credentialProxyCache.isFresh(maxAge: PaneRead.credentialProxy.maxAge))
+        XCTAssertTrue(model.mcpServersCache.isFresh(maxAge: PaneRead.mcpServers.maxAge))
         XCTAssertEqual(model.agentsCache.value?.agents.map(\.agent.id), agents, "stale, still shown")
 
         let gate = Gate()
@@ -216,23 +238,77 @@ final class PaneReadsTests: XCTestCase {
         await reading.value
         XCTAssertTrue(model.agentsCache.isFresh(maxAge: PaneRead.agents.maxAge))
 
-        for read in PaneRead.afterChange { await load(read, model) }
-        await model.loadCredentialProxy()
+        for read in PaneRead.allCases where read != .clients { await load(read, model) }
         for read in PaneRead.afterChange { XCTAssertEqual(engine.reads(read), 2, "\(read)") }
-        XCTAssertEqual(engine.reads(.credentialProxy), 1, "an edit asks the enclave nothing")
+        for read in PaneRead.proxyStatus { XCTAssertEqual(engine.reads(read), 1, "\(read): an edit doesn't read it") }
         await model.loadCloudProxy()
+        await model.loadMcpServers()
         XCTAssertEqual(engine.reads(.credentialProxy), 2, "an action on the proxy reads it now")
+        XCTAssertEqual(engine.reads(.mcpServers), 2, "and the MCP servers, from the same status")
+    }
+
+    /// A new revision (a change from the CLI or another device) reloads the
+    /// panes on screen: Activity at once, and the proxy's status, which was
+    /// still fresh, once its age is up, never left as it was.
+    func testANewRevisionReloadsThePanesOnScreen() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        await warm(model)
+        // The proxy's status, read a moment before its age is up.
+        let old = Date().addingTimeInterval(1.5 - PaneRead.credentialProxy.maxAge)
+        let proxy = try XCTUnwrap(model.credentialProxy)
+        let mcp = try XCTUnwrap(model.mcpServersCache.value)
+        model.credentialProxyCache.land(proxy, mark: model.credentialProxyCache.mark, at: old)
+        model.mcpServersCache.land(mcp, mark: model.mcpServersCache.mark, at: old)
+
+        let windows = [host(AnyView(ActivityPane()), model), host(AnyView(SentinelCredentialsPane()), model)]
+        defer { windows.forEach { $0.close() } }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(engine.reads(.activity), 1, "fresh: the panes ask nothing")
+        XCTAssertEqual(engine.reads(.credentialProxy), 1)
+
+        engine.bumpRevision()
+        model.refresh()
+        try await settle { engine.reads(.activity) == 2 }
+        XCTAssertFalse(model.agentsCache.current, "stale at once")
+        XCTAssertFalse(model.healthCache.current)
+        XCTAssertEqual(engine.reads(.credentialProxy), 1, "the proxy's status waits for its age")
+        XCTAssertNotNil(model.deferredExpiries[.credentialProxy])
+        XCTAssertNotNil(model.deferredExpiries[.mcpServers])
+
+        try await settle { engine.reads(.credentialProxy) == 2 }
+        // The MCP servers, from the same status, go stale too.
+        try await settle { !model.mcpServersCache.current && model.deferredExpiries.isEmpty }
+    }
+
+    /// A new revision while the proxy's status is being read: that read
+    /// may be from before the change, so it is stale as soon as it lands.
+    func testARevisionDuringAReadOfTheProxyReadsItAgain() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        let gate = Gate()
+        model.paneReadHolds[.credentialProxy] = { await gate.wait() }
+        let reading = Task { await model.loadCredentialProxy() }
+        try await settle { gate.waiting }
+        model.revisionMoved()
+        gate.open()
+        await reading.value
+        XCTAssertNotNil(model.credentialProxy, "shown, with nothing else to show")
+        XCTAssertFalse(model.credentialProxyCache.current)
+        await model.loadCredentialProxy()
+        XCTAssertEqual(engine.reads(.credentialProxy), 2)
     }
 
     /// The requests' list says the account's agents changed (another
-    /// device denied one): Agents and the proxy's read are stale. The same
-    /// list again changes nothing.
+    /// device denied one): Agents and the proxy's status are stale. The
+    /// same list again changes nothing.
     func testAnAgentChangeMakesTheProxyStale() async throws {
         let engine = sampleEngine()
         let model = try await unlocked(engine)
         try await settle { model.agentsFingerprint != nil && !model.registrations.isEmpty }
         await model.loadAgents()
         await model.loadCredentialProxy()
+        await model.loadMcpServers()
         model.loadRequests()
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(model.credentialProxyCache.current, "the same agents: nothing stale")
@@ -242,6 +318,7 @@ final class PaneReadsTests: XCTestCase {
         model.loadRequests()
         try await settle { !model.credentialProxyCache.current }
         XCTAssertFalse(model.agentsCache.current)
+        XCTAssertFalse(model.mcpServersCache.current)
         await model.loadCredentialProxy()
         await model.loadAgents()
         XCTAssertEqual(engine.reads(.credentialProxy), 2)
@@ -261,6 +338,8 @@ final class PaneReadsTests: XCTestCase {
         await model.loadSandboxes(maxAge: 0)
         model.cloudProxyNotes = ["a note"]
         model.topologyReady = true
+        model.revisionMoved()
+        XCTAssertFalse(model.deferredExpiries.isEmpty, "the proxy's status waits for its age")
         XCTAssertTrue(model.holdsPaneReads)
 
         model.lock()
@@ -288,6 +367,62 @@ final class PaneReadsTests: XCTestCase {
         XCTAssertNil(model.sandboxList)
     }
 
+    /// Klav locked elsewhere (the CLI, the menu bar of another app, idle):
+    /// the next poll forgets every read, as `lock()` does.
+    func testLockedElsewhereForgetsEveryRead() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        await warm(model)
+        await model.loadSandboxes(maxAge: 0)
+        try engine.lock()
+        model.refresh()
+        try await settle { model.phase == .locked }
+        assertForgotten(model, "locked elsewhere")
+        XCTAssertNotNil(model.sandboxList, "theft signals stay in the menu bar while locked")
+    }
+
+    /// The account deleted: every read goes, and one in flight never lands.
+    func testTheAccountDeletedForgetsEveryRead() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        await warm(model)
+        let gate = Gate()
+        model.paneReadHolds[.agents] = { await gate.wait() }
+        let reading = Task { await model.loadAgents(force: true) }
+        try await settle { gate.waiting }
+
+        engine.finishDeletion()
+        model.refresh()
+        try await settle { model.accountDeleted }
+        assertForgotten(model, "deleted")
+        gate.open()
+        await reading.value
+        assertForgotten(model, "the read landed after the deletion")
+        await warm(model)
+        XCTAssertEqual(engine.reads(.agents), 2, "nothing reads after it")
+        assertForgotten(model, "a read asked after the deletion")
+    }
+
+    /// Another account between two polls (signed out and in again): nothing
+    /// of the last one stays, and the new one starts as after an unlock.
+    func testAnotherAccountForgetsTheLastOne() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        await warm(model)
+        await model.loadSandboxes(maxAge: 0)
+        engine.switchAccount(email: "other@example.com")
+        model.refresh()
+        try await settle { model.info?.email == "other@example.com" }
+        XCTAssertEqual(model.phase, .unlocked)
+        XCTAssertNil(model.agentsCache.value)
+        XCTAssertNil(model.credentialProxy)
+        XCTAssertNil(model.mcpServersCache.value)
+        XCTAssertNil(model.activityCache.value)
+        XCTAssertNil(model.healthCache.value)
+        XCTAssertNil(model.sandboxList, "the last account's sandboxes go too")
+        XCTAssertNotNil(model.prefetch, "the new account is prefetched")
+    }
+
     /// A read in flight as Klav locks never lands after.
     func testAReadInFlightWhenLockingNeverLands() async throws {
         let engine = sampleEngine()
@@ -308,12 +443,14 @@ final class PaneReadsTests: XCTestCase {
 
     // MARK: After unlocking
 
-    /// After an unlock, once the vault's list landed, the prefetch reads
-    /// the agents, then the proxy, the MCP servers and the sandboxes; a
-    /// pane opened then asks `klavd` nothing. Nothing else is read.
-    func testThePrefetchWarmsThePanesAfterUnlocking() async throws {
+    /// After an unlock, once the vault's list and the requests' list
+    /// landed, the prefetch reads the proxy, the MCP servers and the
+    /// sandboxes: a Sentinel pane opened then asks `klavd` nothing. The
+    /// requests' list already said which agents there are, so it doesn't
+    /// ask for them again; the Agents pane reads them when it opens.
+    func testThePrefetchWarmsSentinelAfterUnlocking() async throws {
         let engine = sampleEngine(locked: true)
-        let model = MacModel.sample(engine)
+        let model = makeModel(engine)
         model.refresh()
         try await settle { model.phase == .locked }
         XCTAssertNil(model.prefetch, "nothing while locked")
@@ -323,39 +460,58 @@ final class PaneReadsTests: XCTestCase {
         XCTAssertNil(model.credentialProxy, "the vault's list first, then a moment")
 
         try await settle {
-            model.agentsCache.value != nil && model.credentialProxy != nil
-                && model.mcpServersCache.value != nil && model.sandboxList != nil
+            model.credentialProxy != nil && model.mcpServersCache.value != nil && model.sandboxList != nil
         }
+        await model.prefetch?.value
         XCTAssertNotNil(model.vaultItems)
+        XCTAssertFalse(model.knownAgents.isEmpty)
         XCTAssertNotNil(model.cloudProxy)
-        XCTAssertEqual(engine.reads(.agents), 1)
-        XCTAssertEqual(engine.reads(.credentialProxy), 1, "one attestation")
-        XCTAssertEqual(engine.reads(.mcpServers), 1)
+        XCTAssertEqual(engine.reads(.agents), 0, "the requests' list said which agents there are")
+        XCTAssertEqual(engine.reads(.credentialProxy), 1, "one read of the proxy's status")
+        XCTAssertEqual(engine.reads(.mcpServers), 1, "and one of the MCP servers'")
         XCTAssertEqual(engine.sandboxListCalls, 1)
-        XCTAssertEqual(engine.reads(.health), 0, "only what Agents and Sentinel show")
+        XCTAssertEqual(engine.reads(.health), 0, "only what Sentinel shows")
+        XCTAssertEqual(engine.reads(.activity), 0)
 
-        await model.loadAgents()
         await model.loadCredentialProxy()
         await model.loadMcpServers()
         await model.loadSandboxes(maxAge: 30)
-        XCTAssertEqual(engine.reads(.agents), 1)
         XCTAssertEqual(engine.reads(.credentialProxy), 1)
         XCTAssertEqual(engine.reads(.mcpServers), 1)
         XCTAssertEqual(engine.sandboxListCalls, 1)
+    }
+
+    /// A personal vault, with no agent and the switch off, asks for none of
+    /// Sentinel's reads after unlocking; with the switch on, it does.
+    func testAPersonalVaultPrefetchesNothingOfSentinel() async throws {
+        for developerMode in [false, true] {
+            let engine = sampleEngine(locked: true)
+            engine.forgetAgents()
+            let model = makeModel(engine, developerMode: developerMode)
+            model.refresh()
+            try await settle { model.phase == .locked }
+            try await model.unlockWithTouchID()
+            try await settle { model.phase == .unlocked && model.agentsFingerprint != nil }
+            await model.prefetch?.value
+            XCTAssertTrue(model.knownAgents.isEmpty)
+            XCTAssertEqual(engine.reads(.agents), 0, "the requests' list said there are none")
+            let reads = engine.reads(.credentialProxy) + engine.reads(.mcpServers) + engine.sandboxListCalls
+            XCTAssertEqual(reads, developerMode ? 3 : 0, "developer mode \(developerMode)")
+        }
     }
 
     /// Locking while the prefetch runs stops it: what it hadn't read yet
     /// is never asked for, and what it read is forgotten.
     func testLockingStopsThePrefetch() async throws {
         let engine = sampleEngine(locked: true)
-        let model = MacModel.sample(engine)
+        let model = makeModel(engine)
         let gate = Gate()
         model.prefetchHold = { await gate.wait() }
         model.refresh()
         try await settle { model.phase == .locked }
         try await model.unlockWithTouchID()
         try await settle { gate.waiting }
-        XCTAssertNotNil(model.agentsCache.value, "the agents first")
+        XCTAssertFalse(model.knownAgents.isEmpty, "the requests' list first")
         XCTAssertEqual(engine.reads(.credentialProxy), 0)
 
         model.lock()
@@ -363,21 +519,41 @@ final class PaneReadsTests: XCTestCase {
         gate.open()
         try await settle { model.phase == .locked }
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(engine.reads(.credentialProxy), 0, "no attestation after locking")
+        XCTAssertEqual(engine.reads(.credentialProxy), 0, "no read of the proxy's status after locking")
         XCTAssertEqual(engine.reads(.mcpServers), 0)
         assertForgotten(model, "locked mid-prefetch")
     }
 
-    /// A personal vault, with no agent and the switch off, never asks for
-    /// Sentinel's reads on its own; an account with agents does.
+    /// A model that read no agent, with the switch off, never asks for
+    /// Sentinel's reads on its own; one with agents, or the switch on, does.
     func testThePrefetchAsksForSentinelOnlyWhereItShows() throws {
-        let model = MacModel.sample(sampleEngine(locked: true))
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: DeveloperMode.key), "the switch is off in the tests")
+        let model = makeModel(sampleEngine(locked: true))
         XCTAssertFalse(model.prefetchesSentinel)
         let agents = try sampleEngine().devAgents()
         XCTAssertFalse(agents.isEmpty)
-        model.agentsCache.replace(AgentsRead(agents: agents, revocations: []))
+        model.agentsCache.land(AgentsRead(agents: agents, revocations: []), mark: model.agentsCache.mark, at: Date())
         XCTAssertTrue(model.prefetchesSentinel)
+        XCTAssertTrue(makeModel(sampleEngine(locked: true), developerMode: true).prefetchesSentinel)
+    }
+
+    // MARK: Activity
+
+    /// A filtered Activity reads the log itself and leaves the kept first
+    /// page alone; back to no filter, it shows the kept page.
+    func testAFilteredActivityLeavesTheKeptPageAlone() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        model.activityAgent = "ag1"
+        let window = host(AnyView(ActivityPane()), model)
+        defer { window.close() }
+        try await settle { engine.reads(.activity) == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(model.activityCache.settledOnce, "a filtered page is never the kept one")
+
+        model.activityAgent = nil
+        try await settle { model.activityCache.value != nil }
+        XCTAssertEqual(engine.reads(.activity), 2)
+        XCTAssertTrue(model.activityCache.value?.lines.contains { $0.agentId != "ag1" } ?? false, "every agent's")
     }
 
     // MARK: The cache itself
@@ -387,9 +563,13 @@ final class PaneReadsTests: XCTestCase {
         let now = Date()
         XCTAssertFalse(cache.isFresh(maxAge: 60, now: now), "nothing read")
         XCTAssertFalse(cache.settledOnce)
+        XCTAssertFalse(cache.landed)
         cache.land(1, mark: cache.mark, at: now)
+        XCTAssertTrue(cache.landed)
         XCTAssertTrue(cache.isFresh(maxAge: 60, now: now.addingTimeInterval(59)))
+        XCTAssertEqual(cache.freshFor(maxAge: 60, now: now.addingTimeInterval(45)), 15)
         XCTAssertFalse(cache.isFresh(maxAge: 60, now: now.addingTimeInterval(61)))
+        XCTAssertNil(cache.freshFor(maxAge: 60, now: now.addingTimeInterval(61)))
 
         let before = cache.mark
         cache.invalidate()
@@ -400,6 +580,7 @@ final class PaneReadsTests: XCTestCase {
         XCTAssertFalse(cache.current)
 
         cache.fail("offline", mark: cache.mark, at: now)
+        XCTAssertFalse(cache.landed)
         XCTAssertEqual(cache.value, 1, "a failure keeps the last answer")
         XCTAssertEqual(cache.problem, "offline")
         XCTAssertTrue(cache.isFresh(maxAge: 60, now: now.addingTimeInterval(PaneRead.retryAfterFailure - 1)))
@@ -411,6 +592,24 @@ final class PaneReadsTests: XCTestCase {
         var empty = PaneCache<Int>()
         empty.invalidate()
         XCTAssertTrue(empty.land(4, mark: 0, at: now), "with nothing to show, an older answer shows")
+        XCTAssertFalse(empty.landed, "but it isn't current")
+    }
+
+    /// An action's error stays until a read that started after it lands.
+    func testAnActionsErrorStaysUntilALaterReadLands() {
+        var cache = PaneCache<Int>()
+        cache.land(1, mark: cache.mark, at: Date().addingTimeInterval(-1))
+        var problem = ActionProblem()
+        problem.set("refused")
+        problem.clear(after: cache)
+        XCTAssertEqual(problem.text, "refused", "a read from before the error")
+        cache.invalidate()
+        cache.fail("offline", mark: cache.mark, at: Date().addingTimeInterval(1))
+        problem.clear(after: cache)
+        XCTAssertEqual(problem.text, "refused", "a read that failed")
+        cache.land(2, mark: cache.mark, at: Date().addingTimeInterval(1))
+        problem.clear(after: cache)
+        XCTAssertNil(problem.text)
     }
 }
 

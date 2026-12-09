@@ -10,12 +10,12 @@ import SwiftUI
 /// Nothing here holds a value: the report names items, hosts and reasons.
 struct HealthPane: View {
     @EnvironmentObject private var model: MacModel
-    /// Why preparing the offer failed.
-    @State private var offerProblem: String?
+    /// Why preparing the offer failed, until the next report lands.
+    @State private var offerProblem = ActionProblem()
     @State private var breachProblem: String?
     @State private var switching = false
-    /// The breach check as the switch just set it, until the report read
-    /// with it lands.
+    /// The breach check as the switch just set it, until a report read
+    /// with it lands: a failed read never puts the old setting back.
     @State private var breachSet: Bool?
     /// The offer being prepared, and the running fix tasks.
     @State private var offer: ReusedOfferInfo?
@@ -25,7 +25,7 @@ struct HealthPane: View {
     // it at once, and a stale one is checked again underneath.
     private var report: VaultHealthInfo? { model.healthCache.value?.report }
     private var breachCheck: Bool? { breachSet ?? model.healthCache.value?.breachCheck }
-    private var problem: String? { offerProblem ?? model.healthCache.problem }
+    private var problem: String? { offerProblem.text ?? model.healthCache.problem }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -142,9 +142,17 @@ struct HealthPane: View {
 
     private func load() async {
         await model.loadHealth()
+        settle()
         #if DEBUG
         if model.healthCache.value != nil, Snapshot.takeFixOffer() { await showOffer("ag2") }
         #endif
+    }
+
+    /// A report read since the switch, or since the offer failed, landed:
+    /// what it says replaces them.
+    private func settle() {
+        offerProblem.clear(after: model.healthCache)
+        if breachSet != nil, model.healthCache.landed { breachSet = nil }
     }
 
     /// Locked: the model forgot the report; the offer and the progress go
@@ -153,17 +161,17 @@ struct HealthPane: View {
         breachSet = nil
         offer = nil
         progress = []
-        offerProblem = nil
+        offerProblem.set(nil)
     }
 
     private func showOffer(_ agent: String?) async {
         do {
             offer = try await model.reusedOffer(agent: agent)
-            offerProblem = nil
+            offerProblem.set(nil)
         } catch KlavError.Locked {
             model.refresh()
         } catch {
-            offerProblem = describe(error)
+            offerProblem.set(describe(error))
         }
     }
 
@@ -184,7 +192,7 @@ struct HealthPane: View {
                 let settings = try await model.run { try $0.setBreachCheck(on: on) }
                 breachSet = settings.breachCheck
                 await model.loadHealth(force: true)
-                breachSet = nil
+                settle()
             } catch {
                 breachProblem = describe(error)
             }

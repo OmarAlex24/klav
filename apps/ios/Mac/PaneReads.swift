@@ -2,40 +2,53 @@ import Foundation
 
 /// The reads the panes keep on `MacModel` (docs/macos.md §14), so a pane
 /// that opens again paints what it read last at once, and reads again
-/// underneath only once that is older than `maxAge` or a change here made
-/// it stale. Each keeps names, hosts, states and counts, never a value of
+/// underneath only once that is older than `maxAge` or a change made it
+/// stale. Each keeps names, hosts, states and counts, never a value of
 /// the vault; locking and signing out forget them all
 /// (`forgetPaneCaches`), and nothing of them is written to disk.
+///
+/// `proxy_status`, in `klavd`, checks Klav Cloud's signed manifest and a
+/// fresh attestation whenever the account uses Klav Cloud Sentinel (the
+/// enclave limits attestations). `.credentialProxy` and `.mcpServers` are
+/// built from it, so each of their reads costs one; `.activity` reads it
+/// only to name the MCP calls on its page.
 enum PaneRead: Hashable, CaseIterable {
     /// Agents › Agents: `dev_agents` and what is left of revocations.
     case agents
-    /// Sentinel › MCP servers and the map: `mcp_servers`.
+    /// Sentinel › MCP servers and the map: `mcp_servers`, from the
+    /// proxy's status.
     case mcpServers
     /// Agents › Connect apps and the map: `klav client list` and `klav
     /// skill status`, from the bundle's `klav`.
     case clients
-    /// Activity's first page with no filter, and the chain's state.
+    /// Activity's first page with no filter, and the chain's state. With
+    /// MCP calls on it, naming them reads the proxy's status too.
     case activity
     /// Vault health's report and the breach check's setting.
     case health
-    /// The account's credential proxy and Klav Cloud's row: each read asks
-    /// the enclave for a fresh attestation, which it limits.
+    /// The account's credential proxy and Klav Cloud's row, from the
+    /// proxy's status.
     case credentialProxy
 
     /// How long a read stands before a pane that opens reads it again.
     var maxAge: TimeInterval {
         switch self {
         case .agents, .activity: return 20
-        case .mcpServers: return 30
         case .clients, .health: return 60
-        case .credentialProxy: return 90
+        case .mcpServers, .credentialProxy: return 90
         }
     }
 
-    /// What a change made in this app (`changed()`) may have moved. The
-    /// account's proxy is not among them: the actions that change it say
-    /// so themselves, so editing an item never asks for an attestation.
-    static let afterChange: Set<PaneRead> = [.agents, .mcpServers, .activity, .health]
+    /// What a change made in this app (`changed()`), or a new revision (a
+    /// change from the CLI or another device), may have moved: stale at
+    /// once.
+    static let afterChange: Set<PaneRead> = [.agents, .activity, .health]
+
+    /// The reads built from the proxy's status. Neither a change here nor a
+    /// new revision makes them stale at once: the actions that change the
+    /// proxy and a change in the account's agents do, and a new revision
+    /// does once their age is up (`revisionMoved`).
+    static let proxyStatus: Set<PaneRead> = [.credentialProxy, .mcpServers]
 
     /// A read that failed is tried again after this long at most.
     static let retryAfterFailure: TimeInterval = 5
@@ -68,12 +81,21 @@ struct PaneCache<Value> {
     /// The last read to settle started after the last invalidation.
     var current: Bool { settled?.mark == mark }
 
+    /// Current, and it landed: what is shown is that read's answer.
+    var landed: Bool { settled.map { $0.mark == mark && !$0.failed } ?? false }
+
     /// Current and younger than `maxAge`; a failure counts for
     /// `PaneRead.retryAfterFailure` at most.
     func isFresh(maxAge: TimeInterval, now: Date = Date()) -> Bool {
-        guard let settled, settled.mark == mark else { return false }
+        freshFor(maxAge: maxAge, now: now) != nil
+    }
+
+    /// How much longer it is fresh; nil when it isn't.
+    func freshFor(maxAge: TimeInterval, now: Date = Date()) -> TimeInterval? {
+        guard let settled, settled.mark == mark else { return nil }
         let window = settled.failed ? min(maxAge, PaneRead.retryAfterFailure) : maxAge
-        return now.timeIntervalSince(settled.at) < window
+        let left = window - now.timeIntervalSince(settled.at)
+        return left > 0 ? left : nil
     }
 
     mutating func invalidate() { mark += 1 }
@@ -95,9 +117,23 @@ struct PaneCache<Value> {
         settled = Settled(mark: mark, at: at, failed: true)
         if mark == self.mark { self.problem = problem }
     }
+}
 
-    /// What an action answered, without a read (and the tests).
-    mutating func replace(_ value: Value?) { self.value = value }
+/// Why a pane's own action failed: shown until a read of that pane that
+/// started after it lands, as the pane's next load cleared it before.
+struct ActionProblem {
+    private(set) var text: String?
+    private var at = Date.distantPast
+
+    mutating func set(_ text: String?) {
+        self.text = text
+        at = Date()
+    }
+
+    mutating func clear<Value>(after cache: PaneCache<Value>) {
+        guard text != nil, cache.landed, let read = cache.fetchedAt, read > at else { return }
+        text = nil
+    }
 }
 
 /// Agents › Agents, as `klavd` listed them.
@@ -194,19 +230,57 @@ extension MacModel {
     }
 
     /// What a pane keys its read on (`.task(id:)`): a new generation asks
-    /// again, which costs nothing while the read is fresh, and an
-    /// invalidation reads again.
+    /// again, which costs nothing while the read is fresh; an invalidation
+    /// reads again; and so does forgetting them (the epoch), so a pane left
+    /// on screen when locking failed reads again instead of waiting.
     func paneReadKey(_ read: PaneRead) -> String {
-        let mark: Int
-        switch read {
-        case .agents: mark = agentsCache.mark
-        case .mcpServers: mark = mcpServersCache.mark
-        case .clients: mark = clientsCache.mark
-        case .activity: mark = activityCache.mark
-        case .health: mark = healthCache.mark
-        case .credentialProxy: mark = credentialProxyCache.mark
+        "\(paneEpoch)|\(generation)|\(paneState(read).mark)"
+    }
+
+    /// A cache's mark, and how much longer its read is fresh.
+    func paneState(_ read: PaneRead) -> (mark: Int, freshFor: TimeInterval?) {
+        func state<Value>(_ cache: PaneCache<Value>) -> (mark: Int, freshFor: TimeInterval?) {
+            (mark: cache.mark, freshFor: cache.freshFor(maxAge: read.maxAge))
         }
-        return "\(generation)|\(mark)"
+        switch read {
+        case .agents: return state(agentsCache)
+        case .mcpServers: return state(mcpServersCache)
+        case .clients: return state(clientsCache)
+        case .activity: return state(activityCache)
+        case .health: return state(healthCache)
+        case .credentialProxy: return state(credentialProxyCache)
+        }
+    }
+
+    /// A new revision: something changed in the account, here, in the CLI
+    /// or on another device. The reads `afterChange` names are stale at
+    /// once, so the panes on screen read them again. The proxy's status
+    /// (with Klav Cloud, an attestation) stays while it is fresh, then
+    /// goes stale, so a pane left open never keeps one from before.
+    func revisionMoved() {
+        invalidate(PaneRead.afterChange)
+        for read in PaneRead.proxyStatus { expireWhenOld(read) }
+    }
+
+    /// Makes `read` stale once its age is up, unless a read starts since.
+    /// One in flight may have started before the change: stale at once.
+    private func expireWhenOld(_ read: PaneRead) {
+        deferredExpiries.removeValue(forKey: read)?.cancel()
+        if paneReads[read] != nil {
+            invalidate([read])
+            return
+        }
+        // Not fresh: the generation that moved with the revision already
+        // has the panes on screen read it again.
+        let (mark, freshFor) = paneState(read)
+        guard let freshFor else { return }
+        let epoch = paneEpoch
+        deferredExpiries[read] = Task(priority: .utility) { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(freshFor))
+            guard let self, !Task.isCancelled, epoch == self.paneEpoch else { return }
+            self.deferredExpiries[read] = nil
+            if self.paneState(read).mark == mark { self.invalidate([read]) }
+        }
     }
 
     /// A change here may have moved these: the panes that show them read
@@ -294,8 +368,10 @@ extension MacModel {
     }
 
     /// `loadCredentialProxy` with a read that starts now: after an action
-    /// that changed the account's proxy, and «Check again».
+    /// that changed the account's proxy, and «Check again». The MCP servers
+    /// come from the same status: the pane on screen reads them again.
     func loadCloudProxy() async {
+        invalidate([.mcpServers])
         await loadCredentialProxy(force: true)
     }
 
@@ -305,21 +381,26 @@ extension MacModel {
     /// window paints first, and the requests go to `klavd` before it.
     static let prefetchDelay: Duration = .milliseconds(250)
 
-    /// Right after an unlock settles and the vault's list landed, reads
-    /// quietly at low priority what the Agents and Sentinel panes show, so
-    /// opening one paints at once: the agents, then, for an account that
-    /// shows Agents or Sentinel at all (`prefetchesSentinel`), the
-    /// account's proxy with Klav Cloud's attestation, the MCP servers and
-    /// the sandboxes, together. Locking or signing out cancels it, and
-    /// nothing it read lands after that.
+    /// Right after an unlock settles, once the vault's list and the
+    /// requests' list landed, reads quietly at low priority what Sentinel
+    /// shows, so opening it paints at once: for an account that shows
+    /// Agents or Sentinel at all (`prefetchesSentinel`), the account's
+    /// proxy, the MCP servers and the sandboxes, together. With Klav Cloud
+    /// Sentinel that is two attestations, the proxy's and the MCP servers'
+    /// (both read the proxy's status). The requests' list already read the
+    /// account's agents, so the Agents pane's own read (the same request,
+    /// with labels and roles) waits for the pane, unless that list couldn't
+    /// be read. Locking or signing out cancels it, and nothing it read lands
+    /// after that.
     func prefetchAfterUnlock() {
         prefetch?.cancel()
-        let epoch = paneEpoch, listRead = vaultListRead
-        prefetch = Task { @MainActor [weak self] in
+        let epoch = paneEpoch, listRead = vaultListRead, requests = requestsRead
+        prefetch = Task(priority: .utility) { @MainActor [weak self] in
             _ = await listRead?.value
+            _ = await requests?.value
             try? await Task.sleep(for: MacModel.prefetchDelay)
             guard let self, !Task.isCancelled, epoch == self.paneEpoch, self.paneReadsAllowed else { return }
-            await self.loadAgents(priority: .utility)
+            if self.agentsFingerprint == nil { await self.loadAgents(priority: .utility) }
             #if DEBUG
             if let hold = self.prefetchHold {
                 self.prefetchHold = nil
@@ -336,13 +417,13 @@ extension MacModel {
         }
     }
 
-    /// The prefetch reads Sentinel's (an attestation, the verified log)
-    /// only for an account with agents, or one that shows the Agents group
-    /// anyway (ADR 0055 §3.1): a personal vault never asks for them until
-    /// the person opens one.
+    /// The prefetch reads Sentinel's (the proxy's status, the verified
+    /// log) only for an account with agents, or one that shows the Agents
+    /// group anyway (ADR 0055 §3.1): a personal vault never asks for them
+    /// until the person opens one.
     var prefetchesSentinel: Bool {
         if !(agentsCache.value?.agents.isEmpty ?? true) { return true }
-        return sidebarDisclosure(developerMode: UserDefaults.standard.bool(forKey: DeveloperMode.key)).agentsGroup
+        return sidebarDisclosure(developerMode: developerModeDefaults.bool(forKey: DeveloperMode.key)).agentsGroup
     }
 
     // MARK: Forgetting
@@ -352,6 +433,7 @@ extension MacModel {
         agentsCache.settledOnce || mcpServersCache.settledOnce || clientsCache.settledOnce
             || activityCache.settledOnce || healthCache.settledOnce || credentialProxyCache.settledOnce
             || credentialProxy != nil || cloudProxy != nil || !paneReads.isEmpty || prefetch != nil
+            || !deferredExpiries.isEmpty
     }
 
     /// Locked, signed out or the account deleted: every pane's read goes,
@@ -365,6 +447,8 @@ extension MacModel {
         prefetch = nil
         for read in paneReads.values { read.task.cancel() }
         paneReads = [:]
+        for expiry in deferredExpiries.values { expiry.cancel() }
+        deferredExpiries = [:]
         agentsCache = PaneCache()
         mcpServersCache = PaneCache()
         clientsCache = PaneCache()
@@ -381,13 +465,15 @@ extension MacModel {
     /// What the requests' list says of the agents, without what moves on
     /// every use: a change means the account's agents or its proxy changed
     /// (a registration, an approval, a revocation), so Agents and the
-    /// proxy's read are stale.
+    /// proxy's status are stale.
     func noteAgents(_ agents: [AgentItem]) {
         // A list that lands after locking says nothing of the next unlock.
         guard paneReadsAllowed else { return }
         let fingerprint = agents.map { "\($0.id) \($0.status) \($0.credentialProxy) \($0.projects.joined(separator: ","))" }
             .sorted()
-        if let known = agentsFingerprint, known != fingerprint { invalidate([.agents, .credentialProxy]) }
+        if let known = agentsFingerprint, known != fingerprint {
+            invalidate(PaneRead.proxyStatus.union([.agents]))
+        }
         agentsFingerprint = fingerprint
     }
 }

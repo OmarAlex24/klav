@@ -8,8 +8,8 @@ import SwiftUI
 struct ClientsPane: View {
     @EnvironmentObject private var model: MacModel
     @EnvironmentObject private var installer: Installer
-    /// Why the last action failed, or that this app's `klav` is missing.
-    @State private var actionProblem: String?
+    /// Why the last action failed, until the next read lands.
+    @State private var actionProblem = ActionProblem()
     @State private var missing = false
     @State private var sheet: ClientSheet?
     @State private var skillBusy: String?
@@ -28,7 +28,7 @@ struct ClientsPane: View {
     private var loaded: Bool { missing || model.clientsCache.settledOnce }
     private var problem: String? {
         if missing { return String(localized: "This app’s klav isn’t there. Open «Set up this Mac» to put it back.") }
-        return actionProblem ?? model.clientsCache.problem
+        return actionProblem.text ?? model.clientsCache.problem
     }
 
     var body: some View {
@@ -215,10 +215,10 @@ struct ClientsPane: View {
                 _ = try tools.checkSignature()
                 return try tools.skill(action, in: folder, name: name)
             }.value
-            actionProblem = nil
+            actionProblem.set(nil)
             await load(force: true)
         } catch {
-            actionProblem = describe(error)
+            actionProblem.set(describe(error))
         }
         skillBusy = nil
     }
@@ -231,10 +231,10 @@ struct ClientsPane: View {
                 _ = try tools.checkSignature()
                 return try tools.updateSkill()
             }.value
-            actionProblem = nil
+            actionProblem.set(nil)
             await load(force: true)
         } catch {
-            actionProblem = describe(error)
+            actionProblem.set(describe(error))
         }
         updatingAllSkills = false
     }
@@ -246,6 +246,7 @@ struct ClientsPane: View {
         missing = !tools.available
         guard !missing else { return }
         await model.loadClients(tools, force: force)
+        actionProblem.clear(after: model.clientsCache)
         guard let read = model.clientsCache.value else { return }
         // «See» from a warning: the client's summary, or the changes.
         if let id = model.clientToShow {
