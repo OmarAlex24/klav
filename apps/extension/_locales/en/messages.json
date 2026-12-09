@@ -1501,6 +1501,15 @@
   "saved_for": {
     "message": "Saved for $1"
   },
+  "group_related": {
+    "message": "Related sites"
+  },
+  "group_emails": {
+    "message": "Saved email addresses"
+  },
+  "email_only": {
+    "message": "Email only, no password"
+  },
   "add_site_question": {
     "message": "Add $1 to this item?"
   },

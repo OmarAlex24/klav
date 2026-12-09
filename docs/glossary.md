@@ -100,6 +100,10 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | sitio | site | UI "Site", "No site" |
 | sitio padre | parent site | ADR 0025; code `ParentSuggestion` |
 | Guardado para un subdominio | Saved for a subdomain | UI |
+| sitio relacionado | related site | ADR 0025 §5; code `HostRelation::Related`; another domain of the same company in `site::EQUIVALENT_DOMAINS`, or a sibling of the sign-in host a login was saved for. Offered only on the person's pick, never to agents |
+| dominios equivalentes | equivalent domains | ADR 0025 §5; code `site::EQUIVALENT_DOMAINS` |
+| Sitios relacionados | Related sites | UI |
+| correos guardados | saved email addresses | ADR 0025 §6; code `Suggestions::emails`; UI "Saved email addresses", "Email only, no password" |
 | copia local | local copy | UI "Sign out and delete the local copy" |
 | sincronizar | sync | UI "Not synced yet" |
 | cola de salida | outbox | code `outbox` |

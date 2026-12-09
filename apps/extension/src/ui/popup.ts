@@ -378,14 +378,15 @@ async function fillFromPopup(id: string, button: HTMLButtonElement, parent = fal
 }
 
 /**
- * A login saved for a subdomain of the current site (ADR 0025): «Rellenar»
- * with the host it was saved for in view. Once filled, the page offers to
- * add this site to the item.
+ * A login saved for a subdomain or a related site of the current site (ADR
+ * 0025): «Rellenar» with the host it was saved for in view. Once filled,
+ * the page offers to add this site to the item.
  */
 function parentRow(login: Suggestion, host: string, page: string, open: (id: string) => void): HTMLElement {
   const fill = h("button", { class: "btn", type: "button", "aria-label": t("fill_item", login.title) }, t("fill"));
   fill.addEventListener("click", () => void fillFromPopup(login.id, fill, true));
-  const sub = [login.username, t("saved_for", login.site ?? "")].filter(Boolean).join(" · ");
+  // The saved host first: it stays in view when the line is cut.
+  const sub = [t("saved_for", login.site ?? ""), login.username].filter(Boolean).join(" · ");
   return itemRow({ id: login.id, title: login.title, sub, site: host, page }, open, fill);
 }
 
@@ -803,10 +804,15 @@ async function showVault(status: DaemonStatus, query = "", filter: VaultFilter =
       siteCode = rows.find((r) => r.codeId)?.codeId;
       here.append(h("h2", { class: "label" }, t("on_host", s.host)), h("ul", { class: "list" }, ...rows.map((r) => r.el)));
     }
-    // Saved for a subdomain of this page (ADR 0025): apart, and after.
+    // Saved for a subdomain of this page, then for a related site (ADR
+    // 0025): apart, and after.
     if (s.host && s.parent && s.parent.length > 0) {
       const host = s.host;
       here.append(h("h2", { class: "label" }, t("group_parent")), h("ul", { class: "list" }, ...s.parent.map((l) => parentRow(l, host, url, open))));
+    }
+    if (s.host && s.related && s.related.length > 0) {
+      const host = s.host;
+      here.append(h("h2", { class: "label" }, t("group_related")), h("ul", { class: "list" }, ...s.related.map((l) => parentRow(l, host, url, open))));
     }
     // A login or a code of this page shows its code up here, not again in
     // the list; in «Codes», neither do the codes of the page's section.

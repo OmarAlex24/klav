@@ -17,10 +17,16 @@ export type PageMessage =
   | { type: "daemon"; request: Request }
   /** The menu asks what to show. */
   | { type: "menu_load"; menuId: string }
-  /** The person chose `item` in the menu (`totp`: only its code; `parent`: from «Saved for a subdomain»). */
+  /**
+   * The person chose `item` in the menu (`totp`: only its code; `parent`:
+   * from a group that fills only on a pick, «Saved for a subdomain» or
+   * «Related sites», ADR 0025 §2 and §5).
+   */
   | { type: "menu_fill"; menuId: string; item: string; part?: "all" | "totp" | "pending"; parent?: boolean }
   /** The person chose the generated password. */
   | { type: "menu_generated"; menuId: string; value: string }
+  /** The person chose a saved email address (ADR 0025 §6): only that text goes into the menu's field. */
+  | { type: "menu_email"; menuId: string; email: string }
   /** «Buscar otro elemento»: the palette, for the menu's field. */
   | { type: "menu_find"; menuId: string }
   /** The save bar asks what to show, and what the person decided. */
@@ -31,7 +37,7 @@ export type PageMessage =
   | { type: "card_load"; cardId: string }
   | { type: "card_fill"; cardId: string; item?: string }
   | { type: "card_find"; cardId: string }
-  /** The palette: what to show, and the item chosen (`confirmed`: on another site). */
+  /** The palette: what to show, and the item chosen (`confirmed`: on another site; `parent`: as in `menu_fill`). */
   | { type: "find_load"; findId: string }
   | { type: "find_fill"; findId: string; item: string; confirmed?: boolean; parent?: boolean }
   /** The agent notice asks what to say. */
@@ -43,7 +49,7 @@ export type PageMessage =
   | { type: "copied" }
   /** The popup asks where the active tab is (the browser's word, not the page's). */
   | { type: "popup_here" }
-  /** The popup asks to fill `item` into the active tab (`parent`: from «Saved for a subdomain»). */
+  /** The popup asks to fill `item` into the active tab (`parent`: as in `menu_fill`). */
   | { type: "popup_fill"; item: string; parent?: boolean }
   /** The passkey surface (ADR 0020): what to show, and what the person chose. */
   | { type: "passkey_load"; passkeyId: string }
@@ -63,8 +69,12 @@ export type PageMessage =
 
 /** Messages from content scripts (inside web pages) to the background. */
 export type ContentMessage =
-  /** `stopped`: a sign-in in several steps stopped here, and why. */
-  | { type: "menu_open"; groups: Group[]; role: FieldRole; stopped?: StopReason; rules?: FieldRules }
+  /**
+   * `stopped`: a sign-in in several steps stopped here, and why. `email`:
+   * the field takes an email address on its own (`takesEmail`), so the
+   * menu may offer the saved ones (ADR 0025 §6).
+   */
+  | { type: "menu_open"; groups: Group[]; role: FieldRole; stopped?: StopReason; rules?: FieldRules; email?: boolean }
   /** A form with a password was sent: maybe offer to save it. */
   | { type: "submit_seen"; username: string; password: string }
   /** Step 1 of a multi-step sign-in (account only, no password box yet): remembered briefly for step 2. */
@@ -145,6 +155,8 @@ export type ToContent =
   | { type: "fill"; token: string; kind: ItemKind; values: FillValue[]; advance?: Advance }
   /** Type a generated password into the new-password fields of the menu's form. */
   | { type: "fill_generated"; menuId: string; value: string }
+  /** Type a saved email address into the menu's own field, never a password box (ADR 0025 §6). */
+  | { type: "fill_email"; menuId: string; value: string }
   /** Before acting on a choice made in a surface: does the page leave it alone (answers a boolean)? */
   | { type: "clear"; surface: Surface; id: string }
   /** Show, resize or close one of Klav's surfaces. */
@@ -217,6 +229,8 @@ export interface MenuState {
   stopped?: StopReason;
   /** On a new-password field: what it says about the passwords it takes. */
   rules?: FieldRules;
+  /** The field takes an email address on its own: the menu offers the saved ones (ADR 0025 §6). */
+  email?: boolean;
   /**
    * The page waits for a passkey in this frame (conditional mediation,
    * ADR 0020 P9): the site's passkeys in Klav, first in the menu.

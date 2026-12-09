@@ -866,13 +866,16 @@ pub enum SiteRelation {
     Parent,
 }
 
-impl From<klav_core::site::HostRelation> for SiteRelation {
-    fn from(r: klav_core::site::HostRelation) -> Self {
+impl SiteRelation {
+    /// The relation the iPhone offers: never a related site (ADR 0025 §5),
+    /// which its AutoFill sheet has no group for yet.
+    pub fn of(r: klav_core::site::HostRelation) -> Option<Self> {
         use klav_core::site::HostRelation;
         match r {
-            HostRelation::Exact => Self::Exact,
-            HostRelation::Subdomain => Self::Subdomain,
-            HostRelation::Parent => Self::Parent,
+            HostRelation::Exact => Some(Self::Exact),
+            HostRelation::Subdomain => Some(Self::Subdomain),
+            HostRelation::Parent => Some(Self::Parent),
+            HostRelation::Related => None,
         }
     }
 }

@@ -91,6 +91,8 @@ interface Menu extends Frame {
   role: FieldRole;
   stopped?: StopReason;
   rules?: FieldRules;
+  /** The field takes an email address on its own (ADR 0025 §6). */
+  email?: boolean;
 }
 
 /**
@@ -192,9 +194,9 @@ function hostOf(url: string): string | undefined {
 async function suggestionsFor(f: Frame): Promise<Suggestions> {
   const s = await bridge.call<Suggestions>({ op: "suggest", url: f.url });
   if (f.frameId === 0) return s;
-  // Logins saved for a subdomain (ADR 0025) only for the page on top, where
-  // the person sees the address.
-  const framed = { ...s, parent: [] };
+  // Logins saved for a subdomain or for a related site (ADR 0025) only for
+  // the page on top, where the person sees the address.
+  const framed = { ...s, parent: [], related: [] };
   const codes = s.codes ?? [];
   if (s.logins.length === 0 && codes.length === 0) return framed;
   const top = await whereIs(f.tabId).catch(() => undefined);
@@ -206,24 +208,27 @@ async function suggestionsFor(f: Frame): Promise<Suggestions> {
 }
 
 /**
- * The login `item` of the «Saved for a subdomain» group that the person
- * picked for the page at `url` (ADR 0025 §2): klavd offered it as `parent`
- * there, and klav-core (WASM) says the same of the item's URLs. Throws
+ * The login `item` that the person picked for the page at `url` from a
+ * group that fills only on a pick (ADR 0025 §2 and §5), «Saved for a
+ * subdomain» or «Related sites»: klavd offered it in that group there, and
+ * klav-core (WASM) gives the item's URLs the same relation. Throws
  * `denied` otherwise.
  */
-async function parentLogin(url: string, item: string, offered?: Suggestions): Promise<Suggestion> {
+async function pickedLogin(url: string, item: string, offered?: Suggestions): Promise<Suggestion> {
   const s = offered ?? (await bridge.call<Suggestions>({ op: "suggest", url }));
-  const login = s.parent?.find((l) => l.id === item);
+  const parent = s.parent?.find((l) => l.id === item);
+  const related = parent ? undefined : s.related?.find((l) => l.id === item);
+  const login = parent ?? related;
   const core = await klavCore();
   const host = core.fillableHost(url);
   const view = login ? await bridge.call<ItemView>({ op: "view", query: item, reveal: false }) : undefined;
-  if (!login || !host || view?.kind !== "login" || core.hostRelation(host, view.urls) !== "parent") {
-    throw new DaemonError("denied", "this login is not saved for a subdomain of this page");
+  if (!login || !host || view?.kind !== "login" || core.hostRelation(host, view.urls) !== (parent ? "parent" : "related")) {
+    throw new DaemonError("denied", "this login is not saved for a subdomain or a related site of this page");
   }
   return login;
 }
 
-/** After a login of the parent group was filled: «Add <host> to this item» in the save bar. */
+/** After a login of the parent or related group was filled: «Add <host> to this item» in the save bar. */
 async function offerAddSite(tabId: number, url: string, login: Suggestion): Promise<void> {
   const host = (await klavCore()).fillableHost(url);
   if (!host) return;
@@ -259,7 +264,7 @@ async function valuesElsewhere(tabId: number, item: string): Promise<AutofillVal
 interface Filled extends FillReply {
   /** The item has a one-time code (a next step may ask for it). */
   hasTotp: boolean;
-  /** A login of the «Saved for a subdomain» group went in (ADR 0025): no steps follow. */
+  /** A login of the «Saved for a subdomain» or «Related sites» group went in (ADR 0025): no steps follow. */
   parent?: Suggestion;
 }
 
@@ -271,9 +276,10 @@ async function fillItem(
   let values: AutofillValues;
   const offered = await suggestionsFor(target);
   const matching = offered.logins.some((l) => l.id === item) || (offered.codes ?? []).some((c) => c.id === item);
-  // The person picked a login saved for a subdomain of this page: klavd
-  // fills it only with `chosen`, and never its code alone or a pending one.
-  const parent = options.parent && !matching ? await parentLogin(target.url, item, offered) : undefined;
+  // The person picked a login saved for a subdomain or a related site of
+  // this page: klavd fills it only with `chosen`, and never its code alone
+  // or a pending one.
+  const parent = options.parent && !matching ? await pickedLogin(target.url, item, offered) : undefined;
   try {
     values = await callInTab<AutofillValues>(bridge, target.tabId, {
       op: "autofill",
@@ -291,7 +297,7 @@ async function fillItem(
     // A login of another site: only after the person confirmed it, and only
     // into a page Klav fills at all (https, or http on this machine): the
     // confirmation never sends a password over plain http to another host.
-    // One saved for a subdomain of the page never goes this way.
+    // One saved for a subdomain or a related site of the page never goes this way.
     if (parent || !(e instanceof DaemonError && e.code === "denied" && options.confirmed)) throw e;
     if (!(await klavCore()).fillableHost(target.url)) {
       throw new DaemonError("denied", "Klav only fills into https pages (or http on this machine)");
@@ -433,12 +439,12 @@ async function popupFill(item: string, fromParent = false): Promise<{ filled: nu
   const [tab] = await ext.tabs.query({ active: true, lastFocusedWindow: true });
   if (tab?.id === undefined) throw new DaemonError("not_found", "no tab is open in the browser");
   const here = await whereIs(tab.id);
-  // A login of «Saved for a subdomain» (ADR 0025): only with `chosen`, and
-  // only if it still is one for this page.
+  // A login of «Saved for a subdomain» or «Related sites» (ADR 0025): only
+  // with `chosen`, and only if it still is one for this page.
   let parent: Suggestion | undefined;
   if (fromParent) {
     const s = await bridge.call<Suggestions>({ op: "suggest", url: here.url });
-    if (!s.logins.some((l) => l.id === item)) parent = await parentLogin(here.url, item, s);
+    if (!s.logins.some((l) => l.id === item)) parent = await pickedLogin(here.url, item, s);
   }
   const values = await callInTab<AutofillValues>(bridge, tab.id, { op: "autofill", item, url: here.url, ...(parent ? { chosen: true } : {}) });
   if (!parent) rememberLogin(tab.id, values);
@@ -544,7 +550,16 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
       const m = live(menus, message.menuId, "menu");
       const status = await bridge.call<DaemonStatus>({ op: "status" });
       const host = hostOf(m.url);
-      const state: MenuState = { groups: m.groups, role: m.role, status, page: m.url, ...(host ? { host } : {}), ...(m.stopped ? { stopped: m.stopped } : {}), ...(m.rules ? { rules: m.rules } : {}) };
+      const state: MenuState = {
+        groups: m.groups,
+        role: m.role,
+        status,
+        page: m.url,
+        ...(host ? { host } : {}),
+        ...(m.stopped ? { stopped: m.stopped } : {}),
+        ...(m.rules ? { rules: m.rules } : {}),
+        ...(m.email ? { email: true } : {}),
+      };
       if (status.unlocked) {
         state.suggestions = await suggestionsFor(m);
         const last = m.role === "otp" ? recentFor(m.tabId) : undefined;
@@ -592,6 +607,18 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
         await followSteps(m, message.item, reply);
       }
       return { filled: reply.filled.length };
+    }
+    case "menu_email": {
+      const m = live(menus, message.menuId, "menu");
+      await ensureClear(m, "menu", message.menuId);
+      // Only into a field that takes the account, and only an address klavd
+      // offers for this frame (ADR 0025 §6): text, never an item's values.
+      if (!m.email) throw new DaemonError("denied", "this field does not take an email address");
+      const offered = (await suggestionsFor(m)).emails ?? [];
+      if (!offered.includes(message.email)) throw new DaemonError("not_found", "that email address is not saved in Klav");
+      const result = await toFrame<{ filled: number } | undefined>(m, { type: "fill_email", menuId: message.menuId, value: message.email });
+      menus.delete(message.menuId);
+      return result ?? { filled: 0 };
     }
     case "menu_generated": {
       const m = live(menus, message.menuId, "menu");
@@ -790,7 +817,9 @@ function handleContent(message: ContentMessage, sender: chrome.runtime.MessageSe
       const stops = new Set<unknown>(["no_password", "captcha", "other_site"]);
       const stopped = stops.has(message.stopped) ? message.stopped : undefined;
       const rules = role === "new-password" ? cleanRules(message.rules) : undefined;
-      menus.set(menuId, { ...frame, groups, role, ...(stopped ? { stopped } : {}), ...(rules ? { rules } : {}) });
+      // Saved email addresses only on a sign-in or address field.
+      const email = message.email === true && (role === "login" || role === "identity");
+      menus.set(menuId, { ...frame, groups, role, ...(stopped ? { stopped } : {}), ...(rules ? { rules } : {}), ...(email ? { email } : {}) });
       return { menuId };
     }
     case "login_seen":

@@ -88,3 +88,40 @@ describe("the menu of a one-time code field", () => {
     expect(root.querySelector(".empty")?.textContent).toContain("No Klav login is for app.northflank.com.");
   });
 });
+
+describe("the menu of a sign-in field (ADR 0025 §5 and §6)", () => {
+  const sections = (root: HTMLElement): string[] => [...root.querySelectorAll(".section-title")].map((t) => t.textContent);
+
+  it("offers a related site's login apart, with the host it was saved for", async () => {
+    const google = item("g1", "login", "Google", { username: "ana@example.com", relation: "related", site: "accounts.google.com" });
+    const root = await menu({ role: "login", host: "mail.google.com", page: "https://mail.google.com/", suggestions: { host: "mail.google.com", logins: [], related: [google], cards: [], identities: [] } });
+    expect(sections(root)).toEqual(["Related sites"]);
+    expect(titles(root)).toEqual(["Google"]);
+    // The saved host first, so a long username never hides it.
+    expect(root.querySelector(".choice .row-sub")?.textContent).toBe("Saved for accounts.google.com · ana@example.com");
+    expect(root.textContent).not.toContain("No Klav login is for");
+  });
+
+  it("offers the saved emails only on a field that takes the account, after the logins, without a login's own", async () => {
+    const suggestions = {
+      host: "news.example",
+      logins: [item("l1", "login", "News", { username: "Ana@Example.com" })],
+      cards: [],
+      identities: [],
+      emails: ["ana@example.com", "work@example.net"],
+    };
+    let root = await menu({ role: "login", suggestions });
+    expect(titles(root)).toEqual(["News"]);
+    expect(sections(root)).toEqual([]);
+    root = await menu({ role: "login", email: true, suggestions });
+    expect(titles(root)).toEqual(["News", "work@example.net"]);
+    expect(sections(root)).toEqual(["Saved email addresses"]);
+    expect(root.textContent).toContain("Email only, no password");
+  });
+
+  it("offers the saved emails on a site with no login, under the notice that none is for it", async () => {
+    const root = await menu({ role: "login", email: true, host: "shop.example", suggestions: { host: "shop.example", logins: [], cards: [], identities: [], emails: ["ana@example.com"] } });
+    expect(root.querySelector(".empty")?.textContent).toContain("No Klav login is for shop.example.");
+    expect(titles(root)).toEqual(["ana@example.com"]);
+  });
+});

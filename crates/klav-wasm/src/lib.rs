@@ -2,8 +2,8 @@
 //! exactly as the Rust clients do (ADR 0017 §3).
 //!
 //! - the site rule ([`klav_core::site`]): which pages a login may be filled
-//!   into, and how a page relates to a login (exact, subdomain or parent,
-//!   ADR 0025);
+//!   into, and how a page relates to a login (exact, subdomain, parent or
+//!   related site, ADR 0025);
 //! - the password generator, with the sites' rules (ADR 0022 §1);
 //! - reading a one-time code key the person pastes in the popup, as
 //!   `klavd` will read it (only what the key says about itself, never the
@@ -37,7 +37,8 @@ pub fn host_matches(host: &str, item_urls: Vec<String>) -> bool {
 
 /// How the page `host` relates to the item's URLs (ADR 0025 §3):
 /// `"exact"`, `"subdomain"`, `"parent"` (a login saved for a subdomain of
-/// the page: only when the person picks it), or `undefined`.
+/// the page), `"related"` (a login of a related site, §5), or `undefined`.
+/// A parent or a related site fills only when the person picks it.
 #[wasm_bindgen(js_name = hostRelation)]
 pub fn host_relation(host: &str, item_urls: Vec<String>) -> Option<String> {
     use klav_core::site::HostRelation;
@@ -46,6 +47,7 @@ pub fn host_relation(host: &str, item_urls: Vec<String>) -> Option<String> {
             HostRelation::Exact => "exact",
             HostRelation::Subdomain => "subdomain",
             HostRelation::Parent => "parent",
+            HostRelation::Related => "related",
         }
         .to_owned()
     })
@@ -133,6 +135,14 @@ mod tests {
             vec!["my.1password.com".into()]
         ));
         assert_eq!(host_relation("com", vec!["my.1password.com".into()]), None);
+        assert_eq!(
+            host_relation("mail.google.com", vec!["accounts.google.com".into()]).as_deref(),
+            Some("related")
+        );
+        assert!(!page_matches(
+            "https://mail.google.com/",
+            vec!["accounts.google.com".into()]
+        ));
         let out: serde_json::Value = serde_json::from_str(&generate("{}", "{}").unwrap()).unwrap();
         assert_eq!(out["value"].as_str().map(str::len), Some(20));
         assert_eq!(out["strength"], "very_strong");

@@ -11,7 +11,7 @@ import { ext } from "../shared/ext";
 import type { Advance, ContentMessage, FieldRole, FieldRules, FillReply, Reply, StepRole, StopReason, ToContent } from "../shared/messages";
 import type { FillValue, ItemKind } from "../shared/protocol";
 import { agentFill, bestScope, submitScope } from "./agent";
-import { candidates, deepActiveElement, type Field, fieldsOf, groupOf, groupsFor, isCandidate, scopeOf } from "./detect";
+import { candidates, deepActiveElement, type Field, fieldsOf, groupOf, groupsFor, isCandidate, scopeOf, takesEmail } from "./detect";
 import { fillFields, isPasswordBox, isVisible, setValue } from "./fill";
 import { focusedPassword, rotateFill, rotateTargets } from "./rotate";
 import { asksOnlyForAccount, canPressOnward, captchaShown, isSendButton, pressOnward, stepScope } from "./steps";
@@ -80,10 +80,19 @@ function fieldRules(el: Field["el"]): FieldRules | undefined {
 async function openMenu(fromKeyboard: boolean, stopped?: StopReason): Promise<void> {
   const current = active;
   if (!current) return;
-  const groups = groupsFor(current.field, fieldsOf(current.scope));
+  const all = fieldsOf(current.scope);
+  const groups = groupsFor(current.field, all);
+  const email = takesEmail(current.field, all);
   try {
     const rules = current.field.role === "new-password" ? fieldRules(current.field.el) : undefined;
-    const { menuId } = await send<{ menuId: string }>({ type: "menu_open", groups, role: fieldRole(current.field), ...(stopped ? { stopped } : {}), ...(rules ? { rules } : {}) });
+    const { menuId } = await send<{ menuId: string }>({
+      type: "menu_open",
+      groups,
+      role: fieldRole(current.field),
+      ...(stopped ? { stopped } : {}),
+      ...(rules ? { rules } : {}),
+      ...(email ? { email } : {}),
+    });
     if (active !== current) return;
     if (current.menuId) tokens.delete(current.menuId);
     current.menuId = menuId;
@@ -553,6 +562,18 @@ ext.runtime.onMessage.addListener(
         const targets = generatedTargets(active);
         let filled = 0;
         for (const f of targets) if (setValue(f.el, message.value)) filled++;
+        tokens.delete(active.menuId);
+        delete active.menuId;
+        ui.hide("menu");
+        sendResponse({ filled });
+        return false;
+      }
+      case "fill_email": {
+        if (!active?.menuId || active.menuId !== message.menuId) return false;
+        // Only the field the menu opened on, and never a password box: the
+        // address is all that goes in (ADR 0025 §6).
+        const el = active.field.el;
+        const filled = el.isConnected && !isPasswordBox(el) && setValue(el, message.value) ? 1 : 0;
         tokens.delete(active.menuId);
         delete active.menuId;
         ui.hide("menu");

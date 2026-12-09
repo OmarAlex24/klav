@@ -268,12 +268,12 @@ export interface Suggestion {
   pending?: boolean;
   /** How a login's URLs relate to the page (ADR 0025 §3): logins come in this order. */
   relation?: HostRelation;
-  /** For a login of the `parent` group: the host it was saved for (`my.example.com`). */
+  /** For a login of the `parent` or `related` group: the host it was saved for (`my.example.com`, `accounts.google.com`). */
   site?: string;
 }
 
-/** Exact host, a subdomain of the item's, or the parent of the item's (ADR 0025). */
-export type HostRelation = "exact" | "subdomain" | "parent";
+/** Exact host, a subdomain of the item's, the parent of the item's, or a related site of it (ADR 0025 §3 and §5). */
+export type HostRelation = "exact" | "subdomain" | "parent" | "related";
 
 export interface Suggestions {
   host?: string;
@@ -286,6 +286,14 @@ export interface Suggestions {
    */
   parent?: Suggestion[];
   /**
+   * Logins of a related site of the page (ADR 0025 §5): another domain of
+   * the same company (`gmail.com` on `accounts.google.com`), or a sibling of
+   * the sign-in host they were saved for. Their own group, «Related sites»,
+   * with the saved host in view; filled only when the person picks one,
+   * never by itself or for agents. An older klavd leaves it out: none.
+   */
+  related?: Suggestion[];
+  /**
    * One-time codes saved on their own (kind `totp`) whose issuer, title or
    * URLs name the page: the top of the popup's «Codes». `autofill` fills the
    * live code where that evidence matches, or where the person explicitly
@@ -294,6 +302,13 @@ export interface Suggestions {
   codes?: Suggestion[];
   cards: Suggestion[];
   identities: Suggestion[];
+  /**
+   * The email addresses saved in the vault (ADR 0025 §6), the most used
+   * first: for a field that takes only the account, Klav types the one the
+   * person picks and nothing else, never a password. An older klavd leaves
+   * it out: none.
+   */
+  emails?: string[];
 }
 
 export interface FillValue {
@@ -829,7 +844,7 @@ export type Request =
   /** `password`: the presence gate's (ADR 0041), after a `presence_required`; ignored without the gate. */
   | { op: "view"; query: string; reveal: boolean; password?: string }
   | { op: "suggest"; url: string }
-  /** `chosen`: the person picked a login of the `parent` group (ADR 0025 §2), or a standalone code this page's evidence does not name. */
+  /** `chosen`: the person picked a login of the `parent` or `related` group (ADR 0025 §2 and §5), or a standalone code this page's evidence does not name. */
   | { op: "autofill"; item: string; url: string; part?: "all" | "totp" | "pending"; chosen?: boolean; password?: string }
   | { op: "totp"; query: string; field?: string; password?: string }
   /**

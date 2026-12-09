@@ -6,13 +6,17 @@
 //! vault, and again in the extension. Logins are offered exact host first,
 //! then subdomain (ADR 0025 §3). A login saved for a subdomain of the page
 //! (`my.example.com` on `example.com`) is offered apart, in
-//! [`Suggestions::parent`], and only filled when the person picks it
-//! ([`Unlocked::autofill`] with `chosen`). Cards and identities have no
-//! URL: they are offered on any fillable page and only filled when the
-//! person picks them. One-time codes saved on their own (kind `totp`) are
-//! listed in [`Suggestions::codes`] when they name the page, and fill a
-//! code field after that evidence matches or the person explicitly picks
-//! one there.
+//! [`Suggestions::parent`], and one of a related site (`accounts.google.com`
+//! on `mail.google.com`, ADR 0025 §5) in [`Suggestions::related`]; each is
+//! only filled when the person picks it ([`Unlocked::autofill`] with
+//! `chosen`). Cards and identities have no URL: they are offered on any
+//! fillable page and only filled when the person picks them. The email
+//! addresses saved in the vault ([`Suggestions::emails`]) are text the
+//! extension types into an email field the person picks one for: no item
+//! is filled, and no password goes with them. One-time codes saved on
+//! their own (kind `totp`) are listed in [`Suggestions::codes`] when they
+//! name the page, and fill a code field after that evidence matches or the
+//! person explicitly picks one there.
 
 use klav_core::model::item::{FieldKind, FieldValue, ItemKind};
 use klav_core::model::{Item, SecretValue};
@@ -53,7 +57,8 @@ pub struct Suggestion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relation: Option<HostRelation>,
     /// The host the login was saved for, when the page is its parent
-    /// (`my.example.com` on `example.com`): shown next to it.
+    /// (`my.example.com` on `example.com`) or a related site
+    /// (`accounts.google.com` on `mail.google.com`): shown next to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
 }
@@ -72,6 +77,13 @@ pub struct Suggestions {
     /// picks one. Never to agents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent: Vec<Suggestion>,
+    /// Logins of a related site of the page (ADR 0025 §5): another domain
+    /// of the same company (`gmail.com` on `accounts.google.com`), or a
+    /// sibling of the sign-in host they were saved for. Their own group,
+    /// «Related sites», with the saved host in `site`; filled only when the
+    /// person picks one. Never to agents. Absent from an older klavd: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<Suggestion>,
     /// One-time codes saved on their own (kind `totp`, often imported
     /// from Google Authenticator) that name the page: their issuer or
     /// title names its site ([`code_names_page`]), or one of their
@@ -84,6 +96,42 @@ pub struct Suggestions {
     pub cards: Vec<Suggestion>,
     /// Identities and addresses.
     pub identities: Vec<Suggestion>,
+    /// The email addresses saved in the vault (ADR 0025 §6): the usernames
+    /// of logins that are email addresses and the email of identities,
+    /// lowercase, each once, the most used first, at most [`EMAILS`]. For
+    /// a step that asks only for the account, on any fillable page: the
+    /// extension types the one the person picks, and nothing else. Never a
+    /// password or another value. Absent from an older klavd: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emails: Vec<String>,
+}
+
+/// How many saved email addresses [`Unlocked::suggest`] offers.
+pub const EMAILS: usize = 5;
+
+/// `text` as an email address, lowercase, when it is one: something before
+/// one `@`, a domain with a dot inside it, no spaces.
+fn email_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (local, domain) = text.split_once('@')?;
+    let labels: Vec<&str> = domain.split('.').collect();
+    let ok = !local.is_empty()
+        && labels.len() >= 2
+        && labels.iter().all(|l| !l.is_empty() && !l.contains('@'))
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then(|| text.to_lowercase())
+}
+
+/// The [`EMAILS`] addresses seen most often, each once; the same count by
+/// address.
+fn most_used(seen: Vec<String>) -> Vec<String> {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for email in seen {
+        *counts.entry(email).or_default() += 1;
+    }
+    let mut emails: Vec<(String, usize)> = counts.into_iter().collect();
+    emails.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    emails.into_iter().take(EMAILS).map(|(e, _)| e).collect()
 }
 
 /// One value to type.
@@ -187,6 +235,11 @@ fn code_issuer(item: &Item) -> Option<String> {
 
 impl Unlocked {
     fn suggestion(&self, summary: &ItemSummary) -> Suggestion {
+        self.suggestion_and_item(summary).0
+    }
+
+    /// [`Self::suggestion`], with the item it opened for the hint.
+    fn suggestion_and_item(&self, summary: &ItemSummary) -> (Suggestion, Option<Item>) {
         let loc = ItemLocation {
             vault: summary.vault_id,
             project: summary.project_id,
@@ -211,7 +264,7 @@ impl Unlocked {
             }
             _ => None,
         });
-        Suggestion {
+        let suggestion = Suggestion {
             id: summary.id,
             kind: summary.kind,
             title: summary.title.clone(),
@@ -225,14 +278,15 @@ impl Unlocked {
                     .is_some_and(|item| self.pending_of(loc, item).is_some()),
             relation: None,
             site: None,
-        }
+        };
+        (suggestion, item)
     }
 
     /// The items to offer on the page at `url`: logins whose confirmed URLs
     /// match it (a site an agent added waits for the person, ADR 0030 §7),
-    /// the one-time codes saved on their own that name it, and every card
-    /// and identity. Nothing for a page Klav never fills (`http` on another
-    /// machine, `file:`…).
+    /// the one-time codes saved on their own that name it, every card and
+    /// identity, and the saved email addresses. Nothing for a page Klav
+    /// never fills (`http` on another machine, `file:`…).
     pub fn suggest(&self, url: &str) -> ClientResult<Suggestions> {
         let Ok(host) = site::fillable_host(url) else {
             return Ok(Suggestions::default());
@@ -241,9 +295,13 @@ impl Unlocked {
             host: Some(host.clone()),
             ..Suggestions::default()
         };
+        let mut emails = Vec::new();
         for summary in self.list_items(&ItemFilter::default())? {
             match summary.kind {
                 ItemKind::Login => {
+                    // A username is metadata (`list` shows it): the address
+                    // counts whatever site the login is for.
+                    emails.extend(summary.username.as_deref().and_then(email_address));
                     // Only the sites the person confirmed: one an agent
                     // added waits for them, in every group (ADR 0030 §7).
                     // With the page's URL, so an item's port counts.
@@ -252,18 +310,32 @@ impl Unlocked {
                     };
                     let mut s = self.suggestion(&summary);
                     s.relation = Some(relation);
-                    if relation == HostRelation::Parent {
-                        s.site = site::url_saved_subdomain(url, &summary.confirmed_urls);
-                        out.parent.push(s);
-                    } else {
-                        out.logins.push(s);
+                    match relation {
+                        HostRelation::Exact | HostRelation::Subdomain => out.logins.push(s),
+                        HostRelation::Parent | HostRelation::Related => {
+                            s.site = site::url_saved_host(url, &summary.confirmed_urls, relation);
+                            if relation == HostRelation::Parent {
+                                out.parent.push(s);
+                            } else {
+                                out.related.push(s);
+                            }
+                        }
                     }
                 }
                 ItemKind::Card => out.cards.push(self.suggestion(&summary)),
-                ItemKind::Identity => out.identities.push(self.suggestion(&summary)),
+                ItemKind::Identity => {
+                    let (s, item) = self.suggestion_and_item(&summary);
+                    emails.extend(
+                        item.as_ref()
+                            .and_then(|item| plain(item, "email"))
+                            .and_then(|e| email_address(&e)),
+                    );
+                    out.identities.push(s);
+                }
                 _ => {}
             }
         }
+        out.emails = most_used(emails);
         // Codes on their own with a filled code field (`codes` is cached
         // per item version): those whose title, URLs or issuer name the page.
         let codes = ItemFilter {
@@ -286,6 +358,7 @@ impl Unlocked {
         out.logins
             .sort_by_cached_key(|s| (s.relation, s.title.to_lowercase()));
         out.parent.sort_by_cached_key(|s| s.title.to_lowercase());
+        out.related.sort_by_cached_key(|s| s.title.to_lowercase());
         out.codes.sort_by_cached_key(|s| s.title.to_lowercase());
         out.cards.sort_by_key(|s| s.title.to_lowercase());
         out.identities.sort_by_key(|s| s.title.to_lowercase());
@@ -295,9 +368,10 @@ impl Unlocked {
     /// The values of the item `id` to type into the page at `url`. A login
     /// whose URLs do not match the page is refused (phishing protection);
     /// cards and identities only need a fillable page. A login saved for a
-    /// subdomain of the page ([`HostRelation::Parent`]) is filled only when
-    /// `chosen`: the person picked it in the menu or the popup, in its own
-    /// group (ADR 0025 §2). A standalone one-time code with confirmed URLs
+    /// subdomain of the page ([`HostRelation::Parent`]), or for a related
+    /// site ([`HostRelation::Related`]), is filled only when `chosen`: the
+    /// person picked it in the menu or the popup, in its own group (ADR 0025
+    /// §2 and §5). A standalone one-time code with confirmed URLs
     /// follows that same rule; without confirmed URLs it fills where its
     /// title or issuer names the page, or where the person explicitly picked
     /// it (`chosen`). It always yields the live code, never the seed. A
@@ -319,16 +393,16 @@ impl Unlocked {
         }
         let confirmed_allows =
             |confirmed_urls: &[String]| match site::url_relation(url, confirmed_urls) {
-                Some(HostRelation::Parent) => chosen,
-                Some(_) => true,
+                Some(HostRelation::Exact | HostRelation::Subdomain) => true,
+                Some(HostRelation::Parent | HostRelation::Related) => chosen,
                 None => false,
             };
         let mut opened = None;
         match summary.kind {
             ItemKind::Login => {
                 // Only the sites the person confirmed (ADR 0030 §7), on the
-                // port an item URL names, and a parent only when they picked
-                // it (ADR 0025 §2).
+                // port an item URL names, and a parent or a related site
+                // only when they picked it (ADR 0025 §2 and §5).
                 if !confirmed_allows(&summary.confirmed_urls) {
                     if site::url_matches(url, &summary.pending_urls) {
                         return Err(ClientError::Denied(format!(
@@ -469,6 +543,52 @@ mod tests {
     #[test]
     fn expiry_dates_are_typed_as_month_and_year() {
         assert_eq!(expiry("2027-09"), "09/27");
+    }
+
+    #[test]
+    fn only_email_addresses_are_offered_as_emails() {
+        assert_eq!(
+            email_address(" Ana.Perez@Example.com ").as_deref(),
+            Some("ana.perez@example.com")
+        );
+        assert_eq!(
+            email_address("ana+shop@mail.example.co.uk").as_deref(),
+            Some("ana+shop@mail.example.co.uk")
+        );
+        for text in [
+            "ana",
+            "ana@",
+            "@example.com",
+            "ana@example",
+            "ana@example.",
+            "ana@.com",
+            "ana@@example.com",
+            "ana@exa@mple.com",
+            "ana perez@example.com",
+            "ana@exa mple.com",
+            "",
+        ] {
+            assert_eq!(email_address(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_most_used_emails_come_first_each_once() {
+        let seen = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            most_used(seen(&[
+                "b@x.io", "a@x.io", "c@x.io", "c@x.io", "b@x.io", "c@x.io"
+            ])),
+            ["c@x.io", "b@x.io", "a@x.io"]
+        );
+        // Masked addresses (one per site) never push out the person's own.
+        let mut many = seen(&["ana@x.io", "ana@x.io"]);
+        many.extend((0..20).map(|i| format!("alias{i:02}@relay.example")));
+        let offered = most_used(many);
+        assert_eq!(offered.len(), EMAILS);
+        assert_eq!(offered[0], "ana@x.io");
+        assert_eq!(offered[1], "alias00@relay.example");
+        assert!(most_used(Vec::new()).is_empty());
     }
 
     /// `code_names_page` for a code with this title, issuer and URLs, on `url`.

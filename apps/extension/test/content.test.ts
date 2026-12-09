@@ -168,3 +168,33 @@ describe("a generated password", () => {
     expect([byId("n1").value, byId("n2").value, byId("other").value]).toEqual(["MARKER-gen", "MARKER-gen", ""]);
   });
 });
+
+describe("a saved email address (ADR 0025 §6)", () => {
+  it("asks for the saved addresses on a step that takes only the account, and types one into that field alone", async () => {
+    document.body.append(...nodes(`<form id=step action=/identifier><input id=acct type=email name=identifier><button>Next</button></form><input id=elsewhere type=password>`));
+    sent.length = 0;
+    byId("acct").focus();
+    deliver({ type: "shortcut" });
+    expect(await sentOf("menu_open")).toMatchObject({ role: "login", email: true });
+    const menuId = await vi.waitFor(() => {
+      const id = menuIds.at(-1);
+      if (!id) throw new Error("not yet");
+      return id;
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    // Another menu's ID fills nothing.
+    expect(deliver({ type: "fill_email", menuId: "another-menu", value: "ana@example.com" })).toBeUndefined();
+    expect(deliver({ type: "fill_email", menuId, value: "ana@example.com" })).toEqual({ filled: 1 });
+    expect([byId("acct").value, byId("elsewhere").value]).toEqual(["ana@example.com", ""]);
+    // Used: the menu's ID fills nothing more.
+    expect(deliver({ type: "fill_email", menuId, value: "other@example.com" })).toBeUndefined();
+    expect(byId("acct").value).toBe("ana@example.com");
+  });
+
+  it("does not ask for them on a username box next to a password", async () => {
+    sent.length = 0;
+    byId("u").focus();
+    deliver({ type: "shortcut" });
+    expect((await sentOf("menu_open")).email).toBeUndefined();
+  });
+});

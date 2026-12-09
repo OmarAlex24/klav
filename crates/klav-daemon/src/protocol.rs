@@ -297,8 +297,10 @@ pub enum Request {
         password: Option<SecretText>,
     },
     /// Items to offer on a page (browser extension): matching logins, the
+    /// ones of a parent or a related site apart (`parent`, `related`), the
     /// one-time codes saved on their own that name the page (`codes`),
-    /// cards and identities, metadata only.
+    /// cards, identities and the saved email addresses (`emails`), metadata
+    /// only.
     Suggest {
         /// The page's address, as the browser reports it.
         url: String,
@@ -314,9 +316,10 @@ pub enum Request {
         #[serde(default)]
         part: klav_client::fill::FillPart,
         /// The person picked this login in the menu or the popup, from the
-        /// «Saved for a subdomain» group: only then does a login saved for a
-        /// subdomain of the page fill (ADR 0025 §2). Fills without a click,
-        /// and agents, never set it.
+        /// «Saved for a subdomain» or «Related sites» group: only then does
+        /// a login saved for a subdomain of the page, or for a related site,
+        /// fill (ADR 0025 §2 and §5). Fills without a click, and agents,
+        /// never set it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         chosen: bool,
         /// The master password, sent again after `presence_required` (ADR
@@ -2046,8 +2049,8 @@ mod tests {
             }
         ));
         // An `autofill` without `chosen` (an older extension, or any fill
-        // without the person's pick) never reaches a parent page's login
-        // (ADR 0025 §2).
+        // without the person's pick) never reaches a parent page's login or
+        // a related site's (ADR 0025 §2 and §5).
         let parsed: RequestEnvelope = serde_json::from_str(
             r#"{"v":1,"id":1,"request":{"op":"autofill","item":"x","url":"https://a.example/"}}"#,
         )

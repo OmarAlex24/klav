@@ -310,10 +310,11 @@ pub fn service_host(service: String) -> KlavResult<String> {
 }
 
 /// How the site `host` relates to a login's `urls` (ADR 0025 §3); `None`
-/// when the login is not for it at all.
+/// when the login is not for it at all, or only a related site of it (ADR
+/// 0025 §5), which the iPhone does not offer yet.
 #[uniffi::export]
 pub fn site_relation(host: String, urls: Vec<String>) -> Option<SiteRelation> {
-    site::host_relation(&host, &urls).map(SiteRelation::from)
+    site::host_relation(&host, &urls).and_then(SiteRelation::of)
 }
 
 /// The account in one home directory, locked or unlocked.
@@ -564,15 +565,16 @@ fn location(u: &Unlocked, id: &str) -> KlavResult<ItemLocation> {
 /// host or a subdomain. A login saved for a subdomain of `service` (ADR
 /// 0025) only when `chosen`: the person picked it in the sheet's «Saved
 /// for a subdomain» group. QuickType and anything without the person never
-/// set it.
+/// set it. A related site (ADR 0025 §5) never: the sheet has no group for
+/// it yet.
 fn check_site(u: &Unlocked, loc: ItemLocation, service: &str, chosen: bool) -> KlavResult<()> {
     let host = service_host(service.to_owned())?;
     let summary = u.item_summary(loc)?;
     // Only the sites the person confirmed (ADR 0030 §7).
     let allowed = match site::host_relation(&host, &summary.confirmed_urls) {
+        Some(site::HostRelation::Exact | site::HostRelation::Subdomain) => true,
         Some(site::HostRelation::Parent) => chosen,
-        Some(_) => true,
-        None => false,
+        Some(site::HostRelation::Related) | None => false,
     };
     if summary.kind != ItemKind::Login || !allowed {
         return Err(KlavError::SiteMismatch {

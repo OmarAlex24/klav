@@ -18,9 +18,12 @@
 //! an item for `accounts.example.com` does not match `mail.example.com`.
 //!
 //! The person may also be offered a login saved for a subdomain on the page
-//! of its parent domain (ADR 0025): [`host_relation`] tells the three cases
-//! apart and orders them. A parent is never a match for [`host_matches`]
-//! or [`page_matches`], which agents and every fill without a person use.
+//! of its parent domain, or one of a related site: another domain of the
+//! same company in a short table ([`EQUIVALENT_DOMAINS`]), or a sibling of
+//! a sign-in host (`accounts.example.com` on `mail.example.com`), ADR 0025
+//! §5. [`host_relation`] tells the four cases apart and orders them. A
+//! parent or a related site is never a match for [`host_matches`] or
+//! [`page_matches`], which agents and every fill without a person use.
 
 use std::net::IpAddr;
 
@@ -149,8 +152,9 @@ pub fn item_host_unicode(item_url: &str) -> Option<String> {
 
 /// How the page's host relates to a login's URLs (ADR 0025 §3). The order
 /// of the variants is the order logins are offered in: `Exact` first, then
-/// `Subdomain`, then `Parent`. It wins over any other order (recent use,
-/// title), and only the best of it is ever filled without the person.
+/// `Subdomain`, then `Parent`, then `Related`. It wins over any other order
+/// (recent use, title), and only the best of it is ever filled without the
+/// person.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -165,14 +169,281 @@ pub enum HostRelation {
     /// (`example.com` for an item of `my.example.com`). Offered apart and
     /// only filled when the person picks it; never to agents (ADR 0025 §2).
     Parent,
+    /// The page is a related site of one of the item's hosts (ADR 0025 §5):
+    /// another domain of the same company in [`EQUIVALENT_DOMAINS`]
+    /// (`gmail.com` for an item of `accounts.google.com`), or a sibling of
+    /// the sign-in host the item was saved for (`mail.example.com` for an
+    /// item of `accounts.example.com`, never the other way round). Offered
+    /// apart and only filled when the person picks it; never to agents.
+    Related,
 }
 
 impl HostRelation {
     /// Whether a fill without the person, or by an agent, may use it: only
     /// [`Self::Exact`] and [`Self::Subdomain`].
     pub fn matches(self) -> bool {
-        self != Self::Parent
+        matches!(self, Self::Exact | Self::Subdomain)
     }
+}
+
+/// Domains one company signs in to with the same account (ADR 0025 §5).
+/// Each one also covers its subdomains, except the shared hosts (hosts of
+/// the company that serve other people's pages, such as Google Forms). Exact
+/// names only, never a pattern: `amazon.co.jp` is listed, `amazon.*` is
+/// not, and `yahoo.co.jp` (another company) is not Yahoo. Never a host
+/// where anyone can publish a page. A login of one domain of a group is
+/// [`HostRelation::Related`] on the others: offered apart, filled only when
+/// the person picks it, never to agents. Offline, with no Public Suffix
+/// List: adding a domain takes a change here, with its test.
+pub const EQUIVALENT_DOMAINS: &[&[&str]] = &[
+    // Google: one account across its search domains, Gmail and YouTube.
+    // Not `googleusercontent.com`, `appspot.com` or `blogspot.com`: they
+    // serve other people's pages.
+    &[
+        "google.com",
+        "gmail.com",
+        "youtube.com",
+        "google.ae",
+        "google.at",
+        "google.be",
+        "google.ca",
+        "google.ch",
+        "google.cl",
+        "google.co.in",
+        "google.co.jp",
+        "google.co.kr",
+        "google.co.uk",
+        "google.com.ar",
+        "google.com.au",
+        "google.com.br",
+        "google.com.co",
+        "google.com.mx",
+        "google.com.pe",
+        "google.com.tr",
+        "google.de",
+        "google.dk",
+        "google.es",
+        "google.fi",
+        "google.fr",
+        "google.ie",
+        "google.it",
+        "google.nl",
+        "google.no",
+        "google.pl",
+        "google.pt",
+        "google.se",
+    ],
+    // Apple Account.
+    &["apple.com", "icloud.com", "me.com", "mac.com"],
+    // Microsoft account and Microsoft Entra sign-in.
+    &[
+        "microsoft.com",
+        "microsoftonline.com",
+        "live.com",
+        "outlook.com",
+        "hotmail.com",
+        "office.com",
+        "office365.com",
+        "microsoft365.com",
+        "azure.com",
+        "xbox.com",
+    ],
+    // Amazon: one account across its stores and Prime Video; AWS sign-in
+    // is `signin.aws.amazon.com`. Never `amazonaws.com` or `awsapps.com`.
+    &[
+        "amazon.com",
+        "amazon.ca",
+        "amazon.com.mx",
+        "amazon.com.br",
+        "amazon.co.uk",
+        "amazon.de",
+        "amazon.fr",
+        "amazon.it",
+        "amazon.es",
+        "amazon.nl",
+        "amazon.se",
+        "amazon.pl",
+        "amazon.com.be",
+        "amazon.com.tr",
+        "amazon.ae",
+        "amazon.sa",
+        "amazon.eg",
+        "amazon.in",
+        "amazon.co.jp",
+        "amazon.sg",
+        "amazon.com.au",
+        "primevideo.com",
+    ],
+    // Meta: Facebook, Instagram, Messenger and Threads, one Accounts Center.
+    &[
+        "facebook.com",
+        "instagram.com",
+        "messenger.com",
+        "threads.net",
+        "threads.com",
+        "meta.com",
+    ],
+    &["x.com", "twitter.com"],
+    &["openai.com", "chatgpt.com"],
+    &["anthropic.com", "claude.ai", "claude.com"],
+    // Atlassian account. Never `atlassian.net`: each customer has a site.
+    &["atlassian.com", "bitbucket.org", "trello.com"],
+    &["steampowered.com", "steamcommunity.com"],
+    &["proton.me", "protonmail.com"],
+    // One Stack Exchange account across the network's sites.
+    &[
+        "stackoverflow.com",
+        "stackexchange.com",
+        "serverfault.com",
+        "superuser.com",
+        "askubuntu.com",
+        "mathoverflow.net",
+    ],
+    &[
+        "ebay.com",
+        "ebay.ca",
+        "ebay.co.uk",
+        "ebay.de",
+        "ebay.fr",
+        "ebay.it",
+        "ebay.es",
+        "ebay.com.au",
+    ],
+];
+
+/// Hosts where anyone can publish a page under a name of their own: a
+/// hosting suffix (`ana.github.io`, `x.vercel.app`), a service that gives
+/// each customer a subdomain with its own sign-in page (`acme.okta.com`,
+/// whose sign-in host `login.okta.com` must not reach another customer's),
+/// or a host of a company in [`EQUIVALENT_DOMAINS`] that serves other
+/// people's pages or forms (`docs.google.com` for Google Forms,
+/// `forms.office.com`, the customers' virtual machines under
+/// `cloudapp.azure.com`). Each one covers its subdomains. Nothing on them
+/// is ever [`HostRelation::Related`], by the table or as a sibling of a
+/// sign-in host. A login saved for one still matches it exactly or as a
+/// subdomain, as before.
+const SHARED_HOSTS: &[&str] = &[
+    "github.io",
+    "gitlab.io",
+    "bitbucket.io",
+    "vercel.app",
+    "pages.dev",
+    "workers.dev",
+    "netlify.app",
+    "herokuapp.com",
+    "appspot.com",
+    "googleusercontent.com",
+    "web.app",
+    "firebaseapp.com",
+    "blogspot.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "awsapps.com",
+    "azurewebsites.net",
+    "azurestaticapps.net",
+    "cloudapp.azure.com",
+    "sharepoint.com",
+    "atlassian.net",
+    "myshopify.com",
+    "wixsite.com",
+    "wordpress.com",
+    "notion.site",
+    "onrender.com",
+    "fly.dev",
+    "glitch.me",
+    "ngrok.io",
+    "ngrok-free.app",
+    "surge.sh",
+    "readthedocs.io",
+    "translate.goog",
+    // A subdomain, and its sign-in page, for each customer.
+    "okta.com",
+    "oktapreview.com",
+    "okta-emea.com",
+    "auth0.com",
+    "onelogin.com",
+    "b2clogin.com",
+    "ciamlogin.com",
+    "my.salesforce.com",
+    "force.com",
+    "my.site.com",
+    "zendesk.com",
+    "freshdesk.com",
+    "service-now.com",
+    "slack.com",
+    "zoom.us",
+    // Other people's pages and forms on a host of a listed company.
+    "docs.google.com",
+    "sites.google.com",
+    "script.google.com",
+    "forms.office.com",
+    "forms.microsoft.com",
+    "sway.office.com",
+];
+
+/// The first labels of a host that sign people in (ADR 0025 §5): a login
+/// saved on one of them is related to the other hosts of its domain.
+const SIGN_IN_LABELS: &[&str] = &["accounts", "login", "signin", "auth", "id", "sso"];
+
+/// The second-level labels a country's registry sells names under
+/// (`co.uk`, `com.mx`): without the Public Suffix List, a domain of two
+/// labels that ends in a country code and starts with one of these is a
+/// suffix, never one site.
+const SECOND_LEVEL: &[&str] = &[
+    "ac", "co", "com", "edu", "go", "gob", "gov", "ltd", "mil", "ne", "net", "nom", "or", "org",
+    "plc", "sch",
+];
+
+/// `host` is `name` or one of its subdomains.
+fn is_under(host: &str, name: &str) -> bool {
+    host == name
+        || host
+            .strip_suffix(name)
+            .is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// The group of [`EQUIVALENT_DOMAINS`] `host` belongs to.
+fn equivalence_group(host: &str) -> Option<usize> {
+    EQUIVALENT_DOMAINS
+        .iter()
+        .position(|group| group.iter().any(|d| is_under(host, d)))
+}
+
+/// The domain a sign-in host serves (`accounts.example.com` →
+/// `example.com`): its first label is one of [`SIGN_IN_LABELS`] and the
+/// rest is a site, at least two labels and not a country's suffix
+/// (`login.co.uk` serves no site, and `login.gov` is a site of its own).
+fn sign_in_domain(host: &str) -> Option<&str> {
+    let (label, domain) = host.split_once('.')?;
+    if !SIGN_IN_LABELS.contains(&label) {
+        return None;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|l| l.is_empty()) {
+        return None;
+    }
+    let suffix = labels.len() == 2 && labels[1].len() == 2 && SECOND_LEVEL.contains(&labels[0]);
+    (!suffix).then_some(domain)
+}
+
+/// Whether the page `host` is a related site of the item host `item` (both
+/// lowercase, neither an IP, and neither the other nor a subdomain or
+/// parent of it): both in one group of [`EQUIVALENT_DOMAINS`], or the item
+/// is a sign-in host and the page is under the domain it serves. Only that
+/// way round: a page called `login.` would otherwise reach every login of
+/// its domain, and on a service with a subdomain per customer anyone can
+/// name theirs `login`. Nothing on a [`SHARED_HOSTS`] host is ever related.
+fn related(host: &str, item: &str) -> bool {
+    if SHARED_HOSTS
+        .iter()
+        .any(|s| is_under(host, s) || is_under(item, s))
+    {
+        return false;
+    }
+    if equivalence_group(host).is_some_and(|g| equivalence_group(item) == Some(g)) {
+        return true;
+    }
+    sign_in_domain(item).is_some_and(|domain| is_under(host, domain))
 }
 
 /// The port an item URL names, if it names one other than its scheme's
@@ -191,8 +462,10 @@ fn is_ip(host: &str) -> bool {
 /// - A name of one label (`com`, `router`) has no subdomains: an item for
 ///   `com` would cover every `.com` site. `localhost` keeps them (RFC 6761).
 /// - The page is a parent only if it is a page: at least two labels
-///   (`example.com`, never `com` or `localhost`). Siblings never match, and
-///   no Public Suffix List is consulted (ADR 0025 §1).
+///   (`example.com`, never `com` or `localhost`), and no Public Suffix List
+///   is consulted (ADR 0025 §1).
+/// - Otherwise, a page of at least two labels may be a related site
+///   ([`related`], ADR 0025 §5). Other siblings never match.
 fn relation(host: &str, item: &str) -> Option<HostRelation> {
     let host = host.trim_end_matches('.');
     if host == item {
@@ -209,7 +482,7 @@ fn relation(host: &str, item: &str) -> Option<HostRelation> {
     if labels >= 2 && item.ends_with(&format!(".{host}")) {
         return Some(HostRelation::Parent);
     }
-    None
+    (labels >= 2 && related(host, item)).then_some(HostRelation::Related)
 }
 
 /// The best relation (in the order of [`HostRelation`]) between the page
@@ -278,28 +551,32 @@ pub fn saved_subdomain(host: &str, item_urls: &[String]) -> Option<String> {
         .min_by_key(String::len)
 }
 
-/// [`saved_subdomain`] for the page at `url`, with the ports of
-/// [`url_relation`].
-pub fn url_saved_subdomain(url: &str, item_urls: &[String]) -> Option<String> {
+/// The item host that gives the page at `url` the relation `relation`, to
+/// show next to a login offered apart: `my.example.com` for a
+/// [`HostRelation::Parent`] on `example.com`, `accounts.google.com` for a
+/// [`HostRelation::Related`] on `mail.google.com`. With the ports of
+/// [`url_relation`]; the shortest one when there are several.
+pub fn url_saved_host(url: &str, item_urls: &[String], relation: HostRelation) -> Option<String> {
     url_relations(url, item_urls)
-        .filter(|(r, _)| *r == HostRelation::Parent)
+        .filter(|(r, _)| *r == relation)
         .map(|(_, h)| h)
         .min_by_key(String::len)
 }
 
 /// Whether the page `host` (from [`fillable_host`]) belongs to one of the
-/// item's URLs: the same host or a subdomain of it. Never a parent
-/// ([`HostRelation::Parent`]): this is the rule for agents and for every
-/// fill without the person. It knows no port: a decision to fill takes
-/// the page URL, through [`url_matches`].
+/// item's URLs: the same host or a subdomain of it. Never a parent or a
+/// related site ([`HostRelation::Parent`], [`HostRelation::Related`]): this
+/// is the rule for agents and for every fill without the person. It knows
+/// no port: a decision to fill takes the page URL, through
+/// [`url_matches`].
 pub fn host_matches(host: &str, item_urls: &[String]) -> bool {
     host_relation(host, item_urls).is_some_and(HostRelation::matches)
 }
 
 /// Whether the page at `url` belongs to one of the item's URLs: its host
 /// matches ([`host_matches`]) and, when that item URL names a port, the
-/// page is on it. Never a parent. It does not check that the page is
-/// fillable: see [`page_matches`].
+/// page is on it. Never a parent or a related site. It does not check that
+/// the page is fillable: see [`page_matches`].
 pub fn url_matches(url: &str, item_urls: &[String]) -> bool {
     url_relation(url, item_urls).is_some_and(HostRelation::matches)
 }
@@ -498,10 +775,12 @@ mod tests {
         // A top-level domain is never a page.
         assert_eq!(host_relation("com", &my), None);
         assert_eq!(host_relation("io", &urls(&["ana.github.io"])), None);
-        // Siblings never match, in any direction.
-        let accounts = urls(&["https://accounts.example.com"]);
-        assert_eq!(host_relation("mail.example.com", &accounts), None);
-        assert_eq!(host_relation("x.mail.example.com", &accounts), None);
+        // Siblings never match, in any direction (only a sign-in host's
+        // are related, ADR 0025 §5).
+        assert_eq!(host_relation("mail.1password.com", &my), None);
+        assert_eq!(host_relation("x.mail.1password.com", &my), None);
+        let mail = urls(&["https://mail.example.com"]);
+        assert_eq!(host_relation("accounts.example.com", &mail), None);
         // Look-alikes are not parents.
         assert_eq!(host_relation("password.com", &my), None);
         assert_eq!(host_relation("1password.co", &my), None);
@@ -520,9 +799,258 @@ mod tests {
     }
 
     #[test]
-    fn relations_order_exact_then_subdomain_then_parent() {
+    fn a_sign_in_host_relates_its_siblings_never_the_other_way_round() {
+        let login = urls(&["https://login.example.com/session"]);
+        for page in [
+            "app.example.com",
+            "www.example.com",
+            "a.b.example.com",
+            "accounts.example.com",
+        ] {
+            assert_eq!(
+                host_relation(page, &login),
+                Some(HostRelation::Related),
+                "{page}"
+            );
+            // Never a match: agents and every fill without a click stay strict.
+            assert!(!host_matches(page, &login), "{page}");
+            assert!(
+                !page_matches(&format!("https://{page}/"), &login).unwrap(),
+                "{page}"
+            );
+        }
+        // The domain itself is the parent, and the host itself exact.
+        assert_eq!(
+            host_relation("example.com", &login),
+            Some(HostRelation::Parent)
+        );
+        assert_eq!(
+            host_relation("login.example.com", &login),
+            Some(HostRelation::Exact)
+        );
+        // Every sign-in label, and only those.
+        for label in ["accounts", "login", "signin", "auth", "id", "sso"] {
+            let host = format!("{label}.example.com");
+            let saved = urls(&[host.as_str()]);
+            assert_eq!(
+                host_relation("app.example.com", &saved),
+                Some(HostRelation::Related),
+                "{label}"
+            );
+        }
+        for label in ["my", "app", "www2", "logins", "xid"] {
+            let host = format!("{label}.example.com");
+            let saved = urls(&[host.as_str()]);
+            assert_eq!(host_relation("app2.example.com", &saved), None, "{label}");
+        }
+        // Never the other way round: a page called `login.` gets nothing of
+        // its siblings.
+        let app = urls(&["https://app.example.com"]);
+        assert_eq!(host_relation("login.example.com", &app), None);
+        // A country's suffix, or a single label, is no site to share.
+        for (item, page) in [
+            ("login.co.uk", "evil.co.uk"),
+            ("auth.com.mx", "evil.com.mx"),
+            ("id.me", "evil.me"),
+            ("login.gov", "evil.gov"),
+            ("sso.localhost", "app.localhost"),
+        ] {
+            assert_eq!(host_relation(page, &urls(&[item])), None, "{item} {page}");
+        }
+        assert_eq!(
+            host_relation("shop.example.co.uk", &urls(&["login.example.co.uk"])),
+            Some(HostRelation::Related)
+        );
+        // Look-alikes and IPs are never related.
+        for page in ["example.com.evil.io", "evilexample.com", "example.co"] {
+            assert_eq!(host_relation(page, &login), None, "{page}");
+        }
+        assert_eq!(host_relation("1.0.0.127", &urls(&["login.0.0.127"])), None);
+        // The port rule and the host shown, as for a parent.
+        let alt = urls(&["https://login.example.com:8443"]);
+        assert_eq!(url_relation("https://app.example.com/", &alt), None);
+        assert_eq!(
+            url_relation("https://app.example.com:8443/", &alt),
+            Some(HostRelation::Related)
+        );
+        assert_eq!(
+            url_saved_host("https://app.example.com:8443/", &alt, HostRelation::Related).as_deref(),
+            Some("login.example.com")
+        );
+        assert!(!url_matches("https://app.example.com:8443/", &alt));
+    }
+
+    #[test]
+    fn the_domains_of_one_company_are_related() {
+        let google = urls(&["https://accounts.google.com/signin"]);
+        for page in [
+            "mail.google.com",
+            "drive.google.com",
+            "console.cloud.google.com",
+            "gemini.google.com",
+            "aistudio.google.com",
+            "youtube.com",
+            "www.youtube.com",
+            "gmail.com",
+            "google.com.mx",
+        ] {
+            assert_eq!(
+                host_relation(page, &google),
+                Some(HostRelation::Related),
+                "{page}"
+            );
+            assert!(!host_matches(page, &google), "{page}");
+        }
+        assert_eq!(
+            host_relation("google.com", &google),
+            Some(HostRelation::Parent)
+        );
+        // A login saved on Gmail or YouTube, on Google's sign-in during an
+        // OAuth redirect.
+        for item in ["https://gmail.com", "https://www.youtube.com"] {
+            assert_eq!(
+                host_relation("accounts.google.com", &urls(&[item])),
+                Some(HostRelation::Related),
+                "{item}"
+            );
+        }
+        for (item, page) in [
+            ("appleid.apple.com", "www.icloud.com"),
+            ("icloud.com", "idmsa.apple.com"),
+            ("me.com", "apple.com"),
+            ("login.live.com", "login.microsoftonline.com"),
+            ("outlook.com", "portal.azure.com"),
+            ("office.com", "account.microsoft.com"),
+            ("amazon.com", "www.amazon.co.uk"),
+            ("amazon.com.mx", "signin.aws.amazon.com"),
+            ("www.primevideo.com", "amazon.de"),
+            ("facebook.com", "www.instagram.com"),
+            ("threads.net", "messenger.com"),
+            ("twitter.com", "x.com"),
+            ("chatgpt.com", "auth.openai.com"),
+            ("claude.ai", "console.anthropic.com"),
+            ("id.atlassian.com", "bitbucket.org"),
+            ("trello.com", "id.atlassian.com"),
+        ] {
+            assert_eq!(
+                host_relation(page, &urls(&[item])),
+                Some(HostRelation::Related),
+                "{item} {page}"
+            );
+        }
+        // Only the names in the table: no pattern, no look-alike, no
+        // other company of the same name.
+        for (item, page) in [
+            ("amazon.com", "amazon.evil"),
+            ("amazon.com", "amazon.com.evil.io"),
+            ("amazon.com", "evilamazon.com"),
+            ("google.com", "google.evil"),
+            ("gmail.com", "gmail.co"),
+            ("x.com", "x.co"),
+            ("yahoo.com", "yahoo.co.jp"),
+            ("facebook.com", "twitter.com"),
+            ("claude.ai", "chatgpt.com"),
+        ] {
+            assert_eq!(host_relation(page, &urls(&[item])), None, "{item} {page}");
+        }
+    }
+
+    #[test]
+    fn hosts_where_anyone_publishes_are_never_related() {
+        let google = urls(&["https://accounts.google.com"]);
+        for page in [
+            "lh3.googleusercontent.com",
+            "docs.google.com",
+            "sites.google.com",
+            "script.google.com",
+            "evil.appspot.com",
+            "evil.blogspot.com",
+        ] {
+            assert_eq!(host_relation(page, &google), None, "{page}");
+        }
+        let microsoft = urls(&["https://login.microsoftonline.com"]);
+        for page in [
+            "evil.eastus.cloudapp.azure.com",
+            "forms.office.com",
+            "sway.office.com",
+            "evil.sharepoint.com",
+        ] {
+            assert_eq!(host_relation(page, &microsoft), None, "{page}");
+        }
+        assert_eq!(
+            host_relation("evil.s3.amazonaws.com", &urls(&["amazon.com"])),
+            None
+        );
+        assert_eq!(
+            host_relation("evil.atlassian.net", &urls(&["id.atlassian.com"])),
+            None
+        );
+        // A sign-in host on a hosting suffix, or of a service with a
+        // subdomain per customer, never reaches another customer's page.
+        for (item, page) in [
+            ("login.github.io", "evil.github.io"),
+            ("auth.vercel.app", "evil.vercel.app"),
+            ("login.pages.dev", "evil.pages.dev"),
+            ("id.netlify.app", "evil.netlify.app"),
+            ("login.herokuapp.com", "evil.herokuapp.com"),
+            ("sso.cloudfront.net", "d111.cloudfront.net"),
+            ("login.okta.com", "evil.okta.com"),
+            ("login.salesforce.com", "evil.my.salesforce.com"),
+            ("login.acme.b2clogin.com", "evil.b2clogin.com"),
+        ] {
+            assert_eq!(host_relation(page, &urls(&[item])), None, "{item} {page}");
+        }
+        // A login saved for one still matches it exactly or as a subdomain.
+        assert!(host_matches(
+            "docs.google.com",
+            &urls(&["https://docs.google.com"])
+        ));
+        assert!(host_matches(
+            "ana.github.io",
+            &urls(&["https://ana.github.io"])
+        ));
+    }
+
+    #[test]
+    fn the_table_lists_only_sites_each_once() {
+        let mut seen = std::collections::HashSet::new();
+        for group in EQUIVALENT_DOMAINS {
+            assert!(group.len() >= 2, "{group:?}");
+            for domain in *group {
+                assert_eq!(*domain, domain.to_ascii_lowercase(), "{domain}");
+                assert!(domain.split('.').count() >= 2, "{domain}");
+                assert!(seen.insert(*domain), "{domain} twice");
+                // Never a host where anyone publishes, nor one under it.
+                assert!(
+                    !SHARED_HOSTS.iter().any(|s| is_under(domain, s)),
+                    "{domain}"
+                );
+            }
+        }
+        // No listed domain is under another one: each group is one company.
+        for a in &seen {
+            for b in &seen {
+                assert!(a == b || !is_under(a, b), "{a} under {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn relations_order_exact_then_subdomain_then_parent_then_related() {
         assert!(HostRelation::Exact < HostRelation::Subdomain);
         assert!(HostRelation::Subdomain < HostRelation::Parent);
+        assert!(HostRelation::Parent < HostRelation::Related);
+        assert!(!HostRelation::Related.matches());
+        // The best relation over all of an item's URLs counts.
+        let both = urls(&["https://accounts.google.com", "https://mail.google.com"]);
+        assert_eq!(
+            host_relation("mail.google.com", &both),
+            Some(HostRelation::Exact)
+        );
+        assert_eq!(
+            host_relation("google.com", &both),
+            Some(HostRelation::Parent)
+        );
         // On `my.1password.com`, the login saved for it comes before the
         // one for `1password.com`, never the other way round.
         let exact = urls(&["https://my.1password.com"]);
@@ -606,15 +1134,16 @@ mod tests {
             url_relation("https://example.com:8443/", &alt),
             Some(HostRelation::Parent)
         );
-        assert_eq!(url_saved_subdomain("https://example.com/", &alt), None);
+        let parent = |url: &str, urls: &[String]| url_saved_host(url, urls, HostRelation::Parent);
+        assert_eq!(parent("https://example.com/", &alt), None);
         assert_eq!(
-            url_saved_subdomain("https://example.com:8443/", &alt).as_deref(),
+            parent("https://example.com:8443/", &alt).as_deref(),
             Some("my.example.com")
         );
         // The host shown is one whose port the page is on.
         let two = urls(&["https://a.example.com:8443", "https://bbb.example.com"]);
         assert_eq!(
-            url_saved_subdomain("https://example.com/", &two).as_deref(),
+            parent("https://example.com/", &two).as_deref(),
             Some("bbb.example.com")
         );
         // And a parent is never a match, on any port.

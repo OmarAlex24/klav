@@ -356,6 +356,7 @@ fn a_phone_signs_in_unlocks_with_face_id_and_fills_only_on_the_right_site() {
     for (title, url) in [
         ("Zeta", "https://my.1password.com/signin"),
         ("Alpha", "https://1password.com"),
+        ("Google", "https://accounts.google.com"),
     ] {
         let info = core
             .create_item(NewItemInput {
@@ -418,6 +419,26 @@ fn a_phone_signs_in_unlocks_with_face_id_and_fills_only_on_the_right_site() {
         site_relation("com".into(), vec!["my.1password.com".into()]),
         None
     );
+    // A related site (ADR 0025 §5) is not offered on the iPhone yet, and
+    // never fills there, not even when chosen.
+    assert_eq!(
+        site_relation("mail.google.com".into(), vec!["accounts.google.com".into()]),
+        None
+    );
+    assert!(
+        core.suggestions("mail.google.com".into())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        core.parent_suggestions("mail.google.com".into())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        core.password_credential(created[2].clone(), "mail.google.com".into(), true),
+        Err(KlavError::SiteMismatch { .. })
+    ));
     for id in created {
         core.trash_item(id).unwrap();
     }

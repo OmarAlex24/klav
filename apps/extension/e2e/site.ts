@@ -1,6 +1,6 @@
 /**
- * A small local website to fill: a login form, a one-time code step, a
- * checkout, a same-origin frame, two change-password forms and a
+ * A small local website to fill: a login form, a step that asks only for
+ * the account's email, a one-time code step, a checkout, a same-origin frame, two change-password forms and a
  * password-only confirmation. It listens on 127.0.0.1 and is reached
  * as `localhost` (the item's site) or `127.0.0.1` (a look-alike); a site
  * started with `name: "127.0.0.1"` swaps the two. A form post the test told
@@ -33,6 +33,16 @@ const LOGIN = page(
 );
 
 const LOGIN_2FA = LOGIN.replace('action="/session"', 'action="/session-2fa"');
+
+const IDENTIFIER = page(
+  "Entrar · Sitio local",
+  `<main><h1>Entrar en Sitio local</h1>
+  <form method="post" action="/identifier">
+    <label for="email">Correo</label>
+    <input id="email" name="identifier" type="email" autocomplete="username">
+    <button>Siguiente</button>
+  </form></main>`,
+);
 
 const OTP = page(
   "Verificación · Sitio local",
@@ -177,6 +187,7 @@ export async function startSite(options: { name?: "localhost" | "127.0.0.1" } = 
     const pages: Record<string, string> = {
       "/login": LOGIN,
       "/login-2fa": LOGIN_2FA,
+      "/identifier": IDENTIFIER,
       "/signup": SIGNUP,
       "/signup-rules": SIGNUP_RULES,
       "/frame": FRAME,

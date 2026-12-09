@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { type Field, fieldsOf, groupsFor, scopeOf } from "../src/content/detect";
+import { type Field, fieldsOf, groupsFor, scopeOf, takesEmail } from "../src/content/detect";
 import { agentFill } from "../src/content/agent";
 import { fillFields, matchOption } from "../src/content/fill";
 import type { FillValue } from "../src/shared/protocol";
@@ -139,6 +139,30 @@ describe("detection", () => {
       ["su", "username"],
       ["sp", "current-password"],
     ]);
+  });
+
+  it("knows a field that takes an email address on its own (ADR 0025 §6)", () => {
+    const takes = (id: string): boolean => {
+      const fields = fieldsOf(scopeOf(byId(id)));
+      return takesEmail(fields.find((f) => f.el.id === id) as Field, fields);
+    };
+    // A step that asks only for the account, or an address box alone.
+    load("username-first.html");
+    expect(takes("identifier")).toBe(true);
+    load("formless.html");
+    expect(takes("news")).toBe(true);
+    // Next to a password: only a box that says it wants an e-mail.
+    load("login-plain-es.html");
+    expect(takes("correo")).toBe(true);
+    expect(takes("clave")).toBe(false);
+    html(`<form><input id=u name=user><input id=pw type=password></form>`);
+    expect(takes("u")).toBe(false);
+    html(`<form><input id=u name=user autocomplete="section-a email"><input id=pw type=password></form>`);
+    expect(takes("u")).toBe(true);
+    // Never a code or a card field.
+    html(`<form><input id=code autocomplete=one-time-code></form><form><input id=cc autocomplete=cc-number></form>`);
+    expect(takes("code")).toBe(false);
+    expect(takes("cc")).toBe(false);
   });
 
   it("offers logins on login fields and cards next to addresses", () => {
