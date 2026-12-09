@@ -35,8 +35,8 @@ use klav_client::Home;
 use crate::cli::{Cli, Command};
 use crate::commands::{
     account, agent, bridge, client, deletion, device, env, extension, generate, generated, health,
-    import, inject, item, log, pqc, presence as presence_command, proxy, release, run as run_command,
-    sandbox, secret_request, skill as skill_command, task, vault,
+    import, inject, item, log, pqc, presence as presence_command, proxy, release,
+    run as run_command, sandbox, secret_request, skill as skill_command, task, vault,
 };
 use crate::context::Ctx;
 use crate::error::CliResult;

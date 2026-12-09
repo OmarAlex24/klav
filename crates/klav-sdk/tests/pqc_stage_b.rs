@@ -338,7 +338,7 @@ fn items_request(item: ItemLocation) -> ItemGrantRequest {
         items: vec![item],
         profiles: vec![ProxyProfile {
             name: "railway".into(),
-            item_id: item.item,
+            item_id: Some(item.item),
             field: Some("api_key".into()),
             header: "authorization".into(),
             prefix: "Bearer ".into(),
@@ -347,6 +347,9 @@ fn items_request(item: ItemLocation) -> ItemGrantRequest {
             mcp: None,
             tunnel: None,
             pg: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
         }],
         policy: Policy {
             rules,
@@ -354,6 +357,7 @@ fn items_request(item: ItemLocation) -> ItemGrantRequest {
         },
         issuers: Vec::new(),
         local_clients: Vec::new(),
+        bridges: Vec::new(),
     }
 }
 
