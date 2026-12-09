@@ -261,7 +261,7 @@ final class DeviceLinkTests: XCTestCase {
         XCTAssertEqual(flow.problem,
                        "This code is shown by a device that’s already signed in. Scan or paste it on the new device instead.")
         await flow.inspect("https://example.com/not-a-code", pasted: true)
-        XCTAssertEqual(flow.problem, "That isn’t a Klav device code. It starts with KD1-.")
+        XCTAssertEqual(flow.problem, "That isn’t a Klav device code. It starts with KD2- or KD1-.")
     }
 
     // MARK: Signing in with another device (the new device)

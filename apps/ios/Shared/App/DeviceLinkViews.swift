@@ -15,7 +15,7 @@ private let smallSize: CGFloat = 13
 private let valueSize: CGFloat = 16
 #endif
 
-/// A code to show: the QR code, its text to copy (`KD1-…` in groups of
+/// A code to show: the QR code, its text to copy (`KD2-…` in groups of
 /// four, for a terminal over SSH, ADR 0029 §1), and how long it lasts.
 struct DeviceCodeBlock: View {
     let qrText: String

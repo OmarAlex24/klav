@@ -19,7 +19,9 @@
 //!   [`verify_identity_v2`]);
 //! - the `KD2-` mode-A device-link offer, which carries a 32-byte
 //!   commitment to `pk_N` instead of the key ([`DeviceLinkOfferAV2`],
-//!   ADR 0057 §4.1);
+//!   ADR 0057 §4.1), the mode-B offer in v2 ([`DeviceLinkOfferV2`]), the
+//!   six words over the 1216-byte `pk_N` and the `klav/v2/sig/device-link`
+//!   account signature (layer 09);
 //! - the 34-byte commitment a joining Nitro enclave attests in place of its
 //!   1216-byte hand-off key ([`handoff_key_commitment_v2`], ADR 0057 §4.2);
 //! - the v2 HPKE suite, `XWingRejectNonContrib` + HKDF-SHA256 +
@@ -40,20 +42,23 @@ use subtle::ConstantTimeEq;
 use super::CryptoError;
 use super::agent::{self, PAIRING_WORDS};
 use super::device::{
-    self, LINK_ID_LEN, LinkId, MAX_PAYLOAD_PLAINTEXT_LEN, MODE_A_BYTE, OFFER_A_LEN, SERVER_HASH_LEN,
+    self, DeviceLinkMode, DeviceLinkOfferB, DeviceLinkPayload, LINK_ID_LEN, LinkId,
+    MAX_PAYLOAD_PLAINTEXT_LEN, MODE_A_BYTE, MODE_B_BYTE, OFFER_A_LEN, SERVER_HASH_LEN,
 };
 use super::encoding::{FORMAT_VERSION_V2, Kind, Tuple, strip_header_for};
 use super::identity::{IdentityKeyPair, PublicIdentity};
 use super::keys::KEY_LEN;
 use super::sign::{self, Signature};
+use crate::ids::{AccountId, DeviceId};
 
 mod dual;
 mod envelopes;
 mod suite;
 
 pub use dual::{
-    ShareRecipient, SharedKeyOpener, open_pg_statement_any, open_secret_request_any,
-    shared_key_version,
+    AnyDeviceLinkOffer, DeviceLinkPublicKey, ShareRecipient, SharedKeyOpener,
+    device_link_signature_message_any, open_pg_statement_any, open_secret_request_any,
+    shared_key_version, verify_device_link_any,
 };
 
 pub use envelopes::{
@@ -123,6 +128,11 @@ pub const LABEL_FINGERPRINT_V2: &str = "klav/v2/identity/fingerprint";
 pub const LABEL_IDENTITY_CROSS_SIG: &str = "klav/v2/sig/identity";
 /// Commitment to `pk_N` in a mode-A `KD2-` offer.
 pub const LABEL_LINK_PK_V2: &str = "klav/v2/link/pk";
+/// Digest of the six words of a v2 device link (offer and 1216-byte
+/// `pk_N`).
+pub const LABEL_LINK_WORDS_V2: &str = "klav/v2/link/words";
+/// The account's approval of a v2 device link, over the 1216-byte `pk_N`.
+pub const LABEL_DEVICE_LINK_SIGNATURE_V2: &str = "klav/v2/sig/device-link";
 /// Commitment to a joining enclave's X-Wing hand-off key.
 pub const LABEL_HANDOFF_KEY_V2: &str = "klav/v2/proxy/handoff-key";
 /// HPKE `info` of a project key shared in v2 (`0x21`).
@@ -470,6 +480,247 @@ impl DeviceLinkOfferAV2 {
             Err(CryptoError::DeviceLinkMismatch("pk_N commitment"))
         }
     }
+}
+
+/// A device-link offer in v2 (`KD2-`, ADR 0057 §4.1): mode A, shown by the
+/// new device with a commitment to its X-Wing key, or mode B, shown by the
+/// signed-in device with the same fields as v1's (spec §16.1):
+/// `0x02 ‖ 0x08 ‖ 'B' ‖ link_id(16) ‖ qr_nonce(16) ‖ lp(server_url)`. In
+/// mode B the new device posts its 1216-byte `pk_N` to the server, and the
+/// six words over it are the barrier, as in v1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceLinkOfferV2 {
+    /// Mode A: `0x02 ‖ 0x08 ‖ 'A' ‖ link_id ‖ commitment ‖ server_hash`.
+    A(DeviceLinkOfferAV2),
+    /// Mode B: `0x02 ‖ 0x08 ‖ 'B' ‖ link_id ‖ qr_nonce ‖ lp(server_url)`.
+    B(DeviceLinkOfferB),
+}
+
+impl From<DeviceLinkOfferAV2> for DeviceLinkOfferV2 {
+    fn from(offer: DeviceLinkOfferAV2) -> Self {
+        Self::A(offer)
+    }
+}
+
+impl DeviceLinkOfferV2 {
+    /// The mode byte.
+    pub fn mode(&self) -> DeviceLinkMode {
+        match self {
+            Self::A(_) => DeviceLinkMode::A,
+            Self::B(_) => DeviceLinkMode::B,
+        }
+    }
+
+    /// The slot ID.
+    pub fn link_id(&self) -> LinkId {
+        match self {
+            Self::A(offer) => offer.link_id,
+            Self::B(offer) => offer.link_id,
+        }
+    }
+
+    /// The exact versioned binary offer.
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::A(offer) => offer.encode().to_vec(),
+            Self::B(offer) => device::encode_offer_b(FORMAT_VERSION_V2, offer),
+        }
+    }
+
+    /// Strictly decodes a v2 binary offer: the header first (a v1 offer is
+    /// `UnsupportedVersion(1)` here), then the mode and the exact length.
+    pub fn decode(bytes: &[u8]) -> Result<Self, CryptoError> {
+        let body = strip_header_for(bytes, Kind::LinkOffer, FORMAT_VERSION_V2)?;
+        let (&mode, rest) = body
+            .split_first()
+            .ok_or(CryptoError::Malformed("device link offer missing mode"))?;
+        match mode {
+            MODE_A_BYTE => DeviceLinkOfferAV2::decode(bytes).map(Self::A),
+            MODE_B_BYTE => device::decode_offer_b(rest).map(Self::B),
+            _ => Err(CryptoError::Malformed("unknown device link offer mode")),
+        }
+    }
+
+    /// `SHA-256` of the binary offer, bound into the words and the v2
+    /// package's `info`.
+    pub fn digest(&self) -> [u8; 32] {
+        Sha256::digest(self.encode()).into()
+    }
+
+    /// Whether this offer points at `server_url` (canonicalized here): mode
+    /// A compares its 8-byte digest, mode B the whole canonical URL.
+    pub fn matches_server(&self, server_url: &str) -> Result<bool, CryptoError> {
+        match self {
+            Self::A(offer) => Ok(offer.server_hash == device::server_hash(server_url)?),
+            Self::B(offer) => Ok(offer.server_url == device::canonical_server_url(server_url)?),
+        }
+    }
+
+    /// Text for the QR itself: `KD2-` and unbroken uppercase BASE32.
+    pub fn to_qr_text(&self) -> String {
+        device::offer_qr_text(OFFER_V2_TEXT_PREFIX, &self.encode())
+    }
+
+    /// Copied text form: the BASE32 body in groups of four.
+    pub fn to_text(&self) -> String {
+        device::offer_text(OFFER_V2_TEXT_PREFIX, &self.encode())
+    }
+
+    /// Parses a `KD2-…` offer of either mode with the rules of spec §16.1.
+    /// A `KD1-…` offer is `UnsupportedVersion(1)` here.
+    pub fn parse(text: &str) -> Result<Self, CryptoError> {
+        Self::decode(&device::parse_offer_text(text, FORMAT_VERSION_V2)?)
+    }
+
+    /// Whether `pk_n` may receive this offer's package: in mode A it must
+    /// be the key the offer committed to, in constant time
+    /// ([`CryptoError::DeviceLinkMismatch`]); in mode B any key, which the
+    /// six words then bind.
+    pub fn check_pk_n(&self, pk_n: &[u8; XWING_PUBLIC_KEY_LEN]) -> Result<(), CryptoError> {
+        match self {
+            Self::A(offer) => offer.check_pk_n(pk_n),
+            Self::B(_) => Ok(()),
+        }
+    }
+}
+
+/// Digest from which the six words of a v2 link are read:
+/// `SHA-256(tuple("klav/v2/link/words", offer_v2, pk_N(1216)))`, over the
+/// exact binary offer.
+pub fn link_words_digest_v2(
+    offer: &DeviceLinkOfferV2,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+) -> [u8; 32] {
+    let mut tuple = Tuple::new(LABEL_LINK_WORDS_V2);
+    tuple.push(&offer.encode()).push(pk_n);
+    Sha256::digest(tuple.as_bytes()).into()
+}
+
+/// The six words of a v2 link (the EFF list and mapping of spec §13.1).
+pub fn link_verification_words_v2(
+    offer: &DeviceLinkOfferV2,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+) -> [&'static str; PAIRING_WORDS] {
+    agent::words_from_digest(&link_words_digest_v2(offer, pk_n))
+}
+
+/// The six words of a v2 link joined by spaces.
+pub fn link_verification_code_v2(
+    offer: &DeviceLinkOfferV2,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+) -> String {
+    link_verification_words_v2(offer, pk_n).join(" ")
+}
+
+/// Whether `typed` is this v2 link's code, ignoring case and spaces,
+/// hyphens and commas as separators.
+pub fn link_verification_code_matches_v2(
+    offer: &DeviceLinkOfferV2,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+    typed: &str,
+) -> bool {
+    agent::words_match(&link_verification_words_v2(offer, pk_n), typed)
+}
+
+/// The signed message of a v2 device-link approval:
+/// `tuple("klav/v2/sig/device-link", account_id(16), link_id(16),
+/// pk_N(1216), approved_by_device_id(16), server, u64_be(issued_at_ms))`.
+pub fn device_link_signature_message_v2(
+    account_id: AccountId,
+    link_id: LinkId,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+    approved_by_device_id: DeviceId,
+    server: &str,
+    issued_at_ms: u64,
+) -> Result<Vec<u8>, CryptoError> {
+    let server = device::canonical_server_url(server)?;
+    let issued = issued_at_ms.to_be_bytes();
+    sign::signed_message(
+        LABEL_DEVICE_LINK_SIGNATURE_V2,
+        &device::signature_fields(
+            &account_id,
+            &link_id,
+            pk_n,
+            &approved_by_device_id,
+            &server,
+            &issued,
+        ),
+    )
+}
+
+/// The account's identity signs a v2 device link (spec §16.4 with v2's
+/// label and 1216-byte `pk_N`), the signature the v2 package carries.
+pub fn sign_device_link_v2(
+    account: &IdentityKeyPair,
+    account_id: AccountId,
+    link_id: LinkId,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+    approved_by_device_id: DeviceId,
+    server: &str,
+    issued_at_ms: u64,
+) -> Result<Signature, CryptoError> {
+    let server = device::canonical_server_url(server)?;
+    let issued = issued_at_ms.to_be_bytes();
+    sign::sign(
+        account,
+        LABEL_DEVICE_LINK_SIGNATURE_V2,
+        &device::signature_fields(
+            &account_id,
+            &link_id,
+            pk_n,
+            &approved_by_device_id,
+            &server,
+            &issued,
+        ),
+    )
+}
+
+/// Verifies [`sign_device_link_v2`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_device_link_v2(
+    account: &PublicIdentity,
+    account_id: AccountId,
+    link_id: LinkId,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+    approved_by_device_id: DeviceId,
+    server: &str,
+    issued_at_ms: u64,
+    signature: &Signature,
+) -> Result<(), CryptoError> {
+    let server = device::canonical_server_url(server)?;
+    let issued = issued_at_ms.to_be_bytes();
+    sign::verify(
+        account,
+        LABEL_DEVICE_LINK_SIGNATURE_V2,
+        &device::signature_fields(
+            &account_id,
+            &link_id,
+            pk_n,
+            &approved_by_device_id,
+            &server,
+            &issued,
+        ),
+        signature,
+    )
+}
+
+/// Verifies the account signature inside an opened v2 package against the
+/// public identity the new device checked at login and its own X-Wing key.
+pub fn verify_device_link_payload_v2(
+    payload: &DeviceLinkPayload,
+    account: &PublicIdentity,
+    pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
+) -> Result<(), CryptoError> {
+    verify_device_link_v2(
+        account,
+        payload.account_id(),
+        payload.link_id(),
+        pk_n,
+        payload.approved_by().device_id(),
+        payload.server(),
+        payload.issued_at_ms(),
+        &payload.signature(),
+    )
 }
 
 /// What a joining enclave attests in the NSM's `public_key` instead of its

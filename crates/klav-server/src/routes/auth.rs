@@ -8,12 +8,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
-use klav_core::crypto::device::{self, LABEL_DEVICE_LINK_SIGNATURE};
 use klav_core::crypto::encoding::Kind;
 use klav_core::crypto::identity::{PUBLIC_IDENTITY_LEN, PublicIdentity};
 use klav_core::crypto::invite::{self, InviteCode};
 use klav_core::crypto::kdf::{self, KdfParams};
-use klav_core::crypto::sign;
 use klav_core::crypto::{aead, opaque};
 use klav_core::ids::{AccountId, DeviceId};
 use klav_proto::Blob;
@@ -520,13 +518,13 @@ async fn finish_linked_login(
         return Err(ApiError::NotFound);
     }
     let approved_by: DeviceId = super::links::device_id(&link.approved_by_device_id)?;
-    if link.signature.len() != klav_core::crypto::sign::SIGNATURE_LEN
-        || link.pk_n.len() != device::EPHEMERAL_PUBLIC_KEY_LEN
-    {
+    // 32 bytes for a v1 link, 1216 for a v2 one (ADR 0057 §4.1): the key
+    // picks the signature's label.
+    let pk_n = klav_core::crypto::v2::DeviceLinkPublicKey::from_bytes(&link.pk_n)
+        .map_err(|_| ApiError::Internal("corrupt device link".into()))?;
+    if link.signature.len() != klav_core::crypto::sign::SIGNATURE_LEN {
         return Err(ApiError::Internal("corrupt device link".into()));
     }
-    let mut pk_n = [0u8; device::EPHEMERAL_PUBLIC_KEY_LEN];
-    pk_n.copy_from_slice(&link.pk_n);
     let mut signature = [0u8; klav_core::crypto::sign::SIGNATURE_LEN];
     signature.copy_from_slice(&link.signature);
     let issued_at_ms = u64::try_from(link.issued_at_ms)
@@ -534,7 +532,7 @@ async fn finish_linked_login(
     // Defence in depth: the row was verified before the payload was accepted,
     // and the audit event never stores a signature this account did not make.
     let identity = super::agents::account_identity(state, account_id).await?;
-    device::verify_device_link(
+    klav_core::crypto::v2::verify_device_link_any(
         &identity,
         account_id,
         link_id,
@@ -545,17 +543,13 @@ async fn finish_linked_login(
         &klav_core::crypto::sign::Signature::from_bytes(signature),
     )
     .map_err(|_| ApiError::Internal("corrupt device-link signature".into()))?;
-    let issued = issued_at_ms.to_be_bytes();
-    let signed = sign::signed_message(
-        LABEL_DEVICE_LINK_SIGNATURE,
-        &[
-            account_id.as_bytes(),
-            link_id.as_bytes(),
-            &pk_n,
-            approved_by.as_bytes(),
-            link.server.as_bytes(),
-            &issued,
-        ],
+    let signed = klav_core::crypto::v2::device_link_signature_message_any(
+        account_id,
+        link_id,
+        &pk_n,
+        approved_by,
+        &link.server,
+        issued_at_ms,
     )
     .map_err(|_| ApiError::Internal("device-link audit message".into()))?;
 

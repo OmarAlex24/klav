@@ -467,13 +467,34 @@ mismo límite por IP de autenticación que `POST /v1/agents/register` (`429`).
 | `POST /v1/links/{id}/offer` | N, sin sesión (modo B) | `{ "pk_n", "claim_hash", "device_name", "device_kind" }` | `201` · `409` si ya había oferta · `404` si no existe, venció o no es modo B |
 | `GET /v1/links/{id}` | E, con sesión | — | `200 LinkState` · `404` si no existe, venció, se gastó o es de otra cuenta |
 | `PUT /v1/links/{id}/payload` | E, con sesión | `{ "blob", "signature", "pk_n", "issued_at_ms", "approved_by_device_id", "server" }` | `201` · `400` firma o formato inválidos · `409` si ya había paquete (o aún no hay oferta en modo B) · `404` si no existe, venció o es de otra cuenta |
-| `POST /v1/links/claim` | N, sin sesión | `{ "link_id", "fetch_key", "wait_secs"? }` | `200 { "blob" }` una sola vez · `204` si la espera termina sin paquete · `404` si la llave es incorrecta, el hueco no existe, venció o ya se recogió |
+| `POST /v1/links/claim` | N, sin sesión | `{ "link_id", "fetch_key", "wait_secs"?, "pk_n"? }` | `200 { "blob" }` una sola vez · `204` si la espera termina sin paquete · `404` si la llave es incorrecta, el hueco no existe, venció o ya se recogió · `400` si `pk_n` no son 1216 bytes o el hueco es de modo B · `409` si el hueco ya tiene otra `pk_n` |
 
-En la oferta, `pk_n` son 32 bytes, `claim_hash` son los 16 bytes de
+En la oferta, `pk_n` son 32 bytes (X25519, ante un código `KD1-`) o 1216
+(X-Wing, ante un código `KD2-`, ADR 0057 §4.1; cualquier otra longitud es
+`400`), `claim_hash` son los 16 bytes de
 `SHA-256(tuple("klav/v1/link/id", fetch_key))[0..16]`, y el nombre y tipo del
 dispositivo son solo declaraciones de N (el nombre sigue la validación normal
 de 1 a 64 caracteres). En modo B el paquete solo se acepta si su `pk_n`
 coincide con el de la oferta.
+
+**Enlaces v2 (ADR 0057, capa 09).** La longitud de `pk_n` decide la versión
+del enlace, y el paquete y la firma la siguen: `blob` es un `0x22` v1 (de 51 a
+4146 bytes) con una `pk_n` de 32 bytes y la firma `klav/v1/sig/device-link`,
+o un `0x22` v2 (de 1139 a 5234 bytes, encabezado `0x02 0x22`) con una `pk_n`
+de 1216 bytes y la firma `klav/v2/sig/device-link` (especificación §17.6). La
+otra combinación, otra versión u otro tipo son `400`. Un código `KD2-` de modo
+A no lleva `pk_n`, solo un compromiso con ella, así que N la manda en cada
+`claim` (`pk_n`, 1216 bytes): el primero abre el hueco con ella y el
+`fetch_key` de la misma petición la autentica, de modo que quien fotografió el
+código no puede adelantarse ni cambiarla (sin el `fetch_key` su `claim` es un
+`404` más, que cuenta para los cinco que cierran el hueco). La primera `pk_n`
+se queda: la misma otra vez es normal, otra es `409`, también una vez llegado
+el paquete. `LinkState` la devuelve en `pk_n` para que E compruebe el
+compromiso del código que escaneó antes de sellar; en modo A el paquete v2
+solo se acepta para esa `pk_n`, y un paquete v1 para un hueco que la tiene es
+`400`. En modo B, `pk_n` va en la oferta y un `claim` con `pk_n` es `400`. Los
+cuerpos caben de sobra en el límite de JSON por defecto (4 MiB): el paquete v2
+más grande con su `pk_n` en base64url ocupa unos 9 KB.
 
 `LinkState` es:
 
@@ -490,9 +511,13 @@ coincide con el de la oferta.
     "device_kind": "ios",
     "created_at": 1767225500000
   },
+  "pk_n": "…",
   "payload_ready": false
 }
 ```
+
+`offer` solo existe en modo B y `pk_n` solo en modo A v2 (la llave que N subió
+con su `fetch_key`); el ejemplo junta los dos campos para mostrarlos.
 
 `waiting` es verdadero solo mientras N tiene abierto un *long-poll* de
 `claim`; en modo A, `false` significa que N todavía no empezó a esperar.
@@ -511,7 +536,8 @@ un paquete que llegue durante la espera despierta la petición al momento.
 Antes de guardar `blob`, el servidor verifica `signature` (64 bytes Ed25519)
 contra la `public_identity` de la cuenta con el mensaje de ADR 0029 §5.3:
 `account_id`, `link_id`, `pk_n`, `approved_by_device_id`, `server` canonical
-e `issued_at_ms`. `approved_by_device_id` debe ser el dispositivo de la sesión.
+e `issued_at_ms`, con la etiqueta de la versión de `pk_n`. El evento
+`device.linked` guarda ese mismo mensaje. `approved_by_device_id` debe ser el dispositivo de la sesión.
 En modo A esta escritura liga el hueco a la cuenta y gasta uno de sus tres
 huecos abiertos.
 

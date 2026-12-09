@@ -23,25 +23,36 @@
 //!   ([`ShareRecipient::seal_secret_request`],
 //!   [`ShareRecipient::seal_pg_statement`]); [`open_secret_request_any`] and
 //!   [`open_pg_statement_any`] read either version by header.
+//! - Device linking (layer 09): [`AnyDeviceLinkOffer`] reads a `KD1-` or a
+//!   `KD2-` offer, [`DeviceLinkPublicKey`] is the new device's key of
+//!   either version (32 or 1216 bytes), and [`verify_device_link_any`] and
+//!   [`device_link_signature_message_any`] pick the signature's label by
+//!   that key, for the server and the new device.
 
 use std::cell::OnceCell;
 
 use zeroize::Zeroizing;
 
 use super::{
-    IdentityKeyPairV2, PublicIdentityV2, open_pg_statement_v2, open_secret_request_v2,
+    DeviceLinkOfferV2, IdentityKeyPairV2, PublicIdentityV2, XWING_PUBLIC_KEY_LEN,
+    device_link_signature_message_v2, open_pg_statement_v2, open_secret_request_v2,
     open_shared_item_key_v2, open_shared_project_key_v2, seal_pg_statement_v2,
-    seal_secret_request_v2, share_item_key_v2, share_project_key_v2, verify_identity_v2,
+    seal_secret_request_v2, share_item_key_v2, share_project_key_v2, verify_device_link_v2,
+    verify_identity_v2,
 };
 use crate::crypto::CryptoError;
 use crate::crypto::context::{ItemContext, ProjectContext};
-use crate::crypto::encoding::{FORMAT_VERSION_V2, peek_header};
+use crate::crypto::device::{
+    self, DeviceLinkMode, DeviceLinkOffer, EPHEMERAL_PUBLIC_KEY_LEN, LABEL_DEVICE_LINK_SIGNATURE,
+    LinkId,
+};
+use crate::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, peek_header};
 use crate::crypto::identity::{IdentityKeyPair, PublicIdentity};
 use crate::crypto::keys::{ItemKey, ProjectKey};
 use crate::crypto::pg::{self, OpenedPgStatement, PgStatement};
 use crate::crypto::sign::{SIGNATURE_LEN, Signature};
 use crate::crypto::{agent, share};
-use crate::ids::{AccountId, AgentId, ItemId, SecretRequestId};
+use crate::ids::{AccountId, AgentId, DeviceId, ItemId, SecretRequestId};
 
 /// Opens `0x21` and `0x23` blobs of either version with one identity. The
 /// X-Wing key is derived the first time a v2 blob needs it, and only then.
@@ -282,6 +293,200 @@ impl ShareRecipient {
             Some(v2) => seal_pg_statement_v2(v2, account_id, agent, item, statement),
             None => pg::seal_pg_statement(&self.v1, account_id, agent, item, statement),
         }
+    }
+}
+
+// ------------------------------------------------------- device linking --
+
+/// A device-link offer of either version, as a `KD1-…` or `KD2-…` text
+/// gives it (ADR 0057 §4.1, stage A). An updated device reads both; it
+/// shows `KD2-` itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnyDeviceLinkOffer {
+    /// `KD1-…` (spec §16.1).
+    V1(DeviceLinkOffer),
+    /// `KD2-…` (spec §17.6).
+    V2(DeviceLinkOfferV2),
+}
+
+impl AnyDeviceLinkOffer {
+    /// Parses a `KD1-…` or `KD2-…` text with the rules of spec §16.1. Any
+    /// other version digit is that reader's `UnsupportedVersion(n)`: "update
+    /// Klav" above 2, damage for 0.
+    pub fn parse(text: &str) -> Result<Self, CryptoError> {
+        match device::offer_text_version(text)? {
+            FORMAT_VERSION_V2 => DeviceLinkOfferV2::parse(text).map(Self::V2),
+            // Version 1, and any other digit as the v1 reader answers it.
+            _ => DeviceLinkOffer::parse(text).map(Self::V1),
+        }
+    }
+
+    /// The offer's format version (1 or 2).
+    pub fn version(&self) -> u8 {
+        match self {
+            Self::V1(_) => FORMAT_VERSION_V1,
+            Self::V2(_) => FORMAT_VERSION_V2,
+        }
+    }
+
+    /// The mode byte.
+    pub fn mode(&self) -> DeviceLinkMode {
+        match self {
+            Self::V1(offer) => offer.mode(),
+            Self::V2(offer) => offer.mode(),
+        }
+    }
+
+    /// The slot ID.
+    pub fn link_id(&self) -> LinkId {
+        match self {
+            Self::V1(offer) => offer.link_id(),
+            Self::V2(offer) => offer.link_id(),
+        }
+    }
+
+    /// Whether the offer points at `server_url`.
+    pub fn matches_server(&self, server_url: &str) -> Result<bool, CryptoError> {
+        match self {
+            Self::V1(offer) => offer.matches_server(server_url),
+            Self::V2(offer) => offer.matches_server(server_url),
+        }
+    }
+
+    /// Text for the QR itself.
+    pub fn to_qr_text(&self) -> String {
+        match self {
+            Self::V1(offer) => offer.to_qr_text(),
+            Self::V2(offer) => offer.to_qr_text(),
+        }
+    }
+
+    /// Copied text form.
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::V1(offer) => offer.to_text(),
+            Self::V2(offer) => offer.to_text(),
+        }
+    }
+}
+
+/// The new device's ephemeral public key in a device link: X25519 (32
+/// bytes) in v1, X-Wing (1216 bytes) in v2. The length decides the
+/// version, never a field a peer sends beside it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DeviceLinkPublicKey {
+    /// A v1 link's X25519 key.
+    V1([u8; EPHEMERAL_PUBLIC_KEY_LEN]),
+    /// A v2 link's X-Wing key.
+    V2(Box<[u8; XWING_PUBLIC_KEY_LEN]>),
+}
+
+impl std::fmt::Debug for DeviceLinkPublicKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DeviceLinkPublicKey::V{}", self.version())
+    }
+}
+
+impl DeviceLinkPublicKey {
+    /// A key of exactly 32 (v1) or 1216 (v2) bytes; any other length is
+    /// [`CryptoError::Malformed`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        match bytes.len() {
+            EPHEMERAL_PUBLIC_KEY_LEN => Ok(Self::V1(bytes.try_into().expect("32 bytes"))),
+            XWING_PUBLIC_KEY_LEN => Ok(Self::V2(Box::new(bytes.try_into().expect("1216 bytes")))),
+            _ => Err(CryptoError::Malformed("device link public key length")),
+        }
+    }
+
+    /// The raw key.
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::V1(key) => key,
+            Self::V2(key) => key.as_slice(),
+        }
+    }
+
+    /// The format version of the link the key belongs to.
+    pub fn version(&self) -> u8 {
+        match self {
+            Self::V1(_) => FORMAT_VERSION_V1,
+            Self::V2(_) => FORMAT_VERSION_V2,
+        }
+    }
+}
+
+/// The signed message of a device-link approval of either version: the
+/// `klav/v1/sig/device-link` tuple over a 32-byte key, or the
+/// `klav/v2/sig/device-link` tuple over a 1216-byte key (spec §16.4).
+pub fn device_link_signature_message_any(
+    account_id: AccountId,
+    link_id: LinkId,
+    pk_n: &DeviceLinkPublicKey,
+    approved_by_device_id: DeviceId,
+    server: &str,
+    issued_at_ms: u64,
+) -> Result<Vec<u8>, CryptoError> {
+    match pk_n {
+        DeviceLinkPublicKey::V1(key) => {
+            let server = device::canonical_server_url(server)?;
+            let issued = issued_at_ms.to_be_bytes();
+            crate::crypto::sign::signed_message(
+                LABEL_DEVICE_LINK_SIGNATURE,
+                &device::signature_fields(
+                    &account_id,
+                    &link_id,
+                    key,
+                    &approved_by_device_id,
+                    &server,
+                    &issued,
+                ),
+            )
+        }
+        DeviceLinkPublicKey::V2(key) => device_link_signature_message_v2(
+            account_id,
+            link_id,
+            key,
+            approved_by_device_id,
+            server,
+            issued_at_ms,
+        ),
+    }
+}
+
+/// Verifies a device-link approval of either version, the version given
+/// by the key: [`device::verify_device_link`] or [`verify_device_link_v2`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_device_link_any(
+    account: &PublicIdentity,
+    account_id: AccountId,
+    link_id: LinkId,
+    pk_n: &DeviceLinkPublicKey,
+    approved_by_device_id: DeviceId,
+    server: &str,
+    issued_at_ms: u64,
+    signature: &Signature,
+) -> Result<(), CryptoError> {
+    match pk_n {
+        DeviceLinkPublicKey::V1(key) => device::verify_device_link(
+            account,
+            account_id,
+            link_id,
+            key,
+            approved_by_device_id,
+            server,
+            issued_at_ms,
+            signature,
+        ),
+        DeviceLinkPublicKey::V2(key) => verify_device_link_v2(
+            account,
+            account_id,
+            link_id,
+            key,
+            approved_by_device_id,
+            server,
+            issued_at_ms,
+            signature,
+        ),
     }
 }
 
@@ -707,5 +912,119 @@ mod tests {
         );
         // And the honest pair verifies.
         assert_eq!(check(Some(&v2), Some(&sig)).map(|r| r.version()), Ok(2));
+    }
+
+    #[test]
+    fn any_device_link_offer_reads_both_versions_by_their_digit() {
+        use crate::crypto::device::{DeviceLinkOfferA, DeviceLinkOfferB};
+        use crate::crypto::v2::{DeviceLinkOfferAV2, XWingKeyPair};
+        let link_id = LinkId::from_bytes([3; 16]);
+        let v1 = DeviceLinkOffer::A(
+            DeviceLinkOfferA::for_server(link_id, [4; 32], "https://api.klav.dev").unwrap(),
+        );
+        let any = AnyDeviceLinkOffer::parse(&v1.to_text()).unwrap();
+        assert_eq!((any.version(), any.mode()), (1, DeviceLinkMode::A));
+        let key = XWingKeyPair::generate();
+        let v2a = DeviceLinkOfferV2::A(
+            DeviceLinkOfferAV2::for_server(link_id, key.public_key(), "https://api.klav.dev")
+                .unwrap(),
+        );
+        let any = AnyDeviceLinkOffer::parse(&v2a.to_qr_text()).unwrap();
+        assert_eq!((any.version(), any.mode()), (2, DeviceLinkMode::A));
+        assert_eq!(any.to_qr_text(), v2a.to_qr_text());
+        let v2b = DeviceLinkOfferV2::B(
+            DeviceLinkOfferB::new(link_id, [5; 16], "https://klav.example.com").unwrap(),
+        );
+        let any = AnyDeviceLinkOffer::parse(&v2b.to_text()).unwrap();
+        assert_eq!((any.version(), any.mode()), (2, DeviceLinkMode::B));
+        assert!(any.matches_server("https://klav.example.com/").unwrap());
+        // A future version is "update Klav"; version 0 is damage.
+        let mut future = v2b.to_qr_text();
+        future.replace_range(..3, "KD3");
+        assert_eq!(
+            AnyDeviceLinkOffer::parse(&future),
+            Err(CryptoError::UnsupportedVersion(3))
+        );
+        future.replace_range(..3, "KD0");
+        assert_eq!(
+            AnyDeviceLinkOffer::parse(&future),
+            Err(CryptoError::UnsupportedVersion(0))
+        );
+        // A KD1- text whose bytes are a v2 offer is refused by the v1
+        // reader, never read as v2.
+        let mismatched = format!("KD1-{}", &v2a.to_qr_text()[4..]);
+        assert_eq!(
+            AnyDeviceLinkOffer::parse(&mismatched),
+            Err(CryptoError::UnsupportedVersion(2))
+        );
+    }
+
+    #[test]
+    fn device_link_keys_pick_the_signature_label() {
+        use crate::crypto::v2::{XWingKeyPair, sign_device_link_v2};
+        assert!(DeviceLinkPublicKey::from_bytes(&[1; 33]).is_err());
+        assert_eq!(
+            DeviceLinkPublicKey::from_bytes(&[1; 32]).unwrap().version(),
+            1
+        );
+        let account = IdentityKeyPair::generate();
+        let (account_id, link_id, device) = (
+            AccountId::from_bytes([1; 16]),
+            LinkId::from_bytes([2; 16]),
+            DeviceId::from_bytes([3; 16]),
+        );
+        let key = XWingKeyPair::generate();
+        let v2_key = DeviceLinkPublicKey::from_bytes(key.public_key()).unwrap();
+        assert_eq!(v2_key.version(), 2);
+        let server = "https://api.klav.dev";
+        let signature = sign_device_link_v2(
+            &account,
+            account_id,
+            link_id,
+            key.public_key(),
+            device,
+            server,
+            7,
+        )
+        .unwrap();
+        let verify = |pk: &DeviceLinkPublicKey, signature: &Signature| {
+            verify_device_link_any(
+                account.public(),
+                account_id,
+                link_id,
+                pk,
+                device,
+                server,
+                7,
+                signature,
+            )
+        };
+        assert_eq!(verify(&v2_key, &signature), Ok(()));
+        // The v1 label over the same 1216 bytes is another message.
+        let v1_label = crate::crypto::sign::sign(
+            &account,
+            LABEL_DEVICE_LINK_SIGNATURE,
+            &device::signature_fields(
+                &account_id,
+                &link_id,
+                key.public_key(),
+                &device,
+                server,
+                &7u64.to_be_bytes(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(verify(&v2_key, &v1_label), Err(CryptoError::Signature));
+        let v1_key = DeviceLinkPublicKey::V1([9; 32]);
+        let v1_signature =
+            device::sign_device_link(&account, account_id, link_id, &[9; 32], device, server, 7)
+                .unwrap();
+        assert_eq!(verify(&v1_key, &v1_signature), Ok(()));
+        assert_eq!(verify(&v1_key, &signature), Err(CryptoError::Signature));
+        assert_eq!(
+            device_link_signature_message_any(account_id, link_id, &v2_key, device, server, 7)
+                .unwrap()[4..27],
+            *b"klav/v2/sig/device-link"
+        );
     }
 }

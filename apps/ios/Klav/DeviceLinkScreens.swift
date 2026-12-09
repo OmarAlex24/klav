@@ -51,7 +51,8 @@ private func paragraph(_ key: LocalizedStringKey) -> some View {
 
 // MARK: - Reading a code
 
-/// Reads a `KD1-…` code: the camera, or its text pasted. Klav's own
+/// Reads a `KD2-…` code (or an older Klav's `KD1-…`): the camera, or its
+/// text pasted. Klav's own
 /// scanner, never the system camera (ADR 0029 §1): the code is no link.
 struct DeviceCodeReader: View {
     let onCode: (_ code: String, _ pasted: Bool) -> Void
@@ -63,7 +64,7 @@ struct DeviceCodeReader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if pasting {
-                TextField("Code", text: $text, prompt: placeholder(String("KD1-XXXX-XXXX-…"), font: .mono(15, relativeTo: .body)),
+                TextField("Code", text: $text, prompt: placeholder(String("KD2-XXXX-XXXX-…"), font: .mono(15, relativeTo: .body)),
                           axis: .vertical)
                     .lineLimit(3...6)
                     .textInputAutocapitalization(.characters)
@@ -85,7 +86,7 @@ struct DeviceCodeReader: View {
                     .crossCorners()
                     .frame(maxWidth: .infinity)
                 if notACode {
-                    Notice(text: String(localized: "That isn’t a Klav device code. It starts with KD1-."))
+                    Notice(text: String(localized: "That isn’t a Klav device code. It starts with KD2- or KD1-."))
                 }
                 Button("Paste a code") {
                     pasting = true
@@ -97,9 +98,12 @@ struct DeviceCodeReader: View {
         }
     }
 
-    /// Any QR code comes through the camera: only Klav's go on.
+    /// Any QR code comes through the camera: only Klav's go on, `KD` and
+    /// a version digit. A version this build doesn't read (ADR 0057 §3.4)
+    /// goes on too, so `klav-ffi` can say "update Klav".
     private func read(_ code: String) {
-        guard code.uppercased().hasPrefix("KD1") else {
+        let upper = code.uppercased()
+        guard upper.hasPrefix("KD"), upper.dropFirst(2).first?.isNumber == true else {
             notACode = true
             return
         }

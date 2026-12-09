@@ -4558,18 +4558,26 @@ fn hpke_xwing_compute(case: &Value) -> Value {
             let seed = array::<32>(case, "recipient_seed");
             let server = text(case, "server");
             let now = number(case, "now_ms");
-            let info = v2::link_payload_info_v2(&offer, recipient.public_key());
+            let offer_v2 = v2::DeviceLinkOfferV2::A(offer.clone());
+            let info = v2::link_payload_info_v2(&offer_v2, recipient.public_key());
             let plaintext = payload.plaintext().expect("payload serializes");
             let blob = v2::seal_device_link_payload_v2_with_rng(
                 &payload,
                 recipient.public_key(),
-                &offer,
+                &offer_v2,
                 &mut randomness(),
             )
             .expect("seals");
             let open =
                 |who: &v2::XWingKeyPair, offer: &v2::DeviceLinkOfferAV2, blob: &[u8], now: u64| {
-                    v2::open_device_link_payload_v2(who, offer, blob, server, now).map(drop)
+                    v2::open_device_link_payload_v2(
+                        who,
+                        &v2::DeviceLinkOfferV2::A(offer.clone()),
+                        blob,
+                        server,
+                        now,
+                    )
+                    .map(drop)
                 };
             let other = v2::XWingKeyPair::from_seed(&array(case, "other_seed"));
             let other_offer =
@@ -4591,7 +4599,7 @@ fn hpke_xwing_compute(case: &Value) -> Value {
                     "open_other_recipient": outcome(open(&other, &other_offer, &blob, now)),
                     "open_key_not_committed": outcome(open(&other, &offer, &blob, now)),
                     "seal_key_not_committed": outcome(
-                        v2::seal_device_link_payload_v2(&payload, other.public_key(), &offer).map(drop),
+                        v2::seal_device_link_payload_v2(&payload, other.public_key(), &offer_v2).map(drop),
                     ),
                     "v1_reader": outcome(
                         device::open_device_link_payload(
@@ -4879,6 +4887,306 @@ fn hpke_xwing_check_nitro(case: &Value) {
     assert_eq!(state.as_slice(), text(case, "state").as_bytes());
 }
 
+// --------------------------------------------------------- device-link v2 --
+
+/// The two v2 device links of ADR 0057 §4.1 (layer 09): mode A with its
+/// `KD2-` commitment and mode B with the 1216-byte key posted to the
+/// server, each with real X-Wing keys, the words, the `klav/v2/sig/
+/// device-link` signature, the sealed `0x22` and the rejections.
+fn device_link_v2_inputs() -> Vec<Value> {
+    let common = |name: &str, mode: &str| {
+        json!({
+            "name": name,
+            "mode": mode,
+            "account_x25519_seed": hx(&det::<32>(&format!("link v2 {mode} account x25519"))),
+            "account_ed25519_seed": hx(&det::<32>(&format!("link v2 {mode} account ed25519"))),
+            "pk_n_seed": hx(&det::<32>(&format!("link v2 {mode} pk_N seed"))),
+            "other_seed": hx(&det::<32>(&format!("link v2 {mode} other pk_N seed"))),
+            "encapsulation_randomness": hx(&det::<64>(&format!("link v2 {mode} randomness"))),
+            "account_id": hx(&det::<16>(&format!("link v2 {mode} account"))),
+            "approved_by_device_id": hx(&det::<16>(&format!("link v2 {mode} approver"))),
+            "device_name": "Mac de Omar",
+            "email": "person@example.com",
+            "secret_key": hx(&det::<16>(&format!("link v2 {mode} secret key"))),
+            "issued_at_ms": 1_800_000_000_000u64,
+            "expires_at_ms": 1_800_000_300_000u64,
+            "now_ms": 1_800_000_001_000u64,
+        })
+    };
+    vec![
+        with_outputs(
+            &common("link-a-v2", "a"),
+            json!({
+                "fetch_key": hx(&det::<32>("link v2 a fetch key")),
+                "server": "https://api.klav.dev",
+            }),
+        ),
+        with_outputs(
+            &common("link-b-v2", "b"),
+            json!({
+                "link_id": hx(&det::<16>("link v2 b link id")),
+                "qr_nonce": hx(&det::<16>("link v2 b qr nonce")),
+                "server": "https://klav.example.com/base",
+            }),
+        ),
+    ]
+}
+
+/// A case's v2 offer and the new device's key.
+fn device_link_v2_offer(case: &Value) -> (v2::XWingKeyPair, v2::DeviceLinkOfferV2) {
+    let recipient = v2::XWingKeyPair::from_seed(&array(case, "pk_n_seed"));
+    let server = text(case, "server");
+    let offer = if text(case, "mode") == "a" {
+        let link_id =
+            device::link_id_from_fetch_key(&device::FetchKey::from_bytes(array(case, "fetch_key")));
+        v2::DeviceLinkOfferV2::A(
+            v2::DeviceLinkOfferAV2::for_server(link_id, recipient.public_key(), server)
+                .expect("offer"),
+        )
+    } else {
+        v2::DeviceLinkOfferV2::B(
+            device::DeviceLinkOfferB::new(
+                device::LinkId::from_bytes(array(case, "link_id")),
+                array(case, "qr_nonce"),
+                server,
+            )
+            .expect("offer"),
+        )
+    };
+    (recipient, offer)
+}
+
+/// The package of a case, signed with the account's identity for `link_id`
+/// and `pk_n`.
+fn device_link_v2_payload(
+    case: &Value,
+    account: &IdentityKeyPair,
+    link_id: device::LinkId,
+    pk_n: &[u8; v2::XWING_PUBLIC_KEY_LEN],
+) -> (sign::Signature, device::DeviceLinkPayload) {
+    let account_id = AccountId::from_bytes(array(case, "account_id"));
+    let approver = DeviceId::from_bytes(array(case, "approved_by_device_id"));
+    let signature = v2::sign_device_link_v2(
+        account,
+        account_id,
+        link_id,
+        pk_n,
+        approver,
+        text(case, "server"),
+        number(case, "issued_at_ms"),
+    )
+    .expect("signs");
+    let payload = device::DeviceLinkPayload::new(
+        link_id,
+        text(case, "server"),
+        text(case, "email").to_owned(),
+        account_id,
+        SecretKey::from_bytes(array(case, "secret_key")),
+        device::ApprovedBy::new(approver, text(case, "device_name").to_owned()).expect("name"),
+        number(case, "issued_at_ms"),
+        number(case, "expires_at_ms"),
+        signature,
+    )
+    .expect("payload");
+    (signature, payload)
+}
+
+fn device_link_v2_compute(case: &Value) -> Value {
+    let account = pqc_account(case);
+    let (recipient, offer) = device_link_v2_offer(case);
+    let other = v2::XWingKeyPair::from_seed(&array(case, "other_seed"));
+    let pk_n = recipient.public_key();
+    let server = text(case, "server");
+    let now = number(case, "now_ms");
+    let link_id = offer.link_id();
+    let account_id = AccountId::from_bytes(array(case, "account_id"));
+    let approver = DeviceId::from_bytes(array(case, "approved_by_device_id"));
+    let issued = number(case, "issued_at_ms");
+    let (signature, payload) = device_link_v2_payload(case, &account, link_id, pk_n);
+    let info = v2::link_payload_info_v2(&offer, pk_n);
+    let plaintext = payload.plaintext().expect("payload serializes");
+    let blob = v2::seal_device_link_payload_v2_with_rng(
+        &payload,
+        pk_n,
+        &offer,
+        &mut FixedRng(bytes(case, "encapsulation_randomness")),
+    )
+    .expect("seals");
+    let open = |who: &v2::XWingKeyPair,
+                offer: &v2::DeviceLinkOfferV2,
+                blob: &[u8],
+                server: &str,
+                now: u64| {
+        v2::open_device_link_payload_v2(who, offer, blob, server, now).map(drop)
+    };
+    let verify = |pk: &[u8; v2::XWING_PUBLIC_KEY_LEN], link: device::LinkId| {
+        v2::verify_device_link_v2(
+            account.public(),
+            account_id,
+            link,
+            pk,
+            approver,
+            server,
+            issued,
+            &signature,
+        )
+    };
+    let with_version = |version: u8| {
+        let mut b = offer.encode();
+        b[0] = version;
+        outcome(v2::DeviceLinkOfferV2::decode(&b).map(drop))
+    };
+    // The same slot under another `link_id`: what a server that moved the
+    // package to another slot would hand over.
+    let other_link = device::LinkId::from_bytes(det("link v2 other link id"));
+    let other_link_offer = match &offer {
+        v2::DeviceLinkOfferV2::A(a) => v2::DeviceLinkOfferV2::A(v2::DeviceLinkOfferAV2 {
+            link_id: other_link,
+            ..a.clone()
+        }),
+        v2::DeviceLinkOfferV2::B(b) => v2::DeviceLinkOfferV2::B(device::DeviceLinkOfferB {
+            link_id: other_link,
+            ..b.clone()
+        }),
+    };
+    let (_, other_link_payload) = device_link_v2_payload(case, &account, other_link, pk_n);
+    let mut future_text = offer.to_qr_text();
+    future_text.replace_range(..3, "KD3");
+    let mut outputs = with_outputs(
+        &json!({
+            "link_id": hx(link_id.as_bytes()),
+            "pk_n": hx(pk_n),
+            "offer": hx(&offer.encode()),
+            "offer_qr_text": offer.to_qr_text(),
+            "offer_text": offer.to_text(),
+            "offer_digest": hx(&offer.digest()),
+            "words_digest": hx(&v2::link_words_digest_v2(&offer, pk_n)),
+            "words": v2::link_verification_code_v2(&offer, pk_n),
+            "words_other_pk_n": v2::link_verification_code_v2(&offer, other.public_key()),
+            "signature_message": hx(&v2::device_link_signature_message_v2(
+                account_id, link_id, pk_n, approver, server, issued,
+            ).expect("message")),
+            "signature": hx(&signature.to_bytes()),
+            "plaintext": hx(&plaintext),
+            "info": hx(info.as_bytes()),
+            "blob": hx(&blob),
+            "blob_len": blob.len(),
+            "max_blob_len": v2::MAX_LINK_PAYLOAD_V2_BLOB_LEN,
+            "open": outcome(open(&recipient, &offer, &blob, server, now)),
+            "verify_signature": outcome(verify(pk_n, link_id)),
+            "verify_signature_other_pk_n": outcome(verify(other.public_key(), link_id)),
+            "verify_signature_other_link_id": outcome(verify(pk_n, other_link)),
+            "check_pk_n": outcome(offer.check_pk_n(pk_n)),
+            "check_other_pk_n": outcome(offer.check_pk_n(other.public_key())),
+            "seal_other_pk_n": outcome(
+                v2::seal_device_link_payload_v2(&payload, other.public_key(), &offer).map(drop),
+            ),
+            "open_other_pk_n": outcome(open(&other, &offer, &blob, server, now)),
+            "seal_other_link_id": outcome(
+                v2::seal_device_link_payload_v2(&other_link_payload, pk_n, &offer).map(drop),
+            ),
+            "open_other_link_id": outcome(open(&recipient, &other_link_offer, &blob, server, now)),
+            "open_other_server": outcome(open(&recipient, &offer, &blob, "https://evil.example", now)),
+            "open_expired": outcome(open(&recipient, &offer, &blob, server, number(case, "expires_at_ms"))),
+            "offer_version_0": with_version(0x00),
+            "offer_version_1": with_version(0x01),
+            "offer_version_3": with_version(0x03),
+            "v1_reader_on_offer_text": outcome(device::DeviceLinkOffer::parse(&offer.to_text()).map(drop)),
+            "any_reader_on_offer_text": outcome(
+                v2::AnyDeviceLinkOffer::parse(&offer.to_text()).map(|any| assert_eq!(any.version(), 2)),
+            ),
+            "any_reader_on_kd3_text": outcome(v2::AnyDeviceLinkOffer::parse(&future_text).map(drop)),
+            "v1_reader_on_blob": outcome(
+                device::open_device_link_payload(
+                    &device::DeviceLinkKeyPair::generate(),
+                    &device::DeviceLinkOffer::B(
+                        device::DeviceLinkOfferB::new(link_id, [0; 16], server).expect("offer"),
+                    ),
+                    &blob,
+                    server,
+                    now,
+                )
+                .map(drop),
+            ),
+        }),
+        v2_tamper_outcomes(&blob, &|b| open(&recipient, &offer, b, server, now)),
+    );
+    if let v2::DeviceLinkOfferV2::A(a) = &offer {
+        outputs["commitment"] = hx(&a.commitment);
+        outputs["server_hash"] = hx(&a.server_hash);
+    }
+    outputs["cross_check"] = xwing_cross_check(
+        &array(case, "pk_n_seed"),
+        &blob,
+        info.as_bytes(),
+        &plaintext,
+    );
+    outputs
+}
+
+fn device_link_v2_check(case: &Value) {
+    let account = pqc_account(case);
+    let recipient = v2::XWingKeyPair::from_seed(&array(case, "pk_n_seed"));
+    let offer = v2::DeviceLinkOfferV2::parse(text(case, "offer_text")).expect("parses");
+    assert_eq!(offer.encode(), bytes(case, "offer"));
+    assert_eq!(
+        v2::DeviceLinkOfferV2::parse(text(case, "offer_qr_text")).expect("parses"),
+        offer
+    );
+    assert_ne!(case["words"], case["words_other_pk_n"]);
+    assert!(v2::link_verification_code_matches_v2(
+        &offer,
+        recipient.public_key(),
+        &text(case, "words").to_uppercase().replace(' ', "-"),
+    ));
+    let opened = v2::open_device_link_payload_v2(
+        &recipient,
+        &offer,
+        &bytes(case, "blob"),
+        text(case, "server"),
+        number(case, "now_ms"),
+    )
+    .expect("opens");
+    assert_eq!(opened.email(), text(case, "email"));
+    assert_eq!(opened.link_id(), offer.link_id());
+    v2::verify_device_link_payload_v2(&opened, account.public(), recipient.public_key())
+        .expect("the package's signature verifies");
+    let key = v2::DeviceLinkPublicKey::from_bytes(recipient.public_key()).expect("1216 bytes");
+    assert_eq!(key.version(), 2);
+    v2::verify_device_link_any(
+        account.public(),
+        opened.account_id(),
+        opened.link_id(),
+        &key,
+        opened.approved_by().device_id(),
+        opened.server(),
+        opened.issued_at_ms(),
+        &opened.signature(),
+    )
+    .expect("the dual verifier reads v2");
+    assert_eq!(
+        v2::device_link_signature_message_any(
+            opened.account_id(),
+            opened.link_id(),
+            &key,
+            opened.approved_by().device_id(),
+            opened.server(),
+            opened.issued_at_ms(),
+        )
+        .expect("message"),
+        bytes(case, "signature_message")
+    );
+    assert_eq!(
+        xwing_cross_check(
+            &array(case, "pk_n_seed"),
+            &bytes(case, "blob"),
+            &bytes(case, "info"),
+            &bytes(case, "plaintext"),
+        ),
+        case["cross_check"]
+    );
+}
+
 // ------------------------------------------------------------------ driver --
 
 fn files() -> Vec<VectorFile> {
@@ -5146,6 +5454,14 @@ fn files() -> Vec<VectorFile> {
             inputs: pqc_v2_inputs,
             compute: pqc_v2_compute,
             check: pqc_v2_check,
+        },
+        VectorFile {
+            name: "device-link-v2",
+            description: "Device linking in version 2 (ADR 0057 §4.1, layer 09) with real X-Wing keys: the KD2- mode-A offer with its klav/v2/link/pk commitment and the KD2- mode-B offer, the six words over the 1216-byte pk_N (klav/v2/link/words), the klav/v2/sig/device-link account signature, and the sealed 0x22 with its info, size and cross-check outside hpke. The rejections: another pk_N (DeviceLinkMismatch in mode A, other words and a failed signature in both modes), another link_id, another server, an expired package, offer versions 0, 1 and 3, a v1 reader of the KD2- text and of the v2 blob, a KD3- text, and the tampered blob. Encapsulation randomness is fixed only here",
+            spec: "§17.6",
+            inputs: device_link_v2_inputs,
+            compute: device_link_v2_compute,
+            check: device_link_v2_check,
         },
         VectorFile {
             name: "hpke-xwing",
@@ -6910,7 +7226,10 @@ fn render(file: &VectorFile) -> Value {
         .map(|i| with_outputs(i, (file.compute)(i)))
         .collect();
     // Only the files of ADR 0057's formats are version-2 files (spec §17).
-    let format_version = if matches!(file.name, "pqc-v2-framing" | "hpke-xwing") {
+    let format_version = if matches!(
+        file.name,
+        "pqc-v2-framing" | "hpke-xwing" | "device-link-v2"
+    ) {
         2
     } else {
         1

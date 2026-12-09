@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::suite::{XWingKeyPair, open_blob_v2, seal_blob_v2, system_rng};
 use super::{
-    DeviceLinkOfferAV2, HPKE_V2_OVERHEAD, IdentityKeyPairV2, LABEL_ITEM_KEY_V2,
+    DeviceLinkOfferV2, HPKE_V2_OVERHEAD, IdentityKeyPairV2, LABEL_ITEM_KEY_V2,
     LABEL_LINK_PAYLOAD_V2, LABEL_PG_STATEMENT_SEAL_V2, LABEL_PROJECT_KEY_V2,
     LABEL_SECRET_REQUEST_V2, MAX_LINK_PAYLOAD_V2_BLOB_LEN, MAX_SECRET_REQUEST_V2_BLOB_LEN,
     PG_STATEMENT_V2_OVERHEAD, PublicIdentityV2, SHARED_KEY_V2_LEN, XWING_PUBLIC_KEY_LEN,
@@ -157,11 +157,11 @@ pub fn open_shared_item_key_v2(
 
 /// `tuple("klav/v2/link/payload", link_id, SHA-256(offer), pk_N(1216))`.
 pub(crate) fn link_payload_info_v2(
-    offer: &DeviceLinkOfferAV2,
+    offer: &DeviceLinkOfferV2,
     pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
 ) -> Tuple {
     let mut t = Tuple::new(LABEL_LINK_PAYLOAD_V2);
-    t.push(offer.link_id.as_bytes())
+    t.push(offer.link_id().as_bytes())
         .push(&offer.digest())
         .push(pk_n);
     t
@@ -170,10 +170,10 @@ pub(crate) fn link_payload_info_v2(
 pub(crate) fn seal_device_link_payload_v2_with_rng(
     payload: &DeviceLinkPayload,
     pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
-    offer: &DeviceLinkOfferAV2,
+    offer: &DeviceLinkOfferV2,
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<u8>, CryptoError> {
-    if payload.link_id() != offer.link_id {
+    if payload.link_id() != offer.link_id() {
         return Err(CryptoError::DeviceLinkMismatch("link_id"));
     }
     offer.check_pk_n(pk_n)?;
@@ -191,12 +191,14 @@ pub(crate) fn seal_device_link_payload_v2_with_rng(
 }
 
 /// Seals a device-link package (kind `0x22`) in v2 to the new device's
-/// X-Wing key `pk_N`, which must be the one the `KD2-` offer committed to:
-/// `0x02 ‖ 0x22 ‖ enc(1120) ‖ ct(n + 16)`, at most 5234 bytes.
+/// X-Wing key `pk_N`: in mode A the key the `KD2-` offer committed to, in
+/// mode B the key whose six words the person compared.
+/// `0x02 ‖ 0x22 ‖ enc(1120) ‖ ct(n + 16)`, at most 5234 bytes. The package
+/// carries [`super::sign_device_link_v2`]'s signature.
 pub fn seal_device_link_payload_v2(
     payload: &DeviceLinkPayload,
     pk_n: &[u8; XWING_PUBLIC_KEY_LEN],
-    offer: &DeviceLinkOfferAV2,
+    offer: &DeviceLinkOfferV2,
 ) -> Result<Vec<u8>, CryptoError> {
     seal_device_link_payload_v2_with_rng(payload, pk_n, offer, &mut system_rng())
 }
@@ -206,7 +208,7 @@ pub fn seal_device_link_payload_v2(
 /// same canonical server, not expired at `now_ms`.
 pub fn open_device_link_payload_v2(
     recipient: &XWingKeyPair,
-    offer: &DeviceLinkOfferAV2,
+    offer: &DeviceLinkOfferV2,
     blob: &[u8],
     expected_server: &str,
     now_ms: u64,
@@ -222,7 +224,7 @@ pub fn open_device_link_payload_v2(
         "device link payload v2 blob length",
     )?;
     let payload = DeviceLinkPayload::from_plaintext(&plaintext)?;
-    device::check_opened_payload(&payload, offer.link_id, expected_server, now_ms)?;
+    device::check_opened_payload(&payload, offer.link_id(), expected_server, now_ms)?;
     Ok(payload)
 }
 

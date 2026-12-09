@@ -105,7 +105,7 @@ enum DeviceLinkWords {
             // `klav-core` couldn't read it as an offer at all.
             if ["malformed data", "unsupported format version", "unexpected blob kind", "base32"]
                 .contains(where: { message.contains($0) }) {
-                return String(localized: "That isn’t a Klav device code. It starts with KD1-.")
+                return String(localized: "That isn’t a Klav device code. It starts with KD2- or KD1-.")
             }
             return message
         case .Security(let message):

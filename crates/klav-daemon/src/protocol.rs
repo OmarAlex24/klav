@@ -84,7 +84,8 @@ pub enum Request {
     Lock,
     /// Devices of the account. Answer: `klav_proto::auth::DeviceList`.
     Devices,
-    /// Inspect a mode-A `KD1-…` device-link offer (ADR 0029). Answer:
+    /// Inspect a mode-A `KD2-…` (or an older device's `KD1-…`) device-link
+    /// offer (ADR 0029, ADR 0057 §4.1). Answer:
     /// [`DeviceLinkPreviewInfo`]. Read-only except for the server state lookup.
     DeviceLinkInspect {
         /// Exact QR text or grouped copyable text.

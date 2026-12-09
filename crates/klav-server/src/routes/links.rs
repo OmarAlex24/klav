@@ -3,6 +3,14 @@
 //! The server stores a sealed `0x22` package for five minutes at most, hands
 //! it over exactly once against the one-time fetch key, and keeps only the
 //! metadata needed for the network hint, the audit event and provenance.
+//!
+//! Version 2 (ADR 0057 §4.1, layer 09): the new device's key is 32 bytes
+//! (X25519, v1) or 1216 (X-Wing, v2), and the package and the signature
+//! follow its version. A mode-A `KD2-` code carries only a commitment to the
+//! key, so the new device uploads it in its claim (`offer_pk_n`), where the
+//! fetch key authenticates it: whoever photographed the code knows the
+//! `link_id`, not the fetch key, and cannot preempt the slot. The first key
+//! stays; another one is `409`.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -16,8 +24,12 @@ use klav_core::crypto::device::{
     self, EPHEMERAL_PUBLIC_KEY_LEN, FetchKey, LINK_ID_LEN, LinkId, MAX_PAYLOAD_BLOB_LEN,
     PAYLOAD_BLOB_OVERHEAD,
 };
-use klav_core::crypto::encoding::Kind;
+use klav_core::crypto::encoding::{FORMAT_VERSION_V2, Kind};
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
+use klav_core::crypto::v2::{
+    self, DeviceLinkPublicKey, LINK_PAYLOAD_V2_OVERHEAD, MAX_LINK_PAYLOAD_V2_BLOB_LEN,
+    XWING_PUBLIC_KEY_LEN,
+};
 use klav_proto::auth::DeviceKind;
 use klav_proto::link::{
     DeviceLinkMode, LinkClaimRequest, LinkClaimResponse, LinkOffer, LinkOfferRequest,
@@ -146,6 +158,11 @@ fn link_state(state: &AppState, slot: &Slot, ip: ClientIp) -> LinkState {
         }),
         _ => None,
     };
+    // Mode A keeps the key N uploaded with its fetch key in `offer_pk_n`.
+    let pk_n = match slot.mode {
+        DeviceLinkMode::A => slot.offer_pk_n.as_deref().map(Into::into),
+        DeviceLinkMode::B => None,
+    };
     LinkState {
         link_id: slot.link_id,
         mode: slot.mode,
@@ -153,6 +170,7 @@ fn link_state(state: &AppState, slot: &Slot, ip: ClientIp) -> LinkState {
         waiting,
         same_network: same_network(ip, slot.waiting_ip.as_deref()),
         offer,
+        pk_n,
         payload_ready: slot.payload_ready,
     }
 }
@@ -241,6 +259,15 @@ async fn open(
     Ok((StatusCode::CREATED, Json(link_state(&state, &slot, ip))))
 }
 
+/// N's key of either version: 32 bytes (v1) or 1216 (v2).
+fn link_key(bytes: &[u8]) -> ApiResult<DeviceLinkPublicKey> {
+    DeviceLinkPublicKey::from_bytes(bytes).map_err(|_| {
+        ApiError::bad_request(format!(
+            "pk_n: expected {EPHEMERAL_PUBLIC_KEY_LEN} bytes (v1) or {XWING_PUBLIC_KEY_LEN} bytes (v2)"
+        ))
+    })
+}
+
 fn exact_len(bytes: &[u8], len: usize, field: &str) -> ApiResult<()> {
     if bytes.len() != len {
         return Err(ApiError::bad_request(format!(
@@ -259,7 +286,7 @@ async fn offer(
 ) -> ApiResult<StatusCode> {
     super::auth::limit_ip(&state, ip)?;
     let link_id: LinkId = path_id(&link_text)?;
-    exact_len(req.pk_n.as_bytes(), EPHEMERAL_PUBLIC_KEY_LEN, "pk_n")?;
+    link_key(req.pk_n.as_bytes())?;
     exact_len(req.claim_hash.as_bytes(), LINK_ID_LEN, "claim_hash")?;
     let name = validate::display_name(&req.device_name)?;
     let now = now_ms();
@@ -302,15 +329,27 @@ async fn payload(
     ApiJson(req): ApiJson<LinkPayloadRequest>,
 ) -> ApiResult<StatusCode> {
     let link_id: LinkId = path_id(&link_text)?;
-    validate::sized(
+    let version = validate::sized_v1_or_v2(
         &req.blob,
         Kind::LinkPayload,
-        PAYLOAD_BLOB_OVERHEAD + 1,
-        MAX_PAYLOAD_BLOB_LEN,
+        (PAYLOAD_BLOB_OVERHEAD + 1, MAX_PAYLOAD_BLOB_LEN),
+        (LINK_PAYLOAD_V2_OVERHEAD + 1, MAX_LINK_PAYLOAD_V2_BLOB_LEN),
         "blob",
     )?;
     exact_len(req.signature.as_bytes(), SIGNATURE_LEN, "signature")?;
-    exact_len(req.pk_n.as_bytes(), EPHEMERAL_PUBLIC_KEY_LEN, "pk_n")?;
+    // The key's version is the package's: a v1 key with a v2 package, or
+    // the other way round, is refused before anything is read.
+    let pk_n = link_key(req.pk_n.as_bytes())?;
+    if pk_n.version() != version {
+        return Err(ApiError::bad_request(format!(
+            "pk_n: a format version {version} package needs a {} byte key",
+            if version == FORMAT_VERSION_V2 {
+                XWING_PUBLIC_KEY_LEN
+            } else {
+                EPHEMERAL_PUBLIC_KEY_LEN
+            }
+        )));
+    }
     if req.approved_by_device_id != auth.device_id {
         return Err(ApiError::bad_request(
             "approved_by_device_id must be the session device",
@@ -318,8 +357,6 @@ async fn payload(
     }
     let server = device::canonical_server_url(&req.server)
         .map_err(|e| ApiError::bad_request(format!("server: {e}")))?;
-    let mut pk_n = [0u8; EPHEMERAL_PUBLIC_KEY_LEN];
-    pk_n.copy_from_slice(req.pk_n.as_bytes());
     let mut signature = [0u8; SIGNATURE_LEN];
     signature.copy_from_slice(req.signature.as_bytes());
     let now = now_ms();
@@ -340,19 +377,33 @@ async fn payload(
             "this device-link slot already has a payload",
         ));
     }
-    if slot.mode == DeviceLinkMode::B {
-        let Some(offered) = &slot.offer_pk_n else {
+    match (slot.mode, &slot.offer_pk_n) {
+        (DeviceLinkMode::B, None) => {
             return Err(ApiError::conflict(
                 "the new device has not offered a key yet",
             ));
-        };
-        if offered != req.pk_n.as_bytes() {
+        }
+        (DeviceLinkMode::B, Some(offered)) if offered != req.pk_n.as_bytes() => {
             return Err(ApiError::bad_request("pk_n does not match the offer"));
         }
+        // Mode A v2: the key N uploaded with its fetch key, and no other.
+        (DeviceLinkMode::A, Some(uploaded)) if uploaded != req.pk_n.as_bytes() => {
+            return Err(ApiError::bad_request(
+                "pk_n does not match the key the new device uploaded",
+            ));
+        }
+        // Mode A v1 carries `pk_N` in the QR code; a v2 package needs the
+        // key the `KD2-` code committed to, uploaded first.
+        (DeviceLinkMode::A, None) if version == FORMAT_VERSION_V2 => {
+            return Err(ApiError::bad_request(
+                "the new device has not uploaded a version 2 key",
+            ));
+        }
+        _ => {}
     }
 
     let identity = super::agents::account_identity(&state, auth.account_id).await?;
-    device::verify_device_link(
+    v2::verify_device_link_any(
         &identity,
         auth.account_id,
         link_id,
@@ -393,7 +444,8 @@ async fn payload(
          payload_pk_n = $6, payload_issued_at_ms = $7, payload_approved_by_device_id = $8, \
          payload_server = $9, payload_created_at = $10 \
          WHERE link_id = $11 AND expires_at > $10 AND consumed_at IS NULL AND payload_blob IS NULL \
-           AND (account_id IS NULL OR account_id = $1)",
+           AND (account_id IS NULL OR account_id = $1) \
+           AND (mode = 'b' OR ($12 = 1 AND offer_pk_n IS NULL) OR ($12 = 2 AND offer_pk_n = $6))",
     )
     .bind(&account)
     .bind(auth.device_id.to_string())
@@ -406,11 +458,14 @@ async fn payload(
     .bind(&server)
     .bind(now)
     .bind(link_id.to_string())
+    // Mode A, again in the write: a v1 package only while no v2 key was
+    // uploaded, a v2 package only for the uploaded key.
+    .bind(i64::from(version))
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
         return Err(ApiError::conflict(
-            "this device-link slot already has a payload",
+            "this device-link slot already has a payload or another key",
         ));
     }
     tx.commit().await?;
@@ -451,20 +506,33 @@ async fn claim_slot(
         .as_bytes()
         .try_into()
         .map_err(|_| ApiError::bad_request("fetch_key: expected 32 bytes"))?;
+    // Only a mode-A `KD2-` link uploads its key here: a `KD1-` QR code
+    // already carries the 32-byte one.
+    let upload = match &req.pk_n {
+        Some(pk) if pk.len() == XWING_PUBLIC_KEY_LEN => Some(pk.as_bytes().to_vec()),
+        Some(_) => {
+            return Err(ApiError::bad_request(format!(
+                "pk_n: expected {XWING_PUBLIC_KEY_LEN} bytes (a version 2 mode-A link)"
+            )));
+        }
+        None => None,
+    };
     let fetch_key = FetchKey::from_bytes(fetch_bytes);
     let now = now_ms();
     let mut slot = fetch_slot(state, req.link_id).await?;
     if slot.is_none() && device::fetch_key_matches_link_id(&fetch_key, &req.link_id) {
-        // Mode A: N's first wait opens its slot. A racing claim keeps one row.
+        // Mode A: N's first wait opens its slot, with its v2 key if it has
+        // one. A racing claim keeps one row.
         sqlx::query(
             "INSERT INTO device_links (link_id, mode, created_at, expires_at, failed_claims, \
-             waiting_since, waiting_ip) VALUES ($1, 'a', $2, $3, 0, $2, $4) \
+             waiting_since, waiting_ip, offer_pk_n) VALUES ($1, 'a', $2, $3, 0, $2, $4, $5) \
              ON CONFLICT (link_id) DO NOTHING",
         )
         .bind(req.link_id.to_string())
         .bind(now)
         .bind(now + LINK_TTL_MS)
         .bind(ip_text(ip))
+        .bind(upload.clone())
         .execute(&state.db().pool)
         .await?;
         slot = fetch_slot(state, req.link_id).await?;
@@ -490,6 +558,9 @@ async fn claim_slot(
         register_wrong_claim(state, &slot).await?;
         return Err(ApiError::NotFound);
     }
+    if let Some(upload) = &upload {
+        upload_mode_a_key(state, &slot, upload).await?;
+    }
     sqlx::query("UPDATE device_links SET waiting_since = $1, waiting_ip = $2 WHERE link_id = $3")
         .bind(now)
         .bind(ip_text(ip))
@@ -497,6 +568,37 @@ async fn claim_slot(
         .execute(&state.db().pool)
         .await?;
     fetch_slot(state, req.link_id).await
+}
+
+/// Stores N's v2 key in its mode-A slot, once. Called only after the fetch
+/// key matched the `link_id`, so only N can write it. The same key again
+/// (every claim carries it) is fine; another key is `409`, and so is a key
+/// for a slot whose package already arrived: the first upload stays.
+async fn upload_mode_a_key(state: &AppState, slot: &Slot, upload: &[u8]) -> ApiResult<()> {
+    if slot.mode != DeviceLinkMode::A {
+        return Err(ApiError::bad_request(
+            "pk_n: in mode B the key goes with the offer",
+        ));
+    }
+    if slot.offer_pk_n.is_none() {
+        sqlx::query(
+            "UPDATE device_links SET offer_pk_n = $1 WHERE link_id = $2 AND mode = 'a' \
+             AND offer_pk_n IS NULL AND payload_blob IS NULL AND consumed_at IS NULL",
+        )
+        .bind(upload.to_vec())
+        .bind(slot.link_id.to_string())
+        .execute(&state.db().pool)
+        .await?;
+    }
+    let stored = fetch_slot(state, slot.link_id)
+        .await?
+        .and_then(|current| current.offer_pk_n);
+    if stored.as_deref() != Some(upload) {
+        return Err(ApiError::conflict(
+            "this device-link slot already has another key",
+        ));
+    }
+    Ok(())
 }
 
 async fn collect(state: &AppState, link_id: LinkId) -> ApiResult<Option<Vec<u8>>> {

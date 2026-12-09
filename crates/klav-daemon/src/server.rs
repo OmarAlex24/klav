@@ -5059,17 +5059,12 @@ async fn dispatch(
             words,
             password,
         } => {
-            let parsed = klav_core::crypto::device::DeviceLinkOffer::parse(&qr_text)
+            let parsed = klav_core::crypto::v2::AnyDeviceLinkOffer::parse(&qr_text)
                 .map_err(|err| e(err.into()))?;
-            match parsed {
-                klav_core::crypto::device::DeviceLinkOffer::A(_) => {
+            match parsed.mode() {
+                klav_core::crypto::device::DeviceLinkMode::A => {
                     let preview = u.inspect_device_link(&qr_text).await.map_err(e)?;
-                    if !klav_core::crypto::device::verification_code_matches(
-                        &parsed,
-                        &preview.pk_n,
-                        &words,
-                    ) || preview.words != words
-                    {
+                    if !preview.words_match(&words) || preview.words != words {
                         return Err(ErrorBody {
                             code: ErrorCode::Security,
                             message: "the device-link words changed; nothing was approved".into(),
@@ -5080,7 +5075,7 @@ async fn dispatch(
                     confirm(Prompt::DeviceLink, password)?;
                     u.approve_device_link_a(&preview).await.map_err(e)?;
                 }
-                klav_core::crypto::device::DeviceLinkOffer::B(_) => {
+                klav_core::crypto::device::DeviceLinkMode::B => {
                     let slot = u.device_link_slot(&qr_text).map_err(e)?;
                     let state = u.poll_device_link(&slot).await.map_err(e)?;
                     if state.words.as_deref() != Some(words.as_str()) {

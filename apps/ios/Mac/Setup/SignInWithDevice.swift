@@ -190,10 +190,11 @@ struct MacSignInWithDevice: View {
         .onAppear { focus = .password }
     }
 
-    /// «Paste a code» (mode B): the `KD1-…` text another device shows.
+    /// «Paste a code» (mode B): the `KD2-…` text another device shows (or
+    /// an older Klav's `KD1-…`).
     private var pasteField: some View {
         labelled("Code") {
-            TextField("", text: $pasted, prompt: placeholder(String("KD1-XXXX-XXXX-…"), font: .mono(13)), axis: .vertical)
+            TextField("", text: $pasted, prompt: placeholder(String("KD2-XXXX-XXXX-…"), font: .mono(13)), axis: .vertical)
                 .lineLimit(2...4)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
