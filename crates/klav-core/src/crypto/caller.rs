@@ -1,4 +1,4 @@
-//! Orchestrator caller channel binding (ADR 0059 §5.2, spec §13.20).
+//! Orchestrator caller channel binding (ADR 0059 §5.2, spec §13.21).
 //!
 //! `klav caller up` signs the digest of its ephemeral TLS channel key, the
 //! exact channel name, time and nonce with the caller agent's long-term

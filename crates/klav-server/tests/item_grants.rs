@@ -1310,7 +1310,7 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
     );
 }
 
-/// ADR 0059 §8 / Layer 1: every OAuth/caller field is wire format only.
+/// ADR 0059 §7 / Layer 1: every OAuth/caller field is wire format only.
 /// The server must refuse it with `400`, never accept it and silently
 /// ignore its security meaning.
 #[tokio::test]
@@ -1327,6 +1327,7 @@ async fn oauth_and_caller_fields_fail_closed_until_layer_two() {
         token_url: "https://backboard.railway.app/oauth/token".into(),
         token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
         rotating_refresh: true,
+        token_bridge: None,
         extra_params: Default::default(),
         min_ttl_secs: 60,
         max_ttl_secs: 3600,
@@ -1380,8 +1381,48 @@ async fn oauth_and_caller_fields_fail_closed_until_layer_two() {
     ] {
         let res = w.access_with(w.railway.0, "proxy", claims, extra).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(res.json::<ErrorBody>().await.expect("error").error, code);
+        let text = res.text().await.expect("error body");
+        if code == ErrorCode::OAuthProfilesOff {
+            assert!(
+                text.contains(r#""error":"oauth_profiles_off""#),
+                "raw body must carry the exact wire code: {text}"
+            );
+            assert!(!text.contains("o_auth_profiles_off"), "{text}");
+        }
+        assert_eq!(
+            serde_json::from_str::<ErrorBody>(&text)
+                .expect("error json")
+                .error,
+            code
+        );
     }
+
+    // The same shared claims gate covers an ask-first probe (`202` without
+    // it): `POST /v1/agent/approvals` fails closed with the exact wire code.
+    let ask = json!({
+        "permission": "create",
+        "vault_id": w.vault.id,
+        "project_id": w.project.id,
+        "reason": "create an item",
+        "claims": {"oauth_refresh": true},
+    });
+    let res = w
+        .server
+        .agent_call(&w.proxy, Method::POST, "/v1/agent/approvals", Some(&ask))
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let text = res.text().await.expect("error body");
+    assert!(
+        text.contains(r#""error":"oauth_profiles_off""#),
+        "raw approvals body must carry the exact wire code: {text}"
+    );
+    assert!(!text.contains("o_auth_profiles_off"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ErrorBody>(&text)
+            .expect("error json")
+            .error,
+        ErrorCode::OAuthProfilesOff
+    );
 
     // OAuth state writes on UpdateItem are refused both as a reset and as a
     // resealed state blob.

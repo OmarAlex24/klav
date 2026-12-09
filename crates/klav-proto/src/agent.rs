@@ -500,6 +500,11 @@ impl BridgeProfileTarget {
     }
 }
 
+/// A target of a private bridge and how the proxy protects the last hop,
+/// as ADR 0058 names it. `BridgeProfileTarget` is the name the `v: 7`
+/// profile code already uses; both names are the same type.
+pub type BridgeTarget = BridgeProfileTarget;
+
 /// A profile's name: 1 to [`MAX_PROFILE_NAME`] lower-case letters, digits
 /// or `-`, starting with a letter (so never `_klav`).
 pub fn profile_name_ok(name: &str) -> bool {
@@ -959,6 +964,41 @@ pub struct ProxyProfile {
     pub request_timeout_secs: Option<u64>,
 }
 
+/// `extra_params` as a strict map: JSON object keys are unique, so a
+/// repeated key is a malformed profile rather than a silent overwrite.
+fn deserialize_extra_params<'de, D>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ExtraParamsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ExtraParamsVisitor {
+        type Value = std::collections::BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map with unique extra_params keys")
+        }
+
+        fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut out = Self::Value::new();
+            while let Some((key, value)) = access.next_entry::<String, String>()? {
+                if out.contains_key(&key) {
+                    return Err(serde::de::Error::custom("duplicate extra_params key"));
+                }
+                out.insert(key, value);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_map(ExtraParamsVisitor)
+}
+
 /// The OAuth2 token endpoint and cache policy of a profile (`v: 8`, ADR
 /// 0059 §2). The account signs these fields; the proxy verifies them
 /// byte-equal against the decrypted `ItemKind::OAuth` item.
@@ -970,6 +1010,12 @@ pub struct OAuthProfile {
     /// Exact HTTPS or private-bridge token endpoint, in the strict form of
     /// [`klav_core::model::oauth::parse_oauth_token_url`].
     pub token_url: String,
+    /// The signed private-bridge target of a `bridge://` token endpoint:
+    /// mandatory there, always `verify-full` or `pinned-spki`, and always a
+    /// target of one of the grant's `bridges`. Forbidden on an `https://`
+    /// endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_bridge: Option<BridgeTarget>,
     /// `client_secret_basic`, `client_secret_post` or `none`.
     pub token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod,
     /// Whether the provider rotates refresh tokens and the proxy may write
@@ -977,7 +1023,13 @@ pub struct OAuthProfile {
     pub rotating_refresh: bool,
     /// Static extra form parameters of the token request: at most four ASCII
     /// key/value pairs, never overriding the OAuth2 keys the proxy writes.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    /// Layer 3 MUST percent-encode every key and value as
+    /// `application/x-www-form-urlencoded` when it builds the token request.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "deserialize_extra_params"
+    )]
     pub extra_params: std::collections::BTreeMap<String, String>,
     /// Shortest accepted access-token cache TTL in seconds.
     pub min_ttl_secs: u64,
@@ -1000,10 +1052,47 @@ impl OAuthProfile {
                 "profile {profile}: only a refresh_token OAuth profile rotates refresh tokens"
             ));
         }
-        if klav_core::model::oauth::parse_oauth_token_url(&self.token_url).is_none() {
+        let Some(token_url) = klav_core::model::oauth::parse_oauth_token_url(&self.token_url)
+        else {
             return Err(format!(
                 "profile {profile}: OAuth token_url must be a strict https:// or bridge:// endpoint"
             ));
+        };
+        match token_url {
+            klav_core::model::oauth::OAuthTokenUrl::Https { .. } => {
+                if self.token_bridge.is_some() {
+                    return Err(format!(
+                        "profile {profile}: an https:// OAuth token_url never carries token_bridge"
+                    ));
+                }
+            }
+            klav_core::model::oauth::OAuthTokenUrl::Bridge { target, .. } => {
+                let Some(token_bridge) = &self.token_bridge else {
+                    return Err(format!(
+                        "profile {profile}: a bridge:// OAuth token_url requires token_bridge"
+                    ));
+                };
+                if !bridge_target_name_ok(&token_bridge.target) {
+                    return Err(format!(
+                        "profile {profile}: token_bridge target {:?} is not a target name",
+                        token_bridge.target
+                    ));
+                }
+                if token_bridge.target != target {
+                    return Err(format!(
+                        "profile {profile}: token_bridge target does not match the bridge:// token_url target"
+                    ));
+                }
+                token_bridge
+                    .tls
+                    .check()
+                    .map_err(|e| format!("profile {profile}: token_bridge {e}"))?;
+                if !token_bridge.tls.protects_credentials() {
+                    return Err(format!(
+                        "profile {profile}: token_bridge TLS must be verify-full or pinned-spki, never none"
+                    ));
+                }
+            }
         }
         if self.extra_params.len() > 4 {
             return Err(format!("profile {profile}: at most 4 OAuth extra_params"));
@@ -1032,6 +1121,7 @@ impl OAuthProfile {
                 .any(|reserved| key.eq_ignore_ascii_case(reserved));
             let value_ok = !value.is_empty()
                 && value.len() <= 256
+                && key.len() + value.len() <= 256
                 && value.is_ascii()
                 && !value.bytes().any(|b| b.is_ascii_control());
             if !key_ok || reserved || !value_ok {
@@ -1685,7 +1775,45 @@ impl GrantPayload {
         self.check_mcp()?;
         self.check_tunnels()?;
         self.check_pg()?;
-        self.check_bridges()
+        self.check_bridges()?;
+        self.check_oauth_token_bridges()
+    }
+
+    /// Every `bridge://` OAuth token endpoint binds a target one of this
+    /// grant's bridges really serves (ADR 0059 §2, audit A5). The shape and
+    /// TLS mode are checked by [`OAuthProfile::check`]; only the grant knows
+    /// the bridge list.
+    fn check_oauth_token_bridges(&self) -> Result<(), String> {
+        for profile in &self.profiles {
+            let Some(oauth) = &profile.oauth else {
+                continue;
+            };
+            if !matches!(
+                klav_core::model::oauth::parse_oauth_token_url(&oauth.token_url),
+                Some(klav_core::model::oauth::OAuthTokenUrl::Bridge { .. })
+            ) {
+                continue;
+            }
+            let Some(token_bridge) = &oauth.token_bridge else {
+                return Err(format!(
+                    "profile {}: a bridge:// OAuth token_url requires token_bridge",
+                    profile.name
+                ));
+            };
+            let Some(target) = token_bridge.target_ref() else {
+                return Err(format!(
+                    "profile {}: token_bridge target {:?} is not a target name",
+                    profile.name, token_bridge.target
+                ));
+            };
+            if !self.has_bridge_target(&target) {
+                return Err(format!(
+                    "profile {}: token_bridge target {target} is not a target of the grant's bridges",
+                    profile.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the payload uses anything of `v: 7` (ADR 0058 §7): private
@@ -1761,7 +1889,8 @@ impl GrantPayload {
             }
             klav_core::crypto::identity::PublicIdentity::decode(caller.public_identity.as_bytes())
                 .map_err(|_| format!("caller {}: invalid public identity", caller.agent_id))?;
-            if caller.label.trim().is_empty()
+            if caller.label.trim() != caller.label
+                || caller.label.trim().is_empty()
                 || caller.label.chars().count() > 64
                 || caller.label.chars().any(klav_core::text::is_hidden)
             {
@@ -5836,6 +5965,7 @@ mod tests {
         OAuthProfile {
             grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
             token_url: "https://boat.dev/api/v1/oauth/token".into(),
+            token_bridge: None,
             token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
             rotating_refresh: true,
             extra_params: [("audience".to_owned(), "boat".to_owned())]
@@ -5870,6 +6000,32 @@ mod tests {
             GRANT_PAYLOAD_VERSION_OAUTH_CALLERS
         );
         assert!(payload.uses_oauth_callers());
+
+        fn give_token_bridge(payload: &mut GrantPayload, tls: BridgeTls) {
+            let bridge_agent_id = payload.bridges[0].agent_id;
+            let oauth = payload.profiles[0].oauth.as_mut().expect("oauth");
+            oauth.token_url = "bridge://lan/internal-api/token".into();
+            oauth.token_bridge = Some(BridgeProfileTarget {
+                bridge_agent_id,
+                target: "internal-api".into(),
+                tls,
+            });
+        }
+        for tls in [
+            BridgeTls::VerifyFull {
+                sni: "idp.internal.lan".into(),
+            },
+            BridgeTls::PinnedSpki {
+                sni: "idp.internal.lan".into(),
+                spki_sha256: [7; 32],
+            },
+        ] {
+            let mut bridged = payload.clone();
+            give_token_bridge(&mut bridged, tls);
+            bridged
+                .check_format()
+                .expect("a bound token_bridge over verified TLS");
+        }
 
         let bad = |edit: &dyn Fn(&mut GrantPayload)| {
             let mut bad = payload.clone();
@@ -5937,7 +6093,113 @@ mod tests {
                 "extra_params {key:?}={value:?}"
             );
         }
+        assert!(
+            bad(&|p| {
+                give_token_bridge(
+                    p,
+                    BridgeTls::VerifyFull {
+                        sni: "idp.internal.lan".into(),
+                    },
+                );
+                p.profiles[0].oauth.as_mut().unwrap().token_bridge = None;
+            })
+            .is_some(),
+            "bridge:// without token_bridge"
+        );
+        assert!(
+            bad(&|p| give_token_bridge(p, BridgeTls::Off)).is_some(),
+            "token_bridge TLS none"
+        );
+        assert!(
+            bad(&|p| {
+                give_token_bridge(
+                    p,
+                    BridgeTls::VerifyFull {
+                        sni: "idp.internal.lan".into(),
+                    },
+                );
+                p.profiles[0]
+                    .oauth
+                    .as_mut()
+                    .unwrap()
+                    .token_bridge
+                    .as_mut()
+                    .unwrap()
+                    .bridge_agent_id = AgentId::generate();
+            })
+            .is_some(),
+            "token_bridge names a bridge outside the grant"
+        );
+        assert!(
+            bad(&|p| {
+                give_token_bridge(
+                    p,
+                    BridgeTls::VerifyFull {
+                        sni: "idp.internal.lan".into(),
+                    },
+                );
+                let oauth = p.profiles[0].oauth.as_mut().unwrap();
+                oauth.token_url = "bridge://lan/missing/token".into();
+                oauth.token_bridge.as_mut().unwrap().target = "missing".into();
+            })
+            .is_some(),
+            "token_bridge names a target the bridge does not serve"
+        );
+        assert!(
+            bad(&|p| {
+                give_token_bridge(
+                    p,
+                    BridgeTls::VerifyFull {
+                        sni: "idp.internal.lan".into(),
+                    },
+                );
+                p.profiles[0]
+                    .oauth
+                    .as_mut()
+                    .unwrap()
+                    .token_bridge
+                    .as_mut()
+                    .unwrap()
+                    .target = "qwen4".into();
+            })
+            .is_some(),
+            "token_bridge target must match the token_url target"
+        );
+        assert!(
+            bad(&|p| {
+                give_token_bridge(
+                    p,
+                    BridgeTls::VerifyFull {
+                        sni: "idp.internal.lan".into(),
+                    },
+                );
+                p.profiles[0].oauth.as_mut().unwrap().token_url =
+                    "https://boat.dev/api/v1/oauth/token".into();
+            })
+            .is_some(),
+            "https:// never carries token_bridge"
+        );
+        assert_eq!(
+            bad(&|p| {
+                let oauth = p.profiles[0].oauth.as_mut().unwrap();
+                oauth.extra_params.clear();
+                oauth.extra_params.insert("k".repeat(64), "v".repeat(192));
+            }),
+            None,
+            "a 256-byte key/value pair is accepted"
+        );
+        assert!(
+            bad(&|p| {
+                let oauth = p.profiles[0].oauth.as_mut().unwrap();
+                oauth.extra_params.clear();
+                oauth.extra_params.insert("k".repeat(64), "v".repeat(193));
+            })
+            .is_some(),
+            "key.len() + value.len() over 256 is refused"
+        );
         assert!(bad(&|p| p.profiles[0].oauth.as_mut().unwrap().min_ttl_secs = 59).is_some());
+        assert!(bad(&|p| p.callers[0].label = " t3 ".into()).is_some());
+        assert!(bad(&|p| p.callers[0].label = "\u{a0}t3".into()).is_some());
         assert!(bad(&|p| p.callers[0].rate_per_minute = 0).is_some());
         assert!(bad(&|p| p.callers[0].profiles = vec!["missing".into()]).is_some());
         assert!(bad(&|p| p.profiles[0].auth_none = true).is_some());
@@ -5971,6 +6233,25 @@ mod tests {
             bad(&|p| p.profiles[0].field = Some("refresh_token".into())).is_some(),
             "an OAuth profile never injects a named field"
         );
+    }
+
+    /// A repeated JSON object key never collapses into one `extra_params`
+    /// entry: decoding fails before the map can overwrite it.
+    #[test]
+    fn oauth_extra_params_reject_duplicate_keys_on_decode() {
+        let good = serde_json::to_string(&oauth_profile()).expect("serializes");
+        let needle = r#""extra_params":{"audience":"boat"}"#;
+        assert!(good.contains(needle), "{good}");
+        let duplicate = good.replacen(
+            needle,
+            r#""extra_params":{"audience":"boat","audience":"other"}"#,
+            1,
+        );
+        let error = serde_json::from_str::<OAuthProfile>(&duplicate)
+            .expect_err("a duplicate key is malformed")
+            .to_string();
+        assert!(error.contains("duplicate extra_params key"), "{error}");
+        serde_json::from_str::<OAuthProfile>(&good).expect("unique keys decode");
     }
 
     /// `v: 1..7` grant payloads serialize byte-for-byte as before: optional
@@ -6136,6 +6417,19 @@ mod tests {
         let written = serde_json::to_string(&payload).unwrap();
         let again: GrantPayload = serde_json::from_str(&written).unwrap();
         assert_eq!(again, payload);
+
+        let accepted = case["accepted_payloads"].as_array().unwrap();
+        assert_eq!(accepted.len(), 2);
+        for accepted in accepted {
+            let payload: GrantPayload =
+                serde_json::from_str(accepted["grant_payload"].as_str().unwrap()).unwrap();
+            payload
+                .check_format()
+                .expect("accepted token_bridge vector");
+            let oauth = payload.profiles[0].oauth.as_ref().unwrap();
+            let bridge = oauth.token_bridge.as_ref().unwrap();
+            assert!(bridge.tls.protects_credentials());
+        }
 
         let refused = case["refused_payloads"].as_array().unwrap();
         assert!(refused.len() >= 8);

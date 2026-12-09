@@ -407,7 +407,7 @@ async fn check_grant(
         return Err(ApiError::sandbox_secret_requests_off());
     }
     // OAuth profiles and orchestrator callers are wire format only in
-    // Layer 1 (ADR 0059 §8): the server must never accept and silently
+    // Layer 1 (ADR 0059 §7): the server must never accept and silently
     // ignore them. Their switches have no implementation yet.
     if payload.profiles.iter().any(|p| p.oauth.is_some()) {
         return Err(ApiError::oauth_profiles_off());

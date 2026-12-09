@@ -189,6 +189,12 @@ pub(crate) fn credential_of(
     item: &klav_core::model::Item,
     user_field: &str,
 ) -> Result<Credential, Refused> {
+    // Defence in depth, matching `Profile::credential` (ADR 0059 §1): an
+    // OAuth item's refresh token or client secret never becomes a static
+    // Postgres password, even if a malformed profile points at one.
+    if item.kind() == klav_core::model::item::ItemKind::OAuth {
+        return Err(Refused::Credential);
+    }
     let (_, role) =
         klav_sdk::session::field_value(item, user_field).map_err(|_| Refused::Credential)?;
     let (_, password) =
@@ -450,5 +456,20 @@ mod tests {
         let small: &'static [u8] = Box::leak(small.into_boxed_slice());
         assert!(!ask(big).sealable());
         assert!(ask(small).sealable());
+    }
+
+    #[test]
+    fn oauth_items_never_provide_postgres_credentials() {
+        let mut item =
+            klav_core::model::Item::from_template(klav_core::model::item::ItemKind::OAuth, "Boat")
+                .expect("template");
+        item.field_mut("client_secret")
+            .expect("field")
+            .set_value("secret")
+            .expect("value");
+        assert!(matches!(
+            credential_of(&item, "client_id"),
+            Err(Refused::Credential)
+        ));
     }
 }

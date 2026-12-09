@@ -451,6 +451,13 @@ async fn check_tunnels_switch(
 ///   without one fits. Only this route refuses it: `PathPrefix` and every
 ///   signed format still accept `"`, so nothing already signed changes.
 pub(crate) fn check_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
+    // Layer 1 carries `oauth_refresh` as wire format only (ADR 0059 §7).
+    // This shared claims gate covers every claim-bearing agent route
+    // (`access`, writes, ask-first probes and rotations), so none can
+    // accept the flag and silently ignore its security meaning.
+    if claims.oauth_refresh {
+        return Err(ApiError::oauth_profiles_off());
+    }
     check_http_claims(permission, claims)?;
     check_mcp_claims(permission, claims, None, None)?;
     if let Some(domain) = &claims.domain
@@ -2000,11 +2007,9 @@ async fn passkey_access(
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
-    // Layer 1 carries the OAuth/caller wire fields only (ADR 0059 §8):
-    // accepting them here would silently ignore their security meaning.
-    if req.claims.oauth_refresh {
-        return Err(ApiError::oauth_profiles_off());
-    }
+    // Layer 1 carries the caller wire field only (ADR 0059 §7): accepting
+    // it here would silently ignore its security meaning. `oauth_refresh`
+    // is refused by the shared claims gate (`check_claims`).
     if req.caller.is_some() {
         return Err(ApiError::proxy_callers_off());
     }

@@ -17,7 +17,7 @@ use klav_core::generator::{
     self, GeneratorKind, GeneratorOptions, RulesFallback, RulesSource, SiteHints, Strength,
 };
 use klav_core::ids::{ApprovalId, ItemId, ProjectId, TaskId};
-use klav_core::model::item::{FieldKind, ItemKind, template};
+use klav_core::model::item::{FieldKind, FieldValue, Item, ItemKind, template};
 use klav_core::model::seal_item;
 use klav_core::policy::{Effect, Permission};
 use klav_proto::Blob;
@@ -59,6 +59,42 @@ struct AskFirst<'a> {
     reason: String,
     tags: Vec<String>,
     task: Option<TaskId>,
+}
+
+/// The fixed OAuth fields whose value an agent's patch must not alter
+/// (ADR 0059 §1 guard 3). `token_url`, `grant_type`,
+/// `token_auth_method` and `oauth_epoch` are signed into the OAuth profile;
+/// only the person's reconnect flow may change them.
+const OAUTH_AGENT_IMMUTABLE_FIELDS: [&str; 4] = [
+    "token_url",
+    "grant_type",
+    "token_auth_method",
+    "oauth_epoch",
+];
+
+fn oauth_text<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
+    match item.field(name).map(|f| f.value()) {
+        Some(FieldValue::Plain(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// Applies an agent's patch without letting it edit the security-critical
+/// fields of an OAuth item. The patch itself is the generic item merge; this
+/// wrapper compares the fixed fields before anything is sealed or sent.
+fn patch_agent_item(current: &mut Item, patch: &ItemPatch) -> ClientResult<()> {
+    let before = current.clone();
+    patch_item(current, patch)?;
+    if current.kind() == ItemKind::OAuth {
+        for name in OAUTH_AGENT_IMMUTABLE_FIELDS {
+            if oauth_text(&before, name) != oauth_text(current, name) {
+                return Err(ClientError::Denied(format!(
+                    "an agent cannot add, remove or change the OAuth field {name:?}: reconnect the provider as the person"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Session {
@@ -406,7 +442,7 @@ impl Session {
         let mut current = self
             .access_waiting(item, Permission::Update, reason, None, wait)
             .await?;
-        patch_item(&mut current, patch)?;
+        patch_agent_item(&mut current, patch)?;
         let entry = self
             .items
             .get(&item)
@@ -801,5 +837,77 @@ mod tests {
         };
         let (_, info) = generated_field(&login(&[]), &site).unwrap();
         assert_eq!(info.site.as_deref(), Some("bank.example.com"));
+    }
+
+    fn oauth_item() -> Item {
+        let mut item = Item::from_template(ItemKind::OAuth, "Boat").expect("template");
+        for (name, value) in [
+            ("provider", "boat"),
+            ("grant_type", "refresh_token"),
+            ("token_url", "https://boat.dev/oauth/token"),
+            ("client_id", "client"),
+            ("client_secret", "secret"),
+            ("refresh_token", "refresh"),
+            ("oauth_epoch", "0123456789abcdef0123456789abcdef"),
+            ("token_auth_method", "client_secret_post"),
+        ] {
+            item.field_mut(name)
+                .expect("field")
+                .set_value(value)
+                .expect("value");
+        }
+        item
+    }
+
+    fn input(name: &str, value: &str) -> FieldInput {
+        FieldInput {
+            name: name.into(),
+            value: SecretText::new(value),
+            kind: None,
+            secret: false,
+        }
+    }
+
+    /// ADR 0059 §1 guard 3: an agent's update never adds, removes or
+    /// changes the OAuth security-critical fields, while ordinary metadata
+    /// edits still go through.
+    #[test]
+    fn oauth_security_fields_are_immutable_to_agent_patches() {
+        for name in OAUTH_AGENT_IMMUTABLE_FIELDS {
+            let mut item = oauth_item();
+            let patch = ItemPatch {
+                set: vec![input(name, "changed")],
+                ..ItemPatch::default()
+            };
+            assert!(
+                patch_agent_item(&mut item, &patch).is_err(),
+                "changing {name}"
+            );
+
+            let mut item = oauth_item();
+            let patch = ItemPatch {
+                remove: vec![name.into()],
+                ..ItemPatch::default()
+            };
+            assert!(
+                patch_agent_item(&mut item, &patch).is_err(),
+                "removing {name}"
+            );
+        }
+
+        let mut item = oauth_item();
+        let patch = ItemPatch {
+            title: Some("Boat production".into()),
+            add_tags: vec!["prod".into()],
+            notes: Some(SecretText::new("owned by the platform team")),
+            ..ItemPatch::default()
+        };
+        patch_agent_item(&mut item, &patch).expect("metadata edit");
+        assert_eq!(item.title(), "Boat production");
+        assert!(item.has_tag("prod"));
+        assert_eq!(
+            oauth_text(&item, "token_url"),
+            Some("https://boat.dev/oauth/token")
+        );
     }
 }

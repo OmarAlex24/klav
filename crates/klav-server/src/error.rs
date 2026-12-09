@@ -133,7 +133,7 @@ impl ApiError {
         )
     }
 
-    /// `400 oauth_profiles_off` (ADR 0059 §8): OAuth profiles, refresh
+    /// `400 oauth_profiles_off` (ADR 0059 §7): OAuth profiles, refresh
     /// claims or OAuth state writes are not implemented in Layer 1.
     pub(crate) fn oauth_profiles_off() -> Self {
         Self::Coded(
@@ -143,7 +143,7 @@ impl ApiError {
         )
     }
 
-    /// `400 proxy_callers_off` (ADR 0059 §8): orchestrator callers are not
+    /// `400 proxy_callers_off` (ADR 0059 §7): orchestrator callers are not
     /// implemented in Layer 1.
     pub(crate) fn proxy_callers_off() -> Self {
         Self::Coded(

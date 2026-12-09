@@ -121,6 +121,11 @@ fn https_parts(rest: &str) -> Option<(String, u16, String)> {
             if host.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
+            // One canonical endpoint text: the default port is omitted, and
+            // no port carries leading zeros (`:0443` is not `:443`).
+            if port == "443" || (port.len() > 1 && port.starts_with('0')) {
+                return None;
+            }
             let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
             (host, port)
         }
@@ -267,10 +272,10 @@ pub fn validate_oauth_details(item: &Item) -> Result<(), ModelError> {
         }
     }
     let client_id = required_text(item, "client_id")?;
-    if hidden_or_long(client_id, 512) {
+    if hidden_or_long(client_id, 512) || edge_whitespace_or_control(client_id) {
         return Err(invalid(
             "client_id",
-            "at most 512 bytes, without hidden characters",
+            "at most 512 bytes, without hidden or control characters or whitespace around it",
         ));
     }
     let method = required_text(item, "token_auth_method").and_then(|text| {
@@ -292,8 +297,16 @@ pub fn validate_oauth_details(item: &Item) -> Result<(), ModelError> {
                 "required by this token auth method",
             ));
         }
-        (true, Some(secret)) if secret.trim().is_empty() => {
-            return Err(invalid("client_secret", "must not be whitespace-only"));
+        (true, Some(secret)) => {
+            if secret.trim().is_empty() {
+                return Err(invalid("client_secret", "must not be whitespace-only"));
+            }
+            if edge_whitespace_or_control(secret) {
+                return Err(invalid(
+                    "client_secret",
+                    "no leading or trailing whitespace and no control characters",
+                ));
+            }
         }
         (false, Some(_)) => {
             return Err(invalid(
@@ -350,6 +363,21 @@ pub fn validate_oauth_details(item: &Item) -> Result<(), ModelError> {
             "scopes",
             "at most 1024 bytes, without hidden characters",
         ));
+    }
+    // An OAuth grant never becomes a static password or a TOTP seed: those
+    // stray fields would make the item look usable outside its OAuth flow.
+    for stray in ["password", "totp"] {
+        if item.field(stray).is_some() {
+            return Err(invalid(stray, "not allowed on an OAuth item"));
+        }
+    }
+    for field in item.fields() {
+        if matches!(field.kind(), FieldKind::Password | FieldKind::Totp) {
+            return Err(invalid(
+                field.name(),
+                "password and TOTP fields are not allowed on an OAuth item",
+            ));
+        }
     }
     Ok(())
 }
@@ -425,6 +453,9 @@ mod tests {
             "https://[::1]/token",
             "https://boat.dev:99999/token",
             "https://boat.dev:0/token",
+            "https://boat.dev:443/token",
+            "https://boat.dev:00000443/token",
+            "https://boat.dev:08443/token",
             "https://boat.dev/a/../token",
             "https://boat.dev/a//token",
             "https://boat.dev/..",
@@ -476,6 +507,12 @@ mod tests {
             ("refresh_token", "re\nfresh"),
             ("refresh_token", "   "),
             ("client_secret", "   "),
+            ("client_secret", " secret"),
+            ("client_secret", "secret\u{a0}"),
+            ("client_secret", "sec\nret"),
+            ("client_id", " client"),
+            ("client_id", "client\u{a0}"),
+            ("client_id", "cli\nent"),
             ("oauth_epoch", "ZZ3456789abcdef0123456789abcdef"),
             ("oauth_epoch", ""),
             ("token_url", "https://user:pw@boat.dev/token"),
@@ -503,5 +540,17 @@ mod tests {
             .set_value(" ")
             .expect("value");
         assert!(validate_oauth_details(&item).is_err());
+
+        for (name, kind, value) in [
+            ("password", FieldKind::Password, "static-password"),
+            ("totp", FieldKind::Totp, "JBSWY3DPEHPK3PXP"),
+            ("other_password", FieldKind::Password, "static-password"),
+            ("other_totp", FieldKind::Totp, "JBSWY3DPEHPK3PXP"),
+        ] {
+            let mut item = oauth_item("refresh_token");
+            item.add_field(crate::model::item::Field::new(name, "", kind, value).expect("field"))
+                .expect("add field");
+            assert!(validate_oauth_details(&item).is_err(), "stray {name}");
+        }
     }
 }

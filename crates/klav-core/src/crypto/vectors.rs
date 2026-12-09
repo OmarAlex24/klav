@@ -5481,7 +5481,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "oauth-proxy",
-            description: "OAuth2 profiles and orchestrator callers (ADR 0059): ItemKind::OAuth serialization as oauth (never o_auth) and empty urls, blob kind 0x17 token state with its exact AAD and single-field AAD rejection, the caller-attach signature tuple, and the RFC 7636 Appendix B PKCE S256 vector",
+            description: "OAuth2 profiles and orchestrator callers (ADR 0059): ItemKind::OAuth serialization as oauth (never o_auth) and empty urls, blob kind 0x17 token state with its exact AAD and single-field AAD rejection, the caller-attach signature tuple, accepted and refused OAuth token_bridge binding forms, and the RFC 7636 Appendix B PKCE S256 vector",
             spec: "§3.2, §13.21",
             inputs: oauth_inputs,
             compute: oauth_compute,
@@ -5548,12 +5548,78 @@ fn oauth_refusal(good: &Value, why: &str, error: &str, f: &dyn Fn(&mut Value)) -
     })
 }
 
+/// The private bridge of the OAuth token-endpoint vectors: deterministic,
+/// valid, and serving the `internal-api` target.
+fn oauth_token_bridge() -> (AgentId, Value) {
+    let keys = IdentityKeyPair::from_secret_bytes(
+        &det::<32>("oauth token bridge x25519"),
+        &det::<32>("oauth token bridge ed25519"),
+    );
+    let agent = AgentId::from_bytes(det::<16>("oauth token bridge agent"));
+    (
+        agent,
+        json!({
+            "agent_id": agent.to_string(),
+            "public_identity": data_encoding::BASE64URL_NOPAD.encode(&keys.public().encode()),
+            "label": "home-lan",
+            "targets": ["internal-api", "qwen4"],
+        }),
+    )
+}
+
+/// The OAuth grant with a private-IdP token endpoint bound to a signed
+/// bridge target. `tls` is the JSON form of `BridgeTls`.
+fn oauth_bridge_token_payload(tls: Value) -> Value {
+    let mut payload = oauth_grant_payload();
+    let (bridge, bridge_json) = oauth_token_bridge();
+    payload["bridges"] = json!([bridge_json]);
+    let oauth = &mut payload["profiles"][0]["oauth"];
+    oauth["token_url"] = json!("bridge://lan/internal-api/token");
+    oauth["token_bridge"] = json!({
+        "bridge_agent_id": bridge.to_string(),
+        "target": "internal-api",
+        "tls": tls,
+    });
+    payload
+}
+
+fn oauth_verify_full_tls() -> Value {
+    serde_json::to_value(crate::bridge::BridgeTls::VerifyFull {
+        sni: "idp.internal.lan".into(),
+    })
+    .expect("serializes")
+}
+
+fn oauth_pinned_tls() -> Value {
+    serde_json::to_value(crate::bridge::BridgeTls::PinnedSpki {
+        sni: "idp.internal.lan".into(),
+        spki_sha256: [7; 32],
+    })
+    .expect("serializes")
+}
+
+/// Accepted private-IdP forms of the OAuth grant (`verify-full` and
+/// `pinned-spki`), for `klav-proto`'s format tests.
+fn oauth_payload_accepted() -> Value {
+    Value::Array(
+        [oauth_verify_full_tls(), oauth_pinned_tls()]
+            .into_iter()
+            .map(|tls| {
+                json!({
+                    "grant_payload": serde_json::to_string(&oauth_bridge_token_payload(tls))
+                        .expect("serializes"),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// Payloads `klav-proto` refuses (`check_format`), each one change away
 /// from [`oauth_grant_payload`].
 fn oauth_payload_refusals() -> Value {
     let good = oauth_grant_payload();
     let edit = |why: &str, error: &str, f: &dyn Fn(&mut Value)| oauth_refusal(&good, why, error, f);
-    Value::Array(vec![
+    let mut refusals = vec![
         edit("v8 fields at v7", "must be version 8", &|p| {
             p["v"] = json!(7);
         }),
@@ -5658,7 +5724,46 @@ fn oauth_payload_refusals() -> Value {
                 }]);
             },
         ),
-    ])
+    ];
+    let good = oauth_bridge_token_payload(oauth_verify_full_tls());
+    let edit_bridge =
+        |why: &str, error: &str, f: &dyn Fn(&mut Value)| oauth_refusal(&good, why, error, f);
+    refusals.extend(vec![
+        edit_bridge(
+            "bridge token endpoint without token_bridge",
+            "requires token_bridge",
+            &|p| {
+                p["profiles"][0]["oauth"]
+                    .as_object_mut()
+                    .expect("oauth")
+                    .remove("token_bridge");
+            },
+        ),
+        edit_bridge(
+            "bridge token endpoint with token_bridge TLS none",
+            "never none",
+            &|p| {
+                p["profiles"][0]["oauth"]["token_bridge"]["tls"] = json!("none");
+            },
+        ),
+        edit_bridge(
+            "bridge token endpoint with an unknown token_bridge bridge",
+            "not a target of the grant's bridges",
+            &|p| {
+                p["profiles"][0]["oauth"]["token_bridge"]["bridge_agent_id"] =
+                    json!(AgentId::from_bytes(det::<16>("unknown oauth token bridge")).to_string());
+            },
+        ),
+        edit_bridge(
+            "https token endpoint with token_bridge",
+            "never carries token_bridge",
+            &|p| {
+                p["profiles"][0]["oauth"]["token_url"] =
+                    json!("https://backboard.railway.app/oauth/token");
+            },
+        ),
+    ]);
+    Value::Array(refusals)
 }
 
 fn oauth_inputs() -> Vec<Value> {
@@ -5701,6 +5806,7 @@ fn oauth_inputs() -> Vec<Value> {
                 "account_x25519_seed": base["account_x25519_seed"].clone(),
                 "account_ed25519_seed": base["account_ed25519_seed"].clone(),
                 "grant_payload": serde_json::to_string(&oauth_grant_payload()).expect("serializes"),
+                "accepted_payloads": oauth_payload_accepted(),
                 "refused_payloads": oauth_payload_refusals(),
             })
         },
@@ -5886,6 +5992,13 @@ fn oauth_check(case: &Value) {
                 &sign::Signature::from_bytes(array(case, "grant_signature")),
             )
             .expect("grant");
+            assert_eq!(
+                case["accepted_payloads"]
+                    .as_array()
+                    .expect("accepted payloads")
+                    .len(),
+                2
+            );
             assert!(
                 !case["refused_payloads"]
                     .as_array()

@@ -1278,6 +1278,7 @@ mod tests {
                 token_url: "https://boat.dev/oauth/token".into(),
                 token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
                 rotating_refresh: true,
+                token_bridge: None,
                 extra_params: Default::default(),
                 min_ttl_secs: 60,
                 max_ttl_secs: 3600,
