@@ -278,7 +278,7 @@ async fn add(ctx: &mut Ctx, args: DeviceAddArgs) -> CliResult<()> {
     let show = args.show;
     let code = args.code.clone();
     if !show && code.is_none() {
-        return Err(usage("give the new device's `KD1-…` code, or use `--show`"));
+        return Err(usage("give the new device's `KD2-…` code, or use `--show`"));
     }
     let (backend, input, home) = ctx.parts().await?;
     match (backend, show, code) {

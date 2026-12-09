@@ -2516,7 +2516,7 @@ struct SampleAccounts: AccountMaker {
     /// direction, as in `klav-client`.
     func submitDeviceLink(code: String, deviceName: String) throws -> any DeviceLinkLoginProtocol {
         let normalized = SampleDeviceLinks.normalized(code)
-        guard normalized.hasPrefix("KD1"), normalized.count > 20 else {
+        guard SampleDeviceLinks.isCode(normalized) else {
             throw KlavError.Invalid(message: "malformed data: device link offer is not base32")
         }
         if [SampleDeviceLinks.modeA, SampleDeviceLinks.otherNetwork, SampleDeviceLinks.stale]
@@ -3477,7 +3477,7 @@ extension SampleEngine {
     func inspectDeviceLink(qrText: String) throws -> DeviceLinkPreviewInfo {
         try locked {
             let code = SampleDeviceLinks.normalized(qrText)
-            guard code.hasPrefix("KD1"), code.count > 20 else {
+            guard SampleDeviceLinks.isCode(code) else {
                 throw KlavError.Invalid(message: "malformed data: device link offer is not base32")
             }
             if code == SampleDeviceLinks.normalized(SampleDeviceLinks.slot) {
@@ -3538,18 +3538,18 @@ extension SampleEngine {
     }
 }
 
-/// The sample's codes, words and devices (ADR 0029). Made-up `KD1-…` text
-/// in the real shape: nothing here opens anything.
+/// The sample's codes, words and devices (ADR 0029). Made-up `KD2-…` text
+/// in the real shape (ADR 0057 §4.1): nothing here opens anything.
 enum SampleDeviceLinks {
     static let thisMac = "Ana’s MacBook Air"
     /// A new device's code (mode A), waiting on the same network.
-    static let modeA = "KD1-AEEEDDATLCM5RG2JC2BO2WDENICPSCA23BY2MOONLEK7672U5KNYU26WXIZXF6RLHBX4Q2FMZKXZBBRSROWGYTCHQPADRUI"
+    static let modeA = "KD2-AIEEDDATLCM5RG2JC2BO2WDENICPSCA23BY2MOONLEK7672U5KNYU26WXIZXF6RLHBX4Q2FMZKXZBBRSROWGYTCHQPADRUI"
     /// One on another network.
-    static let otherNetwork = "KD1-AEEEC2PVZF4IIJGAJ3AUZFVVUV4GLUU63HDOKGN36DRV5WZDIMTLAV6NCGGWKKLKUCTW252I56PKQJ2SX3P5RMXZ66RLXOY"
+    static let otherNetwork = "KD2-AIEEC2PVZF4IIJGAJ3AUZFVVUV4GLUU63HDOKGN36DRV5WZDIMTLAV6NCGGWKKLKUCTW252I56PKQJ2SX3P5RMXZ66RLXOY"
     /// One nobody waits on: old, or photographed.
-    static let stale = "KD1-AEEED55MGSVUOA7YYECWN3DK5GGCE3ZGJLVAF5O73YGLSCWCUVHB4APQUCCOCDXSBGB4GARGFS3XEXR3CAD3WMKBP4CSAMI"
+    static let stale = "KD2-AIEED55MGSVUOA7YYECWN3DK5GGCE3ZGJLVAF5O73YGLSCWCUVHB4APQUCCOCDXSBGB4GARGFS3XEXR3CAD3WMKBP4CSAMI"
     /// The code this Mac shows (mode B).
-    static let slot = "KD1-AEEEEHF5FLMARJOIMDOTSMZUULPOBCB66FKTVYOTYMAJ6HOLWSJEAUB3V5VMR6AO4RJGSS4T4IUUS2FMDVXQ2YDJP7E6KBVIKM"
+    static let slot = "KD2-AIEEEHF5FLMARJOIMDOTSMZUULPOBCB66FKTVYOTYMAJ6HOLWSJEAUB3V5VMR6AO4RJGSS4T4IUUS2FMDVXQ2YDJP7E6KBVIKM"
     static let wordsA = "anchor gravel tundra mosaic pelican sprout"
     static let wordsB = "lantern quarry velvet orbit thimble cascade"
 
@@ -3558,11 +3558,25 @@ enum SampleDeviceLinks {
         text.uppercased().filter { !$0.isWhitespace && $0 != "-" }
     }
 
-    /// `KD1-` and the rest in groups of four, as the copyable text.
+    /// A `KD2-` code, or an older Klav's `KD1-`, as `klav-core` reads both.
+    static func isCode(_ normalized: String) -> Bool {
+        (normalized.hasPrefix("KD2") || normalized.hasPrefix("KD1")) && normalized.count > 20
+    }
+
+    /// The code's prefix (`KD2-`, or `KD1-`) and the rest unbroken, as in
+    /// the QR code.
+    static func qrText(_ code: String) -> String {
+        let code = normalized(code)
+        return String(code.prefix(3)) + "-" + String(code.dropFirst(3))
+    }
+
+    /// The code's prefix and the rest in groups of four, as the copyable
+    /// text.
     static func grouped(_ qrText: String) -> String {
-        let body = Array(normalized(qrText).dropFirst(3))
+        let code = normalized(qrText)
+        let body = Array(code.dropFirst(3))
         let groups = stride(from: 0, to: body.count, by: 4).map { String(body[$0..<min($0 + 4, body.count)]) }
-        return "KD1-" + groups.joined(separator: "-")
+        return String(code.prefix(3)) + "-" + groups.joined(separator: "-")
     }
 
     static func devices(now: Int64) -> [DeviceInfo] {
@@ -3616,7 +3630,7 @@ final class SampleDeviceLink: DeviceLinkLoginProtocol, @unchecked Sendable {
         return value
     }
 
-    func qrText() throws -> String { try whileWaiting("KD1-" + SampleDeviceLinks.normalized(code).dropFirst(3)) }
+    func qrText() throws -> String { try whileWaiting(SampleDeviceLinks.qrText(code)) }
     func text() throws -> String { try whileWaiting(SampleDeviceLinks.grouped(code)) }
     func words() throws -> String { try whileWaiting(read ? SampleDeviceLinks.wordsB : SampleDeviceLinks.wordsA) }
     func linkId() throws -> String { try whileWaiting("sample") }

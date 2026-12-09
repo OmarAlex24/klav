@@ -14903,13 +14903,13 @@
         }
       }
     },
-    "Paste the KD1-… code the new device shows. In a terminal, klav login --qr prints it.": {
+    "Paste the KD2-… code the new device shows. In a terminal, klav login --qr prints it.": {
       "extractionState": "manual",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pega el código KD1-… que muestra el dispositivo nuevo. En una terminal, klav login --qr lo imprime."
+            "value": "Pega el código KD2-… que muestra el dispositivo nuevo. En una terminal, klav login --qr lo imprime."
           }
         }
       }
@@ -19343,12 +19343,12 @@
         }
       }
     },
-    "That isn’t a Klav device code. It starts with KD1-.": {
+    "That isn’t a Klav device code. It starts with KD2- or KD1-.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eso no es un código de dispositivo de Klav. Empieza por KD1-."
+            "value": "Eso no es un código de dispositivo de Klav. Empieza por KD2- o KD1-."
           }
         }
       }
@@ -23949,6 +23949,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu token de GitHub como bearer, a cualquier ruta de api.github.com. GET, POST y PATCH pasan, y cada DELETE te pregunta antes. Usa un token de acceso personal de granularidad fina limitado a los repositorios que quieras."
+          }
+        }
+      }
+    },
+    "Your Klav server is older than this version of Klav’s device codes. Update the server, then add the device again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu servidor de Klav es anterior a los códigos de dispositivo de esta versión de Klav. Actualiza el servidor y vuelve a añadir el dispositivo."
           }
         }
       }

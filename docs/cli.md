@@ -125,9 +125,9 @@ klav signup --email ana@example.com --emergency-kit ~/Desktop/klav-kit.txt
 klav login  --email ana@example.com \
   --emergency-kit ~/Desktop/klav-kit.txt      # en otro dispositivo
 klav login --qr                                # nuevo dispositivo: muestra un QR (modo A)
-klav login --code KD1-…                        # nuevo dispositivo: pega el código del que ya entra (modo B)
+klav login --code KD2-…                        # nuevo dispositivo: pega el código del que ya entra (modo B)
 klav device ls                                 # dispositivos de la cuenta y su procedencia
-klav device add KD1-…                          # aprobar el código de un dispositivo nuevo (modo A)
+klav device add KD2-…                          # aprobar el código de un dispositivo nuevo (modo A)
 klav device add --show                         # mostrar un código para el dispositivo nuevo (modo B)
 klav signup --server https://klav.example.com --email ana@example.com …  # servidor propio
 klav signup --email ana@example.com --invite KLAV-XXXXX-…   # servidor por invitación (mejor sin --invite: lo pregunta)
@@ -172,11 +172,15 @@ klav logout [--yes] [--discard-unsent]       # cerrar sesión y borrar la copia 
   eco.
 - **Añadir un dispositivo con un QR** ([ADR 0029](decisiones/0029-anadir-dispositivo-con-qr.md)):
   - `klav login --qr` es el dispositivo nuevo en modo A: dibuja el QR en la
-    terminal, imprime el texto `KD1-…` y las seis palabras, y espera. En el
+    terminal, imprime el texto `KD2-…` y las seis palabras, y espera. En el
     dispositivo que ya entra, escanea el QR o pega el texto con
-    `klav device add KD1-…`.
+    `klav device add KD2-…`.
   - `klav device add --show` es el dispositivo que ya entra en modo B: muestra
-    el QR y el texto. En el nuevo, `klav login --code KD1-…` pega ese texto.
+    el QR y el texto. En el nuevo, `klav login --code KD2-…` pega ese texto.
+  - Los códigos `KD2-` son los del ADR 0057 (capa 09): el paquete va con HPKE
+    híbrido X-Wing. `klav device add` y `klav login --code` aceptan también
+    el `KD1-…` de un Klav anterior y siguen en v1 con él; un Klav anterior
+    ante un `KD2-` pide actualizarlo.
   - En los dos sentidos compara las **seis palabras** en ambas pantallas y
     escribe `They match` solo si coinciden. Aprobar pide Touch ID cuando
     `klavd` lo tiene configurado, o la contraseña maestra. El aviso de red

@@ -43,8 +43,8 @@ final class DeviceLinkTests: XCTestCase {
         let core = try KlavCore(homeDir: home.path)
         let link = try core.startDeviceLinkLogin(server: "https://klav.example.com")
         let qr = try link.qrText()
-        XCTAssertTrue(qr.hasPrefix("KD1-"))
-        XCTAssertEqual(qr.count, 99, "ADR 0029 §6: 59 bytes are 95 BASE32 characters, 99 with the prefix")
+        XCTAssertTrue(qr.hasPrefix("KD2-"), "ADR 0057 §4.1: an updated new device shows KD2-")
+        XCTAssertEqual(qr.count, 99, "ADR 0029 §6, ADR 0057 §4.1: 59 bytes are 95 BASE32 characters, 99 with the prefix")
         let text = try link.text()
         XCTAssertEqual(text.replacingOccurrences(of: "-", with: ""), qr.replacingOccurrences(of: "-", with: ""))
         let groups = String(text.dropFirst(4)).components(separatedBy: "-")
@@ -68,7 +68,7 @@ final class DeviceLinkTests: XCTestCase {
         }
         XCTAssertThrowsError(try core.submitDeviceLinkCode(qrText: "KD1-NOT-A-CODE", deviceName: "iPhone")) { error in
             XCTAssertEqual(DeviceLinkWords.problem(error, describe: describe),
-                           "That isn’t a Klav device code. It starts with KD1-.")
+                           "That isn’t a Klav device code. It starts with KD2- or KD1-.")
         }
         other.cancel()
     }

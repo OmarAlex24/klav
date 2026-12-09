@@ -261,7 +261,7 @@ final class DeviceLinkTests: XCTestCase {
         XCTAssertEqual(flow.problem,
                        "This code is shown by a device that’s already signed in. Scan or paste it on the new device instead.")
         await flow.inspect("https://example.com/not-a-code", pasted: true)
-        XCTAssertEqual(flow.problem, "That isn’t a Klav device code. It starts with KD1-.")
+        XCTAssertEqual(flow.problem, "That isn’t a Klav device code. It starts with KD2- or KD1-.")
     }
 
     // MARK: Signing in with another device (the new device)
@@ -277,7 +277,7 @@ final class DeviceLinkTests: XCTestCase {
         guard case .waiting(let code) = flow.step else { return XCTFail("\(flow.step)") }
         XCTAssertFalse(code.read)
         XCTAssertEqual(code.words, SampleDeviceLinks.wordsA)
-        XCTAssertTrue(code.qrText.hasPrefix("KD1-"))
+        XCTAssertTrue(code.qrText.hasPrefix("KD2-"), "ADR 0057 §4.1: the sample shows KD2- too")
         XCTAssertEqual(code.text, SampleDeviceLinks.grouped(SampleDeviceLinks.modeA))
         try await settle { if case .received = flow.step { return true } else { return false } }
         guard case .received(let info) = flow.step else { return XCTFail() }

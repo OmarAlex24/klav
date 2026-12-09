@@ -274,7 +274,7 @@ pub(crate) async fn finish_login(
     device_kind: DeviceKind,
     device_link: Option<(
         &klav_core::crypto::device::DeviceLinkPayload,
-        &[u8; klav_core::crypto::device::EPHEMERAL_PUBLIC_KEY_LEN],
+        &klav_core::crypto::v2::DeviceLinkPublicKey,
     )>,
 ) -> ClientResult<Unlocked> {
     let (kek, input) = keys.into_parts();
@@ -335,8 +335,19 @@ pub(crate) async fn finish_login(
         &public,
         keyset.sealed_identity.as_bytes(),
     )?;
+    // The package's signature, v1 or v2 by N's key (ADR 0057 §4.1).
     if let Some((payload, pk_n)) = device_link
-        && klav_core::crypto::device::verify_device_link_payload(payload, &public, pk_n).is_err()
+        && klav_core::crypto::v2::verify_device_link_any(
+            &public,
+            payload.account_id(),
+            payload.link_id(),
+            pk_n,
+            payload.approved_by().device_id(),
+            payload.server(),
+            payload.issued_at_ms(),
+            &payload.signature(),
+        )
+        .is_err()
     {
         // The package was not made by this account (ADR 0029 §5.3). The
         // login already registered the device server-side, so deregister it

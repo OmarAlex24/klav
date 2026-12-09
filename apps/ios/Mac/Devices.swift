@@ -2,7 +2,7 @@ import SwiftUI
 
 // The account's devices in Settings › Account, and «Add a device…» (ADR
 // 0029 §1, §9): the Mac shows a code for a new iPhone to scan (mode B),
-// or takes the `KD1-…` text a new device shows (mode A), say `klav login
+// or takes the `KD2-…` text a new device shows (mode A), say `klav login
 // --qr` over SSH. It approves with Touch ID through `klavd`, or the master
 // password where Touch ID can't.
 
@@ -130,8 +130,8 @@ struct AddDeviceSheet: View {
         switch flow.step {
         case .start where tab == .paste:
             VStack(alignment: .leading, spacing: 12) {
-                intro("Paste the KD1-… code the new device shows. In a terminal, klav login --qr prints it.")
-                TextField("", text: $pasted, prompt: placeholder(String("KD1-XXXX-XXXX-…"), font: .mono(13)), axis: .vertical)
+                intro("Paste the KD2-… code the new device shows. In a terminal, klav login --qr prints it.")
+                TextField("", text: $pasted, prompt: placeholder(String("KD2-XXXX-XXXX-…"), font: .mono(13)), axis: .vertical)
                     .lineLimit(3...5)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()

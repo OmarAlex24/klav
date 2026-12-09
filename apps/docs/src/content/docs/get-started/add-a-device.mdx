@@ -21,7 +21,7 @@ With a device that is already signed in, such as your iPhone:
 
 <Steps>
 
-1. In "Set up this Mac", go to the Account step and choose "Sign in with another device". The Mac shows a QR code, its `KD1-…` text and six words. For your own server, choose "Use my own server" first and type its address.
+1. In "Set up this Mac", go to the Account step and choose "Sign in with another device". The Mac shows a QR code, its `KD2-…` text and six words. For your own server, choose "Use my own server" first and type its address.
 2. On the iPhone, open Klav, then Settings, and choose "Add a device". Scan the Mac's code, check that the six words match, and choose "They match: approve". The iPhone asks for Face ID or your master password.
 3. On the Mac, check that the email and the server are yours ("Not me" if they aren't), type your master password and choose "Sign in".
 
@@ -48,7 +48,7 @@ With a device that is already signed in:
 <Steps>
 
 1. Open Klav and choose "Sign in with another device". The iPhone shows a QR code and six words. For your own server, choose "Use my own server" first.
-2. On the other device, choose "Add a device" and scan the code: Settings in the iPhone app, Settings › Account › "Add a device…" › "Paste a code" on the Mac (with the iPhone's `KD1-…` text), or `klav device add KD1-…` in the CLI. Check that the six words match and approve.
+2. On the other device, choose "Add a device" and scan the code: Settings in the iPhone app, Settings › Account › "Add a device…" › "Paste a code" on the Mac (with the iPhone's `KD2-…` text), or `klav device add KD2-…` in the CLI. Check that the six words match and approve.
 3. If the other device is a Mac, it can show the code instead: there, choose "Add a device…" › "Show a code", and on the iPhone choose "Scan a code".
 4. On the iPhone, check the email and the server, type your master password and choose "Sign in".
 
@@ -112,8 +112,8 @@ The QR code avoids typing the Secret Key; it never skips the master password. Th
 klav login --qr
 
 # on a device already signed in, paste the printed
-# KD1-… text
-klav device add KD1-…
+# KD2-… text
+klav device add KD2-…
 ```
 
 **The signed-in device shows the code** (mode B), useful when that device has no camera:
@@ -122,11 +122,15 @@ klav device add KD1-…
 # on the device already signed in
 klav device add --show
 
-# on the new device, with the printed KD1-… text
-klav login --code KD1-…
+# on the new device, with the printed KD2-… text
+klav login --code KD2-…
 ```
 
 After the package arrives, the new device shows the account email and server it received. Check that they are yours before typing the master password. Klav then signs in with the link and verifies the account signature of the package; if that signature does not verify, the new device signs out and deregisters itself.
+
+Codes start with `KD2-`: their package uses post-quantum hybrid encryption (X-Wing). A device on an older Klav shows `KD1-` codes, which an updated Klav still approves and reads. An older Klav can't read a `KD2-` code. Releases up to 0.16.0 answer `"malformed data: device link offer must start with KD1"` in the CLI and `"That isn't a Klav device code. It starts with KD1-."` in the apps, whether scanned or pasted; later pre-`KD2-` builds ask you to update Klav when pasted or run in the CLI, while an older iPhone camera still shows `"That isn't a Klav device code. It starts with KD1-."`. The code is fine either way: update Klav on the device that is already signed in, then scan again.
+
+If you run your own server, update it before your devices: a Klav server from before `KD2-` codes can't relay them, and the new device asks you to update the server. Klav never falls back to a `KD1-` code on its own, since that code's package only has classical encryption.
 
 `klav device ls` lists your devices, and so do Settings › Devices on the iPhone and Settings › Account on the Mac. A device added this way is marked "added with a code from" the device that approved it.
 

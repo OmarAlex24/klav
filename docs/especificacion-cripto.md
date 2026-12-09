@@ -123,6 +123,8 @@ Etiquetas de los formatos v2 (ADR [0057](decisiones/0057-post-quantum-cryptograp
 | `klav/v2/sig/identity` | la identidad v1 firma su identidad v2 (§17.5) |
 | `klav/v2/sig/vault-key` | la cuenta dueña firma su envoltura `0x09` en su generación (§8.3) |
 | `klav/v2/link/pk` | compromiso con `pk_N` en una oferta `KD2-` de modo A (§17.6) |
+| `klav/v2/link/words` | resumen del que salen las 6 palabras de un enlace v2, sobre la oferta `KD2-` y el `pk_N` de 1216 bytes (§17.6) |
+| `klav/v2/sig/device-link` | la cuenta firma la aprobación de un enlace de dispositivo v2, sobre el `pk_N` de 1216 bytes (§17.6) |
 | `klav/v2/proxy/handoff-key` | compromiso con la llave de traspaso X-Wing de un enclave que se une (§17.7) |
 | `klav/v2/share/project-key` | `info` de HPKE de una llave de proyecto compartida en v2 (`0x21`, §17.10) |
 | `klav/v2/share/item-key` | `info` de HPKE de una llave de elemento compartida en v2 (`0x23`, §17.10) |
@@ -685,6 +687,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `hosted-proxy-registration.json` | la marca de la llave de servicio del proxy alojado sobre el registro de un agente, como la comprueba el servidor con su llave pública Ed25519, en dos generaciones, y una marca de otra generación que hay que rechazar (§15.8). Sin feature: corre con `cargo test -p klav-core` |
 | `totp.json` | vectores oficiales de RFC 6238 (TOTP, SHA-1/256/512) y RFC 4226 (HOTP), transcritos de los RFC |
 | `pqc-v2-framing.json` | los formatos v2 del ADR 0057 sin X-Wing (§17), con `format_version: 2`: `UnsupportedVersion` de los lectores v1 ante blobs v2 de cada tipo que cambia (con sus tamaños del ADR), ante una versión futura y ante blobs demasiado cortos; la semilla X-Wing; la identidad pública v2 de 1250 bytes con su huella y sus 6 palabras; la firma cruzada `klav/v2/sig/identity` con sus casos negativos; la oferta `KD2-` de modo A con su compromiso de `pk_N`; y el compromiso de 34 bytes del traspaso de Nitro |
+| `device-link-v2.json` | el enlace de dispositivo en v2 (ADR 0057 §4.1, §17.6), con `format_version: 2` y llaves X-Wing reales: la oferta `KD2-` de modo A con su compromiso y la de modo B, las 6 palabras sobre el `pk_N` de 1216 bytes (`klav/v2/link/words`), la firma `klav/v2/sig/device-link` y el `0x22` sellado con su `info`, su tamaño y la reconstrucción fuera de `hpke`; y lo que hay que rechazar: otro `pk_N` (`DeviceLinkMismatch` en modo A; otras palabras y una firma que no verifica en los dos modos), otro `link_id`, otro servidor, un paquete vencido, las versiones 0, 1 y 3 de la oferta, un lector v1 ante el texto `KD2-` y ante el blob v2, un texto `KD3-` y el blob alterado |
 | `hpke-xwing.json` | la suite HPKE v2 del ADR 0057 con llaves X-Wing reales (§17.9), con `format_version: 2`: la llave X-Wing de una identidad desde su `kem_seed`, su identidad pública v2 de 1250 bytes y la firma cruzada; dos vectores de la suite con el secreto compartido, `key` y `base_nonce` del calendario de RFC 9180; una mitad X25519 no contributiva en `enc`, que el X-Wing que la acepta abre y `XWingRejectNonContrib` rechaza al desencapsular, y llaves de destinatario con la mitad X25519 de orden pequeño, que sellar rechaza; y los sobres v2 `0x21`, `0x23`, `0x22`, `0x25`, `0x28` y `0x29` (§17.10), con su `info`, su tamaño, el encabezado como AAD y las respuestas a un byte cambiado, otro destinatario, otro contexto, otro tipo y otra versión. La prueba rehace cada blob fuera de `hpke` (el secreto de X-Wing, el calendario de RFC 9180 escrito con `hkdf` y ChaCha20-Poly1305 de `chacha20poly1305`), y `scripts/dev/xcheck-hpke-xwing.py` lo comprueba con código independiente (§17.9) |
 
 Para regenerarlos tras un cambio **intencional** de formato: `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features pg-scram vectors` (sin la *feature*, `pg-proxy.json` no se reescribe, porque perdería las salidas del caso SCRAM-SHA-256-PLUS) y, para los dos de §15, `KLAV_REGEN_VECTORS=1 cargo test -p klav-core --features nitro-attestation nitro_vectors`.
@@ -1696,7 +1699,7 @@ firma = Ed25519(tuple("klav/v1/sig/hosted-proxy-registration", account_id(16), a
 
 ## 16. Añadir un dispositivo con un QR (ADR 0029)
 
-Esta sección fija solo la criptografía y los formatos del enlace. Las rutas del servidor, la aprobación con presencia y las interfaces son de sus capas del ADR [0029](decisiones/0029-anadir-dispositivo-con-qr.md). Todo vive en `klav_core::crypto::device`; el paquete nunca se guarda en el dispositivo nuevo después de abrirlo.
+Esta sección fija solo la criptografía y los formatos del enlace. Las rutas del servidor, la aprobación con presencia y las interfaces son de sus capas del ADR [0029](decisiones/0029-anadir-dispositivo-con-qr.md). Todo vive en `klav_core::crypto::device`; el paquete nunca se guarda en el dispositivo nuevo después de abrirlo. Desde la capa 09 del ADR 0057, los dispositivos actualizados muestran ofertas `KD2-` (§17.6) en los dos modos y siguen leyendo las `KD1-` de esta sección, que es lo que muestra un dispositivo anterior.
 
 ### 16.1 La oferta (`kind = 0x08`)
 
@@ -1781,7 +1784,7 @@ Los vectores están en [`docs/vectores/dispositivo.json`](vectores/dispositivo.j
 
 ## 17. Formatos v2 (ADR 0057): tamaños, etiquetas, firma cruzada y compromisos
 
-Estado: **fijado** (capas 03 y 05 del ADR [0057](decisiones/0057-post-quantum-cryptography.md)); desde la capa 07, los agentes publican su identidad v2 y los `0x21` y `0x23` se escriben en v2, y desde la capa 08, los `0x25` y `0x29` cuando todos los dispositivos leen v2 (§17.10). En v2, el KEM de HPKE pasa a ser X-Wing híbrido (ML-KEM-768 + X25519). La capa 03 fijó con vectores los bytes que no dependen de X-Wing; la capa 05 añade la suite HPKE v2 (§17.9), la llave X-Wing de cada identidad y los sobres v2 (§17.10), con vectores cruzados, antes de que ningún cliente escriba un blob v2. Las rutas que escriben v2 llegan con las capas 06 a 10. Todo vive en `klav_core::crypto::v2`, salvo el traspaso del enclave (`nitro::hosted`, con la feature `nitro-attestation`).
+Estado: **fijado** (capas 03 y 05 del ADR [0057](decisiones/0057-post-quantum-cryptography.md)); desde la capa 07, los agentes publican su identidad v2 y los `0x21` y `0x23` se escriben en v2, desde la capa 08, los `0x25` y `0x29` cuando todos los dispositivos leen v2 (§17.10), y desde la capa 09, el enlace de dispositivos (§17.6). En v2, el KEM de HPKE pasa a ser X-Wing híbrido (ML-KEM-768 + X25519). La capa 03 fijó con vectores los bytes que no dependen de X-Wing; la capa 05 añade la suite HPKE v2 (§17.9), la llave X-Wing de cada identidad y los sobres v2 (§17.10), con vectores cruzados, antes de que ningún cliente escriba un blob v2. Las rutas que escriben v2 llegan con las capas 06 a 10. Todo vive en `klav_core::crypto::v2`, salvo el traspaso del enclave (`nitro::hosted`, con la feature `nitro-attestation`).
 
 ### 17.1 Tamaños
 
@@ -1803,6 +1806,7 @@ Todo blob v2 lleva `version = 0x02` como primer byte (§2.4). Con X-Wing, `enc` 
 | `0x28` enclave-handoff | 82 + n | 1170 + n | la semilla de 32 bytes y el estado (§15.6) |
 | `0x29` pg-statement | 50 + n | 1138 + n | el mismo tope de texto plano (§13.17) |
 | `0x08` link-offer, modo A | 59 | 59 | un compromiso en el lugar de `pk_N` (§17.6) |
+| `0x08` link-offer, modo B | 39 + n | 39 + n | los mismos campos que en v1 (§17.6) |
 
 El `0x20` no pasa a v2: la llave de bóveda del dueño pasa a la envoltura simétrica `0x09` (ADR 0057 §2), y los `0x20` que ya existen solo se leen para migrar.
 
@@ -1845,15 +1849,36 @@ firma   = Ed25519(identidad v1, mensaje)                                       (
 - **Publicación de un agente** (capa 07): el agente deriva la suya de su identidad (`IdentityKeyPair::v2`; la llave `kag1_` no cambia) y la publica con su firma cruzada (`subject_id` = `agent_id`) en `PUT /v1/agent/identity-v2` ([api.md](api.md) §8.1), una petición firmada que el servidor acepta también de un agente pendiente: lo hace al registrarse y en cada `GET /v1/agent/me` que diga que el servidor no la tiene. El servidor la comprueba como la de la cuenta, con la identidad v1 guardada del agente, y no la reemplaza nunca (`409`). Klav Cloud Sentinel (el proxy alojado) la publica igual desde el enclave. Publicarla es de un solo sentido para esa llave `kag1_`: los dispositivos actualizados de la persona no le vuelven a sellar llaves en v1 (§17.10), así que devolver el agente a un binario anterior a la capa 07 pide una llave de agente nueva (registrarlo otra vez).
 - Los vectores rechazan otro `subject_id`, la identidad v1 con otra llave X25519 (cambia el mensaje), otra identidad (`KeyMismatch`) y un byte cambiado en `xwing_pk`.
 
-### 17.6 Oferta `KD2-` de modo A
+### 17.6 Enlace de dispositivo v2: ofertas `KD2-`, palabras y firma
 
 ```
 oferta_v2_A = 0x02 ‖ 0x08 ‖ 0x41 ('A') ‖ link_id(16) ‖ commitment(32) ‖ server_hash(8)     (59 bytes)
+oferta_v2_B = 0x02 ‖ 0x08 ‖ 0x42 ('B') ‖ link_id(16) ‖ qr_nonce(16) ‖ lp(server_url)       (39 + n bytes)
 commitment  = SHA-256(tuple("klav/v2/link/pk", pk_N(1216)))
-texto       = "KD2-" ‖ BASE32_NOPAD(oferta_v2_A)
+texto       = "KD2-" ‖ BASE32_NOPAD(oferta_v2)
 ```
 
-`link_id` y `server_hash` son los de §16.1, y el texto se lee con las mismas reglas. El dispositivo nuevo sube su `pk_N` completo cuando reclama o espera el enlace; el que aprueba recalcula `commitment` y, si no coincide en tiempo constante con el del QR que escaneó, rechaza la oferta (`DeviceLinkMismatch`). El lector de `KD1-` da `UnsupportedVersion(2)` ante `KD2-…`, y el de `KD2-` da `UnsupportedVersion(1)` ante `KD1-…`. El modo B v2, las rutas y la subida de `pk_N` autenticada con `fetch_key` son de la capa 09.
+`link_id`, `qr_nonce`, `server_hash` y la URL canónica son los de §16.1, y el texto se lee con las mismas reglas. `pk_N` es una llave X-Wing efímera (`XWingKeyPair::generate`, §17.9). El lector de `KD1-` da `UnsupportedVersion(2)` ante `KD2-…`, y el de `KD2-` da `UnsupportedVersion(1)` ante `KD1-…`. Quien lee las dos (`AnyDeviceLinkOffer`) elige el lector por el dígito del prefijo, antes de leer nada más: `KD1-` es v1, `KD2-` es v2 y otro dígito es la respuesta del lector v1 (`UnsupportedVersion(n)`: «actualiza Klav» con `n > 2`, daño con `n = 0`).
+
+- **Modo A.** El QR no cabe con `pk_N` de 1216 bytes, así que lleva `commitment`. El dispositivo nuevo **N** sube su `pk_N` en `POST /v1/links/claim` ([api.md](api.md) §3.1), en la misma petición que lleva el `fetch_key`: la primera reclamación abre la ranura de modo A con la llave (`offer_pk_n`), así que una ranura de modo A siempre la tiene, y el `fetch_key` autentica la subida. Quien fotografió el QR conoce `link_id`, `commitment` y `server_hash`, no el `fetch_key`, y no puede poner su llave ni cambiarla; la primera llave se queda y otra es `409`. Lo que sí puede, como en v1, es dejar el enlace sin servicio: con una sesión en el mismo servidor y antes de la primera reclamación de N, ocupar el `link_id` con `POST /v1/links` como una ranura de modo B suya. La reclamación de N falla entonces sin subir nada, y E no ve la ranura (`404`) ni sella nada: no se revela ninguna llave, y basta con mostrar un código nuevo (modelo de amenazas, T340). El dispositivo que aprueba **E** lee la llave en el estado de la ranura, recalcula `commitment` y, si no coincide en tiempo constante con el del QR que escaneó, rechaza la oferta (`DeviceLinkMismatch`) sin sellar nada.
+- **Modo B.** El QR no lleva `pk_N`: N lo manda a `POST /v1/links/{id}/offer`, de 1216 bytes ante una oferta `KD2-` (de 32 ante una `KD1-`). Las palabras son la barrera, como en v1. E rechaza una llave de la otra versión que la oferta que mostró, antes de mostrar las palabras: un servidor no puede bajar un enlace `KD2-` a X25519.
+- **Las palabras** salen, con la regla de §16.2, de
+
+  ```
+  words_digest_v2 = SHA-256(tuple("klav/v2/link/words", oferta_v2_binaria, pk_N(1216)))
+  ```
+
+- **El paquete** es el `0x22` v2 de §17.10, con `SHA-256(oferta_v2)` de cualquiera de los dos modos en el `info`. En modo A, quien sella y quien abre comprueban primero el compromiso; en modo B no hay compromiso que comprobar.
+- **La firma de la cuenta** (§16.4 con otra etiqueta y la llave de 1216 bytes) es la que va en el paquete v2, y la que guarda el servidor en el evento `device.linked`:
+
+  ```
+  mensaje = tuple("klav/v2/sig/device-link", account_id(16), link_id(16), pk_N(1216),
+                  approved_by_device_id(16), server, u64_be(issued_at_ms))
+  ```
+
+  N la verifica después de iniciar sesión con su propia `pk_N`; el servidor la verifica al recibir el paquete y otra vez en `login/finish`. La longitud de `pk_N` elige la versión de la firma (32 bytes, `klav/v1/…`; 1216 bytes, `klav/v2/…`), nunca un campo que mande otro.
+- **Etapa A** (ADR 0057 §5). Un dispositivo actualizado muestra `KD2-` en los dos modos, también como dispositivo nuevo, y lee las `KD1-` de un dispositivo anterior: aprueba un `KD1-` de modo A en v1 y responde a un `KD1-` de modo B con una llave X25519 y un paquete v1. Nunca sella v1 a una oferta `KD2-`. Un dispositivo anterior no lee un `KD2-`. Las versiones publicadas hasta la 0.16.0 responden `malformed data: device link offer must start with KD1` en la CLI y «Eso no es un código de dispositivo de Klav. Empieza por KD1-.» en las apps, tanto escaneado como pegado; las compilaciones posteriores a la capa 03 (antes de la capa 09) dicen «actualiza Klav» (`UnsupportedVersion(2)`) al pegarlo o en la CLI, mientras la cámara de la app de iPhone anterior a la capa 09 sigue mostrando «Eso no es un código de dispositivo de Klav. Empieza por KD1-.» porque solo deja pasar códigos que empiezan por `KD1` sin llegar a `klav-core`; desde la capa 09 deja pasar `KD` y cualquier dígito ASCII, para que una versión posterior diga «actualiza Klav». En los dos casos se actualiza Klav en el dispositivo que ya entra, porque mostrar `KD1-` pondría el Secret Key en un paquete clásico que un servidor puede guardar (HNDL). El dispositivo nuevo es casi siempre una instalación reciente. Un servidor anterior a la capa 09 rechaza la llave de 1216 bytes (un campo `pk_n` desconocido en la reclamación de modo A, una longitud distinta de 32 en la oferta de modo B): el dispositivo nuevo pide actualizar el servidor y nunca reintenta en `KD1-`, que pondría el Secret Key bajo X25519 sin que la persona lo elija.
+- Los vectores están en `device-link-v2.json` (§11).
 
 ### 17.7 Compromiso de la llave de traspaso de Nitro
 
@@ -1865,7 +1890,7 @@ El enclave que se une atestigua `commitment` en el campo `public_key` del NSM, q
 
 ### 17.8 Vectores
 
-`pqc-v2-framing.json` (§11), con `format_version: 2`. Fija la respuesta de 21 casos de lectores v1, también la llave local envuelta y el registro de contraseñas; el traspaso del enclave (`0x28`), cuyo lector solo existe con la feature `nitro-attestation`, lo cubre su prueba unitaria (`nitro::hosted`), igual que el rechazo del compromiso de 34 bytes por un enclave v1 (`nitro::tests`). Las llaves X-Wing de esos casos son relleno determinista de la longitud correcta, no llaves reales. La suite HPKE v2, la derivación de la llave X-Wing con llaves reales y los sobres v2 están en `hpke-xwing.json` (§17.9, §17.10), también con `format_version: 2`.
+`pqc-v2-framing.json` (§11), con `format_version: 2`. Fija la respuesta de 21 casos de lectores v1, también la llave local envuelta y el registro de contraseñas; el traspaso del enclave (`0x28`), cuyo lector solo existe con la feature `nitro-attestation`, lo cubre su prueba unitaria (`nitro::hosted`), igual que el rechazo del compromiso de 34 bytes por un enclave v1 (`nitro::tests`). Las llaves X-Wing de esos casos son relleno determinista de la longitud correcta, no llaves reales. La suite HPKE v2, la derivación de la llave X-Wing con llaves reales y los sobres v2 están en `hpke-xwing.json` (§17.9, §17.10), también con `format_version: 2`. El enlace de dispositivo v2 (ofertas, palabras, firma y paquete) está en `device-link-v2.json` (§17.6), también con `format_version: 2`.
 
 ### 17.9 Suite HPKE v2
 
@@ -1895,13 +1920,13 @@ Los mismos sobres que en v1, con la suite de §17.9, el encabezado `0x02 ‖ kin
 |---|---|---:|---|
 | `0x21` | `tuple("klav/v2/share/project-key", account_id, vault_id, project_id, fingerprint_v2_receptor)` | 1170 | `share_project_key_v2`, `open_shared_project_key_v2` |
 | `0x23` | `tuple("klav/v2/share/item-key", account_id, vault_id, project_id, item_id, fingerprint_v2_receptor)` | 1170 | `share_item_key_v2`, `open_shared_item_key_v2` |
-| `0x22` | `tuple("klav/v2/link/payload", link_id, SHA-256(oferta_v2_A), pk_N(1216))` | 1138 + n, máximo 5234 | `seal_device_link_payload_v2`, `open_device_link_payload_v2` |
+| `0x22` | `tuple("klav/v2/link/payload", link_id, SHA-256(oferta_v2), pk_N(1216))`, con la oferta de modo A o B (§17.6) | 1138 + n, máximo 5234 | `seal_device_link_payload_v2`, `open_device_link_payload_v2` |
 | `0x25` | `tuple("klav/v2/agent/secret-request", account_id, agent_id, request_id, fingerprint_v2_cuenta)` | 1138 + n, máximo 9280 | `seal_secret_request_v2`, `open_secret_request_v2` |
 | `0x28` | `tuple("klav/v2/proxy/enclave-handoff", holder_pcr0(48), joiner_pcr0(48), holder_document_nonce, joiner_document_nonce)` | 1170 + n | `nitro::seal_handoff_v2`, `nitro::open_handoff_v2` |
 | `0x29` | `tuple("klav/v2/proxy/pg-statement-seal", account_id, agent_id, item_id, fingerprint_v2_cuenta)` | 1138 + n | `seal_pg_statement_v2`, `open_pg_statement_v2` |
 
 - Los textos en claro y sus topes son los de v1: la llave de 32 bytes (`0x21`, `0x23`), el JSON del paquete con su tope de 4096 bytes (§16.3), la propuesta con su tope de 8142 (§13.14), `seed(32) ‖ estado` (§15.6) y la sentencia con su tope de 64 KiB (§13.17). Los lectores comprueban versión y tipo, luego la longitud y después HPKE; tras abrir aplican las mismas comprobaciones que en v1 (el `link_id`, el servidor y la caducidad del paquete; el análisis estricto de la sentencia).
-- `0x22` solo existe por ahora para la oferta `KD2-` de modo A: quien sella y quien abre comprueban primero que `pk_N` es la llave del compromiso (§17.6, `DeviceLinkMismatch`). El modo B en v2 y la firma de la cuenta sobre un enlace v2 son de la capa 09.
+- `0x22` (capa 09): en modo A, quien sella y quien abre comprueban primero que `pk_N` es la llave del compromiso (§17.6, `DeviceLinkMismatch`); en modo B, las palabras atan `pk_N`. El paquete lleva la firma `klav/v2/sig/device-link` (§17.6). El servidor acepta `0x22` en v1 (de 51 a 4146 bytes) con una `pk_N` de 32 bytes o en v2 (de 1139 a 5234) con una de 1216, y `400` para la otra combinación.
 - `0x28` sella solo después de comprobar el compromiso de 34 bytes que atestiguó el enclave que se une contra la llave que mandó aparte (§17.7): `seal_handoff_v2` recibe los dos y no sella si no coinciden (`KeyMismatch`).
 - Quien abre un `0x21`, `0x23`, `0x25` o `0x29` usa su `IdentityKeyPairV2` (§17.3); quien sella, la `PublicIdentityV2` del receptor cuya firma cruzada verificó (§17.5).
 - **`0x21` y `0x23` en la etapa A** (capa 07; `ShareRecipient` y `SharedKeyOpener` en `klav_core::crypto::v2`):
@@ -1915,7 +1940,7 @@ Los mismos sobres que en v1, con la suite de §17.9, el encabezado `0x02 ‖ kin
   - Si el servidor lista una identidad v2 de la cuenta que no verifica (otra identidad, la mitad X-Wing cambiada, una firma alterada), el agente no sella nada, ni en v2 ni en v1, y lo dice como un problema de seguridad. Un servidor que calla la identidad o miente sobre la versión de los dispositivos solo consigue v1.
   - `klav-proxy` vuelve a leer `formats` en su refresco periódico de `me`, así que sigue a los dispositivos de la cuenta sin reiniciarse.
   - El dispositivo abre cada blob según su encabezado. Una versión mayor que 2 es «actualiza Klav» (en la tarjeta de una solicitud y al completarla, y al abrir la sentencia de una aprobación), no una manipulación; una versión 0 o un texto cifrado alterado sí lo son.
-- Las capas 09 (enlace de dispositivos) y 10 (enclave) conectan los demás sobres. Un lector v1 da `UnsupportedVersion(2)` ante cualquiera de ellos («actualiza Klav», §2.4).
+- La capa 10 (enclave) conecta el último sobre. Un lector v1 da `UnsupportedVersion(2)` ante cualquiera de ellos («actualiza Klav», §2.4).
 - Vectores: `hpke-xwing.json` (§11), con las respuestas de cada sobre a un byte cambiado en `ct_M`, en `ct_X`, en el texto cifrado o en el tag, a otro destinatario, otro contexto, otro tipo, la versión 1 o 3, un blob truncado y el encabezado v1 como AAD.
 
 ## 18. Registro de cambios
@@ -2003,3 +2028,4 @@ Los mismos sobres que en v1, con la suite de §17.9, el encabezado `0x02 ‖ kin
 | 2026-12-08 | **ADR 0057 en código, capa 06** (etapa A, compatibilidad): §5.3: los clientes actualizados escriben el `0x09` de generación `1` junto al `0x20`, que se queda para los dispositivos anteriores; §8.3: la envoltura junto al `0x20` (`owner_wrap`) se verifica igual, y sin ella, una vez fijada su generación, la bóveda es un *rollback*; un `0x20` sin firma junto a ella no se firma nunca; el servidor solo la acepta en la generación `1`; §17.5: la publicación de la identidad v2 de la cuenta y lo que comprueba el servidor. Sin formatos, etiquetas ni vectores nuevos; ninguno cambia. |
 | 2026-12-08 | **ADR 0057 en código, capa 07** (compartir con agentes y Sentinel en v2): §13.4: la `shared_key` de un proyecto y la de un elemento van en v1 (82 bytes) o en v2 (1170 bytes); §17.5: la publicación de la identidad v2 de un agente (`PUT /v1/agent/identity-v2`, `subject_id` = `agent_id`); §17.10: la regla de la etapa A para sellar `0x21` y `0x23` (v2 solo con la firma cruzada verificada con la identidad v1 fijada, v1 sin identidad v2, nada si no verifica), la lectura según el encabezado, ningún paso de v2 a v1 desde un dispositivo actualizado (tampoco si el servidor vuelve a servir un grant anterior en v1) y volver a emitir un grant en v2; §12.2: la `v: 2` de `revocations.bin`, con `signed.sealed_v2`, que se escribe solo mientras algún agente lo tiene, y `signed.version` como piso de los grants que sirve el servidor. Ningún formato firmado, etiqueta ni vector nuevo; el único formato que cambia es el local `revocations.bin`. |
 | 2026-12-08 | **ADR 0057 en código, capa 08** (solicitudes de secreto y sentencias de Postgres en v2): §13.14 y §13.17: el `0x25` y el `0x29` también en v2, con sus límites (9280 bytes; de 1139 a 66 674 bytes); §17.10: la regla de la etapa A para sellar a la cuenta (v2 solo con su identidad v2 verificada con la identidad fijada y todos los dispositivos activos en la versión `2`; v1 si no; nada si la identidad listada no verifica) y la lectura según el encabezado, con «actualiza Klav» para una versión más nueva. Sin formatos, etiquetas ni vectores nuevos; ninguno cambia. |
+| 2026-12-09 | **ADR 0057 en código, capa 09** (enlace de dispositivos en v2): §2.3: etiquetas `klav/v2/link/words` y `klav/v2/sig/device-link`; §16: los dispositivos actualizados muestran `KD2-` y leen `KD1-`; §17.6: la oferta `KD2-` de modo B, las palabras v2, la firma de la cuenta sobre el `pk_N` de 1216 bytes, la subida de `pk_N` en modo A autenticada con el `fetch_key`, la lectura de las dos versiones por el dígito del prefijo y la regla de la etapa A; §17.10: el `0x22` v2 en los dos modos. Vector nuevo `device-link-v2.json`; los demás no cambian. |

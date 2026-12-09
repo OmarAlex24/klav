@@ -2084,8 +2084,9 @@ pub(crate) struct LoginArgs {
     /// Add this device by showing a QR code to a signed-in device (mode A).
     #[arg(long, conflicts_with_all = ["code", "email", "emergency_kit"])]
     pub(crate) qr: bool,
-    /// Add this device with the `KD1-…` code a signed-in device shows (mode B).
-    #[arg(long, value_name = "KD1-CODE", conflicts_with_all = ["qr", "email", "emergency_kit"])]
+    /// Add this device with the `KD2-…` code a signed-in device shows (mode
+    /// B), or an older device's `KD1-…`.
+    #[arg(long, value_name = "KD2-CODE", conflicts_with_all = ["qr", "email", "emergency_kit"])]
     pub(crate) code: Option<String>,
     /// Name of this device (default: the host name).
     #[arg(long)]
@@ -2101,14 +2102,15 @@ pub(crate) enum DeviceCommand {
     /// List the account's devices, including how each one was added.
     #[command(alias = "ls")]
     List(JsonFlag),
-    /// Approve a new device: paste its `KD1-…` code (mode A), or `--show`
+    /// Approve a new device: paste its `KD2-…` code (mode A), or `--show`
     /// to show a code for the new device to scan (mode B).
     Add(DeviceAddArgs),
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct DeviceAddArgs {
-    /// The `KD1-…` code the new device shows (mode A).
+    /// The `KD2-…` code the new device shows (mode A), or an older
+    /// device's `KD1-…`.
     pub(crate) code: Option<String>,
     /// Show a QR/code on this device instead (mode B).
     #[arg(long, conflicts_with = "code")]

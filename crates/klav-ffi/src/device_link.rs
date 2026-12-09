@@ -1,11 +1,14 @@
 //! Device linking with QR codes (ADR 0029), for the iOS engine and, with
-//! the `daemon` feature, the Mac app's `klavd` engine.
+//! the `daemon` feature, the Mac app's `klavd` engine. This build shows
+//! `KD2-` codes (ADR 0057 §4.1) and reads the `KD1-` codes of older
+//! devices; the FFI only carries the codes and the words as text.
 
 use std::sync::{Arc, Mutex};
 
 use klav_client::device_link::{DeviceLinkNew, DeviceLinkReceived, login_with_device_link};
-use klav_core::crypto::device::DeviceLinkOffer;
+use klav_core::crypto::device::DeviceLinkMode;
 use klav_core::crypto::kdf::MasterPassword;
+use klav_core::crypto::v2::AnyDeviceLinkOffer;
 
 use crate::types::{
     DeviceInfo, DeviceLinkOfferStateInfo, DeviceLinkPreviewInfo, DeviceLinkReceivedInfo,
@@ -60,7 +63,7 @@ impl DeviceLinkLogin {
 
 #[uniffi::export]
 impl DeviceLinkLogin {
-    /// Exact QR contents (`KD1-…`).
+    /// Exact QR contents (`KD2-…`, or `KD1-…` after an older device's code).
     pub fn qr_text(&self) -> KlavResult<String> {
         match &*guard(&self.state) {
             Pending::Waiting(p) => Ok(p.qr_text()),
@@ -68,7 +71,7 @@ impl DeviceLinkLogin {
         }
     }
 
-    /// Copyable grouped `KD1-…` text.
+    /// Copyable grouped `KD2-…` text.
     pub fn text(&self) -> KlavResult<String> {
         match &*guard(&self.state) {
             Pending::Waiting(p) => Ok(p.text()),
@@ -127,12 +130,15 @@ impl DeviceLinkLogin {
 
 #[uniffi::export]
 impl KlavCore {
-    /// Starts mode A on a new device: this device shows the returned QR.
+    /// Starts mode A on a new device: this device shows the returned
+    /// `KD2-` QR, with no network yet. Its X-Wing key goes to the server
+    /// with [`DeviceLinkLogin::claim`], authenticated by the fetch key.
     pub fn start_device_link_login(&self, server: String) -> KlavResult<Arc<DeviceLinkLogin>> {
         DeviceLinkLogin::new(DeviceLinkNew::mode_a(&server)?)
     }
 
-    /// Starts mode B on a new device from the signed-in device's `KD1-…`.
+    /// Starts mode B on a new device from the signed-in device's `KD2-…`
+    /// (or an older device's `KD1-…`).
     pub fn submit_device_link_code(
         &self,
         qr_text: String,
@@ -205,7 +211,8 @@ impl KlavCore {
         })
     }
 
-    /// Inspects a mode-A `KD1-…` scanned or pasted on this signed-in device.
+    /// Inspects a mode-A `KD2-…` (or `KD1-…`) scanned or pasted on this
+    /// signed-in device.
     pub fn inspect_device_link(&self, qr_text: String) -> KlavResult<DeviceLinkPreviewInfo> {
         self.with(|u| {
             let p = self.runtime.block_on(u.inspect_device_link(&qr_text))?;
@@ -251,9 +258,9 @@ impl KlavCore {
 
     fn approve_link_inner(&self, qr_text: &str, words: &str) -> KlavResult<()> {
         self.with(|u| {
-            let parsed = DeviceLinkOffer::parse(qr_text)?;
-            match parsed {
-                DeviceLinkOffer::A(_) => {
+            let parsed = AnyDeviceLinkOffer::parse(qr_text)?;
+            match parsed.mode() {
+                DeviceLinkMode::A => {
                     let preview = self.runtime.block_on(u.inspect_device_link(qr_text))?;
                     if preview.words != words {
                         return Err(KlavError::Security {
@@ -262,7 +269,7 @@ impl KlavCore {
                     }
                     self.runtime.block_on(u.approve_device_link_a(&preview))?;
                 }
-                DeviceLinkOffer::B(_) => {
+                DeviceLinkMode::B => {
                     let slot = u.device_link_slot(qr_text)?;
                     let state = self.runtime.block_on(u.poll_device_link(&slot))?;
                     if state.words.as_deref() != Some(words) {
@@ -341,7 +348,7 @@ impl DaemonEngine {
             .collect())
     }
 
-    /// Inspects a mode-A `KD1-…` scanned or pasted on this Mac.
+    /// Inspects a mode-A `KD2-…` (or `KD1-…`) scanned or pasted on this Mac.
     pub fn inspect_device_link(&self, qr_text: String) -> KlavResult<DeviceLinkPreviewInfo> {
         self.call::<klav_daemon::protocol::DeviceLinkPreviewInfo>(Request::DeviceLinkInspect {
             qr_text,

@@ -340,19 +340,7 @@ impl DeviceLinkOffer {
                 debug_assert_eq!(out.len(), OFFER_A_LEN);
                 out
             }
-            Self::B(offer) => {
-                let url = offer.server_url.as_bytes();
-                let mut out = Vec::with_capacity(OFFER_B_FIXED_LEN + url.len());
-                out.extend_from_slice(&Kind::LinkOffer.header());
-                out.push(MODE_B_BYTE);
-                out.extend_from_slice(offer.link_id.as_bytes());
-                out.extend_from_slice(&offer.qr_nonce);
-                out.extend_from_slice(
-                    &u32::try_from(url.len()).expect("bounded URL").to_be_bytes(),
-                );
-                out.extend_from_slice(url);
-                out
-            }
+            Self::B(offer) => encode_offer_b(FORMAT_VERSION_V1, offer),
         }
     }
 
@@ -379,32 +367,7 @@ impl DeviceLinkOffer {
                     server_hash,
                 }))
             }
-            MODE_B_BYTE => {
-                if rest.len() < 16 + 16 + 4 {
-                    return Err(CryptoError::Malformed("device link offer B length"));
-                }
-                let mut link_id = [0u8; LINK_ID_LEN];
-                let mut qr_nonce = [0u8; QR_NONCE_LEN];
-                link_id.copy_from_slice(&rest[..16]);
-                qr_nonce.copy_from_slice(&rest[16..32]);
-                let len = u32::from_be_bytes(rest[32..36].try_into().expect("length")) as usize;
-                if len == 0 || len > MAX_SERVER_URL_LEN || rest.len() != 36 + len {
-                    return Err(CryptoError::Malformed("device link offer B URL length"));
-                }
-                let server_url = std::str::from_utf8(&rest[36..])
-                    .map_err(|_| CryptoError::Malformed("device link server URL is not UTF-8"))?;
-                let canonical = canonical_server_url(server_url)?;
-                if canonical != server_url {
-                    return Err(CryptoError::Malformed(
-                        "device link server URL is not canonical",
-                    ));
-                }
-                Ok(Self::B(DeviceLinkOfferB {
-                    link_id: LinkId(link_id),
-                    qr_nonce,
-                    server_url: canonical,
-                }))
-            }
+            MODE_B_BYTE => decode_offer_b(rest).map(Self::B),
             _ => Err(CryptoError::Malformed("unknown device link offer mode")),
         }
     }
@@ -441,6 +404,50 @@ impl DeviceLinkOffer {
     }
 }
 
+/// A mode B offer of `version` (spec §16.1, §17.6):
+/// `version ‖ 0x08 ‖ 'B' ‖ link_id(16) ‖ qr_nonce(16) ‖ lp(server_url)`.
+/// Versions 1 and 2 carry the same fields.
+pub(crate) fn encode_offer_b(version: u8, offer: &DeviceLinkOfferB) -> Vec<u8> {
+    let url = offer.server_url.as_bytes();
+    let mut out = Vec::with_capacity(OFFER_B_FIXED_LEN + url.len());
+    out.extend_from_slice(&Kind::LinkOffer.header_for(version));
+    out.push(MODE_B_BYTE);
+    out.extend_from_slice(offer.link_id.as_bytes());
+    out.extend_from_slice(&offer.qr_nonce);
+    out.extend_from_slice(&u32::try_from(url.len()).expect("bounded URL").to_be_bytes());
+    out.extend_from_slice(url);
+    out
+}
+
+/// The body of a mode B offer after its header and mode byte, read
+/// strictly: the exact length and a canonical UTF-8 URL of 1 to 2048 bytes.
+pub(crate) fn decode_offer_b(rest: &[u8]) -> Result<DeviceLinkOfferB, CryptoError> {
+    if rest.len() < 16 + 16 + 4 {
+        return Err(CryptoError::Malformed("device link offer B length"));
+    }
+    let mut link_id = [0u8; LINK_ID_LEN];
+    let mut qr_nonce = [0u8; QR_NONCE_LEN];
+    link_id.copy_from_slice(&rest[..16]);
+    qr_nonce.copy_from_slice(&rest[16..32]);
+    let len = u32::from_be_bytes(rest[32..36].try_into().expect("length")) as usize;
+    if len == 0 || len > MAX_SERVER_URL_LEN || rest.len() != 36 + len {
+        return Err(CryptoError::Malformed("device link offer B URL length"));
+    }
+    let server_url = std::str::from_utf8(&rest[36..])
+        .map_err(|_| CryptoError::Malformed("device link server URL is not UTF-8"))?;
+    let canonical = canonical_server_url(server_url)?;
+    if canonical != server_url {
+        return Err(CryptoError::Malformed(
+            "device link server URL is not canonical",
+        ));
+    }
+    Ok(DeviceLinkOfferB {
+        link_id: LinkId(link_id),
+        qr_nonce,
+        server_url: canonical,
+    })
+}
+
 /// `prefix` and the offer's bytes in unbroken uppercase BASE32 (the QR).
 pub(crate) fn offer_qr_text(prefix: &str, offer: &[u8]) -> String {
     let mut out = String::with_capacity(prefix.len() + BASE32_NOPAD.encode_len(offer.len()));
@@ -464,28 +471,32 @@ pub(crate) fn offer_text(prefix: &str, offer: &[u8]) -> String {
     out
 }
 
-/// The binary offer in a `KD<version>-…` text, for a reader of `version`.
-/// Case, hyphens and whitespace are ignored; the BASE32 must be canonical.
-/// A `KD` text of another version digit is
-/// [`CryptoError::UnsupportedVersion`] (update Klav), before its length or
-/// its body is read: another version's offer may be longer than this one's.
-pub(crate) fn parse_offer_text(text: &str, version: u8) -> Result<Vec<u8>, CryptoError> {
+/// The version digit of a `KD<version>-…` text (case, hyphens and
+/// whitespace ignored), before anything else is read.
+pub(crate) fn offer_text_version(text: &str) -> Result<u8, CryptoError> {
     let mut prefix = text
         .chars()
         .filter(|c| *c != '-' && !c.is_whitespace())
         .map(|c| c.to_ascii_uppercase());
     match (prefix.next(), prefix.next(), prefix.next()) {
         (Some('K'), Some('D'), Some(digit)) if digit.is_ascii_digit() => {
-            let found = u8::try_from(digit).expect("an ASCII digit") - b'0';
-            if found != version {
-                return Err(CryptoError::UnsupportedVersion(found));
-            }
+            Ok(u8::try_from(digit).expect("an ASCII digit") - b'0')
         }
-        _ => {
-            return Err(CryptoError::Malformed(
-                "device link offer must start with KD and its version",
-            ));
-        }
+        _ => Err(CryptoError::Malformed(
+            "device link offer must start with KD and its version",
+        )),
+    }
+}
+
+/// The binary offer in a `KD<version>-…` text, for a reader of `version`.
+/// Case, hyphens and whitespace are ignored; the BASE32 must be canonical.
+/// A `KD` text of another version digit is
+/// [`CryptoError::UnsupportedVersion`] (update Klav), before its length or
+/// its body is read: another version's offer may be longer than this one's.
+pub(crate) fn parse_offer_text(text: &str, version: u8) -> Result<Vec<u8>, CryptoError> {
+    let found = offer_text_version(text)?;
+    if found != version {
+        return Err(CryptoError::UnsupportedVersion(found));
     }
     let mut cleaned = String::with_capacity(text.len().min(MAX_OFFER_TEXT_LEN));
     for c in text.chars() {
@@ -583,10 +594,12 @@ pub fn verification_code_matches(
     agent::words_match(&verification_words(offer, pk_n), typed)
 }
 
-fn signature_fields<'a>(
+/// The signed fields of a device-link approval, in order (spec §16.4):
+/// `pk_n` is 32 bytes in v1 and 1216 in v2.
+pub(crate) fn signature_fields<'a>(
     account_id: &'a AccountId,
     link_id: &'a LinkId,
-    pk_n: &'a [u8; EPHEMERAL_PUBLIC_KEY_LEN],
+    pk_n: &'a [u8],
     approved_by_device_id: &'a DeviceId,
     server: &'a str,
     issued: &'a [u8; 8],
