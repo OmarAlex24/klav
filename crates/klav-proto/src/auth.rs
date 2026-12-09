@@ -389,7 +389,8 @@ pub const DEVICE_FORMAT_V2: u32 = 2;
 /// The largest coarse format version a server stores.
 pub const MAX_DEVICE_FORMAT_VERSION: u32 = 255;
 
-fn device_format_v1() -> u32 {
+/// [`DEVICE_FORMAT_V1`], for `serde(default)`.
+pub(crate) fn device_format_v1() -> u32 {
     DEVICE_FORMAT_V1
 }
 

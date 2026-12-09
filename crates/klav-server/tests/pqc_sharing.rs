@@ -19,7 +19,7 @@ use klav_core::model::item::{SealedItem, open_item};
 use klav_core::policy::{Effect, Permission, Policy, Rule};
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AGENT_IDENTITY_V2_PATH, AgentInfo, AgentList, AgentMe, GRANT_PAYLOAD_VERSION,
+    AGENT_IDENTITY_V2_PATH, AgentInfo, AgentList, AgentMe, AgentStatus, GRANT_PAYLOAD_VERSION,
     GRANT_PAYLOAD_VERSION_ITEMS, GrantPayload, GrantedItem, GrantedProject,
 };
 use klav_proto::auth::PublishIdentityV2;
@@ -348,6 +348,10 @@ async fn the_server_checks_a_published_v2_identity_and_who_publishes_it() {
         publish(&server, &denied, &body(&published(&denied))).await,
         StatusCode::FORBIDDEN
     );
+    // Nor does its `me` carry the formats: it has no use for them.
+    let denied_me = me(&server, &denied).await;
+    assert_eq!(denied_me.status, AgentStatus::Denied);
+    assert!(denied_me.formats.is_none(), "{denied_me:?}");
     // Concurrent publications of the same identity all succeed, and leave
     // it once.
     let results = futures_join(&server, &agent, &p).await;

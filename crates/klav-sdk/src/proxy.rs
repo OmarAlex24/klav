@@ -305,16 +305,19 @@ impl Session {
 
     /// Seals one Postgres statement for its approval card (kind `0x29`,
     /// ADR 0052 §9.6) with HPKE to the pinned account identity, for this
-    /// proxy and `item`. Refused over 64 KiB (risk 119).
+    /// proxy and `item`: in v2 once the account's v2 identity verifies with
+    /// it and every device reads v2, in v1 otherwise, and not at all when
+    /// the listed v2 identity does not verify (ADR 0057 layer 08). Refused
+    /// over 64 KiB (risk 119).
     pub fn seal_pg_statement(
         &self,
         item: ItemId,
         statement: &klav_core::crypto::pg::PgStatement<'_>,
     ) -> ClientResult<Vec<u8>> {
-        let account = self.agent.account_identity()?;
+        let (account, devices_read_v2) = self.agent.account_recipient()?;
         let account_id = self.agent.account_id()?;
-        Ok(klav_core::crypto::pg::seal_pg_statement(
-            &account,
+        Ok(account.seal_pg_statement(
+            devices_read_v2,
             account_id,
             self.agent.id(),
             item,

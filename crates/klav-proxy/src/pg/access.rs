@@ -340,7 +340,18 @@ impl PgAccess for ServerAccess {
                 let session = self.state.session().await;
                 match session.seal_pg_statement(item, &ask.statement) {
                     Ok(blob) => session.put_sealed(id, &blob).await.is_ok(),
-                    Err(_) => false,
+                    // Never the statement: only why it was not sealed. A
+                    // security refusal (a v2 identity of the account that
+                    // does not verify, ADR 0057 layer 08) is the operator's
+                    // to see, not only an opaque refusal.
+                    Err(e @ ClientError::Security(_)) => {
+                        tracing::error!(error = %e, "a Postgres statement was not sealed for its approval card: refused");
+                        false
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "a Postgres statement could not be sealed for its approval card: refused");
+                        false
+                    }
                 }
             };
             if !uploaded {

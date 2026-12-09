@@ -750,7 +750,17 @@ async fn raise(state: &ProxyState, bound: &Bound, asked: CreateBody) -> Result<R
             .seal_sandbox_secret_request(sandbox, &reason, &proposal)
             .map_err(|e| match e {
                 ClientError::Invalid(why) => Refused::BadRequest(why),
-                _ => Refused::ByServer,
+                // Never the proposal: only why it was not sealed (a v2
+                // identity of the account that does not verify, ADR 0057
+                // layer 08, is a security event for the operator).
+                ClientError::Security(_) => {
+                    tracing::error!(sandbox = %sandbox, error = %e, "a sandbox's secret request was not sealed for the account: refused");
+                    Refused::ByServer
+                }
+                _ => {
+                    tracing::warn!(sandbox = %sandbox, error = %e, "a sandbox's secret request could not be sealed for the account: refused");
+                    Refused::ByServer
+                }
             })?
     };
     drop(proposal);

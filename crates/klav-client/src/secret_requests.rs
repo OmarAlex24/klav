@@ -21,8 +21,7 @@
 use std::collections::HashMap;
 
 use klav_core::crypto::agent::{
-    self, SecretRequestDecisionToSign, open_secret_request, sign_secret_request_decision,
-    verify_secret_request_decision,
+    self, SecretRequestDecisionToSign, sign_secret_request_decision, verify_secret_request_decision,
 };
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
@@ -438,6 +437,14 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// The version of a pending request's proposal when it is newer than any
+/// this build reads (above 2), so it can be told apart from tampering.
+fn newer_proposal_version(info: &SecretRequestInfo) -> Option<u8> {
+    let (version, _) =
+        klav_core::crypto::encoding::peek_header(info.proposal_blob.as_ref()?.as_bytes()).ok()?;
+    (version > klav_core::crypto::encoding::FORMAT_VERSION_V2).then_some(version)
+}
+
 /// Opens and validates a pending request's HPKE `proposal_blob`, checking its
 /// SHA-256 digest against `info.proposal_digest` and mode/target consistency.
 fn open_and_check_proposal(
@@ -448,14 +455,19 @@ fn open_and_check_proposal(
     let Some(blob) = info.proposal_blob.as_ref() else {
         return Err("missing proposal blob on pending secret request".into());
     };
-    let plaintext = open_secret_request(
+    // v1 or v2 by its header (ADR 0057 layer 08). A newer version says
+    // "update Klav", never that the proposal was tampered with.
+    let plaintext = klav_core::crypto::v2::open_secret_request_any(
         identity,
         account_id,
         info.agent_id,
         info.id,
         blob.as_bytes(),
     )
-    .map_err(|e| format!("cannot decrypt proposal: {e}"))?;
+    .map_err(|e| match e.newer_format() {
+        Some(version) => ClientError::UnsupportedVersion(version).to_string(),
+        None => format!("cannot decrypt proposal: {e}"),
+    })?;
     let actual_digest = agent::body_digest(&plaintext);
     if info.proposal_digest.as_bytes() != actual_digest.as_slice() {
         return Err("proposal digest does not match decrypted proposal".into());
@@ -915,6 +927,11 @@ impl Unlocked {
             return Err(ClientError::Security(format!(
                 "secret request {id} changed since it was shown; reload and review it again"
             )));
+        }
+        // A proposal in a newer format than this build reads: update Klav,
+        // which is no sign of tampering (ADR 0057 §3.4).
+        if let Some(version) = newer_proposal_version(&info) {
+            return Err(ClientError::UnsupportedVersion(version));
         }
         let ctx = self.card_context(&[&info]).await;
         let card = self.build_secret_request_card(&info, &ctx)?;

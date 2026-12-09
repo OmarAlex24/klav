@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 use klav_client::{ClientError, ClientResult};
 use klav_core::crypto::agent::{
-    self as agent_crypto, SecretRequestDecisionToSign, seal_secret_request,
-    verify_secret_request_decision,
+    self as agent_crypto, SecretRequestDecisionToSign, verify_secret_request_decision,
 };
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
@@ -123,7 +122,9 @@ pub enum SecretRequestOutcome {
 }
 
 impl Agent {
-    /// Seals `proposal` with HPKE to the pinned account identity and posts
+    /// Seals `proposal` with HPKE to the pinned account identity (in v2 once
+    /// the account's v2 identity verifies and every device reads v2, ADR
+    /// 0057 layer 08) and posts
     /// `POST /v1/agent/secret-requests`. Returns the pending handle and the
     /// canonical `proposal_digest` (32 bytes) to pin against T237.
     pub async fn create_secret_request(
@@ -135,13 +136,14 @@ impl Agent {
         proposal
             .validate()
             .map_err(|e| ClientError::Invalid(e.to_string()))?;
-        let account = self.account_identity()?;
+        let (account, devices_read_v2) = self.account_recipient()?;
         let account_id = self.account_id()?;
         let id = SecretRequestId::generate();
         let canonical = serde_json::to_vec(proposal)
             .map_err(|e| ClientError::Invalid(format!("proposal: {e}")))?;
         let digest = agent_crypto::body_digest(&canonical);
-        let blob = seal_secret_request(&account, account_id, self.id(), id, &canonical)?;
+        let blob =
+            account.seal_secret_request(devices_read_v2, account_id, self.id(), id, &canonical)?;
         let req = CreateSecretRequest {
             id,
             mode: proposal.mode,
@@ -233,13 +235,14 @@ impl Agent {
         proposal
             .validate_for_sandbox(sandbox)
             .map_err(|e| ClientError::Invalid(e.to_string()))?;
-        let account = self.account_identity()?;
+        let (account, devices_read_v2) = self.account_recipient()?;
         let account_id = self.account_id()?;
         let id = SecretRequestId::generate();
         let canonical = serde_json::to_vec(proposal)
             .map_err(|e| ClientError::Invalid(format!("proposal: {e}")))?;
         let digest = agent_crypto::body_digest(&canonical);
-        let blob = seal_secret_request(&account, account_id, self.id(), id, &canonical)?;
+        let blob =
+            account.seal_secret_request(devices_read_v2, account_id, self.id(), id, &canonical)?;
         Ok((
             CreateSecretRequest {
                 id,
