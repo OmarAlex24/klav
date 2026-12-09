@@ -43,8 +43,16 @@ function choices(): HTMLButtonElement[] {
   return [...root.querySelectorAll<HTMLButtonElement>(".choice")];
 }
 
+/**
+ * A fill or a passkey is on its way (it may wait for Touch ID or the
+ * master password): until it answers, nothing else in the menu acts. Opening
+ * the palette now would close the menu, and with it the fill.
+ */
+let busy = false;
+
 function disableAll(disabled: boolean): void {
-  for (const b of choices()) b.disabled = disabled;
+  busy = disabled;
+  for (const el of root.querySelectorAll<HTMLButtonElement | HTMLInputElement>(".choice, .menu-all, .menu-search-input")) el.disabled = disabled;
 }
 
 /** What the menu's search looks in, per row: its title, account, site and where it is saved. */
@@ -195,7 +203,7 @@ function otherDeviceRow(slot: HTMLElement): HTMLButtonElement {
 
 /** The palette for this field, its search starting from `query`: only on the person's own click. */
 function findAll(event: Event, slot: HTMLElement, query: string): void {
-  if (!personClicked(event, covered(slot))) return;
+  if (busy || !personClicked(event, covered(slot))) return;
   const q = query.trim();
   void ask({ type: "menu_find", menuId, ...(q ? { query: q } : {}) }).catch((e: unknown) => {
     say(slot, alertText(e));
@@ -217,6 +225,7 @@ function searchAllRow(slot: HTMLElement, query: string): HTMLButtonElement {
     ),
     h("span", { class: "kbd choice-enter", "aria-hidden": "true" }, "↵"),
   );
+  button.disabled = busy;
   button.addEventListener("click", (event) => {
     findAll(event, slot, query);
   });
@@ -425,8 +434,9 @@ function showSuggestions(state: MenuState): void {
   if (state.role === "new-password") scroll.insertBefore(generator(slot, state), slot.nextSibling);
   render(h("div", { class: "pinned" }, frameHead(state.host, shortcutKey()), bar), scroll);
   // Opened from the keyboard, the frame has the focus: start on the first
-  // choice, or in the search when there is none (not beside the generator).
-  if (document.hasFocus()) (choices()[0] ?? (state.role === "new-password" ? undefined : input))?.focus();
+  // choice. Never in the search: someone typing a password into the page
+  // would see it there in plain text, so it waits for a click or `/`.
+  if (document.hasFocus()) choices()[0]?.focus();
 }
 
 async function load(): Promise<void> {
@@ -451,7 +461,7 @@ keyboard(root, page.close);
 // `/` in the menu: its search. Only once the frame has the keyboard, so
 // never while the person types in the page's field.
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "/") return;
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
   const at = document.activeElement;
   if (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLSelectElement) return;
   const search = root.querySelector<HTMLInputElement>(".menu-search-input");

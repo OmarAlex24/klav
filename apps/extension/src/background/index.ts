@@ -863,9 +863,9 @@ function handleContent(message: ContentMessage, sender: chrome.runtime.MessageSe
       const rules = role === "new-password" ? cleanRules(message.rules) : undefined;
       // Saved email addresses only on a sign-in or address field.
       const email = message.email === true && (role === "login" || role === "identity");
-      // The account a later step names, on a password or code field: text of at most HINT_MAX characters, only to order the menu.
+      // The account a later step names, on a password or code field: one line of at most HINT_MAX characters, only to order the menu.
       const hint = typeof message.hintUsername === "string" ? message.hintUsername.trim() : "";
-      const hintUsername = (role === "login" || role === "otp") && hint.length > 0 && hint.length <= HINT_MAX ? hint : undefined;
+      const hintUsername = (role === "login" || role === "otp") && hint.length > 0 && hint.length <= HINT_MAX && !/\p{Cc}/u.test(hint) ? hint : undefined;
       menus.set(menuId, {
         ...frame,
         groups,

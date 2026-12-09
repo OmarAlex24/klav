@@ -113,6 +113,7 @@ describe("the account a later step of a sign-in is for", () => {
     ["a box whose autocomplete says password («Show password»)", `<input type="hidden" id="b1" name="identifier" autocomplete="current-password">`, ["b1"]],
     ["a box whose label says password", `<input type="text" id="b1" name="username" placeholder="Contraseña">`, ["b1"]],
     ["a box whose label says code", `<input type="email" id="b1" name="email" aria-label="Verification code">`, ["b1"]],
+    ["a box whose label says pwd", `<input type="text" id="b1" name="username" aria-label="Login pwd">`, ["b1"]],
   ])("never reads %s", (_, box, ids) => {
     page(`<div data-email="chip@example.com"></div><form><div hidden>${box}</div><input type="password" id="pw" autocomplete="current-password"></form>`);
     const reads = sealed("pw", ...ids);
@@ -126,6 +127,31 @@ describe("the account a later step of a sign-in is for", () => {
     const reads = sealed("d1", "d2", "d3", "d4", "d5", "d6");
     expect(hintFor("d1")).toBe("chip@example.com");
     expect(reads).toEqual([]);
+  });
+
+  it("prefers an email address among the chips: a page's other `data-identifier` never hides the account's", () => {
+    page(`<nav data-identifier="top-nav"></nav><div data-account-id="12345"></div><div data-email="ana@example.com"></div>
+      <form><input type="password" id="pw"></form>`);
+    expect(hintFor("pw")).toBe("ana@example.com");
+    // A chip whose text is the address beats a value that is not one.
+    page(`<nav data-identifier="top-nav"></nav><div data-identifier="">ana@example.com</div><form><input type="password" id="pw"></form>`);
+    expect(hintFor("pw")).toBe("ana@example.com");
+    // With no address anywhere, a username is still a hint.
+    page(`<div data-identifier="ana_k"></div><form><input type="password" id="pw"></form>`);
+    expect(hintFor("pw")).toBe("ana_k");
+  });
+
+  it("never reads a box of another form, nor one the person can type in outside the field's form", () => {
+    page(`<form><input type="email" id="news" name="email" value="news@example.com"></form>
+      <form><input type="hidden" id="other" name="identifier" value="other@example.com"></form>
+      <input type="email" id="loose" name="email" value="loose@example.com">
+      <form><input type="password" id="pw"></form>`);
+    const reads = sealed("news", "other", "loose", "pw");
+    expect(hintFor("pw", () => true)).toBeUndefined();
+    expect(reads).toEqual([]);
+    // One the person cannot type in, outside any form: the account.
+    page(`<input type="email" name="identifier" value="ana@example.com" readonly><form><input type="password" id="pw"></form>`);
+    expect(hintFor("pw", () => true)).toBe("ana@example.com");
   });
 
   it("drops what is too long to be an account, empty or has control characters", () => {

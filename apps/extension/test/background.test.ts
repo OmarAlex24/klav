@@ -772,6 +772,7 @@ describe("the account a later step names, and the menu's search for the palette"
       { role: "card", groups: ["card"], hintUsername: "ana" },
       { role: "login", hintUsername: `${"a".repeat(251)}@x.io` },
       { role: "login", hintUsername: "   " },
+      { role: "login", hintUsername: "ana\nbob" },
       { role: "login", hintUsername: 42 },
       { role: "login", hintUsername: ["ana"] },
     ]) {

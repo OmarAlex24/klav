@@ -15,6 +15,8 @@ vi.mock("../src/ui/guard", () => ({ COVERED: "covered", personClicked: () => tru
 
 let state: MenuState | undefined;
 const sent: PageMessage[] = [];
+/** What klavd answers to a fill; a test may hold it to see the menu while it waits. */
+let fillAnswer: () => Promise<unknown> = () => Promise.resolve({ filled: 1 });
 const chrome = (globalThis as unknown as { chrome: Record<string, unknown> }).chrome;
 Object.assign(chrome, {
   runtime: {
@@ -23,7 +25,7 @@ Object.assign(chrome, {
     sendMessage: (message: PageMessage) => {
       sent.push(message);
       if (message.type === "menu_load") return Promise.resolve({ ok: true, value: state });
-      if (message.type === "menu_fill") return Promise.resolve({ ok: true, value: { filled: 1 } });
+      if (message.type === "menu_fill") return fillAnswer().then((value) => ({ ok: true, value }));
       return Promise.resolve({ ok: true, value: null });
     },
   },
@@ -61,6 +63,7 @@ const titles = (root: HTMLElement): string[] => [...root.querySelectorAll(".scro
 beforeEach(() => {
   state = undefined;
   sent.length = 0;
+  fillAnswer = () => Promise.resolve({ filled: 1 });
   (document.activeElement as HTMLElement | null)?.blur();
 });
 
@@ -156,8 +159,8 @@ describe("the search pinned at the top", () => {
   };
   const shown = (root: HTMLElement): string[] => [...root.querySelectorAll(".scroll .choice:not([hidden]) .row-title")].map((t) => t.textContent);
   const headings = (root: HTMLElement): string[] => [...root.querySelectorAll(".section-title:not([hidden])")].map((t) => t.textContent);
-  const key = (k: string): void => {
-    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  const key = (k: string, mods: KeyboardEventInit = {}): void => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
   };
   const finds = (): PageMessage[] => sent.filter((m) => m.type === "menu_find");
   // Six accounts of the same site and one of a related site: more than the menu shows at once.
@@ -246,6 +249,11 @@ describe("the search pinned at the top", () => {
     const root = await open();
     // Opened from the keyboard: the first row, not the search.
     expect(document.activeElement?.getAttribute("data-id")).toBe("l0");
+    // A shortcut with `/` (⌘/, Ctrl+/) is not a jump to the search.
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      key("/", mods);
+      expect(document.activeElement?.getAttribute("data-id")).toBe("l0");
+    }
     key("/");
     expect(document.activeElement).toBe(search(root));
     type(root, "work");
@@ -260,10 +268,48 @@ describe("the search pinned at the top", () => {
     expect(document.activeElement).toBe(search(root));
   });
 
-  it("starts in the search when opened from the keyboard with nothing to choose", async () => {
+  it("never starts in the search, even opened from the keyboard with nothing to choose", async () => {
+    // A password typed on there would show in plain text: only a click or `/` moves it.
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const root = await menu({ role: "login", host: "shop.example", suggestions: { host: "shop.example", logins: [], cards: [], identities: [] } });
-    expect(document.activeElement).toBe(search(root));
+    expect(document.activeElement).not.toBe(search(root));
+    expect(root.contains(document.activeElement)).toBe(false);
+  });
+
+  it("stays still while a fill is on its way, so opening the palette cannot drop it", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    fillAnswer = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    const root = await open();
+    root.querySelector<HTMLButtonElement>('.choice[data-id="l5"]')?.click();
+    await vi.waitFor(() => {
+      expect(sent.some((m) => m.type === "menu_fill")).toBe(true);
+    });
+    const all = root.querySelector<HTMLButtonElement>(".menu-all");
+    expect(all?.disabled).toBe(true);
+    expect(search(root).disabled).toBe(true);
+    expect([...root.querySelectorAll<HTMLButtonElement>(".choice")].every((c) => c.disabled)).toBe(true);
+    // A search that was already under way: its «Search all of Klav» comes disabled, and does nothing.
+    type(root, "github");
+    const row = root.querySelector<HTMLButtonElement>(".menu-nothing .choice");
+    expect(row?.disabled).toBe(true);
+    row?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    all?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(finds()).toEqual([]);
+    // Nothing went in: everything is back, and says why.
+    answer({ filled: 0 });
+    await vi.waitFor(() => {
+      expect(all?.disabled).toBe(false);
+    });
+    expect(search(root).disabled).toBe(false);
+    expect(row?.disabled).toBe(false);
+    expect(root.querySelector(".notice")?.textContent).toBeTruthy();
+    all?.click();
+    await vi.waitFor(() => {
+      expect(finds()).toEqual([{ type: "menu_find", menuId: "m1", query: "github" }]);
+    });
   });
 });
 

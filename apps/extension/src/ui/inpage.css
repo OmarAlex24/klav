@@ -24,6 +24,8 @@ main { padding: 1px; }
 
 /* The field menu's header and its search: pinned above the rows, which scroll. */
 .pinned { position: sticky; top: 0; z-index: 2; background: var(--papel); }
+/* What they cover of the scrolled rows (`.head` 36 px + `.menu-search` 40 px): a row ↑/↓ moves to scrolls below them. */
+.surface-menu { scroll-padding-top: 76px; }
 .menu-search { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--linea); }
 .menu-search:focus-within { box-shadow: inset 2px 0 0 var(--cobalto); }
 .menu-search > svg { width: 14px; height: 14px; flex: none; color: var(--gris); }
@@ -57,7 +59,8 @@ main { padding: 1px; }
 /* «Search all of Klav», «Use another device»: their line explains, so it wraps instead of ending in «…». */
 .choice-quiet .row-sub { white-space: normal; }
 
-.empty { padding: 12px; color: var(--gris); font-size: 12.5px; }
+/* A search or a host the person typed can be one long word: it wraps instead of widening the frame. */
+.empty { padding: 12px; color: var(--gris); font-size: 12.5px; overflow-wrap: anywhere; }
 .empty strong { color: var(--tinta); font-weight: 600; }
 
 /* A message: ink text with a red bar (red text alone is too faint to read small). */
