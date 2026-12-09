@@ -178,5 +178,7 @@ final class AddMcpServerTests: XCTestCase {
         XCTAssertEqual(say("Add the MCP server %@ to %@"), "Añadir el servidor MCP %@ a %@")
         XCTAssertEqual(say("This also turns the MCP gateway on for your account. It can’t be turned off."),
                        "Esto también activa el gateway MCP de tu cuenta. No se puede desactivar.")
+        XCTAssertEqual(say("* allows every tool, including ones the server adds later, unless «Denied» or «Asks you» catches it."),
+                       "* permite todas las herramientas, incluso las que el servidor añada después, salvo las que coincidan con «Denegadas» o «Te preguntan».")
     }
 }

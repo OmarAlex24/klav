@@ -2693,19 +2693,26 @@ fn tool_rules(item: ItemId, session: &[Rule], mcp: &McpSpec) -> ClientResult<Vec
     Ok(rules)
 }
 
+/// Said when `--tools-allow` holds `*` (ADR 0049 §5.3).
+pub const TOOLS_ALLOW_EVERY: &str = "--tools-allow * lets every tool through, also the ones the MCP server adds later; only --tools-deny and --tools-ask narrow it";
+
+/// Said when an MCP profile neither allows nor asks for any tool.
+pub const TOOLS_NONE: &str = "no tool is allowed or asked for (--tools-allow, --tools-ask): agents can connect and list nothing, and every tool call is refused";
+
+/// Every warning [`tool_warnings`] gives. They name the CLI's `--tools-…`
+/// options, so an app that shows the tool lanes leaves them out of its
+/// review and says the same in its own words.
+pub const TOOL_WARNINGS: [&str; 2] = [TOOLS_ALLOW_EVERY, TOOLS_NONE];
+
 /// What the person should know about an MCP profile's tool rules before
 /// signing (ADR 0049 §5.3).
 pub fn tool_warnings(mcp: &McpSpec) -> Vec<String> {
     let mut warnings = Vec::new();
     if mcp.tools_allow.iter().any(|p| p.trim() == "*") {
-        warnings.push(
-            "--tools-allow * lets every tool through, also the ones the MCP server adds later; only --tools-deny and --tools-ask narrow it".to_owned(),
-        );
+        warnings.push(TOOLS_ALLOW_EVERY.to_owned());
     }
     if mcp.tools_allow.is_empty() && mcp.tools_ask.is_empty() {
-        warnings.push(
-            "no tool is allowed or asked for (--tools-allow, --tools-ask): agents can connect and list nothing, and every tool call is refused".to_owned(),
-        );
+        warnings.push(TOOLS_NONE.to_owned());
     }
     warnings
 }
@@ -3744,12 +3751,12 @@ mod tests {
     fn a_spec_without_mcp_is_the_bytes_an_older_klavd_takes() {
         let json = serde_json::to_value(spec()).unwrap();
         assert!(json.get("mcp").is_none(), "{json}");
-        assert!(tool_warnings(&McpSpec::default())[0].contains("every tool call is refused"));
+        assert_eq!(tool_warnings(&McpSpec::default()), [TOOLS_NONE]);
         let every = McpSpec {
             tools_allow: vec!["*".into()],
             ..McpSpec::default()
         };
-        assert!(tool_warnings(&every)[0].contains("every tool through"));
+        assert_eq!(tool_warnings(&every), [TOOLS_ALLOW_EVERY]);
     }
 
     fn tunnel_spec(hosts: &[&str], ask: bool) -> ProxyCredentialSpec {

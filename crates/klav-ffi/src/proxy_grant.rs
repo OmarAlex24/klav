@@ -20,6 +20,7 @@
 use klav_client::item_grants::ItemGrantReport;
 use klav_client::proxy_admin::{
     McpSpec, PROXY_PRESETS, ProxyChangeView, ProxyCredentialSpec, ProxyPreset, ProxyStatus,
+    TOOL_WARNINGS,
 };
 use klav_core::model::preferences::ProxyMode;
 use klav_core::policy::Effect;
@@ -321,6 +322,9 @@ pub struct ProxyGrantPreviewInfo {
     pub turns_mcp_gateway_on: bool,
     /// What the person should know before confirming, in English from
     /// `klav-client` (the hosting-provider and older-devices warnings).
+    /// Never its tool warnings ([`TOOL_WARNINGS`]), which name the CLI's
+    /// `--tools-…` options: the apps show the lanes and say them in their
+    /// own words.
     pub warnings: Vec<String>,
 }
 
@@ -409,6 +413,7 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
         warnings: view
             .warnings
             .iter()
+            .filter(|w| !TOOL_WARNINGS.contains(&w.as_str()))
             .map(|w| crate::grants::report_text(w))
             .collect(),
     }
@@ -981,5 +986,37 @@ mod tests {
         let other = preview_info(&view(false, false));
         assert!(other.mcp_endpoint.is_none() && other.tools_allow.is_empty());
         assert!(!other.turns_mcp_gateway_on);
+    }
+
+    /// The review of «Add MCP server…» says what `*` allowed means from
+    /// the lanes, in the person's words: `klav-client`'s warnings about
+    /// the lanes, which name `--tools-allow` and `--tools-ask`, stay with
+    /// the CLI, and every other warning still reaches the app.
+    #[test]
+    fn the_preview_leaves_the_clis_tool_warnings_out() {
+        use klav_client::proxy_admin::{TOOLS_ALLOW_EVERY, TOOLS_NONE, tool_warnings};
+        let mut input = zenith();
+        let lanes = input.mcp.as_mut().expect("an MCP profile");
+        lanes.tools_allow = vec!["*".into()];
+        lanes.tools_ask = vec!["delete_*".into()];
+        let spec = credential_spec(&input);
+        // What the CLI prints for this spec, and klavd's preview carries.
+        let cli = tool_warnings(spec.mcp.as_ref().expect("mcp"));
+        assert_eq!(cli, [TOOLS_ALLOW_EVERY]);
+        let mut v = view(false, false);
+        v.credential = Some(signed(&spec, "Zenith"));
+        v.warnings = std::iter::once("update every device".to_owned())
+            .chain(cli)
+            .chain(std::iter::once("api.example.com belongs to Fly".to_owned()))
+            .collect();
+        let info = preview_info(&v);
+        assert_eq!(info.tools_allow, ["*"]);
+        assert_eq!(
+            info.warnings,
+            ["update every device", "api.example.com belongs to Fly"]
+        );
+        // The empty lanes' warning, also the CLI's alone.
+        v.warnings = vec![TOOLS_NONE.to_owned()];
+        assert!(preview_info(&v).warnings.is_empty());
     }
 }

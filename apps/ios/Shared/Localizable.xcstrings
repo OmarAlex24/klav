@@ -2015,12 +2015,12 @@
         }
       }
     },
-    "* under «Allowed» lets every tool through, also the ones the server adds later. Only «Denied» and «Asks you» narrow it.": {
+    "* allows every tool, including ones the server adds later, unless «Denied» or «Asks you» catches it.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "* en «Permitidas» deja pasar todas las herramientas, también las que el servidor añada después. Solo «Denegadas» y «Te preguntan» lo acotan."
+            "value": "* permite todas las herramientas, incluso las que el servidor añada después, salvo las que coincidan con «Denegadas» o «Te preguntan»."
           }
         }
       }
@@ -10199,6 +10199,16 @@
         }
       }
     },
+    "Klav checks the enclave’s attestation again and shares only if it passes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav vuelve a comprobar la atestación del enclave y solo comparte si es válida."
+          }
+        }
+      }
+    },
     "Klav checks them on this Mac; nothing leaves it.": {
       "localizations": {
         "es": {
@@ -12758,16 +12768,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ningún otro login coincide con «%@»."
-          }
-        }
-      }
-    },
-    "No pairing words: Klav checks the enclave’s attestation again right before sharing, and shares nothing if it doesn’t check out.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin palabras de emparejamiento: Klav vuelve a comprobar la atestación del enclave justo antes de compartir, y no comparte nada si no cuadra."
           }
         }
       }
@@ -15943,6 +15943,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reemplaza %@ en este campo."
+          }
+        }
+      }
+    },
+    "Replaces how Sentinel currently uses this item.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sustituye el uso que Sentinel hace ahora de este elemento."
           }
         }
       }
@@ -20143,16 +20153,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "El valor anterior se guarda en el historial de contraseñas."
-          }
-        }
-      }
-    },
-    "The proxy already holds this item. This replaces how it’s used.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El proxy ya tiene este elemento. Esto cambia cómo lo usa."
           }
         }
       }
