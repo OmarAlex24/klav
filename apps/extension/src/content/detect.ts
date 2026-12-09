@@ -4,7 +4,7 @@
  * DOM (no layout), so they run the same in jsdom fixtures and in pages.
  * Visibility is checked separately, at fill time (`fill.ts`).
  */
-import type { Group } from "../shared/messages";
+import { type Group, HINT_MAX } from "../shared/messages";
 
 export type { Group };
 
@@ -372,6 +372,77 @@ export function takesEmail(field: Field, all: Field[]): boolean {
   const tokens = (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/);
   const saysEmail = (el instanceof HTMLInputElement && el.type === "email") || tokens.includes("email");
   return saysEmail || !all.some((f) => f.role === "current-password" || f.role === "new-password");
+}
+
+/** `name` or `id` of a box that holds the account on a later step (Google's `identifier`). */
+const ACCOUNT_NAME = /^(identifier|username|user_?name|login|email|e-?mail|account|loginfmt)$/i;
+/** Words of a box that holds a secret, whatever its type says («Show password» makes it `type=text`). */
+const SECRET_WORDS = /(pass|contrase|clave|\bpin\b|secret|one.?time|\botp\b|code|c[oó]digo)/;
+const SECRET_AUTOCOMPLETE = new Set(["current-password", "new-password", "one-time-code"]);
+/** Elements of an account chip (the account a later step is for, shown above the password box). */
+const CHIP = "[data-identifier], [data-email], [data-account-id]";
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** A page's text as an account hint: trimmed, 1 to HINT_MAX characters, no control characters. */
+function cleanHint(text: string | null | undefined): string | undefined {
+  const value = text?.trim() ?? "";
+  return value.length > 0 && value.length <= HINT_MAX && !/\p{Cc}/u.test(value) ? value : undefined;
+}
+
+/**
+ * Whether `el` is a box that holds the account, never a secret: not a
+ * password box, nothing that says it takes a password or a code (by its
+ * `autocomplete`, name, label or role), and something that says it holds
+ * the account (`autocomplete="username"` or `email`, `type="email"`, or a
+ * `name`/`id` such as `identifier`).
+ */
+function holdsAccount(el: HTMLInputElement, secret: ReadonlySet<Element>): boolean {
+  const type = el.type.toLowerCase();
+  if (type !== "" && type !== "text" && type !== "email" && type !== "hidden") return false;
+  if (secret.has(el)) return false;
+  const tokens = (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/);
+  if (tokens.some((t) => SECRET_AUTOCOMPLETE.has(t))) return false;
+  if (SECRET_WORDS.test(hintText(el))) return false;
+  return tokens.includes("username") || tokens.includes("email") || type === "email" || ACCOUNT_NAME.test(el.name) || ACCOUNT_NAME.test(el.id);
+}
+
+/**
+ * The account a later step of a sign-in is for, when the page shows no
+ * username box any more: Google's password step has the address in a chip
+ * and in a hidden `<input type="email" autocomplete="username">`. The menu
+ * lists that account's logins first (`ui/menu.ts`); nothing is filled
+ * because of it.
+ *
+ * Only on a password or one-time code field, and only when no username box
+ * is in view (that box says the account itself). Read from an account box
+ * of the field's form, then of its document (`holdsAccount`: never a
+ * password box, nor one that holds a password or a code, whose value is
+ * never read), else from an account chip's `data-identifier`, `data-email`
+ * or `data-account-id`, or its text when that is just an email address.
+ * `visible` is `fill.ts`'s `isVisible` (layout; jsdom tests pass their own).
+ */
+export function accountHint(field: Field, all: Field[], visible: (el: FieldElement) => boolean): string | undefined {
+  if (field.role !== "current-password" && field.role !== "otp") return undefined;
+  if (all.some((f) => f.el !== field.el && (f.role === "username" || f.role === "email") && visible(f.el))) return undefined;
+  // The boxes this form already knows hold a secret (a code split per digit, a box that only says «password»).
+  const secret = new Set<Element>([field.el, ...all.filter((f) => f.role !== "username" && f.role !== "email").map((f) => f.el)]);
+  const doc = field.el.ownerDocument;
+  const scope = scopeOf(field.el);
+  for (const root of scope === doc ? [doc] : [scope, doc]) {
+    for (const el of root.querySelectorAll("input")) {
+      if (!holdsAccount(el, secret)) continue;
+      const hint = cleanHint(el.value);
+      if (hint) return hint;
+    }
+  }
+  for (const chip of doc.querySelectorAll(CHIP)) {
+    const said = cleanHint(chip.getAttribute("data-identifier")) ?? cleanHint(chip.getAttribute("data-email")) ?? cleanHint(chip.getAttribute("data-account-id"));
+    if (said) return said;
+    // A chip that only shows the address.
+    const text = cleanHint(chip.textContent);
+    if (text && EMAIL.test(text)) return text;
+  }
+  return undefined;
 }
 
 /** The deepest focused element, through open shadow roots. */

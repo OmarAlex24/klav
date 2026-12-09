@@ -12,7 +12,7 @@ import { ext } from "../shared/ext";
 import type { Advance, ContentMessage, FieldRole, FieldRules, FillReply, Reply, StepRole, StopReason, ToContent } from "../shared/messages";
 import type { FillValue, ItemKind } from "../shared/protocol";
 import { agentFill, bestScope, submitScope } from "./agent";
-import { candidates, deepActiveElement, type Field, fieldsOf, groupOf, groupsFor, isCandidate, scopeOf, takesEmail } from "./detect";
+import { accountHint, candidates, deepActiveElement, type Field, fieldsOf, groupOf, groupsFor, isCandidate, scopeOf, takesEmail } from "./detect";
 import { fillFields, isPasswordBox, isVisible, setValue } from "./fill";
 import { focusedPassword, rotateFill, rotateTargets } from "./rotate";
 import { asksOnlyForAccount, canPressOnward, captchaShown, isSendButton, pressOnward, stepScope } from "./steps";
@@ -84,6 +84,8 @@ async function openMenu(fromKeyboard: boolean, stopped?: StopReason): Promise<vo
   const all = fieldsOf(current.scope);
   const groups = groupsFor(current.field, all);
   const email = takesEmail(current.field, all);
+  // A later step of a sign-in: the account the page names goes first in the menu.
+  const hintUsername = accountHint(current.field, all, isVisible);
   try {
     const rules = current.field.role === "new-password" ? fieldRules(current.field.el) : undefined;
     const { menuId } = await send<{ menuId: string }>({
@@ -93,6 +95,7 @@ async function openMenu(fromKeyboard: boolean, stopped?: StopReason): Promise<vo
       ...(stopped ? { stopped } : {}),
       ...(rules ? { rules } : {}),
       ...(email ? { email } : {}),
+      ...(hintUsername ? { hintUsername } : {}),
     });
     if (active !== current) return;
     if (current.menuId) tokens.delete(current.menuId);

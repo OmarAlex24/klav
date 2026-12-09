@@ -407,8 +407,18 @@ item in its menu, on the sign-in card or in Klav's search:
    inside a closed *shadow root*: the page can't read it. It asks
    `klavd` for the suggestions for the frame's URL (`suggest`, only names
    and usernames). If Klav is locked, it is unlocked from there (Touch ID
-   or the master password). At the end, "Find another item" opens the search
-   for that same field.
+   or the master password). A search pinned under the header filters the
+   menu's rows as the person types (title, username, site); it takes the
+   focus only on a click or `/`, so the page's field keeps it. "All of
+   Klav…", or "Search all of Klav for “…”" when nothing matches, opens the
+   search for that same field with what was typed (`menu_find` with
+   `query`, the search's `initialQuery`). On a password or code field with
+   no username box in view, the *content script* reads the account the page
+   names (`accountHint`: a hidden account box, never a password box nor one
+   that says it holds a password or a code, else an account chip's
+   `data-identifier`, `data-email` or `data-account-id`), and the menu lists
+   that account's logins first, each within its own group
+   (`hintUsername`); it never fills because of it.
 4. When an item is picked, the *background* asks `klavd` for its values
    (`autofill`, which checks the site again) and sends them **only** to that
    frame and document. Each surface carries a *token* (the menu's, that of the
