@@ -88,7 +88,7 @@ ADR 0031 lists it for the day the repository goes public. **Not decided by any A
 ## Part 2: on the day the repository goes public
 In this order. Steps 1–3 of ADR 0031 §6 come first: the secret scan of the whole history, the renames of wave 3, and the review of `docs/`.
 
-**Before step 7, check that no workflow uses an action from a private repository.** GitHub shares a private repository's actions "only from private repositories". It resolves every `uses:` when the job is set up, before `continue-on-error` can apply, so one such line fails the whole `ci` job on every run. The ci-cache action is a local copy for this reason (`.github/actions/ci-cache/README.md`). List every `uses:` that names another repository and check its visibility:
+**Before step 7, check that no workflow uses an action from a private repository.** GitHub shares a private repository's actions "only from private repositories". It resolves every `uses:` when the job is set up, before `continue-on-error` can apply, so one such line fails the whole `ci` job on every run. The ci-cache action was a local copy for this reason while `OmarAlex24/ci-cache` was private; it is public now, so workflows use it directly. List every `uses:` that names another repository and check its visibility:
 
 ```sh
 grep -rhoE --include='*.yml' --include='*.yaml' 'uses: *[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+' .github/ | sed -E 's/uses: *//' | sort -u |

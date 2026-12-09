@@ -202,14 +202,10 @@ jobs:
       # need the same RUSTFLAGS and CARGO_TERM_COLOR as the `env:` above (set
       # in the `klav` Boat environment). The docker task's build uses the
       # same session (see its comments).
-      # The action is a byte-for-byte copy of the private OmarAlex24/ci-cache
-      # at c8972d60665c09e92455a710e406308f9e1bcbbd: a public repository can't
-      # use an action from a private one. It is local, so it needs the
-      # checkout above. To update it, see .github/actions/ci-cache/README.md.
       - name: "rust: ci-cache"
         id: cache
         continue-on-error: true # a cache problem is a slow run, not a red one
-        uses: ./.github/actions/ci-cache/setup
+        uses: OmarAlex24/ci-cache/setup@v1
         with:
           url: ${{ secrets.CI_CACHE_URL }}
           mount-workdir: "true"
@@ -636,33 +632,57 @@ jobs:
 
       # One pnpm store for both node tasks, on the mount where they install.
       # The tasks run in the ci-cache mount ($CI_WORKDIR), and pnpm cannot
-      # hard-link across mounts: by default each task fell back to a store of
-      # its own there (node_modules/.pnpm-store for the root, .pnpm-store for
-      # apps/docs), while setup-node cached pnpm's default store under
-      # PNPM_HOME, which nothing wrote. On a cache miss its post step then
-      # failed the job ("Path Validation Error"). Inside node_modules/, so git
-      # and the Docker context ignore it. Without the mount the tasks install
-      # in the workspace and pnpm's default store is the right one.
-      - name: "node: pnpm store on the tasks' mount"
-        if: steps.skip.outputs.node != 'true' && steps.cache.outputs.workdir != ''
-        env:
-          WORKDIR: ${{ steps.cache.outputs.workdir }}
-        run: echo "pnpm_config_store_dir=$WORKDIR/node_modules/.pnpm-store" >>"$GITHUB_ENV"
-
+      # hard-link across mounts (EXDEV). Inside node_modules/, so git and the
+      # Docker context ignore it. Without the mount the tasks install in the
+      # workspace and pnpm's default store is the right one.
+      # `pnpm_config_store_dir` is the base pnpm reads; the step's output is
+      # the resolved store (pnpm can append its store version). When mounted,
+      # the cache uses the workspace view of that same directory: the archive
+      # restores beneath every runner's workspace, and the bind mount makes it
+      # appear in $CI_WORKDIR. ci-cache, not setup-node caching: pnpm store
+      # archives stay out of GitHub's 10 GB Actions cache, leaving it for BuildKit.
       - name: "node: pnpm"
         if: steps.skip.outputs.node != 'true'
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: "node: pnpm store on the tasks' mount"
+        id: pnpm-store
+        if: steps.skip.outputs.node != 'true'
+        env:
+          WORKDIR: ${{ steps.cache.outputs.workdir }}
+        run: |
+          set -euo pipefail
+          mounted=false
+          if [ -n "$WORKDIR" ] && [ "$WORKDIR" != "$GITHUB_WORKSPACE" ]; then
+            mounted=true
+            store_config="$WORKDIR/node_modules/.pnpm-store"
+          else
+            store_config=$(pnpm store path --silent)
+          fi
+          echo "pnpm_config_store_dir=$store_config" >>"$GITHUB_ENV"
+          store_path=$(pnpm_config_store_dir="$store_config" pnpm store path --silent)
+          cache_path=$store_path
+          if [ "$mounted" = true ] && [ "${store_path#"$WORKDIR"/}" != "$store_path" ]; then
+            cache_path="$GITHUB_WORKSPACE/${store_path#"$WORKDIR"/}"
+          fi
+          echo "store-path=$store_path" >>"$GITHUB_OUTPUT"
+          echo "cache-path=$cache_path" >>"$GITHUB_OUTPUT"
+          echo "pnpm store: $store_path"
+
+      - name: "node: pnpm store cache"
+        if: steps.skip.outputs.node != 'true'
+        continue-on-error: true # a cache problem is a slow run, not a red one
+        uses: OmarAlex24/ci-cache/cache@v1
+        with:
+          path: ${{ steps.pnpm-store.outputs.cache-path }}
+          key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/docs/pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: "node: Node 22"
         if: steps.skip.outputs.node != 'true'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-          cache: pnpm
-          # Two pnpm projects: the root workspace and apps/docs (ADR 0039 §1).
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            apps/docs/pnpm-lock.yaml
 
       # --- Background tasks: light ones first, then the longest ---------------
       # Each task is a script with its own exit code; the start step returns at
@@ -1096,3 +1116,10 @@ jobs:
           ARTIFACT_NAME: ci-task-logs-${{ github.run_attempt }}
           ARTIFACT_URL: ${{ steps.task-logs.outputs.artifact-url }}
         run: bun "$CI_SCRIPTS/ci-task.ts" publish
+
+      # Last: the ci-cache job summary (sccache, archives and the sandbox/CI
+      # fingerprint comparison). Diagnostics only, never a red job.
+      - name: ci-cache report
+        if: always()
+        continue-on-error: true
+        uses: OmarAlex24/ci-cache/report@v1
