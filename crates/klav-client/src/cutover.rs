@@ -508,6 +508,28 @@ impl Unlocked {
                 continue;
             }
             let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
+            let payload = match info
+                .grant
+                .as_ref()
+                .map(|g| self.open_grant(info.id, &public, g))
+            {
+                Some(Ok(payload)) => Some(payload),
+                Some(Err(e)) => {
+                    status.agents_to_update.push(format!(
+                        "{} (its grant does not verify on this device: {e})",
+                        info.name
+                    ));
+                    None
+                }
+                None => None,
+            };
+            // A private bridge (ADR 0058) holds no key: its own grant is
+            // keyless, and the bridge never talks to the server, so it
+            // never publishes a version-2 identity. Nothing is sealed to
+            // it, in either version.
+            if payload.as_ref().is_some_and(|p| p.bridge.is_some()) {
+                continue;
+            }
             match share_recipient(&info, &public) {
                 Ok(r) if r.version() >= 2 => {}
                 Ok(_) => status.agents_to_update.push(format!(
@@ -519,17 +541,11 @@ impl Unlocked {
                     info.name
                 )),
             }
-            if let Some(grant) = &info.grant {
-                match self.open_grant(info.id, &public, grant) {
-                    Ok(payload) if sealed_versions(&payload).contains(&FORMAT_VERSION_V1) => {
-                        status.agents_with_v1_keys.push(info.name.clone());
-                    }
-                    Ok(_) => {}
-                    Err(e) => status.agents_to_update.push(format!(
-                        "{} (its grant does not verify on this device: {e})",
-                        info.name
-                    )),
-                }
+            if payload
+                .as_ref()
+                .is_some_and(|p| sealed_versions(p).contains(&FORMAT_VERSION_V1))
+            {
+                status.agents_with_v1_keys.push(info.name.clone());
             }
         }
         status.vaults_to_rotate = self

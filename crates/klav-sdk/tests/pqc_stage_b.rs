@@ -34,6 +34,7 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use common::ServerProcess;
 use klav_client::agents::GrantRequest;
+use klav_client::bridges::BridgePairing;
 use klav_client::item_grants::ItemGrantRequest;
 use klav_client::passkey_outbox::PasskeyQueuedOutcome;
 use klav_client::passkeys::{PasskeyCreateOutcome, PasskeyCreateRequest};
@@ -41,6 +42,7 @@ use klav_client::{
     ClientError, Home, ItemLocation, LoginRequest, SignupRequest, Unlocked, login, signup,
 };
 use klav_core::crypto::context::{ItemContext, ProjectContext};
+use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::crypto::secret_key::SecretKey;
 use klav_core::crypto::v2::{self, SharedKeyOpener};
@@ -1178,6 +1180,43 @@ async fn a_project_edited_in_the_middle_of_a_cutover_still_gets_a_new_key() {
             "{name}"
         );
     }
+}
+
+/// With private bridges (ADR 0058): a paired bridge is an active agent,
+/// but its own grant is keyless and the bridge never talks to the server,
+/// so it never publishes a version-2 identity. Nothing is sealed to it in
+/// either version, so it never holds the cutover back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_private_bridge_does_not_hold_the_cutover_back() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, _) = account(&server, &dir).await;
+    register(&server.url, &dir, "klav-proxy").await;
+    let prepared = ana
+        .prepare_proxy_use(Some("klav-proxy"))
+        .await
+        .expect("use");
+    ana.commit_proxy_use(prepared).await.expect("use");
+    let keys = IdentityKeyPair::generate();
+    let pairing = BridgePairing {
+        agent_id: AgentId::generate(),
+        name: "home-lan".into(),
+        public_identity: B64.encode(&keys.public().encode()),
+        words: klav_core::crypto::agent::pairing_code(keys.public()),
+        targets: Vec::new(),
+        label: None,
+        proxy_url: Some("tls://proxy.example.net:9443".into()),
+    };
+    let prepared = ana.prepare_bridge_pair(&pairing).await.expect("preview");
+    prepared.require_updated_devices(true).expect("updated");
+    ana.commit_bridge_pair(prepared).await.expect("pair");
+
+    let status = ana.pqc_status().await.expect("status");
+    assert!(status.agents_to_update.is_empty(), "{status:?}");
+    assert!(status.ready_for_cutover, "{status:?}");
+    let report = ana.pqc_cutover().await.expect("cutover");
+    assert_eq!(report.format_version_floor, 2);
+    assert_eq!(floor(&mut server).await.0, 2);
 }
 
 /// B3 of the layer's review: a vault deleted before the cutover keeps its
