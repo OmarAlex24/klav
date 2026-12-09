@@ -9,6 +9,7 @@
 
 use klav_core::crypto::agent::{self, GrantToSign, pairing_code};
 use klav_core::crypto::context::ProjectContext;
+use klav_core::crypto::encoding::FORMAT_VERSION_V2;
 use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::crypto::v2::ShareRecipient;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::Body;
 use crate::error::{ClientError, ClientResult};
+use crate::item_grants::sealed_versions;
 use crate::session::{Unlocked, now_ms};
 
 /// An agent of the account, with what the person needs to decide.
@@ -231,7 +233,10 @@ impl Unlocked {
             let Ok(public) = PublicIdentity::decode(info.public_identity.as_bytes()) else {
                 continue;
             };
-            if let Ok(payload) = self.open_grant(info.id, &public, grant) {
+            // Only checked: a `revocations.bin` that does not load costs no
+            // protection here, and `view_lenient` below, which writes the
+            // grant down, says why.
+            if let Ok(payload) = self.check_grant(info.id, &public, grant) {
                 self.note_grant_protection(&payload);
             }
         }
@@ -280,14 +285,27 @@ impl Unlocked {
     }
 
     pub(crate) fn view(&self, info: AgentInfo) -> ClientResult<AgentView> {
+        self.view_by(info, Self::open_grant)
+    }
+
+    /// [`Self::view`] of the grant this device just had the server take:
+    /// verified, not written down again. `upload_grant` already wrote what
+    /// it seals before the upload, and a failure to write its version after
+    /// it is a warning, never a failed grant.
+    pub(crate) fn view_uploaded(&self, info: AgentInfo) -> ClientResult<AgentView> {
+        self.view_by(info, Self::check_grant)
+    }
+
+    fn view_by(
+        &self,
+        info: AgentInfo,
+        open: impl Fn(&Self, AgentId, &PublicIdentity, &SignedGrant) -> ClientResult<GrantPayload>,
+    ) -> ClientResult<AgentView> {
         let public = PublicIdentity::decode(info.public_identity.as_bytes())?;
         let grant = info
             .grant
             .as_ref()
-            .map(|g| {
-                self.open_grant(info.id, &public, g)
-                    .map(|p| self.grant_view(p))
-            })
+            .map(|g| open(self, info.id, &public, g).map(|p| self.grant_view(p)))
             .transpose()?;
         Ok(Self::view_with(info, &public, grant, None))
     }
@@ -364,7 +382,26 @@ impl Unlocked {
     }
 
     /// Verifies a stored grant: signed by this account, for this agent.
+    /// One that carries keys sealed in v2 is written down in
+    /// `revocations.bin`, whichever device signed it (ADR 0057 layer 07):
+    /// from then on this device signs no grant for the agent that is older
+    /// or seals in v1, whatever the server serves. A record that does not
+    /// load fails it, and is never overwritten.
     pub(crate) fn open_grant(
+        &self,
+        agent_id: AgentId,
+        public: &PublicIdentity,
+        grant: &SignedGrant,
+    ) -> ClientResult<GrantPayload> {
+        let payload = self.check_grant(agent_id, public, grant)?;
+        if sealed_versions(&payload).contains(&FORMAT_VERSION_V2) {
+            self.note_v2_grant(agent_id, payload.version)?;
+        }
+        Ok(payload)
+    }
+
+    /// [`Self::open_grant`] without writing anything down.
+    fn check_grant(
         &self,
         agent_id: AgentId,
         public: &PublicIdentity,

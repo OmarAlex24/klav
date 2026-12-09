@@ -774,3 +774,78 @@ async fn a_server_that_rolls_a_v2_grant_back_to_v1_and_strips_the_identity_gets_
     }
     assert_eq!(stored_grant(&mut server, bot_id).await.0, 2);
 }
+
+/// The same attack against a device that only verified the v2 grant: the
+/// phone upgrades it, the laptop lists it (and never signs over it), then
+/// the server rolls it back and strips the identity. The laptop wrote the
+/// grant down when it verified it, so its re-grant refuses too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_only_listed_the_v2_grant_still_refuses_the_rollback() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, secret) = account_and_kit(&server, &dir).await;
+    let (door, door_url) = Door::open(&server).await;
+
+    let bot = register(&door_url, &dir, "bot").await;
+    let bot_id = bot.id();
+    ana.approve_agent(bot_id, projects_request(), &bot.pairing_code())
+        .await
+        .expect("approve bot");
+    let v1_grant = stored_grant(&mut server, bot_id).await;
+    assert_eq!(v1_grant.0, 1);
+    let other = register(&server.url, &dir, "other").await;
+    let other_id = other.id();
+    ana.approve_agent(other_id, projects_request(), &other.pairing_code())
+        .await
+        .expect("approve other");
+
+    // The phone, not the laptop, moves `bot`'s grant to v2.
+    let mut phone = login(
+        &Home::at(dir.path().join("phone")),
+        LoginRequest {
+            server: server.url.clone(),
+            email: EMAIL.into(),
+            password: MasterPassword::new(PASSWORD),
+            secret_key: SecretKey::parse(&secret).expect("secret key"),
+            device_name: "phone".into(),
+            device_kind: klav_proto::auth::DeviceKind::Cli,
+        },
+    )
+    .await
+    .expect("login");
+    door.update();
+    let session = Session::open(Agent::load(&agent_home(&dir, "bot"), "bot").expect("load"))
+        .await
+        .expect("bot session");
+    drop(session);
+    let upgrades = phone.upgrade_agent_grants(None).await.expect("upgrade");
+    assert_eq!(upgrades.upgraded, vec!["bot".to_owned()]);
+    assert_eq!(stored_grant(&mut server, bot_id).await.0, 2);
+
+    // The laptop only lists it: it verifies the v2 grant, signs nothing.
+    let listed = ana.agents().await.expect("agents");
+    let view = listed.iter().find(|a| a.id == bot_id).expect("bot listed");
+    assert_eq!(view.grant.as_ref().expect("grant").version, 2, "{view:?}");
+    let view = ana.agent("bot").await.expect("agent");
+    assert_eq!(view.grant.as_ref().expect("grant").version, 2, "{view:?}");
+    assert_eq!(stored_grant(&mut server, bot_id).await.0, 2);
+
+    roll_back(&mut server, bot_id, v1_grant.clone()).await;
+
+    // Revoking `other` changes the project's key; the laptop seals none of
+    // it to `bot` in v1 (no `01 21`), and `bot`'s row keeps the old grant.
+    let report = ana.revoke_agent(other_id, true).await.expect("revoke");
+    assert!(
+        report
+            .not_regranted
+            .iter()
+            .any(|e| e.starts_with("bot: SECURITY:")),
+        "{report:?}"
+    );
+    assert!(!report.regranted.contains(&"bot".to_owned()), "{report:?}");
+    assert_eq!(
+        stored_grant(&mut server, bot_id).await,
+        v1_grant,
+        "no grant with the new key went to the server"
+    );
+}

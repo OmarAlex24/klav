@@ -209,7 +209,8 @@ struct SignedGrants {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     items: BTreeSet<ItemId>,
     /// The version of the last grant from this device that the server
-    /// took, written after it took it: the log must hold it, and no grant
+    /// took, written after it took it, or of a grant with keys sealed in v2
+    /// this device verified, if higher: the log must hold it, and no grant
     /// the server serves for the agent may be older (ADR 0057 layer 07).
     #[serde(default)]
     version: u64,
@@ -227,7 +228,8 @@ struct SignedGrants {
 /// agent's v2 identity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GrantFloor {
-    /// The version of the last grant from this device the server took.
+    /// The version of the last grant from this device the server took, or
+    /// of a grant with v2 keys this device verified, if higher.
     pub(crate) version: u64,
     /// This device sealed keys to the agent's v2 identity, or verified a
     /// grant with some.
@@ -483,7 +485,7 @@ fn log_misses_signed(signed: Option<&SignedGrants>, found: &LogGrants) -> Option
     let version = signed.map_or(0, |s| s.version);
     (version > 0 && !found.versions.contains(&version)).then(|| {
         format!(
-            "the audit log the server sent does not hold grant version {version}, which this device signed for the agent: the server may have cut it short, and a project granted later could be missing"
+            "the audit log the server sent does not hold grant version {version}, which this device signed or verified for the agent: the server may have cut it short, and a project granted later could be missing"
         )
     })
 }
@@ -498,7 +500,7 @@ fn item_unseen(item: ItemId) -> String {
 /// [`REVOCATIONS_FILE`] is here and cannot be read.
 fn unreadable_record(why: &str) -> ClientError {
     ClientError::Corrupt(format!(
-        "revocations.bin, which holds the key changes still owed and the grants this device signed, cannot be read ({why}). Klav does not overwrite it. Moving it aside starts a new record; then revoke again, with the key change, every agent whose key change had not finished"
+        "revocations.bin, which holds the key changes still owed and the grants this device signed, cannot be read ({why}). Klav does not overwrite it. Moving it aside starts a new record, which also forgets the agents this device knows hold keys sealed in v2 and the grant versions it saw; then revoke again, with the key change, every agent whose key change had not finished"
     ))
 }
 
@@ -563,6 +565,33 @@ fn update_record<R>(
     let out = change(&mut file);
     save_record(home, key, ctx, &file)?;
     Ok(out)
+}
+
+/// Writes down in [`REVOCATIONS_FILE`] that grant `version` of agent `id`,
+/// verified here whoever signed it, carries keys sealed to its v2 identity
+/// (ADR 0057 layer 07): `sealed_v2`, and `version` as the floor of the
+/// grants the server serves for it. Written only when that changes the
+/// record, so listing agents does not rewrite it; a record that does not
+/// load is an error and is never written ([`load_record`]).
+fn note_v2_grant(
+    home: &Home,
+    key: &LocalKey,
+    ctx: &LocalContext,
+    id: AgentId,
+    version: u64,
+) -> ClientResult<()> {
+    let mut file = load_record(home, key, ctx)?;
+    if file
+        .signed
+        .get(&id)
+        .is_some_and(|s| s.sealed_v2 && s.version >= version)
+    {
+        return Ok(());
+    }
+    let signed = file.signed.entry(id).or_default();
+    signed.sealed_v2 = true;
+    signed.version = signed.version.max(version);
+    save_record(home, key, ctx, &file)
 }
 
 /// Writes `progress` as [`REVOCATIONS_FILE`], or removes the file when
@@ -1785,10 +1814,11 @@ impl Unlocked {
             }))
     }
 
-    /// Writes down that a grant of agent `id` this device verified carries
-    /// keys sealed to its v2 identity ([`GrantFloor::sealed_v2`]).
-    pub(crate) fn note_v2_seen(&self, id: AgentId) -> ClientResult<()> {
-        self.update_progress(|f| f.signed.entry(id).or_default().sealed_v2 = true)
+    /// Writes down that this device verified grant `version` of agent `id`
+    /// and that it carries keys sealed to the agent's v2 identity
+    /// ([`note_v2_grant`]).
+    pub(crate) fn note_v2_grant(&self, id: AgentId, version: u64) -> ClientResult<()> {
+        note_v2_grant(&self.home, &self.local_key, &self.ctx, id, version)
     }
 
     /// Writes down that the server took grant `version` for agent `id`
@@ -2426,6 +2456,49 @@ mod tests {
         })
         .expect("rewrite");
         assert_eq!(load_record(&home, &key, &ctx).expect("load").v, 2);
+    }
+
+    /// A verified grant with v2 keys is written down once (ADR 0057 layer
+    /// 07): `sealed_v2` and its version as the floor, never lowered; the
+    /// same grant again (every listing) leaves the file as it is, and a
+    /// record that does not load is never overwritten.
+    #[test]
+    fn a_verified_v2_grant_is_written_down_only_when_it_changes_the_record() {
+        let agent = id::<AgentId>(AGENT);
+        let (_dir, home, key, ctx) = sealed_record(V1_FULL);
+        let path = home.file(REVOCATIONS_FILE);
+        note_v2_grant(&home, &key, &ctx, agent, 2).expect("note");
+        let loaded = load_record(&home, &key, &ctx).expect("load");
+        assert_eq!(loaded.v, 2);
+        assert!(loaded.signed[&agent].sealed_v2);
+        assert_eq!(loaded.signed[&agent].version, 3, "never lowered");
+        // Sealing is randomized: equal bytes mean the file was not written.
+        let before = std::fs::read(&path).expect("read");
+        note_v2_grant(&home, &key, &ctx, agent, 3).expect("note");
+        note_v2_grant(&home, &key, &ctx, agent, 1).expect("note");
+        assert_eq!(std::fs::read(&path).expect("read"), before);
+        note_v2_grant(&home, &key, &ctx, agent, 4).expect("note");
+        assert_eq!(
+            load_record(&home, &key, &ctx).expect("load").signed[&agent].version,
+            4
+        );
+
+        // From no record at all.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::at(dir.path());
+        note_v2_grant(&home, &key, &ctx, agent, 2).expect("note");
+        let loaded = load_record(&home, &key, &ctx).expect("load");
+        assert_eq!((loaded.v, loaded.signed[&agent].version), (2, 2));
+        assert!(loaded.signed[&agent].sealed_v2);
+
+        // Unreadable, or newer: an error, and the file stays.
+        for json in [r#"{"v":1,"later":1}"#, r#"{"v":3,"agents":{}}"#] {
+            let (_dir, home, key, ctx) = sealed_record(json);
+            let path = home.file(REVOCATIONS_FILE);
+            let before = std::fs::read(&path).expect("read");
+            note_v2_grant(&home, &key, &ctx, agent, 2).expect_err("not loaded");
+            assert_eq!(std::fs::read(&path).expect("read"), before);
+        }
     }
 
     /// The shortest encodings of format 1, which also become permanent:

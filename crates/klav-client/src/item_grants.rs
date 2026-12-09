@@ -526,7 +526,7 @@ impl Unlocked {
                 "the grant is in force, but this device could not write down that it signed version {version}: {e}"
             ));
         }
-        self.view(info)
+        self.view_uploaded(info)
     }
 
     /// Re-issues a grant as it is, with the current keys of its projects
@@ -835,19 +835,13 @@ impl Unlocked {
     }
 
     /// This device's [`GrantFloor`] for agent `id`, checked against
-    /// `served`, the grant the server serves for it, verified: refused if
-    /// `served` is older than the last grant from this device the server
-    /// took (none counts as version 0; the server never clears a grant).
-    /// A `served` grant with keys sealed in v2 is written down as seen.
+    /// `served`, the grant the server serves for it, verified (which wrote
+    /// it down if it holds v2 keys, [`Unlocked::open_grant`]): refused if
+    /// `served` is older than the floor's version (none counts as version
+    /// 0; the server never clears a grant).
     fn agent_floor(&self, id: AgentId, served: Option<&GrantPayload>) -> ClientResult<GrantFloor> {
-        let mut floor = self.grant_floor(id)?;
+        let floor = self.grant_floor(id)?;
         check_not_older(id, &floor, served)?;
-        if !floor.sealed_v2
-            && served.is_some_and(|p| sealed_versions(p).contains(&FORMAT_VERSION_V2))
-        {
-            self.note_v2_seen(id)?;
-            floor.sealed_v2 = true;
-        }
         Ok(floor)
     }
 
