@@ -78,8 +78,8 @@ test("the field menu and the save bar speak Spanish", async () => {
   await page.goto(site.url("/login"));
   const menu = await openMenu(page, page.locator("#username"));
   await expect(menu.locator("html")).toHaveAttribute("lang", "es");
-  await expect(menu.getByRole("button", { name: /^Buscar otro elemento/ })).toBeVisible();
-  await expect(menu.getByText("Otra cuenta o algo que no sale aquí")).toBeVisible();
+  await expect(menu.getByLabel("Filtra lo que Klav ofrece para este campo")).toHaveAttribute("placeholder", "Filtra esta lista");
+  await expect(menu.getByRole("button", { name: "En todo Klav…" })).toBeVisible();
   const choice = menu.getByRole("button", { name: /^Sitio local/ });
   await expect(choice).toBeVisible();
   await waitArmed(page);

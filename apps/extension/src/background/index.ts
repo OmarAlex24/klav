@@ -16,7 +16,7 @@ import type {
   Surface,
   ToContent,
 } from "../shared/messages";
-import { cleanRules, forgetValues, toErrorBody } from "../shared/messages";
+import { cleanRules, forgetValues, HINT_MAX, toErrorBody } from "../shared/messages";
 import {
   type AutofillValues,
   DaemonError,
@@ -100,6 +100,13 @@ interface Menu extends Frame {
   rules?: FieldRules;
   /** The field takes an email address on its own (ADR 0025 §6). */
   email?: boolean;
+  /** On a later step of a sign-in: the account the page names (only to order the menu). */
+  hintUsername?: string;
+}
+
+/** A palette, and what the person typed in the field menu's search before opening it. */
+interface Find extends Target {
+  query?: string;
 }
 
 /**
@@ -113,9 +120,11 @@ interface Card extends Target {
 }
 
 const TTL_MS = 10 * 60_000;
+/** The longest search the field menu hands to the palette. */
+const QUERY_MAX = 200;
 const menus = new Map<string, Menu>();
 const cards = new Map<string, Card>();
-const finds = new Map<string, Target>();
+const finds = new Map<string, Find>();
 /** Tabs and hosts where the person closed the top card: not again this session. */
 const dismissed = new Set<string>();
 
@@ -517,7 +526,7 @@ async function saveAfterPasskey(tabId: number): Promise<void> {
 }
 
 /** Opens the palette in the top frame, to fill `target`'s frame. */
-async function openFind(target: Target): Promise<void> {
+async function openFind(target: Find): Promise<void> {
   for (const [id, f] of finds) if (f.tabId === target.tabId || Date.now() - f.opened > TTL_MS) finds.delete(id);
   finds.set(target.token, target);
   await toTop(target.tabId, { type: "show", surface: "find", id: target.token });
@@ -586,6 +595,7 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
         ...(m.stopped ? { stopped: m.stopped } : {}),
         ...(m.rules ? { rules: m.rules } : {}),
         ...(m.email ? { email: true } : {}),
+        ...(m.hintUsername ? { hintUsername: m.hintUsername } : {}),
       };
       if (status.unlocked) {
         state.suggestions = await suggestionsFor(m);
@@ -662,7 +672,9 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
       await toFrame(m, { type: "expect", token, menuId: message.menuId }).catch(() => undefined);
       menus.delete(message.menuId);
       await toFrame(m, { type: "hide", surface: "menu", id: message.menuId }).catch(() => undefined);
-      await openFind({ tabId: m.tabId, frameId: m.frameId, documentId: m.documentId, url: m.url, opened: Date.now(), token });
+      // What the person typed in the menu's search: plain text the palette's search starts from.
+      const query = typeof message.query === "string" ? message.query.trim().slice(0, QUERY_MAX) : "";
+      await openFind({ tabId: m.tabId, frameId: m.frameId, documentId: m.documentId, url: m.url, opened: Date.now(), token, ...(query ? { query } : {}) });
       return null;
     }
     case "card_load": {
@@ -693,7 +705,7 @@ async function handlePage(message: PageMessage, sender: chrome.runtime.MessageSe
       const f = live(finds, message.findId, "palette");
       const status = await bridge.call<DaemonStatus>({ op: "status" });
       const host = (await klavCore()).fillableHost(f.url);
-      const state: FindState = { status, page: f.url, ...(host ? { host } : {}) };
+      const state: FindState = { status, page: f.url, ...(host ? { host } : {}), ...(f.query ? { initialQuery: f.query } : {}) };
       if (status.unlocked) state.suggestions = await suggestionsFor(f);
       return state;
     }
@@ -851,7 +863,18 @@ function handleContent(message: ContentMessage, sender: chrome.runtime.MessageSe
       const rules = role === "new-password" ? cleanRules(message.rules) : undefined;
       // Saved email addresses only on a sign-in or address field.
       const email = message.email === true && (role === "login" || role === "identity");
-      menus.set(menuId, { ...frame, groups, role, ...(stopped ? { stopped } : {}), ...(rules ? { rules } : {}), ...(email ? { email } : {}) });
+      // The account a later step names, on a password or code field: one line of at most HINT_MAX characters, only to order the menu.
+      const hint = typeof message.hintUsername === "string" ? message.hintUsername.trim() : "";
+      const hintUsername = (role === "login" || role === "otp") && hint.length > 0 && hint.length <= HINT_MAX && !/\p{Cc}/u.test(hint) ? hint : undefined;
+      menus.set(menuId, {
+        ...frame,
+        groups,
+        role,
+        ...(stopped ? { stopped } : {}),
+        ...(rules ? { rules } : {}),
+        ...(email ? { email } : {}),
+        ...(hintUsername ? { hintUsername } : {}),
+      });
       return { menuId };
     }
     case "login_seen":

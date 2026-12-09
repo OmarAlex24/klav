@@ -431,7 +431,7 @@ export async function settled(frame: Frame): Promise<void> {
 /**
  * Clicks `target` inside one of Klav's frames in a page (menu, palette,
  * card, passkey frame, save bar). Many of these clicks remove their own
- * frame: a fill closes the menu, «Find another item» swaps it for the
+ * frame: a fill closes the menu, «All of Klav…» swaps it for the
  * palette, a signed passkey closes its frame. Chromium answers the mouse
  * release Playwright dispatches only once the frame under it has handled
  * it, and a frame removed before that never answers: Playwright's click

@@ -44,12 +44,13 @@ const summary = (id: string, title: string, url: string): ItemSummary =>
   ({ id, kind: "login", title, username: "ana", urls: [url], vault: "Personal", project: "General" }) as unknown as ItemSummary;
 
 /** Opens the palette on `mail.google.com` with these suggestions; its root once drawn. */
-async function palette(over: Partial<FindState["suggestions"]> = {}): Promise<HTMLElement> {
+async function palette(over: Partial<FindState["suggestions"]> = {}, initialQuery?: string): Promise<HTMLElement> {
   state = {
     status: unlocked,
     host: "mail.google.com",
     page: "https://mail.google.com/",
     suggestions: { host: "mail.google.com", logins: [], cards: [], identities: [], ...over },
+    ...(initialQuery ? { initialQuery } : {}),
   };
   const main = document.createElement("main");
   main.id = "find";
@@ -122,5 +123,25 @@ describe("the palette's «Related sites» group (ADR 0025 §5)", () => {
   it("is absent when klavd offers none (an older klavd sends no `related`)", async () => {
     const root = await palette({ logins: [login("l1", "Gmail", { username: "ana@example.com", relation: "exact" })] });
     expect(sections(root)).toEqual(["On mail.google.com"]);
+  });
+});
+
+describe("the palette opened from the field menu's search", () => {
+  it("starts from the words typed there, already filtering, with the search focused", async () => {
+    vault = [summary("o1", "GitHub", "https://github.com"), summary("o2", "GitLab", "https://gitlab.com")];
+    const root = await palette({ logins: [login("l1", "Gmail", { username: "ana@example.com", relation: "exact" })] }, "github");
+    const search = root.querySelector<HTMLInputElement>(".find-input");
+    expect(search?.value).toBe("github");
+    expect(document.activeElement).toBe(search);
+    await vi.waitFor(() => {
+      expect(rows(root).map((r) => r.title)).toEqual(["GitHub"]);
+    });
+    expect(sections(root)).toEqual(["Other logins"]);
+  });
+
+  it("starts empty without them, as from the shortcut", async () => {
+    const root = await palette({ logins: [login("l1", "Gmail", { username: "ana@example.com", relation: "exact" })] });
+    expect(root.querySelector<HTMLInputElement>(".find-input")?.value).toBe("");
+    expect(rows(root).map((r) => r.title)).toEqual(["Gmail"]);
   });
 });

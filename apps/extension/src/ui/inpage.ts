@@ -109,7 +109,7 @@ export function lockedForm(status: DaemonStatus, onUnlocked: () => void, problem
   return form;
 }
 
-/** Up/down arrows move between `.choice` buttons; Escape runs `onEscape`. */
+/** Up/down arrows move between the `.choice` buttons in view (a search may hide some); Escape runs `onEscape`. */
 export function keyboard(root: HTMLElement, onEscape: () => void): void {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -117,7 +117,7 @@ export function keyboard(root: HTMLElement, onEscape: () => void): void {
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const buttons = [...root.querySelectorAll<HTMLButtonElement>(".choice:not(:disabled)")];
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>(".choice:not(:disabled):not([hidden])")];
     if (buttons.length === 0) return;
     event.preventDefault();
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);

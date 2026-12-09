@@ -1,6 +1,7 @@
 /**
  * The central palette: a search over the vault, opened with the shortcut
- * (no field focused) or from the field menu («Buscar otro elemento»).
+ * (no field focused) or from the field menu («All of Klav»), its search
+ * then starting from what the person typed in the menu.
  * What matches the page comes first. A login of another site is listed
  * too, but filling it asks first, with the page's host in view: that is
  * how phishing works, so it is never one click.
@@ -215,6 +216,8 @@ function showList(state: FindState): void {
       h("span", { class: "find-foot-end" }, ...tNodes("find_only_host", h("strong", {}, hostText(state)))),
     ),
   );
+  // From the field menu's search: the same words, so the person never types them twice.
+  if (state.initialQuery) search.value = state.initialQuery;
   draw();
   search.focus();
 

@@ -229,9 +229,11 @@ Lock first: `klav lock` in **T3**. Press the Klav icon (the key in a black squar
    "Search for a login…" with "On localhost: Sitio de prueba" first.
 2. Choose "Sitio de prueba": the form is filled and the search
    closes.
-3. On <http://127.0.0.1:8766/entrar>, open the field's menu and press
-   "Find another item". Type `prueba`: "Sitio de prueba" shows under
-   "Other logins", with `localhost` on the right.
+3. On <http://127.0.0.1:8766/entrar>, open the field's menu and type
+   `prueba` in the search at its top. **Expected:** "Nothing matches
+   “prueba”." and "Search all of Klav for “prueba”". Choose it: Klav's
+   search opens with `prueba` already typed, and "Sitio de prueba" shows
+   under "Other logins", with `localhost` on the right.
 4. Choose it. **Expected:** nothing is filled yet. "Fill
    Sitio de prueba on 127.0.0.1?" shows, with "The login is for localhost" and "You’re about to
    type on 127.0.0.1", and "They don’t match".

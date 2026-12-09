@@ -738,6 +738,66 @@ describe("a login of a related site (ADR 0025 §5)", () => {
   });
 });
 
+describe("the account a later step names, and the menu's search for the palette", () => {
+  beforeEach(() => {
+    tabUrl.set(14, "https://accounts.google.com/v3/signin/challenge/pwd");
+    daemon = (r) => {
+      if (r.op === "status") return unlocked;
+      if (r.op === "suggest") return { host: "accounts.google.com", logins: [], cards: [], identities: [] };
+      return null;
+    };
+  });
+  const menuState = async (open: Record<string, unknown>): Promise<{ hintUsername?: string }> => {
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], ...open }, content(14));
+    return value({ type: "menu_load", menuId }, page("menu.html", `#${menuId}`));
+  };
+  /** Opens a menu, asks for the palette from it, and returns what the palette starts from. */
+  const paletteFrom = async (find: Record<string, unknown>): Promise<{ initialQuery?: string }> => {
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login" }, content(14));
+    toTabs.length = 0;
+    await value({ type: "menu_find", menuId, ...find }, page("menu.html", `#${menuId}`));
+    const show = toTabs.find((t) => t.message.type === "show" && t.message.surface === "find");
+    const findId = show?.message.id as string;
+    return value({ type: "find_load", findId }, page("find.html", `#${findId}`));
+  };
+
+  it("hands the menu the account a password or code field names, trimmed", async () => {
+    expect((await menuState({ role: "login", hintUsername: "  desarrollo@sirium.com.mx " })).hintUsername).toBe("desarrollo@sirium.com.mx");
+    expect((await menuState({ role: "otp", hintUsername: "ana" })).hintUsername).toBe("ana");
+  });
+
+  it("drops it on any other field, and anything that is not an account name", async () => {
+    for (const open of [
+      { role: "new-password", hintUsername: "ana" },
+      { role: "card", groups: ["card"], hintUsername: "ana" },
+      { role: "login", hintUsername: `${"a".repeat(251)}@x.io` },
+      { role: "login", hintUsername: "   " },
+      { role: "login", hintUsername: "ana\nbob" },
+      { role: "login", hintUsername: 42 },
+      { role: "login", hintUsername: ["ana"] },
+    ]) {
+      expect(await menuState(open), JSON.stringify(open).slice(0, 60)).not.toHaveProperty("hintUsername");
+    }
+  });
+
+  it("starts the palette from what the person typed in the menu's search, trimmed and capped", async () => {
+    expect((await paletteFrom({ query: "  work account " })).initialQuery).toBe("work account");
+    expect((await paletteFrom({ query: "x".repeat(500) })).initialQuery).toBe("x".repeat(200));
+    for (const find of [{}, { query: "  " }, { query: 7 }]) {
+      expect(await paletteFrom(find), JSON.stringify(find)).not.toHaveProperty("initialQuery");
+    }
+  });
+
+  it("opens no palette from a menu the page covers", async () => {
+    const { menuId } = await value<{ menuId: string }>({ type: "menu_open", groups: ["login"], role: "login" }, content(14));
+    toTabs.length = 0;
+    clear = false;
+    const reply = await send({ type: "menu_find", menuId, query: "work" }, page("menu.html", `#${menuId}`));
+    expect(reply).toMatchObject({ ok: false, error: { code: "covered" } });
+    expect(toTabs.some((t) => t.message.type === "show")).toBe(false);
+  });
+});
+
 describe("a saved email address (ADR 0025 §6)", () => {
   beforeEach(() => {
     tabUrl.set(12, "https://shop.example/login");

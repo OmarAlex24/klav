@@ -505,11 +505,24 @@
   "one_time_code": {
     "message": "One-time code"
   },
-  "find_other": {
-    "message": "Find another item"
-  },
   "find_other_sub": {
     "message": "Another account, or anything not listed"
+  },
+  "menu_search": {
+    "message": "Filter this list"
+  },
+  "menu_search_label": {
+    "message": "Filter what Klav offers for this field"
+  },
+  "menu_all": {
+    "message": "All of Klav…"
+  },
+  "menu_all_title": {
+    "message": "Search your whole vault, starting from what you typed"
+  },
+  "search_all_for": {
+    "message": "Search all of Klav for $1",
+    "description": "$1: the search, in quotes."
   },
   "generated_password": {
     "message": "Generated password"

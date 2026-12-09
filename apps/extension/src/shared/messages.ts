@@ -27,8 +27,8 @@ export type PageMessage =
   | { type: "menu_generated"; menuId: string; value: string }
   /** The person chose a saved email address (ADR 0025 §6): only that text goes into the menu's field. */
   | { type: "menu_email"; menuId: string; email: string }
-  /** «Buscar otro elemento»: the palette, for the menu's field. */
-  | { type: "menu_find"; menuId: string }
+  /** «All of Klav»: the palette, for the menu's field, starting from what the person typed in the menu's search. */
+  | { type: "menu_find"; menuId: string; query?: string }
   /** The save bar asks what to show, and what the person decided. */
   | { type: "save_load"; saveId: string }
   /** `item`: which login to update, when several of the site have this username (or chosen from siteLogins). */
@@ -74,9 +74,11 @@ export type ContentMessage =
   /**
    * `stopped`: a sign-in in several steps stopped here, and why. `email`:
    * the field takes an email address on its own (`takesEmail`), so the
-   * menu may offer the saved ones (ADR 0025 §6).
+   * menu may offer the saved ones (ADR 0025 §6). `hintUsername`: on a later
+   * step of a sign-in, the account the page names (`accountHint`), so the
+   * menu lists its logins first.
    */
-  | { type: "menu_open"; groups: Group[]; role: FieldRole; stopped?: StopReason; rules?: FieldRules; email?: boolean }
+  | { type: "menu_open"; groups: Group[]; role: FieldRole; stopped?: StopReason; rules?: FieldRules; email?: boolean; hintUsername?: string }
   /** A form with a password was sent: maybe offer to save it. */
   | { type: "submit_seen"; username: string; password: string }
   /** Step 1 of a multi-step sign-in (account only, no password box yet): remembered briefly for step 2. */
@@ -236,6 +238,12 @@ export interface MenuState {
   /** The field takes an email address on its own: the menu offers the saved ones (ADR 0025 §6). */
   email?: boolean;
   /**
+   * On a later step of a sign-in (a password or code field with no username
+   * box in view): the account the page names. Only an order: the logins with
+   * that username go first within their own group.
+   */
+  hintUsername?: string;
+  /**
    * The page waits for a passkey in this frame (conditional mediation,
    * ADR 0020 P9): the site's passkeys in Klav, first in the menu.
    */
@@ -260,6 +268,8 @@ export interface FindState {
   host?: string;
   /** The logins, cards and addresses that match that frame. */
   suggestions?: Suggestions;
+  /** Opened from the field menu's search: what the person typed there, so the search starts from it. */
+  initialQuery?: string;
 }
 
 /** What the save bar shows. */
@@ -349,6 +359,9 @@ export function toErrorBody(e: unknown): ErrorBody {
   if (e instanceof DaemonError) return { code: e.code, message: e.message, ...(e.presence ? { presence: e.presence } : {}) };
   return { code: "internal", message: e instanceof Error ? e.message : "unexpected error" };
 }
+
+/** The longest account name the menu takes from a page (`hintUsername`): an email address is at most 254 characters. */
+export const HINT_MAX = 254;
 
 /** Rules a page's process sent, kept only if they look like rules. */
 export function cleanRules(raw: unknown): FieldRules | undefined {

@@ -84,12 +84,12 @@ test("typing in the form sends the top card away", async () => {
   await page.close();
 });
 
-test("«Buscar otro elemento» opens the palette, with this site's logins first", async () => {
+test("«All of Klav…» opens the palette, with this site's logins first", async () => {
   const page = await browser.context.newPage();
   await page.goto(site.url("/login"));
   const menu = await openMenu(page, page.locator("#username"));
   await waitArmed(page);
-  await clickIn(menu.getByRole("button", { name: /^Find another item/ }));
+  await clickIn(menu.getByRole("button", { name: "All of Klav…" }));
   const find = await frameOf(page, "/find.html");
   await expect.poll(() => hasFrame(page, "/menu.html")).toBe(false);
   await expect(find.getByRole("heading", { name: "On localhost" })).toBeVisible();
@@ -109,11 +109,14 @@ test("the palette fills another site's login only after confirming the host", as
   await page.goto(site.lookAlike("/login"));
   const menu = await openMenu(page, page.locator("#username"));
   await expect(menu.getByText(/No Klav login is for/)).toBeVisible();
+  // The menu's search: nothing here matches, so the whole vault, with the same words.
+  await menu.getByLabel("Filter what Klav offers for this field").fill("sitio lo");
+  await expect(menu.getByText("Nothing matches “sitio lo”.")).toBeVisible();
   await waitArmed(page);
-  await clickIn(menu.getByRole("button", { name: /^Find another item/ }));
+  await clickIn(menu.getByRole("button", { name: /^Search all of Klav for “sitio lo”/ }));
   const find = await frameOf(page, "/find.html");
+  await expect(find.getByLabel("Search for a login")).toHaveValue("sitio lo");
   await expect(find.getByRole("heading", { name: "Other logins" })).toBeVisible();
-  await find.getByLabel("Search for a login").fill("sitio lo");
   await expect(find.locator(".choice")).toHaveCount(1);
   await shoot(page, shots, "buscador");
   await waitArmed(page);

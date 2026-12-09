@@ -487,11 +487,24 @@
   "one_time_code": {
     "message": "Código de un solo uso"
   },
-  "find_other": {
-    "message": "Buscar otro elemento"
-  },
   "find_other_sub": {
     "message": "Otra cuenta o algo que no sale aquí"
+  },
+  "menu_search": {
+    "message": "Filtra esta lista"
+  },
+  "menu_search_label": {
+    "message": "Filtra lo que Klav ofrece para este campo"
+  },
+  "menu_all": {
+    "message": "En todo Klav…"
+  },
+  "menu_all_title": {
+    "message": "Busca en toda tu bóveda, a partir de lo que escribiste"
+  },
+  "search_all_for": {
+    "message": "Busca $1 en todo Klav",
+    "description": "$1: the search, in quotes."
   },
   "generated_password": {
     "message": "Contraseña generada"
