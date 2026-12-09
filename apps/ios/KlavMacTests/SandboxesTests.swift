@@ -841,6 +841,38 @@ final class SandboxesTests: XCTestCase {
         XCTAssertTrue(model.seenThefts.isEmpty)
     }
 
+    // MARK: Providers
+
+    /// Boat and InstaBox, as t3-boat-sentinel labels their sandboxes: read
+    /// from the start of the label as the person sees it, and said as the
+    /// issuer's word (T136), never as something Klav checked.
+    func testTheProviderComesFromTheStartOfTheLabel() {
+        XCTAssertEqual(SandboxProvider.infer(label: "t3-bx_k2m9q4"), .boat)
+        XCTAssertEqual(SandboxProvider.infer(label: "T3-BX_K2M9Q4"), .boat, "in any case")
+        XCTAssertEqual(SandboxProvider.infer(label: "boat-runner-3"), .boat)
+        XCTAssertEqual(SandboxProvider.infer(label: "t3-m_q8w3ep"), .instabox)
+        XCTAssertEqual(SandboxProvider.infer(label: "InstaBox-7"), .instabox)
+        XCTAssertNil(SandboxProvider.infer(label: "chat-123"))
+        XCTAssertNil(SandboxProvider.infer(label: "my boat-1"), "only the start")
+        XCTAssertNil(SandboxProvider.infer(label: "t3-bx"))
+        XCTAssertNil(SandboxProvider.infer(label: ""))
+        // What the quoted label shows: a format character it drops doesn't
+        // hide the provider, and the badge always matches the text.
+        XCTAssertEqual(SandboxProvider.infer(label: "\u{200B}t3-bx_x"), .boat)
+        XCTAssertEqual(SandboxProvider.boat.name, "Boat")
+        XCTAssertEqual(SandboxProvider.instabox.name, "InstaBox")
+        XCTAssertEqual(SandboxWords.provider(.boat), "Boat, from the issuer’s label")
+
+        // The sample: each of its Boat and InstaBox rows, and none of the
+        // usual ones.
+        let now: Int64 = 1_800_000_000_000
+        let rows = SandboxSamples.providerRows(now: now)
+        XCTAssertEqual(rows.filter { SandboxProvider.infer(label: $0.label) == .boat }.count, 12)
+        XCTAssertEqual(rows.filter { SandboxProvider.infer(label: $0.label) == .instabox }.count, 3)
+        XCTAssertTrue(SandboxSamples.rows(now: now).allSatisfy { SandboxProvider.infer(label: $0.label) == nil })
+        XCTAssertEqual(Set(rows.map(\.sandboxId)).count, rows.count, "each ID once")
+    }
+
     // MARK: Words
 
     func testTheSpanishWordsAreTheGlossarys() throws {
@@ -853,7 +885,8 @@ final class SandboxesTests: XCTestCase {
                      "The server didn’t register your revocation": "El servidor no registró tu revocación",
                      "Unlock Klav to revoke: revoking signs with your account. Nothing was revoked.":
                         "Desbloquea Klav para revocar: para revocar, Klav firma con tu cuenta. No se revocó nada.",
-                     "%lld h %lld min": "%1$lld h %2$lld min"]
+                     "%lld h %lld min": "%1$lld h %2$lld min",
+                     "%@, from the issuer’s label": "%@, según la etiqueta del emisor"]
         for (en, spanish) in words {
             XCTAssertEqual(es.localizedString(forKey: en, value: "∅", table: nil), spanish, en)
         }

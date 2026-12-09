@@ -399,7 +399,7 @@ struct IssuerProfilesSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Profiles").font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
-                Text(verbatim: String(localized: "\(Int64(draft.profiles.count)) / 6 profiles"))
+                Text(verbatim: SandboxIssuerWords.count(draft.profiles.count))
                     .font(.ui(11)).foregroundStyle(Palette.gris)
                 ForEach(availableProfiles, id: \.self) { profile in
                     let chosen = draft.profiles.contains(profile)
@@ -423,6 +423,7 @@ struct IssuerProfilesSheet: View {
                     Text("The account’s credential proxy holds no profiles yet.")
                         .font(.ui(12)).foregroundStyle(Palette.gris)
                 }
+                notListed
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -453,6 +454,43 @@ struct IssuerProfilesSheet: View {
             } else {
                 SmallAction(title: "Review the change…", filled: true) { Task { await review() } }
             }
+        }
+    }
+
+    /// A credential or MCP server the account's proxy doesn't hold yet is
+    /// one sheet away: this one closes and «Allow credential…» or «Add MCP
+    /// server…» opens, so the list is never a dead end.
+    @ViewBuilder
+    private var notListed: some View {
+        if model.credentialProxy?.canShare == true, model.canChangeItems {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Not listed?").font(.ui(12)).foregroundStyle(Palette.gris)
+                SmallAction(title: "Allow a credential…") {
+                    leave { $0.allowInSentinel() }
+                }
+                .fixedSize()
+                SmallAction(title: "Add MCP server…") {
+                    leave { model in
+                        model.openAgent = nil
+                        model.section = .mcpServers
+                        model.addingMcpServer = true
+                    }
+                }
+                .fixedSize()
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    /// Closes this sheet, then does `next` with the model: macOS opens no
+    /// sheet while another is still going away.
+    private func leave(then next: @escaping @MainActor (MacModel) -> Void) {
+        let model = model
+        dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            next(model)
         }
     }
 
@@ -755,6 +793,12 @@ enum SandboxIssuerWords {
         }
     }
 
+    /// «5 of 6 max»: how many profiles an issuer carries (or the draft
+    /// checks) against the most it may (`IssuerDraft.profileLimit`).
+    static func count(_ n: Int) -> String {
+        String(localized: "\(Int64(n)) of 6 max")
+    }
+
     /// Under an issuer the person can't check because `limit` others are.
     static let atShareLimit = String(localized: "Up to 4 issuers get it at once. Uncheck one to choose this one.")
 
@@ -810,7 +854,7 @@ struct SandboxIssuersSection: View {
                     HStack(spacing: 8) {
                         Text(verbatim: SandboxIssuerWords.name(row))
                             .font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta)
-                        Text(verbatim: String(localized: "\(Int64(row.profiles.count)) / 6 profiles"))
+                        Text(verbatim: SandboxIssuerWords.count(row.profiles.count))
                             .font(.ui(11.5)).foregroundStyle(Palette.gris)
                     }
                     if let note {

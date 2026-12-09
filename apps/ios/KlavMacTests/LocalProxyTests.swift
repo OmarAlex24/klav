@@ -52,6 +52,18 @@ final class LocalProxyTests: XCTestCase {
                       || Locale.current.language.languageCode != .english)
     }
 
+    /// With Klav Cloud Sentinel and no proxy set up here, MCP servers leave
+    /// out how to set one up and Setup folds it; a proxy here, or an own
+    /// proxy for the account, keeps its row.
+    func testKlavCloudWithoutAProxyHereFoldsItsSetup() {
+        XCTAssertTrue(LocalProxyBoard(state: .notRunning(registered: false), accountProxy: nil, cloud: true).cloudWithoutLocal)
+        XCTAssertTrue(LocalProxyBoard(state: nil, accountProxy: nil, cloud: true).cloudWithoutLocal)
+        XCTAssertFalse(LocalProxyBoard(state: .notRunning(registered: true), accountProxy: nil, cloud: true).cloudWithoutLocal)
+        XCTAssertFalse(LocalProxyBoard(state: .running(info: info()), accountProxy: nil, cloud: true).cloudWithoutLocal)
+        XCTAssertFalse(LocalProxyBoard(state: .notRunning(registered: false), accountProxy: nil).cloudWithoutLocal,
+                       "an account without Klav Cloud still learns how to set one up")
+    }
+
     func testTheMcpUrlHasThePortTheProxyListensOn() {
         let url = "http://127.0.0.1:8790/maple/mcp"
         let board = LocalProxyBoard(state: .running(info: info(port: 8791)), accountProxy: SandboxSamples.proxy)

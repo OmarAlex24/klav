@@ -129,6 +129,40 @@ struct SandboxBoard {
 /// red for a security warning or a theft signal.
 enum SandboxTone: Equatable { case agent, quiet, alert }
 
+/// The provider the start of a sandbox's label names, as t3-boat-sentinel
+/// writes it (`src/klav.ts`): `t3-bx_` or `boat-` for Boat, `t3-m_` or
+/// `instabox-` for InstaBox, in any case. The label is the issuer's words
+/// (T136, T157), so this is the issuer's word too: an icon and a name next
+/// to the quoted label and «according to the issuer», never something Klav
+/// checked, and never a reason to fold a theft signal into a group.
+enum SandboxProvider: String, CaseIterable, Equatable {
+    case boat, instabox
+
+    /// Read from the label as the person sees it (`AgentText.line`), so the
+    /// badge always matches the quoted text beside it. Nil: no provider.
+    static func infer(label: String) -> SandboxProvider? {
+        let shown = AgentText.line(label, max: 64).lowercased()
+        if shown.hasPrefix("t3-bx_") || shown.hasPrefix("boat-") { return .boat }
+        if shown.hasPrefix("t3-m_") || shown.hasPrefix("instabox-") { return .instabox }
+        return nil
+    }
+
+    /// Its name, the same in every language.
+    var name: String {
+        switch self {
+        case .boat: return "Boat"
+        case .instabox: return "InstaBox"
+        }
+    }
+
+    var icon: Icon {
+        switch self {
+        case .boat: return .boat
+        case .instabox: return .instabox
+        }
+    }
+}
+
 /// The words of Development › Sandboxes, in the interface's language. The
 /// label is the issuer's words and is said as such (T136, T157).
 enum SandboxWords {
@@ -136,6 +170,12 @@ enum SandboxWords {
 
     /// “chat-123”, one clean line.
     static func quoted(_ text: String) -> String { String(localized: "“\(AgentText.line(text, max: 64))”") }
+
+    /// «Boat, from the issuer’s label»: what the badge and VoiceOver say,
+    /// so the provider reads as the issuer's word (T136).
+    static func provider(_ p: SandboxProvider) -> String {
+        String(localized: "\(p.name), from the issuer’s label")
+    }
 
     static func profiles(_ s: SandboxInfo) -> String {
         s.profiles.isEmpty ? String(localized: "No profile")

@@ -266,6 +266,10 @@ enum Icon {
     case map
     /// The Mac's Trash (ADR 0055, layer 2): a bin with its lid.
     case trash
+    /// A Boat sandbox, as its label says: a hull, a mast and a sail.
+    case boat
+    /// An InstaBox sandbox, as its label says: a box with a bolt.
+    case instabox
 
     func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height) / 16
@@ -370,6 +374,15 @@ enum Icon {
             line(p(6, 4.5), p(6, 2.5), p(10, 2.5), p(10, 4.5))
             line(p(4, 4.5), p(4.75, 13.5), p(11.25, 13.5), p(12, 4.5))
             line(p(6.75, 7), p(6.75, 11)); line(p(9.25, 7), p(9.25, 11))
+        case .boat:
+            // The sail stays open at the mast's top: closed, its sharp
+            // corner would mitre above the grid.
+            shape(p(2.5, 10.5), p(13.5, 10.5), p(11.5, 13.5), p(4.5, 13.5))
+            line(p(7, 2.5), p(7, 10.5))
+            line(p(7, 2.5), p(12.5, 8.5), p(7.75, 8.5))
+        case .instabox:
+            box(3, 3, 10, 10)
+            line(p(9, 5.5), p(6.75, 8.25), p(9.25, 8.25), p(7, 11))
         case .copy:
             path.addRect(CGRect(origin: p(5.5, 5.5), size: CGSize(width: 7 * s, height: 7 * s)))
             line(p(3.5, 10.5), p(3.5, 3.5), p(10.5, 3.5))

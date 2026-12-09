@@ -2308,6 +2308,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     private var sandboxState: SandboxListInfo?
     /// `-KlavSampleSandboxes none|empty|quiet|rollback|flagged|paused`;
     /// without it, a proxy with a sandbox in each state and a theft signal.
+    /// `providers`: Boat and InstaBox sandboxes, as their labels say.
     /// `integrity`: every read fails its security checks. `unregistered`:
     /// every state, and a revocation the log didn't show (`Snapshot`).
     var sandboxScenario = UserDefaults.standard.string(forKey: "KlavSampleSandboxes") ?? "all"
@@ -2517,6 +2518,32 @@ enum SandboxSamples {
         ]
     }
 
+    /// `-KlavSampleSandboxes providers`: t3code's sandboxes as
+    /// t3-boat-sentinel labels them, 11 on Boat and 3 on InstaBox, with a
+    /// theft signal on Boat that the map never folds into its group.
+    static func providerRows(now: Int64) -> [SandboxInfo] {
+        let m: Int64 = 60_000, h: Int64 = 3_600_000
+        let boat = ["7k2m9q", "p4x8vd", "r2n6wt", "c9h3ze", "m5q1ya", "t8v4kb", "x3d7nf", "h6w2pc", "z1r5gj",
+                    "f4b8ks", "n7c2xm"]
+        let instabox = ["q8w3ep", "k4z7ra", "d2v9hn"]
+        let theft = row("b1f0e2d3-c4b5-4a69-8778-695a4b3c2d1e", "t3-bx_e5j3ru", issued: now - 2 * h,
+                        expires: now + 4 * h, claimed: now - 2 * h + m, status: .ended, end: .theft,
+                        ended: now - 12 * m)
+        let boats = boat.enumerated().map { i, code in
+            row(String(format: "b%07lx-1a2b-4c3d-8e4f-5a6b7c8d9e0f", i), "t3-bx_\(code)",
+                issued: now - Int64(i + 1) * 9 * m, expires: now + 6 * h, claimed: i < 9 ? now - Int64(i + 1) * 9 * m + m : nil,
+                status: i < 9 ? .active : .waiting, connected: i < 9 ? i != 4 : nil,
+                seen: i < 9 ? now - Int64(i % 3 + 1) * m : nil)
+        }
+        let boxes = instabox.enumerated().map { i, code in
+            row(String(format: "c%07lx-2b3c-4d4e-9f5a-6b7c8d9e0f1a", i), "t3-m_\(code)", profiles: ["northflank", "maple"],
+                issued: now - Int64(i + 1) * 14 * m, expires: now + 6 * h, claimed: i < 2 ? now - Int64(i + 1) * 14 * m + m : nil,
+                status: i < 2 ? .active : .waiting, connected: i < 2 ? true : nil, seen: i < 2 ? now - m : nil)
+        }
+        // Oldest first, as the log has them.
+        return [theft] + (boats + boxes).sorted { $0.issuedMs < $1.issuedMs }
+    }
+
     static func list(_ scenario: String, now: Int64) -> SandboxListInfo {
         let all = rows(now: now)
         let live = all.filter(SandboxBoard.isLive)
@@ -2554,6 +2581,8 @@ enum SandboxSamples {
         case "paused":
             return make(proxyInfo(now: now, paused: true, sentAgo: 25 * 60_000, quiet: true),
                         live.filter { $0.status != .unknown })
+        case "providers":
+            return make(proxyInfo(now: now), providerRows(now: now))
         default:
             return make(proxyInfo(now: now), all)
         }

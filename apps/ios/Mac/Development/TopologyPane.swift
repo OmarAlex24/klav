@@ -2,10 +2,13 @@ import SwiftUI
 
 extension MacModel {
     /// What the map is built from, as the panes last read it.
-    func topologyInput(mcp: McpServersInfo?, clients: [TopologyClient] = []) -> TopologyInput {
+    /// `expanded`: the sandbox groups the person opened on the map.
+    func topologyInput(mcp: McpServersInfo?, clients: [TopologyClient] = [],
+                       expanded: Set<String> = []) -> TopologyInput {
         TopologyInput(proxy: credentialProxy, hosted: cloudProxy ?? credentialProxy?.hosted, serverUrl: serverUrl,
                       board: sandboxBoard, local: localProxyBoard, mcp: mcp, clients: clients,
-                      agents: knownAgents.values.filter { $0.status == "active" && !$0.credentialProxy }.count)
+                      agents: knownAgents.values.filter { $0.status == "active" && !$0.credentialProxy }.count,
+                      expanded: expanded)
     }
 
     /// The overview's input from what the model keeps: the panes' reads,
