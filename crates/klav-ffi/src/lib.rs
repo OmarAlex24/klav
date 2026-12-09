@@ -202,7 +202,8 @@ impl From<klav_client::server::Registration> for RegistrationMode {
     }
 }
 
-/// A runtime for one blocking call outside a `KlavCore`.
+/// A runtime of its own, outside a `KlavCore`: for one blocking call, or
+/// for every call of one device link.
 fn one_shot() -> KlavResult<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

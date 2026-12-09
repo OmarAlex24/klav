@@ -3,7 +3,9 @@
 //! `KD2-` codes (ADR 0057 §4.1) and reads the `KD1-` codes of older
 //! devices; the FFI only carries the codes and the words as text.
 
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use klav_client::device_link::{DeviceLinkNew, DeviceLinkReceived, login_with_device_link};
 use klav_core::crypto::device::DeviceLinkMode;
@@ -34,19 +36,48 @@ enum Pending {
 #[derive(uniffi::Object)]
 pub struct DeviceLinkLogin {
     state: Mutex<Pending>,
-    runtime: tokio::runtime::Runtime,
+    /// Every request of the link runs here, mode B's offer included: the
+    /// link's HTTP client keeps its connections, and a kept connection is
+    /// driven by a task on the runtime that opened it. On another runtime,
+    /// idle outside its own calls, the claim would sit on that connection
+    /// until the request timed out. `Option` so [`Drop`] can call
+    /// [`tokio::runtime::Runtime::shutdown_background`] without blocking
+    /// the releasing thread (Swift's `@MainActor`) on an in-flight DNS
+    /// lookup after cancellation.
+    runtime: Option<tokio::runtime::Runtime>,
+    /// Set by [`DeviceLinkLogin::cancel`], under `state`'s lock; ends a
+    /// claim that is waiting.
+    cancelled: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for DeviceLinkLogin {
+    fn drop(&mut self) {
+        *guard(&self.state) = Pending::Done;
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl DeviceLinkLogin {
-    fn new(pending: DeviceLinkNew) -> KlavResult<Arc<Self>> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| KlavError::invalid(format!("cannot start the runtime: {e}")))?;
-        Ok(Arc::new(Self {
+    fn from_pending(pending: DeviceLinkNew, runtime: tokio::runtime::Runtime) -> Arc<Self> {
+        Arc::new(Self {
             state: Mutex::new(Pending::Waiting(pending)),
-            runtime,
-        }))
+            runtime: Some(runtime),
+            cancelled: tokio::sync::watch::Sender::new(false),
+        })
+    }
+
+    /// Creates the link's own runtime and runs `make` on it, so every HTTP
+    /// request of the link (mode B's offer and every claim) shares the same
+    /// runtime by construction.
+    fn start_async<F>(make: F) -> KlavResult<Arc<Self>>
+    where
+        F: std::future::Future<Output = klav_client::ClientResult<DeviceLinkNew>>,
+    {
+        let runtime = crate::one_shot()?;
+        let pending = runtime.block_on(make)?;
+        Ok(Self::from_pending(pending, runtime))
     }
 
     fn waiting(&self) -> KlavResult<DeviceLinkNew> {
@@ -105,9 +136,33 @@ impl DeviceLinkLogin {
 
     /// Blocks in a long-poll until the other device approves, then opens
     /// and validates the package. The Secret Key stays in this object.
+    /// [`DeviceLinkLogin::cancel`], from another thread, ends it at once.
     pub fn claim(&self) -> KlavResult<DeviceLinkReceivedInfo> {
         let pending = self.waiting()?;
-        let received = self.runtime.block_on(pending.claim())?;
+        let mut cancelled = self.cancelled.subscribe();
+        let received = self
+            .runtime
+            .as_ref()
+            .expect("runtime lives until drop")
+            .block_on(async {
+                let mut claim = pin!(pending.claim());
+                let mut cancel = pin!(cancelled.wait_for(|c| *c));
+                // `poll_fn` instead of `tokio::select!`: `klav-ffi` does not
+                // enable tokio's `macros` feature.
+                std::future::poll_fn(|cx| {
+                    if cancel.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(None);
+                    }
+                    claim.as_mut().poll(cx).map(Some)
+                })
+                .await
+            });
+        let received = received.ok_or_else(cancelled_link)??;
+        let mut state = guard(&self.state);
+        // A cancel that came as the package arrived drops it here.
+        if *self.cancelled.borrow() {
+            return Err(cancelled_link());
+        }
         let info = DeviceLinkReceivedInfo {
             server: received.server().to_owned(),
             email: received.email().to_owned(),
@@ -117,15 +172,22 @@ impl DeviceLinkLogin {
             link_id: received.link_id().to_string(),
             issued_at_ms: received.issued_at_ms(),
         };
-        *guard(&self.state) = Pending::Received(received);
+        *state = Pending::Received(received);
         Ok(info)
     }
 
-    /// Cancels before or after the package arrives; the received Secret
+    /// Cancels before, during or after the wait; a waiting
+    /// [`DeviceLinkLogin::claim`] ends at once, and the received Secret
     /// Key, if any, is zeroized here.
     pub fn cancel(&self) {
-        *guard(&self.state) = Pending::Done;
+        let mut state = guard(&self.state);
+        *state = Pending::Done;
+        self.cancelled.send_replace(true);
     }
+}
+
+fn cancelled_link() -> KlavError {
+    KlavError::invalid("the device link was cancelled")
 }
 
 #[uniffi::export]
@@ -134,22 +196,23 @@ impl KlavCore {
     /// `KD2-` QR, with no network yet. Its X-Wing key goes to the server
     /// with [`DeviceLinkLogin::claim`], authenticated by the fetch key.
     pub fn start_device_link_login(&self, server: String) -> KlavResult<Arc<DeviceLinkLogin>> {
-        DeviceLinkLogin::new(DeviceLinkNew::mode_a(&server)?)
+        let pending = DeviceLinkNew::mode_a(&server)?;
+        Ok(DeviceLinkLogin::from_pending(pending, crate::one_shot()?))
     }
 
     /// Starts mode B on a new device from the signed-in device's `KD2-…`
-    /// (or an older device's `KD1-…`).
+    /// (or an older device's `KD1-…`). The offer goes out on the link's own
+    /// runtime, which its claim uses too: not this engine's.
     pub fn submit_device_link_code(
         &self,
         qr_text: String,
         device_name: String,
     ) -> KlavResult<Arc<DeviceLinkLogin>> {
-        let pending = self.runtime.block_on(DeviceLinkNew::mode_b(
+        DeviceLinkLogin::start_async(DeviceLinkNew::mode_b(
             &qr_text,
             &device_name,
             crate::DEVICE_KIND,
-        ))?;
-        DeviceLinkLogin::new(pending)
+        ))
     }
 
     /// Finishes a linked login with the master password. This runs the

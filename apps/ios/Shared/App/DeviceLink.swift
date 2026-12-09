@@ -465,8 +465,8 @@ final class DeviceLinkJoinFlow: ObservableObject {
     }
 
     /// Waits for the package on a thread of its own. Leaving cancels the
-    /// link; the call already running ends at its next answer and its
-    /// result, if any, is dropped and zeroized there.
+    /// link, which ends the call already running at once; a result that
+    /// still arrives is dropped and zeroized there.
     private func wait(for link: any DeviceLinkLoginProtocol, epoch mine: Int) {
         waiting?.cancel()
         waiting = Task { [weak self] in
