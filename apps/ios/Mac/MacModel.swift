@@ -752,6 +752,8 @@ final class MacModel: ObservableObject, RequestsModel {
             forgetPaneCaches()
             forgetSandboxes()
             lastRequests = .distantPast
+            // The map's sync node names this account's server, not the last.
+            serverUrl = accounts.currentServer()
         }
         self.info = info
         followKeyChanges(info, askedAt: askedAt)

@@ -7,8 +7,9 @@ import XCTest
 /// the issuers) and Map, under one sidebar row; Setup's two steps, with
 /// Klav Cloud Sentinel offered only to an entitled account; the agent's
 /// setup prompt while there is no Sentinel, and in Setup until there is a
-/// sandbox issuer; and the account's proxy read once per generation,
-/// whichever tab or item asks. Over the sample engine.
+/// sandbox issuer; and the account's proxy read once for a while,
+/// whichever tab or item asks, until an action changes it. Over the sample
+/// engine.
 @MainActor
 final class SentinelTabsTests: XCTestCase {
     private func es() throws -> Bundle {

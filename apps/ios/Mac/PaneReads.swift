@@ -81,6 +81,10 @@ struct PaneCache<Value> {
     /// The last read to settle started after the last invalidation.
     var current: Bool { settled?.mark == mark }
 
+    /// When the last read to settle started: another value means another
+    /// read settled.
+    var settledAt: Date? { settled?.at }
+
     /// Current, and it landed: what is shown is that read's answer.
     var landed: Bool { settled.map { $0.mark == mark && !$0.failed } ?? false }
 
@@ -177,7 +181,11 @@ extension MacModel {
     /// it instead of asking `klavd` again; one that started before an
     /// invalidation is waited for, then read again. `force` invalidates
     /// first: the caller needs a read that starts now (after a change).
-    /// Nothing lands after locking, signing out or another account.
+    /// No caller returns until the last read to settle started after the
+    /// last invalidation, its own read included: another caller's
+    /// invalidation while it read (two actions back to back) has it wait
+    /// for, or start, one more. Nothing lands after locking, signing out or
+    /// another account.
     func revalidate<Value: Sendable>(_ read: PaneRead, _ cache: ReferenceWritableKeyPath<MacModel, PaneCache<Value>>,
                                      maxAge: TimeInterval, force: Bool = false,
                                      priority: TaskPriority = .userInitiated,
@@ -216,7 +224,9 @@ extension MacModel {
             }
             paneReads[read] = (id: id, task: task)
             await task.value
-            return
+            // Invalidated while it read: that read doesn't answer for the
+            // invalidation, and neither returns this caller.
+            if self[keyPath: cache].current { return }
         }
     }
 
@@ -237,10 +247,11 @@ extension MacModel {
         "\(paneEpoch)|\(generation)|\(paneState(read).mark)"
     }
 
-    /// A cache's mark, and how much longer its read is fresh.
-    func paneState(_ read: PaneRead) -> (mark: Int, freshFor: TimeInterval?) {
-        func state<Value>(_ cache: PaneCache<Value>) -> (mark: Int, freshFor: TimeInterval?) {
-            (mark: cache.mark, freshFor: cache.freshFor(maxAge: read.maxAge))
+    /// A cache's mark, how much longer its read is fresh, and when the last
+    /// read to settle started.
+    func paneState(_ read: PaneRead) -> (mark: Int, freshFor: TimeInterval?, settledAt: Date?) {
+        func state<Value>(_ cache: PaneCache<Value>) -> (mark: Int, freshFor: TimeInterval?, settledAt: Date?) {
+            (mark: cache.mark, freshFor: cache.freshFor(maxAge: read.maxAge), settledAt: cache.settledAt)
         }
         switch read {
         case .agents: return state(agentsCache)
@@ -263,23 +274,33 @@ extension MacModel {
     }
 
     /// Makes `read` stale once its age is up, unless a read starts since.
-    /// One in flight may have started before the change: stale at once.
+    /// A read in flight may have started before the change: it lands (its
+    /// attestation isn't thrown away) and then goes stale with its age,
+    /// like any other, so revisions that keep coming never cost one more.
     private func expireWhenOld(_ read: PaneRead) {
         deferredExpiries.removeValue(forKey: read)?.cancel()
-        if paneReads[read] != nil {
-            invalidate([read])
-            return
-        }
-        // Not fresh: the generation that moved with the revision already
-        // has the panes on screen read it again.
-        let (mark, freshFor) = paneState(read)
-        guard let freshFor else { return }
+        let running = paneReads[read]?.task
+        // Not fresh and nothing in flight: the generation that moved with
+        // the revision already has the panes on screen read it again.
+        guard running != nil || paneState(read).freshFor != nil else { return }
         let epoch = paneEpoch
         deferredExpiries[read] = Task(priority: .utility) { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(freshFor))
+            _ = await running?.value
             guard let self, !Task.isCancelled, epoch == self.paneEpoch else { return }
+            let since = self.paneState(read)
+            guard let freshFor = since.freshFor else {
+                // Stale already: the panes on screen read it again.
+                self.deferredExpiries[read] = nil
+                return
+            }
+            try? await Task.sleep(for: .seconds(freshFor))
+            guard !Task.isCancelled, epoch == self.paneEpoch else { return }
             self.deferredExpiries[read] = nil
-            if self.paneState(read).mark == mark { self.invalidate([read]) }
+            // A read in flight now, or one that settled since, started
+            // after the change: it answers for it.
+            let now = self.paneState(read)
+            guard self.paneReads[read] == nil, now.mark == since.mark, now.settledAt == since.settledAt else { return }
+            self.invalidate([read])
         }
     }
 

@@ -281,9 +281,10 @@ final class PaneReadsTests: XCTestCase {
         try await settle { !model.mcpServersCache.current && model.deferredExpiries.isEmpty }
     }
 
-    /// A new revision while the proxy's status is being read: that read
-    /// may be from before the change, so it is stale as soon as it lands.
-    func testARevisionDuringAReadOfTheProxyReadsItAgain() async throws {
+    /// A new revision while the proxy's status is being read: the read
+    /// lands and stands (its attestation isn't thrown away), and goes stale
+    /// when its age is up, like any other.
+    func testARevisionDuringAReadOfTheProxyLetsItLand() async throws {
         let engine = sampleEngine()
         let model = try await unlocked(engine)
         let gate = Gate()
@@ -291,12 +292,67 @@ final class PaneReadsTests: XCTestCase {
         let reading = Task { await model.loadCredentialProxy() }
         try await settle { gate.waiting }
         model.revisionMoved()
+        XCTAssertNotNil(model.deferredExpiries[.credentialProxy], "it expires after it lands")
         gate.open()
         await reading.value
-        XCTAssertNotNil(model.credentialProxy, "shown, with nothing else to show")
-        XCTAssertFalse(model.credentialProxyCache.current)
+        XCTAssertNotNil(model.credentialProxy)
+        XCTAssertTrue(model.credentialProxyCache.current, "not thrown away")
         await model.loadCredentialProxy()
+        XCTAssertEqual(engine.reads(.credentialProxy), 1, "no second attestation")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(model.deferredExpiries[.credentialProxy], "waiting for its age")
+        XCTAssertTrue(model.credentialProxyCache.current)
+    }
+
+    /// When the proxy's status reaches its age after a revision, a read
+    /// that started since answers for the change: the expiry leaves it.
+    func testAnExpiryLeavesAReadThatStartedSince() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        await model.loadCredentialProxy()
+        let proxy = try XCTUnwrap(model.credentialProxy)
+        model.credentialProxyCache.land(proxy, mark: model.credentialProxyCache.mark,
+                                        at: Date().addingTimeInterval(0.4 - PaneRead.credentialProxy.maxAge))
+        model.revisionMoved()
+        XCTAssertNotNil(model.deferredExpiries[.credentialProxy])
+
+        let gate = Gate()
+        model.paneReadHolds[.credentialProxy] = { await gate.wait() }
+        let reading = Task { await model.loadCredentialProxy(maxAge: 0) }
+        try await settle { gate.waiting }
+        // Its age comes while that read is in flight.
+        try await settle { model.deferredExpiries[.credentialProxy] == nil }
+        gate.open()
+        await reading.value
+        XCTAssertTrue(model.credentialProxyCache.current, "the read that started since stands")
         XCTAssertEqual(engine.reads(.credentialProxy), 2)
+    }
+
+    /// Two actions on the proxy back to back, each reading it now: neither
+    /// returns while what is shown is from before them. The first one's
+    /// read is stale for the second, so it waits for the second one's.
+    func testBackToBackActionsNeverReturnWhatWasBefore() async throws {
+        let engine = sampleEngine()
+        let model = try await unlocked(engine)
+        await model.loadCredentialProxy()
+        XCTAssertFalse(model.credentialProxy?.issuers.isEmpty ?? true)
+
+        engine.sampleIssuers = []   // what the actions changed, in klavd
+        let gate = Gate()
+        model.paneReadHolds[.credentialProxy] = { await gate.wait() }
+        let first = Task { await model.loadCloudProxy() }
+        try await settle { gate.waiting }
+        let second = Task { await model.loadCloudProxy() }
+        try await Task.sleep(for: .milliseconds(100))
+        gate.open()
+
+        await first.value
+        XCTAssertEqual(model.credentialProxy?.issuers.count, 0, "the first returns with what klavd says now")
+        XCTAssertTrue(model.credentialProxyCache.current)
+        await second.value
+        XCTAssertEqual(model.credentialProxy?.issuers.count, 0)
+        XCTAssertTrue(model.credentialProxyCache.current)
+        XCTAssertEqual(engine.reads(.credentialProxy), 3, "the second needs a read that started after it")
     }
 
     /// The requests' list says the account's agents changed (another
