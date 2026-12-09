@@ -1099,10 +1099,13 @@ protegido por un entorno (abajo).
   - la pregunta por la contraseña maestra nombra la terminal y dice qué abre
     («It unlocks Klav, and lets the terminal ttys003 use your vault for 5
     minutes.», o «It unlocks Klav, and opens no window: the next value asks
-    for your presence.»), y `klavd` no abre más que eso (`shown`). El primer
-    desbloqueo desde que arrancó `klavd` no abre ninguna ventana, con
-    contraseña igual que con Touch ID: el ajuste está sellado hasta entonces
-    y la pregunta lo dice (decisión A de Omar, 2026-11-19);
+    for your presence.»), y `klavd` no abre más que eso (`shown`). En el
+    primer desbloqueo desde que arrancó `klavd` el ajuste sigue sellado: la
+    pregunta y el diálogo de Touch ID dicen la ventana de la pista que
+    `klavd` guardó en claro (`presence-hint.json`), y ese desbloqueo la abre,
+    nunca más que el ajuste sellado que lee el mismo desbloqueo; sin pista
+    no abre ninguna y la pregunta lo dice (decisión A de Omar del
+    2026-11-19, enmendada el 2026-12-08; [`klavd.md`](klavd.md) §3);
   - con `--password-stdin` desbloquea, pero no abre ninguna ventana ni
     cuenta como verificación para las passkeys: lo dice («…Each value asks
     for your presence on the terminal, and so does the next passkey use»), y

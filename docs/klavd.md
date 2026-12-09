@@ -221,6 +221,10 @@ state.
   value asks every time (ADR 0032), `klavd` answers `presence_required` at
   once, with no `presence` and no ask kept, so no dialog opens and no
   password sent again answers it; inside a window the value goes as usual.
+  What the ask would refuse first is refused the same way (a query that
+  names no single item), a quiet `totp` of an item without the field it
+  reads is `not_found` (what `view` without `reveal` shows), and a dialog
+  open in `klavd` makes it `presence_busy` instead of waiting.
   The other rows ignore it. For a value nobody clicked for: the
   extension's live codes. Send it only to a `klavd` whose `status` has
   `quiet_supported`, since an older one answers `bad_request`.
@@ -1177,16 +1181,18 @@ deletes it and warns once, "Klav no longer reads your old passkey setting:
 passkeys now ask every time. Choose again in the extension's settings".
 
 **The advisory hint** (ADR 0041, decision A as amended on 2026-12-08).
-`presence-hint.json` (`{"v":1,"window":"5m"}`, `0600`, written atomically)
-keeps the presence setting in the clear, as `klavd` last read it at an
-unlock or changed it. `klavd` reads it once, at start, only to word the
+`presence-hint.json` (`{"v":1,"window":"5m"}`, `0600`, written atomically,
+and only when it doesn't already say the value) keeps the presence setting
+in the clear, as `klavd` last read it at an unlock or changed it. `klavd`
+reads it once, at start, through no link and without waiting
+(`O_NOFOLLOW | O_NONBLOCK`, a regular file only), only to word the
 first `unlock` prompt and `status`'s `lasts` until that unlock reads the
 sealed setting. It never grants: the unlock opens the window its prompt
 stated, capped by the sealed setting it opens before any window, so a hint
 a program edited upward words the prompt with more and opens no more
 («until Klav locks» over a sealed 5 minutes opens 5 minutes; anything over
-a sealed `always` opens none). A missing, oversized or unreadable hint, or
-another version, is none. A failed write is not reported: the next start
+a sealed `always` opens none). A missing, oversized or unreadable hint,
+another version, or a link, FIFO or anything but a regular file, is none. A failed write is not reported: the next start
 words its first prompt from an older hint, or from none.
 
 **The passkey window per key.** As above, with the passkey setting: an

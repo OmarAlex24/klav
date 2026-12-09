@@ -3480,9 +3480,12 @@ async fn window_gate(
             &Instant::now,
         )
     })?;
-    // A `quiet` request is answered only from a window: before anything is
-    // read, and without an ask a password sent again could answer.
+    // A `quiet` request is answered only from a window, without an ask a
+    // password sent again could answer. A query that names no single item
+    // is refused as the ask would refuse it, and a code of an item with
+    // none is `not_found`; never behind an open dialog (`presence_busy`).
     if caller.quiet && matches!(first, Untitled::NeedsText { .. }) {
+        value_text(state, &slot, request, false, true).await?;
         return Err(presence::quiet());
     }
     // A value of a protected environment, or of an item it protects, asks
@@ -3491,10 +3494,10 @@ async fn window_gate(
     let touch = password.is_none() && presence::Verify::touch_id_available(&device);
     let asks = matches!(first, Untitled::NeedsText { touch: true });
     if let Some(reason) = protected_reason(state, &slot, request, asks, touch).await? {
+        let (value, asked) = value_text(state, &slot, request, touch, caller.quiet).await?;
         if caller.quiet {
             return Err(presence::quiet());
         }
-        let (value, asked) = value_text(state, &slot, request, touch).await?;
         let bound = presence::Bound {
             request: presence::request_digest(request)?,
             names: asked.map(|a| a.names),
@@ -3542,7 +3545,7 @@ async fn window_gate(
     state.seams.between_passes();
     // The value the ask names, and the item it is, at the version asked
     // about, without waiting behind an open dialog when Touch ID follows.
-    let (value, asked) = value_text(state, &slot, request, touch).await?;
+    let (value, asked) = value_text(state, &slot, request, touch, false).await?;
     // A password is checked only for the request it was asked for (the
     // request as sent, without the password: no secret in it), kept as a
     // digest (finding 5), and the item it named.
@@ -4304,12 +4307,17 @@ async fn setting_change(
 /// is checked against what they named (Omar's decision K of 2026-11-19;
 /// [`asked_now`]). `touch`: a Touch ID prompt follows, so the
 /// session's lock is never awaited behind an open dialog: `presence_busy`
-/// instead (§2.4; the third layer-2 review, finding A).
+/// instead (§2.4; the third layer-2 review, finding A). `quiet`: the
+/// envelope's `quiet`; no prompt follows, the lock isn't awaited behind a
+/// dialog either, and a `totp` of an item without the field it reads is
+/// `not_found` (a code nobody clicked for, of a login with none, must not
+/// look like one waiting for presence).
 async fn value_text(
     state: &State,
     slot: &Slot,
     request: &Request,
     touch: bool,
+    quiet: bool,
 ) -> Result<(AskValue, Option<Asked>), ErrorBody> {
     let (kind, query) = match request {
         Request::View { query, .. } => (AskValueKind::Show, Some(query)),
@@ -4336,7 +4344,7 @@ async fn value_text(
             });
         }
     };
-    let session = if touch {
+    let session = if touch || quiet {
         state.presence.read_lock(&slot.session, true, None).await?.0
     } else {
         slot.session.read().await
@@ -4349,6 +4357,13 @@ async fn value_text(
     let title = match (query, request) {
         (Some(query), _) => {
             let loc = u.find_item(query).map_err(|e| error_body(&e))?;
+            // A quiet code of an item without one is `not_found`, as the
+            // hand-out would say it: `view` without `reveal` already shows
+            // which fields an item has.
+            if let (true, Request::Totp { field, .. }) = (quiet, request) {
+                u.totp_field(loc, field.as_deref())
+                    .map_err(|e| error_body(&e))?;
+            }
             let summary = u.item_summary(loc).map_err(|e| error_body(&e))?;
             Some(crate::prompt::clean(
                 &summary.title,

@@ -1529,6 +1529,100 @@ async fn a_quiet_value_never_asks_and_a_window_answers_it() {
     assert_eq!(fake.asked(), 2, "no dialog");
 }
 
+/// Gives «GitHub» a one-time code (its login template has an empty one).
+async fn add_code(c: &Conn) {
+    call::<Value>(
+        c,
+        Request::Edit {
+            query: "GitHub".into(),
+            patch: klav_client::ops::ItemPatch {
+                set: vec![klav_client::ops::FieldInput {
+                    name: "totp".into(),
+                    value: SecretText::new("JBSWY3DPEHPK3PXP"),
+                    kind: None,
+                    secret: true,
+                }],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .expect("edited");
+}
+
+/// A quiet code of a login without one is `not_found` at once, as `view`
+/// without `reveal` already shows, so the popup shows the row's kind and
+/// not a code waiting for a click; with a code, `presence_required`. No
+/// dialog either way (the review of 2026-12-09, D1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_code_of_a_login_without_one_is_not_found_with_no_dialog() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(true);
+    let _klavd = daemon(&home, &fake, &[session(40); 4], false).await;
+    let a = conn(&home).await;
+    let s: DaemonStatus = call(&a, unlock(None)).await.expect("unlock");
+    assert_eq!(s.presence_window_opened, None, "no window: no hint yet");
+    assert_eq!(fake.asked(), 1);
+    let code = serde_json::json!({ "op": "totp", "query": "GitHub" });
+    let mut raw = Raw::connect(&home).await;
+    let answer = raw.quiet(code.clone()).await;
+    assert_eq!(answer["error"]["code"], "not_found", "{answer}");
+    // A query that names nothing: the same as for the ask.
+    let answer = raw
+        .quiet(serde_json::json!({ "op": "totp", "query": "Nothing here" }))
+        .await;
+    assert_eq!(answer["error"]["code"], "not_found", "{answer}");
+    add_code(&a).await;
+    let answer = raw.quiet(code).await;
+    assert_eq!(answer["error"]["code"], "presence_required", "{answer}");
+    assert!(answer["error"].get("presence").is_none(), "{answer}");
+    assert_eq!(fake.asked(), 1, "no dialog");
+}
+
+/// A quiet value of a protected item (ADR 0032 §3.1) is refused with
+/// `presence_required` and no dialog, also while the caller's ordinary
+/// window is open and covers its other values (the review of 2026-12-09,
+/// D2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_value_of_a_protected_item_never_asks_under_an_open_window() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(true);
+    let _klavd = daemon(&home, &fake, &[session(40); 4], false).await;
+    let a = conn(&home).await;
+    call::<DaemonStatus>(&a, unlock(Some(PERSON)))
+        .await
+        .expect("unlock");
+    add_code(&a).await;
+    create(&a, "Mail").await;
+    // One prompt opens a's window.
+    call::<Value>(&a, view(None)).await.expect("view");
+    let opened = fake.asked();
+    assert_eq!(opened, 1);
+    protect_github(&a).await;
+    let mut raw = Raw::connect(&home).await;
+    // The window is open: a quiet value of an unprotected item goes.
+    let answer = raw
+        .quiet(serde_json::json!({ "op": "view", "query": "Mail", "reveal": true }))
+        .await;
+    assert!(answer.get("ok").is_some(), "{answer}");
+    // The protected item's values ask every time: quietly, none.
+    for request in [
+        serde_json::json!({ "op": "view", "query": "GitHub", "reveal": true }),
+        serde_json::json!({ "op": "totp", "query": "GitHub" }),
+    ] {
+        let answer = raw.quiet(request).await;
+        assert_eq!(answer["error"]["code"], "presence_required", "{answer}");
+        assert!(answer["error"].get("presence").is_none(), "{answer}");
+    }
+    assert_eq!(fake.asked(), opened, "no dialog");
+}
+
 // ------------------------------------------------------------ layer 3's second review
 
 /// A setting changed between the window gate's two passes leaves an ask

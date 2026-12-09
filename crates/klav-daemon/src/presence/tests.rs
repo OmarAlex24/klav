@@ -1194,6 +1194,70 @@ fn the_hint_round_trips_and_anything_else_is_no_hint() {
     assert_eq!(load_hint(&home), None, "oversized");
 }
 
+/// A hint that already says the setting is not written again (no write and
+/// no `fsync` at most unlocks); another value replaces it.
+#[test]
+fn the_hint_is_written_only_when_it_changes() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    let path = home.file(HINT_FILE);
+    save_hint(&home, Window::FiveMinutes);
+    let first = std::fs::metadata(&path).unwrap().ino();
+    save_hint(&home, Window::FiveMinutes);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().ino(),
+        first,
+        "not rewritten"
+    );
+    save_hint(&home, Window::Unlocked);
+    assert_ne!(std::fs::metadata(&path).unwrap().ino(), first, "replaced");
+    assert_eq!(load_hint(&home), Some(Window::Unlocked));
+}
+
+/// A FIFO or a symbolic link in the hint's place is no hint, and reading
+/// it doesn't wait (a FIFO nobody writes to would hang `klavd`'s start);
+/// the next write replaces it with a regular file, through no link.
+#[test]
+fn a_fifo_or_a_link_in_the_hints_place_is_no_hint_and_never_hangs() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    home.ensure().unwrap();
+    let path = home.file(HINT_FILE);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = home.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(load_hint(&reader));
+    });
+    let read = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a FIFO doesn't hang the read");
+    assert_eq!(read, None, "a FIFO");
+    save_hint(&home, Window::FiveMinutes);
+    assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+    assert_eq!(load_hint(&home), Some(Window::FiveMinutes));
+
+    // A link to a valid hint elsewhere: not followed, and not written through.
+    let elsewhere = dir.path().join("elsewhere.json");
+    std::fs::write(&elsewhere, r#"{"v":1,"window":"unlocked"}"#).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    assert_eq!(load_hint(&home), None, "a link");
+    save_hint(&home, Window::Unlocked);
+    assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+    assert_eq!(
+        std::fs::read_to_string(&elsewhere).unwrap(),
+        r#"{"v":1,"window":"unlocked"}"#,
+        "the link's target is untouched"
+    );
+    assert_eq!(load_hint(&home), Some(Window::Unlocked));
+}
+
 #[test]
 fn the_prompts_in_both_languages() {
     let es = |prompt: Prompt<'_>| prompt.reason(Lang::Es, Some(Source::Terminal));

@@ -1694,16 +1694,24 @@ pub(crate) fn save(
 /// The advisory hint at `klavd`'s start (Omar's decision A, amended on
 /// 2026-12-08): the presence setting in the clear, as `klavd` last read or
 /// set it. Words the first `unlock` prompt only; a missing, oversized or
-/// unreadable file, or another version, is no hint, and that prompt then
-/// states no window, as before.
+/// unreadable file, another version, or anything but a regular file (a
+/// symbolic link, or a FIFO a program put there to hang `klavd`'s start) is
+/// no hint, and that prompt then states no window, as before.
 pub(crate) fn load_hint(home: &Home) -> Option<Window> {
     use std::io::Read;
-    let mut json = Vec::new();
-    std::fs::File::open(home.file(HINT_FILE))
-        .ok()?
-        .take(HINT_MAX + 1)
-        .read_to_end(&mut json)
+    use std::os::unix::fs::OpenOptionsExt;
+    // Not through a link, and not waiting for a FIFO's writer: the check
+    // that it is a regular file comes after the open.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(home.file(HINT_FILE))
         .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut json = Vec::new();
+    file.take(HINT_MAX + 1).read_to_end(&mut json).ok()?;
     if json.len() as u64 > HINT_MAX {
         return None;
     }
@@ -1714,10 +1722,14 @@ pub(crate) fn load_hint(home: &Home) -> Option<Window> {
 }
 
 /// Writes the advisory hint, `0600`, whenever `klavd` reads the sealed
-/// setting at unlock or changes it. A failure leaves the next start's first
+/// setting at unlock or changes it, unless the file already says `window`:
+/// most unlocks write nothing. A failure leaves the next start's first
 /// prompt worded from an older hint, or from none, never a wider grant:
 /// nothing is reported.
 pub(crate) fn save_hint(home: &Home, window: Window) {
+    if load_hint(home) == Some(window) {
+        return;
+    }
     if let Ok(json) = serde_json::to_vec(&Stored { v: 1, window }) {
         let _ = home
             .ensure()
