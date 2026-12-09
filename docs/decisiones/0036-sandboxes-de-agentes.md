@@ -448,6 +448,8 @@ Omar dijo que le gusta el resto: el reenviador, la credencial del sandbox que no
 >   ```
 >   `claude mcp add` rechaza una entrada que ya existe, así que la línea quita antes la llamada `maple`, también una que la persona hubiera puesto a mano en el sandbox.
 > - **Codex va sin el valor de mentira.** La nota del 2026-11-19 dice que la entrada del cliente lleva `Authorization: Bearer klav-placeholder`. `codex mcp add` solo toma un *bearer* de una variable de entorno (`--bearer-token-env-var`), no una cabecera fija, y escribir su `config.toml` a mano iría contra la decisión 6. La entrada de Codex queda sin él. **Lo decide Omar:** dejarlo así, si M5 muestra que Codex no toma un `401` o un `403` del proxy por un inicio de sesión, o pedir otra forma.
+>
+> **Nota del 2026-12-09 (cuerpos largos que no son SSE, decisión de Omar del 2026-12-09).** Omar modificó la decisión 5 del 2026-11-19: `DEFAULT_REQUEST_TIMEOUT` (120 s) acota la espera de las cabeceras de **toda** respuesta. Cuando el cuerpo ya empezó, una respuesta que no es `text/event-stream` —por ejemplo `git-upload-pack` o una descarga grande— sigue acotada por `BODY_IDLE` (60 s sin un trozo nuevo) y por su propio máximo (`NON_SSE_BODY_MAX`, 15 minutos, independiente de `STREAM_MAX` de 60 minutos en ADR 0058 §4), y se corta igualmente en cuanto termina su sandbox o la persona pausa los agentes. La emisión por fin de línea sigue siendo solo para `text/event-stream`. Como antes, todo corte termina el cuerpo con un error, nunca con un final limpio.
 
 ### 8. Política: qué puede hacer cada sandbox
 - **Listas de permitidos por perfil:** hosts, métodos y prefijos de ruta, firmados en el grant. El emisor elige perfiles y puede acortar el TTL, no ampliar nada.

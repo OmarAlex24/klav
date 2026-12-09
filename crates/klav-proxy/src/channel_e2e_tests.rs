@@ -2795,13 +2795,15 @@ async fn pausing_the_issuer_cuts_its_sandboxes_open_stream() {
     an_ended_sandbox_cuts_its_open_stream(End::IssuerPause).await;
 }
 
-/// The request timeout covers a stream's headers only: a stream that
-/// outlives it arrives whole, while a slow non-stream body is cut. A stream
-/// past its own longest life is cut, and so is one with a line over the
-/// redactor's 1 MiB hold; neither ever ends cleanly.
+/// The request timeout covers every answer's headers only: a stream or a
+/// non-stream body that keeps sending outlives it, while a silent non-stream
+/// body is cut at its idle limit. A body past its longest life is cut, and
+/// so is a stream with a line over the redactor's 1 MiB hold; none ever ends
+/// cleanly.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_has_its_own_limits() {
     let c = calls_configured(ChannelLimits::default(), 1000, |s| {
+        s.set_body_idle(std::time::Duration::from_millis(300));
         s.with_request_timeout(SECOND)
     })
     .await;
@@ -2818,16 +2820,32 @@ async fn a_stream_has_its_own_limits() {
         body.contains("data: 0\n\n") && body.ends_with("data: 11\n\n"),
         "{body}"
     );
-    // Not a stream: the timeout covers the body too.
+    // Not a stream: pieces every 150 ms carry the body past the request
+    // timeout, and it still ends cleanly. Silence, instead, is cut at the
+    // non-stream body's idle limit.
+    let res = get("/v1/flowing-body").await.expect("headers in time");
+    let body = res.bytes().await.expect("a flowing body finishes");
+    assert_eq!(body.len(), 100, "{body:?}");
     let res = get("/v1/slow-body").await.expect("headers in time");
-    assert!(res.bytes().await.is_err(), "the slow body is cut");
+    let begun = std::time::Instant::now();
+    assert!(res.bytes().await.is_err(), "the silent body is cut");
+    assert!(begun.elapsed() < 2 * SECOND, "{:?}", begun.elapsed());
     // A line over the hold: cut for its length, not when the provider
     // leaves 10 s later.
     let res = get("/v1/sse-long-line").await.expect("headers");
     let begun = std::time::Instant::now();
     assert!(res.bytes().await.is_err(), "the long line is cut");
     assert!(begun.elapsed() < 3 * SECOND, "{:?}", begun.elapsed());
-    // The stream's own longest life.
+    // The non-stream longest life is independent of STREAM_MAX (kept at 60 min).
+    c.state
+        .set_stream_limits(crate::proxy::STREAM_MAX, crate::proxy::STREAM_IDLE);
+    c.state.set_non_sse_body_max(SECOND);
+    let res = get("/v1/flowing-body").await.expect("headers");
+    let begun = std::time::Instant::now();
+    assert!(res.bytes().await.is_err(), "cut at its longest life");
+    assert!(begun.elapsed() < 2 * SECOND, "{:?}", begun.elapsed());
+    // And the stream's own longest life is independent of NON_SSE_BODY_MAX.
+    c.state.set_non_sse_body_max(crate::proxy::NON_SSE_BODY_MAX);
     c.state.set_stream_limits(SECOND, crate::proxy::STREAM_IDLE);
     let res = get("/v1/sse-for/12").await.expect("headers");
     let begun = std::time::Instant::now();

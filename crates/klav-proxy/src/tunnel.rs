@@ -537,15 +537,7 @@ async fn handshake(
             cut,
         } => (*ws, chosen, granted, cut),
         Upstreamed::Refused { res, granted, cut } => {
-            let sent = crate::proxy::sent(
-                state,
-                profile,
-                res,
-                granted,
-                permit,
-                cut,
-                state.request_timeout(),
-            );
+            let sent = crate::proxy::sent(state, profile, res, granted, permit, cut);
             return crate::proxy::respond(sent, true, None);
         }
     };

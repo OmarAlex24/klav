@@ -320,6 +320,19 @@ async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             tokio::time::sleep(Duration::from_secs(5)).await;
             io.write_all(b"0\r\n\r\n").await?;
         }
+        // A binary body that keeps sending pieces past the request
+        // timeout: not a stream, but never idle.
+        "/v1/flowing-body" => {
+            io.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/x-git-upload-pack-result\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+            )
+            .await?;
+            for i in 0..10 {
+                chunk(&mut io, format!("pack-{i:04}\n").as_bytes()).await?;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            io.write_all(b"0\r\n\r\n").await?;
+        }
         // Headers at once, the body 2.5 s later: not a stream.
         "/v1/slow-body" => {
             io.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\n")
