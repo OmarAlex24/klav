@@ -183,6 +183,7 @@ impl Preset {
             mcp: None,
             tunnel: None,
             pg: None,
+            grant_to_issuers: Vec::new(),
         }
     }
 }
@@ -288,6 +289,7 @@ fn mcp_spec(args: &ProxyGrantArgs, url: &str) -> CliResult<ProxyCredentialSpec> 
         }),
         tunnel: None,
         pg: None,
+        grant_to_issuers: Vec::new(),
     })
 }
 
@@ -454,6 +456,7 @@ pub(crate) fn grant_spec(
         mcp: None,
         tunnel: None,
         pg: None,
+        grant_to_issuers: Vec::new(),
     };
     let Some(preset) = preset else {
         return Ok((

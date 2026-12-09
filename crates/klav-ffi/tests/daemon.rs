@@ -858,6 +858,169 @@ fn proxy_revoke_works_through_klavd() {
     daemon.join();
 }
 
+/// «Allow for sandbox issuers» through `DaemonEngine`: the preview names
+/// the issuer that gains the profile, the share signs the profile and the
+/// issuer's new profile in one version of the proxy's grant (one presence),
+/// the issuer row keeps its limits and says it is active, and klavd
+/// refuses an agent that is not an issuer, or an ID that isn't one.
+#[test]
+fn a_share_through_klavd_gives_its_profile_to_the_chosen_issuer() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("klav");
+    let home_str = home.display().to_string();
+    let email = "issuers-ffi@example.com";
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("test setup");
+    let (mut u, _kit) = rt
+        .block_on(signup(
+            &klav_client::Home::at(&home),
+            SignupRequest {
+                server: server.url.clone(),
+                email: email.into(),
+                password: MasterPassword::new(PASSWORD),
+                device_name: "laptop".into(),
+                device_kind: klav_proto::auth::DeviceKind::Cli,
+                invite: None,
+            },
+        ))
+        .expect("sign up");
+    let (proxy, words) = register_agent(&server.url, email);
+    let (issuer, issuer_words) = register_agent(&server.url, email);
+    let (coder, _) = register_agent(&server.url, email);
+    let zenith = rt.block_on(async {
+        let prepared = u
+            .prepare_proxy_use(Some(&proxy.to_string()))
+            .await
+            .expect("prepare proxy use");
+        u.commit_proxy_use(prepared).await.expect("use proxy");
+        let vault = u.find_vault("Personal").expect("vault");
+        let project = u.find_project(vault, "General").expect("project");
+        let mut add = async |title: &str| {
+            let mut item = Item::from_template(ItemKind::ApiKey, title).expect("item");
+            item.field_mut("api_key")
+                .expect("api key")
+                .set_value("issuer-ffi-credential")
+                .expect("api key");
+            u.add_item(vault, project, &item).await.expect("add item")
+        };
+        let northflank = add("Northflank").await;
+        let zenith = add("Zenith").await;
+        let spec = ProxyCredentialSpec {
+            profile: "northflank".into(),
+            upstream: "https://api.northflank.com".into(),
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            methods: vec!["GET".into()],
+            path_prefixes: vec!["/".into()],
+            ..ProxyCredentialSpec::default()
+        };
+        let prepared = u
+            .prepare_proxy_grant(
+                &northflank.item.to_string(),
+                &spec,
+                PairingCheck::Typed(Some(&words)),
+            )
+            .await
+            .expect("prepare proxy grant");
+        prepared.require_updated_devices(true).expect("ack");
+        assert!(
+            u.commit_proxy_change(prepared)
+                .await
+                .expect("grant")
+                .complete()
+        );
+        let issuer_spec = klav_client::issuers::IssuerSpec {
+            profiles: vec!["northflank".into()],
+            url: "tls://proxy.example.com:8443".into(),
+            max_ttl_secs: Some(3600),
+            max_live: Some(2),
+            ..klav_client::issuers::IssuerSpec::default()
+        };
+        let prepared = u
+            .prepare_issuer_add(
+                &issuer.to_string(),
+                &issuer_spec,
+                PairingCheck::Typed(Some(&issuer_words)),
+            )
+            .await
+            .expect("prepare issuer");
+        prepared.require_updated_devices(true).expect("ack");
+        assert!(
+            u.commit_issuer_change(prepared)
+                .await
+                .expect("issuer")
+                .complete()
+        );
+        zenith.item
+    });
+
+    let engine = DaemonEngine::new(home_str.clone()).expect("engine");
+    let daemon = Daemon::start(&home);
+    wait_until("klavd", || engine.status().running);
+    engine.unlock(Some(PASSWORD.into()), None).expect("unlock");
+    let before = engine.credential_proxy().expect("credential proxy");
+    assert_eq!(before.issuers.len(), 1);
+    assert!(before.issuers[0].active);
+    assert_eq!(before.issuers[0].profiles, ["northflank"]);
+
+    let zenith_spec = |issuers: Vec<String>| klav_ffi::ProxyGrantSpecInput {
+        profile: "zenith".into(),
+        upstream: "https://zenith.example.com".into(),
+        header: "authorization".into(),
+        prefix: "Bearer ".into(),
+        field: None,
+        methods: vec!["POST".into()],
+        ask_methods: vec![],
+        path_prefixes: vec!["/v1".into()],
+        tunnel_hosts: vec![],
+        tunnels_ask: false,
+        mcp: None,
+        grant_to_issuers: issuers,
+    };
+    // Never a new issuer, and never a malformed ID.
+    for wanted in [coder.to_string(), "not-an-id".to_owned()] {
+        match engine.proxy_grant_preview(zenith.to_string(), zenith_spec(vec![wanted])) {
+            Err(KlavError::Invalid { .. }) => {}
+            other => panic!("an agent that is no issuer was taken: {other:?}"),
+        }
+    }
+    let spec = zenith_spec(vec![format!(" {issuer} ")]);
+    let preview = engine
+        .proxy_grant_preview(zenith.to_string(), spec.clone())
+        .expect("preview");
+    assert_eq!(preview.issuers_adding, ["mac-agent"]);
+    assert!(preview.issuers_keeping.is_empty());
+    let report = engine
+        .proxy_grant_with_password(
+            zenith.to_string(),
+            spec,
+            preview.base_version,
+            None,
+            false,
+            Some(PASSWORD.into()),
+        )
+        .expect("share through klavd");
+    assert!(report.granted && report.complete, "{report:?}");
+    assert_eq!(
+        report.grant_version,
+        preview.base_version + 1,
+        "one version"
+    );
+    let after = engine.credential_proxy().expect("credential proxy after");
+    let row = &after.issuers[0];
+    assert_eq!(row.agent_id, issuer.to_string());
+    assert_eq!(row.profiles, ["northflank", "zenith"]);
+    assert_eq!((row.max_ttl_secs, row.max_live), (3600, 2));
+    assert_eq!(row.url, before.issuers[0].url);
+    assert!(row.active);
+    engine.shutdown().expect("shutdown");
+    daemon.join();
+}
+
 /// The editor's change that leaves `editor` as it is.
 fn unchanged(editor: &GrantEditorInfo) -> GrantChangeInput {
     let policy = editor.editor.clone().expect("editable");

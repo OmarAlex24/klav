@@ -3184,6 +3184,20 @@ extension SampleEngine {
         if host.hasSuffix("northflank.com") {
             warnings.append("\(host) belongs to Northflank, which also hosts apps: if klav-proxy runs on Northflank, this token could reach the proxy's own service and its key (ADR 0036 §11). Run the proxy elsewhere, or use a token that cannot reach the proxy's project")
         }
+        // As klav-client: only an active issuer of the proxy's grant gets
+        // the profile in the same grant, and one that has it keeps it once.
+        var adding: [String] = []
+        for id in spec.grantToIssuers where !adding.contains(id) {
+            guard let issuer = proxy.issuers.first(where: { $0.agentId == id }) else {
+                throw KlavError.Invalid(message: "agent \(id) is not a sandbox issuer of the proxy, so it can't get the profile \(spec.profile) here: make it one with `klav proxy issuer add` first")
+            }
+            guard issuer.active else {
+                throw KlavError.Invalid(message: "the sandbox issuer \"\(issuer.name)\" is pending: finish making it an issuer with `klav proxy issuer add`, comparing its words, then give it the profile \(spec.profile)")
+            }
+            if !issuer.profiles.contains(spec.profile) { adding.append(id) }
+        }
+        let issuersAdding = proxy.issuers.filter { adding.contains($0.agentId) }.map(\.name)
+        let issuersKeeping = proxy.issuers.filter { $0.profiles.contains(spec.profile) }.map(\.name)
         return ProxyGrantPreviewInfo(
             agentId: proxy.agentId ?? "", agent: proxy.agentName ?? "",
             first: proxy.mode == .own && proxy.pending, pairingWords: SampleCredentialProxy.ownWords,
@@ -3200,7 +3214,8 @@ extension SampleEngine {
             turnsProxyTunnelsOn: !spec.tunnelHosts.isEmpty,
             mcpEndpoint: mcp?.endpoint, mcpHeaders: mcp?.headers ?? [],
             toolsAllow: mcp?.toolsAllow ?? [], toolsAsk: mcp?.toolsAsk ?? [], toolsDeny: mcp?.toolsDeny ?? [],
-            turnsMcpGatewayOn: turnsMcpGatewayOn, warnings: warnings)
+            turnsMcpGatewayOn: turnsMcpGatewayOn, issuersAdding: issuersAdding, issuersKeeping: issuersKeeping,
+            warnings: warnings)
     }
 
     func proxyGrantWithPassword(itemId: String, spec: ProxyGrantSpecInput, baseVersion: UInt64, shownWords: String?,
@@ -3236,6 +3251,13 @@ extension SampleEngine {
                 version = sampleProxy.cloudVersion
             }
             sampleProxy.firstOnAccount = false
+            // The issuers asked for get the profile in this same grant.
+            for id in spec.grantToIssuers {
+                if let i = sampleIssuers.firstIndex(where: { $0.agentId == id }),
+                   !sampleIssuers[i].profiles.contains(spec.profile) {
+                    sampleIssuers[i].profiles.append(spec.profile)
+                }
+            }
             // An MCP profile: the gateway is on, and the server is listed.
             if let mcp = spec.mcp {
                 mcpGatewayOn = true

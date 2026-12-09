@@ -851,3 +851,147 @@ async fn an_issuers_grant_comes_back_from_a_rotation_unchanged_but_for_version_t
     };
     assert_eq!(signed(&after), signed(&before));
 }
+
+/// `klav proxy grant` with `grant_to_issuers` (the Mac's «Allow for
+/// sandbox issuers»): a new profile and the issuer that may hand it out in
+/// one signed version of the proxy's grant, with the issuer's limits and
+/// its own grant (where its sandboxes reach the proxy) as they were. Only
+/// an issuer of the proxy is taken, a profile it has is not doubled, and
+/// an empty list is the grant it always was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_gives_its_profile_to_the_chosen_issuers_in_the_same_version() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, proxy) = with_proxy(&server, &dir).await;
+    let t3 = register(&server, &dir, "t3-code").await;
+    let spec = IssuerSpec {
+        max_ttl_secs: Some(2 * 3600),
+        max_live: Some(5),
+        ..issuer(&["northflank"])
+    };
+    let prepared = ana
+        .prepare_issuer_add("t3-code", &spec, PairingCheck::InPrompt)
+        .await
+        .expect("prepare");
+    prepared.require_updated_devices(true).expect("ack");
+    assert!(
+        ana.commit_issuer_change(prepared)
+            .await
+            .expect("add")
+            .complete()
+    );
+    let coder = register(&server, &dir, "claude-code").await;
+    add(&mut ana, "Zenith").await;
+    add(&mut ana, "Maple").await;
+
+    let (proxy_id, t3_id) = (proxy.id(), t3.id());
+    let state = |agents: &[klav_client::agents::AgentView]| {
+        let grant = agents
+            .iter()
+            .find(|a| a.id == proxy_id)
+            .and_then(|a| a.grant.clone())
+            .expect("proxy grant");
+        let t3_grant = agents
+            .iter()
+            .find(|a| a.id == t3_id)
+            .and_then(|a| a.grant.clone())
+            .expect("issuer grant");
+        (grant, t3_grant)
+    };
+    let (before, t3_before) = state(&ana.agents().await.expect("agents"));
+
+    // Never a new issuer: an agent that isn't one, or an unknown ID.
+    for wanted in [coder.id(), klav_core::ids::AgentId::generate()] {
+        let asked = ProxyCredentialSpec {
+            grant_to_issuers: vec![t3.id(), wanted],
+            ..credential("zenith")
+        };
+        let err = ana
+            .preview_proxy_grant("Zenith", &asked)
+            .await
+            .expect_err("not an issuer");
+        assert!(matches!(err, ClientError::Invalid(_)), "{err}");
+        assert!(
+            err.to_string()
+                .contains("is not a sandbox issuer of the proxy"),
+            "{err}"
+        );
+    }
+
+    // The profile and the issuer, one version.
+    let asked = ProxyCredentialSpec {
+        grant_to_issuers: vec![t3.id()],
+        ..credential("zenith")
+    };
+    let prepared = ana
+        .prepare_proxy_grant("Zenith", &asked, PairingCheck::InPrompt)
+        .await
+        .expect("grant");
+    assert_eq!(prepared.view().issuers_adding, ["t3-code"]);
+    assert!(prepared.view().issuers_keeping.is_empty());
+    assert!(prepared.view().issuers_losing.is_empty());
+    assert_eq!(
+        prepared.issuers_keeping(),
+        0,
+        "it gains it, it doesn't keep it"
+    );
+    let report = ana.commit_proxy_change(prepared).await.expect("grant");
+    assert!(report.complete(), "{report:?}");
+    let (after, t3_after) = state(&ana.agents().await.expect("agents"));
+    assert_eq!(after.version, before.version + 1, "one signed version");
+    assert!(after.profiles.iter().any(|p| p.name == "zenith"));
+    assert_eq!(after.issuers.len(), 1);
+    let entry = &after.issuers[0];
+    assert_eq!(entry.agent_id, t3.id());
+    assert_eq!(entry.profiles, ["northflank", "zenith"]);
+    assert_eq!(entry.max_ttl_secs, 2 * 3600);
+    assert_eq!(entry.max_live, 5);
+    assert_eq!(entry.public_identity, before.issuers[0].public_identity);
+    assert_eq!(
+        t3_after.version, t3_before.version,
+        "its own grant is untouched"
+    );
+    assert_eq!(t3_after.sandbox, t3_before.sandbox);
+    // The proxy opens what was signed and serves it.
+    let session = Session::open(proxy).await.expect("the proxy opens it");
+    assert_eq!(
+        session.grant().payload.issuers[0].profiles,
+        ["northflank", "zenith"]
+    );
+
+    // Asked again, twice, while it has it: kept once, and said so.
+    let twice = ProxyCredentialSpec {
+        grant_to_issuers: vec![t3.id(), t3.id()],
+        ..credential("zenith")
+    };
+    let prepared = ana
+        .prepare_proxy_grant("Zenith", &twice, PairingCheck::InPrompt)
+        .await
+        .expect("grant");
+    assert!(prepared.view().issuers_adding.is_empty());
+    assert_eq!(prepared.view().issuers_keeping, ["t3-code"]);
+    assert!(
+        ana.commit_proxy_change(prepared)
+            .await
+            .expect("grant")
+            .complete()
+    );
+    let (again, _) = state(&ana.agents().await.expect("agents"));
+    assert_eq!(again.issuers[0].profiles, ["northflank", "zenith"]);
+
+    // None asked: the issuers are as they were, and nothing names them.
+    let prepared = ana
+        .prepare_proxy_grant("Maple", &credential("maple"), PairingCheck::InPrompt)
+        .await
+        .expect("grant");
+    assert!(prepared.view().issuers_adding.is_empty());
+    assert!(prepared.view().issuers_keeping.is_empty());
+    assert!(
+        ana.commit_proxy_change(prepared)
+            .await
+            .expect("grant")
+            .complete()
+    );
+    let (last, _) = state(&ana.agents().await.expect("agents"));
+    assert_eq!(last.issuers, again.issuers);
+}

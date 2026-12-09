@@ -675,6 +675,17 @@
         }
       }
     },
+    "%lld / 6 profiles": {
+      "comment": "How many of its 6 profiles a sandbox issuer carries",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld / 6 perfiles"
+          }
+        }
+      }
+    },
     "%lld MCP servers": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -2852,6 +2863,17 @@
         }
       }
     },
+    "Add the MCP server %@ to %@ and allow it for %@": {
+      "comment": "Master password reason: the server's profile, the proxy, then the sandbox issuers that get it in the same grant",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir el servidor MCP %@ a %@ y permitirlo para %@"
+          }
+        }
+      }
+    },
     "Add the MCP server %@?": {
       "localizations": {
         "es": {
@@ -3414,6 +3436,16 @@
         }
       }
     },
+    "Allow for sandbox issuers: each one you check can give this profile to the sandboxes it starts. It’s signed with the rest, in one confirmation.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir a emisores de sandboxes: cada uno que marques podrá dar este perfil a los sandboxes que inicie. Se firma junto con lo demás, en una sola confirmación."
+          }
+        }
+      }
+    },
     "Allow in Sentinel": {
       "localizations": {
         "es": {
@@ -3424,12 +3456,13 @@
         }
       }
     },
-    "Allow in my sandboxes": {
+    "Allow in sandboxes…": {
+      "comment": "Opens a sandbox issuer's profiles with this credential's or MCP server's profile checked",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Permitir en mis sandboxes"
+            "value": "Permitir en sandboxes…"
           }
         }
       }
@@ -3480,6 +3513,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permitir «%@» en Sentinel"
+          }
+        }
+      }
+    },
+    "Allow “%@” in Sentinel and for %@": {
+      "comment": "Master password reason: the item, then the sandbox issuers that get its profile in the same grant",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir «%@» en Sentinel y para %@"
           }
         }
       }
@@ -3562,6 +3606,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ya permitido"
+          }
+        }
+      }
+    },
+    "Already has it": {
+      "comment": "Review: a sandbox issuer that already has the profile and keeps it",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya lo tiene"
           }
         }
       }
@@ -8211,6 +8266,17 @@
         }
       }
     },
+    "Finish its setup from the agent’s page first.": {
+      "comment": "Allow for sandbox issuers: an issuer that is pending or no longer listed, which the share can't give the profile to",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina primero su configuración desde la página del agente."
+          }
+        }
+      }
+    },
     "Firefox saves logins.csv.": {
       "localizations": {
         "es": {
@@ -8573,6 +8639,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pasa el archivo a este iPhone (con AirDrop, o guárdalo en iCloud Drive) y elígelo abajo."
+          }
+        }
+      }
+    },
+    "Gets it now": {
+      "comment": "Review: a sandbox issuer that gets the profile in this same grant",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo recibe ahora"
           }
         }
       }
@@ -9747,16 +9824,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Su proyecto no está entre los del agente"
-          }
-        }
-      }
-    },
-    "Its proxy address is unknown; manage it from the agent’s page first.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se conoce la dirección de su proxy; gestiónalo primero desde la página del agente."
           }
         }
       }
@@ -11921,6 +11988,17 @@
         }
       }
     },
+    "Manage issuers…": {
+      "comment": "Opens a sandbox issuer's profiles from a credential's or an MCP server's row",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestionar emisores…"
+          }
+        }
+      }
+    },
     "Manage sandbox profiles": {
       "localizations": {
         "es": {
@@ -12694,16 +12772,6 @@
         }
       }
     },
-    "No issuer will be updated.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se actualizará ningún emisor."
-          }
-        }
-      }
-    },
     "No item matches.": {
       "localizations": {
         "es": {
@@ -12925,6 +12993,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "No hay ningún sandbox vivo. Un emisor lanza uno con klav sandbox start."
+          }
+        }
+      }
+    },
+    "No sandbox issuer can use it yet. You can allow it later from its row in Sentinel.": {
+      "comment": "Review of a share or an MCP server: the account has sandbox issuers and none gets the profile",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún emisor de sandboxes puede usarlo todavía. Puedes permitirlo más tarde desde su fila en Sentinel."
           }
         }
       }
@@ -13199,6 +13278,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se borran: la copia de tus dispositivos (hasta que tú la borres), tu kit de emergencia y lo que hayas copiado fuera de Klav."
+          }
+        }
+      }
+    },
+    "Not enabled for sandboxes": {
+      "comment": "A credential's or an MCP server's row in Sentinel: the account has sandbox issuers and none may use its profile",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin acceso desde sandboxes"
           }
         }
       }
@@ -18283,16 +18373,6 @@
         }
       }
     },
-    "Share “%@” with %@": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compartir «%@» con %@"
-          }
-        }
-      }
-    },
     "Show": {
       "localizations": {
         "es": {
@@ -21488,16 +21568,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este servidor no permite borrar la cuenta desde la app. Pídeselo a quien lo opera."
-          }
-        }
-      }
-    },
-    "This share also adds the profile to its issuer grant.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esta acción también añade el perfil a su grant de emisor."
           }
         }
       }

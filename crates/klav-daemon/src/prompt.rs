@@ -377,6 +377,9 @@ pub(crate) enum Prompt<'a> {
         /// Sandbox issuers that keep the profile this writes, under these
         /// rules.
         issuers_keeping: usize,
+        /// Sandbox issuers that gain the profile this writes, in this same
+        /// grant (`grant_to_issuers`): named, since the person chose them.
+        issuers_adding: &'a [String],
         /// An MCP profile (ADR 0049 §5.3): its endpoint and tool rules,
         /// and whether this turns the account's MCP gateway on.
         mcp: Option<&'a McpShown>,
@@ -800,11 +803,20 @@ impl Prompt<'_> {
                     item,
                     words,
                     first_on_account,
+                    issuers_adding,
                     pg: Some(pg),
                     ..
                 },
                 lang,
-            ) => pg_grant(lang, &name(agent), &item.short(lang), words, first_on_account, pg),
+            ) => pg_grant(
+                lang,
+                &name(agent),
+                &item.short(lang),
+                words,
+                first_on_account,
+                issuers_adding,
+                pg,
+            ),
             (
                 Prompt::ProxyGrant {
                     agent,
@@ -820,6 +832,7 @@ impl Prompt<'_> {
                     first_on_account,
                     issuers_losing,
                     issuers_keeping,
+                    issuers_adding,
                     mcp,
                     tunnel,
                     pg: None,
@@ -840,7 +853,7 @@ impl Prompt<'_> {
                 },
                 words,
                 first_on_account,
-                (issuers_losing, issuers_keeping),
+                (issuers_losing, issuers_keeping, issuers_adding),
                 mcp,
                 tunnel,
             ),
@@ -1464,6 +1477,7 @@ fn pg_grant(
     item: &str,
     words: Option<&str>,
     first_on_account: bool,
+    adding: &[String],
     pg: &PgShown,
 ) -> String {
     let transport = clean(&pg.transport, MAX_RULE_PIECE);
@@ -1503,6 +1517,9 @@ fn pg_grant(
     }
     if pg.first {
         extras.push(switch_on(lang, Switch::PgGuard));
+    }
+    if !adding.is_empty() {
+        extras.push(issuers_adding(lang, adding));
     }
     if first_on_account {
         extras.push(older_apps(lang));
@@ -1819,6 +1836,36 @@ fn issuers_keeping(lang: Lang, n: usize) -> String {
     }
 }
 
+/// `sandbox issuer “t3-code” gets it too`, for at least one name: the
+/// issuers the person chose to give the profile in this same grant, by
+/// name (two at most, then how many more; the sheet before named all).
+fn issuers_adding(lang: Lang, names: &[String]) -> String {
+    // Quoted after `clean`, which would turn the quotes into `'`.
+    let shown: Vec<String> = names
+        .iter()
+        .take(MAX_PLACES)
+        .map(|n| name(n, lang))
+        .collect();
+    let and = match lang {
+        Lang::En => "and",
+        Lang::Es => "y",
+    };
+    let who = match (shown.as_slice(), names.len().saturating_sub(MAX_PLACES)) {
+        ([one], 0) => one.clone(),
+        ([a, b], 0) => format!("{a} {and} {b}"),
+        (shown, more) => match lang {
+            Lang::En => format!("{} {and} {more} more", shown.join(", ")),
+            Lang::Es => format!("{} {and} {more} más", shown.join(", ")),
+        },
+    };
+    match (lang, names.len()) {
+        (Lang::En, 1) => format!("sandbox issuer {who} gets it too"),
+        (Lang::En, _) => format!("sandbox issuers {who} get it too"),
+        (Lang::Es, 1) => format!("el emisor de sandboxes {who} también lo recibe"),
+        (Lang::Es, _) => format!("los emisores de sandboxes {who} también lo reciben"),
+    }
+}
+
 /// How a grant's dialog starts: `share “GitHub” via “klav-proxy”`, or,
 /// approving the pending proxy, its words first. `agent` and `item` are
 /// already cleaned and quoted.
@@ -1863,7 +1910,7 @@ fn proxy_grant(
     rules: &ProxyRules<'_>,
     words: Option<&str>,
     first_on_account: bool,
-    (losing, keeping): (usize, usize),
+    (losing, keeping, adding): (usize, usize, &[String]),
     mcp: Option<&McpShown>,
     tunnel: Option<&TunnelShown>,
 ) -> String {
@@ -1946,6 +1993,9 @@ fn proxy_grant(
     }
     if keeping > 0 {
         extras.push(issuers_keeping(lang, keeping));
+    }
+    if !adding.is_empty() {
+        extras.push(issuers_adding(lang, adding));
     }
     if first_on_account {
         extras.push(older_apps(lang));
@@ -2656,6 +2706,7 @@ mod tests {
             first_on_account,
             issuers_losing: 0,
             issuers_keeping: 0,
+            issuers_adding: &[],
             mcp: None,
             tunnel: None,
             pg: None,
@@ -2696,6 +2747,7 @@ mod tests {
             first_on_account: false,
             issuers_losing: 0,
             issuers_keeping: 0,
+            issuers_adding: &[],
             mcp: None,
             tunnel: None,
             pg: None,
@@ -2797,6 +2849,7 @@ mod tests {
             first_on_account: false,
             issuers_losing: 0,
             issuers_keeping: 0,
+            issuers_adding: &[],
             mcp: None,
             tunnel: None,
             pg: None,
@@ -2871,6 +2924,7 @@ mod tests {
             first_on_account: false,
             issuers_losing: 0,
             issuers_keeping: 0,
+            issuers_adding: &[],
             mcp: None,
             tunnel: None,
             pg: Some(pg),
@@ -2914,6 +2968,7 @@ mod tests {
             first_on_account: false,
             issuers_losing: 0,
             issuers_keeping: 0,
+            issuers_adding: &[],
             mcp: None,
             tunnel: None,
             pg: None,
@@ -3230,6 +3285,7 @@ mod tests {
                 first_on_account,
                 issuers_losing: issuers,
                 issuers_keeping: issuers,
+                issuers_adding: &[],
                 mcp: None,
                 tunnel: None,
                 pg: None,
@@ -3279,6 +3335,7 @@ mod tests {
             first_on_account: false,
             issuers_losing: 0,
             issuers_keeping: 0,
+            issuers_adding: &[],
             mcp: None,
             tunnel: Some(&tunnel),
             pg: None,
@@ -3314,6 +3371,7 @@ mod tests {
                 first_on_account,
                 issuers_losing,
                 issuers_keeping,
+                issuers_adding,
                 mcp,
                 ..
             } => Prompt::ProxyGrant {
@@ -3330,6 +3388,7 @@ mod tests {
                 first_on_account,
                 issuers_losing,
                 issuers_keeping,
+                issuers_adding,
                 mcp,
                 tunnel: Some(&exact),
                 pg: None,
@@ -3463,6 +3522,101 @@ mod tests {
         );
     }
 
+    /// `grant_to_issuers`: the dialog names the issuers that gain the
+    /// profile in the same grant, in both languages, two at most and how
+    /// many more; a Postgres grant names them too.
+    #[test]
+    fn a_grant_names_the_issuers_that_gain_the_profile() {
+        fn grant<'a>(
+            adding: &'a [String],
+            allowed: &'a [String],
+            paths: &'a [String],
+            pg: Option<&'a PgShown>,
+        ) -> Prompt<'a> {
+            Prompt::ProxyGrant {
+                agent: "klav-proxy",
+                item: ItemShown {
+                    title: "Zenith",
+                    place: "Personal/Infra",
+                    site: None,
+                },
+                host: "zenith.example.com",
+                port: None,
+                header: None,
+                field: None,
+                allowed,
+                asked: &[],
+                paths,
+                words: None,
+                first_on_account: false,
+                issuers_losing: 0,
+                issuers_keeping: 1,
+                issuers_adding: adding,
+                mcp: None,
+                tunnel: None,
+                pg,
+            }
+        }
+        let get = ["GET".to_owned()];
+        let paths = ["/v1".to_owned()];
+        let one = ["sandbox-issuer".to_owned()];
+        let en = grant(&one, &get, &paths, None).reason(Lang::En, None);
+        assert!(
+            en.ends_with(
+                "; 1 sandbox issuer keeps it with these rules; sandbox issuer “sandbox-issuer” gets it too"
+            ),
+            "{en}"
+        );
+        let es = grant(&one, &get, &paths, None).reason(Lang::Es, None);
+        assert!(
+            es.ends_with("; el emisor de sandboxes «sandbox-issuer» también lo recibe"),
+            "{es}"
+        );
+        // Two at most, cleaned like every name from outside.
+        let two = ["t3-code".to_owned(), "ci\u{202e}-runner".to_owned()];
+        let en = grant(&two, &get, &paths, None).reason(Lang::En, None);
+        assert!(
+            en.ends_with("sandbox issuers “t3-code” and “ci-runner” get it too"),
+            "{en}"
+        );
+        let three = [
+            "t3-code".to_owned(),
+            "ci \"runner\"".to_owned(),
+            "mini-pc".to_owned(),
+        ];
+        let en = grant(&three, &get, &paths, None).reason(Lang::En, None);
+        assert!(
+            en.ends_with("sandbox issuers “t3-code”, “ci 'runner'” and 1 more get it too"),
+            "{en}"
+        );
+        let es = grant(&three, &get, &paths, None).reason(Lang::Es, None);
+        assert!(
+            es.ends_with(
+                "los emisores de sandboxes «t3-code», «ci 'runner'» y 1 más también lo reciben"
+            ),
+            "{es}"
+        );
+        // None asked: the dialog is the one it was.
+        let none = grant(&[], &get, &paths, None).reason(Lang::En, None);
+        assert!(
+            !none.contains("gets it too") && !none.contains("get it too"),
+            "{none}"
+        );
+        // A Postgres grant names them too.
+        let pg = PgShown {
+            transport: "db.example.com:5432".into(),
+            databases: vec!["app".into()],
+            read_only: true,
+            write_item: false,
+            first: false,
+        };
+        let en = grant(&one, &[], &[], Some(&pg)).reason(Lang::En, None);
+        assert!(
+            en.ends_with("(read-only); sandbox issuer “sandbox-issuer” gets it too"),
+            "{en}"
+        );
+    }
+
     /// Each issuer sentence of a grant, in both languages, one and many.
     #[test]
     fn a_grant_counts_the_issuers_that_lose_or_keep_the_profile() {
@@ -3487,6 +3641,7 @@ mod tests {
             first_on_account: false,
             issuers_losing: losing,
             issuers_keeping: keeping,
+            issuers_adding: &[],
             mcp: None,
             tunnel: None,
             pg: None,

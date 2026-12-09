@@ -6786,6 +6786,7 @@ mod tests {
             reissue_only: false,
             issuers_losing: Vec::new(),
             issuers_keeping: Vec::new(),
+            issuers_adding: Vec::new(),
             local_clients_losing: Vec::new(),
             turns_mcp_gateway_on: false,
             mcp_first: false,
@@ -7301,7 +7302,8 @@ impl GrantShown {
 
 /// The presence dialog of a proxy grant: what `view` shows, with the
 /// issuers that keep the profile counted in the request that is signed
-/// ([`klav_client::proxy_admin::PreparedProxyChange::issuers_keeping`]).
+/// ([`klav_client::proxy_admin::PreparedProxyChange::issuers_keeping`])
+/// and those that gain it in the same grant named (`grant_to_issuers`).
 fn grant_prompt<'a>(
     view: &'a klav_client::proxy_admin::ProxyChangeView,
     shown: &'a GrantShown,
@@ -7325,6 +7327,7 @@ fn grant_prompt<'a>(
         first_on_account: view.first_on_account,
         issuers_losing: view.issuers_losing.len(),
         issuers_keeping: keeping,
+        issuers_adding: &view.issuers_adding,
         mcp: shown.mcp.as_ref(),
         tunnel: shown.tunnel.as_ref(),
         pg: shown.pg.as_ref(),

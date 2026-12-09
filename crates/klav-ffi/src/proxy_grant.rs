@@ -22,11 +22,13 @@ use klav_client::proxy_admin::{
     McpSpec, PROXY_PRESETS, ProxyChangeView, ProxyCredentialSpec, ProxyPreset, ProxyStatus,
     TOOL_WARNINGS,
 };
+use klav_core::ids::AgentId;
 use klav_core::model::preferences::ProxyMode;
 use klav_core::policy::Effect;
 use klav_proto::agent::AgentStatus;
 use klav_proto::agent::McpHeader;
 
+use crate::error::{KlavError, KlavResult};
 use crate::hosted::HostedProxyInfo;
 use crate::proxy_issuer::ProxyIssuerRowInfo;
 
@@ -63,6 +65,12 @@ pub struct ProxyGrantSpecInput {
     /// so a spec without it is the bytes it was before.
     #[uniffi(default = None)]
     pub mcp: Option<McpSpecInput>,
+    /// Agent IDs of the proxy's sandbox issuers that get this profile in
+    /// the same signed grant (one Touch ID): «Allow for sandbox issuers».
+    /// `klavd` refuses any that is not an active issuer of the proxy's
+    /// grant; empty, the grant is the one it was.
+    #[uniffi(default = [])]
+    pub grant_to_issuers: Vec<String>,
 }
 
 /// What makes a credential an MCP profile, as the Mac's «Add MCP server…»
@@ -184,6 +192,7 @@ fn spec_input(s: &ProxyCredentialSpec) -> ProxyGrantSpecInput {
             tools_ask: m.tools_ask.clone(),
             tools_deny: m.tools_deny.clone(),
         }),
+        grant_to_issuers: s.grant_to_issuers.iter().map(ToString::to_string).collect(),
     }
 }
 
@@ -194,15 +203,24 @@ fn header_info(h: &McpHeader) -> McpHeaderInfo {
     }
 }
 
-/// The spec `klavd` checks. Trimmed, an empty field is the main secret.
-pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> ProxyCredentialSpec {
+/// The spec `klavd` checks. Trimmed, an empty field is the main secret;
+/// an issuer that is not an agent ID is refused here, and `klavd` refuses
+/// one that is not an active issuer of the proxy.
+pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> KlavResult<ProxyCredentialSpec> {
     let list = |l: &[String]| -> Vec<String> {
         l.iter()
             .map(|m| m.trim().to_owned())
             .filter(|m| !m.is_empty())
             .collect()
     };
-    ProxyCredentialSpec {
+    let grant_to_issuers = list(&input.grant_to_issuers)
+        .iter()
+        .map(|id| {
+            id.parse()
+                .map_err(|_| KlavError::invalid("invalid sandbox issuer ID"))
+        })
+        .collect::<KlavResult<Vec<AgentId>>>()?;
+    Ok(ProxyCredentialSpec {
         profile: input.profile.trim().to_owned(),
         upstream: input.upstream.trim().to_owned(),
         header: input.header.trim().to_owned(),
@@ -243,7 +261,8 @@ pub(crate) fn credential_spec(input: &ProxyGrantSpecInput) -> ProxyCredentialSpe
         // Postgres profiles come from the CLI for now (ADR 0052 layer 15);
         // the apps' sheet gets them with layer 16.
         pg: None,
-    }
+        grant_to_issuers,
+    })
 }
 
 /// What a grant will sign, before presence: from `klav-client`'s preview,
@@ -320,12 +339,26 @@ pub struct ProxyGrantPreviewInfo {
     /// This turns the account's MCP gateway on, which can't be turned off.
     #[uniffi(default = false)]
     pub turns_mcp_gateway_on: bool,
+    /// Sandbox issuers that gain the profile in this grant, as asked in
+    /// `grant_to_issuers` (their names, the server's word).
+    #[uniffi(default = [])]
+    pub issuers_adding: Vec<String>,
+    /// Sandbox issuers that already have the profile and keep it, under the
+    /// rules this signs (their names). With `issuers_adding`, every issuer
+    /// whose sandboxes may use it once this is signed.
+    #[uniffi(default = [])]
+    pub issuers_keeping: Vec<String>,
     /// What the person should know before confirming, in English from
     /// `klav-client` (the hosting-provider and older-devices warnings).
     /// Never its tool warnings ([`TOOL_WARNINGS`]), which name the CLI's
     /// `--tools-…` options: the apps show the lanes and say them in their
     /// own words.
     pub warnings: Vec<String>,
+}
+
+/// An agent's name as the sheets show it: the agent's own words, cut.
+fn text_name(name: &str) -> String {
+    klav_core::text::shown(name, 64)
 }
 
 pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
@@ -410,6 +443,8 @@ pub(crate) fn preview_info(view: &ProxyChangeView) -> ProxyGrantPreviewInfo {
         tools_ask,
         tools_deny,
         turns_mcp_gateway_on: view.turns_mcp_gateway_on,
+        issuers_adding: view.issuers_adding.iter().map(|n| text_name(n)).collect(),
+        issuers_keeping: view.issuers_keeping.iter().map(|n| text_name(n)).collect(),
         warnings: view
             .warnings
             .iter()
@@ -601,7 +636,7 @@ mod engine {
             let id = self::item_id(&item_id)?;
             let view: Option<ProxyChangeView> = self.call_new(Request::ProxyGrantPreview {
                 item: id.to_string(),
-                credential: credential_spec(&spec),
+                credential: credential_spec(&spec)?,
             })?;
             view.as_ref().map(preview_info).ok_or_else(update_klavd)
         }
@@ -634,7 +669,8 @@ mod engine {
         /// the item or a pending proxy's words changed, refuses the first
         /// per-item grant or MCP profile without `every_device_updated`,
         /// asks for Touch ID (or takes `password`), and verifies Klav
-        /// Cloud's attestation again before it wraps anything.
+        /// Cloud's attestation again before it wraps anything. The issuers
+        /// in `spec.grant_to_issuers` gain the profile in the same grant.
         #[allow(clippy::too_many_arguments)]
         pub fn proxy_grant_with_password(
             &self,
@@ -648,7 +684,7 @@ mod engine {
             let id = self::item_id(&item_id)?;
             let report: Option<ItemGrantReport> = self.call_new(Request::ProxyGrant {
                 item: id.to_string(),
-                credential: credential_spec(&spec),
+                credential: credential_spec(&spec)?,
                 base_version,
                 every_device_updated,
                 shown_words,
@@ -675,7 +711,7 @@ mod tests {
         );
         // Through the sheet and back, the spec klavd checks is the preset's.
         for (shown, shared) in presets.iter().zip(PROXY_PRESETS) {
-            let back = credential_spec(&shown.spec);
+            let back = credential_spec(&shown.spec).unwrap();
             assert_eq!(
                 serde_json::to_value(&back).unwrap(),
                 serde_json::to_value(shared.spec()).unwrap()
@@ -688,7 +724,7 @@ mod tests {
         let mut input = spec_input(&PROXY_PRESETS[0].spec());
         input.field = Some("  ".into());
         input.methods.push(" ".into());
-        let spec = credential_spec(&input);
+        let spec = credential_spec(&input).unwrap();
         assert_eq!(spec.field, None);
         assert_eq!(spec.methods, ["GET", "POST", "PATCH"]);
     }
@@ -785,6 +821,7 @@ mod tests {
             reissue_only: false,
             issuers_losing: vec![],
             issuers_keeping: vec![],
+            issuers_adding: vec![],
             local_clients_losing: vec![],
             turns_mcp_gateway_on: false,
             mcp_first: false,
@@ -808,6 +845,40 @@ mod tests {
         assert!(info.needs_every_device_updated);
         assert_eq!(info.base_version, 3);
         assert!(!preview_info(&view(false, false)).needs_every_device_updated);
+    }
+
+    /// «Allow for sandbox issuers»: the IDs the sheet sends become the
+    /// spec's, trimmed, an empty one dropped and a malformed one refused
+    /// before klavd; none leaves the spec's bytes as they were; and the
+    /// preview names who gains the profile apart from who keeps it.
+    #[test]
+    fn the_sheets_issuers_reach_the_spec_and_the_preview_names_them() {
+        let t3 = AgentId::generate();
+        let mut input = spec_input(&PROXY_PRESETS[0].spec());
+        assert!(input.grant_to_issuers.is_empty());
+        assert!(
+            serde_json::to_value(credential_spec(&input).unwrap())
+                .unwrap()
+                .get("grant_to_issuers")
+                .is_none()
+        );
+        input.grant_to_issuers = vec![format!(" {t3} "), " ".into()];
+        let spec = credential_spec(&input).unwrap();
+        assert_eq!(spec.grant_to_issuers, [t3]);
+        assert_eq!(spec_input(&spec).grant_to_issuers, [t3.to_string()]);
+        input.grant_to_issuers = vec!["t3-code".into()];
+        assert!(matches!(
+            credential_spec(&input),
+            Err(KlavError::Invalid { .. })
+        ));
+
+        let mut v = view(false, false);
+        assert!(preview_info(&v).issuers_adding.is_empty());
+        v.issuers_adding = vec!["sandbox-issuer".into()];
+        v.issuers_keeping = vec!["t3-code".into()];
+        let info = preview_info(&v);
+        assert_eq!(info.issuers_adding, ["sandbox-issuer"]);
+        assert_eq!(info.issuers_keeping, ["t3-code"]);
     }
 
     fn status(mode: ProxyMode, agent: Option<AgentStatus>) -> ProxyStatus {
@@ -866,14 +937,14 @@ mod tests {
     #[test]
     fn the_preview_says_tunnels_apart() {
         let mut input = spec_input(&PROXY_PRESETS[0].spec());
-        assert!(credential_spec(&input).tunnel.is_none());
+        assert!(credential_spec(&input).unwrap().tunnel.is_none());
         input.tunnel_hosts = vec![
             " t1.example.net ".into(),
             "*.example.org".into(),
             " ".into(),
         ];
         input.tunnels_ask = true;
-        let spec = credential_spec(&input);
+        let spec = credential_spec(&input).unwrap();
         let t = spec.tunnel.clone().expect("tunnel");
         assert_eq!(t.hosts, ["t1.example.net", "*.example.org"]);
         assert!(t.ask);
@@ -926,12 +997,13 @@ mod tests {
                 tools_ask: vec!["*".into()],
                 tools_deny: vec!["delete_project".into()],
             }),
+            grant_to_issuers: vec![],
         }
     }
 
     #[test]
     fn an_mcp_server_from_the_mac_is_the_clis_spec() {
-        let spec = credential_spec(&zenith());
+        let spec = credential_spec(&zenith()).unwrap();
         assert_eq!(spec.profile, "zenith");
         let mcp = spec.mcp.clone().expect("an MCP profile");
         assert_eq!(mcp.endpoint, "/mcp");
@@ -947,14 +1019,14 @@ mod tests {
         assert_eq!(mcp.tools_deny, ["delete_project"]);
         // Back through the sheet, the same spec.
         assert_eq!(
-            serde_json::to_value(credential_spec(&spec_input(&spec))).unwrap(),
+            serde_json::to_value(credential_spec(&spec_input(&spec)).unwrap()).unwrap(),
             serde_json::to_value(&spec).unwrap()
         );
         // A spec without it keeps the bytes it had (an older klavd).
         let mut plain = zenith();
         plain.mcp = None;
         assert!(
-            serde_json::to_value(credential_spec(&plain))
+            serde_json::to_value(credential_spec(&plain).unwrap())
                 .unwrap()
                 .get("mcp")
                 .is_none()
@@ -965,7 +1037,7 @@ mod tests {
     /// apart from the session's methods, and that it turns the gateway on.
     #[test]
     fn the_preview_says_the_tool_lanes_apart() {
-        let spec = credential_spec(&zenith());
+        let spec = credential_spec(&zenith()).unwrap();
         let mut v = view(false, false);
         v.mcp_first = true;
         v.turns_mcp_gateway_on = true;

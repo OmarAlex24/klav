@@ -165,6 +165,11 @@ pub struct ProxyIssuerRowInfo {
     pub max_ttl_secs: u64,
     /// Most of its sandboxes alive at once.
     pub max_live: u32,
+    /// The server lists it as active: a share can give it a profile in the
+    /// same grant (`grant_to_issuers`). Pending (a change that stopped
+    /// halfway), or no longer listed, it can't until that is fixed.
+    #[uniffi(default = true)]
+    pub active: bool,
 }
 
 pub(crate) fn row_info(view: &ProxyIssuerView) -> ProxyIssuerRowInfo {
@@ -179,6 +184,7 @@ pub(crate) fn row_info(view: &ProxyIssuerView) -> ProxyIssuerRowInfo {
         url: view.url.clone().unwrap_or_default(),
         max_ttl_secs: view.max_ttl_secs,
         max_live: view.max_live,
+        active: view.status == Some(klav_proto::agent::AgentStatus::Active),
     }
 }
 
@@ -354,6 +360,18 @@ mod tests {
         assert_eq!(row.url, "tls://proxy.example:9443");
         assert_eq!(row.profiles.len(), 2);
         assert_eq!(row_info(&issuer_row(None)).url, "");
+    }
+
+    /// Only an issuer the server lists as active can get a profile in a
+    /// share's grant: pending, revoked or no longer listed, it says so.
+    #[test]
+    fn a_row_says_whether_its_issuer_is_active() {
+        let mut view = issuer_row(None);
+        assert!(row_info(&view).active);
+        for status in [Some(AgentStatus::Pending), Some(AgentStatus::Revoked), None] {
+            view.status = status;
+            assert!(!row_info(&view).active, "{status:?}");
+        }
     }
 
     #[test]

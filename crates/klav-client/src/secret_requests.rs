@@ -396,6 +396,7 @@ pub fn proxy_spec_from_proposal(proposal: &ProxyProposal, field: &str) -> ProxyC
         mcp: None,
         tunnel: None,
         pg: None,
+        grant_to_issuers: Vec::new(),
     }
 }
 
