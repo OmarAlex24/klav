@@ -1071,7 +1071,7 @@ mod tests {
         let lanes = input.mcp.as_mut().expect("an MCP profile");
         lanes.tools_allow = vec!["*".into()];
         lanes.tools_ask = vec!["delete_*".into()];
-        let spec = credential_spec(&input);
+        let spec = credential_spec(&input).unwrap();
         // What the CLI prints for this spec, and klavd's preview carries.
         let cli = tool_warnings(spec.mcp.as_ref().expect("mcp"));
         assert_eq!(cli, [TOOLS_ALLOW_EVERY]);
