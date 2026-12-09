@@ -93,12 +93,14 @@ enum Command {
         /// Largest request body, in bytes.
         #[arg(long, default_value_t = DEFAULT_MAX_BODY)]
         max_body: usize,
-        /// Longest call to a provider, in seconds, answer included; for a
-        /// stream (`text/event-stream`), its headers only: then it may stay
-        /// open 60 minutes, and 5 minutes without a chunk. A profile may
-        /// sign its own (`request_timeout_secs`, up to 600 s); a sandbox's
-        /// call never waits longer than its forwarder keeps a silent
-        /// connection (630 s, or 200 s for a forwarder from before).
+        /// Longest wait for a provider's answer headers, in seconds. Once
+        /// the body starts, a non-stream answer may stay open 15 minutes,
+        /// one minute without a chunk; a stream (`text/event-stream`) may
+        /// stay open 60 minutes, five minutes without a chunk. A profile
+        /// may sign its own header wait (`request_timeout_secs`, up to 600
+        /// s); a sandbox's call never waits longer than its forwarder
+        /// keeps a silent connection (630 s, or 200 s for a forwarder
+        /// from before).
         #[arg(long, default_value_t = DEFAULT_REQUEST_TIMEOUT.as_secs())]
         timeout: u64,
         /// Refuse every profile call on 127.0.0.1 (`403 klav_not_allowed`):
