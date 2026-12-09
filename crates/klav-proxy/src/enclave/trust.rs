@@ -11,7 +11,7 @@
 
 use futures_util::future::BoxFuture;
 use klav_core::nitro::{
-    HandoffHolder, HandoffPeer, HandoffPeerAny, ManifestImage, NitroError, VerifiedDocument,
+    HandoffHolder, HandoffPeer, HandoffPeerV2, ManifestImage, NitroError, VerifiedDocument,
     VerifiedManifest,
 };
 
@@ -122,24 +122,24 @@ impl Anchors {
         klav_core::nitro::verify_handoff_peer(document, manifest, own, nonce, now_ms)
     }
 
-    /// The check of a joiner by a holder that also seals in v2 (ADR 0057
-    /// §4.2): the same as [`Anchors::peer`], with a 32-byte X25519 key or a
-    /// 34-byte commitment in `public_key`.
-    pub fn peer_any<'m>(
+    /// The check of a joiner by a holder that seals in v2 (ADR 0057 §4.2):
+    /// the same as [`Anchors::peer`], with only a 34-byte commitment in
+    /// `public_key`, never a 32-byte X25519 key.
+    pub fn peer_v2<'m>(
         &self,
         document: &[u8],
         manifest: &'m VerifiedManifest,
         own: &ManifestImage,
         nonce: &[u8],
         now_ms: u64,
-    ) -> Result<HandoffPeerAny<'m>, NitroError> {
+    ) -> Result<HandoffPeerV2<'m>, NitroError> {
         #[cfg(all(test, feature = "enclave-testkit"))]
         if let Some((root, _)) = &self.test {
-            return klav_core::nitro::fake::verify_handoff_peer_any_with(
+            return klav_core::nitro::fake::verify_handoff_peer_v2_with(
                 document, root, manifest, own, nonce, now_ms,
             );
         }
-        klav_core::nitro::verify_handoff_peer_any(document, manifest, own, nonce, now_ms)
+        klav_core::nitro::verify_handoff_peer_v2(document, manifest, own, nonce, now_ms)
     }
 
     /// The joiner's check of the holder (§4.2 step 3).

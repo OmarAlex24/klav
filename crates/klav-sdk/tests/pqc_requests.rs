@@ -39,6 +39,7 @@ use klav_core::crypto::CryptoError;
 use klav_core::crypto::identity::IdentityKeyPair;
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::crypto::pg::PgStatement;
+use klav_core::crypto::secret_key::SecretKey;
 use klav_core::crypto::{agent, v2};
 use klav_core::ids::{AgentId, ApprovalId, SecretRequestId};
 use klav_core::model::item::{Item, ItemKind};
@@ -93,14 +94,14 @@ async fn exec(server: &mut ServerProcess, sql: &'static str, bind: Option<Vec<u8
 /// A second device of the account that stays on a build before layer 10:
 /// it signs in once and the server holds `1` for it, as for a device that
 /// never reported.
-async fn older_device(server: &mut ServerProcess, dir: &tempfile::TempDir) {
+async fn older_device(server: &mut ServerProcess, dir: &tempfile::TempDir, secret_key: SecretKey) {
     login(
         &Home::at(dir.path().join("old-phone")),
         LoginRequest {
             server: server.url.clone(),
             email: EMAIL.into(),
             password: MasterPassword::new(PASSWORD),
-            secret_key: secret_key(dir),
+            secret_key,
             device_name: "old phone".into(),
             device_kind: klav_proto::auth::DeviceKind::Cli,
         },
@@ -171,7 +172,9 @@ async fn set_sealed_blob(server: &mut ServerProcess, id: ApprovalId, blob: Vec<u
     .await;
 }
 
-async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
+/// The account, signed up on the laptop, and its Secret Key, kept in
+/// memory for another device's login.
+async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> (Unlocked, SecretKey) {
     let (mut u, kit) = signup(
         &Home::at(dir.path().join("laptop")),
         SignupRequest {
@@ -185,20 +188,11 @@ async fn account(server: &ServerProcess, dir: &tempfile::TempDir) -> Unlocked {
     )
     .await
     .expect("sign-up");
-    std::fs::write(
-        dir.path().join("secret-key"),
-        kit.secret_key().to_text().expose_secret(),
-    )
-    .expect("keep the Secret Key for another device");
+    let secret_key =
+        SecretKey::parse(kit.secret_key().to_text().expose_secret()).expect("the kit's key");
     // Publishes the account's v2 identity (layer 06).
     u.sync().await.expect("sync");
-    u
-}
-
-/// The account's Secret Key, for another device's login.
-fn secret_key(dir: &tempfile::TempDir) -> klav_core::crypto::secret_key::SecretKey {
-    let text = std::fs::read_to_string(dir.path().join("secret-key")).expect("secret key");
-    klav_core::crypto::secret_key::SecretKey::parse(&text).expect("parses")
+    (u, secret_key)
 }
 
 fn agent_home(dir: &tempfile::TempDir, name: &str) -> Home {
@@ -263,8 +257,11 @@ async fn request(session: &mut Session, title: &str) -> ClientResult<SecretReque
 /// The world: the account (its v2 identity published), an agent with the
 /// account's project, and a credential proxy with a Postgres profile that
 /// asks for every write.
-async fn world(server: &ServerProcess, dir: &tempfile::TempDir) -> (Unlocked, ItemLocation) {
-    let mut ana = account(server, dir).await;
+async fn world(
+    server: &ServerProcess,
+    dir: &tempfile::TempDir,
+) -> (Unlocked, ItemLocation, SecretKey) {
+    let (mut ana, secret_key) = account(server, dir).await;
     let vault = ana.find_vault("Personal").expect("vault");
     let project = ana.find_project(vault, "General").expect("project");
     let mut item = Item::from_template(ItemKind::Login, "Postgres").expect("item");
@@ -353,7 +350,7 @@ async fn world(server: &ServerProcess, dir: &tempfile::TempDir) -> (Unlocked, It
         .await
         .expect("grant proxy");
     assert!(report.complete(), "{report:?}");
-    (ana, loc)
+    (ana, loc, secret_key)
 }
 
 /// The proxy asks for one `DELETE` (pending), and seals it with the
@@ -406,8 +403,8 @@ async fn proposals_and_statements_go_in_v2_only_once_every_device_reads_it() {
     assert_eq!(klav_client::CLIENT_FORMAT_VERSION, 2);
     let mut server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut ana, loc) = world(&server, &dir).await;
-    older_device(&mut server, &dir).await;
+    let (mut ana, loc, secret_key) = world(&server, &dir).await;
+    older_device(&mut server, &dir, secret_key).await;
 
     // ---- a device still on v1: everything goes in v1 --------------------
     let mut bot = session(&dir, "bot").await.expect("bot");
@@ -564,14 +561,14 @@ async fn proposals_and_statements_go_in_v2_only_once_every_device_reads_it() {
 async fn with_every_device_on_this_build_agents_and_the_proxy_seal_in_v2() {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut ana, loc) = world(&server, &dir).await;
+    let (mut ana, loc, secret_key) = world(&server, &dir).await;
     let mut phone = login(
         &Home::at(dir.path().join("phone")),
         LoginRequest {
             server: server.url.clone(),
             email: EMAIL.into(),
             password: MasterPassword::new(PASSWORD),
-            secret_key: secret_key(&dir),
+            secret_key,
             device_name: "phone".into(),
             device_kind: klav_proto::auth::DeviceKind::Cli,
         },
@@ -628,7 +625,7 @@ async fn with_every_device_on_this_build_agents_and_the_proxy_seal_in_v2() {
 async fn a_server_that_forges_the_accounts_v2_identity_gets_nothing_sealed() {
     let mut server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (ana, loc) = world(&server, &dir).await;
+    let (ana, loc, _) = world(&server, &dir).await;
     let account_id = ana.account().account_id;
     let (identity, signature): (Vec<u8>, Vec<u8>) = {
         let id = account_id.to_string();

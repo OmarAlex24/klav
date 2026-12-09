@@ -149,10 +149,16 @@ pub enum NitroError {
     /// `user_data` is missing or is not the expected binding.
     #[error("the attestation does not bind the expected keys")]
     Binding,
-    /// `public_key` is missing or is not a 32-byte X25519 key, nor (for a
-    /// v2 holder) a 34-byte `0x02 ‖ 0x28` commitment (hand-off).
+    /// `public_key` is missing or is not the hand-off key the holder
+    /// takes: a 32-byte X25519 key for a v1 holder, a 34-byte `0x02 ‖ 0x28`
+    /// commitment for a v2 one (ADR 0057 §4.2).
     #[error("the attestation has no hand-off key")]
     PublicKey,
+    /// The holder's document is not a hand-off hello (ADR 0057 §4.2): a
+    /// hello has the v2 marker in `user_data` or, from an older image, no
+    /// `user_data`, and never a `public_key`.
+    #[error("the attestation is not a hand-off hello")]
+    NotAHello,
     /// PCR0–2 match no image of the manifest.
     #[error("the enclave image is not in the manifest")]
     ImageNotListed,
@@ -226,6 +232,7 @@ impl NitroError {
             Self::Nonce => "nonce",
             Self::Binding => "binding",
             Self::PublicKey => "public_key",
+            Self::NotAHello => "not_a_hello",
             Self::ImageNotListed => "image_not_listed",
             Self::ImageRevoked => "image_revoked",
             Self::ParentRole => "parent_role",

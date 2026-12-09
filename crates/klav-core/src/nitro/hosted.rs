@@ -20,7 +20,7 @@ use secrecy::{ExposeSecret, SecretBox};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::attestation::{HandoffPeerKey, Pcr};
+use super::attestation::Pcr;
 use crate::crypto::CryptoError;
 use crate::crypto::encoding::{FORMAT_VERSION_V1, FORMAT_VERSION_V2, Kind, Tuple, strip_header};
 use crate::crypto::hosted::{HostedRegistration, HostedServicePublic};
@@ -299,7 +299,7 @@ fn split_handoff(plaintext: &[u8]) -> Result<(HostedSeed, Zeroizing<Vec<u8>>), C
 /// a key the attestation does not vouch for:
 /// `0x02 ‖ 0x28 ‖ enc(1120) ‖ HPKE(seed(32) ‖ state) ‖ tag(16)`, with
 /// `info` = [`handoff_info_v2`] and `aad = header`. Only call it after
-/// [`super::verify_handoff_peer`] accepted the joiner.
+/// [`super::verify_handoff_peer_v2`] accepted the joiner.
 pub fn seal_handoff_v2(
     seed: &HostedSeed,
     state: &[u8],
@@ -431,61 +431,6 @@ impl JoinerHandoffKey {
                 ),
             ),
         }
-    }
-}
-
-/// The holder seals the seed and its state to a joiner of either version
-/// (ADR 0057 §4.2), after [`super::verify_handoff_peer_any`] accepted it:
-///
-/// - a 32-byte X25519 key, and no X-Wing key beside the document: v1
-///   ([`seal_handoff`], [`handoff_info`]);
-/// - a 34-byte commitment and the X-Wing key it commits to: v2
-///   ([`seal_handoff_v2`], [`handoff_info_v2`]), which checks the
-///   commitment first ([`CryptoError::KeyMismatch`]).
-///
-/// A commitment without an X-Wing key, or an X-Wing key beside a v1 key,
-/// is [`CryptoError::Malformed`]: nothing is sealed.
-#[allow(clippy::too_many_arguments)]
-pub fn seal_handoff_any(
-    seed: &HostedSeed,
-    state: &[u8],
-    attested: &HandoffPeerKey,
-    joiner_xwing_ek: Option<&[u8; XWING_PUBLIC_KEY_LEN]>,
-    holder_pcr0: &Pcr,
-    joiner_pcr0: &Pcr,
-    holder_document_nonce: &[u8],
-    joiner_document_nonce: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
-    match (attested, joiner_xwing_ek) {
-        (HandoffPeerKey::X25519(key), None) => seal_handoff(
-            seed,
-            state,
-            key,
-            &handoff_info(
-                holder_pcr0,
-                joiner_pcr0,
-                holder_document_nonce,
-                joiner_document_nonce,
-            ),
-        ),
-        (HandoffPeerKey::XWingCommitment(commitment), Some(ek)) => seal_handoff_v2(
-            seed,
-            state,
-            commitment,
-            ek,
-            &handoff_info_v2(
-                holder_pcr0,
-                joiner_pcr0,
-                holder_document_nonce,
-                joiner_document_nonce,
-            ),
-        ),
-        (HandoffPeerKey::X25519(_), Some(_)) => Err(CryptoError::Malformed(
-            "hand-off: an X-Wing key beside a v1 X25519 key",
-        )),
-        (HandoffPeerKey::XWingCommitment(_), None) => Err(CryptoError::Malformed(
-            "hand-off: a v2 commitment without its X-Wing key",
-        )),
     }
 }
 

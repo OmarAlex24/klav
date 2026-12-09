@@ -14,8 +14,8 @@ use ed25519_dalek::Signer as _;
 
 use super::NitroError;
 use super::attestation::{
-    HandoffHolder, HandoffPeer, HandoffPeerAny, HostedProxyExpectation, Pcr, VerifiedDocument,
-    verify_document_with_root, verify_handoff_holder_with_root, verify_handoff_peer_any_with_root,
+    HandoffHolder, HandoffPeer, HandoffPeerV2, HostedProxyExpectation, Pcr, VerifiedDocument,
+    verify_document_with_root, verify_handoff_holder_with_root, verify_handoff_peer_v2_with_root,
     verify_handoff_peer_with_root, verify_hosted_proxy_with_root,
 };
 use super::manifest::{
@@ -180,16 +180,16 @@ pub fn verify_handoff_peer_with<'m>(
     verify_handoff_peer_with_root(document, root, manifest, own, nonce, now_ms)
 }
 
-/// [`super::verify_handoff_peer_any`] against `root`.
-pub fn verify_handoff_peer_any_with<'m>(
+/// [`super::verify_handoff_peer_v2`] against `root`.
+pub fn verify_handoff_peer_v2_with<'m>(
     document: &[u8],
     root: &[u8],
     manifest: &'m VerifiedManifest,
     own: &ManifestImage,
     nonce: &[u8],
     now_ms: u64,
-) -> Result<HandoffPeerAny<'m>, NitroError> {
-    verify_handoff_peer_any_with_root(document, root, manifest, own, nonce, now_ms)
+) -> Result<HandoffPeerV2<'m>, NitroError> {
+    verify_handoff_peer_v2_with_root(document, root, manifest, own, nonce, now_ms)
 }
 
 /// [`super::verify_handoff_holder`] against `root`.

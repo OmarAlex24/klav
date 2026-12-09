@@ -44,8 +44,8 @@ use klav_core::crypto::v2::XWING_PUBLIC_KEY_LEN;
 use klav_core::ids::{AccountId, AgentId};
 use klav_core::nitro::{
     HANDOFF_HELLO_V2, HostedSeed, JoinerHandoffKey, MAX_DOCUMENT_LEN, MAX_MANIFEST_LEN,
-    Measurement, VerifiedManifest, derive_account_keys, enclave_binding, hosted_service_keys,
-    seal_handoff_any, sign_hosted_registration, verify_enroll,
+    Measurement, VerifiedManifest, derive_account_keys, enclave_binding, handoff_info_v2,
+    hosted_service_keys, seal_handoff_v2, sign_hosted_registration, verify_enroll,
 };
 use klav_forward::channel::{KeysByName, peer_key, server_config_by_name};
 use klav_proto::Blob;
@@ -783,9 +783,11 @@ impl Enclave {
             .holder(hello.document.as_bytes(), &verified, &joiner_nonce, now)
             .map_err(|e| format!("the holder: {}", e.code()))?;
         // The holder's signed hello says which hand-off it seals (ADR 0057
-        // §4.2): an X-Wing key for a v2 holder, X25519 for an older one.
-        // The parent cannot strip that, so a v2 holder is never asked for
-        // v1, and a v2 key never opens a v1 hand-off.
+        // §4.2): an X-Wing key for a v2 holder, X25519 for an older one,
+        // whose hello has neither `user_data` nor `public_key`. The parent
+        // cannot strip the marker, nor pass another document of the holder
+        // off as a hello (`not_a_hello`); a v2 holder refuses an X25519 key
+        // anyway, and a v2 key never opens a v1 hand-off.
         let version = if self.hands_off_v2() {
             holder_check.handoff_version
         } else {
@@ -1020,6 +1022,8 @@ pub struct SealRequest {
     /// v2 only: the joiner's one-time X-Wing key (1216 bytes), which its
     /// document's commitment must match. Never sent to a holder that did
     /// not attest v2 in its hello: an older holder refuses unknown fields.
+    /// A v2 holder refuses a request without it (`xwing_ek`), and one whose
+    /// document carries an X25519 key (`public_key`): it never seals in v1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xwing_ek: Option<Blob>,
 }
@@ -1484,7 +1488,11 @@ async fn handoff_seal(State(e): State<Arc<Enclave>>, Json(req): Json<SealRequest
     if !e.hands_off_v2() {
         return seal_v1_for_test(&e, &req, &verified, &own, &pending, &seed, now).await;
     }
-    let peer = match e.anchors.peer_any(
+    // A v2 holder takes only a v2 joiner (ADR 0057 §4.2): a 32-byte X25519
+    // key in the document is `public_key`, so nothing is ever sealed in v1,
+    // whatever the parent did to the hello. Every legitimate joiner is v2,
+    // since its image is never older than this one (`downgrade`).
+    let peer = match e.anchors.peer_v2(
         req.document.as_bytes(),
         &verified,
         &own,
@@ -1497,32 +1505,29 @@ async fn handoff_seal(State(e): State<Arc<Enclave>>, Json(req): Json<SealRequest
             return handoff_refused(err.code());
         }
     };
-    // v2 (ADR 0057 §4.2): the X-Wing key beside the document, exactly 1216
-    // bytes, and only with a 34-byte commitment; `seal_handoff_any` checks
-    // the commitment against it before it seals anything.
-    let xwing_ek: Option<[u8; XWING_PUBLIC_KEY_LEN]> = match &req.xwing_ek {
-        None => None,
-        Some(ek) => match ek.as_bytes().try_into() {
-            Ok(ek) => Some(ek),
-            Err(_) => return handoff_refused("xwing_ek"),
-        },
+    // The X-Wing key beside the document, exactly 1216 bytes;
+    // `seal_handoff_v2` checks the commitment against it before it seals
+    // anything.
+    let Some(xwing_ek) = req
+        .xwing_ek
+        .as_ref()
+        .and_then(|ek| <[u8; XWING_PUBLIC_KEY_LEN]>::try_from(ek.as_bytes()).ok())
+    else {
+        tracing::info!(refused = "xwing_ek", "hand-off refused");
+        return handoff_refused("xwing_ek");
     };
-    let state = e.shared_state().await.encode();
-    let sealed = match seal_handoff_any(
-        &seed,
-        &state,
-        &peer.key,
-        xwing_ek.as_ref(),
+    let info = handoff_info_v2(
         &e.own.pcr0,
         &peer.measurement.pcr0,
         &pending.joiner_nonce,
         &pending.holder_nonce,
-    ) {
+    );
+    let state = e.shared_state().await.encode();
+    let sealed = match seal_handoff_v2(&seed, &state, &peer.commitment, &xwing_ek, &info) {
         Ok(sealed) => sealed,
         Err(err) => {
             let reason = match err {
                 CryptoError::KeyMismatch => "key_mismatch",
-                CryptoError::Malformed(_) => "xwing_ek",
                 _ => "seal",
             };
             tracing::info!(refused = reason, "hand-off refused");
@@ -1532,7 +1537,7 @@ async fn handoff_seal(State(e): State<Arc<Enclave>>, Json(req): Json<SealRequest
     tracing::info!(
         holder = %own.version_text(),
         joiner = %peer.image.version_text(),
-        handoff_version = peer.key.version(),
+        handoff_version = 2,
         "hand-off sealed"
     );
     Json(SealAnswer {

@@ -5,7 +5,7 @@
 use ed25519_dalek::Signer as _;
 
 use super::attestation::{
-    verify_document_with_root, verify_handoff_holder_with_root, verify_handoff_peer_any_with_root,
+    verify_document_with_root, verify_handoff_holder_with_root, verify_handoff_peer_v2_with_root,
     verify_handoff_peer_with_root, verify_hosted_proxy_with_root,
 };
 use super::manifest::verify_manifest_with_keys;
@@ -832,7 +832,8 @@ fn a_joiner_takes_the_seed_only_from_a_qualifying_holder() {
         "current",
     );
     let manifest = manifest_from(&[newer, current_image()]);
-    let spec = f.spec();
+    let mut spec = f.spec();
+    spec.user_data = Some(HANDOFF_HELLO_V2.to_vec());
     assert_eq!(check(&spec, &manifest), Ok((0, 12, 0)));
     // No public key is needed from the holder.
     assert_eq!(spec.public_key, None);
@@ -853,18 +854,18 @@ fn a_joiner_takes_the_seed_only_from_a_qualifying_holder() {
     assert_eq!(check(&other_nonce, &manifest), Err(NitroError::Nonce));
 }
 
-/// ADR 0057 §4.2: a holder that also seals in v2 reads a 32-byte X25519
-/// key (a v1 joiner) or a 34-byte `0x02 ‖ 0x28` commitment, and nothing
-/// else; the other checks are [`verify_handoff_peer`]'s.
+/// ADR 0057 §4.2: a v2 holder takes only a 34-byte `0x02 ‖ 0x28`
+/// commitment in `public_key`, never a 32-byte X25519 key (a v1 joiner),
+/// so it never seals in v1; the other checks are [`verify_handoff_peer`]'s.
 #[test]
-fn a_v2_holder_reads_a_v1_key_or_a_v2_commitment_and_nothing_else() {
+fn a_v2_holder_takes_only_a_v2_commitment() {
     use crate::crypto::v2::{XWING_PUBLIC_KEY_LEN, handoff_key_commitment_v2};
     let f = Fixture::new();
     let own = f.manifest.images()[0].clone();
     let check = |public_key: Option<Vec<u8>>| {
         let mut spec = f.spec();
         spec.public_key = public_key;
-        verify_handoff_peer_any_with_root(
+        verify_handoff_peer_v2_with_root(
             &spec.build(&f.chain),
             &f.chain.root,
             &f.manifest,
@@ -872,23 +873,18 @@ fn a_v2_holder_reads_a_v1_key_or_a_v2_commitment_and_nothing_else() {
             &f.nonce,
             NOW_MS,
         )
-        .map(|p| p.key)
+        .map(|p| p.commitment)
     };
-    let x25519 = det::<32>("peer x25519");
-    assert_eq!(
-        check(Some(x25519.to_vec())),
-        Ok(HandoffPeerKey::X25519(x25519))
-    );
     let commitment = handoff_key_commitment_v2(&[7; XWING_PUBLIC_KEY_LEN]);
-    let key = check(Some(commitment.to_vec())).expect("a v2 commitment");
-    assert_eq!(key, HandoffPeerKey::XWingCommitment(commitment));
-    assert_eq!(key.version(), 2);
+    assert_eq!(check(Some(commitment.to_vec())), Ok(commitment));
     let mut wrong_version = commitment;
     wrong_version[0] = 0x01;
     let mut wrong_kind = commitment;
     wrong_kind[1] = 0x21;
     for bad in [
         None,
+        // A v1 joiner's X25519 key: a v2 holder never seals in v1.
+        Some(det::<32>("peer x25519").to_vec()),
         Some(vec![1; 33]),
         Some(commitment[..33].to_vec()),
         Some([commitment.as_slice(), &[0]].concat()),
@@ -901,13 +897,18 @@ fn a_v2_holder_reads_a_v1_key_or_a_v2_commitment_and_nothing_else() {
 }
 
 /// ADR 0057 §4.2: the joiner reads the holder's hand-off version from the
-/// holder's signed document, never from a field the parent could strip.
+/// shape of the holder's signed hello, and nothing else passes for a
+/// hello. The parent relays the hello and may swap its document for any
+/// other one the holder's image signed with the joiner's nonce: none of
+/// them makes a v2 joiner fall back to v1.
 #[test]
-fn a_holder_attests_the_hand_off_version_it_seals() {
+fn only_a_hellos_exact_shape_says_which_hand_off_the_holder_seals() {
+    use crate::crypto::v2::{XWING_PUBLIC_KEY_LEN, handoff_key_commitment_v2};
     let f = Fixture::new();
-    let version = |user_data: Option<Vec<u8>>| {
+    let version = |user_data: Option<Vec<u8>>, public_key: Option<Vec<u8>>| {
         let mut spec = f.spec();
         spec.user_data = user_data;
+        spec.public_key = public_key;
         verify_handoff_holder_with_root(
             &spec.build(&f.chain),
             &f.chain.root,
@@ -917,40 +918,59 @@ fn a_holder_attests_the_hand_off_version_it_seals() {
         )
         .map(|h| h.handoff_version)
     };
-    assert_eq!(version(None), Ok(1), "an older holder attests nothing");
-    assert_eq!(version(Some(HANDOFF_HELLO_V2.to_vec())), Ok(2));
     assert_eq!(HANDOFF_HELLO_V2, [0x02, 0x28]);
-    assert_eq!(version(Some(vec![0x03, 0x28])), Ok(1));
-    assert_eq!(version(Some(f.binding.to_vec())), Ok(1));
+    assert_eq!(version(Some(HANDOFF_HELLO_V2.to_vec()), None), Ok(2));
+    assert_eq!(version(None, None), Ok(1), "an older image's hello");
+
+    let commitment = handoff_key_commitment_v2(&[7; XWING_PUBLIC_KEY_LEN]).to_vec();
+    for (user_data, public_key) in [
+        // The holder's own `GET /v1/attest` for the joiner's nonce: an
+        // account's 32-byte binding in `user_data`.
+        (Some(f.binding.to_vec()), None),
+        // A joiner-shaped document: a 34-byte commitment, or a v1 joiner's
+        // 32-byte key, in `public_key` and no `user_data`.
+        (None, Some(commitment.clone())),
+        (None, Some(det::<32>("peer x25519").to_vec())),
+        // The marker with a key beside it, or another marker.
+        (Some(HANDOFF_HELLO_V2.to_vec()), Some(commitment.clone())),
+        (Some(vec![0x03, 0x28]), None),
+        (Some(vec![0x01, 0x28]), None),
+        (Some(Vec::new()), None),
+    ] {
+        assert_eq!(version(user_data, public_key), Err(NitroError::NotAHello));
+    }
+    assert_eq!(NitroError::NotAHello.code(), "not_a_hello");
 }
 
 fn handoff_pcrs() -> (Pcr, Pcr) {
     (det::<48>("holder pcr0"), det::<48>("joiner pcr0"))
 }
 
-/// The holder's seal to a joiner of either version, opened by the joiner:
-/// the seed and the state come back, and every mismatch fails closed.
+/// The joiner's key opens only the hand-off of the version it attested: a
+/// v2 holder's `0x02 ‖ 0x28` with the X-Wing key, an older holder's
+/// `0x01 ‖ 0x28` with the X25519 one, and every mismatch fails closed.
 #[test]
-fn seal_handoff_any_moves_the_seed_in_the_joiners_version_only() {
+fn a_joiner_opens_only_the_hand_off_of_the_version_it_attested() {
     let seed = HostedSeed::from_bytes(&det("hosted seed"));
     let state = b"{\"v\":2,\"enrollments\":[]}".to_vec();
     let (holder_pcr0, joiner_pcr0) = handoff_pcrs();
     let (holder_nonce, joiner_nonce) = (det::<32>("joiner's nonce"), det::<32>("holder's nonce"));
-    let seal = |attested: &HandoffPeerKey,
-                ek: Option<&[u8; crate::crypto::v2::XWING_PUBLIC_KEY_LEN]>| {
-        seal_handoff_any(
+    // What a v2 holder seals (the commitment checked first), and what a
+    // holder of an older image seals.
+    let seal = |key: &JoinerHandoffKey| match key.xwing_ek() {
+        Some(ek) => seal_handoff_v2(
             &seed,
             &state,
-            attested,
+            &key.attested_public_key(),
             ek,
-            &holder_pcr0,
-            &joiner_pcr0,
-            &holder_nonce,
-            &joiner_nonce,
-        )
-    };
-    let attested = |key: &JoinerHandoffKey| {
-        HandoffPeerKey::from_attested(&key.attested_public_key()).expect("attested key")
+            &handoff_info_v2(&holder_pcr0, &joiner_pcr0, &holder_nonce, &joiner_nonce),
+        ),
+        None => seal_handoff(
+            &seed,
+            &state,
+            &key.attested_public_key().try_into().expect("32 bytes"),
+            &handoff_info(&holder_pcr0, &joiner_pcr0, &holder_nonce, &joiner_nonce),
+        ),
     };
     let open = |key: &JoinerHandoffKey, blob: &[u8], pcr0: &Pcr, nonce: &[u8]| {
         key.open(blob, &holder_pcr0, pcr0, &holder_nonce, nonce)
@@ -960,7 +980,7 @@ fn seal_handoff_any_moves_the_seed_in_the_joiners_version_only() {
     for version in [1, 2] {
         let key = JoinerHandoffKey::for_holder(version).expect("key");
         assert_eq!(key.version(), version);
-        let blob = seal(&attested(&key), key.xwing_ek()).expect("sealed");
+        let blob = seal(&key).expect("sealed");
         assert_eq!(blob[..2], [version, 0x28]);
         let (opened_seed, opened_state) =
             open(&key, &blob, &joiner_pcr0, &joiner_nonce).expect("opens");
@@ -991,26 +1011,24 @@ fn seal_handoff_any_moves_the_seed_in_the_joiners_version_only() {
     // A parent that swaps the X-Wing key beside the document: KeyMismatch.
     let other = JoinerHandoffKey::for_holder(2).expect("another key");
     assert_eq!(
-        seal(&attested(&v2), other.xwing_ek()).err(),
+        seal_handoff_v2(
+            &seed,
+            &state,
+            &v2.attested_public_key(),
+            other.xwing_ek().expect("ek"),
+            &handoff_info_v2(&holder_pcr0, &joiner_pcr0, &holder_nonce, &joiner_nonce),
+        )
+        .err(),
         Some(CryptoError::KeyMismatch)
     );
-    // A commitment without its key, or a key beside a v1 key: refused.
-    assert!(matches!(
-        seal(&attested(&v2), None),
-        Err(CryptoError::Malformed(_))
-    ));
-    assert!(matches!(
-        seal(&attested(&v1), v2.xwing_ek()),
-        Err(CryptoError::Malformed(_))
-    ));
     // An attested v2 joiner never opens a v1 hand-off, and the other way
     // round: no silent downgrade.
-    let v1_blob = seal(&attested(&v1), None).expect("v1");
+    let v1_blob = seal(&v1).expect("v1");
     assert_eq!(
         open(&v2, &v1_blob, &joiner_pcr0, &joiner_nonce).err(),
         Some(CryptoError::UnsupportedVersion(1))
     );
-    let v2_blob = seal(&attested(&v2), v2.xwing_ek()).expect("v2");
+    let v2_blob = seal(&v2).expect("v2");
     assert_eq!(
         open(&v1, &v2_blob, &joiner_pcr0, &joiner_nonce).err(),
         Some(CryptoError::UnsupportedVersion(2))
