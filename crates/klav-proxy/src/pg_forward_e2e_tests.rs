@@ -259,14 +259,9 @@ async fn psql_reads_a_delete_asks_with_its_exact_sql_and_a_read_only_profile_ref
     assert!(listed.iter().all(|l| l.databases == [db.name.clone()]));
     assert!(bound.http_profiles().is_empty());
 
-    let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let base = probe.local_addr().expect("addr").port();
-    drop(probe);
     let slots = Arc::new(tokio::sync::Semaphore::new(klav_forward::pg::MAX_SESSIONS));
     let mut listeners = Vec::new();
-    for (listener, tcp) in klav_forward::pg::bind(base, &listed).await {
+    for (listener, tcp) in klav_forward::pg::bind(0, &listed).await {
         let tcp = tcp.unwrap_or_else(|| panic!("{} listens: {:?}", listener.profile, listener.off));
         tokio::spawn(klav_forward::pg::serve(
             tcp,

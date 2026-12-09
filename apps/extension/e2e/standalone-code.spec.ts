@@ -45,11 +45,14 @@ test.afterAll(async () => {
   stack?.stop();
 });
 
-/** Northflank's code now, from the CLI: before and after reading the page, in case it turned over. */
-async function northflankCodes(read: () => Promise<string>): Promise<{ value: string; codes: string[] }> {
+/** Northflank's code before and after an action, in case the 30 s window turned over during it. */
+async function northflankCodes(
+  action: () => Promise<string>,
+  beforeCode?: string,
+): Promise<{ value: string; codes: string[] }> {
   const { stack } = running();
-  const before = (await stack.klavInTerminal(["totp", "Northflank"])).trim();
-  const value = await read();
+  const before = beforeCode ?? (await stack.klavInTerminal(["totp", "Northflank"])).trim();
+  const value = await action();
   const after = (await stack.klavInTerminal(["totp", "Northflank"])).trim();
   return { value, codes: [before, after] };
 }
@@ -67,7 +70,10 @@ async function popupOn(url: string): Promise<{ page: Page; popup: Page }> {
 }
 
 test("«All» shows the page's code saved on its own with its live code, Copy and Fill, and «Fill» types it", async () => {
-  const { site } = running();
+  const { site, stack } = running();
+  // Capture before opening the popup: ⌘C copies the live code shown on screen
+  // (fetched when the popup opened) unless less than 2 s remain.
+  const beforeOpen = (await stack.klavInTerminal(["totp", "Northflank"])).trim();
   const { page, popup } = await popupOn(site.url("app.northflank.localhost", "/2fa"));
   const top = popup.locator("section", { has: popup.getByRole("heading", { name: "On app.northflank.localhost" }) });
   await expect(top.locator(".row-title")).toHaveText(["Northflank"]);
@@ -87,21 +93,23 @@ test("«All» shows the page's code saved on its own with its live code, Copy an
   }
 
   // ⌘C (Ctrl+C elsewhere) with nothing selected copies the page's code.
-  await popup.bringToFront();
-  await popup.keyboard.press("ControlOrMeta+c");
-  await expect(popup.getByRole("status")).toHaveText("Copied");
   const copied = await northflankCodes(async () => {
+    await popup.bringToFront();
+    await popup.keyboard.press("ControlOrMeta+c");
+    await expect(popup.getByRole("status")).toHaveText("Copied");
     await page.bringToFront();
     return page.evaluate(() => navigator.clipboard.readText());
-  });
+  }, beforeOpen);
   expect(copied.codes).toContain(copied.value);
 
-  await page.bringToFront();
-  const closed = popup.waitForEvent("close");
-  await popup.getByRole("button", { name: "Fill Northflank" }).click();
-  await closed;
-  await expect(page.locator("#code")).toHaveValue(/^\d{6}$/);
-  const filled = await northflankCodes(() => page.locator("#code").inputValue());
+  const filled = await northflankCodes(async () => {
+    await page.bringToFront();
+    const closed = popup.waitForEvent("close");
+    await popup.getByRole("button", { name: "Fill Northflank" }).click();
+    await closed;
+    await expect(page.locator("#code")).toHaveValue(/^\d{6}$/);
+    return page.locator("#code").inputValue();
+  });
   expect(filled.codes).toContain(filled.value);
   // The page's own script saw it typed (a React-controlled input would too).
   await expect(page.locator("#seen")).toHaveText(filled.value);
@@ -112,13 +120,15 @@ test("«Fill» in the popup types the code into six one-character text boxes, a 
   const { site } = running();
   const { page, popup } = await popupOn(site.url("app.northflank.localhost", "/2fa-split"));
   await expect(popup.getByRole("button", { name: "Fill Northflank" })).toBeVisible();
-  const closed = popup.waitForEvent("close");
-  await popup.getByRole("button", { name: "Fill Northflank" }).click();
-  await closed;
   const boxes = page.locator(".boxes input");
-  await expect(boxes).toHaveCount(6);
-  for (const box of await boxes.all()) await expect(box).toHaveValue(/^\d$/);
-  const filled = await northflankCodes(async () => (await boxes.evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value))).join(""));
+  const filled = await northflankCodes(async () => {
+    const closed = popup.waitForEvent("close");
+    await popup.getByRole("button", { name: "Fill Northflank" }).click();
+    await closed;
+    await expect(boxes).toHaveCount(6);
+    for (const box of await boxes.all()) await expect(box).toHaveValue(/^\d$/);
+    return (await boxes.evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value))).join("");
+  });
   expect(filled.codes).toContain(filled.value);
   await page.close();
 });
@@ -136,9 +146,11 @@ test("the code box opens the menu with the code saved on its own, and a click fi
   await expect(page.locator("#code")).toHaveValue("");
   await waitArmed(page);
   await shoot(page, shots, "menu-codigo-suelto");
-  await clickIn(choice);
-  await expect(page.locator("#code")).toHaveValue(/^\d{6}$/);
-  const filled = await northflankCodes(() => page.locator("#code").inputValue());
+  const filled = await northflankCodes(async () => {
+    await clickIn(choice);
+    await expect(page.locator("#code")).toHaveValue(/^\d{6}$/);
+    return page.locator("#code").inputValue();
+  });
   expect(filled.codes).toContain(filled.value);
   await expect.poll(() => page.frames().some((f) => f.url().includes("/menu.html"))).toBe(false);
   await page.close();
