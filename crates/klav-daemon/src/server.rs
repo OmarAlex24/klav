@@ -2470,6 +2470,7 @@ fn person_write(request: &Request) -> bool {
             | Request::BridgePair { .. }
             | Request::BridgeChangeApply { .. }
             | Request::BridgeRevoke { .. }
+            | Request::PqcCutover { .. }
             | Request::ResumeAgents { .. }
             | Request::DenyAgent { .. }
             | Request::AgentRotateConfirm { .. }
@@ -2538,6 +2539,8 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::BridgeChangePreview { .. }
         | Request::BridgeExposeCheck { .. }
         | Request::BridgeTargetsCheck { .. }
+        | Request::PqcStatus
+        | Request::PqcInventory
         | Request::AuditLog { .. }
         | Request::AuditStatus
         | Request::ItemActivity { .. }
@@ -2617,6 +2620,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::BridgeChangeApply { .. }
         | Request::BridgeRevoke { .. }
         | Request::BridgeTargetsMac { .. }
+        | Request::PqcCutover { .. }
         | Request::PauseAgents { .. }
         | Request::ResumeAgents { .. }
         | Request::ConfirmPresence { .. }
@@ -3937,6 +3941,7 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
         | Request::SecretRequestIssuerOff { password, .. }
         | Request::PrivateBridgesOn { password, .. }
         | Request::BridgePair { password, .. }
+        | Request::PqcCutover { password }
         | Request::ResumeAgents { password, .. }
         | Request::CancelAccountDeletion { password } => password.is_none(),
         // A file that only takes targets away from the verified one on
@@ -4752,20 +4757,373 @@ async fn dispatch(
     caller: Option<&Caller>,
     behind: bool,
 ) -> Reply {
-    let u = &mut session.unlocked;
-    // The Touch ID prompt before an approval (ADR 0014), in the Mac's
-    // language.
-    let confirm = |prompt: Prompt<'_>, password: Option<klav_client::ops::SecretText>| {
-        if behind && password.is_none() {
-            return Err(presence::busy());
-        }
-        let reason = prompt.reason(Lang::current(), source);
-        state.confirm(slot, password, &reason)
+    let at = Dispatch {
+        state,
+        slot,
+        source,
+        caller,
+        behind,
     };
+    let u = &mut session.unlocked;
+    let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
     let e = |e: ClientError| error_body(&e);
     match request {
         // Concurrent reads are answered in `dispatch_read` above.
         Request::Devices => unreachable!("concurrent_read and dispatch disagree"),
+        request @ (Request::Sync
+        | Request::ResetCache
+        | Request::Vaults
+        | Request::Projects { .. }
+        | Request::CreateVault { .. }
+        | Request::CreateProject { .. }
+        | Request::SetProjectRepos { .. }
+        | Request::List { .. }
+        | Request::Environments { .. }
+        | Request::Environment { .. }
+        | Request::EnvironmentImportReview { .. }
+        | Request::EnvironmentSave { .. }
+        | Request::EnvironmentTrash { .. }
+        | Request::View { .. }
+        | Request::Create { .. }
+        | Request::Edit { .. }
+        | Request::MoveItem { .. }
+        | Request::Trash { .. }
+        | Request::Restore { .. }
+        | Request::Purge { .. }
+        | Request::Suggest { .. }
+        | Request::Autofill { .. }
+        | Request::Totp { .. }
+        | Request::PasskeyCandidates { .. }
+        | Request::PasskeyGet { .. }
+        | Request::PasskeyCreate { .. }
+        | Request::Resolve { .. }
+        | Request::Attach { .. }
+        | Request::GeneratorRecord { .. }
+        | Request::GeneratorHistory
+        | Request::GeneratedValue { .. }
+        | Request::GeneratorDelete { .. }
+        | Request::PasswordHistory { .. }
+        | Request::PreviousPassword { .. }
+        | Request::ImportAdd { .. }
+        | Request::ImportPreview { .. }
+        | Request::ImportApply { .. }
+        | Request::ImportCancel { .. }) => {
+            Box::pin(dispatch_vault(&at, session, request, warnings)).await
+        }
+        request @ (Request::Agents
+        | Request::AgentLabels
+        | Request::SetAgentLabel { .. }
+        | Request::ApproveAgent { .. }
+        | Request::DeviceLinkInspect { .. }
+        | Request::DeviceLinkOpen
+        | Request::DeviceLinkPoll { .. }
+        | Request::DeviceLinkApprove { .. }
+        | Request::Approvals { .. }
+        | Request::ApprovalStatement { .. }
+        | Request::DecideApproval { .. }
+        | Request::Tasks { .. }
+        | Request::DecideTask { .. }
+        | Request::AddToTask { .. }
+        | Request::EndTask { .. }
+        | Request::TaskLog { .. }
+        | Request::SecretRequests { .. }
+        | Request::FulfillSecretRequest { .. }
+        | Request::DenySecretRequest { .. }
+        | Request::AgentExposure { .. }
+        | Request::AgentRevocations
+        | Request::GrantEditor { .. }
+        | Request::GrantChangePrepare { .. }
+        | Request::GrantChangeApply { .. }) => {
+            Box::pin(dispatch_agents(&at, session, request, warnings)).await
+        }
+        request @ (Request::ProxyStatus
+        | Request::ProxyUse { .. }
+        | Request::ProxyCloudEntitled
+        | Request::ProxyCloud { .. }
+        | Request::ProxyGrantPreview { .. }
+        | Request::ProxyGrant { .. }
+        | Request::ProxyIssuerPreview { .. }
+        | Request::ProxyIssuerAdd { .. }
+        | Request::ProxyIssuerRemove { .. }
+        | Request::LocalClientPreview { .. }
+        | Request::LocalClientChange { .. }
+        | Request::McpGateway
+        | Request::McpGatewayOlder
+        | Request::McpGatewayOn { .. }
+        | Request::ProxyTunnels
+        | Request::ProxyTunnelsOlder
+        | Request::ProxyTunnelsOn { .. }
+        | Request::PgGuard
+        | Request::PgGuardOlder
+        | Request::PgGuardOn { .. }
+        | Request::SandboxSecretRequests
+        | Request::SandboxSecretRequestsOlder
+        | Request::SandboxSecretRequestsOn { .. }
+        | Request::PrivateBridges
+        | Request::PrivateBridgesOlder
+        | Request::PrivateBridgesOn { .. }) => {
+            Box::pin(dispatch_proxy(&at, session, request, warnings)).await
+        }
+        request @ (Request::Bridges
+        | Request::BridgePairPreview { .. }
+        | Request::BridgePair { .. }
+        | Request::BridgeDescriptor { .. }
+        | Request::BridgeChangePreview { .. }
+        | Request::BridgeExposeCheck { .. }
+        | Request::BridgeChangeApply { .. }
+        | Request::BridgeRevoke { .. }
+        | Request::BridgeTargetsMac { .. }
+        | Request::BridgeTargetsCheck { .. }) => {
+            Box::pin(dispatch_bridge(&at, session, request, warnings)).await
+        }
+        request @ (Request::PqcStatus | Request::PqcInventory | Request::PqcCutover { .. }) => {
+            Box::pin(dispatch_pqc(&at, session, request, warnings)).await
+        }
+        Request::SecretRequestIssuerOff { request, password } => {
+            let all = u.secret_requests(true).await.map_err(e)?;
+            let card =
+                klav_client::secret_requests::find_secret_request(&all, &request).map_err(e)?;
+            let prepared = u
+                .prepare_secret_request_issuer_off(card.id)
+                .await
+                .map_err(e)?;
+            let view = prepared.view();
+            // Fixed text: the issuer and the proxy as the server lists
+            // them, never a field of the proposal.
+            confirm(
+                Prompt::IssuerSecretRequestsOff {
+                    issuer: &view.issuer,
+                    proxy: &view.proxy,
+                },
+                password,
+            )?;
+            let mut warnings = warnings;
+            warnings.extend(view.warnings.iter().cloned());
+            ok(u.commit_issuer_change(prepared).await.map_err(e)?, warnings)
+        }
+        Request::ProxyRevoke { item, password } => {
+            let prepared = u.prepare_proxy_revoke(&item).await.map_err(e)?;
+            let view = prepared.view();
+            let mut warnings = warnings;
+            warnings.extend(view.warnings.iter().cloned());
+            let title = if view.title.is_empty() {
+                view.item_id.to_string()
+            } else {
+                view.title.clone()
+            };
+            let item = ItemShown {
+                title: &title,
+                place: &view.place,
+                site: view.site.as_deref(),
+            };
+            // A retry that only finishes re-issuing the other holders takes
+            // nothing away: say what it does.
+            let prompt = if view.reissue_only {
+                Prompt::ProxyReissue {
+                    item,
+                    agents: &view.holders,
+                }
+            } else {
+                Prompt::ProxyRevoke {
+                    agent: &view.agent,
+                    item,
+                    issuers_losing: view.issuers_losing.len(),
+                }
+            };
+            confirm(prompt, password)?;
+            ok(u.commit_proxy_change(prepared).await.map_err(e)?, warnings)
+        }
+        Request::ResumeAgents { agent, password } => {
+            // The name for the prompt; an unknown agent fails before it.
+            let name = match agent {
+                Some(id) => Some(
+                    u.agents()
+                        .await
+                        .map_err(e)?
+                        .into_iter()
+                        .find(|a| a.id == id)
+                        .ok_or_else(|| e(ClientError::NotFound(format!("agent {id}"))))?
+                        .name,
+                ),
+                None => None,
+            };
+            confirm(
+                Prompt::Resume {
+                    agent: name.as_deref(),
+                },
+                password,
+            )?;
+            // Never sent: lifted here and now.
+            state.forget_local_pause(agent);
+            let mut warnings = warnings;
+            if let Err(err) = u.resume_agents(agent).await {
+                let held = u.agent_pauses().iter().any(|p| p.agent_id == agent);
+                match resume_not_sent(&err, agent, held) {
+                    Some(warning) => warnings.push(warning),
+                    None => return Err(error_body(&err)),
+                }
+            }
+            state.learn_pauses(u);
+            ok(state.pauses_in_effect(), warnings)
+        }
+        Request::CancelAccountDeletion { password } => {
+            // Canceling brings the agents back: presence, as resuming them
+            // asks for (ADR 0037 A2).
+            confirm(Prompt::CancelDeletion, password)?;
+            let canceled = u.cancel_account_deletion().await.map_err(e)?;
+            state.learn_pauses(u);
+            ok(serde_json::json!({ "canceled": canceled }), warnings)
+        }
+        Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
+        Request::VerifyAudit => ok(u.verify_audit().await.map_err(e)?, warnings),
+        Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
+        Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
+        Request::SandboxListChecked => ok(
+            klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
+            warnings,
+        ),
+        Request::SandboxRevoke { proxy, scope } => {
+            let target = klav_proto::sandbox::parse_scope(&scope).map_err(|m| bad_request(&m))?;
+            ok(
+                u.revoke_sandboxes_outcome(proxy, target).await.map_err(e)?,
+                warnings,
+            )
+        }
+        Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
+        Request::AuditStatus => ok(u.audit_status(), warnings),
+        Request::DenyAgent { agent } => {
+            u.deny_agent(agent).await.map_err(e)?;
+            ok(serde_json::json!({}), warnings)
+        }
+        Request::AgentRotateConfirm { step } => {
+            // Paused, the new password does not become current: it stays
+            // pending, for the person to decide from the item's card.
+            // Cancelling, which keeps the current one, still works.
+            state.refuse_deleting()?;
+            state.refuse_paused(Some(step.agent_id))?;
+            u.rotation_finish(&step, true).await.map_err(e)?;
+            ok(serde_json::json!({ "ok": true }), warnings)
+        }
+        Request::AgentRotateCancel { step } => {
+            u.rotation_finish(&step, false).await.map_err(e)?;
+            ok(serde_json::json!({ "ok": true }), warnings)
+        }
+        // Read only: no pause or deletion refuses it, as it changes
+        // nothing; the step the agent sends next is refused by both.
+        Request::AgentRotatePending { step } => ok(
+            serde_json::json!({ "pending": u.rotation_pending(&step).await.map_err(e)? }),
+            warnings,
+        ),
+        Request::ResolvePending { query, accept } => {
+            let loc = u.find_item(&query).map_err(e)?;
+            let mut warnings = warnings;
+            warnings.extend(u.resolve_pending(loc, accept).await.map_err(e)?);
+            ok(u.password_history(loc).map_err(e)?, warnings)
+        }
+        Request::ReusedOffer { agent } => {
+            let now = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            // zxcvbn over every password is CPU work: keep it off the async
+            // workers. No breach check here: only the reused groups count.
+            let scan = tokio::task::block_in_place(|| u.health_scan(now));
+            let report = scan.finish(None).await;
+            ok(
+                u.reused_offer_from(&report, agent.as_deref())
+                    .await
+                    .map_err(e)?,
+                warnings,
+            )
+        }
+        Request::OfferTask { offer, password } => {
+            // Everything that can fail is checked before asking for
+            // presence.
+            let prepared = u.prepare_offer(&offer).await.map_err(e)?;
+            confirm(
+                Prompt::Offer {
+                    agent: prepared.agent_name(),
+                    passwords: prepared.len(),
+                },
+                password,
+            )?;
+            ok(u.send_offer(prepared).await.map_err(e)?, warnings)
+        }
+        Request::TaskProgress { task } => ok(u.task_progress(&task).await.map_err(e)?, warnings),
+        Request::ExtensionAttach { .. }
+        | Request::ExtensionReply { .. }
+        | Request::ExtensionPresence { .. }
+        | Request::BrowserTab
+        | Request::BrowserFill { .. } => Err(bad_request("not handled here")),
+        Request::Status
+        | Request::Lock
+        | Request::Activity
+        | Request::Shutdown
+        | Request::Unlock { .. }
+        | Request::VaultHealth
+        | Request::HealthSettings { .. }
+        | Request::PasskeyUv { .. }
+        | Request::Hold
+        | Request::PresenceWindow { .. }
+        | Request::AgentRotateBegin { .. }
+        | Request::AgentPasskeyArm { .. }
+        | Request::AgentPasskeyUse { .. }
+        | Request::PauseAgents { .. }
+        | Request::ConfirmPresence { .. }
+        | Request::AuditReset
+        | Request::RevokeAgent { .. } => {
+            unreachable!("handled above")
+        }
+    }
+}
+
+/// What every part of [`dispatch`] reads besides the session and the
+/// request.
+#[derive(Clone, Copy)]
+struct Dispatch<'a> {
+    state: &'a Arc<State>,
+    slot: &'a Slot,
+    source: Option<Source>,
+    caller: Option<&'a Caller>,
+    behind: bool,
+}
+
+impl Dispatch<'_> {
+    /// The Touch ID prompt before an approval (ADR 0014), in the Mac's
+    /// language.
+    fn confirm(
+        &self,
+        prompt: Prompt<'_>,
+        password: Option<klav_client::ops::SecretText>,
+    ) -> Result<(), ErrorBody> {
+        if self.behind && password.is_none() {
+            return Err(presence::busy());
+        }
+        let reason = prompt.reason(Lang::current(), self.source);
+        self.state.confirm(self.slot, password, &reason)
+    }
+}
+
+/// The vaults, projects, items, environments, passkeys, generator and imports.
+/// Out of [`dispatch`], boxed: one debug poll frame for every arm took
+/// a 2 MiB worker stack.
+async fn dispatch_vault(
+    at: &Dispatch<'_>,
+    session: &mut Session,
+    request: Request,
+    warnings: Vec<String>,
+) -> Reply {
+    let Dispatch {
+        state,
+        slot,
+        source,
+        caller,
+        behind,
+        ..
+    } = *at;
+    let u = &mut session.unlocked;
+    let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
+    let e = |e: ClientError| error_body(&e);
+    match request {
         // `klav sync` reports every failure, a rollback included (exit 3).
         Request::Sync => match u.sync().await {
             Ok(report) => {
@@ -5061,6 +5419,24 @@ async fn dispatch(
             session.imports.remove(&id);
             ok(serde_json::json!({}), warnings)
         }
+        _ => unreachable!("dispatch and dispatch_vault disagree"),
+    }
+}
+
+/// The agents, device links, approvals, tasks, secret requests and grants.
+/// Out of [`dispatch`], boxed: one debug poll frame for every arm took
+/// a 2 MiB worker stack.
+async fn dispatch_agents(
+    at: &Dispatch<'_>,
+    session: &mut Session,
+    request: Request,
+    warnings: Vec<String>,
+) -> Reply {
+    let Dispatch { state, .. } = *at;
+    let u = &mut session.unlocked;
+    let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
+    let e = |e: ClientError| error_body(&e);
+    match request {
         Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
         Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
         Request::SetAgentLabel { agent, label, host } => {
@@ -5449,6 +5825,23 @@ async fn dispatch(
             state.note_revocations(&u.pending_revocations());
             ok(report.map_err(e)?, warnings)
         }
+        _ => unreachable!("dispatch and dispatch_agents disagree"),
+    }
+}
+
+/// The proxies, Klav Cloud, issuers, local clients and the sandbox switches.
+/// Out of [`dispatch`], boxed: one debug poll frame for every arm took
+/// a 2 MiB worker stack.
+async fn dispatch_proxy(
+    at: &Dispatch<'_>,
+    session: &mut Session,
+    request: Request,
+    warnings: Vec<String>,
+) -> Reply {
+    let u = &mut session.unlocked;
+    let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
+    let e = |e: ClientError| error_body(&e);
+    match request {
         Request::ProxyStatus => ok(u.proxy_status().await.map_err(e)?, warnings),
         Request::ProxyUse { agent, password } => {
             // Checked before presence: the agent, and the old proxy.
@@ -5808,6 +6201,23 @@ async fn dispatch(
             u.turn_private_bridges_on().await.map_err(e)?;
             ok(true, warnings)
         }
+        _ => unreachable!("dispatch and dispatch_proxy disagree"),
+    }
+}
+
+/// The private bridges (ADR 0058).
+/// Out of [`dispatch`], boxed: one debug poll frame for every arm took
+/// a 2 MiB worker stack.
+async fn dispatch_bridge(
+    at: &Dispatch<'_>,
+    session: &mut Session,
+    request: Request,
+    warnings: Vec<String>,
+) -> Reply {
+    let u = &mut session.unlocked;
+    let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
+    let e = |e: ClientError| error_body(&e);
+    match request {
         Request::Bridges => ok(u.bridges().await.map_err(e)?, warnings),
         Request::BridgePairPreview { pairing } => ok(
             u.prepare_bridge_pair(&pairing)
@@ -5966,200 +6376,44 @@ async fn dispatch(
                 warnings,
             )
         }
-        Request::SecretRequestIssuerOff { request, password } => {
-            let all = u.secret_requests(true).await.map_err(e)?;
-            let card =
-                klav_client::secret_requests::find_secret_request(&all, &request).map_err(e)?;
-            let prepared = u
-                .prepare_secret_request_issuer_off(card.id)
-                .await
-                .map_err(e)?;
-            let view = prepared.view();
-            // Fixed text: the issuer and the proxy as the server lists
-            // them, never a field of the proposal.
-            confirm(
-                Prompt::IssuerSecretRequestsOff {
-                    issuer: &view.issuer,
-                    proxy: &view.proxy,
-                },
-                password,
-            )?;
-            let mut warnings = warnings;
-            warnings.extend(view.warnings.iter().cloned());
-            ok(u.commit_issuer_change(prepared).await.map_err(e)?, warnings)
-        }
-        Request::ProxyRevoke { item, password } => {
-            let prepared = u.prepare_proxy_revoke(&item).await.map_err(e)?;
-            let view = prepared.view();
-            let mut warnings = warnings;
-            warnings.extend(view.warnings.iter().cloned());
-            let title = if view.title.is_empty() {
-                view.item_id.to_string()
-            } else {
-                view.title.clone()
-            };
-            let item = ItemShown {
-                title: &title,
-                place: &view.place,
-                site: view.site.as_deref(),
-            };
-            // A retry that only finishes re-issuing the other holders takes
-            // nothing away: say what it does.
-            let prompt = if view.reissue_only {
-                Prompt::ProxyReissue {
-                    item,
-                    agents: &view.holders,
-                }
-            } else {
-                Prompt::ProxyRevoke {
-                    agent: &view.agent,
-                    item,
-                    issuers_losing: view.issuers_losing.len(),
-                }
-            };
-            confirm(prompt, password)?;
-            ok(u.commit_proxy_change(prepared).await.map_err(e)?, warnings)
-        }
-        Request::ResumeAgents { agent, password } => {
-            // The name for the prompt; an unknown agent fails before it.
-            let name = match agent {
-                Some(id) => Some(
-                    u.agents()
-                        .await
-                        .map_err(e)?
-                        .into_iter()
-                        .find(|a| a.id == id)
-                        .ok_or_else(|| e(ClientError::NotFound(format!("agent {id}"))))?
-                        .name,
-                ),
-                None => None,
-            };
-            confirm(
-                Prompt::Resume {
-                    agent: name.as_deref(),
-                },
-                password,
-            )?;
-            // Never sent: lifted here and now.
-            state.forget_local_pause(agent);
-            let mut warnings = warnings;
-            if let Err(err) = u.resume_agents(agent).await {
-                let held = u.agent_pauses().iter().any(|p| p.agent_id == agent);
-                match resume_not_sent(&err, agent, held) {
-                    Some(warning) => warnings.push(warning),
-                    None => return Err(error_body(&err)),
-                }
+        _ => unreachable!("dispatch and dispatch_bridge disagree"),
+    }
+}
+
+/// The post-quantum status and cutover (ADR 0057).
+/// Out of [`dispatch`], boxed: one debug poll frame for every arm took
+/// a 2 MiB worker stack.
+async fn dispatch_pqc(
+    at: &Dispatch<'_>,
+    session: &mut Session,
+    request: Request,
+    warnings: Vec<String>,
+) -> Reply {
+    let u = &mut session.unlocked;
+    let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
+    let e = |e: ClientError| error_body(&e);
+    match request {
+        // Boxed, as `fulfill_secret_request`: the cutover's futures are
+        // large, and this helper's own future stays small.
+        Request::PqcStatus => ok(Box::pin(u.pqc_status()).await.map_err(e)?, warnings),
+        Request::PqcInventory => ok(Box::pin(u.pqc_inventory()).await.map_err(e)?, warnings),
+        Request::PqcCutover { password } => {
+            // Checked here, before presence: a cutover that cannot start
+            // asks for nothing. Then presence every time, whatever this
+            // status said: the cutover reads the account again, and what
+            // it finds then (a vault rotated back by a restore, a new
+            // device's work) is not what was checked here.
+            let status = Box::pin(u.pqc_status()).await.map_err(e)?;
+            if !status.complete && !status.blockers.is_empty() {
+                return Err(e(ClientError::Invalid(format!(
+                    "the post-quantum cutover cannot start: {}",
+                    status.blockers.join("; ")
+                ))));
             }
-            state.learn_pauses(u);
-            ok(state.pauses_in_effect(), warnings)
+            confirm(Prompt::PqcCutover, password)?;
+            ok(Box::pin(u.pqc_cutover()).await.map_err(e)?, warnings)
         }
-        Request::CancelAccountDeletion { password } => {
-            // Canceling brings the agents back: presence, as resuming them
-            // asks for (ADR 0037 A2).
-            confirm(Prompt::CancelDeletion, password)?;
-            let canceled = u.cancel_account_deletion().await.map_err(e)?;
-            state.learn_pauses(u);
-            ok(serde_json::json!({ "canceled": canceled }), warnings)
-        }
-        Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
-        Request::VerifyAudit => ok(u.verify_audit().await.map_err(e)?, warnings),
-        Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
-        Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
-        Request::SandboxListChecked => ok(
-            klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
-            warnings,
-        ),
-        Request::SandboxRevoke { proxy, scope } => {
-            let target = klav_proto::sandbox::parse_scope(&scope).map_err(|m| bad_request(&m))?;
-            ok(
-                u.revoke_sandboxes_outcome(proxy, target).await.map_err(e)?,
-                warnings,
-            )
-        }
-        Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
-        Request::AuditStatus => ok(u.audit_status(), warnings),
-        Request::DenyAgent { agent } => {
-            u.deny_agent(agent).await.map_err(e)?;
-            ok(serde_json::json!({}), warnings)
-        }
-        Request::AgentRotateConfirm { step } => {
-            // Paused, the new password does not become current: it stays
-            // pending, for the person to decide from the item's card.
-            // Cancelling, which keeps the current one, still works.
-            state.refuse_deleting()?;
-            state.refuse_paused(Some(step.agent_id))?;
-            u.rotation_finish(&step, true).await.map_err(e)?;
-            ok(serde_json::json!({ "ok": true }), warnings)
-        }
-        Request::AgentRotateCancel { step } => {
-            u.rotation_finish(&step, false).await.map_err(e)?;
-            ok(serde_json::json!({ "ok": true }), warnings)
-        }
-        // Read only: no pause or deletion refuses it, as it changes
-        // nothing; the step the agent sends next is refused by both.
-        Request::AgentRotatePending { step } => ok(
-            serde_json::json!({ "pending": u.rotation_pending(&step).await.map_err(e)? }),
-            warnings,
-        ),
-        Request::ResolvePending { query, accept } => {
-            let loc = u.find_item(&query).map_err(e)?;
-            let mut warnings = warnings;
-            warnings.extend(u.resolve_pending(loc, accept).await.map_err(e)?);
-            ok(u.password_history(loc).map_err(e)?, warnings)
-        }
-        Request::ReusedOffer { agent } => {
-            let now = SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-            // zxcvbn over every password is CPU work: keep it off the async
-            // workers. No breach check here: only the reused groups count.
-            let scan = tokio::task::block_in_place(|| u.health_scan(now));
-            let report = scan.finish(None).await;
-            ok(
-                u.reused_offer_from(&report, agent.as_deref())
-                    .await
-                    .map_err(e)?,
-                warnings,
-            )
-        }
-        Request::OfferTask { offer, password } => {
-            // Everything that can fail is checked before asking for
-            // presence.
-            let prepared = u.prepare_offer(&offer).await.map_err(e)?;
-            confirm(
-                Prompt::Offer {
-                    agent: prepared.agent_name(),
-                    passwords: prepared.len(),
-                },
-                password,
-            )?;
-            ok(u.send_offer(prepared).await.map_err(e)?, warnings)
-        }
-        Request::TaskProgress { task } => ok(u.task_progress(&task).await.map_err(e)?, warnings),
-        Request::ExtensionAttach { .. }
-        | Request::ExtensionReply { .. }
-        | Request::ExtensionPresence { .. }
-        | Request::BrowserTab
-        | Request::BrowserFill { .. } => Err(bad_request("not handled here")),
-        Request::Status
-        | Request::Lock
-        | Request::Activity
-        | Request::Shutdown
-        | Request::Unlock { .. }
-        | Request::VaultHealth
-        | Request::HealthSettings { .. }
-        | Request::PasskeyUv { .. }
-        | Request::Hold
-        | Request::PresenceWindow { .. }
-        | Request::AgentRotateBegin { .. }
-        | Request::AgentPasskeyArm { .. }
-        | Request::AgentPasskeyUse { .. }
-        | Request::PauseAgents { .. }
-        | Request::ConfirmPresence { .. }
-        | Request::AuditReset
-        | Request::RevokeAgent { .. } => {
-            unreachable!("handled above")
-        }
+        _ => unreachable!("dispatch and dispatch_pqc disagree"),
     }
 }
 

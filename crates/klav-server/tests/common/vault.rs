@@ -101,6 +101,7 @@ impl TestServer {
                 meta: Blob::new(random::array::<48>().to_vec()),
                 shared_key: Blob::new(shared),
                 shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
+                shared_key_generation: None,
                 owner_wrap: None,
             })
             .send()
@@ -146,6 +147,7 @@ impl TestServer {
                 id,
                 wrapped_key: Blob::new(wrapped),
                 meta: Blob::new(random::array::<32>().to_vec()),
+                vault_key_generation: None,
             })
             .send()
             .await
@@ -225,6 +227,7 @@ impl TestServer {
             overview: Blob::new(upload.sealed.overview),
             details: Blob::new(upload.sealed.details),
             expires_at: item.expires_at_ms(),
+            vault_key_generation: None,
         };
         (key, body)
     }
@@ -272,6 +275,7 @@ impl TestServer {
             details: Blob::new(upload.sealed.details),
             expires_at: item.expires_at_ms(),
             attachment_keys: None,
+            vault_key_generation: None,
         }
     }
 }

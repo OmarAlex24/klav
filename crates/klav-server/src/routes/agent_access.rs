@@ -26,7 +26,7 @@ use klav_proto::agent::{
     ApprovalCaller, ApprovalInfo, ApprovalRequest, ApprovalStatus, BridgeGrant, Claims,
     GrantPayload, LocalClient, MAX_AGENT_ATTACHMENTS_BYTES, MAX_APPROVAL_ITEMS,
     MAX_APPROVAL_WAIT_SECS, MAX_REASON, MAX_SEALED_BLOB, PasskeyAccess, PendingApproval,
-    PersonVersion, ProxyProfile, sealed_blob_ok, sealed_kind_for,
+    PersonVersion, ProxyProfile, SEALED_TOO_LARGE, sealed_blob_ok, sealed_kind_for,
 };
 use klav_proto::audit::{ActorKind, AuditEvent};
 use klav_proto::task::TaskStatus;
@@ -2755,6 +2755,17 @@ async fn upload_sealed(
         return Err(ApiError::bad_request(format!(
             "the body must be one sealed blob of kind 0x{kind:02x} (version 0x01, or 0x02 since ADR 0057), at most {MAX_SEALED_BLOB} bytes"
         )));
+    }
+    // After the cutover a statement is sealed in version 2 only (ADR 0057
+    // stage B); "too large to show" stays the bare v1 header.
+    if blob != SEALED_TOO_LARGE {
+        super::cutover::refuse_v1_after_floor(
+            &state.db().pool,
+            auth.account_id,
+            blob[0],
+            "sealed blob",
+        )
+        .await?;
     }
     if row.try_get::<Option<i64>, _>("sealed_at")?.is_some() {
         return Err(ApiError::conflict(

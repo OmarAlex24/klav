@@ -1,0 +1,69 @@
+---
+title: "Move to post-quantum encryption"
+description: "The cutover you start once every device and agent runs an updated Klav: what it changes, how to run and resume it, and which secrets to rotate at their providers afterwards."
+sidebar:
+  order: 3
+---
+
+Klav is moving to encryption that stays safe against a future quantum computer. Most of the move happens by itself as your devices and agents update. The last step, the **cutover**, is yours: Klav never starts it on its own, and it can't be undone. This page explains what it changes, how to run it from the command line, and what it can't do for secrets an attacker may already have copied.
+
+## What it changes
+
+Your items have always been encrypted with a 256-bit symmetric cipher, which a quantum computer doesn't break. What a quantum computer could break is the classical public-key encryption that carries some keys: until the cutover, each vault key also keeps a copy encrypted to your account with classical HPKE, and older agents got their keys the same way. Someone who copies that today could try to open it later ("harvest now, decrypt later").
+
+The cutover:
+
+- replaces the key of every vault with a new one whose only copy is wrapped with a key that only your devices can derive, and deletes the classical copy from the server;
+- seals your passkeys and your password history again with the new vault keys;
+- gives every project a new key, and every item an agent holds on its own a new key, so items you add after the cutover don't depend on any key from before it;
+- gives your agents, your credential proxy and Klav Cloud Sentinel their keys again, in hybrid X-Wing only (it stays safe if either its classical or its post-quantum half holds);
+- raises your account's format floor, so new vaults are created the new way and a Klav app older than the cutover's version is told to update instead of reading your account partly.
+
+Your passwords, passkeys, agents and devices keep working. Agents get their new keys the next time they connect. A device that was offline during the cutover catches up the next time it syncs: anything it saves in the meantime, such as a passkey an iPhone stored without a network connection, goes up with the new keys and opens on every device.
+
+## Before you start
+
+The cutover waits until nothing would be left behind. Run:
+
+```sh
+klav pqc status
+```
+
+It syncs and lists what still holds it back:
+
+- **Devices to update:** every device signed in to your account must run an updated Klav. Update it, or remove the device if you no longer use it (`klav device ls` shows which ones). A device you remove stops counting.
+- **Agents to update:** every active agent, your credential proxy and Klav Cloud Sentinel must publish a post-quantum identity, which an updated agent does by itself. Update it, or revoke it if you no longer need it. The cutover never skips an agent or leaves it on the old format. A private bridge doesn't count: it holds no keys, so there is nothing to give it in either format.
+- **Passkeys waiting to upload:** open Klav online on the iPhone that saved them first.
+
+When it says "ready to start", nothing else is needed. `klav pqc status --json` gives the same in JSON.
+
+## Run it
+
+```sh
+klav pqc cutover
+```
+
+Klav explains what it will do and asks you to type `Start the cutover`. With `klavd`, it then asks for Touch ID (or your master password); without it, it uses the master password you unlocked with. In a script, `--yes` skips the typed confirmation, never Touch ID or the password.
+
+It may take a while on a large account: each vault, project and agent is updated in turn. If it stops partway (no network, the computer goes to sleep), run `klav pqc cutover` again: it finishes what is left, on the same device or another one. `klav pqc status` shows what is left in the meantime.
+
+After it ends, `klav pqc status` says "done". A device that tries to open the account with an older Klav is told to update Klav on that device.
+
+## Rotate what still matters
+
+The cutover protects what Klav stores from now on. It can't erase copies of the old encrypted data that someone may already have, such as a stolen database backup or recorded traffic. For a secret that still matters, change it where it is used:
+
+```sh
+klav pqc inventory
+```
+
+It lists, without their values, the items written before the cutover, grouped by what to do: passwords to change at the site, passkeys to register again, API keys and tokens to reissue, database credentials and SSH keys to rotate, and environment variables, cards and one-time code seeds. Change the secret at its provider first, then save the new one in Klav. Items you write after the cutover leave the list. `klav pqc inventory --json` gives it in JSON.
+
+## Limits
+
+- The Mac and iPhone apps have no cutover screen yet: use `klav` on a Mac or Linux computer. The apps keep working before and after it.
+- Old versions of your items, and the audit log's record of earlier grants, keep the encryption they had; they can't be changed without breaking them.
+- Items no agent holds on its own keep their item key. Changing a secret at its provider, and then in Klav, is what protects it.
+- A vault you deleted before the cutover and restore after it keeps its project keys until you run `klav pqc cutover` again on the device that ran the cutover. Once the server purges a deleted vault, there's nothing left to do for it, and `klav pqc status` says "done".
+
+For the details, see the [cryptography specification](https://github.com/OmarAlex24/klav/blob/main/docs/especificacion-cripto.md) (§17.11) and the [threat model](https://github.com/OmarAlex24/klav/blob/main/docs/modelo-de-amenazas.md) (T368–T373).

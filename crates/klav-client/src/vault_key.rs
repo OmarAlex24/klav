@@ -24,9 +24,11 @@
 //! * must come with its generation and a signature by this account over it
 //!   (`klav/v2/sig/vault-key`): never trusted on first use;
 //! * may never go below the newest generation this device trusted for
-//!   that vault, and once one is trusted the vault never goes back to a
-//!   `0x20` alone ([`VAULT_KEYS_FILE`]). As in T7, a device that never saw
-//!   the vault cannot tell a consistent rollback before its first sync.
+//!   that vault, nor be another wrap at that same generation (its SHA-256
+//!   is pinned beside it), and once one is trusted the vault never goes
+//!   back to a `0x20` alone ([`VAULT_KEYS_FILE`]). As in T7, a device that
+//!   never saw the vault cannot tell a consistent rollback before its first
+//!   sync.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +40,8 @@ use klav_core::crypto::local::{LocalContext, open_local_data, seal_local_data};
 use klav_core::crypto::share::{open_shared_vault_key, verify_vault_key};
 use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::crypto::wrap::{
-    open_owner_vault_key, sign_owner_vault_key, verify_owner_vault_key, wrap_owner_vault_key,
+    OWNER_WRAP_DIGEST_LEN, open_owner_vault_key, owner_wrap_digest, sign_owner_vault_key,
+    verify_owner_vault_key, wrap_owner_vault_key,
 };
 use klav_core::ids::{AccountId, VaultId};
 use klav_proto::Blob;
@@ -50,15 +53,22 @@ use crate::home::Home;
 use crate::state::Marks;
 
 /// `$KLAV_HOME/vault-keys.bin`: the newest owner-wrap generation this
-/// device trusted for each vault (spec §12.2, ADR 0057 §2). Sealed with the
-/// local key (purpose `vault-keys`); kept apart from `cache.bin`, whose
-/// closed schema an older client would refuse with a new field, so
-/// `klav sync --reset-cache` keeps it too. Removed with the account.
+/// device trusted for each vault, and the SHA-256 of that wrap (spec §12.2,
+/// ADR 0057 §2 and layer 11). Sealed with the local key (purpose
+/// `vault-keys`); kept apart from `cache.bin`, whose closed schema an older
+/// client would refuse with a new field, so `klav sync --reset-cache` keeps
+/// it too. Removed with the account.
 pub(crate) const VAULT_KEYS_FILE: &str = "vault-keys.bin";
 /// The purpose of [`VAULT_KEYS_FILE`]'s sealing.
 const PURPOSE_VAULT_KEYS: &str = "vault-keys";
-/// Format of [`VAULT_KEYS_FILE`]'s contents.
-const VAULT_KEYS_VERSION: u32 = 1;
+/// Format of [`VAULT_KEYS_FILE`]'s contents: `2` pins the wrap's digest
+/// beside its generation. Format `1` (generations only, layers 04–10) is
+/// still read, its entries without a digest until the wrap is seen again;
+/// a build that only knows `1` reads a `2` as a newer file and never
+/// rewrites it, so the digests survive it.
+const VAULT_KEYS_VERSION: u32 = 2;
+/// The earliest format of [`VAULT_KEYS_FILE`] this build still reads.
+const VAULT_KEYS_OLDEST: u32 = 1;
 /// The generation of the owner wrap stage A writes beside a `0x20` (ADR
 /// 0057 §5): the same key as the `0x20`, never rotated here. Rotations
 /// (stage B, layer 11) take it up from there.
@@ -110,32 +120,76 @@ enum FileState {
     Newer,
 }
 
-/// The newest `0x09` generation this device trusted per vault, as
-/// [`VAULT_KEYS_FILE`] keeps it, raised by the owner wraps that this
-/// device's sealed `cache.bin` holds ([`Generations::witness`]).
+/// What this device trusted of one vault's owner wrap: its newest
+/// generation and, once seen by a build that pins it, the SHA-256 of the
+/// exact wrap at that generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pin {
+    pub(crate) generation: u32,
+    pub(crate) digest: Option<[u8; OWNER_WRAP_DIGEST_LEN]>,
+}
+
+impl Pin {
+    /// The pin of `blob` at `generation`.
+    pub(crate) fn of(generation: u32, blob: &[u8]) -> Self {
+        Self {
+            generation,
+            digest: Some(owner_wrap_digest(blob)),
+        }
+    }
+}
+
+/// The newest `0x09` generation this device trusted per vault and the
+/// digest of the wrap at it, as [`VAULT_KEYS_FILE`] keeps them, raised by
+/// the owner wraps that this device's sealed `cache.bin` holds
+/// ([`Generations::witness`]).
 ///
-/// Only reads trust a generation here. When ADR 0057's layer 11 rotates
-/// vault keys, two devices could both write generation `g + 1` with
-/// different keys: the server must then compare and swap the generation,
-/// so the second writer is refused, because this floor only catches a
-/// generation going down.
+/// Only reads trust a generation here. The server compares and swaps the
+/// generation when stage B rotates a vault key (ADR 0057 layer 11), so of
+/// two devices that race, one is refused; and a server that lists another
+/// wrap at a generation this device already trusted (one it made up, or
+/// the loser of such a race) is refused here as a rollback, because the
+/// pinned digest differs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Generations {
-    trusted: BTreeMap<VaultId, u32>,
+    trusted: BTreeMap<VaultId, Pin>,
     file: FileState,
     /// Why the file could not be used, for the vault list's warnings.
     pub(crate) warning: Option<String>,
 }
 
-/// One entry of [`VAULT_KEYS_FILE`].
+/// One entry of [`VAULT_KEYS_FILE`]. `digest` (lowercase hex of 32 bytes)
+/// only in format 2, and only once known.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     vault: VaultId,
     generation: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
 }
 
-/// [`VAULT_KEYS_FILE`]'s contents: `{v: 1, vaults: [{vault, generation}]}`.
+impl Entry {
+    fn pin(&self) -> Option<Pin> {
+        let digest = match &self.digest {
+            None => None,
+            Some(hex) => Some(
+                data_encoding::HEXLOWER
+                    .decode(hex.as_bytes())
+                    .ok()?
+                    .try_into()
+                    .ok()?,
+            ),
+        };
+        Some(Pin {
+            generation: self.generation,
+            digest,
+        })
+    }
+}
+
+/// [`VAULT_KEYS_FILE`]'s contents: `{v: 2, vaults: [{vault, generation,
+/// digest}]}` (format 1 had no `digest`).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenerationsFile {
@@ -146,13 +200,28 @@ struct GenerationsFile {
 impl Generations {
     /// The newest generation trusted for `vault`, if any.
     pub(crate) fn get(&self, vault: VaultId) -> Option<u32> {
+        self.trusted.get(&vault).map(|p| p.generation)
+    }
+
+    /// What is pinned for `vault`, if anything.
+    pub(crate) fn pin(&self, vault: VaultId) -> Option<Pin> {
         self.trusted.get(&vault).copied()
     }
 
-    /// Trusts `generation` for `vault` in memory only (tests).
+    /// Trusts `generation` for `vault` in memory only, without a digest
+    /// (tests).
     #[cfg(test)]
     pub(crate) fn pin_for_tests(&mut self, vault: VaultId, generation: u32) {
-        raise_into(&mut self.trusted, &[(vault, generation)]);
+        raise_into(
+            &mut self.trusted,
+            &[(
+                vault,
+                Pin {
+                    generation,
+                    digest: None,
+                },
+            )],
+        );
     }
 
     /// Reads [`VAULT_KEYS_FILE`] (its `v` first, so a later layout is
@@ -190,20 +259,27 @@ impl Generations {
                     ..Self::default()
                 };
             }
-            Ok(f) if f.v == VAULT_KEYS_VERSION => {}
+            Ok(f) if (VAULT_KEYS_OLDEST..=VAULT_KEYS_VERSION).contains(&f.v) => {}
             _ => return Self::damaged(),
         }
-        serde_json::from_slice::<GenerationsFile>(&json).map_or_else(
-            |_| Self::damaged(),
-            |file| Self {
-                trusted: file
-                    .vaults
-                    .into_iter()
-                    .map(|e| (e.vault, e.generation))
-                    .collect(),
-                ..Self::default()
-            },
-        )
+        let Ok(file) = serde_json::from_slice::<GenerationsFile>(&json) else {
+            return Self::damaged();
+        };
+        // Format 1 never had a digest: one in it is not this build's file.
+        if file.v == VAULT_KEYS_OLDEST && file.vaults.iter().any(|e| e.digest.is_some()) {
+            return Self::damaged();
+        }
+        let mut trusted = BTreeMap::new();
+        for entry in &file.vaults {
+            let Some(pin) = entry.pin() else {
+                return Self::damaged();
+            };
+            trusted.insert(entry.vault, pin);
+        }
+        Self {
+            trusted,
+            ..Self::default()
+        }
     }
 
     fn damaged() -> Self {
@@ -225,7 +301,7 @@ impl Generations {
     /// cache holds owner wraps gets its own warning.
     pub(crate) fn witness(
         &mut self,
-        cached: &[(VaultId, u32)],
+        cached: &[(VaultId, Pin)],
         home: &Home,
         key: &LocalKey,
         ctx: &LocalContext,
@@ -255,17 +331,18 @@ impl Generations {
         if stored.file == FileState::Newer {
             self.file = FileState::Newer;
         }
-        let stored: Vec<(VaultId, u32)> = stored.trusted.into_iter().collect();
+        let stored: Vec<(VaultId, Pin)> = stored.trusted.into_iter().collect();
         raise_into(&mut self.trusted, &stored);
     }
 
-    /// Raises the generations of `seen` (never lowers one), here and in
-    /// [`VAULT_KEYS_FILE`], read again under the home's lock so another
-    /// process of this device that stored a later one keeps it. A file of
-    /// a later format is never written.
+    /// Raises the pins of `seen` (never lowers a generation, never changes
+    /// the digest pinned at one), here and in [`VAULT_KEYS_FILE`], read
+    /// again under the home's lock so another process of this device that
+    /// stored a later one keeps it. A file of a later format is never
+    /// written.
     pub(crate) fn raise(
         &mut self,
-        seen: &[(VaultId, u32)],
+        seen: &[(VaultId, Pin)],
         home: &Home,
         key: &LocalKey,
         ctx: &LocalContext,
@@ -281,36 +358,92 @@ impl Generations {
             self.file = FileState::Newer;
             return Ok(());
         }
-        let stored: Vec<(VaultId, u32)> = stored.trusted.into_iter().collect();
+        let stored: Vec<(VaultId, Pin)> = stored.trusted.into_iter().collect();
         raise_into(&mut self.trusted, &stored);
+        // Written again. A warning stays for this session: the person
+        // should know the file was missing or damaged.
+        self.write(home, key, ctx)
+    }
+}
+
+impl Generations {
+    /// Forgets the pinned wraps (their digests) and keeps every generation,
+    /// here and in [`VAULT_KEYS_FILE`]: `klav sync --reset-cache`, the
+    /// person's word that the server's state is the one to trust again (a
+    /// server restored from a backup in which another device wrapped a key
+    /// again at the same generation). A generation still never goes down;
+    /// the next wrap seen at a generation is pinned again. A file of a
+    /// later format is never written.
+    pub(crate) fn forget_digests(
+        &mut self,
+        home: &Home,
+        key: &LocalKey,
+        ctx: &LocalContext,
+    ) -> ClientResult<()> {
+        let _lock = home.lock()?;
+        let stored = Self::load(home, key, ctx);
+        if stored.file == FileState::Newer {
+            self.file = FileState::Newer;
+        }
+        let stored: Vec<(VaultId, Pin)> = stored.trusted.into_iter().collect();
+        raise_into(&mut self.trusted, &stored);
+        for pin in self.trusted.values_mut() {
+            pin.digest = None;
+        }
+        if self.file == FileState::Newer || self.trusted.is_empty() {
+            return Ok(());
+        }
+        self.write(home, key, ctx)
+    }
+
+    /// Writes [`VAULT_KEYS_FILE`] with what is in memory (under the
+    /// caller's lock).
+    fn write(&mut self, home: &Home, key: &LocalKey, ctx: &LocalContext) -> ClientResult<()> {
         let json = serde_json::to_vec(&GenerationsFile {
             v: VAULT_KEYS_VERSION,
             vaults: self
                 .trusted
                 .iter()
-                .map(|(vault, generation)| Entry {
+                .map(|(vault, pin)| Entry {
                     vault: *vault,
-                    generation: *generation,
+                    generation: pin.generation,
+                    digest: pin.digest.map(|d| data_encoding::HEXLOWER.encode(&d)),
                 })
                 .collect(),
         })
         .map_err(|e| ClientError::Invalid(format!("vault key generations: {e}")))?;
         let blob = seal_local_data(key, ctx, PURPOSE_VAULT_KEYS, &json)?;
         crate::home::write_private(&home.file(VAULT_KEYS_FILE), &blob)?;
-        // Written again. A warning stays for this session: the person
-        // should know the file was missing or damaged.
         self.file = FileState::Read;
         Ok(())
     }
 }
 
-/// Raises `trusted` to `seen`; whether anything went up.
-fn raise_into(trusted: &mut BTreeMap<VaultId, u32>, seen: &[(VaultId, u32)]) -> bool {
+/// Raises `trusted` to `seen`; whether anything changed. A later
+/// generation replaces the pin; the same generation only adds a digest
+/// that was missing (a format-1 entry), never replaces one: a second wrap
+/// at a pinned generation is refused by [`check`], not trusted here.
+fn raise_into(trusted: &mut BTreeMap<VaultId, Pin>, seen: &[(VaultId, Pin)]) -> bool {
     let mut raised = false;
-    for &(vault, generation) in seen {
-        if trusted.get(&vault).is_none_or(|&known| known < generation) {
-            trusted.insert(vault, generation);
-            raised = true;
+    for &(vault, pin) in seen {
+        match trusted.get_mut(&vault) {
+            None => {
+                trusted.insert(vault, pin);
+                raised = true;
+            }
+            Some(known) if known.generation < pin.generation => {
+                *known = pin;
+                raised = true;
+            }
+            Some(known)
+                if known.generation == pin.generation
+                    && known.digest.is_none()
+                    && pin.digest.is_some() =>
+            {
+                known.digest = pin.digest;
+                raised = true;
+            }
+            Some(_) => {}
         }
     }
     raised
@@ -342,7 +475,7 @@ pub(crate) fn check(
         account: account_id,
         vault: vault_id,
     };
-    let pinned = generations.get(vault_id);
+    let pinned = generations.pin(vault_id);
     match peek_header(vault.shared_key.as_bytes()) {
         Ok((FORMAT_VERSION_V1, kind)) if kind == Kind::VaultKeyWrap as u8 => {
             if vault.owner_wrap.is_some() {
@@ -372,7 +505,7 @@ pub(crate) fn check(
                 }
                 return check_wrap(account, &ctx, &WrapParts::beside(wrap), pinned);
             }
-            if let Some(generation) = pinned {
+            if let Some(Pin { generation, .. }) = pinned {
                 return Err(KeyRefusal::Rollback(format!(
                     "its key went back to an HPKE share after this device trusted its owner \
                      wrap at generation {generation}"
@@ -467,13 +600,14 @@ fn wrap_blob(vault: &Vault) -> &[u8] {
         .map_or(vault.shared_key.as_bytes(), |w| w.wrapped_key.as_bytes())
 }
 
-/// A `0x09` (spec §5.3, §8.3): its generation listed, signed by this
-/// account at that generation, and not below `pinned`. Never TOFU.
+/// A `0x09` (spec §5.3, §8.3, §12.2): its generation listed, signed by
+/// this account at that generation, not below `pinned`, and at `pinned`'s
+/// generation the very wrap pinned there. Never TOFU.
 fn check_wrap(
     account: &PublicIdentity,
     ctx: &VaultContext,
     wrap: &WrapParts<'_>,
-    pinned: Option<u32>,
+    pinned: Option<Pin>,
 ) -> Result<KeyTrust, KeyRefusal> {
     let refused = |why: String| KeyRefusal::Refused(why);
     let generation = wrap
@@ -490,22 +624,33 @@ fn check_wrap(
         },
     )?;
     match pinned {
-        Some(newest) if generation < newest => Err(KeyRefusal::Rollback(format!(
+        Some(Pin {
+            generation: newest, ..
+        }) if generation < newest => Err(KeyRefusal::Rollback(format!(
             "its key wrap went back from generation {newest} to {generation}"
         ))),
+        Some(Pin {
+            generation: newest,
+            digest: Some(digest),
+        }) if generation == newest && owner_wrap_digest(wrap.blob) != digest => {
+            Err(KeyRefusal::Rollback(format!(
+                "its key wrap at generation {generation} is not the one this device already \
+                 trusted at that generation"
+            )))
+        }
         _ => Ok(KeyTrust::Wrapped(generation)),
     }
 }
 
 /// The owner wraps among `cache`'s vault records that [`check`] trusts
-/// against `generations`, with their generations: what a sync raises the
-/// floor to, and the witness of the sealed cache at unlock.
+/// against `generations`, pinned (generation and digest): what a sync
+/// raises the floor to, and the witness of the sealed cache at unlock.
 pub(crate) fn wrapped_in(
     account: &PublicIdentity,
     account_id: AccountId,
     cache: &crate::state::Cache,
     generations: &Generations,
-) -> Vec<(VaultId, u32)> {
+) -> Vec<(VaultId, Pin)> {
     cache
         .vaults
         .iter()
@@ -519,7 +664,9 @@ pub(crate) fn wrapped_in(
                 &cache.marks,
                 generations,
             ) {
-                Ok(KeyTrust::Wrapped(generation)) => Some((*vault_id, generation)),
+                Ok(KeyTrust::Wrapped(generation)) => {
+                    Some((*vault_id, Pin::of(generation, wrap_blob(vault))))
+                }
                 _ => None,
             }
         })
@@ -535,16 +682,48 @@ pub(crate) fn open(
     vault: &Vault,
     trust: KeyTrust,
 ) -> ClientResult<VaultKey> {
-    Ok(match trust {
-        KeyTrust::Wrapped(generation) => open_owner_vault_key(
+    let generation = trust.generation();
+    open_blob(identity, ctx, opened_blob(vault, generation), generation)
+}
+
+impl KeyTrust {
+    /// The generation of the owner wrap the key opens from; `None` for a
+    /// `0x20`.
+    pub(crate) fn generation(self) -> Option<u32> {
+        match self {
+            KeyTrust::Wrapped(generation) => Some(generation),
+            KeyTrust::Signed | KeyTrust::Unsigned => None,
+        }
+    }
+}
+
+/// The bytes [`open`] opens the key from: the owner wrap (beside a `0x20`
+/// or alone) when `generation` names one, else the `0x20`.
+pub(crate) fn opened_blob(vault: &Vault, generation: Option<u32>) -> &[u8] {
+    match generation {
+        Some(_) => wrap_blob(vault),
+        None => vault.shared_key.as_bytes(),
+    }
+}
+
+/// Opens a vault key from the bytes [`opened_blob`] named: a `0x09` at
+/// `generation` with the account wrap key, or a `0x20` (`None`) with HPKE.
+/// Only for bytes [`check`] trusted once (this device's cache, or a sealed
+/// local file it wrote from it): nothing here checks a signature.
+pub(crate) fn open_blob(
+    identity: &IdentityKeyPair,
+    ctx: &VaultContext,
+    blob: &[u8],
+    generation: Option<u32>,
+) -> ClientResult<VaultKey> {
+    Ok(match generation {
+        Some(generation) => open_owner_vault_key(
             &AccountWrapKey::derive(identity, ctx.account),
             ctx,
             generation,
-            wrap_blob(vault),
+            blob,
         )?,
-        KeyTrust::Signed | KeyTrust::Unsigned => {
-            open_shared_vault_key(identity, ctx, vault.shared_key.as_bytes())?
-        }
+        None => open_shared_vault_key(identity, ctx, blob)?,
     })
 }
 
@@ -692,6 +871,14 @@ mod tests {
         };
         let blob = wrap_project_key(a, &ctx, &ProjectKey::generate());
         unwrap_project_key(b, &ctx, &blob).is_ok()
+    }
+
+    /// A pin at `generation` without a digest, as format 1 kept it.
+    fn p(generation: u32) -> Pin {
+        Pin {
+            generation,
+            digest: None,
+        }
     }
 
     fn pinned(vault: VaultId, generation: u32) -> Generations {
@@ -1111,6 +1298,163 @@ mod tests {
         assert!(refused(&forged_share).contains("not signed by this account"));
     }
 
+    /// ADR 0057 layer 11: the wrap trusted at a generation is pinned by
+    /// its digest, so another validly signed wrap at that generation (a
+    /// server's swap, or the loser of a rotation race) is a rollback; a
+    /// later generation replaces the pin, and a pin without a digest (from
+    /// a format-1 file) takes the first one it sees.
+    #[test]
+    fn another_wrap_at_a_pinned_generation_is_a_rollback() {
+        let me = IdentityKeyPair::generate();
+        let account = AccountId::generate();
+        let id = VaultId::generate();
+        let key = VaultKey::generate();
+        let marks = Marks::default();
+        let first = wrapped(&me, &me, account, id, &key, 2, 2);
+        let swapped = wrapped(&me, &me, account, id, &VaultKey::generate(), 2, 2);
+        let mut trusted = Generations::default();
+        raise_into(
+            &mut trusted.trusted,
+            &[(id, Pin::of(2, first.shared_key.as_bytes()))],
+        );
+        let check_with = |v: &Vault, g: &Generations| check(me.public(), account, id, v, &marks, g);
+        assert_eq!(check_with(&first, &trusted), Ok(KeyTrust::Wrapped(2)));
+        let Err(KeyRefusal::Rollback(why)) = check_with(&swapped, &trusted) else {
+            panic!("not a rollback");
+        };
+        assert!(
+            why.contains("not the one this device already trusted"),
+            "{why}"
+        );
+        // The same key wrapped again (a fresh nonce) is another wrap too.
+        let rewrapped = wrapped(&me, &me, account, id, &key, 2, 2);
+        assert!(matches!(
+            check_with(&rewrapped, &trusted),
+            Err(KeyRefusal::Rollback(_))
+        ));
+        // A later generation is fine and replaces the pin.
+        let later = wrapped(&me, &me, account, id, &VaultKey::generate(), 3, 3);
+        assert_eq!(check_with(&later, &trusted), Ok(KeyTrust::Wrapped(3)));
+        assert!(raise_into(
+            &mut trusted.trusted,
+            &[(id, Pin::of(3, later.shared_key.as_bytes()))]
+        ));
+        assert!(matches!(
+            check_with(&first, &trusted),
+            Err(KeyRefusal::Rollback(_))
+        ));
+        // A pin from format 1 has no digest: the wrap at its generation is
+        // taken, its digest filled once, and never replaced afterwards.
+        let mut old = pinned(id, 2);
+        assert_eq!(check_with(&swapped, &old), Ok(KeyTrust::Wrapped(2)));
+        assert!(raise_into(
+            &mut old.trusted,
+            &[(id, Pin::of(2, swapped.shared_key.as_bytes()))]
+        ));
+        assert!(!raise_into(
+            &mut old.trusted,
+            &[(id, Pin::of(2, first.shared_key.as_bytes()))]
+        ));
+        assert!(matches!(
+            check_with(&first, &old),
+            Err(KeyRefusal::Rollback(_))
+        ));
+        assert_eq!(check_with(&swapped, &old), Ok(KeyTrust::Wrapped(2)));
+    }
+
+    /// A format-1 `vault-keys.bin` (generations only) is read; the next
+    /// write is format 2 with the digests it learnt. A format-1 file that
+    /// carries a digest, or a digest that is not 32 bytes of hex, is not
+    /// this build's file: damaged.
+    #[test]
+    fn a_format_1_file_is_read_and_written_again_as_format_2() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().to_path_buf());
+        let key = LocalKey::generate();
+        let ctx = LocalContext {
+            account: AccountId::generate(),
+            device: klav_core::ids::DeviceId::generate(),
+        };
+        let (a, b) = (VaultId::generate(), VaultId::generate());
+        let v1 = serde_json::json!({
+            "v": 1,
+            "vaults": [{"vault": a, "generation": 2}, {"vault": b, "generation": 1}],
+        });
+        let sealed = |json: &serde_json::Value| {
+            seal_local_data(
+                &key,
+                &ctx,
+                PURPOSE_VAULT_KEYS,
+                &serde_json::to_vec(json).unwrap(),
+            )
+            .unwrap()
+        };
+        std::fs::write(home.file(VAULT_KEYS_FILE), sealed(&v1)).unwrap();
+        let mut loaded = Generations::load(&home, &key, &ctx);
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.pin(a), Some(p(2)));
+        assert_eq!(loaded.pin(b), Some(p(1)));
+        // Seeing `a`'s wrap at 2 fills its digest and writes format 2.
+        let digest = owner_wrap_digest(b"the wrap");
+        loaded
+            .raise(
+                &[(
+                    a,
+                    Pin {
+                        generation: 2,
+                        digest: Some(digest),
+                    },
+                )],
+                &home,
+                &key,
+                &ctx,
+            )
+            .unwrap();
+        let json = open_local_data(
+            &key,
+            &ctx,
+            PURPOSE_VAULT_KEYS,
+            &std::fs::read(home.file(VAULT_KEYS_FILE)).unwrap(),
+        )
+        .unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(written["v"], 2);
+        let reread = Generations::load(&home, &key, &ctx);
+        assert_eq!(
+            reread.pin(a),
+            Some(Pin {
+                generation: 2,
+                digest: Some(digest)
+            })
+        );
+        assert_eq!(reread.pin(b), Some(p(1)));
+        // `--reset-cache` forgets the wraps and keeps the generations.
+        let mut forgetting = Generations::load(&home, &key, &ctx);
+        forgetting.forget_digests(&home, &key, &ctx).unwrap();
+        let reread = Generations::load(&home, &key, &ctx);
+        assert_eq!((reread.pin(a), reread.pin(b)), (Some(p(2)), Some(p(1))));
+        assert_eq!(forgetting.pin(a), Some(p(2)));
+        // Not this build's files.
+        let hex = data_encoding::HEXLOWER.encode(&digest);
+        for bad in [
+            serde_json::json!({"v": 1, "vaults": [{"vault": a, "generation": 2, "digest": hex}]}),
+            serde_json::json!({"v": 2, "vaults": [{"vault": a, "generation": 2, "digest": "abcd"}]}),
+            serde_json::json!({"v": 2, "vaults": [{"vault": a, "generation": 2, "digest": "zz"}]}),
+            serde_json::json!({"v": 0, "vaults": []}),
+        ] {
+            std::fs::write(home.file(VAULT_KEYS_FILE), sealed(&bad)).unwrap();
+            let loaded = Generations::load(&home, &key, &ctx);
+            assert!(
+                loaded
+                    .warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("cannot be read")),
+                "{bad}"
+            );
+            assert_eq!(loaded.pin(a), None, "{bad}");
+        }
+    }
+
     #[test]
     fn a_newer_format_asks_for_an_update() {
         let me = IdentityKeyPair::generate();
@@ -1173,7 +1517,7 @@ mod tests {
         // Missing while the cache holds an owner wrap: warned, raised,
         // written.
         let mut missing = Generations::load(&home, &key, &ctx);
-        missing.witness(&[(a, 4)], &home, &key, &ctx).unwrap();
+        missing.witness(&[(a, p(4))], &home, &key, &ctx).unwrap();
         assert_eq!(missing.get(a), Some(4));
         assert!(missing.warning.as_deref().unwrap().contains("was missing"));
         assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(4));
@@ -1182,7 +1526,7 @@ mod tests {
         std::fs::write(home.file(VAULT_KEYS_FILE), [0u8; 40]).unwrap();
         let mut damaged = Generations::load(&home, &key, &ctx);
         assert_eq!(damaged.get(a), None);
-        damaged.witness(&[(a, 4)], &home, &key, &ctx).unwrap();
+        damaged.witness(&[(a, p(4))], &home, &key, &ctx).unwrap();
         assert_eq!(damaged.get(a), Some(4));
         assert!(
             damaged
@@ -1195,13 +1539,13 @@ mod tests {
 
         // The witness never lowers what the file holds.
         let mut read = Generations::load(&home, &key, &ctx);
-        read.witness(&[(a, 1)], &home, &key, &ctx).unwrap();
+        read.witness(&[(a, p(1))], &home, &key, &ctx).unwrap();
         assert_eq!(read.get(a), Some(4));
         assert_eq!(read.warning, None);
 
         // Another process raises `b`; refresh merges it, never lowers `a`.
         let mut other = Generations::load(&home, &key, &ctx);
-        other.raise(&[(b, 7)], &home, &key, &ctx).unwrap();
+        other.raise(&[(b, p(7))], &home, &key, &ctx).unwrap();
         let mut long_lived = Generations::default();
         long_lived.pin_for_tests(a, 9);
         long_lived.refresh(&home, &key, &ctx);
@@ -1226,11 +1570,11 @@ mod tests {
             (None, None)
         );
         generations
-            .raise(&[(a, 2), (b, 0)], &home, &key, &ctx)
+            .raise(&[(a, p(2)), (b, p(0))], &home, &key, &ctx)
             .unwrap();
         // Lower or equal generations change nothing.
         generations
-            .raise(&[(a, 1), (b, 0)], &home, &key, &ctx)
+            .raise(&[(a, p(1)), (b, p(0))], &home, &key, &ctx)
             .unwrap();
         let loaded = Generations::load(&home, &key, &ctx);
         assert_eq!((loaded.get(a), loaded.get(b)), (Some(2), Some(0)));
@@ -1238,8 +1582,8 @@ mod tests {
         // Another process raised one meanwhile: neither lowers the other.
         let mut stale = Generations::default();
         let mut other = Generations::load(&home, &key, &ctx);
-        other.raise(&[(b, 4)], &home, &key, &ctx).unwrap();
-        stale.raise(&[(a, 3)], &home, &key, &ctx).unwrap();
+        other.raise(&[(b, p(4))], &home, &key, &ctx).unwrap();
+        stale.raise(&[(a, p(3))], &home, &key, &ctx).unwrap();
         let loaded = Generations::load(&home, &key, &ctx);
         assert_eq!((loaded.get(a), loaded.get(b)), (Some(3), Some(4)));
         // Damaged: read as none, with a warning, and written again.
@@ -1253,17 +1597,17 @@ mod tests {
                 .unwrap()
                 .contains("cannot be read")
         );
-        damaged.raise(&[(a, 3)], &home, &key, &ctx).unwrap();
+        damaged.raise(&[(a, p(3))], &home, &key, &ctx).unwrap();
         // Written again; the warning stays for this session.
         assert!(damaged.warning.is_some());
         assert_eq!(Generations::load(&home, &key, &ctx).get(a), Some(3));
         assert_eq!(Generations::load(&home, &key, &ctx).warning, None);
         // A later format: read as none and never written.
-        let later = seal_local_data(&key, &ctx, PURPOSE_VAULT_KEYS, br#"{"v":2}"#).unwrap();
+        let later = seal_local_data(&key, &ctx, PURPOSE_VAULT_KEYS, br#"{"v":3}"#).unwrap();
         std::fs::write(home.file(VAULT_KEYS_FILE), &later).unwrap();
         let mut newer = Generations::load(&home, &key, &ctx);
         assert!(newer.warning.as_deref().unwrap().contains("Update Klav"));
-        newer.raise(&[(a, 9)], &home, &key, &ctx).unwrap();
+        newer.raise(&[(a, p(9))], &home, &key, &ctx).unwrap();
         assert_eq!(std::fs::read(home.file(VAULT_KEYS_FILE)).unwrap(), later);
     }
 }

@@ -15,10 +15,10 @@
 //! to the file happens under the home's inter-process lock, and the flush
 //! removes only what it sent.
 
-use klav_core::crypto::context::ItemContext;
-use klav_core::crypto::keys::{ItemKey, LocalKey};
+use klav_core::crypto::context::{ItemContext, ProjectContext, VaultContext};
+use klav_core::crypto::keys::{ItemKey, LocalKey, VaultKey};
 use klav_core::crypto::local::{LocalContext, open_local_outbox, seal_local_outbox};
-use klav_core::crypto::wrap::{unwrap_item_key, wrap_item_key};
+use klav_core::crypto::wrap::{unwrap_item_key, unwrap_project_key, wrap_item_key};
 use klav_core::ids::{ItemId, ProjectId, VaultId};
 use klav_core::model::item::ItemKind;
 use klav_core::model::passkey::Passkey;
@@ -35,6 +35,7 @@ use crate::home::{Home, write_private};
 use crate::passkeys::{PasskeyCreateRequest, Prepared, ReadyPasskey};
 use crate::session::{ItemLocation, Unlocked, now_ms};
 use crate::state::Cache;
+use crate::vault_key;
 
 const B64: data_encoding::Encoding = data_encoding::BASE64URL_NOPAD;
 
@@ -91,6 +92,29 @@ pub(crate) struct QueuedPasskey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<i64>,
     created_at: i64,
+    /// The keys it is sealed under. Absent in entries queued by builds
+    /// before ADR 0057 layer 11's review: the next sync records them, while
+    /// they are still this device's keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed_under: Option<SealedUnder>,
+}
+
+/// The keys a queued registration is sealed under, as this device's cache
+/// held them when it was sealed (ADR 0057 stage B): the vault key's wrap
+/// (an owner wrap at its generation, or the `0x20`) and the project key
+/// wrapped with that vault key. Both open with this account's identity
+/// alone, so once a rotation replaces either key the entry is sealed again
+/// with the current ones at the next sync ([`Unlocked::refresh_outbox`]),
+/// however long after: a passkey registered without network is never left
+/// under a key this device no longer holds. Kept only inside the outbox,
+/// which the local key seals.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedUnder {
+    vault_key: Blob,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<u32>,
+    project_key: Blob,
 }
 
 impl QueuedPasskey {
@@ -550,7 +574,156 @@ impl Unlocked {
             details: Blob::new(sealed.details),
             expires_at: item.expires_at_ms(),
             created_at: now_ms(),
+            sealed_under: self.sealed_under(loc.vault, loc.project),
         })
+    }
+
+    /// The keys of `project` in `vault` as this device's cache holds them
+    /// now ([`SealedUnder`]); `None` if either does not open here.
+    fn sealed_under(&self, vault: VaultId, project: ProjectId) -> Option<SealedUnder> {
+        let entry = self.vaults.get(&vault)?;
+        self.projects.get(&project).filter(|p| p.vault == vault)?;
+        let cached = self.cache.vaults.get(&vault)?;
+        let record = cached.vault.as_ref()?;
+        Some(SealedUnder {
+            vault_key: Blob::new(vault_key::opened_blob(record, entry.generation).to_vec()),
+            generation: entry.generation,
+            project_key: cached.projects.get(&project)?.wrapped_key.clone()?,
+        })
+    }
+
+    /// Seals again every queued registration that is not sealed under the
+    /// current keys of its vault and project (a rotation since it was
+    /// queued, ADR 0057 stage B), from the keys it recorded
+    /// ([`SealedUnder`]): the item key wrapped with the current project
+    /// key, and the passkey's key and the password record with the current
+    /// vault key. An entry without them gets them recorded, if it opens
+    /// with the current keys. Under the home's lock, and written only when
+    /// something changed: `Ok(true)`. An entry that cannot be sealed again
+    /// stays as it is, said in `notices`; the flush leaves it queued.
+    pub(crate) fn refresh_outbox(&self, notices: &mut Vec<String>) -> ClientResult<bool> {
+        if !self.home.file(PASSKEY_OUTBOX_FILE).exists() {
+            return Ok(false);
+        }
+        let _lock = self.home.lock()?;
+        // One that does not open is left where it is: the flush sets it
+        // aside and says so.
+        let Ok(mut raw) = read(&self.home, &self.local_key, &self.ctx) else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        for q in &mut raw.passkeys {
+            match self.refresh_queued(q) {
+                Ok(Some(fresh)) => {
+                    *q = fresh;
+                    changed = true;
+                }
+                Ok(None) => {}
+                Err(e) => notices.push(format!(
+                    "a passkey waiting to upload ({}) could not be sealed again with its vault's current key: {e}",
+                    q.item
+                )),
+            }
+        }
+        if changed {
+            write(&self.home, &self.local_key, &self.ctx, &raw)?;
+        }
+        Ok(changed)
+    }
+
+    /// [`Self::refresh_outbox`] for one entry: `Some` with what changed.
+    fn refresh_queued(&self, q: &QueuedPasskey) -> ClientResult<Option<QueuedPasskey>> {
+        // A vault or project that does not open here waits for a sync
+        // that opens it.
+        let (Some(vault), Some(project)) = (
+            self.vaults.get(&q.vault),
+            self.projects.get(&q.project).filter(|p| p.vault == q.vault),
+        ) else {
+            return Ok(None);
+        };
+        let now = self.sealed_under(q.vault, q.project);
+        let vctx = VaultContext {
+            account: vault.owner,
+            vault: q.vault,
+        };
+        let ctx = ItemContext {
+            account: vault.owner,
+            vault: q.vault,
+            project: q.project,
+            item: q.item,
+        };
+        // The vault key it was sealed under, from what it recorded.
+        let recorded = || -> ClientResult<VaultKey> {
+            let under = q.sealed_under.as_ref().ok_or_else(|| {
+                ClientError::Security("it was sealed with keys this device no longer holds".into())
+            })?;
+            vault_key::open_blob(
+                &self.identity,
+                &vctx,
+                under.vault_key.as_bytes(),
+                under.generation,
+            )
+        };
+        let (item_key, rewrap) = match unwrap_item_key(&project.key, &ctx, q.wrapped_key.as_bytes())
+        {
+            Ok(key) => (key, false),
+            Err(_) => {
+                let under = q.sealed_under.as_ref().ok_or_else(|| {
+                    ClientError::Security(
+                        "it was sealed with keys this device no longer holds".into(),
+                    )
+                })?;
+                let old_project = unwrap_project_key(
+                    &recorded()?,
+                    &ProjectContext {
+                        account: vault.owner,
+                        vault: q.vault,
+                        project: q.project,
+                    },
+                    under.project_key.as_bytes(),
+                )?;
+                (
+                    unwrap_item_key(&old_project, &ctx, q.wrapped_key.as_bytes())?,
+                    true,
+                )
+            }
+        };
+        let sealed = SealedItem {
+            overview: q.overview.as_bytes().to_vec(),
+            details: q.details.as_bytes().to_vec(),
+        };
+        let mut item = open_item(&item_key, &ctx, q.version(), &sealed)?;
+        if item.id() != q.item {
+            return Err(ClientError::Corrupt("passkey outbox item ID".into()));
+        }
+        let reseal = !item.vault_sealed_open_with(&vault.key, &vctx);
+        if reseal {
+            item.reseal_vault_sealed(&recorded()?, &vault.key, &vctx)?;
+        }
+        if !rewrap && !reseal {
+            // Sealed under the current keys: only what it records may
+            // be missing.
+            if now.is_none() || q.sealed_under == now {
+                return Ok(None);
+            }
+            return Ok(Some(QueuedPasskey {
+                sealed_under: now,
+                ..q.clone()
+            }));
+        }
+        let wrapped_key = if rewrap {
+            Blob::new(wrap_item_key(&project.key, &ctx, &item_key))
+        } else {
+            q.wrapped_key.clone()
+        };
+        let sealed = seal_item(&item_key, &ctx, q.version(), &item);
+        Ok(Some(QueuedPasskey {
+            wrapped_key,
+            overview: Blob::new(sealed.overview),
+            details: Blob::new(sealed.details),
+            sealed_under: now,
+            ..q.clone()
+        }))
     }
 
     /// What waits in the outbox.
@@ -627,7 +800,7 @@ impl Unlocked {
         }
         // The queue must not hide the server's versions while it is sent.
         self.outbox_paused = true;
-        let result = self.flush_entries(&raw).await;
+        let result = self.flush_entries().await;
         self.outbox_paused = false;
         let (mut report, sent_passkeys, sent_uses) = result?;
         report.set_aside = newly_aside;
@@ -647,9 +820,15 @@ impl Unlocked {
 
     async fn flush_entries(
         &mut self,
-        raw: &RawOutbox,
     ) -> ClientResult<(PasskeyOutboxFlush, Vec<(ItemId, i64)>, Vec<String>)> {
+        // The sync seals again, with the keys it brings, what a rotation
+        // left under older ones (ADR 0057 stage B): read the queue after it.
         self.sync().await?;
+        let raw = {
+            let _lock = self.home.lock()?;
+            read(&self.home, &self.local_key, &self.ctx)?
+        };
+        let raw = &raw;
         let mut report = PasskeyOutboxFlush::default();
         let mut sent_passkeys = Vec::new();
         let mut sent_uses = Vec::new();
@@ -702,6 +881,9 @@ impl Unlocked {
             .passkey()
             .cloned()
             .ok_or_else(|| ClientError::Corrupt("queued login without passkey".into()))?;
+        // Never up under a vault key this vault no longer has (ADR 0057
+        // stage B): every write refuses it (`check_vault_sealed`). The sync
+        // before this sealed it again; one it could not stays queued.
         let loc = ItemLocation {
             vault: q.vault,
             project: q.project,
@@ -770,6 +952,8 @@ impl Unlocked {
         // queued one goes in a version of its own first, so it is in the
         // history; once that version is up, the entry is done.
         let queued = passkey.credential_id().to_vec();
+        // The key `newer` is sealed with: the sync below may bring another.
+        let sealed_with = self.vault_key_copy(loc.vault)?;
         current.set_passkey(passkey)?;
         self.put_item(loc, &current, &[]).await?;
         let restored = async {
@@ -784,6 +968,17 @@ impl Unlocked {
             }
             self.drop_pending_urls(loc, &mut now)?;
             now.set_passkey(newer)?;
+            // A vault key the sync replaced (ADR 0057 stage B): `newer`
+            // moves to the new one, as the rest of `now` already did.
+            let (key, account) = self.vault_key(loc.vault)?;
+            now.reseal_vault_sealed(
+                &sealed_with,
+                key,
+                &VaultContext {
+                    account,
+                    vault: loc.vault,
+                },
+            )?;
             self.put_item(loc, &now, &[]).await
         }
         .await;

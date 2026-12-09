@@ -762,6 +762,7 @@ async fn agents_write_within_the_policy() {
         overview: klav_proto::Blob::new(upload.sealed.overview.clone()),
         details: klav_proto::Blob::new(upload.sealed.details.clone()),
         expires_at: fresh.expires_at_ms(),
+        vault_key_generation: None,
     };
     let post = |body: klav_proto::vault::CreateItem| {
         w.server
@@ -1108,6 +1109,7 @@ async fn rotating_a_project_key_rewraps_every_item_key() {
             &Meta::new("General", None).expect("meta"),
         )),
         keys,
+        vault_key_generation: None,
     };
     let post = |b: RotateProject| {
         w.server
@@ -1228,6 +1230,7 @@ async fn only_the_owner_rotates_and_unknown_projects_are_404() {
             wrapped_key: klav_proto::Blob::new(Vec::new()),
             meta: klav_proto::Blob::new(Vec::new()),
             keys: Vec::new(),
+            vault_key_generation: None,
         })
         .send()
         .await
@@ -1283,6 +1286,7 @@ impl World {
                 &Meta::new("General", None).expect("meta"),
             )),
             keys: rewrapped,
+            vault_key_generation: None,
         };
         (
             format!("{base}/rotate"),
@@ -1433,6 +1437,7 @@ async fn bump_project_version(w: &World) {
                 2,
                 &klav_core::model::Meta::new("General", None).expect("meta"),
             )),
+            vault_key_generation: None,
         })
         .send()
         .await

@@ -228,6 +228,21 @@ pub fn check_vault_key_wrap(blob: &[u8]) -> Result<(), CryptoError> {
     Ok(())
 }
 
+/// Length of [`owner_wrap_digest`].
+pub const OWNER_WRAP_DIGEST_LEN: usize = 32;
+
+/// SHA-256 of the exact bytes of a `0x09` wrap. `vault-keys.bin` pins it
+/// beside the newest generation a device trusted for a vault (spec §12.2,
+/// ADR 0057 layer 11), so another wrap at a generation already trusted
+/// (two rotations that raced, or a server that swaps the wrap without
+/// raising the generation) is refused instead of read. Local only: it
+/// never goes on the wire, and the blob's own signature still decides
+/// whether it is trusted.
+pub fn owner_wrap_digest(wrapped: &[u8]) -> [u8; OWNER_WRAP_DIGEST_LEN] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(wrapped).into()
+}
+
 /// The fields of the owner's signature: `account_id(16)`, `vault_id(16)`,
 /// `u32_be(generation)` and the exact `wrapped_key(74)`.
 fn owner_signature_fields<'a>(
@@ -383,6 +398,25 @@ mod tests {
             project: ProjectId::generate(),
             item: ItemId::generate(),
         }
+    }
+
+    /// The digest `vault-keys.bin` pins: SHA-256 of the exact bytes, so
+    /// two wraps of the same key at the same generation (fresh nonces)
+    /// still differ.
+    #[test]
+    fn the_owner_wrap_digest_is_sha256_of_the_exact_bytes() {
+        use sha2::{Digest, Sha256};
+        let (_, ctx, wrap_key) = owner();
+        let key = VaultKey::generate();
+        let a = wrap_owner_vault_key(&wrap_key, &ctx, 2, &key);
+        let b = wrap_owner_vault_key(&wrap_key, &ctx, 2, &key);
+        let digest: [u8; OWNER_WRAP_DIGEST_LEN] = Sha256::digest(&a).into();
+        assert_eq!(owner_wrap_digest(&a), digest);
+        assert_ne!(owner_wrap_digest(&a), owner_wrap_digest(&b));
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&owner_wrap_digest(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     #[test]

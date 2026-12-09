@@ -699,6 +699,25 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretText>,
     },
+    /// Where the account stands on ADR 0057's post-quantum cutover (stage
+    /// B): devices and agents still to update, vaults, projects and items
+    /// still to rotate, and whether it can start. Syncs first and changes
+    /// nothing else. Answer: `PqcStatus`. No presence.
+    PqcStatus,
+    /// Runs (or finishes) the person's post-quantum cutover (ADR 0057 §5):
+    /// refused before any prompt while a device or an active agent cannot
+    /// read version 2, then asks for presence (Touch ID, or `password`)
+    /// every time, also for one already complete (the CLI answers that
+    /// itself, without calling). Answer: `CutoverReport`.
+    PqcCutover {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
+    /// The provider-rotation inventory (ADR 0057 §5): the items written
+    /// before the cutover, grouped by what to rotate at the provider.
+    /// Titles, places and hosts; never a value. Answer:
+    /// `ProviderInventory`. No presence.
+    PqcInventory,
     /// The account's `sandbox_secret_requests` switch (ADR 0053 §9): `true`
     /// or `false`, or `null` from a server older than it.
     SandboxSecretRequests,

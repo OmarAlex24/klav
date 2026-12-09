@@ -47,6 +47,10 @@ pub(crate) enum Command {
     /// Devices of the account, and adding one with a QR code (ADR 0029).
     #[command(subcommand)]
     Device(DeviceCommand),
+    /// The post-quantum migration (ADR 0057): where the account stands,
+    /// the cutover you start, and what to rotate at your providers.
+    #[command(subcommand)]
+    Pqc(PqcCommand),
     /// Pull changes from the server.
     Sync(SyncArgs),
     /// The account on this device: its server and its emergency kit.
@@ -2337,6 +2341,34 @@ pub(crate) struct DeviceAddArgs {
     /// Show a QR/code on this device instead (mode B).
     #[arg(long, conflicts_with = "code")]
     pub(crate) show: bool,
+}
+
+/// `klav pqc …` (ADR 0057 stage B).
+#[derive(Debug, Subcommand)]
+pub(crate) enum PqcCommand {
+    /// Where the account stands: devices and agents still to update,
+    /// vaults and projects still to rotate, and whether the cutover can
+    /// start. Changes nothing.
+    Status(JsonFlag),
+    /// Start (or finish) the post-quantum cutover: new vault keys without
+    /// the classical HPKE copy, new project keys, your agents granted again
+    /// in version 2, and the account's floor raised so older Klav apps stop
+    /// opening it. Asks for Touch ID or the master password. Run it again
+    /// to finish one that was interrupted.
+    Cutover(PqcCutoverArgs),
+    /// The secrets written before the cutover, grouped by what to rotate at
+    /// each provider. Titles and sites only, never a value.
+    Inventory(JsonFlag),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PqcCutoverArgs {
+    /// Do not ask to type the confirmation (Touch ID or the master password
+    /// is still asked).
+    #[arg(long)]
+    pub(crate) yes: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
 }
 
 #[derive(Debug, Subcommand)]

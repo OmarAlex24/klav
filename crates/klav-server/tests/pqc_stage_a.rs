@@ -340,6 +340,7 @@ async fn the_owner_wrap_is_checked_kept_beside_the_0x20_and_never_goes_back() {
         meta: Blob::new(vec![7; 48]),
         shared_key: Blob::new(shared.clone()),
         shared_key_signature: Blob::new(shared_sig.to_bytes().to_vec()),
+        shared_key_generation: None,
         owner_wrap: wrap,
     };
     // A wrap signed at another generation is refused at creation too, and

@@ -25,13 +25,13 @@ use klav_core::model::{
     resolve_field, seal_item, seal_project_meta, seal_vault_meta,
 };
 use klav_core::totp::Totp;
-use klav_proto::Blob;
 use klav_proto::auth::{DeviceFormat, PublishIdentityV2, RefreshRequest, SessionTokens};
 use klav_proto::sync::{AccountFormats, Changes, SyncState};
 use klav_proto::vault::{
     CreateItem, CreateProject, CreateVault, Item as WireItem, ItemHistory, ItemVersion,
     SignVaultKey, UpdateItem,
 };
+use klav_proto::{Blob, ErrorCode};
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -44,6 +44,9 @@ use crate::state::{
 };
 use crate::sync::{self, SyncReport};
 use crate::vault_key::{self, KeyTrust};
+
+/// Where a device reports its coarse format version (ADR 0057 §5).
+const DEVICE_FORMAT_PATH: &str = "/v1/devices/current/format";
 
 /// Refresh the access token when it has less than this left (ms).
 const REFRESH_MARGIN_MS: i64 = 30_000;
@@ -100,9 +103,23 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 /// A `409` other than a stale item version: an item ID that already
-/// exists, or a `project_version` that is no longer the current one.
+/// exists, a `project_version` that is no longer the current one, or a
+/// vault key that changed (`stale_vault_key`).
 fn is_conflict(e: &ClientError) -> bool {
     matches!(e, ClientError::Api { status: 409, .. })
+}
+
+/// The server's `409 stale_vault_key` (ADR 0057 stage B): the write was
+/// sealed with a vault key the vault no longer has.
+pub(crate) fn is_stale_vault_key(e: &ClientError) -> bool {
+    matches!(
+        e,
+        ClientError::Api {
+            status: 409,
+            code: Some(ErrorCode::StaleVaultKey),
+            ..
+        }
+    )
 }
 
 pub(crate) struct VaultEntry {
@@ -110,6 +127,12 @@ pub(crate) struct VaultEntry {
     pub(crate) key: VaultKey,
     pub(crate) meta: Meta,
     pub(crate) deleted: bool,
+    /// The generation of the owner wrap the key was opened from (ADR 0057
+    /// §2); `None` for a `0x20`.
+    pub(crate) generation: Option<u32>,
+    /// Whether that owner wrap is the vault's only key (stage B): writes
+    /// sealed with it say its generation ([`Unlocked::vault_key_generation`]).
+    pub(crate) wrap_only: bool,
 }
 
 pub(crate) struct ProjectEntry {
@@ -380,6 +403,8 @@ fn open_vault(
             key,
             meta,
             deleted: vault.deleted_at.is_some(),
+            generation: trust.generation(),
+            wrap_only: trust.generation().is_some() && vault.owner_wrap.is_none(),
         },
         projects,
         items,
@@ -617,7 +642,7 @@ pub struct Unlocked {
     pub(crate) seen_proofs: Vec<(AgentId, [u8; 16], i64)>,
     /// Registrations queued without network (the iOS passkey outbox, ADR
     /// 0020 §11), merged over the cache by item until the app uploads them.
-    queued: HashMap<ItemId, (VaultId, WireItem)>,
+    pub(crate) queued: HashMap<ItemId, (VaultId, WireItem)>,
     /// While the outbox is being sent, the cache shows the server's versions only.
     pub(crate) outbox_paused: bool,
     /// How this device reaches Klav Cloud's proxy (ADR 0051).
@@ -887,6 +912,33 @@ impl Unlocked {
         path: &str,
         body: &Body<'_>,
     ) -> ClientResult<reqwest::Response> {
+        let res = match self.authed_once(method.clone(), path, body).await {
+            Err(ClientError::SessionExpired) => return Err(self.session_ended()),
+            other => other?,
+        };
+        if res.status() != StatusCode::UPGRADE_REQUIRED || path == DEVICE_FORMAT_PATH {
+            return Ok(res);
+        }
+        // The account's format version floor is above what the server holds
+        // for this device (ADR 0057 stage B): a device that logged in after
+        // the person's cutover and has not reported yet. This build reports
+        // its own version once and tries again; a floor above this build
+        // keeps refusing, as "update Klav" (`ClientError::UnsupportedVersion`).
+        let report = self
+            .authed_once(
+                Method::PUT,
+                DEVICE_FORMAT_PATH,
+                &Body::json(&DeviceFormat {
+                    format_version: crate::CLIENT_FORMAT_VERSION,
+                })?,
+            )
+            .await;
+        match report {
+            Err(ClientError::SessionExpired) => return Err(self.session_ended()),
+            Err(e) => return Err(e),
+            Ok(r) if !r.status().is_success() => return Err(api::error(r).await),
+            Ok(_) => {}
+        }
         match self.authed_once(method, path, body).await {
             Err(ClientError::SessionExpired) => Err(self.session_ended()),
             other => other,
@@ -1138,6 +1190,16 @@ impl Unlocked {
         self.cache = cache;
         self.trust_wrapped_generations(&mut notices);
         self.rebuild();
+        // Passkeys queued without network, sealed with keys a rotation
+        // just replaced, are sealed again with the new ones (ADR 0057
+        // stage B); the queue then reads over the cache again.
+        match self.refresh_outbox(&mut notices) {
+            Ok(true) => self.rebuild(),
+            Ok(false) => {}
+            Err(e) => notices.push(format!(
+                "the passkeys waiting to upload could not be sealed again with the vault's current keys ({e}); the next sync tries again"
+            )),
+        }
         // What protected environments protect, from the person's versions
         // (ADR 0032 §3.1). Never fails the sync: what it cannot learn
         // leaves the vault asking for presence every time.
@@ -1189,13 +1251,20 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Forgets every cached vault and the rollback marks (T7), keeping the
-    /// revoked agents and which vault keys were signed, then syncs from
+    /// Forgets every cached vault and the rollback marks (T7), and the
+    /// owner wraps pinned per generation in `vault-keys.bin` (never the
+    /// generations), keeping the revoked agents and which vault keys were
+    /// signed, then syncs from
     /// scratch. The way out for a device whose marks a hostile server
     /// poisoned (every sync refused as a rollback), or that keeps copies of
     /// vaults the server no longer lists. Until the next sync this device
     /// detects no rollback older than now: the caller warns the person.
     pub async fn reset_cache(&mut self) -> ClientResult<SyncReport> {
+        // The wraps pinned per generation go too (the generations stay): a
+        // server restored from a backup may hold another wrap, signed by the
+        // account, at a generation this device trusted (ADR 0057 layer 11).
+        self.vault_key_generations
+            .forget_digests(&self.home, &self.local_key, &self.ctx)?;
         let reset = self.cache.reset();
         reset.save(&self.home, &self.local_key, &self.ctx)?;
         self.cache = reset;
@@ -1397,7 +1466,7 @@ impl Unlocked {
             && let Err(e) = self
                 .send_empty(
                     Method::PUT,
-                    "/v1/devices/current/format",
+                    DEVICE_FORMAT_PATH,
                     &DeviceFormat {
                         format_version: crate::CLIENT_FORMAT_VERSION,
                     },
@@ -1565,6 +1634,14 @@ impl Unlocked {
     ) -> ClientResult<()> {
         let res = self.authed(method, path, &Body::json(body)?).await?;
         api::empty(res).await
+    }
+
+    /// Whether the account finished ADR 0057's cutover (stage B): its
+    /// format version floor, as the last sync said, is 2.
+    pub(crate) fn cut_over(&self) -> bool {
+        self.formats
+            .as_ref()
+            .is_some_and(|f| f.format_version_floor >= klav_proto::auth::DEVICE_FORMAT_V2)
     }
 
     /// Where the account stands on ADR 0057's formats, as the last sync
@@ -1845,34 +1922,54 @@ impl Unlocked {
             account: self.account.account_id,
             vault: id,
         };
-        let shared = share_vault_key(self.identity.public(), &ctx, &key)?;
-        let signature = sign_vault_key(&self.identity, &ctx, &shared)?;
-        // Stage A (ADR 0057 §5): the `0x20` for devices that do not read
-        // `0x09` yet, and the owner wrap of the same key beside it, to a
-        // server that takes one. With any other, the sync below writes it.
-        let owner_wrap = match self.formats {
-            Some(_) => Some(vault_key::owner_wrap(&self.identity, &ctx, &key)?),
-            None => None,
+        // After the person's cutover (ADR 0057 stage B, the account's floor
+        // is 2): the owner wrap alone, at generation 1, and no `0x20`.
+        // Before it, stage A's dual write (ADR 0057 §5): the `0x20` for
+        // devices that do not read `0x09` yet, and the owner wrap of the
+        // same key beside it, to a server that takes one. With any other,
+        // the sync below writes it.
+        let (shared, body) = if self.cut_over() {
+            let wrap = vault_key::owner_wrap(&self.identity, &ctx, &key)?;
+            let body = CreateVault {
+                id,
+                meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
+                shared_key: wrap.wrapped_key.clone(),
+                shared_key_signature: wrap.signature,
+                shared_key_generation: Some(wrap.generation),
+                owner_wrap: None,
+            };
+            (wrap.wrapped_key.into_bytes(), body)
+        } else {
+            let shared = share_vault_key(self.identity.public(), &ctx, &key)?;
+            let signature = sign_vault_key(&self.identity, &ctx, &shared)?;
+            let owner_wrap = match self.formats {
+                Some(_) => Some(vault_key::owner_wrap(&self.identity, &ctx, &key)?),
+                None => None,
+            };
+            let body = CreateVault {
+                id,
+                meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
+                shared_key: Blob::new(shared.clone()),
+                shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
+                shared_key_generation: None,
+                owner_wrap,
+            };
+            (shared, body)
         };
-        let created: klav_proto::vault::Vault = self
-            .send_json(
-                Method::POST,
-                "/v1/vaults",
-                &CreateVault {
-                    id,
-                    meta: Blob::new(seal_vault_meta(&key, &ctx, 1, &meta)),
-                    shared_key: Blob::new(shared.clone()),
-                    shared_key_signature: Blob::new(signature.to_bytes().to_vec()),
-                    owner_wrap: owner_wrap.clone(),
-                },
-            )
-            .await?;
-        if created.shared_key.as_bytes() != shared.as_slice() || created.owner_wrap != owner_wrap {
+        let created: klav_proto::vault::Vault =
+            self.send_json(Method::POST, "/v1/vaults", &body).await?;
+        if created.shared_key.as_bytes() != shared.as_slice()
+            || created.owner_wrap != body.owner_wrap
+            || created.shared_key_generation != body.shared_key_generation
+        {
             return Err(ClientError::Security(format!(
                 "vault {id}: the server answered with another key than the one created"
             )));
         }
-        let body = project_body(&key, self.account.account_id, id, crate::DEFAULT_PROJECT)?;
+        let mut body = project_body(&key, self.account.account_id, id, crate::DEFAULT_PROJECT)?;
+        // Its key is the owner wrap alone after the cutover: say its
+        // generation, as every write sealed with it does.
+        body.vault_key_generation = self.cut_over().then_some(vault_key::STAGE_A_GENERATION);
         self.post_project(id, body).await?;
         self.sync().await?;
         // The vault now listed must carry the very blob sealed here (so it
@@ -1898,6 +1995,27 @@ impl Unlocked {
         Ok(())
     }
 
+    /// Creates project `id` named `name` in `vault`, its new key wrapped
+    /// with the vault key this device holds. If that key changed since the
+    /// last sync (`409 stale_vault_key`, ADR 0057 stage B), syncs and wraps
+    /// it with the new one, once: a project is never stored under a key
+    /// the vault no longer has.
+    async fn add_project(&mut self, vault: VaultId, id: ProjectId, name: &str) -> ClientResult<()> {
+        let mut retried = false;
+        loop {
+            let (key, owner) = self.vault_key(vault)?;
+            let mut body = project_body_with_id(key, owner, vault, id, name)?;
+            body.vault_key_generation = self.vault_key_generation(vault);
+            match self.post_project(vault, body).await {
+                Err(e) if !retried && is_stale_vault_key(&e) => {
+                    retried = true;
+                    self.sync().await?;
+                }
+                other => return other,
+            }
+        }
+    }
+
     /// Creates a project in `vault`.
     pub async fn create_project(&mut self, vault: VaultId, name: &str) -> ClientResult<ProjectId> {
         if self.find_project(vault, name).is_ok() {
@@ -1905,15 +2023,127 @@ impl Unlocked {
                 "a project named {name:?} already exists"
             )));
         }
+        let id = ProjectId::generate();
+        self.add_project(vault, id, name).await?;
+        self.sync().await?;
+        Ok(id)
+    }
+
+    /// What a write sealed with `vault`'s key says it was sealed with
+    /// (`vault_key_generation`, ADR 0057 stage B): the generation of its
+    /// owner wrap once that wrap is the vault's only key, which only a
+    /// server that checks the field lists. `None` while the vault holds
+    /// its `0x20`, whose key never rotated, and for older servers, which
+    /// would refuse the field.
+    pub(crate) fn vault_key_generation(&self, vault: VaultId) -> Option<u32> {
+        self.vaults
+            .get(&vault)
+            .filter(|v| v.wrap_only)
+            .and_then(|v| v.generation)
+    }
+
+    /// The key of `vault` as this device's cache holds it now, opened
+    /// again: kept by a write across the sync that may replace it, to seal
+    /// again with the new key what it sealed with this one.
+    pub(crate) fn vault_key_copy(&self, vault: VaultId) -> ClientResult<VaultKey> {
         let entry = self
             .vaults
             .get(&vault)
             .ok_or_else(|| ClientError::NotFound(format!("vault {vault}")))?;
-        let body = project_body(&entry.key, entry.owner, vault, name)?;
-        let id = body.id;
-        self.post_project(vault, body).await?;
+        let record = self
+            .cache
+            .vaults
+            .get(&vault)
+            .and_then(|c| c.vault.as_ref())
+            .ok_or_else(|| ClientError::NotFound(format!("vault {vault}")))?;
+        vault_key::open_blob(
+            &self.identity,
+            &VaultContext {
+                account: entry.owner,
+                vault,
+            },
+            vault_key::opened_blob(record, entry.generation),
+            entry.generation,
+        )
+    }
+
+    /// After a `409` on a write of `item` into `project` of `vault`: syncs
+    /// and says whether a key the write used moved (the project's, by its
+    /// version, or the vault's, by its generation), so it is worth sealing
+    /// again. What `item` keeps sealed with the vault key (`0x15`, `0x16`)
+    /// is sealed again with the new one first (ADR 0057 stage B): retrying
+    /// with the new key's generation must never upload it under the old.
+    async fn keys_moved(
+        &mut self,
+        vault: VaultId,
+        project: ProjectId,
+        sent_project: u64,
+        item: &mut Item,
+    ) -> ClientResult<bool> {
+        let sent_key = self.vaults.get(&vault).map(|v| (v.generation, v.wrap_only));
+        let old = if item.passkey().is_some() || item.password_record().is_some() {
+            Some(self.vault_key_copy(vault)?)
+        } else {
+            None
+        };
         self.sync().await?;
-        Ok(id)
+        let now_key = self.vaults.get(&vault).map(|v| (v.generation, v.wrap_only));
+        let project_moved = self
+            .projects
+            .get(&project)
+            .is_some_and(|p| p.version != sent_project);
+        if now_key == sent_key {
+            return Ok(project_moved);
+        }
+        if let (Some(old), Some((new, owner))) =
+            (old, self.vaults.get(&vault).map(|v| (&v.key, v.owner)))
+        {
+            let ctx = VaultContext {
+                account: owner,
+                vault,
+            };
+            item.reseal_vault_sealed(&old, new, &ctx)?;
+        }
+        Ok(true)
+    }
+
+    /// Refuses to send `item` into `vault` when what it keeps sealed with
+    /// the vault's key (the passkey's private key, `0x15`, and the password
+    /// record, `0x16`) does not open with that key as this device holds it
+    /// now (ADR 0057 stage B): sealed with a key the vault no longer has,
+    /// no device could open it again. Run before every send of an item, so
+    /// no caller that kept an item across a sync uploads what it sealed
+    /// before. `stored` is the version the write replaces: a blob it
+    /// already holds byte for byte goes back as it was (a password record
+    /// this device cannot read is kept, not dropped, as
+    /// [`Self::with_password_record`] promises); nothing new goes up.
+    fn check_vault_sealed(
+        &self,
+        vault: VaultId,
+        item: &Item,
+        stored: Option<ItemLocation>,
+    ) -> ClientResult<()> {
+        let (key, account) = self.vault_key(vault)?;
+        let ctx = VaultContext { account, vault };
+        if item.vault_sealed_open_with(key, &ctx) {
+            return Ok(());
+        }
+        let stored = stored.and_then(|loc| self.open_item_for_edit(loc).ok());
+        let passkey = item.passkey().is_none_or(|p| {
+            p.open_key(key, &ctx, item.id()).is_ok()
+                || stored.as_ref().and_then(Item::passkey) == Some(p)
+        });
+        let record = item.password_record().is_none_or(|blob| {
+            PasswordRecord::open(key, &ctx, item.id(), blob).is_ok()
+                || stored.as_ref().and_then(Item::password_record) == Some(blob)
+        });
+        if passkey && record {
+            return Ok(());
+        }
+        Err(ClientError::Security(format!(
+            "item {}: its passkey or password history is sealed with a vault key the vault no longer has; nothing was written (sync and try again)",
+            item.id()
+        )))
     }
 
     /// Replaces the normalized Git repositories linked to `project` (ADR 0032 §2).
@@ -1934,7 +2164,12 @@ impl Unlocked {
                 .write_project_repos(vault, project, repos.clone())
                 .await
             {
-                Err(ClientError::Conflict(_)) if attempt == 0 => {
+                // A version that moved, or a vault key that did (ADR 0057
+                // stage B): the next try writes the wrap the sync brings.
+                Err(e)
+                    if attempt == 0
+                        && (matches!(e, ClientError::Conflict(_)) || is_stale_vault_key(&e)) =>
+                {
                     self.sync().await?;
                     attempt += 1;
                 }
@@ -2000,6 +2235,7 @@ impl Unlocked {
             version: new_version,
             wrapped_key,
             meta: sealed_meta,
+            vault_key_generation: self.vault_key_generation(vault),
         };
         let _: klav_proto::vault::Project = self
             .send_json(
@@ -2426,6 +2662,35 @@ impl Unlocked {
             .and_then(|v| v.items.get(&item))
     }
 
+    /// What the provider-rotation inventory needs of every item this
+    /// device opens, Klav's own aside ([`crate::cutover`]).
+    pub(crate) fn list_all_items(&self) -> Vec<crate::cutover::InventorySummary> {
+        self.items
+            .iter()
+            .filter(|(_, e)| !e.is_system())
+            .map(|(id, e)| {
+                let mut hosts: Vec<String> = e
+                    .overview
+                    .urls
+                    .iter()
+                    .filter_map(|u| klav_core::site::item_host(u))
+                    .collect();
+                hosts.sort();
+                hosts.dedup();
+                crate::cutover::InventorySummary {
+                    id: *id,
+                    vault: e.vault,
+                    project: e.project,
+                    title: e.overview.title.clone(),
+                    kind: e.overview.kind,
+                    hosts,
+                    passkey: e.overview.passkey.is_some(),
+                    trashed: e.trashed,
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn item_parts(
         &self,
         loc: ItemLocation,
@@ -2549,8 +2814,12 @@ impl Unlocked {
     }
 
     /// Encrypts and uploads a new item without syncing. If the project key
-    /// rotated since the last sync (`409` on `project_version`), syncs and
-    /// wraps the item key again with the new one, once.
+    /// rotated since the last sync (`409` on `project_version`), or the
+    /// vault key did (`409 stale_vault_key`, ADR 0057 stage B), syncs and
+    /// seals it again with the new keys, once: the item key wrapped with
+    /// the new project key, and its passkey (`0x15`) and password record
+    /// (`0x16`) sealed with the new vault key. Nothing goes up sealed with
+    /// a vault key the vault no longer has ([`Self::check_vault_sealed`]).
     pub(crate) async fn post_item(
         &mut self,
         vault: VaultId,
@@ -2560,8 +2829,10 @@ impl Unlocked {
         self.writable(vault)?;
         self.check_temporary_item_support(item).await?;
         let key = ItemKey::generate();
+        let mut item = std::borrow::Cow::Borrowed(item);
         let mut retried = false;
         loop {
+            self.check_vault_sealed(vault, &item, None)?;
             let v = self
                 .vaults
                 .get(&vault)
@@ -2577,7 +2848,7 @@ impl Unlocked {
                 project,
                 item: item.id(),
             };
-            let sealed = seal_item(&key, &ctx, 1, item);
+            let sealed = seal_item(&key, &ctx, 1, &item);
             let project_version = p.version;
             let body = CreateItem {
                 id: item.id(),
@@ -2588,6 +2859,7 @@ impl Unlocked {
                 overview: Blob::new(sealed.overview),
                 details: Blob::new(sealed.details),
                 expires_at: item.expires_at_ms(),
+                vault_key_generation: self.vault_key_generation(vault),
             };
             let res: ClientResult<WireItem> = self
                 .send_json(Method::POST, &format!("/v1/vaults/{vault}/items"), &body)
@@ -2602,23 +2874,16 @@ impl Unlocked {
                 }
                 Err(e) if !retried && is_conflict(&e) => {
                     retried = true;
-                    if !self.project_rotated(project, project_version).await? {
+                    if !self
+                        .keys_moved(vault, project, project_version, item.to_mut())
+                        .await?
+                    {
                         return Err(e);
                     }
                 }
                 Err(e) => return Err(e),
             }
         }
-    }
-
-    /// After a `409`: syncs and says whether `project` moved past `sent`,
-    /// so the write is worth wrapping again.
-    async fn project_rotated(&mut self, project: ProjectId, sent: u64) -> ClientResult<bool> {
-        self.sync().await?;
-        Ok(self
-            .projects
-            .get(&project)
-            .is_some_and(|p| p.version != sent))
     }
 
     /// Uploads `item` as the next version of the item at `loc`.
@@ -2630,8 +2895,9 @@ impl Unlocked {
 
     /// Uploads the next version without syncing afterwards. `extra` are
     /// more values for the password record (an import's older passwords).
-    /// Like [`Self::post_item`], a rotation in between is retried once with
-    /// the item key wrapped with the new project key.
+    /// Like [`Self::post_item`], a rotation in between (of the project key
+    /// or of the vault key) is retried once, sealed again with the new
+    /// keys.
     pub(crate) async fn put_item(
         &mut self,
         loc: ItemLocation,
@@ -2659,10 +2925,11 @@ impl Unlocked {
         if self.item_parts(loc)?.2.trashed_at.is_some() {
             return Err(ClientError::Invalid("the item is in the trash".into()));
         }
-        let item = &self.with_password_record(loc, item, extra, edit).await?;
-        self.check_temporary_item_support(item).await?;
+        let mut item = self.with_password_record(loc, item, extra, edit).await?;
+        self.check_temporary_item_support(&item).await?;
         let mut retried = false;
         loop {
+            self.check_vault_sealed(loc.vault, &item, Some(loc))?;
             let (ctx, key, wire) = self.item_parts(loc)?;
             let version = wire.version.checked_add(1).ok_or_else(|| {
                 ClientError::Corrupt(format!("item {}: version overflow", loc.item))
@@ -2673,7 +2940,7 @@ impl Unlocked {
                 .get(&loc.project)
                 .ok_or_else(|| ClientError::NotFound(format!("project {}", loc.project)))?
                 .version;
-            let sealed = seal_item(&key, &ctx, version, item);
+            let sealed = seal_item(&key, &ctx, version, &item);
             let body = UpdateItem {
                 version,
                 wrapped_key: wrapped,
@@ -2682,6 +2949,7 @@ impl Unlocked {
                 details: Blob::new(sealed.details),
                 expires_at: item.expires_at_ms(),
                 attachment_keys: None,
+                vault_key_generation: self.vault_key_generation(loc.vault),
             };
             let res: ClientResult<WireItem> = self
                 .send_json(
@@ -2698,7 +2966,10 @@ impl Unlocked {
                 }
                 Err(e) if !retried && is_conflict(&e) => {
                     retried = true;
-                    if !self.project_rotated(loc.project, project_version).await? {
+                    if !self
+                        .keys_moved(loc.vault, loc.project, project_version, &mut item)
+                        .await?
+                    {
                         return Err(e);
                     }
                     // Someone else wrote the item meanwhile: that is a
@@ -3035,20 +3306,13 @@ impl Unlocked {
         if self.projects.contains_key(&id) {
             return Ok(id);
         }
-        let entry = self
-            .vaults
-            .get(&vault)
-            .ok_or_else(|| ClientError::NotFound(format!("vault {vault}")))?;
-        let body = project_body_with_id(
-            &entry.key,
-            entry.owner,
-            vault,
-            id,
-            klav_core::model::history::SYSTEM_PROJECT_NAME,
-        )?;
-        match self.post_project(vault, body).await {
+        match self
+            .add_project(vault, id, klav_core::model::history::SYSTEM_PROJECT_NAME)
+            .await
+        {
             // Another device created it first.
-            Ok(()) | Err(ClientError::Api { status: 409, .. }) => {}
+            Ok(()) => {}
+            Err(e) if is_conflict(&e) && !is_stale_vault_key(&e) => {}
             Err(e) => return Err(e),
         }
         self.sync().await?;
@@ -3267,6 +3531,7 @@ fn project_body_with_id(
         id,
         wrapped_key: Blob::new(wrap_project_key(vault_key, &ctx, &key)),
         meta: Blob::new(seal_project_meta(&key, &ctx, 1, &meta)),
+        vault_key_generation: None,
     })
 }
 
@@ -3622,6 +3887,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned_on_disk(&unlocked), Some(3));
+        // Another wrap at generation 3, validly signed: a server that
+        // swaps the wrap without raising the generation, or a rotation that
+        // lost the server's compare-and-swap (ADR 0057 layer 11). Its
+        // digest is not the pinned one: a rollback, never trusted.
+        refused(
+            sync_once(&mut unlocked, vault_id, 2, wrap_at(3, 3)).await,
+            "is not the one this device already trusted",
+        );
+        assert_eq!(unlocked.cache.vaults[&vault_id].revision, 2);
 
         // Unlocking again: the cache and the file are read from disk.
         let relock = |unlocked: &mut Unlocked| {
@@ -3658,7 +3932,18 @@ mod tests {
         // this long-lived session refuses 4 without restarting.
         let mut other = vault_key::Generations::load(&home, &unlocked.local_key, &ctx);
         other
-            .raise(&[(vault_id, 5)], &home, &unlocked.local_key, &ctx)
+            .raise(
+                &[(
+                    vault_id,
+                    vault_key::Pin {
+                        generation: 5,
+                        digest: None,
+                    },
+                )],
+                &home,
+                &unlocked.local_key,
+                &ctx,
+            )
             .unwrap();
         refused(
             sync_once(&mut unlocked, vault_id, 2, wrap_at(3, 4)).await,

@@ -35,8 +35,8 @@ use klav_client::Home;
 use crate::cli::{Cli, Command};
 use crate::commands::{
     account, agent, bridge, client, deletion, device, env, extension, generate, generated, health,
-    import, inject, item, log, presence as presence_command, proxy, release, run as run_command,
-    sandbox, secret_request, skill as skill_command, task, vault,
+    import, inject, item, log, pqc, presence as presence_command, proxy, release,
+    run as run_command, sandbox, secret_request, skill as skill_command, task, vault,
 };
 use crate::context::Ctx;
 use crate::error::CliResult;
@@ -60,6 +60,7 @@ async fn run(cli: Cli) -> CliResult<()> {
         Command::Logout(args) => deletion::logout_cmd(&mut ctx, args).await,
         Command::Status(args) => account::status_cmd(&mut ctx, args).await,
         Command::Device(cmd) => device::device_cmd(&mut ctx, cmd).await,
+        Command::Pqc(cmd) => pqc::pqc_cmd(&mut ctx, cmd).await,
         Command::Sync(args) => account::sync_cmd(&mut ctx, &args).await,
         Command::Account(cmd) => account::account_cmd(&mut ctx, cmd).await,
         Command::Vault(cmd) => vault::vault_cmd(&mut ctx, cmd).await,

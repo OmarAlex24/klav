@@ -56,9 +56,11 @@ SQL, rutas de archivos, trazas):
 | 404 | `not_found` | No existe **o no eres miembro** (no se distingue a propósito) |
 | 404 | `sandbox_not_found` | Las rutas de §8.8 no conocen ese sandbox: este proxy nunca registró su `sandbox.issued`. Solo este código le dice al proxy que puede olvidar el fin pendiente de un sandbox; el `not_found` genérico de una ruta que el servidor no tiene no dice nada de él. Los servidores anteriores responden `not_found` |
 | 409 | `conflict` | Versión vieja, ID repetido, estado incompatible (p. ej. editar algo en la papelera) |
+| 409 | `stale_vault_key` | La escritura trae algo sellado con una llave de bóveda que la bóveda ya no tiene: su `vault_key_generation` no es la de la bóveda, o falta y la llave de la bóveda ya es una envoltura del dueño sola (§4.1, ADR 0057 etapa B). Hay que sincronizar, sellarlo otra vez con la llave nueva y repetir. Un cliente anterior, que no conoce el código, ve un `409` |
 | 409 | `too_many_sandboxes` | El emisor ya tiene tantos sandboxes vivos como le permite el grant del proxy (§8.8) |
 | 409 | `sandbox_claimed` | El sandbox ya se reclamó (§8.8) |
 | 413 | `payload_too_large` | Cuerpo mayor que el límite |
+| 426 | `update_required` | La cuenta terminó su corte post-cuántico (ADR [0057](decisiones/0057-post-quantum-cryptography.md) etapa B) y el dispositivo que llama reportó una versión de formato menor que el piso de la cuenta (§3, §5.5): todas las rutas menos `PUT /v1/devices/current/format` y `POST /v1/auth/logout` lo rechazan. El mensaje dice «Update Klav on this device»; un cliente anterior, que no conoce el código, muestra el estado: `Upgrade Required` |
 | 429 | `too_many_requests` | *Rate limit*; trae `Retry-After` en segundos |
 | 500 | `internal` | Error interno (el detalle queda solo en el log) |
 | 503 | `unavailable` | Saturación temporal (p. ej. demasiados logins a medio hacer) |
@@ -408,6 +410,13 @@ Dispositivos:
   versión anterior de Klav reinstalada reporta menos). Los dispositivos
   revocados no cuentan. `oldest_format_version` es la más baja entre los
   activos, y `/v1/sync` la resume (§5.2).
+  **Después del corte** (capa 11, §5.5): una versión menor que el piso de la
+  cuenta se guarda igual (la cuenta ve que ese dispositivo está atrasado) y la
+  respuesta es `426 update_required`; desde entonces el servidor rechaza a ese
+  dispositivo en todas las rutas menos esta y `POST /v1/auth/logout`, hasta
+  que reporte el piso otra vez. Un dispositivo que inicia sesión después del
+  corte empieza en `1`: un cliente de esta capa, ante el primer `426`, reporta
+  su versión una vez y repite la petición; uno anterior se queda en el `426`.
 - `DELETE /v1/devices/{device_id}` → `204`. Revoca el dispositivo y todas sus
   sesiones. Sus flujos SSE se cierran en menos de 30 s. También borra su token
   de *push*.
@@ -469,7 +478,7 @@ mismo límite por IP de autenticación que `POST /v1/agents/register` (`429`).
 | `POST /v1/links` | E, con sesión (modo B) | `{ "link_id" }` | `201 LinkState` · `409` si el hueco ya existe o la cuenta ya tiene 3 abiertos |
 | `POST /v1/links/{id}/offer` | N, sin sesión (modo B) | `{ "pk_n", "claim_hash", "device_name", "device_kind" }` | `201` · `409` si ya había oferta · `404` si no existe, venció o no es modo B |
 | `GET /v1/links/{id}` | E, con sesión | — | `200 LinkState` · `404` si no existe, venció, se gastó o es de otra cuenta |
-| `PUT /v1/links/{id}/payload` | E, con sesión | `{ "blob", "signature", "pk_n", "issued_at_ms", "approved_by_device_id", "server" }` | `201` · `400` firma o formato inválidos · `409` si ya había paquete (o aún no hay oferta en modo B) · `404` si no existe, venció o es de otra cuenta |
+| `PUT /v1/links/{id}/payload` | E, con sesión | `{ "blob", "signature", "pk_n", "issued_at_ms", "approved_by_device_id", "server" }` | `201` · `400` firma o formato inválidos, o un paquete v1 con el piso de la cuenta en `2` (§5.5) · `409` si ya había paquete (o aún no hay oferta en modo B) · `404` si no existe, venció o es de otra cuenta |
 | `POST /v1/links/claim` | N, sin sesión | `{ "link_id", "fetch_key", "wait_secs"?, "pk_n"? }` | `200 { "blob" }` una sola vez · `204` si la espera termina sin paquete · `404` si la llave es incorrecta, el hueco no existe, venció o ya se recogió · `400` si `pk_n` no son 1216 bytes o el hueco es de modo B · `409` si el hueco ya tiene otra `pk_n` |
 
 En la oferta, `pk_n` son 32 bytes (X25519, ante un código `KD1-`) o 1216
@@ -562,13 +571,14 @@ proyecto.
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /v1/vaults` | — | `{ "vaults": [Vault] }` (sin las borradas; esas aparecen en `/v1/sync`) |
-| `POST /v1/vaults` | `{ "id", "meta", "shared_key", "shared_key_signature", "owner_wrap"? }` | `201 Vault`; `400` sin firma, si no verifica o si `owner_wrap` no es válida |
+| `POST /v1/vaults` | `{ "id", "meta", "shared_key", "shared_key_signature", "shared_key_generation"?, "owner_wrap"? }` | `201 Vault`; `400` sin firma, si no verifica, si `owner_wrap` no es válida, o si la forma de la llave no es la del piso de la cuenta (abajo) |
 | `GET /v1/vaults/{id}` | — | `Vault` |
-| `PUT /v1/vaults/{id}` | `{ "version", "meta" }` | `Vault` (solo el dueño) |
+| `PUT /v1/vaults/{id}` | `{ "version", "meta", "vault_key_generation"? }` | `Vault` (solo el dueño); `409 stale_vault_key` (abajo) |
 | `DELETE /v1/vaults/{id}` | — | `204` (solo el dueño; se puede restaurar durante `trash_days`) |
 | `POST /v1/vaults/{id}/restore` | — | `Vault` (solo el dueño); `404` si ya se purgó |
 | `PUT /v1/vaults/{id}/signature` | `{ "shared_key_signature" }` | `Vault` (solo el dueño): firma una bóveda anterior a la firma; `409` si ya tiene otra |
-| `PUT /v1/vaults/{id}/owner-wrap` | `OwnerWrap` | `Vault` (solo el dueño): guarda la envoltura del dueño junto al `0x20` (etapa A); `400` si no es válida, `409` si ya tiene otra |
+| `PUT /v1/vaults/{id}/owner-wrap` | `OwnerWrap` | `Vault` (solo el dueño): guarda la envoltura del dueño junto al `0x20` (etapa A); `400` si no es válida, `409` si ya tiene otra o si la llave ya es una envoltura sola (etapa B) |
+| `POST /v1/vaults/{id}/rotate-key` | `RotateVaultKey` | `Vault` (solo el dueño, también una bóveda borrada que espera su purga): rota la llave a una envoltura del dueño sola, con comparación atómica (etapa B, abajo) |
 | `GET /v1/vaults/{id}/members` | — | `{ "members": [Member] }` |
 
 `Vault` = `{ id, owner_account_id, role, revision, version, meta, shared_key,
@@ -580,9 +590,9 @@ vault_id)`.
 `shared_key_generation` (ADR [0057](decisiones/0057-post-quantum-cryptography.md)
 §2) es la generación de un `shared_key` que sea la envoltura simétrica del
 dueño (`kind = 0x09`, §5.3 de la especificación), la que atan su AAD y su
-firma: la forma de la etapa B, cuando el `0x20` desaparece (capa 11). Ningún
-servidor lo manda todavía. Los clientes ya lo leen: no usan un `0x09` sin él,
-y rechazan un `0x20` que lo traiga.
+firma: la forma de la etapa B, cuando el `0x20` desaparece (capa 11, abajo).
+Solo viene con un `0x09`. Los clientes no usan un `0x09` sin él, y rechazan
+un `0x20` que lo traiga.
 
 **Etapa A: la envoltura del dueño junto al `0x20`** (ADR 0057 §5, capa 06).
 `owner_wrap` = `OwnerWrap` = `{ "wrapped_key", "generation", "signature" }`:
@@ -628,6 +638,96 @@ dispositivos que todavía no leen `0x09`; uno anterior ignora el campo.
   no darles a los dispositivos anteriores, con la firma de la cuenta, una llave
   que pudo elegir el servidor (T335).
 
+**Etapa B: la rotación a la envoltura sola** (ADR 0057 §5, capa 11).
+`POST /v1/vaults/{id}/rotate-key` con `RotateVaultKey` = `{
+"expected_generation"?, "expected_revision", "shared_key", "generation",
+"signature", "version", "meta", "projects": [ { "project_id", "version",
+"wrapped_key" } ], "items"?: [ { "item_id", "version", "overview", "details" }
+] }` cambia la llave de la bóveda por una nueva cuya única copia es la
+envoltura del dueño, y guarda en la **misma transacción** todo lo que la
+llave vieja sellaba directamente:
+
+- `shared_key` es el `0x09` de la llave nueva (74 bytes), `generation` su
+  generación y `signature` la firma `klav/v2/sig/vault-key` de la cuenta en
+  esa generación (64 bytes): `400` si no tiene esa forma, no verifica o
+  `generation` no es exactamente `expected_generation + 1` (`1` sin ella).
+- **Comparación atómica (CAS):** `expected_generation` debe ser la generación
+  que tiene el servidor (la del `0x09` si el `shared_key` ya es uno, si no la
+  de `owner_wrap`, y ninguna para un `0x20` solo), y `expected_revision` la
+  revisión de la bóveda que el cliente sincronizó. Lo comprueba bajo el
+  candado de la bóveda; si no coinciden, `409`. De dos dispositivos que rotan a
+  la vez, uno recibe `200` y el otro `409`, sincroniza y ve la bóveda ya rotada.
+- `meta` (`0x12`) es el nombre sellado con la llave nueva para `version`, la
+  versión actual más uno (`409` con `current_version` si no).
+- `projects` es **cada proyecto vivo** de la bóveda, en su versión actual, con
+  la misma llave de proyecto envuelta con la llave nueva (`0x02`): uno que
+  falte, sobre o tenga otra versión es `409`, para que ningún proyecto quede
+  bajo la llave vieja. La versión del proyecto no cambia (la llave tampoco).
+- `items` son los elementos cuyo `details` guardan una llave de passkey
+  (`0x15`) o un historial de contraseñas (`0x16`), sellados otra vez por el
+  cliente con la llave nueva, como su siguiente versión y con la misma llave
+  de elemento (el `wrapped_key` no cambia; la versión anterior pasa al
+  historial, como en cualquier escritura). El servidor no ve dentro de
+  `details`: la revisión esperada le garantiza que el cliente los preparó con
+  todo lo que hay en la bóveda.
+- Antes de nada, todos los dispositivos activos de la cuenta deben reportar
+  la versión de formato `2` (`409` si no).
+- El `0x20` y la envoltura de la etapa A se **borran** de la base de datos
+  (`owner_wrap` vuelve a `NULL`); la respuesta y `/v1/sync` traen el `0x09`
+  como `shared_key`, con `shared_key_generation` y `shared_key_signature`, y
+  sin `owner_wrap`. Se registra `vault.key_rotated` (§9) en la misma
+  transacción. Lo que sella otra vez de lo que la cuenta ya guarda no cuenta
+  para la cuota de datos de la bóveda: una cuenta en su cuota también tiene
+  que poder dejar atrás la llave clásica (las versiones anteriores de los
+  elementos sellados otra vez pasan al historial y siguen contando). Solo
+  cuenta lo que un elemento crece más allá de 256 bytes sobre su versión
+  actual (`overview` más `details`): sellar otra vez un `0x15` o un `0x16`
+  no cambia su tamaño, así que una rotación que trae elementos más grandes
+  con una cuenta sin espacio es `403 quota_exceeded`.
+
+`/signature` ya no aplica a una bóveda rotada (`400`: no hay `0x20` que
+firmar) y `/owner-wrap` es `409`, también cuando la rotación entra mientras
+se guardaba la envoltura: el servidor lo comprueba otra vez bajo el candado
+de la bóveda, el mismo que toma `rotate-key`, así que una envoltura de la
+llave vieja nunca queda junto a la nueva.
+
+**La generación de la llave en cada escritura** (etapa B, `409
+stale_vault_key`). Un dispositivo que no sincronizó una rotación todavía
+sella con la llave vieja; el servidor no ve dentro y, si lo guardara, nadie
+lo podría abrir otra vez (un proyecto o una passkey perdidos para siempre).
+Por eso cada escritura que lleva algo sellado con la llave de bóveda dice
+con qué generación lo selló, en `vault_key_generation`: `PUT
+/v1/vaults/{id}` (`meta`, `0x12`), `POST` y `PUT` de proyectos y `rotate` de
+un proyecto (`wrapped_key`, `0x02`, §4.2) y `POST`/`PUT` de elementos (los
+`0x15` y `0x16` dentro de `details`, §4.3). El servidor lo compara bajo el
+candado de la bóveda, el mismo que toma `rotate-key`, así que ninguna
+escritura sellada antes de una rotación entra después de ella:
+
+- Si la llave de la bóveda ya es una envoltura del dueño sola, el campo es
+  obligatorio y tiene que ser su generación; si falta o es otra, `409
+  stale_vault_key` y no se guarda nada. Un agente no tiene la llave de
+  bóveda: sus escrituras de elementos (§8.3) no lo necesitan, y la versión
+  del elemento ya rechaza una escrita sobre lo que una rotación selló otra
+  vez.
+- Mientras la bóveda conserva su `0x20`, su llave nunca rotó: sin el campo
+  (los clientes anteriores), `0` (el `0x20`) o la generación de la envoltura
+  de la etapa A valen; otra es `409 stale_vault_key`.
+- Los clientes lo mandan solo para una bóveda cuya llave tienen como
+  envoltura sola, que solo lista un servidor que conoce el campo (uno
+  anterior lo rechaza como desconocido). Ante un `409`, sincronizan, sellan
+  otra vez con la llave nueva lo que habían sellado con la vieja (la llave de
+  proyecto nueva, la llave de la passkey y el historial de contraseñas) y
+  repiten una vez. Un dispositivo de la capa 10, que no conoce el campo, no
+  puede escribir en una bóveda ya rotada: recibe `409` y debe actualizarse
+  (la capa 10 nunca se publicó).
+
+**El piso de la cuenta** (§5.5). Mientras es `1`, `POST /v1/vaults` exige el
+`0x20` (con su firma, y con `owner_wrap` si el cliente lo manda) y rechaza un
+`0x09` solo (`400`). Cuando es `2`, exige la envoltura sola: `shared_key` un
+`0x09` de 74 bytes, `shared_key_generation = 1`, `shared_key_signature` la
+firma `klav/v2/sig/vault-key` en la generación `1` y sin `owner_wrap`; un
+`0x20` es `400`.
+
 `shared_key_signature` es la firma Ed25519 de la cuenta dueña sobre
 `shared_key` (64 bytes, etiqueta `klav/v1/sig/vault-key`, §8.3 de la
 especificación, ADR [0030](decisiones/0030-ronda-de-seguridad-2026-11.md) §1).
@@ -660,11 +760,11 @@ agentes llega en la fase 4. El esquema ya tiene la tabla de miembros con
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /v1/vaults/{v}/projects` | — | `{ "projects": [Project] }` |
-| `POST /v1/vaults/{v}/projects` | `{ "id", "wrapped_key", "meta" }` | `201 Project` |
-| `PUT /v1/vaults/{v}/projects/{p}` | `{ "version", "wrapped_key", "meta" }` | `Project` |
+| `POST /v1/vaults/{v}/projects` | `{ "id", "wrapped_key", "meta", "vault_key_generation"? }` | `201 Project`; `409 stale_vault_key` (§4.1) |
+| `PUT /v1/vaults/{v}/projects/{p}` | `{ "version", "wrapped_key", "meta", "vault_key_generation"? }` | `Project`; `409 stale_vault_key` (§4.1) |
 | `DELETE /v1/vaults/{v}/projects/{p}` | — | `204`; `409` si aún tiene elementos (incluidos los de la papelera) |
 | `GET /v1/vaults/{v}/projects/{p}/keys` | — | `{ version, keys: [ { item_id, version?, wrapped_key } ] }` (solo el dueño) |
-| `POST /v1/vaults/{v}/projects/{p}/rotate` | `{ version, wrapped_key, meta, keys }` | `Project` (solo el dueño) |
+| `POST /v1/vaults/{v}/projects/{p}/rotate` | `{ version, wrapped_key, meta, keys, vault_key_generation? }` | `Project` (solo el dueño); `409 stale_vault_key` (§4.1) |
 
 Un proyecto que no existe y uno de otra bóveda dan el mismo `404`: un miembro
 no puede sondear IDs fuera de sus bóvedas.
@@ -701,9 +801,9 @@ no puede sondear IDs fuera de sus bóvedas.
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /v1/vaults/{v}/items?project_id=&trash=` | — | `{ "items": [Item] }` **sin `details`** |
-| `POST /v1/vaults/{v}/items` | `{ "id", "project_id", "version": 1, "wrapped_key", "project_version", "overview", "details", "expires_at"? }` | `201 Item` |
+| `POST /v1/vaults/{v}/items` | `{ "id", "project_id", "version": 1, "wrapped_key", "project_version", "overview", "details", "expires_at"?, "vault_key_generation"? }` | `201 Item`; `409 stale_vault_key` (§4.1) |
 | `GET /v1/vaults/{v}/items/{i}` | — | `Item` con `details` |
-| `PUT /v1/vaults/{v}/items/{i}` | `{ "version", "wrapped_key", "project_version", "overview", "details", "expires_at"?, "attachment_keys"? }` | `Item` |
+| `PUT /v1/vaults/{v}/items/{i}` | `{ "version", "wrapped_key", "project_version", "overview", "details", "expires_at"?, "attachment_keys"?, "vault_key_generation"? }` | `Item`; `409 stale_vault_key` (§4.1) |
 | `DELETE /v1/vaults/{v}/items/{i}` | — | `204`: a la papelera |
 | `POST /v1/vaults/{v}/items/{i}/restore` | — | `Item`: sale de la papelera |
 | `POST /v1/vaults/{v}/items/{i}/purge` | — | `204`: borrado definitivo (solo desde la papelera) |
@@ -854,7 +954,9 @@ se serializan, así que las revisiones se asignan en orden de confirmación.
   formatos v2, §3) si el servidor tiene otra,
   publica la identidad v2 si falta (y avisa si la que hay no es la suya) y
   escribe las envolturas que faltan (§4.1); un fallo ahí es un aviso, nunca
-  hace fallar la sincronización.
+  hace fallar la sincronización. Desde la capa 11, `formats` trae también
+  `format_version_floor` (el piso de la cuenta, `1` si falta) y
+  `cutover_at`? (cuándo pasó a `2`, en milisegundos Unix) (§5.5).
 - `GET /v1/vaults/{v}/changes?since=<rev>` → `Changes`:
 
 ```json
@@ -919,6 +1021,36 @@ Solo recibes avisos de bóvedas de las que eres miembro. Los avisos llevan IDs
 y revisiones, nunca contenido. Cada 15 s llega un comentario para mantener
 viva la conexión. El flujo se cierra cuando vence el token de acceso o se
 revoca la sesión o el dispositivo: reconecta con un token nuevo.
+
+### 5.5 El corte post-cuántico y el piso de la cuenta (ADR 0057 etapa B)
+
+La cuenta tiene un **piso de versión de formato**, `1` hasta que la persona
+termina el corte y `2` después, que nunca baja.
+
+- `PUT /v1/account/format-floor` `{ "format_version_floor" }` →
+  `{ "format_version_floor", "cutover_at"? }`. Solo `1` o `2` (`400` fuera de
+  ese rango); el mismo piso otra vez no hace nada y uno menor es `409`. Para
+  subirlo a `2`, el servidor comprueba, bajo el candado de la cuenta, que
+  (1) todos los dispositivos activos reportan `2`, (2) cada bóveda de la
+  cuenta (también una borrada que espera su purga) tiene como única llave su
+  envoltura `0x09` (ningún `0x20` ni `owner_wrap`), y (3) ningún grant activo
+  guarda una llave `0x21` o `0x23` en versión 1; si algo falla, `409` con el
+  motivo. Guarda `pqc_cutover_at` y registra `account.format_floor_raised`
+  (§9).
+- Con el piso en `2`: `POST /v1/vaults` solo acepta la envoltura sola (§4.1),
+  un grant con alguna llave en versión 1 es `400` (comprobado bajo el candado
+  de la cuenta, §8.1), y un dispositivo por debajo del piso recibe
+  `426 update_required` en todas las rutas menos el reporte de su versión y
+  el cierre de sesión (§3). Tampoco entra nada nuevo sellado en versión 1:
+  el paquete de añadir un dispositivo (`0x22`, §3.1), la propuesta de una
+  solicitud de secreto (`0x25`, §8.12) y la sentencia sellada de Postgres
+  (`0x29`, §8.17) son `400` si empiezan por `0x01` (el «demasiado grande para
+  mostrar» de `0x29`, la cabecera `0x01 ‖ 0x29` sola, sigue valiendo).
+- Nada de esto empieza el corte: lo hace un dispositivo de la persona, con
+  presencia, con `klav pqc cutover` (o `pqc_cutover` de `klavd`), que rota
+  cada bóveda (§4.1), cada llave de proyecto (§4.2) y la de cada elemento que
+  un agente tiene por sí solo, vuelve a otorgar los grants en versión 2 y
+  solo entonces sube el piso.
 
 ## 6. Adjuntos
 
@@ -1090,7 +1222,9 @@ Los formatos firmados están en la especificación §13.
     82 bytes) o en v2 (`0x02 ‖ 0x21`, 1170 bytes, ADR 0057 capa 07); otra
     versión, otro tipo o la longitud de la otra versión dan `400`, y una
     `shared_key` v2 (también `0x23`) para un agente sin identidad v2
-    guardada, también `400`;
+    guardada, también `400`; con el piso de la cuenta en `2` (§5.5), una
+    `shared_key` v1, `0x21` o `0x23`, es `400` (lo comprueba bajo el candado
+    de la cuenta, el mismo con el que se sube el piso);
   - que la política nombre bóvedas y proyectos solo por ID (`400` si no);
   - que el payload sea `v: 1`, o `v: 2` con sus reglas (especificación
     §13.4, `400` si no): un grant por elemento lleva `items` y ningún
@@ -1917,7 +2051,7 @@ ADR [0046](decisiones/0046-agent-secret-requests.md). Un agente activo que no se
 
 - El agente elige `id` (`SecretRequestId`) antes de sellar `proposal_blob`, porque `id` va en el contexto HPKE (especificación §13.14). Un `id` ya usado responde `409`.
 - Un agente cuyo grant lo hace proxy de credenciales (perfiles, emisores o reglas `proxy`) recibe `403` si pide para sí mismo (sin `sandbox`, o con un cuerpo que no se lee): solo pide a nombre de uno de sus sandboxes vivos (abajo). Cualquier otro agente activo puede pedir secretos aunque su grant no tenga `create` ni `update`; si manda `sandbox`, recibe `400` (`sandbox_secret_requests_off` mientras el interruptor está apagado).
-- `proposal_digest` mide 32 bytes; `proposal_blob` lleva la cabecera `0x01 0x25` y mide entre 51 y 8192 bytes, o la cabecera `0x02 0x25` (v2, ADR [0057](decisiones/0057-post-quantum-cryptography.md) capa 08) y mide entre 1139 y 9280 bytes; otra versión, otro tipo o la longitud de la otra versión dan `400`. El cuerpo entero mide como mucho 16 KiB (`400`). El agente sella en v2 con la misma regla que el proxy de Postgres (§8.17): la identidad v2 de la cuenta verificada con la que fijó y todos los dispositivos activos en v2; si no, en v1, y nada si la identidad listada no verifica. El dispositivo abre las dos versiones; una más nueva le pide actualizar Klav. `reason` es obligatorio (1–500 caracteres sin caracteres invisibles).
+- `proposal_digest` mide 32 bytes; `proposal_blob` lleva la cabecera `0x01 0x25` y mide entre 51 y 8192 bytes, o la cabecera `0x02 0x25` (v2, ADR [0057](decisiones/0057-post-quantum-cryptography.md) capa 08) y mide entre 1139 y 9280 bytes; otra versión, otro tipo o la longitud de la otra versión dan `400`, y también una propuesta v1 con el piso de la cuenta en `2` (§5.5, comprobado bajo el candado de la cuenta). El cuerpo entero mide como mucho 16 KiB (`400`). El agente sella en v2 con la misma regla que el proxy de Postgres (§8.17): la identidad v2 de la cuenta verificada con la que fijó y todos los dispositivos activos en v2; si no, en v1, y nada si la identidad listada no verifica. El dispositivo abre las dos versiones; una más nueva le pide actualizar Klav. `reason` es obligatorio (1–500 caracteres sin caracteres invisibles).
 - Con `mode: "create"`, `target_item_id` debe faltar (`400`). Con `mode: "update"`, `target_item_id` es obligatorio (`400`) y debe ser un elemento vivo (sin papelera, sin purgar, en bóveda activa) dentro de un proyecto del grant del agente; fuera del grant o inexistente responden ambos `404` (T236).
 - Como máximo 5 solicitudes pendientes por agente (`429`). Cada solicitud vence a la hora (`expires_at`).
 - Con APNs, cada solicitud nueva avisa a los teléfonos con `type: "secret_request"` y el ID (sin texto ni motivo, §3), y `GET /v1/events` emite el evento SSE `secret_request` (`{ request_id, status }`).
@@ -2058,7 +2192,7 @@ La parte 2 del [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-gua
 - **Oculta hasta que llega:** no aparece en `GET /v1/approvals`, `GET /v1/approvals/{id}` y `decide` responden `404`, y no se manda la notificación. Si el blob no llega, vence a los 10 minutos sin mostrarse nunca. El agente la sigue con `GET /v1/agent/approvals/{id}` como cualquier otra.
 - **`PUT /v1/agent/approvals/{id}/sealed`**, firmado por el agente; el cuerpo es el blob en bruto, no JSON (un cuerpo JSON no empieza con el byte de versión y es `400`):
   - solo el agente que pidió la aprobación: la de otro agente, o una desconocida, es `404`;
-  - solo una aprobación que espera un blob (`400` si no), del tipo que espera: el servidor lee solo el byte de versión, el de tipo y la longitud, sin abrirlo. Para `0x29`, en v1 (`0x01`) de 51 a 65 586 bytes (`header(2) ‖ enc(32) ‖ ciphertext ‖ tag(16)`, con hasta 64 KiB de texto en claro) y en v2 (`0x02`, ADR [0057](decisiones/0057-post-quantum-cryptography.md) capa 08) de 1139 a 66 674 bytes (`header(2) ‖ enc(1120) ‖ ciphertext ‖ tag(16)`, con el mismo tope), o exactamente `0x01 0x29`, que dice que la sentencia pasaba de 64 KiB y no se selló, en cualquier versión: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Otra versión, otro tipo o la longitud de la otra versión es `400`;
+  - solo una aprobación que espera un blob (`400` si no), del tipo que espera: el servidor lee solo el byte de versión, el de tipo y la longitud, sin abrirlo. Para `0x29`, en v1 (`0x01`) de 51 a 65 586 bytes (`header(2) ‖ enc(32) ‖ ciphertext ‖ tag(16)`, con hasta 64 KiB de texto en claro) y en v2 (`0x02`, ADR [0057](decisiones/0057-post-quantum-cryptography.md) capa 08) de 1139 a 66 674 bytes (`header(2) ‖ enc(1120) ‖ ciphertext ‖ tag(16)`, con el mismo tope), o exactamente `0x01 0x29`, que dice que la sentencia pasaba de 64 KiB y no se selló, en cualquier versión: la tarjeta dice «demasiado grande para mostrar» y solo ofrece denegar (riesgo 119). Otra versión, otro tipo o la longitud de la otra versión es `400`, y también un `0x29` en v1 con el piso de la cuenta en `2` (§5.5; `0x01 0x29` solo sigue valiendo);
   - una vez y mientras está pendiente: una segunda subida, o una después de decidirse o vencer, es `409` y no cambia nada;
   - responde `204` y no deja evento en la bitácora (es una entrega, no una acción; el `agent.access` con `pg_sql` se registró al pedirla).
 - **Después:** la aprobación aparece en los dispositivos de la persona con `sealed_blob`, y se manda la notificación de aprobación de siempre, con texto fijo y sin la sentencia (T294). El dispositivo abre el blob (v1 o v2, según su encabezado), recalcula `pg_sql` y muestra una tarjeta de seguridad si no coincide; uno de una versión más nueva le pide actualizar Klav, sin tarjeta de seguridad.
@@ -2130,7 +2264,12 @@ registrado.
     `agents.paused`, `agents.resumed`, `sandbox.issued`, `sandbox.claimed`,
     `sandbox.revoked`, `sandbox.revoke_requested`, `sandbox.store_reset`,
     `secret_request.created`, `secret_request.decided`, `device.linked`,
-    `bridge.connected` o `bridge.conflict`;
+    `bridge.connected`, `bridge.conflict`,
+    `vault.key_rotated` (la rotación de una llave de bóveda a la envoltura
+    sola, con `vault_id` y `outcome` `generation N, P projects, I items`,
+    §4.1) o `account.format_floor_raised` (el piso de la cuenta, con
+    `outcome` `format version N`, §5.5); estos dos los atestigua el servidor,
+    como `project.rotated`;
   - `vault_id?`, `project_id?`, `item_id?`, `permission?`;
   - `bridge_id?` y `bridge_target?` (solo en los informes de un puente y en
     el `agent.access` sin elemento de un perfil `auth_none`, §8.18);

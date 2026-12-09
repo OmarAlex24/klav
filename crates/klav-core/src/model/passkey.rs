@@ -130,6 +130,22 @@ impl Passkey {
         )?)
     }
 
+    /// The same passkey with its private key sealed again from `old` to
+    /// `new` (a vault-key rotation, ADR 0057 stage B): every other field
+    /// stays as it is, so the relying party sees the same credential.
+    pub fn reseal(
+        &self,
+        old: &VaultKey,
+        new: &VaultKey,
+        ctx: &VaultContext,
+        item: ItemId,
+    ) -> Result<Self, ModelError> {
+        let key = self.open_key(old, ctx, item)?;
+        let mut out = self.clone();
+        out.key = sealed::seal_passkey_key(new, ctx, item, &self.binding(), &key)?;
+        Ok(out)
+    }
+
     /// What the sealed key is bound to.
     pub fn binding(&self) -> PasskeyBinding<'_> {
         PasskeyBinding {

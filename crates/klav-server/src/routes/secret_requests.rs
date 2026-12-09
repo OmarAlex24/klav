@@ -327,7 +327,7 @@ async fn create(
             "only a credential proxy asks on behalf of a sandbox",
         ));
     }
-    let reason = check_request_shape(&req)?;
+    let (reason, version) = check_request_shape(&req)?;
     let blob = req.proposal_blob.as_bytes();
     if let (SecretRequestMode::Update, Some(item_id)) = (req.mode, req.target_item_id) {
         // T236: items outside the agent's grant return the same 404 as
@@ -356,6 +356,8 @@ async fn create(
     sweep(&state, Sweep::Agent(auth.agent_id), now).await?;
     let mut tx = state.db().pool.begin().await?;
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
+    super::cutover::refuse_v1_after_floor(&mut *tx, auth.account_id, version, "proposal_blob")
+        .await?;
     lock_agent(&mut tx, auth.agent_id).await?;
     if count_pending(&mut tx, auth.agent_id, now).await? >= MAX_PENDING_SECRET_REQUESTS {
         return Err(ApiError::TooManyRequests {
@@ -419,15 +421,16 @@ async fn create(
 
 /// The checks every secret request passes before anything is read: the
 /// reason, the digest's length, the blob's header and size, and `mode`
-/// against `target_item_id`. Returns the trimmed reason.
-fn check_request_shape(req: &CreateSecretRequest) -> ApiResult<String> {
+/// against `target_item_id`. Returns the trimmed reason and the blob's
+/// format version.
+fn check_request_shape(req: &CreateSecretRequest) -> ApiResult<(String, u8)> {
     validate_reason(&req.reason).map_err(|e| ApiError::bad_request(e.to_string()))?;
     if req.proposal_digest.as_bytes().len() != 32 {
         return Err(ApiError::bad_request("proposal_digest: expected 32 bytes"));
     }
     // ADR 0057 layer 08: v1 (`50 + n`, at most 8192 bytes) or v2
     // (`1138 + n`, at most 9280 bytes), both with the same plaintext budget.
-    crate::validate::sized_v1_or_v2(
+    let version = crate::validate::sized_v1_or_v2(
         &req.proposal_blob,
         Kind::SecretRequestProposal,
         (
@@ -447,7 +450,7 @@ fn check_request_shape(req: &CreateSecretRequest) -> ApiResult<String> {
         (SecretRequestMode::Update, None) => {
             Err(ApiError::bad_request("update mode requires target_item_id"))
         }
-        _ => Ok(req.reason.trim().to_owned()),
+        _ => Ok((req.reason.trim().to_owned(), version)),
     }
 }
 
@@ -500,11 +503,13 @@ async fn create_for_sandbox(
     {
         return Err(ApiError::sandbox_secret_requests_off());
     }
-    let reason = check_request_shape(&req)?;
+    let (reason, version) = check_request_shape(&req)?;
     let now = now_ms();
     sweep(state, Sweep::Agent(auth.agent_id), now).await?;
     let mut tx = pool.begin().await?;
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
+    super::cutover::refuse_v1_after_floor(&mut *tx, auth.account_id, version, "proposal_blob")
+        .await?;
     lock_agent(&mut tx, auth.agent_id).await?;
     // The proxy again, under the lock: the extractor checked before it.
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;

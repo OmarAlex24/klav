@@ -35,6 +35,12 @@ pub(super) fn router() -> Router<AppState> {
 /// device that never does stays at 1. It may go down as well as up (an
 /// older build reinstalled reports less). Informational: stage B reads it,
 /// nothing here starts stage B.
+///
+/// Below the account's format version floor (stage B's cutover is done)
+/// the version is stored all the same, so the account sees the device is
+/// behind, and the answer is `426 update_required`: every other route
+/// refuses that device until it reports the floor again
+/// ([`crate::session::Auth`]).
 async fn report_format(
     State(state): State<AppState>,
     auth: Auth,
@@ -51,6 +57,10 @@ async fn report_format(
         .bind(auth.account_id.to_string())
         .execute(&state.db().pool)
         .await?;
+    let (floor, _) = super::cutover::format_floor(&state.db().pool, auth.account_id).await?;
+    if req.format_version < floor {
+        return Err(ApiError::update_required(floor));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -97,7 +107,11 @@ pub(crate) async fn account_formats(state: &AppState, auth: &Auth) -> ApiResult<
         }
     }
     let identity = crate::routes::account::identity_v2(state, auth.account_id).await?;
+    let (format_version_floor, cutover_at) =
+        super::cutover::format_floor(pool, auth.account_id).await?;
     Ok(AccountFormats {
+        format_version_floor,
+        cutover_at,
         device_format_version,
         oldest_device_format_version: oldest.unwrap_or(device_format_version),
         devices_to_update,

@@ -422,6 +422,9 @@ async fn payload(
         .bind(&account)
         .execute(&mut *tx)
         .await?;
+    // After the cutover a new device gets the account's keys in version 2
+    // only (ADR 0057 stage B).
+    super::cutover::refuse_v1_after_floor(&mut *tx, auth.account_id, version, "blob").await?;
     if slot.account_id.is_none() {
         let open: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM device_links \

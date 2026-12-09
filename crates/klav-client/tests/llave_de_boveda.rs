@@ -9,7 +9,8 @@ use std::future::Future;
 
 use common::ServerProcess;
 use klav_client::{
-    Home, ItemFilter, LoginRequest, SignupRequest, Unlocked, login, signup, unlock_with_password,
+    ClientError, Home, ItemFilter, LoginRequest, SignupRequest, Unlocked, login, signup,
+    unlock_with_password,
 };
 use klav_core::crypto::context::VaultContext;
 use klav_core::crypto::identity::{IdentityKeyPair, PublicIdentity};
@@ -317,10 +318,22 @@ async fn an_unsigned_vault_is_signed_once_and_a_signed_one_never_loses_it() {
     )
     .unwrap();
     assert_eq!(b.sync().await.unwrap().vaults_signed, 0, "only once");
-    // A accepts the signed copy again and moves on.
-    a.sync().await.expect("sync");
+    // A trusted the first owner wrap at generation 1. The one B wrote
+    // after the operator removed it wraps the same key, but it is another
+    // wrap at that generation (ADR 0057 layer 11): refused as a rollback,
+    // and A keeps its copy.
+    let refused = a.sync().await.expect_err("another wrap at generation 1");
+    assert!(
+        matches!(&refused, ClientError::Rollback(why) if why.contains("not the one this device already trusted")),
+        "{refused}"
+    );
+    // The person trusts the server's state again: `--reset-cache` keeps
+    // the generation and forgets the pinned wrap; A accepts the signed copy
+    // again and moves on.
+    a.reset_cache().await.expect("reset");
     assert!(!mentions(&a, "comes without a signature"));
     assert_ne!(a.revisions(), before);
+    assert_eq!(a.list_items(&ItemFilter::default()).unwrap().len(), 1);
 
     // Once signed on a device, an unsigned copy is refused there forever.
     with_db(&mut server, |pool| async move {

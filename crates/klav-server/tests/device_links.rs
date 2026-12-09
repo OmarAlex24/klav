@@ -1105,3 +1105,67 @@ async fn login_finish_records_a_v2_link_with_the_v2_signed_message() {
         expected.as_slice()
     );
 }
+
+/// A3 of ADR 0057 layer 11's review: after the cutover (the account's
+/// format version floor at 2) a new device gets the account's keys in a v2
+/// package only: a v1 package is refused (`400`) and stores nothing; a v2
+/// one is taken.
+#[tokio::test]
+async fn after_the_cutover_a_v1_package_is_refused() {
+    let server = TestServer::start().await;
+    let creds = server.signup("floor@example.com", "pw").await;
+    let e = server.login(&creds, "existing").await;
+    let res = server
+        .put_auth(&e, "/v1/devices/current/format")
+        .json(&serde_json::json!({ "format_version": 2 }))
+        .send()
+        .await
+        .expect("report");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let db = server.raw_db().await;
+    sqlx::query("UPDATE accounts SET format_version_floor = 2 WHERE id = $1")
+        .bind(creds.account_id.to_string())
+        .execute(&db)
+        .await
+        .expect("floor");
+
+    let f1 = fixture('b', &server.base);
+    assert_eq!(open_b(&server, &e, f1.link_id).await, StatusCode::CREATED);
+    assert_eq!(offer_b(&server, &f1, "old").await, StatusCode::CREATED);
+    assert_eq!(
+        put_payload(&server, &e, f1.link_id, &payload(&server, &e, &creds, &f1)).await,
+        StatusCode::BAD_REQUEST
+    );
+    let stored: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT payload_blob FROM device_links WHERE link_id = $1")
+            .bind(f1.link_id.to_string())
+            .fetch_one(&db)
+            .await
+            .expect("slot");
+    assert!(stored.is_none());
+
+    let f2 = fixture_v2('b', &server.base, [0x56; 32]);
+    assert_eq!(open_b(&server, &e, f2.link_id).await, StatusCode::CREATED);
+    let res = server
+        .post_json(
+            &format!("/v1/links/{}/offer", f2.link_id),
+            &LinkOfferRequest {
+                pk_n: f2.recipient.public_key().as_slice().into(),
+                claim_hash: claim_hash(f2.fetch).into(),
+                device_name: "new".into(),
+                device_kind: DeviceKind::Other,
+            },
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(
+        put_payload(
+            &server,
+            &e,
+            f2.link_id,
+            &payload_v2(&server, &e, &creds, &f2)
+        )
+        .await,
+        StatusCode::CREATED
+    );
+}

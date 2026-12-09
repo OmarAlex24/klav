@@ -44,12 +44,22 @@ pub struct CreateVault {
     pub id: VaultId,
     /// Vault metadata encrypted by the client (opaque to the server).
     pub meta: Blob,
-    /// The vault key shared with the creator's own identity (kind `0x20`).
+    /// The vault key shared with the creator's own identity (kind `0x20`),
+    /// or, once the account's format version floor is 2 (ADR 0057 stage
+    /// B), the owner's symmetric wrap (kind `0x09`) at
+    /// [`Self::shared_key_generation`] `1`, and nothing else.
     pub shared_key: Blob,
-    /// The creator's Ed25519 signature over `shared_key` (64 bytes,
-    /// `klav/v1/sig/vault-key`, spec §8.3). Required: without it the server
+    /// The creator's Ed25519 signature over `shared_key` (64 bytes, spec
+    /// §8.3): `klav/v1/sig/vault-key` over a `0x20`, `klav/v2/sig/vault-key`
+    /// at generation 1 over a `0x09`. Required: without it the server
     /// answers 400.
     pub shared_key_signature: Blob,
+    /// The generation of a `0x09` `shared_key`: always `1` at creation.
+    /// Only with a `0x09`, which the server takes only from an account
+    /// whose floor is 2; absent with a `0x20`, so older servers never see
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_key_generation: Option<u32>,
     /// The owner's symmetric wrap of the same vault key, beside the `0x20`
     /// (ADR 0057 stage A, spec §5.3). Clients send it only to a server that
     /// answers `GET /v1/sync` with [`crate::sync::AccountFormats`]: an
@@ -80,6 +90,79 @@ pub struct OwnerWrap {
     pub signature: Blob,
 }
 
+/// `POST /v1/vaults/{vault_id}/rotate-key` (ADR 0057 stage B, spec §5.3):
+/// the owner replaces the vault key with a fresh one whose only key is its
+/// owner wrap (`0x09`), and re-seals in the same transaction everything
+/// the old key sealed directly: the vault's metadata (`0x12`), the key of
+/// every project (`0x02`), and every item whose details hold a passkey's
+/// private key (`0x15`) or a password record (`0x16`), as its next
+/// version. The `0x20` and the owner wrap beside it are deleted.
+///
+/// A compare-and-swap: `expected_generation` must be the generation the
+/// server holds (that of the `0x09` `shared_key`, else that of the owner
+/// wrap beside the `0x20`, else none), `generation` exactly one more (`1`
+/// from none), and `expected_revision` the vault's revision, so the client
+/// prepared it from everything in the vault. Anything else is `409`: of
+/// two devices that race, one wins and the other syncs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotateVaultKey {
+    /// The generation the rotation replaces; `None` for a vault whose
+    /// only key is a `0x20` without an owner wrap.
+    #[serde(default)]
+    pub expected_generation: Option<u32>,
+    /// The vault's revision the client synced to before preparing it.
+    pub expected_revision: u64,
+    /// The new key's owner wrap (`0x01 ‖ 0x09`, 74 bytes).
+    pub shared_key: Blob,
+    /// Its generation: `expected_generation + 1`, or `1` without one.
+    pub generation: u32,
+    /// The owner's `klav/v2/sig/vault-key` signature over `shared_key` at
+    /// `generation` (64 bytes).
+    pub signature: Blob,
+    /// The vault metadata's new version: the current one plus one.
+    pub version: u64,
+    /// The metadata sealed with the new key for `version` (`0x12`).
+    pub meta: Blob,
+    /// Every live project of the vault, its key wrapped with the new vault
+    /// key. Exactly the live projects (`409` otherwise), each at its
+    /// current version, which does not change: the project key stays.
+    pub projects: Vec<RewrappedProjectKey>,
+    /// Items whose details the client sealed again because they hold a
+    /// `0x15` or a `0x16`: each as its next version, under the same item
+    /// key (the wrapped key stays).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ResealedItem>,
+}
+
+/// One project's key wrapped with the new vault key ([`RotateVaultKey`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RewrappedProjectKey {
+    /// The project.
+    pub project_id: ProjectId,
+    /// Its current version (unchanged).
+    pub version: u64,
+    /// The same project key wrapped with the new vault key (`0x02`).
+    pub wrapped_key: Blob,
+}
+
+/// An item sealed again by a vault-key rotation ([`RotateVaultKey`]): the
+/// same item key, the next version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResealedItem {
+    /// The item.
+    pub item_id: ItemId,
+    /// Its new version: the current one plus one.
+    pub version: u64,
+    /// The overview sealed for `version`.
+    pub overview: Blob,
+    /// The details sealed for `version`, with the `0x15`/`0x16` inside
+    /// sealed with the new vault key.
+    pub details: Blob,
+}
+
 /// `PUT /v1/vaults/{vault_id}/signature`: the owner signs the vault key of a
 /// vault created before the signature existed (TOFU, ADR 0030 §1).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +180,16 @@ pub struct UpdateVault {
     pub version: u64,
     /// New encrypted metadata.
     pub meta: Blob,
+    /// The generation of the vault key this write sealed with (ADR 0057
+    /// stage B, spec §5.3): that of the vault's owner wrap (`0x09`), `0`
+    /// for a `0x20` alone. The server answers `409 stale_vault_key` when it
+    /// is not the vault's, and when it is missing once the vault's key is
+    /// an owner wrap alone: the write was sealed with a key the vault no
+    /// longer has. Clients send it only for a vault whose key they hold as
+    /// an owner wrap alone, which only a server that knows the field lists
+    /// (older servers reject it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// A vault as seen by one of its members.
@@ -125,7 +218,7 @@ pub struct Vault {
     pub shared_key_signature: Option<Blob>,
     /// The generation of a `0x09` `shared_key` (ADR 0057 §2), which its
     /// AAD and its signature bind: the layout once stage B removes the
-    /// `0x20`. No server sends it yet; clients already read it.
+    /// `0x20` ([`RotateVaultKey`]). Absent with a `0x20`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_key_generation: Option<u32>,
     /// The owner's `0x09` wrap beside a `0x20` `shared_key` (ADR 0057 stage
@@ -184,6 +277,10 @@ pub struct CreateProject {
     pub wrapped_key: Blob,
     /// Project metadata encrypted by the client (opaque to the server).
     pub meta: Blob,
+    /// As [`UpdateVault::vault_key_generation`]: `wrapped_key` is sealed
+    /// with the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// `PUT /v1/vaults/{vault_id}/projects/{project_id}`.
@@ -197,6 +294,10 @@ pub struct UpdateProject {
     pub wrapped_key: Blob,
     /// New encrypted metadata.
     pub meta: Blob,
+    /// As [`UpdateVault::vault_key_generation`]: `wrapped_key` is sealed
+    /// with the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// An item key wrapped with a project key (kind `0x03`), in the current
@@ -239,6 +340,10 @@ pub struct RotateProject {
     /// Exactly the keys of [`ProjectKeys`], re-wrapped (409 if the project
     /// changed in between).
     pub keys: Vec<WrappedItemKey>,
+    /// As [`UpdateVault::vault_key_generation`]: `wrapped_key` is sealed
+    /// with the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// A project.
@@ -299,6 +404,12 @@ pub struct CreateItem {
     /// permanent item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// As [`UpdateVault::vault_key_generation`]: the details may hold a
+    /// passkey's private key (`0x15`) or a password record (`0x16`), both
+    /// sealed with the vault key. Only the person's writes need it; an
+    /// agent never holds the vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// `PUT /v1/vaults/{vault_id}/items/{item_id}`.
@@ -332,6 +443,9 @@ pub struct UpdateItem {
     /// edit that keeps the key. Older servers reject the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_keys: Option<Vec<RewrappedAttachmentKey>>,
+    /// As [`CreateItem::vault_key_generation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_key_generation: Option<u32>,
 }
 
 /// An attachment key wrapped again for a new item key.

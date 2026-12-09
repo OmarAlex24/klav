@@ -5,6 +5,7 @@
 //! passkey's key is sealed with the vault key (`0x15`) here, as the login
 //! is saved (ADR 0020).
 
+use klav_core::crypto::context::VaultContext;
 use klav_core::ids::VaultId;
 use klav_core::model::Item;
 use klav_core::model::item::SecretValue;
@@ -228,6 +229,10 @@ impl Unlocked {
         let locations: Vec<ItemLocation> = items.iter().map(|(l, _)| *l).collect();
         let existing: Vec<Existing> = items.into_iter().map(|(_, e)| e).collect();
         let plan = plan(set.entries(), &existing, now_ms());
+        // The vault key `existing` was opened with: a write below that
+        // meets a rotated one syncs another in (ADR 0057 stage B).
+        let planned_key = self.vault_key_copy(v)?;
+        let planned_at = self.vaults.get(&v).map(|e| (e.generation, e.wrap_only));
         let mut result = ImportResult {
             vault: vault_name,
             project: project_name,
@@ -262,6 +267,16 @@ impl Unlocked {
                     && existing.iter().any(|e| e.id == update.id && e.item == item);
                 if unchanged {
                     continue;
+                }
+                // What it kept from the version the plan read moves to the
+                // key a sync since brought; never up under the old one.
+                if self.vaults.get(&v).map(|e| (e.generation, e.wrap_only)) != planned_at {
+                    let (key, account) = self.vault_key(v)?;
+                    item.reseal_vault_sealed(
+                        &planned_key,
+                        key,
+                        &VaultContext { account, vault: v },
+                    )?;
                 }
                 self.put_item(loc, &item, &update.history).await?;
                 result.updated += 1;

@@ -866,3 +866,37 @@ async fn an_unread_blob_goes_with_the_expiry_and_the_purge() {
         serde_json::from_value(json!({"approvals": w.list().await})).expect("list");
     assert!(list.approvals.iter().all(|a| a.sealed_blob.is_none()));
 }
+
+/// A3 of ADR 0057 layer 11's review: after the cutover (the account's
+/// format version floor at 2) a statement is sealed in v2 only: a v1 blob
+/// is refused (`400`) and the approval waits on; "too large to show" stays
+/// the bare v1 header and is still taken, and so is a v2 blob.
+#[tokio::test]
+async fn after_the_cutover_a_v1_sealed_statement_is_refused() {
+    use klav_core::crypto::v2::PG_STATEMENT_V2_OVERHEAD;
+    let w = world().await;
+    w.switch_on().await;
+    assert_eq!(w.post(&w.pg_payload(1)).await.status(), StatusCode::OK);
+    let v1 = w.pending(w.statement("write", "DELETE", 'M')).await;
+    let large = w.pending(w.statement("write", "DELETE", 'U')).await;
+    let v2 = w.pending(w.statement("write", "DELETE", 'Y')).await;
+    let db = w.server.raw_db().await;
+    sqlx::query("UPDATE accounts SET format_version_floor = 2 WHERE id = $1")
+        .bind(w.ana.account_id.to_string())
+        .execute(&db)
+        .await
+        .expect("floor");
+    assert_eq!(
+        w.upload(&w.proxy, v1, &sealed(10)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(w.stored_blob(v1).await, None);
+    assert_eq!(
+        w.upload(&w.proxy, large, &SEALED_TOO_LARGE).await,
+        StatusCode::NO_CONTENT
+    );
+    let mut blob = vec![0x02, 0x29];
+    blob.resize(PG_STATEMENT_V2_OVERHEAD + 10, 0x5a);
+    assert_eq!(w.upload(&w.proxy, v2, &blob).await, StatusCode::NO_CONTENT);
+    assert_eq!(w.stored_blob(v2).await, Some(blob));
+}
