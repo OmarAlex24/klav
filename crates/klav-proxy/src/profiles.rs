@@ -3,7 +3,7 @@
 //! policy. Everything else in the proxy sees a [`Profile`] and a
 //! [`ProxyCall`]: a change to the grant's shape is a change here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::http::{HeaderName, HeaderValue};
 use klav_client::{ClientError, ClientResult};
@@ -450,6 +450,15 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    /// The items whose OAuth profiles are active in this parsed grant.
+    pub(crate) fn oauth_items(&self) -> HashSet<ItemId> {
+        self.by_name
+            .values()
+            .filter(|profile| profile.oauth.is_some())
+            .filter_map(Profile::item)
+            .collect()
+    }
+
     /// Reads the profiles of `grant`. A profile whose item the grant does
     /// not carry, whose header does not parse or whose upstream is not a
     /// host name is left out (the grant was checked when it was opened; this

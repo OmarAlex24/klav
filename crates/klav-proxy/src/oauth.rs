@@ -31,8 +31,6 @@ use crate::errors::{Blocked, NotAllowed, ProxyError};
 use crate::profiles::{HeaderBytes, Profile, shared_header};
 use crate::proxy::ProxyState;
 
-/// Largest body a token endpoint may answer.
-const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
 /// Longest access token the proxy puts in a header.
 const MAX_ACCESS_TOKEN: usize = 16 * 1024;
 /// The lease TTL of the reference flow.
@@ -41,13 +39,19 @@ const LEASE_TTL_SECS: u32 = 30;
 const PREVIOUS_OVERLAP_MS: i64 = 60_000;
 /// The whole token exchange's hard deadline, safely inside the lease TTL.
 pub(crate) const EXCHANGE_DEADLINE: Duration = Duration::from_secs(15);
-/// One commit or release call never waits on the server indefinitely. The
-/// sealed token stays in `sync_pending` and the background retry owns recovery.
-const SERVER_WRITE_WAIT: Duration = Duration::from_secs(3);
-/// Bounded background retry of a transiently uncommitted sealed token.
+/// One commit, release or reauthentication notice never waits on the server
+/// indefinitely. A sealed token stays in `sync_pending` and the background
+/// retry owns recovery.
+pub(crate) const SERVER_WRITE_WAIT: Duration = Duration::from_secs(3);
+/// Background retry steps of a transiently uncommitted sealed token. The last
+/// step repeats until a terminal outcome: committed, permanently refused,
+/// evicted, replaced by another epoch, or proxy shutdown.
 const RETRY_BACKOFF_SECS: [u64; 4] = [2, 5, 15, 30];
+/// How long a transient proactive-refresh failure suppresses another proactive
+/// attempt while the still-valid cached token is served.
+const PROACTIVE_FAILURE_BACKOFF_MS: i64 = 15_000;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -144,9 +148,7 @@ impl Cached {
         }
         let elapsed_ms = now.saturating_sub(self.issued_at_ms).max(0) as u64;
         let ttl_ms = self.ttl_secs.saturating_mul(1000);
-        let used = elapsed_ms >= ttl_ms.saturating_mul(80) / 100;
-        let close = self.expires_at_ms.saturating_sub(now) <= 60_000;
-        !(used || close)
+        elapsed_ms < ttl_ms.saturating_mul(80) / 100
     }
 
     fn redactions(&self, now: i64) -> Vec<SecretBox<String>> {
@@ -192,6 +194,7 @@ pub(crate) struct PendingCommit {
 struct RefreshBounds {
     last_refresh_at: i64,
     last_forced_at: i64,
+    proactive_failed_at: i64,
     backoff_ms: u32,
     forced_times: Vec<i64>,
 }
@@ -201,6 +204,7 @@ impl Default for RefreshBounds {
         Self {
             last_refresh_at: 0,
             last_forced_at: 0,
+            proactive_failed_at: 0,
             backoff_ms: 60_000,
             forced_times: Vec::new(),
         }
@@ -248,16 +252,47 @@ impl OAuthCache {
             .clone()
     }
 
-    /// Drops RAM access-token secrets when the grant changes, but preserves
-    /// the anti-rollback watermarks and every sealed `sync_pending` commit of
-    /// an item still granted. A sealed commit is the only copy of its rotated
-    /// refresh token and is never collateral damage of a profile reload.
+    /// Drops RAM access-token secrets when the grant changes. OAuth state of
+    /// an item no longer actively granted is pruned too: keeping watermarks
+    /// forever would eventually exceed the bounded enclave hand-off for every
+    /// tenant. State of an item still actively granted is preserved; in
+    /// particular a sealed commit is the only copy of its rotated refresh
+    /// token and is never collateral damage of a profile reload.
     pub(crate) fn clear_for_grant(&self, granted: &HashSet<ItemId>) {
+        self.prune_ungranted(granted);
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|item, _| granted.contains(item));
         for entry in entries.values() {
             *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+    }
+
+    /// Removes non-secret anti-rollback state and sealed pending commits for
+    /// items no longer actively granted as OAuth profiles. Dropping a sealed
+    /// pending commit is data loss for that rotation, so it is logged; it is
+    /// still required once the grant no longer carries the item, both to
+    /// honor revocation and to keep every hand-off inside its bounded format.
+    pub(crate) fn prune_ungranted(&self, granted: &HashSet<ItemId>) {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        for (item, entry) in entries.iter() {
+            if granted.contains(item) {
+                continue;
+            }
+            let dropped = std::mem::take(
+                &mut *entry
+                    .pending_commit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            for commit in dropped {
+                warn_dropped_pending(*item, commit.seq, "item left the OAuth grant");
+            }
+        }
+        drop(entries);
+        self.watermarks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|item, _| granted.contains(item));
         self.reauth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -270,9 +305,6 @@ impl OAuthCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|item| granted.contains(item));
-        // Watermarks are deliberately not forgotten here: they are small,
-        // carry no secret, and forgetting one would reopen a rollback window
-        // if the item appears again under the same oauth_epoch.
     }
 
     /// Evicts and zeroizes every RAM plaintext secret of `item`. When the
@@ -289,11 +321,15 @@ impl OAuthCache {
         {
             *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if clear_pending {
-                entry
-                    .pending_commit
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clear();
+                let dropped = std::mem::take(
+                    &mut *entry
+                        .pending_commit
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+                for commit in dropped {
+                    warn_dropped_pending(item, commit.seq, "item evicted or epoch replaced");
+                }
             }
         }
         if clear_pending {
@@ -309,6 +345,10 @@ impl OAuthCache {
     }
 
     fn drop_pending_of_other_epochs(&self, item: ItemId, epoch: &str) {
+        self.reauth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(seen, seen_epoch)| *seen != item || seen_epoch == epoch);
         if let Some(entry) = self
             .entries
             .lock()
@@ -316,11 +356,20 @@ impl OAuthCache {
             .get(&item)
             .cloned()
         {
-            entry
+            let mut pending = entry
                 .pending_commit
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|pending| pending.oauth_epoch.as_str() == epoch);
+                .unwrap_or_else(|e| e.into_inner());
+            let kept = std::mem::take(&mut *pending)
+                .into_iter()
+                .inspect(|commit| {
+                    if commit.oauth_epoch.as_str() != epoch {
+                        warn_dropped_pending(item, commit.seq, "OAuth epoch replaced");
+                    }
+                })
+                .filter(|commit| commit.oauth_epoch.as_str() == epoch)
+                .collect();
+            *pending = kept;
         }
     }
 
@@ -377,15 +426,24 @@ impl OAuthCache {
         let watermark = self.highest_seq(item, epoch);
         match state {
             Some(blob) if blob.oauth_epoch.as_str() != epoch => Err(denied()),
-            Some(blob) if blob.seq < watermark => Err(denied()),
-            Some(blob) => {
-                // This is a highest-seen watermark, not merely a committed
-                // one: even a state a later commit never finishes still
-                // forbids every older blob the server may present next.
-                self.note_watermark(item, epoch, blob.seq);
-                Ok(())
+            Some(blob) if blob.seq < watermark => {
+                tracing::warn!(
+                    item = %item,
+                    watermark,
+                    incoming_seq = blob.seq,
+                    "refusing a rolled-back OAuth token state"
+                );
+                Err(denied())
             }
-            None if watermark > 0 => Err(denied()),
+            Some(_) => Ok(()),
+            None if watermark > 0 => {
+                tracing::warn!(
+                    item = %item,
+                    watermark,
+                    "refusing a missing OAuth token state after a sealed state was seen"
+                );
+                Err(denied())
+            }
             None => Ok(()),
         }
     }
@@ -427,6 +485,17 @@ impl OAuthCache {
         out
     }
 
+    /// Prunes OAuth state no longer granted, then snapshots exactly what an
+    /// enclave hand-off may carry for the active OAuth items.
+    #[cfg(feature = "enclave")]
+    pub(crate) fn handoff_snapshot(
+        &self,
+        granted: &HashSet<ItemId>,
+    ) -> (HashMap<ItemId, (OAuthEpoch, u64)>, Vec<PendingCommit>) {
+        self.prune_ungranted(granted);
+        (self.watermarks_snapshot(), self.pending_snapshot())
+    }
+
     /// Installs pending sealed commits handed off by another enclave.
     #[cfg(feature = "enclave")]
     pub(crate) fn install_pending(&self, pending: Vec<PendingCommit>) {
@@ -453,10 +522,14 @@ impl OAuthCache {
     }
 
     fn latch_reauth(&self, item: ItemId, epoch: &str) {
-        self.reauth
+        let inserted = self
+            .reauth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((item, epoch.to_owned()));
+        if inserted {
+            tracing::warn!(item = %item, "OAuth provider re-authentication is required");
+        }
     }
 
     /// Ages the cached token of `item` for proactive-refresh tests.
@@ -473,6 +546,16 @@ impl OAuthCache {
         cached.issued_at_ms -= millis;
         cached.expires_at_ms -= millis;
         true
+    }
+
+    /// Ages the proactive-failure backoff of `item` for lease-classification
+    /// tests, so the next call really re-enters the lease machine.
+    #[cfg(test)]
+    pub(crate) fn age_proactive_failure_for_test(&self, item: ItemId, millis: i64) {
+        let mut all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bounds) = all.get_mut(&item) {
+            bounds.proactive_failed_at -= millis;
+        }
     }
 
     /// Ages the last successful refresh of `item` for forced-refresh tests.
@@ -580,6 +663,86 @@ impl OAuthCache {
         }
     }
 
+    /// Whether a forced refresh would pass the cooldown/cap now, without
+    /// consuming it. This is only a pre-flight check; `forced_begin` decides
+    /// atomically inside the item single-flight. A refresh already holding
+    /// that single-flight always passes the pre-flight: the caller must be
+    /// allowed to wait behind it and reuse its newer generation rather than
+    /// being turned away by the cooldown that same in-flight attempt just
+    /// escalated.
+    pub(crate) fn forced_would_begin(&self, item: ItemId, now: i64) -> Result<(), u64> {
+        if let Some(entry) = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .cloned()
+            && entry.flight.try_lock().is_err()
+        {
+            return Ok(());
+        }
+        let all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bounds) = all.get(&item) else {
+            return Ok(());
+        };
+        let mut forced_times = bounds.forced_times.clone();
+        forced_times.retain(|at| now.saturating_sub(*at) < 3_600_000);
+        let backoff_ms =
+            if forced_times.is_empty() && now.saturating_sub(bounds.last_forced_at) >= 3_600_000 {
+                60_000
+            } else {
+                bounds.backoff_ms
+            };
+        let cooldown = i64::from(backoff_ms).max(60_000);
+        let since_refresh = now.saturating_sub(bounds.last_refresh_at);
+        if forced_times.len() >= 10 {
+            let oldest = forced_times.first().copied().unwrap_or(now);
+            let retry = oldest.saturating_add(3_600_000).saturating_sub(now);
+            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(3600).max(1));
+        }
+        if since_refresh < cooldown {
+            let retry = cooldown - since_refresh;
+            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(300).max(1));
+        }
+        Ok(())
+    }
+
+    /// Whether an unexpired cached token is newer than the generation a
+    /// provider rejected, without contacting the server again.
+    pub(crate) fn has_newer_generation(&self, item: ItemId, failed: u64) -> bool {
+        let now = now_ms();
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .and_then(|entry| {
+                entry
+                    .cached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|cached| (cached.generation, cached.expires_at_ms))
+            })
+            .is_some_and(|(generation, expires_at)| generation > failed && expires_at > now)
+    }
+
+    /// Whether a transient proactive-refresh failure is still suppressing
+    /// another proactive exchange for `item`.
+    fn proactive_backoff_active(&self, item: ItemId, now: i64) -> bool {
+        self.forced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .is_some_and(|bounds| {
+                now.saturating_sub(bounds.proactive_failed_at) < PROACTIVE_FAILURE_BACKOFF_MS
+            })
+    }
+
+    fn note_proactive_failure(&self, item: ItemId, now: i64) {
+        let mut all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(item).or_default().proactive_failed_at = now;
+    }
+
     fn next_generation(&self) -> u64 {
         self.generations.fetch_add(1, Ordering::SeqCst)
     }
@@ -665,7 +828,14 @@ fn valid_access_token(token: &str) -> bool {
 }
 
 fn form_encode(pairs: &[(String, Zeroizing<String>)]) -> Zeroizing<String> {
-    let mut out = url::form_urlencoded::Serializer::new(String::new());
+    // Percent-encoding triples a byte at most; separators need one byte each.
+    // Reserving the upper bound keeps the secret form out of reallocations.
+    let capacity = pairs
+        .iter()
+        .map(|(key, value)| key.len().saturating_mul(3) + value.len().saturating_mul(3) + 2)
+        .sum::<usize>()
+        .saturating_add(1);
+    let mut out = url::form_urlencoded::Serializer::new(String::with_capacity(capacity));
     for (key, value) in pairs {
         out.append_pair(key, value.as_str());
     }
@@ -673,7 +843,7 @@ fn form_encode(pairs: &[(String, Zeroizing<String>)]) -> Zeroizing<String> {
 }
 
 fn form_component(text: &str) -> Zeroizing<String> {
-    let mut out = Zeroizing::new(String::new());
+    let mut out = Zeroizing::new(String::with_capacity(text.len().saturating_mul(3)));
     for piece in url::form_urlencoded::byte_serialize(text.as_bytes()) {
         out.push_str(piece);
     }
@@ -700,7 +870,12 @@ fn basic64(text: &str) -> Zeroizing<String> {
 }
 
 fn basic_credentials(client_id: &str, secret: &str) -> Zeroizing<String> {
-    let mut joined = Zeroizing::new(String::new());
+    let capacity = client_id
+        .len()
+        .saturating_add(secret.len())
+        .saturating_mul(3)
+        .saturating_add(1);
+    let mut joined = Zeroizing::new(String::with_capacity(capacity));
     joined.push_str(&form_component(client_id));
     joined.push(':');
     joined.push_str(&form_component(secret));
@@ -755,23 +930,9 @@ fn secret_text(text: impl Into<String>) -> Zeroizing<String> {
     Zeroizing::new(text.into())
 }
 
-/// A zeroizing owner for a token form or credential header inside `Bytes` /
-/// `HeaderValue`. Cloning those byte handles clones only the reference: the
-/// plaintext buffer is zeroed when the last handle goes.
-struct ZeroedText(Zeroizing<String>);
-
-impl AsRef<[u8]> for ZeroedText {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
-}
-
-pub(crate) fn zeroed_bytes(text: Zeroizing<String>) -> bytes::Bytes {
-    bytes::Bytes::from_owner(ZeroedText(text))
-}
-
 fn sensitive_header_text(text: Zeroizing<String>) -> Result<HeaderValue, ProxyError> {
-    let mut value = shared_header(ZeroedText(text)).map_err(|_| token_failure())?;
+    let mut value =
+        shared_header(crate::token_http::ZeroedText(text)).map_err(|_| token_failure())?;
     value.set_sensitive(true);
     Ok(value)
 }
@@ -872,15 +1033,16 @@ async fn token_exchange_https(
         .header(header::ACCEPT, "application/json")
         .header(header::ACCEPT_ENCODING, "identity")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(zeroed_bytes(form));
+        .body(crate::token_http::zeroed_bytes(form));
     if let Some(basic) = basic {
-        let mut credentials = Zeroizing::new(String::from("Basic "));
+        let mut credentials = Zeroizing::new(String::with_capacity(6 + basic.len()));
+        credentials.push_str("Basic ");
         credentials.push_str(basic.as_str());
         let value = sensitive_header_text(credentials).map_err(ExchangeFailure::definite)?;
         req = req.header(header::AUTHORIZATION, value);
     }
     let res = req.send().await.map_err(|e| {
-        if e.is_connect() || e.is_request() {
+        if e.is_connect() {
             ExchangeFailure::definite(token_failure())
         } else {
             ExchangeFailure::ambiguous(token_failure())
@@ -892,29 +1054,21 @@ async fn token_exchange_https(
             Blocked::Redirect,
         )));
     }
-    let json = res
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
-        });
+    let json = crate::token_http::json_content_type(res.headers());
     if !json {
         return Err(ExchangeFailure::definite(token_failure()));
     }
     let mut res = res;
-    let mut out = Zeroizing::new(Vec::new());
+    let mut out = Zeroizing::new(Vec::with_capacity(crate::token_http::MAX_TOKEN_RESPONSE));
     loop {
         let chunk = res
             .chunk()
             .await
-            .map_err(|_| ExchangeFailure::definite(ProxyError::UpstreamBlocked(Blocked::Body)))?;
+            .map_err(|_| ExchangeFailure::ambiguous(ProxyError::UpstreamBlocked(Blocked::Body)))?;
         let Some(chunk) = chunk else {
             break;
         };
-        if out.len().saturating_add(chunk.len()) > MAX_TOKEN_RESPONSE {
+        if out.len().saturating_add(chunk.len()) > crate::token_http::MAX_TOKEN_RESPONSE {
             return Err(ExchangeFailure::definite(ProxyError::UpstreamBlocked(
                 Blocked::Body,
             )));
@@ -1018,6 +1172,31 @@ fn cache_material(
     })
 }
 
+/// The unexpired cached token when it is newer than the generation a
+/// provider rejected. Using it for a replay needs no second server access:
+/// the first access already authorized this same call, and the token is
+/// already in this proxy's memory.
+pub(crate) fn cached_newer_material(
+    state: &ProxyState,
+    profile: &Profile,
+    item: ItemId,
+    failed_generation: u64,
+) -> Option<OAuthMaterial> {
+    let now = now_ms();
+    let entries = state
+        .oauth_cache
+        .entries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let entry = entries.get(&item)?;
+    let cached = entry.cached.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = cached.as_ref()?;
+    if cached.generation <= failed_generation || !cached.unexpired(now) {
+        return None;
+    }
+    cache_material(cached, profile, now).ok()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommitOutcome {
     Committed,
@@ -1043,7 +1222,7 @@ async fn commit_once(state: &ProxyState, item: ItemId, req: &OAuthCommitRequest)
         let session = state.session().await;
         session.oauth_commit(item, req).await
     };
-    match tokio::time::timeout(SERVER_WRITE_WAIT, call).await {
+    match tokio::time::timeout(state.oauth_server_write_wait(), call).await {
         Ok(Ok(())) => CommitOutcome::Committed,
         Ok(Err(error)) if permanent_write_error(&error) => CommitOutcome::Permanent,
         Ok(Err(_)) | Err(_) => CommitOutcome::Transient,
@@ -1062,7 +1241,7 @@ async fn release_lease(state: &ProxyState, item: ItemId, lease: OAuthLeaseId, ep
         let session = state.session().await;
         session.oauth_release(item, &req).await
     };
-    let _ = tokio::time::timeout(SERVER_WRITE_WAIT, call).await;
+    let _ = tokio::time::timeout(state.oauth_server_write_wait(), call).await;
 }
 
 async fn notify_reauth(state: &ProxyState, item: ItemId, epoch: &str) {
@@ -1074,7 +1253,7 @@ async fn notify_reauth(state: &ProxyState, item: ItemId, epoch: &str) {
         let session = state.session().await;
         session.oauth_reauth_required(item, &req).await
     };
-    let _ = tokio::time::timeout(SERVER_WRITE_WAIT, call).await;
+    let _ = tokio::time::timeout(state.oauth_server_write_wait(), call).await;
 }
 
 fn same_pending_state(state: &OAuthStateBlob, commit: &PendingCommit) -> bool {
@@ -1083,12 +1262,24 @@ fn same_pending_state(state: &OAuthStateBlob, commit: &PendingCommit) -> bool {
         && state.blob.as_bytes() == commit.blob.as_bytes()
 }
 
-/// Whether the server already has exactly this sealed commit. The probe uses
-/// `expected_seq = seq - 1`: if the server is ahead it answers `409` without
-/// touching the lease machine. In the rarer case that it is still behind and
-/// idle, the probe may acquire a one-second probe lease; it is released at
-/// once and no token exchange ever uses it.
-async fn pending_is_on_server(state: &ProxyState, commit: &PendingCommit) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingProbe {
+    /// The server proved it already stores exactly this sealed state.
+    OnServer,
+    /// The server gave a definite answer that it does not (or that the item
+    /// or epoch is gone), so the sealed state is truly unrecoverable there.
+    Absent,
+    /// The probe itself did not answer. That must never be treated as proof
+    /// of loss: the sealed state can be the only copy of a rotated token.
+    Unknown,
+}
+
+/// Probes whether the server already has exactly this sealed commit. The
+/// probe uses `expected_seq = seq - 1`: if the server is ahead it answers
+/// `409` without touching the lease machine. In the rarer case that it is
+/// still behind and idle, the probe may acquire a one-second probe lease; it
+/// is released at once and no token exchange ever uses it.
+async fn probe_pending(state: &ProxyState, commit: &PendingCommit) -> PendingProbe {
     let req = OAuthLeaseRequest {
         oauth_epoch: commit.oauth_epoch.clone(),
         expected_seq: commit.seq.saturating_sub(1),
@@ -1100,10 +1291,17 @@ async fn pending_is_on_server(state: &ProxyState, commit: &PendingCommit) -> boo
         session.oauth_lease(commit.item_id, &req).await
     };
     match answer {
-        Ok(OAuthLeaseAnswer::Conflict(answer)) | Ok(OAuthLeaseAnswer::Locked(answer)) => answer
-            .current
-            .as_ref()
-            .is_some_and(|current| same_pending_state(current, commit)),
+        Ok(OAuthLeaseAnswer::Conflict(answer)) | Ok(OAuthLeaseAnswer::Locked(answer)) => {
+            if answer
+                .current
+                .as_ref()
+                .is_some_and(|current| same_pending_state(current, commit))
+            {
+                PendingProbe::OnServer
+            } else {
+                PendingProbe::Absent
+            }
+        }
         Ok(OAuthLeaseAnswer::Acquired(answer)) => {
             let found = answer
                 .current
@@ -1112,10 +1310,54 @@ async fn pending_is_on_server(state: &ProxyState, commit: &PendingCommit) -> boo
             if let Some(lease) = answer.lease_id {
                 release_lease(state, commit.item_id, lease, commit.oauth_epoch.as_str()).await;
             }
-            found
+            if found {
+                PendingProbe::OnServer
+            } else {
+                PendingProbe::Absent
+            }
         }
-        _ => false,
+        Ok(OAuthLeaseAnswer::EpochMismatch | OAuthLeaseAnswer::ReauthRequired) => {
+            PendingProbe::Absent
+        }
+        Err(error) if permanent_write_error(&error) => PendingProbe::Absent,
+        Err(_) => PendingProbe::Unknown,
     }
+}
+
+/// Finishes a permanently refused pending commit when the server proved its
+/// outcome. Returns whether the entry was removed. An inconclusive probe
+/// keeps the sealed state and leaves the caller to retry it: dropping it then
+/// could lose the only copy of a rotated refresh token.
+async fn finish_permanent_pending(
+    state: &ProxyState,
+    entry: &Arc<Entry>,
+    item: ItemId,
+    commit: &PendingCommit,
+) -> bool {
+    match probe_pending(state, commit).await {
+        PendingProbe::OnServer => {
+            state
+                .oauth_cache
+                .note_watermark(item, commit.oauth_epoch.as_str(), commit.seq);
+            remove_pending(entry, commit);
+            true
+        }
+        PendingProbe::Absent => {
+            warn_dropped_pending(item, commit.seq, "permanently refused by the server");
+            remove_pending(entry, commit);
+            true
+        }
+        PendingProbe::Unknown => false,
+    }
+}
+
+fn warn_dropped_pending(item: ItemId, seq: u64, why: &'static str) {
+    tracing::warn!(
+        item = %item,
+        seq,
+        why,
+        "dropping a sealed OAuth token-state commit"
+    );
 }
 
 fn remove_pending(entry: &Entry, commit: &PendingCommit) {
@@ -1127,9 +1369,9 @@ fn remove_pending(entry: &Entry, commit: &PendingCommit) {
 }
 
 /// One background pass over an item's pending sealed commits. A permanent
-/// rejection drops the commit only after checking whether it is in fact the
-/// state the server already stored (the lost-answer case); every other
-/// permanent rejection means the item or epoch is dead and the commit must go.
+/// rejection drops the commit only when the server proves whether it already
+/// stored that state (the lost-answer case) or definitely does not hold it.
+/// An inconclusive probe keeps the sealed commit for the next retry.
 async fn retry_pending_item(state: &ProxyState, item: ItemId) -> CommitOutcome {
     let Some(entry) = state
         .oauth_cache
@@ -1163,12 +1405,9 @@ async fn retry_pending_item(state: &ProxyState, item: ItemId) -> CommitOutcome {
                     .note_watermark(item, commit.oauth_epoch.as_str(), commit.seq);
             }
             CommitOutcome::Permanent => {
-                if pending_is_on_server(state, &commit).await {
-                    state
-                        .oauth_cache
-                        .note_watermark(item, commit.oauth_epoch.as_str(), commit.seq);
+                if !finish_permanent_pending(state, &entry, item, &commit).await {
+                    transient = true;
                 }
-                remove_pending(&entry, &commit);
             }
             CommitOutcome::Transient => transient = true,
         }
@@ -1190,13 +1429,16 @@ async fn retry_item_with_backoff(
         None => return,
     };
     let mut first = true;
-    for millis in backoffs {
+    let mut step = 0usize;
+    loop {
+        let millis = backoffs[step.min(backoffs.len() - 1)];
         let wait = if first {
             first_wait.unwrap_or(Duration::from_millis(millis))
         } else {
             Duration::from_millis(millis)
         };
         first = false;
+        step = step.saturating_add(1);
         tokio::time::sleep(wait).await;
         let Some(shared) = state.upgrade() else {
             // The proxy state is gone: recovery must not keep it, its session
@@ -1207,9 +1449,6 @@ async fn retry_item_with_backoff(
             shared.oauth_cache.finish_retrying(item);
             return;
         }
-    }
-    if let Some(shared) = state.upgrade() {
-        shared.oauth_cache.finish_retrying(item);
     }
 }
 
@@ -1261,20 +1500,15 @@ async fn drain_pending_commits(
                     .note_watermark(item_id, commit.oauth_epoch.as_str(), commit.seq);
             }
             CommitOutcome::Permanent => {
-                if pending_is_on_server(state, &commit).await {
-                    state.oauth_cache.note_watermark(
-                        item_id,
-                        commit.oauth_epoch.as_str(),
-                        commit.seq,
-                    );
+                if !finish_permanent_pending(state, entry, item_id, &commit).await {
+                    transient = true;
                 }
-                remove_pending(entry, &commit);
             }
             CommitOutcome::Transient => transient = true,
         }
     }
-    if transient {
-        spawn_pending_retry(state.shared(), item_id);
+    if transient && let Some(shared) = state.shared() {
+        spawn_pending_retry(shared, item_id);
     }
 }
 
@@ -1405,17 +1639,21 @@ async fn perform_exchange(
                         .note_watermark(item_id, &held.epoch_text, newest_seq + 1);
                 }
                 CommitOutcome::Transient => {
-                    spawn_pending_retry(state.shared(), item_id);
+                    if let Some(shared) = state.shared() {
+                        spawn_pending_retry(shared, item_id);
+                    }
                     return Err(ExchangeFailure::ambiguous(server_failure()));
                 }
                 CommitOutcome::Permanent => {
-                    if pending_is_on_server(state, &pending).await {
-                        state
-                            .oauth_cache
-                            .note_watermark(item_id, &held.epoch_text, newest_seq + 1);
-                    }
-                    remove_pending(entry, &pending);
-                    return Err(ExchangeFailure::definite(server_failure()));
+                    let finished = finish_permanent_pending(state, entry, item_id, &pending).await;
+                    return Err(if finished {
+                        ExchangeFailure::definite(server_failure())
+                    } else {
+                        if let Some(shared) = state.shared() {
+                            spawn_pending_retry(shared, item_id);
+                        }
+                        ExchangeFailure::ambiguous(server_failure())
+                    });
                 }
             }
         } else {
@@ -1702,7 +1940,11 @@ async fn refresh_access_token(
                 release_lease(state, item_id, held.lease_id, &held.epoch_text).await;
             }
             if invalid_grant
-                && let Some(epoch_text) = lease.as_ref().map(|held| held.epoch_text.clone())
+                && oauth.signed.grant_type == OAuthGrantType::RefreshToken
+                && let Some(epoch_text) = lease
+                    .as_ref()
+                    .map(|held| held.epoch_text.clone())
+                    .or_else(|| fields.oauth_epoch.as_ref().map(|epoch| epoch.to_string()))
             {
                 notify_reauth(state, item_id, &epoch_text).await;
                 state.oauth_cache.latch_reauth(item_id, &epoch_text);
@@ -1752,6 +1994,12 @@ async fn access_token_inner(
             if !force && cached.fresh(now) {
                 return cache_material(cached, &profile, now);
             }
+            if !force
+                && cached.unexpired(now)
+                && state.oauth_cache.proactive_backoff_active(item_id, now)
+            {
+                return cache_material(cached, &profile, now);
+            }
             if force
                 && cached.unexpired(now)
                 && failed_generation.is_some_and(|failed| cached.generation > failed)
@@ -1799,6 +2047,7 @@ async fn access_token_inner(
                 && cached.item_version == item_version
                 && cached.unexpired(now)
             {
+                state.oauth_cache.note_proactive_failure(item_id, now);
                 cache_material(cached, &profile, now)
             } else {
                 Err(error)
@@ -1826,7 +2075,9 @@ pub(crate) async fn access_token(
     force: bool,
     failed_generation: Option<u64>,
 ) -> Result<OAuthMaterial, ProxyError> {
-    let shared = state.shared();
+    let Some(shared) = state.shared() else {
+        return Err(server_failure());
+    };
     let profile = profile.clone();
     let item = item.clone();
     let server_state = server_state.cloned();
@@ -1915,7 +2166,15 @@ mod tests {
         assert!(cached.fresh(1_005_000), "five seconds old is fresh");
         assert!(cached.fresh(1_000_000 + 2_879_999));
         assert!(!cached.fresh(1_000_000 + 2_880_000), "80% is stale");
-        assert!(!cached.fresh(1_000_000 + 3_541_000), "under 60 s left");
+
+        let short = Cached {
+            expires_at_ms: 1_000_000 + 60_000,
+            ttl_secs: 60,
+            ..cached
+        };
+        assert!(short.fresh(1_000_000), "a fresh 60 s token is usable");
+        assert!(short.fresh(1_000_000 + 47_999));
+        assert!(!short.fresh(1_000_000 + 48_000), "80% of 60 s is stale");
     }
 
     #[test]
@@ -1963,7 +2222,7 @@ mod tests {
     }
 
     #[test]
-    fn incoming_oauth_state_never_moves_the_highest_seen_sequence_back() {
+    fn oauth_watermarks_move_only_after_authentication_and_never_back() {
         let cache = OAuthCache::default();
         let item = ItemId::generate();
         let epoch_text = "0123456789abcdef0123456789abcdef";
@@ -1973,11 +2232,23 @@ mod tests {
             seq,
             blob: klav_proto::Blob::new(vec![0x17]),
         };
+
+        // Validation alone is pre-authentication and therefore does not
+        // advance the watermark: a forged high sequence must not poison an
+        // honest lower one. `open_checked_state` calls `note_watermark` only
+        // after AEAD verification succeeds, which the second part models.
         assert!(
             cache
-                .validate_incoming(item, epoch_text, Some(&blob(2)))
+                .validate_incoming(item, epoch_text, Some(&blob(1_000_000)))
                 .is_ok()
         );
+        assert!(
+            cache
+                .validate_incoming(item, epoch_text, Some(&blob(1)))
+                .is_ok(),
+            "the unauthenticated high sequence left no watermark"
+        );
+        cache.note_watermark(item, epoch_text, 2);
         assert!(
             cache
                 .validate_incoming(item, epoch_text, Some(&blob(1)))

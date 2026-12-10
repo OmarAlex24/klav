@@ -27,6 +27,9 @@ pub const STATE_VERSION_ENROLLMENTS_ONLY: u32 = 1;
 /// Version 2: sandbox stores, heartbeats and revocation cursors, without
 /// OAuth refresh state.
 pub const STATE_VERSION_BEFORE_OAUTH: u32 = 2;
+/// Rollback watermarks plus sealed pending OAuth commits one account's
+/// hand-off state may carry.
+pub(crate) const MAX_OAUTH_HANDOFF_ENTRIES: usize = 1024;
 
 /// One account the enclave serves.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +76,36 @@ pub(crate) struct AccountState {
     pub(crate) oauth_sync_pending: Vec<crate::oauth::PendingCommit>,
 }
 
+impl AccountState {
+    /// Truncates OAuth state to the hand-off's entry cap. Pending sealed
+    /// commits come first because they can be the only copy of a rotated
+    /// refresh token; rollback watermarks fill the rest. This only truncates
+    /// a pathological grant whose OAuth state exceeds 1024 entries: smaller
+    /// honest states pass through unchanged, and the holder never emits bytes
+    /// the joiner's decoder refuses. The caller logs the count; no token or
+    /// ciphertext is exposed here.
+    pub(crate) fn enforce_oauth_entry_cap(&mut self) -> usize {
+        let before = self.oauth_watermarks.len() + self.oauth_sync_pending.len();
+        if before <= MAX_OAUTH_HANDOFF_ENTRIES {
+            return 0;
+        }
+        if self.oauth_sync_pending.len() > MAX_OAUTH_HANDOFF_ENTRIES {
+            self.oauth_sync_pending.truncate(MAX_OAUTH_HANDOFF_ENTRIES);
+        }
+        let watermark_capacity = MAX_OAUTH_HANDOFF_ENTRIES - self.oauth_sync_pending.len();
+        let keep: std::collections::BTreeSet<ItemId> = self
+            .oauth_watermarks
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .take(watermark_capacity)
+            .collect();
+        self.oauth_watermarks.retain(|item, _| keep.contains(item));
+        before - self.oauth_watermarks.len() - self.oauth_sync_pending.len()
+    }
+}
+
 /// What a hand-off carries besides the seed.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,12 +148,8 @@ impl SharedState {
                 .iter()
                 .any(|e| e.account_id == account.account_id)
                 || !seen.insert(account.account_id)
-                || account
-                    .oauth_watermarks
-                    .keys()
-                    .chain(account.oauth_sync_pending.iter().map(|p| &p.item_id))
-                    .count()
-                    > 1024
+                || account.oauth_watermarks.len() + account.oauth_sync_pending.len()
+                    > MAX_OAUTH_HANDOFF_ENTRIES
             {
                 return Err("the hand-off state is malformed".into());
             }
@@ -243,6 +272,113 @@ mod tests {
         let mut v2: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         v2["v"] = serde_json::json!(STATE_VERSION_BEFORE_OAUTH);
         assert!(SharedState::decode(&serde_json::to_vec(&v2).expect("json")).is_err());
+    }
+
+    /// OAuth state of items that left the active grant is pruned before a
+    /// hand-off. Even after 1_025 rotating items cycled through each of two
+    /// accounts, neither account exports an unbounded watermark set and the
+    /// joiner's strict decoder accepts both hand-off accounts.
+    #[test]
+    fn ungranted_oauth_watermarks_are_pruned_before_handoff() {
+        let epoch = OAuthEpoch::parse("0123456789abcdef0123456789abcdef").expect("epoch");
+        let item = |n: u32| {
+            let mut bytes = [0u8; 16];
+            bytes[..4].copy_from_slice(&n.to_be_bytes());
+            ItemId::from_bytes(bytes)
+        };
+        let enrollment_at =
+            |n: u8| serde_json::from_str::<Enrollment>(&enrollment(n)).expect("enrollment json");
+        let mut accounts = Vec::new();
+        for account_n in 1..=2u8 {
+            let cache = crate::oauth::OAuthCache::default();
+            let mut watermarks = std::collections::HashMap::new();
+            let mut pending = Vec::new();
+            for n in 0..(MAX_OAUTH_HANDOFF_ENTRIES as u32 + 1) {
+                let item = item(n);
+                watermarks.insert(item, (epoch.clone(), 7));
+                pending.push(crate::oauth::PendingCommit {
+                    item_id: item,
+                    lease_id: klav_core::ids::OAuthLeaseId::generate(),
+                    oauth_epoch: epoch.clone(),
+                    seq: 8,
+                    blob: Blob::new(vec![0x01, 0x17, n as u8]),
+                    access_expires_at: 1_796_603_600_000,
+                });
+            }
+            cache.install_watermarks(watermarks);
+            cache.install_pending(pending);
+            let (watermarks, pending) = cache.handoff_snapshot(&std::collections::HashSet::new());
+            assert!(watermarks.is_empty());
+            assert!(pending.is_empty());
+            accounts.push(AccountState {
+                account_id: AccountId::from_bytes([account_n; 16]),
+                served: true,
+                store: StoreSnapshot::default(),
+                heartbeat: None,
+                revocation_cursor: 0,
+                oauth_watermarks: watermarks,
+                oauth_sync_pending: pending,
+            });
+        }
+        let state = SharedState {
+            v: STATE_VERSION,
+            enrollments: vec![enrollment_at(1), enrollment_at(2)],
+            accounts,
+        };
+        let decoded = SharedState::decode(&state.encode()).expect("both pruned accounts decode");
+        assert_eq!(decoded.accounts.len(), 2);
+
+        // The format cap is enforced explicitly if a live grant itself ever
+        // exceeds it: pending commits are prioritized and the emitted state
+        // remains one a joiner accepts.
+        let mut over = AccountState {
+            account_id: AccountId::from_bytes([1; 16]),
+            served: true,
+            store: StoreSnapshot::default(),
+            heartbeat: None,
+            revocation_cursor: 0,
+            oauth_watermarks: (0..(MAX_OAUTH_HANDOFF_ENTRIES as u32 + 1))
+                .map(|n| (item(n), (epoch.clone(), 7)))
+                .collect(),
+            oauth_sync_pending: Vec::new(),
+        };
+        assert_eq!(over.enforce_oauth_entry_cap(), 1);
+        let state = SharedState {
+            v: STATE_VERSION,
+            enrollments: vec![enrollment_at(1)],
+            accounts: vec![over],
+        };
+        assert!(SharedState::decode(&state.encode()).is_ok());
+
+        // At the same cap, a sealed pending commit is kept before rollback
+        // watermarks because it can be the only copy of a rotated refresh token.
+        let mut over = AccountState {
+            account_id: AccountId::from_bytes([1; 16]),
+            served: true,
+            store: StoreSnapshot::default(),
+            heartbeat: None,
+            revocation_cursor: 0,
+            oauth_watermarks: (0..MAX_OAUTH_HANDOFF_ENTRIES as u32)
+                .map(|n| (item(n), (epoch.clone(), 7)))
+                .collect(),
+            oauth_sync_pending: vec![crate::oauth::PendingCommit {
+                item_id: item(9),
+                lease_id: klav_core::ids::OAuthLeaseId::generate(),
+                oauth_epoch: epoch.clone(),
+                seq: 8,
+                blob: Blob::new(vec![0x01, 0x17, 9]),
+                access_expires_at: 1_796_603_600_000,
+            }],
+        };
+        assert_eq!(over.enforce_oauth_entry_cap(), 1);
+        assert_eq!(over.oauth_sync_pending.len(), 1);
+        assert_eq!(over.oauth_watermarks.len(), MAX_OAUTH_HANDOFF_ENTRIES - 1);
+        let state = SharedState {
+            v: STATE_VERSION,
+            enrollments: vec![enrollment_at(1)],
+            accounts: vec![over],
+        };
+        assert!(SharedState::decode(&state.encode()).is_ok());
     }
 
     /// ADR 0053 §13: an account's store carries the profiles attached to

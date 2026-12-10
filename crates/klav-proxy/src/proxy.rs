@@ -348,6 +348,9 @@ pub struct ProxyState {
     pub(crate) oauth_cache: crate::oauth::OAuthCache,
     /// The OAuth token exchange's whole deadline (tests shorten it).
     oauth_exchange_ms: std::sync::atomic::AtomicU64,
+    /// One OAuth commit/release/write call's server timeout (tests shorten
+    /// it for recovery scheduling).
+    oauth_server_write_ms: std::sync::atomic::AtomicU64,
     /// A weak way back to the shared state, so an OAuth token exchange can
     /// finish in a detached task even when its caller went away.
     self_arc: Mutex<std::sync::Weak<ProxyState>>,
@@ -456,26 +459,34 @@ impl ProxyState {
             oauth_exchange_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(crate::oauth::EXCHANGE_DEADLINE.as_millis()).unwrap_or(u64::MAX),
             ),
+            oauth_server_write_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(crate::oauth::SERVER_WRITE_WAIT.as_millis()).unwrap_or(u64::MAX),
+            ),
             self_arc: Mutex::new(std::sync::Weak::new()),
         }
     }
 
     /// Wraps this state in its shared owner. OAuth refresh tasks use the
     /// weak back-reference to outlive a caller that disconnects halfway.
+    /// `Arc::new_cyclic` initializes that back-reference as part of the one
+    /// construction, so a shared state is never observable without it.
     pub fn into_arc(self) -> Arc<Self> {
-        let shared = Arc::new(self);
-        *shared.self_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&shared);
-        shared
+        Arc::new_cyclic(|weak| {
+            let this = self;
+            *this.self_arc.lock().unwrap_or_else(|e| e.into_inner()) = weak.clone();
+            this
+        })
     }
 
-    /// This state as its shared owner. The proxy always serves it behind
-    /// [`Arc`]; tests build it the same way through [`Self::into_arc`].
-    pub(crate) fn shared(&self) -> Arc<Self> {
+    /// This state as its shared owner. [`Self::into_arc`] is the state's one
+    /// shared constructor and initializes the weak back-reference before the
+    /// `Arc` exists, so a normal state always returns `Some`; returning an
+    /// `Option` keeps this helper itself free of a panic path.
+    pub(crate) fn shared(&self) -> Option<Arc<Self>> {
         self.self_arc
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .upgrade()
-            .expect("ProxyState is always shared")
     }
 
     /// The OAuth token exchange's whole deadline.
@@ -484,6 +495,23 @@ impl ProxyState {
             self.oauth_exchange_ms
                 .load(std::sync::atomic::Ordering::Relaxed),
         )
+    }
+
+    /// One bounded OAuth server write (commit, release or reauth notice).
+    pub(crate) fn oauth_server_write_wait(&self) -> Duration {
+        Duration::from_millis(
+            self.oauth_server_write_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Another OAuth server-write timeout (tests).
+    #[cfg(test)]
+    pub(crate) fn set_oauth_server_write_wait(&self, wait: Duration) {
+        self.oauth_server_write_ms.store(
+            u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Another OAuth exchange deadline (tests).
@@ -1553,10 +1581,13 @@ impl ProxyState {
         let mut session = self.session.write().await;
         let before = session.grant().payload.version;
         session.refresh().await?;
-        *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = profiles::of(&session);
+        let parsed = profiles::of(&session);
+        let granted_oauth = parsed.oauth_items();
+        *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = parsed;
         if session.grant().payload.version != before {
-            let granted = session.grant().items.keys().copied().collect();
-            self.oauth_cache.clear_for_grant(&granted);
+            self.oauth_cache.clear_for_grant(&granted_oauth);
+        } else {
+            self.oauth_cache.prune_ungranted(&granted_oauth);
         }
         Ok(())
     }
@@ -2574,27 +2605,70 @@ pub(crate) async fn send_upstream(
         && replayable
         && granted.oauth_generation.is_some()
     {
-        // One bounded retry of an idempotent, empty-bodied call. The token
-        // generation the provider rejected goes with it: if another caller's
-        // refresh already won the single-flight, this call reuses that newer
-        // token instead of minting one more.
-        let retry = authorize_force_generation(
-            state,
-            profile,
-            caller,
-            Asked {
-                method,
+        // One bounded retry of an idempotent, empty-bodied call. If another
+        // caller's refresh already won the single-flight, its newer cached
+        // token replays this same authorized call without a second access.
+        if let Some((item, failed)) = profile.item().zip(granted.oauth_generation)
+            && let Some(material) =
+                crate::oauth::cached_newer_material(state, profile, item, failed)
+        {
+            drop(res);
+            let mut headers = plain_headers;
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+            headers.insert(profile.header.clone(), material.header());
+            let fresh = Granted {
+                redactor: material.redactor(),
+                started: granted.started,
+                expiry: granted.expiry,
+                oauth_generation: Some(material.generation()),
+            };
+            res = send_once(
+                state,
+                profile,
+                caller,
+                upstream_method,
                 path,
                 query,
-                mcp,
-                target: Target::Upstream,
-            },
-            &cut,
-            true,
-            granted.oauth_generation,
-        )
-        .await;
-        if let Ok((credential, fresh)) = retry {
+                &url,
+                headers,
+                body,
+                &fresh,
+                &mut permit,
+                &mut cut,
+            )
+            .await?;
+            return Ok(sent(state, profile, res, fresh, permit, cut));
+        }
+        // The generation the provider rejected goes with the retry: if it
+        // is still current, this is the one caller that may force-refresh.
+        let retry = if granted.oauth_generation.is_some()
+            && oauth_forced_refresh_would_begin(state, profile)
+        {
+            Some(
+                authorize_force_generation(
+                    state,
+                    profile,
+                    caller,
+                    Asked {
+                        method,
+                        path,
+                        query,
+                        mcp,
+                        target: Target::Upstream,
+                    },
+                    &cut,
+                    true,
+                    granted.oauth_generation,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        if let Some(Ok((credential, fresh))) = retry {
             drop(res);
             let mut headers = plain_headers;
             headers.insert(
@@ -2637,6 +2711,12 @@ pub(crate) async fn send_upstream(
         let profile = profile.clone();
         let caller = caller.clone();
         let failed_generation = granted.oauth_generation;
+        let worthwhile = failed_generation.is_some_and(|failed| {
+            profile.item().is_some_and(|item| {
+                !state.oauth_cache.has_newer_generation(item, failed)
+                    && oauth_forced_refresh_would_begin(state, &profile)
+            })
+        });
         let method_owned = method.to_owned();
         let path_owned = path.to_owned();
         let query_owned = query.map(str::to_owned);
@@ -2647,34 +2727,49 @@ pub(crate) async fn send_upstream(
                 claims.local_client.map(str::to_owned),
             )
         });
-        tokio::spawn(async move {
-            let cut = shared.register_cut_on(caller.sandbox(), profile.bridge_target());
-            let mcp = mcp_owned
-                .as_ref()
-                .map(|(tool, args, local_client)| McpClaims {
-                    tool: tool.as_deref(),
-                    args: args.as_deref(),
-                    local_client: local_client.as_deref(),
-                });
-            let _ = authorize_force_generation(
-                &shared,
-                &profile,
-                &caller,
-                Asked {
-                    method: &method_owned,
-                    path: &path_owned,
-                    query: query_owned.as_deref(),
-                    mcp,
-                    target: Target::Upstream,
-                },
-                &cut,
-                true,
-                failed_generation,
-            )
-            .await;
-        });
+        if worthwhile && let Some(shared) = shared {
+            tokio::spawn(async move {
+                let cut = shared.register_cut_on(caller.sandbox(), profile.bridge_target());
+                let mcp = mcp_owned
+                    .as_ref()
+                    .map(|(tool, args, local_client)| McpClaims {
+                        tool: tool.as_deref(),
+                        args: args.as_deref(),
+                        local_client: local_client.as_deref(),
+                    });
+                let _ = authorize_force_generation(
+                    &shared,
+                    &profile,
+                    &caller,
+                    Asked {
+                        method: &method_owned,
+                        path: &path_owned,
+                        query: query_owned.as_deref(),
+                        mcp,
+                        target: Target::Upstream,
+                    },
+                    &cut,
+                    true,
+                    failed_generation,
+                )
+                .await;
+            });
+        }
     }
     Ok(sent(state, profile, res, granted, permit, cut))
+}
+
+/// Whether this item's forced-refresh cooldown/cap would admit an exchange.
+/// Checking before a re-authorization avoids a second `/v1/agent/access`
+/// audit row (and possibly an ask card) for a retry that cannot refresh.
+fn oauth_forced_refresh_would_begin(state: &ProxyState, profile: &Profile) -> bool {
+    let Some(item) = profile.item() else {
+        return false;
+    };
+    state
+        .oauth_cache
+        .forced_would_begin(item, crate::oauth::now_ms())
+        .is_ok()
 }
 
 /// Sends one already-authorized upstream request and returns its response

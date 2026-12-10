@@ -1520,10 +1520,6 @@ impl BridgeResponse {
     }
 }
 
-/// Sends `req` to `route`'s target over a new stream of `kind`, with the
-/// profile's TLS: the answer's head, its body to come. `host` is the
-/// `Host` written, when the caller has not; `has_credential` when the
-/// request carries a value of the vault.
 /// Where a bridge HTTP send failed. A token exchange uses this to decide
 /// whether the provider definitely did not consume a rotating refresh token.
 enum SendPhase {
@@ -1541,6 +1537,10 @@ impl SendPhase {
     }
 }
 
+/// Sends `req` to `route`'s target over a new stream of `kind`, with the
+/// profile's TLS: the answer's head, its body to come. `host` is the
+/// `Host` written, when the caller has not; `has_credential` when the
+/// request carries a value of the vault.
 async fn send_phased(
     state: &ProxyState,
     route: &BridgeRoute,
@@ -1614,10 +1614,6 @@ async fn send(
         .map_err(SendPhase::error)
 }
 
-/// An OAuth token exchange through the token endpoint's signed private
-/// bridge (ADR 0059 §4). The response is bounded and never redirected; its
-/// JSON is parsed by the OAuth module, including error bodies such as
-/// `invalid_grant`.
 /// A token-call failure with enough transport truth for the OAuth lease:
 /// before-send and after-response failures are definite; an in-flight cut is
 /// the only ambiguous one.
@@ -1630,6 +1626,10 @@ pub(crate) enum TokenCallError {
     AfterResponse(ProxyError),
 }
 
+/// An OAuth token exchange through the token endpoint's signed private
+/// bridge (ADR 0059 §4). The response is bounded and never redirected; its
+/// JSON is parsed by the OAuth module, including error bodies such as
+/// `invalid_grant`.
 pub(crate) async fn token_call(
     state: &ProxyState,
     route: &BridgeRoute,
@@ -1649,17 +1649,13 @@ pub(crate) async fn token_call(
     );
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(form.len()));
     if let Some(basic) = basic {
-        let mut credentials = Zeroizing::new(String::from("Basic "));
+        let mut credentials = Zeroizing::new(String::with_capacity(6 + basic.len()));
+        credentials.push_str("Basic ");
         credentials.push_str(basic.as_str());
-        struct ZeroedText(Zeroizing<String>);
-        impl AsRef<[u8]> for ZeroedText {
-            fn as_ref(&self) -> &[u8] {
-                self.0.as_bytes()
-            }
-        }
-        let mut value = crate::profiles::shared_header(ZeroedText(credentials)).map_err(|_| {
-            TokenCallError::BeforeSend(ProxyError::UpstreamBlocked(Blocked::Unreachable))
-        })?;
+        let mut value = crate::profiles::shared_header(crate::token_http::ZeroedText(credentials))
+            .map_err(|_| {
+                TokenCallError::BeforeSend(ProxyError::UpstreamBlocked(Blocked::Unreachable))
+            })?;
         value.set_sensitive(true);
         headers.insert(header::AUTHORIZATION, value);
     }
@@ -1679,7 +1675,7 @@ pub(crate) async fn token_call(
             method: Method::POST,
             target: path.to_owned(),
             headers,
-            body: crate::proxy::CountedBody::small(crate::oauth::zeroed_bytes(form)),
+            body: crate::proxy::CountedBody::small(crate::token_http::zeroed_bytes(form)),
         },
     )
     .await
@@ -1692,28 +1688,20 @@ pub(crate) async fn token_call(
             Blocked::Redirect,
         )));
     }
-    let json = res
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
-        });
+    let json = crate::token_http::json_content_type(res.headers());
     if !json {
         return Err(TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(
             Blocked::Unreachable,
         )));
     }
     let mut res = res;
-    let mut out = Zeroizing::new(Vec::new());
+    let mut out = Zeroizing::new(Vec::with_capacity(crate::token_http::MAX_TOKEN_RESPONSE));
     while let Some(chunk) = res
         .chunk()
         .await
-        .map_err(|_| TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(Blocked::Body)))?
+        .map_err(|_| TokenCallError::InFlight(ProxyError::UpstreamBlocked(Blocked::Body)))?
     {
-        if out.len().saturating_add(chunk.len()) > 64 * 1024 {
+        if out.len().saturating_add(chunk.len()) > crate::token_http::MAX_TOKEN_RESPONSE {
             return Err(TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(
                 Blocked::Body,
             )));

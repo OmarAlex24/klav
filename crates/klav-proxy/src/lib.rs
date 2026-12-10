@@ -40,6 +40,7 @@ pub mod rate;
 pub mod sandbox_requests;
 pub mod sandboxes;
 mod sse_keepalive;
+mod token_http;
 #[cfg(any(feature = "enclave", feature = "nitro-parent"))]
 pub mod transport;
 mod tunnel;

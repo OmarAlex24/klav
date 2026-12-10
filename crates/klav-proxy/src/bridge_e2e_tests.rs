@@ -1159,7 +1159,13 @@ async fn oauth_lan_grant(ana: &mut Unlocked, bridge: &MockBridge, grant: &mut Gr
             items: vec![loc.item],
             domains: domains(&[API]),
             methods: methods(&["GET"]),
-            path_prefixes: vec![PathPrefix::parse("/v1").expect("prefix")],
+            path_prefixes: vec![
+                PathPrefix::parse("/v1").expect("prefix"),
+                // Deliberately signed so the bridge token-endpoint isolation
+                // test is not vacuous: without the proxy-side endpoint match,
+                // this path would pass policy and reach the LAN provider.
+                PathPrefix::parse("/oauth/token").expect("prefix"),
+            ],
             ..Scope::default()
         },
     ));
@@ -2775,8 +2781,7 @@ async fn a_lease_epoch_mismatch_reloads_the_fresh_item_and_retries_once() {
         .expect("refresh token")
         .set_value("rt-reset")
         .expect("new refresh token");
-    w.ana
-        .reconnect_oauth_item(loc, &item)
+    oauth_e2e_tests::reconnect_oauth_item(&mut w.ana, &w._server, loc, &item)
         .await
         .expect("reconnect");
     go.notify_one();
@@ -2798,5 +2803,107 @@ async fn a_lease_epoch_mismatch_reloads_the_fresh_item_and_retries_once() {
         !token[1].body.contains("refresh_token=rt-2"),
         "{}",
         token[1].body
+    );
+}
+
+/// ADR 0059 §4: a bridge-profile API call aimed at the token endpoint is
+/// refused in the proxy before it becomes a server access. The test grant
+/// deliberately allows `/oauth/token`, so disabling endpoint matching would
+/// both write an `agent.access` row and reach the LAN provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_calls_to_the_oauth_token_endpoint_are_refused_before_access() {
+    let w = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let _attached = w.attach().await;
+    let accesses = oauth_e2e_tests::agent_access_count(&w._server);
+    let provider = w.oauth.as_ref().expect("oauth provider");
+    let seen = provider.seen().len();
+
+    let (status, head, body) = w.get("/lan-oauth/oauth/token").await;
+    assert_eq!(status, 403, "{head}{body}");
+    assert!(head.contains("klav-error: klav_not_allowed"), "{head}");
+    assert_eq!(
+        oauth_e2e_tests::agent_access_count(&w._server),
+        accesses,
+        "the bridge token-endpoint call was refused before /v1/agent/access"
+    );
+    assert_eq!(
+        provider.seen().len(),
+        seen,
+        "the LAN token endpoint never saw the API call"
+    );
+}
+
+/// A cut after the token endpoint began its answer is still an in-flight
+/// transport cut through a bridge, never proof that the rotating refresh
+/// token was not consumed: the lease stays for the server's recovery.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_token_cut_mid_response_leaves_the_lease_indeterminate() {
+    let w = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let _attached = w.attach().await;
+    let provider = w.oauth.as_ref().expect("oauth provider");
+    provider.set_token_mode(oauth_e2e_tests::TokenMode::CloseMidBody);
+    let (status, head, body) = w.get("/lan-oauth/v1/data").await;
+    assert_eq!(status, 502, "{head}{body}");
+    assert!(head.contains("klav-error: klav_upstream_blocked"), "{head}");
+    assert_eq!(provider.token_requests().len(), 1);
+    let loc = w.ana.find_item("Provider OAuth").expect("oauth item");
+    assert_eq!(
+        oauth_e2e_tests::oauth_row_in(&w._server, loc.item),
+        Some((0, "leased".to_owned()))
+    );
+}
+
+/// ADR 0059 §4: the token endpoint's 64 KiB response cap and the whole
+/// exchange deadline apply unchanged when the exchange crosses a private
+/// bridge. The oversized fixture uses a valid short access token and an
+/// unknown padding field, so only the body cap can fail the first case.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_token_exchanges_enforce_the_body_cap_and_exchange_deadline() {
+    let capped = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let _attached = capped.attach().await;
+    let provider = capped.oauth.as_ref().expect("oauth provider");
+    provider.set_token_mode(oauth_e2e_tests::TokenMode::Oversized);
+    let (status, head, body) = capped.get("/lan-oauth/v1/data").await;
+    assert_eq!(status, 502, "{head}{body}");
+    assert!(head.contains("klav-error: klav_upstream_blocked"), "{head}");
+    assert_eq!(provider.token_requests().len(), 1);
+
+    let stalled = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let _attached = stalled.attach().await;
+    let provider = stalled.oauth.as_ref().expect("oauth provider");
+    provider.set_token_mode(oauth_e2e_tests::TokenMode::Stall);
+    stalled
+        .state
+        .set_oauth_exchange_deadline(Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    let (status, head, body) = stalled.get("/lan-oauth/v1/data").await;
+    assert_eq!(status, 502, "{head}{body}");
+    assert!(
+        started.elapsed() < 5 * SECOND,
+        "the bridge token exchange deadline did not fire: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(provider.token_requests().len(), 1);
+    let loc = stalled.ana.find_item("Provider OAuth").expect("oauth item");
+    assert_eq!(
+        oauth_e2e_tests::oauth_row_in(&stalled._server, loc.item),
+        Some((0, "leased".to_owned())),
+        "the exchange deadline is ambiguous after the request may have been sent, so the lease is left for recovery"
     );
 }

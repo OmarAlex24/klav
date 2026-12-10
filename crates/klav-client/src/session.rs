@@ -2893,36 +2893,6 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Uploads `item` as an OAuth reconnect (ADR 0059 §3.1): its new
-    /// authenticated `oauth_epoch` replaces the companion token-state row in
-    /// the same write. The item itself must already carry that epoch.
-    pub async fn reconnect_oauth_item(
-        &mut self,
-        loc: ItemLocation,
-        item: &Item,
-    ) -> ClientResult<()> {
-        let epoch = item
-            .field("oauth_epoch")
-            .and_then(|field| match field.value() {
-                klav_core::model::item::FieldValue::Plain(text) if !text.is_empty() => {
-                    Some(text.clone())
-                }
-                _ => None,
-            })
-            .ok_or_else(|| {
-                ClientError::Invalid("an OAuth reconnect needs the item's new oauth_epoch".into())
-            })?;
-        if !klav_core::crypto::oauth::oauth_epoch_ok(&epoch) {
-            return Err(ClientError::Invalid(
-                "oauth_epoch must be 32 lowercase hexadecimal characters".into(),
-            ));
-        }
-        self.put_item_with_oauth_reset(loc, item, &[], None, Some(epoch))
-            .await?;
-        self.sync().await?;
-        Ok(())
-    }
-
     /// Uploads the next version without syncing afterwards. `extra` are
     /// more values for the password record (an import's older passwords).
     /// Like [`Self::post_item`], a rotation in between (of the project key
@@ -2947,20 +2917,6 @@ impl Unlocked {
         item: &Item,
         extra: &[klav_import::HistoryPush],
         edit: Option<RecordEdit>,
-    ) -> ClientResult<()> {
-        self.put_item_with_oauth_reset(loc, item, extra, edit, None)
-            .await
-    }
-
-    /// [`Self::put_item_with`], optionally marking the write as an OAuth
-    /// reconnect whose new authenticated epoch replaces the companion state.
-    async fn put_item_with_oauth_reset(
-        &mut self,
-        loc: ItemLocation,
-        item: &Item,
-        extra: &[klav_import::HistoryPush],
-        edit: Option<RecordEdit>,
-        reset_oauth_epoch: Option<String>,
     ) -> ClientResult<()> {
         if item.id() != loc.item {
             return Err(ClientError::Invalid("item ID mismatch".into()));
@@ -2994,8 +2950,8 @@ impl Unlocked {
                 expires_at: item.expires_at_ms(),
                 attachment_keys: None,
                 vault_key_generation: self.vault_key_generation(loc.vault),
-                reset_oauth_state: reset_oauth_epoch.is_some(),
-                reset_oauth_epoch: reset_oauth_epoch.clone(),
+                reset_oauth_state: false,
+                reset_oauth_epoch: None,
                 oauth_state: None,
             };
             let res: ClientResult<WireItem> = self

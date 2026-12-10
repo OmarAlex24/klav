@@ -361,15 +361,29 @@ impl Enclave {
                 .and_then(|slot| slot.as_ref().map(Arc::clone));
             let served = account.served.load(Ordering::SeqCst);
             let carried = match serving {
-                Some(serving) => Some(AccountState {
-                    account_id: account.enrollment.account_id,
-                    served,
-                    store: serving.state.sandboxes().snapshot().await,
-                    heartbeat: Some(serving.state.heartbeats().snapshot().await),
-                    revocation_cursor: serving.state.revocation_cursor(),
-                    oauth_watermarks: serving.state.oauth_cache.watermarks_snapshot(),
-                    oauth_sync_pending: serving.state.oauth_cache.pending_snapshot(),
-                }),
+                Some(serving) => {
+                    let granted_oauth = serving.state.profiles().oauth_items();
+                    let (oauth_watermarks, oauth_sync_pending) =
+                        serving.state.oauth_cache.handoff_snapshot(&granted_oauth);
+                    let mut carried = AccountState {
+                        account_id: account.enrollment.account_id,
+                        served,
+                        store: serving.state.sandboxes().snapshot().await,
+                        heartbeat: Some(serving.state.heartbeats().snapshot().await),
+                        revocation_cursor: serving.state.revocation_cursor(),
+                        oauth_watermarks,
+                        oauth_sync_pending,
+                    };
+                    let dropped = carried.enforce_oauth_entry_cap();
+                    if dropped > 0 {
+                        tracing::warn!(
+                            account = %account.enrollment.account_id,
+                            dropped,
+                            "OAuth hand-off state exceeded its item cap; pending commits were prioritized"
+                        );
+                    }
+                    Some(carried)
+                }
                 None => account.carried().map(|mut c| {
                     c.served |= served;
                     c

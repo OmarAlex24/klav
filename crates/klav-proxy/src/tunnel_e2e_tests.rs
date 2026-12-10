@@ -285,6 +285,11 @@ async fn serve_one<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 }
 
+/// The proxy reaches its API and OAuth token names on loopback.
+fn upstream_client() -> reqwest::Client {
+    crate::net::test_client(lookup(), vec![loopback()], ca()).expect("client")
+}
+
 /// The proxy reaches both names on loopback, HTTP/1.1 only.
 pub(crate) fn tunnel_client() -> reqwest::Client {
     crate::net::test_tunnel_client(lookup(), vec![loopback()], ca()).expect("client")
@@ -467,7 +472,7 @@ pub(crate) async fn world(setup: Setup) -> World {
         let mut item = oauth_e2e_tests::oauth_item("client_secret_basic");
         item.field_mut("token_url")
             .expect("token_url")
-            .set_value(&format!("https://upstream.test:{token_port}/oauth/token"))
+            .set_value(&format!("https://{TUNNEL_HOST}:{token_port}/oauth/token"))
             .expect("set token url");
         Some(
             ana.add_item(vault, project, &item)
@@ -498,6 +503,9 @@ pub(crate) async fn world(setup: Setup) -> World {
         oauth_handshake
             .domains
             .push(DomainPattern::parse(IMDS_HOST).expect("host"));
+        oauth_handshake
+            .path_prefixes
+            .push(PathPrefix::parse("/oauth/token").expect("prefix"));
         oauth_handshake.upgrades = vec![Upgrade::Websocket];
         rules.push(proxy_rule(setup.handshake, oauth_handshake));
     }
@@ -587,7 +595,7 @@ pub(crate) async fn world(setup: Setup) -> World {
             caller_only: false,
             oauth: Some(OAuthProfile {
                 grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
-                token_url: format!("https://upstream.test:{token_port}/oauth/token"),
+                token_url: format!("https://{TUNNEL_HOST}:{token_port}/oauth/token"),
                 token_bridge: None,
                 token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
                 rotating_refresh: true,
@@ -685,10 +693,7 @@ pub(crate) async fn world(setup: Setup) -> World {
         proxy,
         clock,
         dir.path().join("proxy.sandbox-store"),
-        setup
-            .upstream
-            .clone()
-            .unwrap_or_else(crate::channel_e2e_tests::upstream_client),
+        setup.upstream.clone().unwrap_or_else(upstream_client),
         ChannelLimits::default(),
         None,
         move |s| {
@@ -817,11 +822,16 @@ impl World {
     /// A WebSocket to the tunnel host at `path`, as the tool opens it: with
     /// the placeholder token and an extension it offers.
     async fn tunnel(&self, path: &str) -> Result<(Ws, reqwest::header::HeaderMap), WsError> {
-        let io = self
-            .open(&format!("{TUNNEL_HOST}:443"))
-            .await
-            .expect("connect");
-        handshake_on(io, TUNNEL_HOST, path).await
+        self.tunnel_to(TUNNEL_HOST, path).await
+    }
+
+    async fn tunnel_to(
+        &self,
+        host: &str,
+        path: &str,
+    ) -> Result<(Ws, reqwest::header::HeaderMap), WsError> {
+        let io = self.open(&format!("{host}:443")).await.expect("connect");
+        handshake_on(io, host, path).await
     }
 }
 
@@ -2128,5 +2138,41 @@ async fn mode_b_calls_and_websocket_tunnels_can_use_an_oauth_profile() {
             .len(),
         1,
         "the tunnel reuse did not mint a second token"
+    );
+}
+
+/// ADR 0059 §2: a WebSocket handshake aimed at the OAuth token endpoint is
+/// refused in the proxy before it becomes a server access. The signed policy
+/// deliberately allows that host/path/upgrade, so this assertion is not
+/// vacuous: if endpoint matching were disabled, `/v1/agent/access` would
+/// gain a row and the fake token endpoint would see the handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_calls_to_the_oauth_token_endpoint_are_refused_before_access() {
+    let w = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let token_port = w.oauth_tokens.as_ref().expect("oauth tokens").port();
+    w.state.set_tunnel_port(token_port);
+    let accesses = oauth_e2e_tests::agent_access_count(&w._server);
+    let handshakes = w.oauth_tokens.as_ref().expect("oauth tokens").seen().len();
+
+    let err = w
+        .tunnel_to(TUNNEL_HOST, "/oauth/token")
+        .await
+        .expect_err("the token endpoint is never a tunnel destination");
+    let (status, code, body) = refused(err);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(code, "klav_not_allowed", "{body}");
+    assert_eq!(
+        oauth_e2e_tests::agent_access_count(&w._server),
+        accesses,
+        "the WebSocket token-endpoint call was refused before /v1/agent/access"
+    );
+    assert_eq!(
+        w.oauth_tokens.as_ref().expect("oauth tokens").seen().len(),
+        handshakes,
+        "the fake token endpoint never saw the handshake"
     );
 }
