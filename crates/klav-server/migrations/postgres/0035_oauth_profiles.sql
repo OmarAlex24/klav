@@ -10,6 +10,7 @@
 -- with `400 proxy_callers_off`.
 ALTER TABLE accounts ADD COLUMN oauth_profiles_at BIGINT;
 ALTER TABLE accounts ADD COLUMN proxy_callers_at BIGINT;
+ALTER TABLE items ADD COLUMN oauth_epoch TEXT;
 
 -- The zero-knowledge companion state of an OAuth item: blob kind 0x17,
 -- sealed by the device or proxy under the item key. The server can check

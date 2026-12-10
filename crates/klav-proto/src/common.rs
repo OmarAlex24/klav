@@ -123,6 +123,7 @@ pub enum ErrorCode {
     ProxyCallersOff,
     /// The one-shot OAuth recovery lease was already used and the item must
     /// be re-authenticated before refreshing resumes (409, ADR 0059 §3.3).
+    #[serde(rename = "oauth_reauth_required")]
     OAuthReauthRequired,
 }
 
@@ -260,6 +261,7 @@ mod tests {
         for (code, wire) in [
             (ErrorCode::OAuthProfilesOff, "oauth_profiles_off"),
             (ErrorCode::ProxyCallersOff, "proxy_callers_off"),
+            (ErrorCode::OAuthReauthRequired, "oauth_reauth_required"),
         ] {
             assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{wire}\""));
             assert_eq!(
@@ -268,5 +270,6 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<ErrorCode>("\"o_auth_profiles_off\"").is_err());
+        assert!(serde_json::from_str::<ErrorCode>("\"o_auth_reauth_required\"").is_err());
     }
 }

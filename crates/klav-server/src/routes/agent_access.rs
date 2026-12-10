@@ -578,12 +578,22 @@ async fn check_tunnels_switch(
 pub(crate) fn check_claims(permission: Permission, claims: &Claims) -> ApiResult<()> {
     check_http_claims(permission, claims)?;
     check_mcp_claims(permission, claims, None, None)?;
-    if let Some(domain) = &claims.domain
-        && klav_core::policy::normalize_host(domain).as_deref() != Some(domain.as_str())
-    {
-        return Err(ApiError::bad_request(
-            "claims.domain must be a host name in lowercase, without scheme, port or trailing dot",
-        ));
+    if let Some(domain) = &claims.domain {
+        let canonical = if claims.oauth_refresh {
+            // A direct refresh names the token endpoint's authority: the
+            // bare canonical host for 443, or the exact canonical
+            // `host:port` for a non-default port (ADR 0059 §4).
+            klav_proto::agent::oauth_refresh_host_port(domain).is_some_and(|(host, port)| {
+                *domain == host || (port != 443 && *domain == format!("{host}:{port}"))
+            })
+        } else {
+            klav_core::policy::normalize_host(domain).as_deref() == Some(domain.as_str())
+        };
+        if !canonical {
+            return Err(ApiError::bad_request(
+                "claims.domain must be a host name in lowercase, without scheme, port or trailing dot (host:port only for oauth_refresh)",
+            ));
+        }
     }
     if let Some(method) = &claims.method
         && !policy::is_http_method(method)
@@ -706,6 +716,23 @@ pub(crate) fn check_mcp_claims(
 
 fn now_secs(now_ms: i64) -> u64 {
     u64::try_from(now_ms / 1000).unwrap_or(0)
+}
+
+pub(crate) fn policy_expired_error() -> ApiError {
+    ApiError::Denied("the agent's policy has expired: the person must grant it again".into())
+}
+
+/// `policy`'s account-wide expiry, checked on the server clock (spec §13.5).
+pub(crate) fn policy_is_expired(policy: &Policy, now: i64) -> bool {
+    policy.expires_at.is_some_and(|t| now_secs(now) >= t)
+}
+
+/// `403` when `policy` has expired.
+pub(crate) fn refuse_if_policy_expired(policy: &Policy, now: i64) -> ApiResult<()> {
+    if policy_is_expired(policy, now) {
+        return Err(policy_expired_error());
+    }
+    Ok(())
 }
 
 /// An action to check.
@@ -1041,11 +1068,7 @@ pub(crate) async fn gate(
     let now = now_ms();
     // An expired grant denies everything, tasks included (spec §13.5): the
     // task branch below never reaches `policy::evaluate`, which checks it.
-    if grant.policy.expires_at.is_some_and(|t| now_secs(now) >= t) {
-        return Err(ApiError::Denied(
-            "the agent's policy has expired: the person must grant it again".into(),
-        ));
-    }
+    refuse_if_policy_expired(&grant.policy, now)?;
     if action.permission.requires_task() {
         // A protected item (ADR 0032 §3.1) never goes in a task, and
         // `passkey` and `rotate` only exist in one: a task signed before
@@ -1223,7 +1246,7 @@ fn agent_event(
 }
 
 /// Appends `event`, the agent's `outcome` on an action for `sandbox`
-/// through `bridge` (see [`record`]).
+/// through `bridge` (see [`record]`).
 async fn append_agent_event(
     state: &AppState,
     auth: &AgentAuth,
@@ -1234,16 +1257,11 @@ async fn append_agent_event(
     mut event: AuditEvent,
 ) -> ApiResult<()> {
     let caller = caller_action.and_then(|(_, action)| action.caller);
-    if outcome != "allow" || (sandbox.is_none() && bridge.is_none() && caller.is_none()) {
-        return audit::append(state, auth.account_id, event).await.map(drop);
-    }
-    // A sandbox's allowed call, or one through a private bridge: the
-    // barriers again, in the transaction that logs it, under the account's
-    // lock (ADR 0036 E3.3, ADR 0058 §2.3). An end, a person's revocation or
-    // a pause committed before this lock is seen here, so the chain never
-    // shows an allowed call for a sandbox after its revocation, nor through
-    // a bridge after its revocation or inside its pause; the checks before
-    // the policy only spare the work.
+    // Every agent append takes the account lock (`audit::append_in`); doing
+    // it here also lets a caller or OAuth-refresh event re-read the signed
+    // grant in the same serialization point as the write. A replacement
+    // committed before this lock is therefore never crossed by a row the
+    // person's verifier can only read against that replacement.
     let now = crate::db::now_ms();
     let mut extra = audit::alerts(state, &event, now).await?;
     event.alerts.append(&mut extra);
@@ -1253,12 +1271,18 @@ async fn append_agent_event(
     // revoked meanwhile gets the extractor's answer (`403 forbidden`), not
     // its sandbox's (`append_in` would refuse it after the barrier too).
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
-    if let Some(sandbox) = sandbox {
-        crate::routes::sandboxes::barrier(&mut tx, auth, sandbox, now).await?;
-    }
-    if let Some(bridge) = bridge {
-        crate::routes::bridges::bridge_works(&mut tx, auth.account_id, bridge.bridge(), now)
-            .await?;
+    if outcome == "allow" {
+        // A sandbox's allowed call, or one through a private bridge: the
+        // barriers again in the transaction that logs it (ADR 0036 E3.3,
+        // ADR 0058 §2.3). A denial is auditable even when the sandbox or
+        // bridge has meanwhile ended: it gave nothing out.
+        if let Some(sandbox) = sandbox {
+            crate::routes::sandboxes::barrier(&mut tx, auth, sandbox, now).await?;
+        }
+        if let Some(bridge) = bridge {
+            crate::routes::bridges::bridge_works(&mut tx, auth.account_id, bridge.bridge(), now)
+                .await?;
+        }
     }
     if let (Some(caller_id), Some((_grant, _action)), Some(item)) = (
         caller,
@@ -1267,11 +1291,21 @@ async fn append_agent_event(
     ) {
         // Reload the grant under the same account lock as the audit write,
         // as sandbox issuance does for `current_issuer`: a replacement that
-        // removed this caller or profile is already visible here.
+        // removed this caller or profile is already visible here. A denied
+        // caller access needs the signed caller too: without it the row is
+        // impossible to verify, so it is refused without being appended.
         let current = grant_of_in(&mut tx, auth.agent_id).await?;
-        let caller = caller_in_grant(&current, item, caller_id)?;
-        check_caller_active(&mut *tx, auth.account_id, caller, now).await?;
-        check_caller_unpaused(&mut *tx, auth.account_id, caller, now).await?;
+        let caller = caller_in_grant(&current, item, caller_id).map_err(|_| ApiError::Forbidden)?;
+        if outcome == "allow" {
+            check_caller_active(&mut *tx, auth.account_id, caller, now).await?;
+            check_caller_unpaused(&mut *tx, auth.account_id, caller, now).await?;
+        }
+    }
+    if let Some((_grant, action)) = caller_action
+        && action.claims.oauth_refresh
+    {
+        let current = grant_of_in(&mut tx, auth.agent_id).await?;
+        revalidate_direct_refresh(&current, action, outcome, now)?;
     }
     audit::append_in(&mut tx, auth.account_id, &mut event, now).await?;
     tx.commit().await?;
@@ -2172,25 +2206,6 @@ fn oauth_https_endpoint(profile: &ProxyProfile) -> Option<(String, u16, String)>
     }
 }
 
-/// The host and port a refresh claim names. `claims.domain` stays a bare
-/// host for port 443; a non-default OAuth token endpoint writes it in the
-/// one unambiguous authority form `host:port` (no userinfo, no brackets).
-fn refresh_host_port(domain: &str) -> Option<(String, u16)> {
-    if let Some(host) = klav_core::policy::normalize_host(domain) {
-        return Some((host, 443));
-    }
-    let (host, port) = domain.rsplit_once(':')?;
-    if host.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if port.len() > 1 && port.starts_with('0') {
-        return None;
-    }
-    let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
-    let host = klav_core::policy::normalize_host(host)?;
-    Some((host, port))
-}
-
 /// Whether a non-refresh proxy call targets one of the grant's signed OAuth
 /// token endpoints. The port comes from the profile's signed upstream when
 /// that profile is the one being called; a bare claim means the HTTPS
@@ -2213,12 +2228,66 @@ fn targets_oauth_token_url(grant: &Grant, item: ItemId, claims: &Claims) -> bool
     let Some(path) = claims.path.as_deref() else {
         return false;
     };
+    let path = without_trailing_slash(path);
     grant.profiles.iter().any(|profile| {
         profile.item_id.is_some()
             && oauth_https_endpoint(profile).is_some_and(|(token_host, port, token_path)| {
-                token_host == host && port == requested_port && token_path == path
+                token_host == host
+                    && port == requested_port
+                    && without_trailing_slash(&token_path) == path
             })
     })
+}
+
+fn without_trailing_slash(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
+/// Whether the signed grant currently covers this direct refresh exactly:
+/// the item has an HTTPS OAuth profile and the claim is its host, port,
+/// path and POST. A private-bridge token endpoint is never a direct refresh.
+fn direct_refresh_matches(grant: &Grant, item: ItemId, claims: &Claims) -> bool {
+    let Some(profile) = grant
+        .profiles
+        .iter()
+        .find(|p| p.item_id == Some(item) && p.oauth.is_some())
+    else {
+        return false;
+    };
+    let Some((host, port, path)) = oauth_https_endpoint(profile) else {
+        return false;
+    };
+    let claimed = claims
+        .domain
+        .as_deref()
+        .and_then(klav_proto::agent::oauth_refresh_host_port);
+    claims.method.as_deref() == Some("POST")
+        && claimed == Some((host, port))
+        && claims.path.as_deref() == Some(path.as_str())
+}
+
+/// The grant in force as the audit row is written must still authorize the
+/// direct refresh the row records. An allow inside the expiry is impossible;
+/// a denial for expiry is kept only while the current grant is expired too.
+fn revalidate_direct_refresh(
+    current: &Grant,
+    action: &Action<'_>,
+    outcome: &str,
+    now: i64,
+) -> ApiResult<()> {
+    let Some(item) = action.item else {
+        return Err(ApiError::Forbidden);
+    };
+    if !direct_refresh_matches(current, item, action.claims) {
+        return Err(ApiError::Forbidden);
+    }
+    let expired = policy_is_expired(&current.policy, now);
+    match (outcome, expired) {
+        ("allow", true) => Err(policy_expired_error()),
+        ("deny", false) => Err(ApiError::Forbidden),
+        _ => Ok(()),
+    }
 }
 
 /// `POST /v1/agent/access`.
@@ -2360,14 +2429,6 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
     {
         return Err(ApiError::Forbidden);
     }
-    if req.permission == Permission::Proxy
-        && !req.claims.oauth_refresh
-        && targets_oauth_token_url(&grant, item_id, &req.claims)
-    {
-        return Err(ApiError::Denied(
-            "an OAuth token endpoint is only reachable through claims.oauth_refresh".into(),
-        ));
-    }
     if let Some(caller_id) = req.caller {
         check_caller(
             &state.db().pool,
@@ -2434,7 +2495,44 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
         caller: req.caller,
         items: &bundle,
     };
+    // A non-refresh proxy call never reaches a signed OAuth token endpoint,
+    // even when a wide policy rule would allow it. Unlike a malformed direct
+    // refresh, this is a policy-level refusal of a shaped call, so it is
+    // audited; the append re-checks caller/grant barriers under the account
+    // lock before the row exists.
+    if req.permission == Permission::Proxy
+        && !req.claims.oauth_refresh
+        && targets_oauth_token_url(&grant, item_id, &req.claims)
+    {
+        record(
+            &state,
+            &auth,
+            &grant,
+            &action,
+            "agent.access",
+            "deny",
+            req.approval_id,
+            req.task_id,
+        )
+        .await?;
+        return Err(ApiError::Denied(
+            "an OAuth token endpoint is only reachable through claims.oauth_refresh".into(),
+        ));
+    }
     if req.claims.oauth_refresh {
+        check_claims(req.permission, &req.claims)?;
+        let task = match req.task_id {
+            Some(task_id) => Some(
+                task_for(&state, &auth, &action, Some(task_id))
+                    .await?
+                    .ok_or_else(|| {
+                        ApiError::bad_request(
+                            "task_id is not a live task that covers this OAuth refresh",
+                        )
+                    })?,
+            ),
+            None => None,
+        };
         let profile = grant
             .profiles
             .iter()
@@ -2449,7 +2547,7 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
             .claims
             .domain
             .as_deref()
-            .and_then(refresh_host_port)
+            .and_then(klav_proto::agent::oauth_refresh_host_port)
             .ok_or_else(|| {
                 ApiError::bad_request(
                     "claims.domain must be the token endpoint host, with :port for a non-default OAuth token endpoint",
@@ -2463,9 +2561,25 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
                 "oauth_refresh does not match this item's signed OAuth token_url".into(),
             ));
         }
+        if policy_is_expired(&grant.policy, crate::db::now_ms()) {
+            record(
+                &state,
+                &auth,
+                &grant,
+                &action,
+                "agent.access",
+                "deny",
+                None,
+                task,
+            )
+            .await?;
+            return Err(policy_expired_error());
+        }
         // Direct authorization (ADR 0059 §4): the signed token_url alone
         // allows the refresh. No policy rule is consulted, so it can never
         // become an approval card, and no sandbox/caller rule can inherit it.
+        // The audit append re-reads the grant under the account lock before
+        // the row exists (`append_agent_event`).
         record(
             &state,
             &auth,
@@ -2474,7 +2588,7 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
             "agent.access",
             "allow",
             None,
-            req.task_id,
+            task,
         )
         .await?;
         let person_version = None;

@@ -4,11 +4,14 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use common::TestServer;
 use common::agent::{TestAgent, now_ms};
 use common::client::Session;
 use common::vault::{TestProject, TestVault};
 use klav_core::crypto::agent::{PauseScope, PauseToSign, sign_pause};
+use klav_core::crypto::identity::PublicIdentity;
 use klav_core::crypto::keys::ItemKey;
 use klav_core::crypto::oauth::TOKEN_STATE_BLOB_OVERHEAD;
 use klav_core::ids::{ItemId, SandboxId};
@@ -18,7 +21,7 @@ use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
 };
 use klav_proto::agent::{
-    GRANT_PAYLOAD_VERSION_OAUTH_CALLERS, GRANT_PAYLOAD_VERSION_SANDBOXES, GrantPayload,
+    AgentList, GRANT_PAYLOAD_VERSION_OAUTH_CALLERS, GRANT_PAYLOAD_VERSION_SANDBOXES, GrantPayload,
     IssuerGrant, OAuthLeaseResponse, OAuthProfile, PauseAgents, PauseState, ProxyCaller,
     ProxyProfile, SandboxIssuer, SandboxProxy,
 };
@@ -370,6 +373,118 @@ impl World {
         self.agent_post("/v1/agent/access", &body).await
     }
 
+    /// Replaces the proxy grant inside the account-lock transaction while
+    /// `send` is already waiting for that lock. Postgres only: that is the
+    /// database whose row-lock queues make the race observable.
+    async fn replace_grant_while_waiting<Fut>(
+        &self,
+        replacement: &GrantPayload,
+        send: Fut,
+    ) -> reqwest::Response
+    where
+        Fut: std::future::Future<Output = reqwest::Response>,
+    {
+        assert!(self.server.is_postgres());
+        let grant = TestServer::sign_payload(&self.ana, &self.proxy, replacement);
+        let db = self.server.raw_db().await;
+        let held = self.server.raw_db().await;
+        let mut account = held.begin().await.expect("test");
+        sqlx::query("UPDATE accounts SET updated_at = updated_at WHERE id = $1")
+            .bind(self.ana.account_id.to_string())
+            .execute(&mut *account)
+            .await
+            .expect("test");
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *account)
+            .await
+            .expect("test");
+        let replace = async {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) \
+                     AND query LIKE 'UPDATE accounts SET updated_at = updated_at%'",
+                )
+                .bind(holder)
+                .fetch_one(&db)
+                .await
+                .expect("test");
+                if waiting >= 1 {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "request never waited");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            sqlx::query(
+                "UPDATE agents SET grant_version = $1, grant_payload = $2, grant_signature = $3, granted_at = $4 WHERE id = $5",
+            )
+            .bind(i64::try_from(replacement.version).expect("version"))
+            .bind(grant.payload.as_bytes().to_vec())
+            .bind(grant.signature.as_bytes().to_vec())
+            .bind(now_ms())
+            .bind(self.proxy.id.to_string())
+            .execute(&mut *account)
+            .await
+            .expect("replace grant");
+            account.commit().await.expect("test");
+        };
+        let (res, ()) = tokio::join!(send, replace);
+        res
+    }
+
+    /// The chain exactly as `klav log verify` reads it.
+    async fn log_verifies(&self) {
+        let page: klav_proto::audit::AuditPage = self
+            .server
+            .get_auth(&self.ana, "/v1/audit?after=0")
+            .send()
+            .await
+            .expect("audit")
+            .json()
+            .await
+            .expect("page");
+        let entries: Vec<klav_client::audit::Entry> = page
+            .entries
+            .into_iter()
+            .map(|e| klav_client::audit::Entry {
+                seq: e.seq,
+                hash: e.hash.as_bytes().try_into().expect("hash"),
+                event: serde_json::from_slice(e.event.as_bytes()).expect("event"),
+                bytes: e.event.into_bytes(),
+            })
+            .collect();
+        let agents: AgentList = self
+            .server
+            .get_auth(&self.ana, "/v1/agents")
+            .send()
+            .await
+            .expect("agents")
+            .json()
+            .await
+            .expect("list");
+        let agents: HashMap<_, PublicIdentity> = agents
+            .agents
+            .iter()
+            .map(|a| {
+                (
+                    a.id,
+                    PublicIdentity::decode(a.public_identity.as_bytes()).expect("identity"),
+                )
+            })
+            .collect();
+        let report = klav_client::audit::verify(
+            self.ana.account_id,
+            self.ana.identity.public(),
+            &agents,
+            &entries,
+            &[],
+            None,
+        )
+        .expect("klav log verify");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
     async fn state_row(&self) -> Option<(String, i64, Option<Vec<u8>>)> {
         let db = self.server.raw_db().await;
         sqlx::query_as::<_, (String, i64, Option<Vec<u8>>)>(
@@ -565,6 +680,26 @@ async fn ordinary_edits_preserve_oauth_state_and_reconnect_deletes_it() {
     w.grant(Vec::new()).await;
     let lease: OAuthLeaseResponse = w.lease(0, 30).await.json().await.expect("lease");
     let lease = lease.lease_id.expect("lease");
+    // Even with no ciphertext yet (`seq = 0`), a live proxy lease is enough
+    // to block a bare item-key rotation: the proxy may be about to commit
+    // the first token state under the old key.
+    let new_key = ItemKey::generate();
+    let mut null_state_rotation = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &new_key, 2)
+        .await;
+    null_state_rotation.attachment_keys = Some(Vec::new());
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+        )
+        .json(&null_state_rotation)
+        .send()
+        .await
+        .expect("null-state rotation");
+    assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(
         w.commit(lease.to_string().as_str(), 1, blob())
             .await
@@ -683,6 +818,12 @@ async fn oauth_access_carries_state_and_direct_refresh_matches_the_signed_token_
     // yet every non-refresh proxy access to it is still refused.
     assert_eq!(
         w.access("POST", TOKEN_HOST, TOKEN_PATH, false, None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        w.access("POST", TOKEN_HOST, "/oauth/token/", false, None)
             .await
             .status(),
         StatusCode::FORBIDDEN
@@ -1045,7 +1186,14 @@ async fn refresh_is_decoupled_from_policy_and_explicit_ports_match_exactly() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::OK);
-    for host in [TOKEN_HOST, "auth.example.com:443", "auth.example.com:8444"] {
+    assert_eq!(
+        w.access("POST", "auth.example.com:443", TOKEN_PATH, true, None)
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST,
+        "the default port is canonical only when omitted"
+    );
+    for host in [TOKEN_HOST, "auth.example.com:8444"] {
         assert_eq!(
             w.access("POST", host, TOKEN_PATH, true, None)
                 .await
@@ -1054,6 +1202,44 @@ async fn refresh_is_decoupled_from_policy_and_explicit_ports_match_exactly() {
             "{host}"
         );
     }
+    for host in ["AUTH.EXAMPLE.COM:8443", "auth.example.com.:8443"] {
+        assert_eq!(
+            w.access("POST", host, TOKEN_PATH, true, None)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST,
+            "{host}"
+        );
+    }
+    // The direct path runs the same claims grammar as every proxied call.
+    for (host, path) in [
+        ("AUTH.EXAMPLE.COM.", TOKEN_PATH),
+        (TOKEN_HOST, "/oauth/token/../token"),
+    ] {
+        let body = json!({
+            "item_id": w.item.id(), "permission": "proxy", "reason": "refresh",
+            "claims": {"domain": host, "method": "POST", "path": path, "oauth_refresh": true}
+        });
+        assert_eq!(
+            w.agent_post("/v1/agent/access", &body).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let many_tags = (0..300).map(|n| format!("tag{n}")).collect::<Vec<_>>();
+    for claims in [
+        json!({"domain": format!("{TOKEN_HOST}:8443"), "method": "POST", "path": TOKEN_PATH, "oauth_refresh": true, "tags": many_tags}),
+        json!({"domain": format!("{TOKEN_HOST}:8443"), "method": "POST", "path": TOKEN_PATH, "oauth_refresh": true}),
+    ] {
+        let mut body = json!({"item_id": w.item.id(), "permission": "proxy", "reason": "refresh", "claims": claims});
+        if body["claims"]["tags"].is_null() {
+            body["task_id"] = json!(klav_core::ids::TaskId::generate());
+        }
+        assert_eq!(
+            w.agent_post("/v1/agent/access", &body).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
     // With the upstream itself at the token endpoint's explicit port, a
     // non-refresh call is still closed even though the policy explicitly
     // allows POST token_url. This is the port-aware token-endpoint isolation,
@@ -1679,4 +1865,219 @@ async fn oauth_and_caller_switches_close_every_route_before_validation() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let body: ErrorBody = res.json().await.expect("caller-only grant off");
     assert_eq!(body.error, ErrorCode::ProxyCallersOff);
+}
+
+#[tokio::test]
+async fn a_restored_item_keeps_its_pinned_oauth_epoch() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.grant(Vec::new()).await;
+    // Pin epoch B by reconnecting, then hard-delete the state row in trash.
+    let epoch_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut body = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &w.item_key, 2)
+        .await;
+    body.reset_oauth_state = true;
+    body.reset_oauth_epoch = Some(epoch_b.into());
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+        )
+        .json(&body)
+        .send()
+        .await
+        .expect("reset");
+    assert_eq!(res.status(), StatusCode::OK);
+    let item_path = format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id());
+    assert_eq!(
+        w.server
+            .delete_auth(&w.ana, &item_path)
+            .send()
+            .await
+            .expect("trash")
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(w.state_row().await.is_none());
+    assert_eq!(
+        w.server
+            .post_auth(&w.ana, &format!("{item_path}/restore"))
+            .send()
+            .await
+            .expect("restore")
+            .status(),
+        StatusCode::OK
+    );
+
+    let reauth_path = format!(
+        "/v1/agent/proxy/oauth-state/{}/reauth-required",
+        w.item.id()
+    );
+    let audit_before: klav_proto::audit::AuditPage = w
+        .server
+        .get_auth(&w.ana, "/v1/audit?after=0")
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("page");
+    for (path, body) in [
+        (
+            format!("/v1/agent/proxy/oauth-state/{}/lease", w.item.id()),
+            json!({"oauth_epoch": EPOCH, "expected_seq": 0, "ttl_secs": 30}),
+        ),
+        (reauth_path, json!({"oauth_epoch": EPOCH})),
+    ] {
+        assert_eq!(
+            w.agent_post(&path, &body).await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert!(w.state_row().await.is_none(), "stale epoch created no row");
+    let audit_after: klav_proto::audit::AuditPage = w
+        .server
+        .get_auth(&w.ana, "/v1/audit?after=0")
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("page");
+    assert_eq!(audit_before.entries.len(), audit_after.entries.len());
+
+    let fresh = json!({"oauth_epoch": epoch_b, "expected_seq": 0, "ttl_secs": 30});
+    assert_eq!(
+        w.agent_post(
+            &format!("/v1/agent/proxy/oauth-state/{}/lease", w.item.id()),
+            &fresh,
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn an_expired_policy_refuses_direct_refresh_and_every_oauth_proxy_route() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    let mut payload = w.payload(Vec::new());
+    payload.policy.expires_at = Some(1);
+    let res = w.post_payload(&payload).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    assert_eq!(
+        w.access("POST", TOKEN_HOST, TOKEN_PATH, true, None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let lease_id = klav_core::ids::OAuthLeaseId::generate();
+    for (path, body) in [
+        (
+            format!("/v1/agent/proxy/oauth-state/{}/lease", w.item.id()),
+            json!({"oauth_epoch": EPOCH, "expected_seq": 0, "ttl_secs": 30}),
+        ),
+        (
+            format!("/v1/agent/proxy/oauth-state/{}/commit", w.item.id()),
+            json!({"lease_id": lease_id, "oauth_epoch": EPOCH, "seq": 1, "blob": Blob::new(blob()), "access_expires_at": now_ms()}),
+        ),
+        (
+            format!("/v1/agent/proxy/oauth-state/{}/release", w.item.id()),
+            json!({"lease_id": lease_id, "oauth_epoch": EPOCH}),
+        ),
+        (
+            format!(
+                "/v1/agent/proxy/oauth-state/{}/reauth-required",
+                w.item.id()
+            ),
+            json!({"oauth_epoch": EPOCH}),
+        ),
+    ] {
+        assert_eq!(
+            w.agent_post(&path, &body).await.status(),
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+}
+
+/// The four audit-writing OAuth/caller paths re-read the signed grant under
+/// the account lock. A replacement committed while the request waits is the
+/// one the row is judged against, so `klav log verify` never meets a row it
+/// cannot attribute to the grant in force. Postgres only (row-lock ordering).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification() {
+    for case in ["refresh", "commit", "reauth", "denied-caller"] {
+        let w = World::new().await;
+        if !w.server.is_postgres() {
+            return;
+        }
+        w.switch("/v1/account/oauth-profiles").await;
+        w.switch("/v1/account/proxy-callers").await;
+        let caller = ProxyCaller {
+            agent_id: w.issuer.id,
+            public_identity: Blob::new(w.issuer.keys.public().encode().to_vec()),
+            label: "issuer".into(),
+            profiles: vec!["boat".into()],
+            rate_per_minute: 60,
+        };
+        w.grant(vec![caller]).await;
+        let mut replacement = w.payload(Vec::new());
+        replacement.version = 3;
+        if case != "denied-caller" {
+            replacement.profiles.clear();
+        }
+
+        let res = match case {
+            "refresh" => {
+                w.replace_grant_while_waiting(
+                    &replacement,
+                    w.access("POST", TOKEN_HOST, TOKEN_PATH, true, None),
+                )
+                .await
+            }
+            "commit" => {
+                let lease: OAuthLeaseResponse = w.lease(0, 30).await.json().await.expect("lease");
+                let lease = lease.lease_id.expect("lease");
+                w.replace_grant_while_waiting(
+                    &replacement,
+                    w.commit(lease.to_string().as_str(), 1, blob()),
+                )
+                .await
+            }
+            "reauth" => {
+                w.replace_grant_while_waiting(
+                    &replacement,
+                    w.agent_post(
+                        &format!(
+                            "/v1/agent/proxy/oauth-state/{}/reauth-required",
+                            w.item.id()
+                        ),
+                        &json!({"oauth_epoch": EPOCH}),
+                    ),
+                )
+                .await
+            }
+            _ => {
+                w.replace_grant_while_waiting(
+                    &replacement,
+                    w.access(
+                        "GET",
+                        API_HOST,
+                        "/v1/policy-denied",
+                        false,
+                        Some(w.issuer.id),
+                    ),
+                )
+                .await
+            }
+        };
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{case}");
+        w.log_verifies().await;
+    }
 }

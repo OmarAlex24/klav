@@ -1424,21 +1424,7 @@ impl Verifier<'_> {
                 .domain
                 .as_deref()
                 .ok_or_else(|| fail("refresh names no host"))?;
-            let claimed = klav_core::policy::normalize_host(domain)
-                .map(|h| (h, 443))
-                .or_else(|| {
-                    let (host, port_text) = domain.rsplit_once(':')?;
-                    if host.contains(':')
-                        || port_text.is_empty()
-                        || !port_text.bytes().all(|b| b.is_ascii_digit())
-                    {
-                        return None;
-                    }
-                    Some((
-                        klav_core::policy::normalize_host(host)?,
-                        port_text.parse::<u16>().ok()?,
-                    ))
-                });
+            let claimed = klav_proto::agent::oauth_refresh_host_port(domain);
             if req.permission != Permission::Proxy
                 || req.claims.method.as_deref() != Some("POST")
                 || claimed != Some((host, port))
@@ -2220,9 +2206,6 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
     }
     if route.is_bridge() {
         return check_bridge_body(entry, route, body);
-    }
-    if matches!(route, AgentRoute::OAuthCommit | AgentRoute::OAuthReauth) {
-        return check_oauth_body(entry, route, body);
     }
     let e = &entry.event;
     let differs = |what: &str| {

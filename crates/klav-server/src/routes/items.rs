@@ -432,18 +432,20 @@ pub(crate) async fn write_version(
     writer: Writer<'_>,
 ) -> ApiResult<Item> {
     let state = state.clone();
-    if req.reset_oauth_state != req.reset_oauth_epoch.is_some() {
-        return Err(ApiError::bad_request(
-            "reset_oauth_epoch is required with reset_oauth_state and forbidden without it",
-        ));
-    }
-    if let Some(epoch) = &req.reset_oauth_epoch
-        && !klav_core::crypto::oauth::oauth_epoch_ok(epoch)
-    {
-        return Err(ApiError::bad_request(
-            "reset_oauth_epoch must be 32 lowercase hexadecimal characters",
-        ));
-    }
+    let reset_oauth_epoch = match (req.reset_oauth_state, req.reset_oauth_epoch.as_deref()) {
+        (false, None) => None,
+        (true, Some(epoch)) if klav_core::crypto::oauth::oauth_epoch_ok(epoch) => Some(epoch),
+        (true, Some(_)) => {
+            return Err(ApiError::bad_request(
+                "reset_oauth_epoch must be 32 lowercase hexadecimal characters",
+            ));
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "reset_oauth_epoch is required with reset_oauth_state and forbidden without it",
+            ));
+        }
+    };
     // OAuth state transitions are gated by the account switch (ADR 0059
     // §7). An ordinary edit carries neither field and preserves the
     // companion row untouched (§3.1).
@@ -554,15 +556,8 @@ pub(crate) async fn write_version(
     // is hard-deleted in the same write. An item-key rotation instead
     // replaces it atomically with the device-resealed blob under the device
     // lease; every ordinary edit reaches neither branch and preserves it.
-    if req.reset_oauth_state {
-        let epoch = req.reset_oauth_epoch.as_deref().ok_or_else(|| {
-            ApiError::bad_request("reset_oauth_epoch is required with reset_oauth_state")
-        })?;
-        let account = match writer {
-            Writer::Agent { account, .. } => account,
-            Writer::Person(auth) => auth.account_id,
-        };
-        crate::routes::oauth::reset_state(&mut w.tx, item_id, account, epoch, w.now).await?;
+    if let Some(epoch) = reset_oauth_epoch {
+        crate::routes::oauth::reset_state(&mut w.tx, item_id, epoch, w.now).await?;
     }
     if let Some(reseal) = &req.oauth_state {
         if req.attachment_keys.is_none() {

@@ -174,6 +174,7 @@ async fn write_state(
     item_id: ItemId,
     account: AccountId,
     row: &StateRow,
+    now: i64,
 ) -> ApiResult<()> {
     sqlx::query(
         "INSERT INTO item_oauth_state (item_id, account_id, oauth_epoch, seq, ciphertext, \
@@ -187,7 +188,7 @@ async fn write_state(
     .bind(&row.oauth_epoch)
     .bind(row.seq)
     .bind(row.ciphertext.clone())
-    .bind(now_ms())
+    .bind(now)
     .bind::<Option<String>>(None)
     .bind(row.lease_state.as_str())
     .bind(&row.lease_id)
@@ -230,10 +231,13 @@ async fn update_lease(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ItemPlace {
     vault_id: VaultId,
     project_id: ProjectId,
+    /// The OAuth epoch pinned on the item, independent of the companion
+    /// state row that trash hard-deletes.
+    oauth_epoch: Option<String>,
 }
 
 async fn live_item(
@@ -243,7 +247,7 @@ async fn live_item(
     now: i64,
 ) -> ApiResult<ItemPlace> {
     let row = sqlx::query(
-        "SELECT i.vault_id, i.project_id FROM items i JOIN vaults v ON v.id = i.vault_id \
+        "SELECT i.vault_id, i.project_id, i.oauth_epoch FROM items i JOIN vaults v ON v.id = i.vault_id \
          WHERE i.id = $1 AND v.owner_account_id = $2 AND i.purged_at IS NULL \
          AND i.trashed_at IS NULL AND v.deleted_at IS NULL \
          AND (i.expires_at IS NULL OR i.expires_at > $3)",
@@ -257,6 +261,7 @@ async fn live_item(
     Ok(ItemPlace {
         vault_id: parse_id(&row.try_get::<String, _>("vault_id")?)?,
         project_id: parse_id(&row.try_get::<String, _>("project_id")?)?,
+        oauth_epoch: row.try_get("oauth_epoch")?,
     })
 }
 
@@ -287,9 +292,9 @@ async fn take_lease(
     req: &OAuthLeaseRequest,
     now: i64,
 ) -> ApiResult<Response> {
-    let mut row = read_state(tx, item_id)
-        .await?
-        .unwrap_or_else(|| StateRow::absent(req.oauth_epoch.as_str()));
+    let stored = read_state(tx, item_id).await?;
+    let exists = stored.is_some();
+    let mut row = stored.unwrap_or_else(|| StateRow::absent(req.oauth_epoch.as_str()));
     if row.oauth_epoch != req.oauth_epoch.as_str() {
         return Ok(state_response(
             StatusCode::CONFLICT,
@@ -351,10 +356,10 @@ async fn take_lease(
                     "the one-shot OAuth recovery lease was already used: reconnect the item".into(),
                 ));
             }
-            lease_now(tx, account, item_id, holder, req, now, row, true).await
+            lease_now(tx, account, item_id, holder, req, now, row, true, exists).await
         }
         OAuthLeaseState::Idle => {
-            lease_now(tx, account, item_id, holder, req, now, row, false).await
+            lease_now(tx, account, item_id, holder, req, now, row, false, exists).await
         }
     }
 }
@@ -369,6 +374,7 @@ async fn lease_now(
     now: i64,
     mut row: StateRow,
     recovery: bool,
+    exists: bool,
 ) -> ApiResult<Response> {
     let ttl = ttl_secs(req.ttl_secs)?;
     let lease_id = OAuthLeaseId::generate();
@@ -381,13 +387,6 @@ async fn lease_now(
                 .map(|at| clamp_access_expiry(at, now)),
         )
         .max();
-    let exists = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT item_id FROM item_oauth_state WHERE item_id = $1",
-    )
-    .bind(item_id.to_string())
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_some();
     row.lease_state = OAuthLeaseState::Leased;
     row.lease_id = Some(lease_id.to_string());
     let holder_text = holder.map(|a| a.to_string());
@@ -414,7 +413,14 @@ async fn lease_now(
         )
         .await?;
     } else {
-        write_state(tx, item_id, account, &row).await?;
+        write_state(tx, item_id, account, &row, now).await?;
+        // The pin survives the state row's hard deletion on trash, so a
+        // stale replica cannot re-pin an old epoch after a restore.
+        sqlx::query("UPDATE items SET oauth_epoch = $1 WHERE id = $2")
+            .bind(&row.oauth_epoch)
+            .bind(item_id.to_string())
+            .execute(&mut **tx)
+            .await?;
     }
     Ok(state_response(
         StatusCode::OK,
@@ -441,6 +447,44 @@ fn proxy_oauth_profile(
     })
 }
 
+fn check_proxy_grant(
+    grant: &crate::routes::agent_access::Grant,
+    item_id: ItemId,
+    rotating: bool,
+    now: i64,
+) -> ApiResult<()> {
+    if !proxy_oauth_profile(grant, item_id, rotating) {
+        return Err(ApiError::Forbidden);
+    }
+    crate::routes::agent_access::refuse_if_policy_expired(&grant.policy, now)
+}
+
+/// The grant in force under the account lock that serializes grant
+/// replacement and the OAuth state write/audit row.
+async fn revalidate_proxy_grant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    agent: AgentId,
+    item_id: ItemId,
+    rotating: bool,
+    now: i64,
+) -> ApiResult<()> {
+    let current = crate::routes::agent_access::grant_of_in(tx, agent).await?;
+    check_proxy_grant(&current, item_id, rotating, now)
+}
+
+fn refuse_stale_pinned_epoch(place: &ItemPlace, requested: &str) -> ApiResult<()> {
+    if place
+        .oauth_epoch
+        .as_deref()
+        .is_some_and(|pinned| pinned != requested)
+    {
+        return Err(ApiError::conflict(
+            "oauth_epoch does not match the item's pinned OAuth epoch",
+        ));
+    }
+    Ok(())
+}
+
 async fn proxy_lease(
     State(state): State<AppState>,
     Path(item_id): Path<String>,
@@ -450,10 +494,8 @@ async fn proxy_lease(
     let req: OAuthLeaseRequest = auth.logged_json()?;
     crate::routes::account::require_oauth_profiles(&state.db().pool, auth.account_id).await?;
     let grant = crate::routes::agent_access::load_grant(&state, &auth).await?;
-    if !proxy_oauth_profile(&grant, item_id, true) {
-        return Err(ApiError::Forbidden);
-    }
     let now = now_ms();
+    check_proxy_grant(&grant, item_id, true, now)?;
     let mut tx = state.db().pool.begin().await?;
     if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
         return Err(ApiError::Unauthorized);
@@ -461,7 +503,9 @@ async fn proxy_lease(
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
     crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
     crate::pause::refuse_if_paused(&mut *tx, auth.account_id, auth.agent_id, now).await?;
-    live_item(&mut tx, auth.account_id, item_id, now).await?;
+    revalidate_proxy_grant(&mut tx, auth.agent_id, item_id, true, now).await?;
+    let place = live_item(&mut tx, auth.account_id, item_id, now).await?;
+    refuse_stale_pinned_epoch(&place, req.oauth_epoch.as_str())?;
     let response = take_lease(
         &mut tx,
         auth.account_id,
@@ -502,10 +546,8 @@ async fn proxy_commit(
     crate::routes::account::require_oauth_profiles(&state.db().pool, auth.account_id).await?;
     check_state_blob(req.blob.as_bytes())?;
     let grant = crate::routes::agent_access::load_grant(&state, &auth).await?;
-    if !proxy_oauth_profile(&grant, item_id, true) {
-        return Err(ApiError::Forbidden);
-    }
     let now = now_ms();
+    check_proxy_grant(&grant, item_id, true, now)?;
     let mut tx = state.db().pool.begin().await?;
     if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
         return Err(ApiError::Unauthorized);
@@ -513,6 +555,7 @@ async fn proxy_commit(
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
     crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
     crate::pause::refuse_if_paused(&mut *tx, auth.account_id, auth.agent_id, now).await?;
+    revalidate_proxy_grant(&mut tx, auth.agent_id, item_id, true, now).await?;
     let place = live_item(&mut tx, auth.account_id, item_id, now).await?;
     let row = read_state(&mut tx, item_id)
         .await?
@@ -562,10 +605,8 @@ async fn proxy_release(
     let req: OAuthReleaseRequest = auth.logged_json()?;
     crate::routes::account::require_oauth_profiles(&state.db().pool, auth.account_id).await?;
     let grant = crate::routes::agent_access::load_grant(&state, &auth).await?;
-    if !proxy_oauth_profile(&grant, item_id, true) {
-        return Err(ApiError::Forbidden);
-    }
     let now = now_ms();
+    check_proxy_grant(&grant, item_id, true, now)?;
     let mut tx = state.db().pool.begin().await?;
     if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
         return Err(ApiError::Unauthorized);
@@ -573,6 +614,7 @@ async fn proxy_release(
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
     crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
     crate::pause::refuse_if_paused(&mut *tx, auth.account_id, auth.agent_id, now).await?;
+    revalidate_proxy_grant(&mut tx, auth.agent_id, item_id, true, now).await?;
     live_item(&mut tx, auth.account_id, item_id, now).await?;
     let row = read_state(&mut tx, item_id)
         .await?
@@ -613,10 +655,8 @@ async fn proxy_reauth_required(
     let req: OAuthReauthRequiredRequest = auth.logged_json()?;
     crate::routes::account::require_oauth_profiles(&state.db().pool, auth.account_id).await?;
     let grant = crate::routes::agent_access::load_grant(&state, &auth).await?;
-    if !proxy_oauth_profile(&grant, item_id, false) {
-        return Err(ApiError::Forbidden);
-    }
     let now = now_ms();
+    check_proxy_grant(&grant, item_id, false, now)?;
     let mut tx = state.db().pool.begin().await?;
     if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
         return Err(ApiError::Unauthorized);
@@ -624,7 +664,9 @@ async fn proxy_reauth_required(
     crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
     crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
     crate::pause::refuse_if_paused(&mut *tx, auth.account_id, auth.agent_id, now).await?;
+    revalidate_proxy_grant(&mut tx, auth.agent_id, item_id, false, now).await?;
     let place = live_item(&mut tx, auth.account_id, item_id, now).await?;
+    refuse_stale_pinned_epoch(&place, req.oauth_epoch.as_str())?;
     let row = read_state(&mut tx, item_id).await?;
     if let Some(row) = &row {
         if row.oauth_epoch != req.oauth_epoch.as_str() {
@@ -644,7 +686,12 @@ async fn proxy_reauth_required(
     } else {
         let mut row = StateRow::absent(req.oauth_epoch.as_str());
         row.reauth_required_at = Some(now);
-        write_state(&mut tx, item_id, auth.account_id, &row).await?;
+        write_state(&mut tx, item_id, auth.account_id, &row, now).await?;
+        sqlx::query("UPDATE items SET oauth_epoch = $1 WHERE id = $2")
+            .bind(&row.oauth_epoch)
+            .bind(item_id.to_string())
+            .execute(&mut *tx)
+            .await?;
     }
     let mut event = event(&auth, "oauth.reauth_required", place, item_id, None);
     audit::append_in(&mut tx, auth.account_id, &mut event, now).await?;
@@ -670,7 +717,9 @@ async fn device_lease(
     if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
         return Err(ApiError::Unauthorized);
     }
-    live_item(&mut tx, auth.account_id, item_id, now).await?;
+    crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
+    let place = live_item(&mut tx, auth.account_id, item_id, now).await?;
+    refuse_stale_pinned_epoch(&place, req.oauth_epoch.as_str())?;
     let response = take_lease(&mut tx, auth.account_id, item_id, None, &req, now).await?;
     tx.commit().await?;
     Ok(response)
@@ -689,6 +738,7 @@ async fn device_release(
     if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
         return Err(ApiError::Unauthorized);
     }
+    crate::deletion::refuse_if_deleting(&mut *tx, auth.account_id).await?;
     live_item(&mut tx, auth.account_id, item_id, now).await?;
     let row = read_state(&mut tx, item_id)
         .await?
@@ -807,7 +857,6 @@ pub(crate) async fn delete_state(
 pub(crate) async fn reset_state(
     tx: &mut sqlx::Transaction<'_, sqlx::Any>,
     item_id: ItemId,
-    account: AccountId,
     new_epoch: &str,
     now: i64,
 ) -> ApiResult<()> {
@@ -823,15 +872,23 @@ pub(crate) async fn reset_state(
             "reset_oauth_epoch must differ from the stored OAuth epoch",
         ));
     }
+    let owner: String = sqlx::query_scalar(
+        "SELECT v.owner_account_id FROM items i JOIN vaults v ON v.id = i.vault_id \
+         WHERE i.id = $1",
+    )
+    .bind(item_id.to_string())
+    .fetch_one(&mut **tx)
+    .await?;
+    let account: AccountId = parse_id(&owner)?;
     sqlx::query("DELETE FROM item_oauth_state WHERE item_id = $1")
         .bind(item_id.to_string())
         .execute(&mut **tx)
         .await?;
     let mut row = StateRow::absent(new_epoch);
     row.lease_state = OAuthLeaseState::Idle;
-    write_state(tx, item_id, account, &row).await?;
-    sqlx::query("UPDATE item_oauth_state SET updated_at = $1 WHERE item_id = $2")
-        .bind(now)
+    write_state(tx, item_id, account, &row, now).await?;
+    sqlx::query("UPDATE items SET oauth_epoch = $1 WHERE id = $2")
+        .bind(new_epoch)
         .bind(item_id.to_string())
         .execute(&mut **tx)
         .await?;
@@ -852,18 +909,18 @@ pub(crate) async fn check_key_rotation(
     let Some(row) = read_state(tx, item_id).await? else {
         return Ok(());
     };
-    if row.ciphertext.is_none() || reset {
-        return Ok(());
-    }
     let proxy_holds = row.lease_holder_agent_id.is_some()
         && matches!(
             row.lease_state,
             OAuthLeaseState::Leased | OAuthLeaseState::Indeterminate
         );
-    if proxy_holds {
+    if proxy_holds && !reset {
         return Err(ApiError::conflict(
             "an OAuth proxy lease is active: rotate the item key after it commits or releases",
         ));
+    }
+    if row.ciphertext.is_none() || reset {
+        return Ok(());
     }
     let Some(reseal) = reseal else {
         return Err(ApiError::conflict(

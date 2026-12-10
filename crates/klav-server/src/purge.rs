@@ -79,7 +79,7 @@ pub(crate) async fn purge_item(
         .execute(&mut *w.tx)
         .await?;
     sqlx::query(
-        "UPDATE items SET wrapped_key = NULL, overview = NULL, details = NULL, expires_at = NULL, purged_at = $1, \
+        "UPDATE items SET wrapped_key = NULL, overview = NULL, details = NULL, expires_at = NULL, oauth_epoch = NULL, purged_at = $1, \
          revision = $2 WHERE id = $3",
     )
     .bind(w.now)

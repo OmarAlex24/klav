@@ -35,6 +35,27 @@ pub const HEADER_SIGNATURE: &str = "klav-signature";
 /// Longest agent name.
 pub const MAX_AGENT_NAME: usize = 64;
 
+/// Parses the authority an OAuth refresh claim names: a bare canonical host
+/// for the HTTPS default port, or `host:port` for a non-default OAuth token
+/// endpoint. The port is canonical decimal (`1..=65535`, no leading zero),
+/// which keeps `:0443` from meaning another endpoint on one side of the wire
+/// and the signed one on the other.
+pub fn oauth_refresh_host_port(domain: &str) -> Option<(String, u16)> {
+    if let Some(host) = klav_core::policy::normalize_host(domain) {
+        return (host == domain).then_some((host, 443));
+    }
+    let (host, port) = domain.rsplit_once(':')?;
+    if host.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if port.len() > 1 && port.starts_with('0') {
+        return None;
+    }
+    let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+    let normalized = klav_core::policy::normalize_host(host)?;
+    (normalized == host).then_some((normalized, port))
+}
+
 /// State of an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
