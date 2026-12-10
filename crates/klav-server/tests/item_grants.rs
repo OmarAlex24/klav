@@ -543,6 +543,7 @@ async fn rekeyed(
         attachment_keys,
         vault_key_generation: None,
         reset_oauth_state: false,
+        reset_oauth_epoch: None,
         oauth_state: None,
     }
 }
@@ -1576,6 +1577,7 @@ async fn oauth_and_caller_fields_fail_closed_until_layer_two() {
     // resealed state blob.
     let mut body = rekeyed(&w, 2, &ItemKey::generate(), None).await;
     body.reset_oauth_state = true;
+    body.reset_oauth_epoch = Some("0123456789abcdef0123456789abcdef".into());
     let res = w
         .server
         .put_auth(

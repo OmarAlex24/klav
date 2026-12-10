@@ -177,29 +177,7 @@ where
 {
     // Read through the same connection/transaction: inside the audit write
     // this is the row lock that makes a just-committed pause visible.
-    let rows = sqlx::query(
-        "SELECT scope, at_ms, until_ms, signature FROM agent_pauses          WHERE account_id = $1 AND state = $2 AND (until_ms = 0 OR until_ms > $3) ORDER BY scope",
-    )
-    .bind(account.to_string())
-    .bind(crate::pause::STATE_PAUSE)
-    .bind(now)
-    .fetch_all(db)
-    .await?;
-    let mut pauses = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let scope: String = row.try_get("scope")?;
-        pauses.push(klav_proto::agent::AgentPause {
-            agent_id: if scope == crate::pause::SCOPE_ALL {
-                None
-            } else {
-                Some(crate::session::parse_id(&scope)?)
-            },
-            at: row.try_get("at_ms")?,
-            until: row.try_get("until_ms")?,
-            signature: Blob::new(row.try_get("signature")?),
-        });
-    }
-    if let Some(paused) = crate::pause::for_agent(&pauses, caller.agent_id) {
+    if let Some(paused) = crate::pause::on_agent(db, account, caller.agent_id, now).await? {
         return Err(ApiError::PausedCaller(paused));
     }
     Ok(())
@@ -223,14 +201,8 @@ pub(crate) async fn load_grant(state: &AppState, auth: &AgentAuth) -> ApiResult<
 }
 
 /// The current grant of `agent`, as signed (`Forbidden` if it has none).
-pub(crate) async fn grant_of(state: &AppState, agent: AgentId) -> ApiResult<Grant> {
-    let payload: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT grant_payload FROM agents WHERE id = $1")
-            .bind(agent.to_string())
-            .fetch_one(&state.db().pool)
-            .await?;
-    let payload = payload.ok_or(ApiError::Forbidden)?;
-    let payload: GrantPayload = serde_json::from_slice(&payload)
+fn parse_grant(payload: &[u8]) -> ApiResult<Grant> {
+    let payload: GrantPayload = serde_json::from_slice(payload)
         .map_err(|_| ApiError::Internal("corrupt grant payload".into()))?;
     Ok(Grant {
         version: payload.version,
@@ -250,6 +222,29 @@ pub(crate) async fn grant_of(state: &AppState, agent: AgentId) -> ApiResult<Gran
         bridges: payload.bridges,
         callers: payload.callers,
     })
+}
+
+/// The current grant of `agent`, read inside `tx` so a revocation or a new
+/// grant that took the same account lock is already visible.
+pub(crate) async fn grant_of_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    agent: AgentId,
+) -> ApiResult<Grant> {
+    let payload: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT grant_payload FROM agents WHERE id = $1")
+            .bind(agent.to_string())
+            .fetch_one(&mut **tx)
+            .await?;
+    parse_grant(&payload.ok_or(ApiError::Forbidden)?)
+}
+
+pub(crate) async fn grant_of(state: &AppState, agent: AgentId) -> ApiResult<Grant> {
+    let payload: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT grant_payload FROM agents WHERE id = $1")
+            .bind(agent.to_string())
+            .fetch_one(&state.db().pool)
+            .await?;
+    parse_grant(&payload.ok_or(ApiError::Forbidden)?)
 }
 
 impl Grant {
@@ -1265,12 +1260,16 @@ async fn append_agent_event(
         crate::routes::bridges::bridge_works(&mut tx, auth.account_id, bridge.bridge(), now)
             .await?;
     }
-    if let (Some(caller_id), Some((grant, _action)), Some(item)) = (
+    if let (Some(caller_id), Some((_grant, _action)), Some(item)) = (
         caller,
         caller_action,
         caller_action.and_then(|(_, action)| action.item),
     ) {
-        let caller = caller_in_grant(grant, item, caller_id)?;
+        // Reload the grant under the same account lock as the audit write,
+        // as sandbox issuance does for `current_issuer`: a replacement that
+        // removed this caller or profile is already visible here.
+        let current = grant_of_in(&mut tx, auth.agent_id).await?;
+        let caller = caller_in_grant(&current, item, caller_id)?;
         check_caller_active(&mut *tx, auth.account_id, caller, now).await?;
         check_caller_unpaused(&mut *tx, auth.account_id, caller, now).await?;
     }
@@ -2163,11 +2162,71 @@ async fn passkey_access(
     }
 }
 
+fn oauth_https_endpoint(profile: &ProxyProfile) -> Option<(String, u16, String)> {
+    let oauth = profile.oauth.as_ref()?;
+    match klav_core::model::oauth::parse_oauth_token_url(&oauth.token_url)? {
+        klav_core::model::oauth::OAuthTokenUrl::Https { host, port, path } => {
+            Some((host, port, path))
+        }
+        klav_core::model::oauth::OAuthTokenUrl::Bridge { .. } => None,
+    }
+}
+
+/// The host and port a refresh claim names. `claims.domain` stays a bare
+/// host for port 443; a non-default OAuth token endpoint writes it in the
+/// one unambiguous authority form `host:port` (no userinfo, no brackets).
+fn refresh_host_port(domain: &str) -> Option<(String, u16)> {
+    if let Some(host) = klav_core::policy::normalize_host(domain) {
+        return Some((host, 443));
+    }
+    let (host, port) = domain.rsplit_once(':')?;
+    if host.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if port.len() > 1 && port.starts_with('0') {
+        return None;
+    }
+    let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+    let host = klav_core::policy::normalize_host(host)?;
+    Some((host, port))
+}
+
+/// Whether a non-refresh proxy call targets one of the grant's signed OAuth
+/// token endpoints. The port comes from the profile's signed upstream when
+/// that profile is the one being called; a bare claim means the HTTPS
+/// default. Sandbox and caller calls never inherit `POST token_url` this way.
+fn targets_oauth_token_url(grant: &Grant, item: ItemId, claims: &Claims) -> bool {
+    let Some(domain) = claims.domain.as_deref() else {
+        return false;
+    };
+    let Some(host) = klav_core::policy::normalize_host(domain) else {
+        return false;
+    };
+    let requested_port = grant
+        .profiles
+        .iter()
+        .find(|p| p.item_id == Some(item))
+        .and_then(ProxyProfile::upstream_host)
+        .filter(|(upstream, _)| *upstream == host)
+        .map(|(_, port)| port)
+        .unwrap_or(443);
+    let Some(path) = claims.path.as_deref() else {
+        return false;
+    };
+    grant.profiles.iter().any(|profile| {
+        profile.item_id.is_some()
+            && oauth_https_endpoint(profile).is_some_and(|(token_host, port, token_path)| {
+                token_host == host && port == requested_port && token_path == path
+            })
+    })
+}
+
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
-    // Layer 1 carries the OAuth and caller wire fields only (ADR 0059 §7):
-    // accepting either here would silently ignore its security meaning.
+    // The OAuth and caller wire fields are checked before anything is
+    // evaluated or logged: accepting either loosely would silently ignore
+    // its security meaning.
     check_oauth_switch(&state, auth.account_id, &req.claims).await?;
     if req.caller.is_some() {
         crate::routes::account::require_proxy_callers(&state.db().pool, auth.account_id).await?;
@@ -2181,6 +2240,16 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
     // bridge claims never reads the switch.
     if req.item_id.is_none() || req.claims.uses_bridge() {
         crate::routes::account::require_private_bridges(&state.db().pool, auth.account_id).await?;
+    }
+    if !req.caller_fields_ok() {
+        return Err(ApiError::bad_request(
+            "sandbox, local_client and caller are mutually exclusive, and caller only goes with proxy on a call that has an item",
+        ));
+    }
+    if !req.oauth_fields_ok() {
+        return Err(ApiError::bad_request(
+            "claims.oauth_refresh is only a direct proxy refresh of one item: never a sandbox, local client, caller, bridge or Postgres call",
+        ));
     }
     if !req.target_shape_ok() {
         return Err(ApiError::bad_request(match req.item_id {
@@ -2282,6 +2351,23 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
         tx.commit().await?;
     }
     let grant = load_grant(&state, &auth).await?;
+    if req.permission == Permission::Proxy
+        && req.sandbox.is_some()
+        && grant
+            .profiles
+            .iter()
+            .any(|p| p.item_id == Some(item_id) && p.caller_only)
+    {
+        return Err(ApiError::Forbidden);
+    }
+    if req.permission == Permission::Proxy
+        && !req.claims.oauth_refresh
+        && targets_oauth_token_url(&grant, item_id, &req.claims)
+    {
+        return Err(ApiError::Denied(
+            "an OAuth token endpoint is only reachable through claims.oauth_refresh".into(),
+        ));
+    }
     if let Some(caller_id) = req.caller {
         check_caller(
             &state.db().pool,
@@ -2354,46 +2440,55 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
             .iter()
             .find(|p| p.item_id == Some(item_id) && p.oauth.is_some())
             .ok_or(ApiError::Forbidden)?;
-        let oauth = profile.oauth.as_ref().expect("oauth profile");
-        let endpoint = klav_core::model::oauth::parse_oauth_token_url(&oauth.token_url)
-            .ok_or_else(|| ApiError::Internal("corrupt OAuth token_url in grant".into()))?;
-        let klav_core::model::oauth::OAuthTokenUrl::Https { host, port, path } = endpoint else {
-            return Err(ApiError::Denied(
+        let (host, port, path) = oauth_https_endpoint(profile).ok_or_else(|| {
+            ApiError::Denied(
                 "an OAuth token endpoint behind a private bridge is not a direct refresh".into(),
-            ));
-        };
-        if port != 443
-            || req.claims.method.as_deref() != Some("POST")
-            || req.claims.domain.as_deref() != Some(host.as_str())
+            )
+        })?;
+        let claimed = req
+            .claims
+            .domain
+            .as_deref()
+            .and_then(refresh_host_port)
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    "claims.domain must be the token endpoint host, with :port for a non-default OAuth token endpoint",
+                )
+            })?;
+        if req.claims.method.as_deref() != Some("POST")
+            || claimed != (host, port)
             || req.claims.path.as_deref() != Some(path.as_str())
         {
             return Err(ApiError::Denied(
                 "oauth_refresh does not match this item's signed OAuth token_url".into(),
             ));
         }
-        let decision = klav_core::policy::evaluate(
-            &grant.policy,
-            &policy_request(&action, crate::db::now_ms()),
-        );
-        if !matches!(decision.effect, klav_core::policy::Effect::Allow) {
-            // `oauth_refresh` never turns a missing or `ask` decision into an
-            // approval, but the refusal is still the proxy's access decision
-            // and is audited as one.
-            record(
-                &state,
-                &auth,
-                &grant,
-                &action,
-                "agent.access",
-                "deny",
-                None,
-                req.task_id,
-            )
-            .await?;
-            return Err(ApiError::Denied(
-                "the policy does not directly allow this OAuth token refresh".into(),
-            ));
-        }
+        // Direct authorization (ADR 0059 §4): the signed token_url alone
+        // allows the refresh. No policy rule is consulted, so it can never
+        // become an approval card, and no sandbox/caller rule can inherit it.
+        record(
+            &state,
+            &auth,
+            &grant,
+            &action,
+            "agent.access",
+            "allow",
+            None,
+            req.task_id,
+        )
+        .await?;
+        let person_version = None;
+        let sole_author = item.author_agent_id == Some(auth.agent_id)
+            && sole_author(&state, item.id, auth.agent_id, item.version).await?;
+        return Ok(Json(AccessGranted {
+            item: Some(item),
+            attachments: Vec::new(),
+            oauth_state: crate::routes::oauth::current_state(&state, item_id).await?,
+            approval_id: None,
+            person_version,
+            sole_author,
+        })
+        .into_response());
     }
     // `rotate` is used through `klavd` and its own route (ADR 0022), never
     // by handing the item to the agent: outside a task it is denied (and
@@ -2745,6 +2840,17 @@ async fn update_item(
 ) -> ApiResult<Response> {
     let item_id: ItemId = path_id(&item_id)?;
     let req: AgentUpdateItem = auth.json()?;
+    // Agents never write OAuth state, not even through fields a shared
+    // `UpdateItem` type carries. Refuse before `checked` can evaluate or
+    // log anything, whatever the account's oauth_profiles switch says.
+    if req.item.reset_oauth_state
+        || req.item.reset_oauth_epoch.is_some()
+        || req.item.oauth_state.is_some()
+    {
+        return Err(ApiError::bad_request(
+            "agents never write OAuth token state: only the person's devices reconnect or re-seal it",
+        ));
+    }
     if req.item.attachment_keys.is_some() {
         return Err(ApiError::bad_request(
             "agents do not change an item's key: only the person does",
@@ -2863,6 +2969,12 @@ async fn trash_item(
 /// as `agent.ask`, with its body.
 async fn ask_first(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AgentAsk = auth.logged_json()?;
+    if req.claims.oauth_refresh {
+        crate::routes::account::require_oauth_profiles(&state.db().pool, auth.account_id).await?;
+        return Err(ApiError::bad_request(
+            "claims.oauth_refresh is only for POST /v1/agent/access and is never asked for",
+        ));
+    }
     match (req.permission, req.item_id) {
         (Permission::Create, None) | (Permission::Update | Permission::Delete, Some(_)) => {}
         (Permission::Create, Some(_)) => {

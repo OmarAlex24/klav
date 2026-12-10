@@ -17,8 +17,10 @@ ALTER TABLE accounts ADD COLUMN proxy_callers_at INTEGER;
 -- NULL before the first rotating refresh commit. `lease_holder_agent_id`
 -- is NULL for a device lease of the person and the proxy agent's ID for a
 -- refresh lease; the random `lease_id` distinguishes one lease from the
--- next. The row is hard-deleted when the item is trashed, expires, is
--- purged, or its vault/account is deleted.
+-- next. `recovery_used` makes the post-indeterminate recovery lease
+-- one-shot, and `reauth_required_at` latches the first provider
+-- re-authentication signal. The row is hard-deleted when the item is
+-- trashed, expires, is purged, or its vault/account is deleted.
 CREATE TABLE item_oauth_state (
     item_id               TEXT PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
     account_id            TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
@@ -32,7 +34,8 @@ CREATE TABLE item_oauth_state (
     lease_holder_agent_id TEXT,
     lease_expires_at      INTEGER,
     indeterminate_since   INTEGER,
-    last_access_expires_at INTEGER
+    last_access_expires_at INTEGER,
+    recovery_used         INTEGER NOT NULL DEFAULT 0,
+    reauth_required_at    INTEGER
 );
 CREATE INDEX item_oauth_state_account ON item_oauth_state (account_id);
-CREATE INDEX item_oauth_state_lease ON item_oauth_state (lease_state, lease_expires_at);

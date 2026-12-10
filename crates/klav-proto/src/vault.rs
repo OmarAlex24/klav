@@ -446,11 +446,17 @@ pub struct UpdateItem {
     /// As [`CreateItem::vault_key_generation`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_key_generation: Option<u32>,
-    /// On an OAuth item reconnect (ADR 0059 §3.1): delete the old token
+    /// On an OAuth item reconnect (ADR 0059 §3.1): replace the old token
     /// state row because the authenticated `oauth_epoch` changed. False and
     /// absent on every ordinary edit, so existing clients are byte-identical.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_oauth_state: bool,
+    /// The new authenticated `oauth_epoch` of a reconnect, exactly 32
+    /// lowercase hexadecimal characters. Mandatory with `reset_oauth_state`
+    /// and forbidden without it; absent on every ordinary edit, so existing
+    /// clients are byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_oauth_epoch: Option<String>,
     /// On an OAuth item key rotation (ADR 0059 §3.1): the token state
     /// re-sealed under the new item key, committed atomically with the item
     /// write. Absent otherwise, so existing clients are byte-identical.

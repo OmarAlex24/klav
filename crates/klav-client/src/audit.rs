@@ -464,6 +464,12 @@ struct Verifier<'a> {
     /// account's signature vouches for (ADR 0058 §2.1): the identities a
     /// `bridge.connected` is checked with.
     bridges_of: HashMap<AgentId, Vec<BridgeGrant>>,
+    /// The proxy profiles of each agent's latest verified grant (ADR 0059):
+    /// OAuth refresh and OAuth state events are checked against these signed
+    /// bytes, never against metadata the server chose.
+    profiles_of: HashMap<AgentId, Vec<klav_proto::agent::ProxyProfile>>,
+    /// The orchestrator callers of each proxy's latest verified grant.
+    callers_of: HashMap<AgentId, Vec<klav_proto::agent::ProxyCaller>>,
     /// `(bridge, attach nonce)` of every `bridge.connected` so far: one
     /// attach, one event (ADR 0058 §2.3).
     attach_nonces: HashSet<(AgentId, Vec<u8>)>,
@@ -1345,6 +1351,136 @@ impl Verifier<'_> {
         }
     }
 
+    /// Whether a pause of `scope` (or of every agent) was in force at the
+    /// event's server time in this pass over the chain.
+    fn paused_at(&self, scope: Option<AgentId>, at: i64) -> bool {
+        [None, scope].into_iter().any(|scope| {
+            self.paused
+                .get(&scope)
+                .is_some_and(|&until| until == 0 || at < until)
+        })
+    }
+
+    /// ADR 0059 §4–§5: an access's caller and OAuth-refresh claim are not
+    /// metadata the server may invent. They must be backed by the proxy's
+    /// latest signed grant in the chain, and an allowed caller access inside
+    /// that caller's pause is impossible on a server that enforced the lock.
+    fn access_grant_rules(&self, entry: &Entry, req: &AccessRequest) -> AuditResult<()> {
+        let e = &entry.event;
+        let seq = entry.seq;
+        let fail = |what: &str| tampered(format!("event {seq} ({}) {what}", e.action));
+        let agent = e.agent_id.ok_or_else(|| fail("names no agent"))?;
+        if !self.vouched.contains(&agent) {
+            return Ok(());
+        }
+        let profiles = self
+            .profiles_of
+            .get(&agent)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if let Some(caller_id) = req.caller {
+            let callers = self
+                .callers_of
+                .get(&agent)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let caller = callers
+                .iter()
+                .find(|c| c.agent_id == caller_id)
+                .ok_or_else(|| fail("names a caller the proxy's signed grant does not list"))?;
+            let item = req
+                .item_id
+                .ok_or_else(|| fail("names a caller without an item"))?;
+            let may_use = profiles
+                .iter()
+                .filter(|p| p.item_id == Some(item))
+                .any(|p| caller.profiles.contains(&p.name));
+            if !may_use {
+                return Err(fail(
+                    "names a caller whose signed grant does not cover this profile",
+                ));
+            }
+            if e.outcome.as_deref() == Some("allow") && self.paused_at(Some(caller_id), e.at) {
+                return Err(fail("allowed a caller access after that caller was paused"));
+            }
+        }
+        if req.claims.oauth_refresh {
+            let item = req
+                .item_id
+                .ok_or_else(|| fail("refreshes without an item"))?;
+            let oauth = profiles
+                .iter()
+                .find(|p| p.item_id == Some(item))
+                .and_then(|p| p.oauth.as_ref())
+                .ok_or_else(|| fail("refreshes an item its proxy's grant does not cover"))?;
+            let endpoint = klav_core::model::oauth::parse_oauth_token_url(&oauth.token_url)
+                .ok_or_else(|| fail("has an unreadable signed OAuth token_url"))?;
+            let klav_core::model::oauth::OAuthTokenUrl::Https { host, port, path } = endpoint
+            else {
+                return Err(fail("refreshes a bridge OAuth token endpoint directly"));
+            };
+            let domain = req
+                .claims
+                .domain
+                .as_deref()
+                .ok_or_else(|| fail("refresh names no host"))?;
+            let claimed = klav_core::policy::normalize_host(domain)
+                .map(|h| (h, 443))
+                .or_else(|| {
+                    let (host, port_text) = domain.rsplit_once(':')?;
+                    if host.contains(':')
+                        || port_text.is_empty()
+                        || !port_text.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return None;
+                    }
+                    Some((
+                        klav_core::policy::normalize_host(host)?,
+                        port_text.parse::<u16>().ok()?,
+                    ))
+                });
+            if req.permission != Permission::Proxy
+                || req.claims.method.as_deref() != Some("POST")
+                || claimed != Some((host, port))
+                || req.claims.path.as_deref() != Some(path.as_str())
+            {
+                return Err(fail("does not match the signed OAuth token_url"));
+            }
+        }
+        Ok(())
+    }
+
+    /// ADR 0059 §3.3: OAuth state writes must come from the proxy whose
+    /// signed grant covers that item with an OAuth profile, never inside the
+    /// proxy's pause.
+    fn oauth_state_grant_rules(&self, entry: &Entry, route: AgentRoute) -> AuditResult<()> {
+        if !matches!(route, AgentRoute::OAuthCommit | AgentRoute::OAuthReauth) {
+            return Ok(());
+        }
+        let e = &entry.event;
+        let seq = entry.seq;
+        let fail = |what: &str| tampered(format!("event {seq} ({}) {what}", e.action));
+        let agent = e.agent_id.ok_or_else(|| fail("names no agent"))?;
+        if !self.vouched.contains(&agent) {
+            return Ok(());
+        }
+        let item = e.item_id.ok_or_else(|| fail("names no item"))?;
+        let covered = self.profiles_of.get(&agent).is_some_and(|profiles| {
+            profiles
+                .iter()
+                .any(|p| p.item_id == Some(item) && p.oauth.is_some())
+        });
+        if !covered {
+            return Err(fail(
+                "comes from an agent whose signed grant has no OAuth profile for the item",
+            ));
+        }
+        if self.paused_at(Some(agent), e.at) {
+            return Err(fail("was logged after its proxy was paused"));
+        }
+        Ok(())
+    }
+
     /// Checks that an agent's signed request backs the event.
     fn agent_proof(&mut self, entry: &Entry, route: AgentRoute) -> AuditResult<()> {
         let e = &entry.event;
@@ -1427,6 +1563,13 @@ impl Verifier<'_> {
                 "event {seq}: the agent's signature does not verify"
             ))
         })?;
+        if route == AgentRoute::Access
+            && let Some(body) = &proof.body
+        {
+            let req: AccessRequest = parse_body(entry, body.as_bytes())?;
+            self.access_grant_rules(entry, &req)?;
+        }
+        self.oauth_state_grant_rules(entry, route)?;
         self.report.agent_signatures += 1;
         Ok(())
     }
@@ -1517,6 +1660,8 @@ impl Verifier<'_> {
                 if ok {
                     self.vouched.insert(agent_id);
                     self.bridges_of.insert(agent_id, payload.bridges);
+                    self.profiles_of.insert(agent_id, payload.profiles);
+                    self.callers_of.insert(agent_id, payload.callers);
                 }
                 ok
             }
@@ -2392,6 +2537,8 @@ fn verify_chain(
         revoked: HashMap::new(),
         bundles: HashMap::new(),
         bridges_of: HashMap::new(),
+        profiles_of: HashMap::new(),
+        callers_of: HashMap::new(),
         attach_nonces: HashSet::new(),
         report: VerifyReport::default(),
     };
@@ -3954,6 +4101,76 @@ mod tests {
             self.granted_for(self.agent, self.agent)
         }
 
+        /// A v8 item grant with one OAuth profile on `self.item`, signed by
+        /// the account exactly as `agent.granted` carries it.
+        fn granted_oauth(
+            &self,
+            token_url: &str,
+            callers: Vec<klav_proto::agent::ProxyCaller>,
+        ) -> AuditEvent {
+            let profile = klav_proto::agent::ProxyProfile {
+                name: "boat".into(),
+                item_id: Some(self.item),
+                field: None,
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+                upstream: "https://api.example.com".into(),
+                rate_per_minute: None,
+                mcp: None,
+                tunnel: None,
+                pg: None,
+                bridge: None,
+                auth_none: false,
+                oauth: Some(klav_proto::agent::OAuthProfile {
+                    grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+                    token_url: token_url.into(),
+                    token_bridge: None,
+                    token_auth_method:
+                        klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
+                    rotating_refresh: true,
+                    extra_params: Default::default(),
+                    min_ttl_secs: 60,
+                    max_ttl_secs: 3600,
+                }),
+                caller_only: false,
+                request_timeout_secs: None,
+            };
+            let payload = serde_json::to_vec(&GrantPayload {
+                v: klav_proto::agent::GRANT_PAYLOAD_VERSION_OAUTH_CALLERS,
+                account_id: self.account,
+                agent_id: self.agent,
+                version: 1,
+                issued_at: AT,
+                policy: klav_core::policy::Policy::default(),
+                projects: Vec::new(),
+                items: Vec::new(),
+                profiles: vec![profile],
+                issuers: Vec::new(),
+                sandbox: None,
+                local_clients: Vec::new(),
+                released: Vec::new(),
+                bridges: Vec::new(),
+                callers,
+                bridge: None,
+            })
+            .unwrap();
+            let signature = agent::sign_grant(
+                &self.keys,
+                &GrantToSign {
+                    account: self.account,
+                    agent: self.agent,
+                    agent_public: self.agent_keys.public(),
+                    payload: &payload,
+                },
+            );
+            let mut e = AuditEvent::new(ActorKind::Person, "agent.granted");
+            e.at = AT;
+            e.agent_id = Some(self.agent);
+            e.signed = Some(Blob::new(payload));
+            e.account_signature = Some(Blob::new(signature.to_bytes().to_vec()));
+            e
+        }
+
         /// An egress pin the account really signed.
         fn egress(&self, networks: &[&str], at: i64) -> AuditEvent {
             let parsed: Vec<agent::EgressNetwork> = networks
@@ -5507,20 +5724,40 @@ mod tests {
             AT,
         );
         place(&mut reauth);
-        w.check(vec![w.granted(), commit.clone(), reauth], &w.listed())
-            .unwrap();
+        w.check(
+            vec![
+                w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                commit.clone(),
+                reauth,
+            ],
+            &w.listed(),
+        )
+        .unwrap();
 
         // A large commit may omit its proof body (the route still ties the
         // event to its item); reauth is small and must always keep it.
         let path = format!("/v1/agent/proxy/oauth-state/{}/commit", w.item);
         let mut without = w.signed("oauth.committed", "POST", &path, None, AT);
         place(&mut without);
-        w.check(vec![w.granted(), without], &w.listed()).unwrap();
+        w.check(
+            vec![
+                w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                without,
+            ],
+            &w.listed(),
+        )
+        .unwrap();
         let path = format!("/v1/agent/proxy/oauth-state/{}/reauth-required", w.item);
         let mut missing = w.signed("oauth.reauth_required", "POST", &path, None, AT);
         place(&mut missing);
         assert_rejected(
-            w.check(vec![w.granted(), missing], &w.listed()),
+            w.check(
+                vec![
+                    w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                    missing,
+                ],
+                &w.listed(),
+            ),
             "lacks the body",
         );
 
@@ -5529,7 +5766,13 @@ mod tests {
         let mut shaped = commit.clone();
         shaped.outcome = Some("allow".into());
         assert_rejected(
-            w.check(vec![w.granted(), shaped], &w.listed()),
+            w.check(
+                vec![
+                    w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                    shaped,
+                ],
+                &w.listed(),
+            ),
             "differs from what the proxy signed",
         );
         let mut bad_blob = blob;
@@ -5546,8 +5789,167 @@ mod tests {
         let mut bad = w.signed("oauth.committed", "POST", &path, Some(&bad_body), AT);
         place(&mut bad);
         assert_rejected(
-            w.check(vec![w.granted(), bad], &w.listed()),
+            w.check(
+                vec![
+                    w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                    bad,
+                ],
+                &w.listed(),
+            ),
             "token state blob",
+        );
+    }
+
+    /// ADR 0059 §3–§5: OAuth refresh/state and orchestrator-caller access
+    /// verify against the account-signed v8 grant, not against mutable event
+    /// metadata. Every forged or impossible case below fails verification.
+    #[test]
+    fn oauth_and_caller_accesses_verify_against_the_signed_v8_grant() {
+        let w = World::new();
+        let token_url = "https://auth.example.com/oauth/token";
+        let caller = AgentId::generate();
+        let caller_entry = klav_proto::agent::ProxyCaller {
+            agent_id: caller,
+            public_identity: Blob::new(w.agent_keys.public().encode().to_vec()),
+            label: "orchestrator".into(),
+            profiles: vec!["boat".into()],
+            rate_per_minute: 60,
+        };
+        let grant = || w.granted_oauth(token_url, vec![caller_entry.clone()]);
+        let access = |caller_id: Option<AgentId>, refresh: bool, host: &str| {
+            let mut body = serde_json::json!({
+                "item_id": w.item,
+                "permission": "proxy",
+                "reason": "use it",
+                "claims": {"domain": host, "method": "POST", "path": "/oauth/token", "oauth_refresh": refresh},
+            });
+            if let Some(caller_id) = caller_id {
+                body["caller"] = caller_id.to_string().into();
+            }
+            let body = serde_json::to_vec(&body).unwrap();
+            let mut e = w.signed("agent.access", "POST", "/v1/agent/access", Some(&body), AT);
+            e.item_id = Some(w.item);
+            e.permission = Some(Permission::Proxy);
+            e.reason = Some("use it".into());
+            e.domain = Some(host.into());
+            e.method = Some("POST".into());
+            e.path = Some("/oauth/token".into());
+            e.outcome = Some("allow".into());
+            e
+        };
+        // Honest forms verify: a listed caller on an ordinary call, and the
+        // signed token endpoint as a direct refresh (a caller can never be
+        // combined with refresh by the wire grammar, so exercise them apart).
+        let ordinary = access(Some(caller), false, "api.example.com");
+        w.check(vec![grant(), ordinary], &w.listed()).unwrap();
+        w.check(
+            vec![grant(), access(None, true, "auth.example.com")],
+            &w.listed(),
+        )
+        .unwrap();
+        // A non-default port is part of the signed endpoint and uses the
+        // authority form in claims.domain.
+        w.check(
+            vec![
+                w.granted_oauth("https://auth.example.com:8443/oauth/token", Vec::new()),
+                access(None, true, "auth.example.com:8443"),
+            ],
+            &w.listed(),
+        )
+        .unwrap();
+        assert_rejected(
+            w.check(
+                vec![
+                    w.granted_oauth("https://auth.example.com:8443/oauth/token", Vec::new()),
+                    access(None, true, "auth.example.com"),
+                ],
+                &w.listed(),
+            ),
+            "does not match the signed OAuth token_url",
+        );
+
+        // 1. A caller not in the signed callers list.
+        assert_rejected(
+            w.check(
+                vec![
+                    grant(),
+                    access(Some(AgentId::generate()), false, "api.example.com"),
+                ],
+                &w.listed(),
+            ),
+            "caller the proxy's signed grant does not list",
+        );
+        // 2. An allowed access after that caller was paused.
+        let paused = w.pause(Some(caller), true, AT - 1, 0);
+        assert_rejected(
+            w.check(
+                vec![
+                    grant(),
+                    paused,
+                    access(Some(caller), false, "api.example.com"),
+                ],
+                &w.listed(),
+            ),
+            "after that caller was paused",
+        );
+        // 3. A refresh that does not match the signed token_url.
+        assert_rejected(
+            w.check(
+                vec![grant(), access(None, true, "evil.example.com")],
+                &w.listed(),
+            ),
+            "does not match the signed OAuth token_url",
+        );
+
+        let epoch = klav_proto::agent::OAuthEpoch::parse("0123456789abcdef0123456789abcdef")
+            .expect("epoch");
+        let mut blob = vec![0x01, 0x17];
+        blob.resize(klav_core::crypto::oauth::TOKEN_STATE_BLOB_OVERHEAD + 1, 0);
+        let body = serde_json::to_vec(&OAuthCommitRequest {
+            lease_id: klav_core::ids::OAuthLeaseId::generate(),
+            oauth_epoch: epoch.clone(),
+            seq: 1,
+            blob: Blob::new(blob),
+            access_expires_at: AT + 60_000,
+        })
+        .unwrap();
+        let place = |e: &mut AuditEvent| {
+            e.vault_id = Some(VaultId::generate());
+            e.project_id = Some(ProjectId::generate());
+            e.item_id = Some(w.item);
+        };
+        let mut commit = w.signed(
+            "oauth.committed",
+            "POST",
+            &format!("/v1/agent/proxy/oauth-state/{}/commit", w.item),
+            Some(&body),
+            AT,
+        );
+        place(&mut commit);
+        // 4/5. OAuth state events from a grant with no OAuth profile for the item.
+        assert_rejected(
+            w.check(vec![w.granted(), commit.clone()], &w.listed()),
+            "has no OAuth profile for the item",
+        );
+        let reauth_body =
+            serde_json::to_vec(&OAuthReauthRequiredRequest { oauth_epoch: epoch }).unwrap();
+        let mut reauth = w.signed(
+            "oauth.reauth_required",
+            "POST",
+            &format!("/v1/agent/proxy/oauth-state/{}/reauth-required", w.item),
+            Some(&reauth_body),
+            AT,
+        );
+        place(&mut reauth);
+        assert_rejected(
+            w.check(vec![w.granted(), reauth], &w.listed()),
+            "has no OAuth profile for the item",
+        );
+        // 6. OAuth state writes after the proxy itself was paused.
+        let paused_proxy = w.pause(Some(w.agent), true, AT - 1, 0);
+        assert_rejected(
+            w.check(vec![grant(), paused_proxy, commit], &w.listed()),
+            "after its proxy was paused",
         );
     }
 
@@ -5661,7 +6063,13 @@ mod tests {
         ] {
             assert_eq!(mcp_of(&bad), (None, None), "{why}");
             assert_rejected(
-                w.check(vec![w.granted(), bad], &w.listed()),
+                w.check(
+                    vec![
+                        w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                        bad,
+                    ],
+                    &w.listed(),
+                ),
                 "MCP tool or caller",
             );
         }
@@ -5744,7 +6152,15 @@ mod tests {
                 "local client",
             ),
         ] {
-            let err = w.check(vec![w.granted(), bad], &w.listed()).expect_err(why);
+            let err = w
+                .check(
+                    vec![
+                        w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                        bad,
+                    ],
+                    &w.listed(),
+                )
+                .expect_err(why);
             assert!(
                 format!("{err}").contains("protocol upgrade")
                     || format!("{err}").contains("MCP tool or caller"),
@@ -6115,7 +6531,13 @@ mod tests {
             ),
         ] {
             assert_rejected(
-                w.check(vec![w.granted(), bad], &w.listed()),
+                w.check(
+                    vec![
+                        w.granted_oauth("https://auth.example.com/oauth/token", Vec::new()),
+                        bad,
+                    ],
+                    &w.listed(),
+                ),
                 "MCP tool or caller",
             );
         }

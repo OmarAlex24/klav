@@ -121,6 +121,9 @@ pub enum ErrorCode {
     /// no way to turn the switch on.
     #[serde(rename = "proxy_callers_off")]
     ProxyCallersOff,
+    /// The one-shot OAuth recovery lease was already used and the item must
+    /// be re-authenticated before refreshing resumes (409, ADR 0059 §3.3).
+    OAuthReauthRequired,
 }
 
 /// Body of every non-2xx JSON response.

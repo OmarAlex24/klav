@@ -15806,6 +15806,42 @@
         }
       }
     },
+    "PUSH_OAUTH_REAUTH_BODY": {
+      "comment": "OAuth re-authentication push (ADR 0059 §3.3): the server sends only this key",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Klav and reconnect it so your agents can keep using it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Klav y vuelve a conectarlo para que tus agentes puedan seguir usándolo."
+          }
+        }
+      }
+    },
+    "PUSH_OAUTH_REAUTH_TITLE": {
+      "comment": "OAuth re-authentication push (ADR 0059 §3.3): the server sends only this key",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An OAuth connection needs you again"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una conexión de OAuth te necesita otra vez"
+          }
+        }
+      }
+    },
     "PUSH_DEVICE_BODY": {
       "comment": "Device added with a QR code push (ADR 0029 §7): the server sends only this key",
       "extractionState": "manual",

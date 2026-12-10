@@ -11,15 +11,16 @@ use common::vault::{TestProject, TestVault};
 use klav_core::crypto::agent::{PauseScope, PauseToSign, sign_pause};
 use klav_core::crypto::keys::ItemKey;
 use klav_core::crypto::oauth::TOKEN_STATE_BLOB_OVERHEAD;
-use klav_core::ids::ItemId;
+use klav_core::ids::{ItemId, SandboxId};
 use klav_core::model::item::{Item, ItemKind};
 use klav_core::model::oauth::{OAuthGrantType, OAuthTokenAuthMethod};
 use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
 };
 use klav_proto::agent::{
-    GRANT_PAYLOAD_VERSION_OAUTH_CALLERS, GrantPayload, OAuthLeaseResponse, OAuthProfile,
-    PauseAgents, PauseState, ProxyCaller, ProxyProfile,
+    GRANT_PAYLOAD_VERSION_OAUTH_CALLERS, GRANT_PAYLOAD_VERSION_SANDBOXES, GrantPayload,
+    IssuerGrant, OAuthLeaseResponse, OAuthProfile, PauseAgents, PauseState, ProxyCaller,
+    ProxyProfile, SandboxIssuer, SandboxProxy,
 };
 use klav_proto::{Blob, ErrorBody, ErrorCode};
 use reqwest::{Method, StatusCode};
@@ -131,6 +132,7 @@ struct World {
     vault: TestVault,
     project: TestProject,
     proxy: TestAgent,
+    issuer: TestAgent,
     item: Item,
     item_key: ItemKey,
 }
@@ -146,19 +148,24 @@ impl World {
         let item = oauth_item();
         let (item_key, _) = server.create_item(&ana, &vault, &project, &item).await;
         let proxy = TestAgent::new();
-        server
-            .register_agent_ok(&proxy, "ana@example.com", "proxy")
-            .await;
+        let issuer = TestAgent::new();
+        for (agent, name) in [(&proxy, "proxy"), (&issuer, "issuer")] {
+            server
+                .register_agent_ok(agent, "ana@example.com", name)
+                .await;
+        }
         let world = Self {
             server,
             ana,
             vault,
             project,
             proxy,
+            issuer,
             item,
             item_key,
         };
         world.activate(&world.proxy).await;
+        world.activate(&world.issuer).await;
         world
     }
 
@@ -180,8 +187,108 @@ impl World {
     }
 
     async fn post_payload(&self, payload: &GrantPayload) -> reqwest::Response {
+        self.post_payload_for(&self.proxy, payload).await
+    }
+
+    async fn post_payload_for(
+        &self,
+        agent: &TestAgent,
+        payload: &GrantPayload,
+    ) -> reqwest::Response {
+        let grant = TestServer::sign_payload(&self.ana, agent, payload);
+        self.server.post_grant(&self.ana, agent, &grant).await
+    }
+
+    /// Store a grant payload directly. The normal upload correctly refuses
+    /// the caller-only/sandbox combination; this fixture injects that
+    /// impossible stored state so the server-side defense in depth is what
+    /// the test exercises, not the upload-time format check.
+    async fn inject_proxy_payload(&self, payload: &GrantPayload) {
         let grant = TestServer::sign_payload(&self.ana, &self.proxy, payload);
-        self.server.post_grant(&self.ana, &self.proxy, &grant).await
+        let db = self.server.raw_db().await;
+        sqlx::query(
+            "UPDATE agents SET grant_version = $1, grant_payload = $2, grant_signature = $3,              granted_at = $4 WHERE id = $5",
+        )
+        .bind(i64::try_from(payload.version).expect("version"))
+        .bind(grant.payload.as_bytes().to_vec())
+        .bind(grant.signature.as_bytes().to_vec())
+        .bind(now_ms())
+        .bind(self.proxy.id.to_string())
+        .execute(&db)
+        .await
+        .expect("inject grant");
+    }
+
+    /// Gives `self.issuer` a sandbox-issuer grant and the proxy the matching
+    /// issuer entry for its `boat` profile. Call after [`World::grant`], whose
+    /// proxy payload is version 2.
+    async fn make_issuer(&self) {
+        let issuer_payload = GrantPayload {
+            v: GRANT_PAYLOAD_VERSION_SANDBOXES,
+            account_id: self.ana.account_id,
+            agent_id: self.issuer.id,
+            version: 2,
+            issued_at: now_ms(),
+            policy: Policy::default(),
+            projects: Vec::new(),
+            items: Vec::new(),
+            profiles: Vec::new(),
+            issuers: Vec::new(),
+            sandbox: Some(IssuerGrant {
+                proxy: Some(SandboxProxy {
+                    agent_id: self.proxy.id,
+                    public_identity: Blob::new(self.proxy.keys.public().encode().to_vec()),
+                    url: "tls://proxy.example.com:8443".into(),
+                }),
+            }),
+            local_clients: Vec::new(),
+            released: Vec::new(),
+            bridges: Vec::new(),
+            callers: Vec::new(),
+            bridge: None,
+        };
+        let res = self.post_payload_for(&self.issuer, &issuer_payload).await;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        assert_eq!(status, StatusCode::OK, "issuer grant: {text}");
+
+        let mut proxy_payload = self.payload(Vec::new());
+        proxy_payload.version = 3;
+        proxy_payload.issuers = vec![SandboxIssuer {
+            agent_id: self.issuer.id,
+            public_identity: Blob::new(self.issuer.keys.public().encode().to_vec()),
+            profiles: vec!["boat".into()],
+            max_ttl_secs: 3600,
+            max_live: 4,
+            secret_requests: false,
+        }];
+        let res = self.post_payload(&proxy_payload).await;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        assert_eq!(status, StatusCode::OK, "proxy issuer grant: {text}");
+    }
+
+    async fn issue_sandbox(&self, id: SandboxId) -> reqwest::Response {
+        let body = serde_json::to_value(klav_proto::sandbox::SandboxIssue {
+            sandbox_id: id,
+            issuer_id: self.issuer.id,
+            label: "chat-123".into(),
+            profiles: vec!["boat".into()],
+            expires_at: now_ms() + 3_600_000,
+        })
+        .expect("sandbox body");
+        self.agent_post("/v1/agent/sandboxes", &body).await
+    }
+
+    async fn access_sandbox(&self, id: SandboxId) -> reqwest::Response {
+        let body = json!({
+            "item_id": self.item.id(),
+            "permission": "proxy",
+            "reason": "deploy",
+            "claims": {"domain": API_HOST, "method": "GET", "path": "/v1/projects"},
+            "sandbox": id,
+        });
+        self.agent_post("/v1/agent/access", &body).await
     }
 
     async fn grant(&self, callers: Vec<ProxyCaller>) {
@@ -480,6 +587,7 @@ async fn ordinary_edits_preserve_oauth_state_and_reconnect_deletes_it() {
         .update_item_body(&w.ana, &w.vault, &w.project, &edited, &w.item_key, 3)
         .await;
     body.reset_oauth_state = true;
+    body.reset_oauth_epoch = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
     let res = w
         .server
         .put_auth(
@@ -491,10 +599,23 @@ async fn ordinary_edits_preserve_oauth_state_and_reconnect_deletes_it() {
         .await
         .expect("update");
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(w.state_row().await, None);
-
-    // Malformed companion blobs are refused before anything is stored.
-    let lease: OAuthLeaseResponse = w.lease(0, 30).await.json().await.expect("lease");
+    assert_eq!(
+        w.state_row()
+            .await
+            .map(|(state, seq, ciphertext)| (state, seq, ciphertext.is_some())),
+        Some(("idle".into(), 0, false))
+    );
+    // The old epoch is now stale forever; the new empty epoch starts at sequence zero.
+    assert_eq!(w.lease(0, 30).await.status(), StatusCode::CONFLICT);
+    let new_lease = json!({"oauth_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "expected_seq": 0, "ttl_secs": 30});
+    let res = w
+        .agent_post(
+            &format!("/v1/agent/proxy/oauth-state/{}/lease", w.item.id()),
+            &new_lease,
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let lease: OAuthLeaseResponse = res.json().await.expect("lease");
     let id = lease.lease_id.expect("lease");
     let mut bad = blob();
     bad[1] = 0x11;
@@ -558,6 +679,14 @@ async fn oauth_access_carries_state_and_direct_refresh_matches_the_signed_token_
         let res = w.access(method, host, path, true, None).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {host}{path}");
     }
+    // The signed policy explicitly allows POST token_url in this fixture,
+    // yet every non-refresh proxy access to it is still refused.
+    assert_eq!(
+        w.access("POST", TOKEN_HOST, TOKEN_PATH, false, None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let res = w.access("POST", TOKEN_HOST, TOKEN_PATH, true, None).await;
     assert_eq!(res.status(), StatusCode::OK);
     let body: Value = res.json().await.expect("access");
@@ -627,6 +756,33 @@ async fn item_key_rotation_reseals_oauth_state_atomically_under_the_device_lease
         StatusCode::NO_CONTENT
     );
 
+    // A live proxy lease blocks the key rotation before the write starts:
+    // the proxy may be about to commit a refresh token sealed under the old
+    // item key. Releasing it makes the device path available again.
+    let proxy_lease: OAuthLeaseResponse = w.lease(1, 30).await.json().await.expect("proxy lease");
+    let proxy_lease = proxy_lease.lease_id.expect("proxy lease");
+    let new_key = ItemKey::generate();
+    let mut locked = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &new_key, 2)
+        .await;
+    locked.attachment_keys = Some(Vec::new());
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+        )
+        .json(&locked)
+        .send()
+        .await
+        .expect("locked rotation");
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        w.release(proxy_lease.to_string().as_str()).await.status(),
+        StatusCode::NO_CONTENT
+    );
+
     // The person's device takes the same lease with no agent holder.
     let body = json!({"oauth_epoch": EPOCH, "expected_seq": 1, "ttl_secs": 30});
     let res = w
@@ -643,8 +799,26 @@ async fn item_key_rotation_reseals_oauth_state_atomically_under_the_device_lease
     let device: OAuthLeaseResponse = res.json().await.expect("device lease");
     let device_lease = device.lease_id.expect("device lease");
 
+    // With ciphertext present, a bare item-key rotation is impossible: it
+    // must bring either the device-lease reseal or a reconnect reset.
+    let mut bare = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &new_key, 2)
+        .await;
+    bare.attachment_keys = Some(Vec::new());
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+        )
+        .json(&bare)
+        .send()
+        .await
+        .expect("bare rotation");
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
     // A stale expected sequence rejects the whole item write.
-    let new_key = ItemKey::generate();
     let mut update = w
         .server
         .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &new_key, 2)
@@ -704,12 +878,13 @@ async fn item_key_rotation_reseals_oauth_state_atomically_under_the_device_lease
         .await
         .expect("device lease");
     let device: OAuthLeaseResponse = res.json().await.expect("device lease");
+    let plain_lease = device.lease_id.expect("device lease");
     let mut plain = w
         .server
         .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &w.item_key, 3)
         .await;
     plain.oauth_state = Some(klav_proto::agent::OAuthStateReseal {
-        lease_id: device.lease_id.expect("device lease"),
+        lease_id: plain_lease,
         oauth_epoch: klav_proto::agent::OAuthEpoch::parse(EPOCH).expect("epoch"),
         expected_seq: 2,
         seq: 3,
@@ -726,6 +901,59 @@ async fn item_key_rotation_reseals_oauth_state_atomically_under_the_device_lease
         .await
         .expect("plain reseal");
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // `expected_seq + 1` is checked arithmetic: u64::MAX is a clean 400,
+    // never a debug overflow panic.
+    let mut overflowing = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &new_key, 3)
+        .await;
+    overflowing.attachment_keys = Some(Vec::new());
+    overflowing.oauth_state = Some(klav_proto::agent::OAuthStateReseal {
+        lease_id: plain_lease,
+        oauth_epoch: klav_proto::agent::OAuthEpoch::parse(EPOCH).expect("epoch"),
+        expected_seq: u64::MAX,
+        seq: 0,
+        blob: Blob::new(blob()),
+    });
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+        )
+        .json(&overflowing)
+        .send()
+        .await
+        .expect("overflowing reseal");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // The other atomic rotation path is a reconnect reset: it carries no
+    // resealed blob and starts the new epoch empty at sequence zero.
+    let mut reset = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &new_key, 3)
+        .await;
+    reset.attachment_keys = Some(Vec::new());
+    reset.reset_oauth_state = true;
+    reset.reset_oauth_epoch = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+        )
+        .json(&reset)
+        .send()
+        .await
+        .expect("reset rotation");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        w.state_row()
+            .await
+            .map(|(state, seq, ciphertext)| (state, seq, ciphertext.is_some())),
+        Some(("idle".into(), 0, false))
+    );
 }
 
 #[tokio::test]
@@ -788,4 +1016,667 @@ async fn expiring_an_oauth_item_hard_deletes_its_token_state_and_reauth_is_audit
         .expect("purge");
     assert_eq!(report.temporary_items, 1);
     assert_eq!(w.state_row().await, None);
+}
+
+#[tokio::test]
+async fn refresh_is_decoupled_from_policy_and_explicit_ports_match_exactly() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    let mut payload = w.payload(Vec::new());
+    payload
+        .policy
+        .rules
+        .retain(|r| !r.scope.domains.iter().any(|d| d.to_string() == TOKEN_HOST));
+    payload.profiles[0].upstream = format!("https://{API_HOST}");
+    payload.profiles[0].oauth.as_mut().expect("oauth").token_url =
+        format!("https://{TOKEN_HOST}:8443{TOKEN_PATH}");
+    let res = w.post_payload(&payload).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // No Scope rule names the token endpoint, yet the signed endpoint itself
+    // authorizes the refresh when host, explicit port, path and POST match.
+    let res = w
+        .access(
+            "POST",
+            &format!("{TOKEN_HOST}:8443"),
+            TOKEN_PATH,
+            true,
+            None,
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    for host in [TOKEN_HOST, "auth.example.com:443", "auth.example.com:8444"] {
+        assert_eq!(
+            w.access("POST", host, TOKEN_PATH, true, None)
+                .await
+                .status(),
+            StatusCode::FORBIDDEN,
+            "{host}"
+        );
+    }
+    // With the upstream itself at the token endpoint's explicit port, a
+    // non-refresh call is still closed even though the policy explicitly
+    // allows POST token_url. This is the port-aware token-endpoint isolation,
+    // not merely the absence of a policy rule.
+    let mut isolated = w.payload(Vec::new());
+    isolated.version = 3;
+    isolated.profiles[0].upstream = format!("https://{TOKEN_HOST}:8443");
+    isolated.profiles[0]
+        .oauth
+        .as_mut()
+        .expect("oauth")
+        .token_url = format!("https://{TOKEN_HOST}:8443{TOKEN_PATH}");
+    let res = w.post_payload(&isolated).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        w.access("POST", TOKEN_HOST, TOKEN_PATH, false, None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn reconnect_requires_a_new_epoch_and_agent_oauth_fields_never_log() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.grant(Vec::new()).await;
+    let update = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &w.item_key, 2)
+        .await;
+    for (reset, epoch, oauth_state) in [
+        (true, None, false),
+        (
+            false,
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            false,
+        ),
+        (true, Some("not-an-epoch".into()), false),
+        (true, Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()), true),
+    ] {
+        let mut body = update.clone();
+        body.reset_oauth_state = reset;
+        body.reset_oauth_epoch = epoch;
+        if oauth_state {
+            body.oauth_state = Some(klav_proto::agent::OAuthStateReseal {
+                lease_id: klav_core::ids::OAuthLeaseId::generate(),
+                oauth_epoch: klav_proto::agent::OAuthEpoch::parse(EPOCH).expect("epoch"),
+                expected_seq: 0,
+                seq: 1,
+                blob: Blob::new(blob()),
+            });
+        }
+        let res = w
+            .server
+            .put_auth(
+                &w.ana,
+                &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+            )
+            .json(&body)
+            .send()
+            .await
+            .expect("update");
+        assert!(matches!(
+            res.status(),
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT
+        ));
+    }
+
+    // An agent is refused before evaluation or audit logging, whether the
+    // switch is on or off. The item-only proxy grant is irrelevant: this is
+    // a 400 grammar/ownership barrier, not a policy denial.
+    let mut body = update;
+    body.reset_oauth_state = true;
+    body.reset_oauth_epoch = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+    let agent_body = json!({"item": body, "reason": "must never be evaluated", "claims": {}});
+    let before: klav_proto::audit::AuditPage = w
+        .server
+        .get_auth(&w.ana, "/v1/audit?after=0")
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("audit page");
+    let res = w
+        .server
+        .agent_call(
+            &w.proxy,
+            Method::PUT,
+            &format!("/v1/agent/items/{}", w.item.id()),
+            Some(&agent_body),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let after: klav_proto::audit::AuditPage = w
+        .server
+        .get_auth(&w.ana, "/v1/audit?after=0")
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("audit page");
+    assert_eq!(before.entries.len(), after.entries.len());
+}
+
+#[tokio::test]
+async fn reauth_latch_is_idempotent_and_recovery_is_one_shot() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.grant(Vec::new()).await;
+    let path = format!(
+        "/v1/agent/proxy/oauth-state/{}/reauth-required",
+        w.item.id()
+    );
+    let body = json!({"oauth_epoch": EPOCH});
+    assert_eq!(
+        w.agent_post(&path, &body).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let count = || async {
+        let page: klav_proto::audit::AuditPage = w
+            .server
+            .get_auth(&w.ana, "/v1/audit?after=0")
+            .send()
+            .await
+            .expect("audit")
+            .json()
+            .await
+            .expect("audit page");
+        page.entries
+            .iter()
+            .filter(|entry| {
+                serde_json::from_slice::<klav_proto::audit::AuditEvent>(entry.event.as_bytes())
+                    .is_ok_and(|e| e.action == "oauth.reauth_required")
+            })
+            .count()
+    };
+    assert_eq!(count().await, 1);
+    assert_eq!(
+        w.agent_post(&path, &body).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        count().await,
+        1,
+        "latched reauth appends no second audit row"
+    );
+
+    // Force an indeterminate row past its grace and access-token deadline:
+    // the first probe is the single recovery lease, the next generation is
+    // refused rather than recovering forever.
+    let first: OAuthLeaseResponse = w.lease(0, 1).await.json().await.expect("lease");
+    let first_id = first.lease_id.expect("lease");
+    let db = w.server.raw_db().await;
+    sqlx::query("UPDATE item_oauth_state SET lease_expires_at = $1, reauth_required_at = NULL WHERE item_id = $2")
+        .bind(now_ms() - 1)
+        .bind(w.item.id().to_string())
+        .execute(&db)
+        .await
+        .expect("expire");
+    assert_eq!(w.lease(0, 30).await.status(), StatusCode::LOCKED);
+    sqlx::query("UPDATE item_oauth_state SET indeterminate_since = $1, last_access_expires_at = $1 WHERE item_id = $2")
+        .bind(now_ms() - 61_000)
+        .bind(w.item.id().to_string())
+        .execute(&db)
+        .await
+        .expect("age indeterminate");
+    let res = w.lease(0, 30).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let recovery: OAuthLeaseResponse = res.json().await.expect("recovery");
+    assert!(recovery.recovery);
+    let recovery_id = recovery.lease_id.expect("recovery lease");
+    assert_eq!(
+        w.commit(recovery_id.to_string().as_str(), 1, blob())
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(first_id != recovery_id);
+
+    // A commit clears the one-shot marker and the re-authentication latch.
+    let row: (i64, Option<i64>) = sqlx::query_as(
+        "SELECT recovery_used, reauth_required_at FROM item_oauth_state WHERE item_id = $1",
+    )
+    .bind(w.item.id().to_string())
+    .fetch_one(&db)
+    .await
+    .expect("row");
+    assert_eq!(row, (0, None));
+}
+
+#[tokio::test]
+async fn caller_only_profiles_never_enter_or_use_a_sandbox() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.switch("/v1/account/proxy-callers").await;
+    w.grant(Vec::new()).await;
+    w.make_issuer().await;
+
+    // A sandbox can use the profile while it is an ordinary proxy profile.
+    let live = SandboxId::generate();
+    assert_eq!(w.issue_sandbox(live).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(w.access_sandbox(live).await.status(), StatusCode::OK);
+
+    // The upload-time grant grammar already refuses this combination, so
+    // inject the impossible stored grant to exercise the server barrier a
+    // corrupted or downgraded row cannot bypass.
+    let mut malicious = w.payload(Vec::new());
+    malicious.version = 4;
+    malicious.issuers = vec![SandboxIssuer {
+        agent_id: w.issuer.id,
+        public_identity: Blob::new(w.issuer.keys.public().encode().to_vec()),
+        profiles: vec!["boat".into()],
+        max_ttl_secs: 3600,
+        max_live: 4,
+        secret_requests: false,
+    }];
+    malicious.profiles[0].caller_only = true;
+    w.inject_proxy_payload(&malicious).await;
+
+    let res = w.issue_sandbox(SandboxId::generate()).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body: ErrorBody = res.json().await.expect("profile error");
+    assert_eq!(body.error, ErrorCode::ProfileNotAllowed);
+
+    // The sandbox issued before the mutation is also cut off on access: the
+    // caller-only check runs after the sandbox barrier and before policy.
+    assert_eq!(w.access_sandbox(live).await.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn access_token_expiry_is_clamped_for_lease_and_commit() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.grant(Vec::new()).await;
+    let db = w.server.raw_db().await;
+    let last_access = || async {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT last_access_expires_at FROM item_oauth_state WHERE item_id = $1",
+        )
+        .bind(w.item.id().to_string())
+        .fetch_one(&db)
+        .await
+        .expect("last access")
+    };
+
+    let before = now_ms();
+    let body = json!({
+        "oauth_epoch": EPOCH,
+        "expected_seq": 0,
+        "ttl_secs": 30,
+        "current_access_expires_at": i64::MAX,
+    });
+    let res = w
+        .agent_post(
+            &format!("/v1/agent/proxy/oauth-state/{}/lease", w.item.id()),
+            &body,
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let lease: OAuthLeaseResponse = res.json().await.expect("lease");
+    let lease = lease.lease_id.expect("lease");
+    let leased_expiry = last_access().await.expect("expiry");
+    assert!(leased_expiry >= before);
+    assert!(leased_expiry <= now_ms() + 86_400_000);
+
+    let res = w
+        .agent_post(
+            &format!("/v1/agent/proxy/oauth-state/{}/commit", w.item.id()),
+            &json!({"lease_id": lease, "oauth_epoch": EPOCH, "seq": 1, "blob": Blob::new(blob()), "access_expires_at": i64::MAX}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let committed_expiry = last_access().await.expect("expiry");
+    assert!(committed_expiry >= before);
+    assert!(committed_expiry <= now_ms() + 86_400_000);
+
+    // Past and negative provider times do not underflow or move the deadline
+    // backwards: they clamp to the commit time.
+    let lease: OAuthLeaseResponse = w.lease(1, 30).await.json().await.expect("lease");
+    let lease = lease.lease_id.expect("lease");
+    let negative_before = now_ms();
+    let res = w
+        .agent_post(
+            &format!("/v1/agent/proxy/oauth-state/{}/commit", w.item.id()),
+            &json!({"lease_id": lease, "oauth_epoch": EPOCH, "seq": 2, "blob": Blob::new(blob()), "access_expires_at": -1}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let negative_expiry = last_access().await.expect("expiry");
+    assert!(negative_expiry >= negative_before);
+    assert!(negative_expiry <= now_ms());
+}
+
+#[tokio::test]
+async fn lease_races_indeterminate_release_deadlines_and_one_shot_recovery_are_enforced() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.grant(Vec::new()).await;
+
+    // Two simultaneous lease requests are serialized by the account lock:
+    // exactly one receives the lease and the other receives 423.
+    let (a, b) = tokio::join!(w.lease(0, 30), w.lease(0, 30));
+    let mut lease_id = None;
+    let mut statuses = Vec::new();
+    for res in [a, b] {
+        statuses.push(res.status());
+        if res.status() == StatusCode::OK {
+            let body: OAuthLeaseResponse = res.json().await.expect("lease");
+            lease_id = body.lease_id;
+        }
+    }
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::LOCKED]);
+    let lease_id = lease_id.expect("one lease");
+
+    // Once the lease expires and a competitor makes it indeterminate, its
+    // original holder may release it back to idle with the original lease ID.
+    let db = w.server.raw_db().await;
+    sqlx::query("UPDATE item_oauth_state SET lease_expires_at = $1 WHERE item_id = $2")
+        .bind(now_ms() - 1)
+        .bind(w.item.id().to_string())
+        .execute(&db)
+        .await
+        .expect("expire");
+    assert_eq!(w.lease(0, 30).await.status(), StatusCode::LOCKED);
+    assert_eq!(
+        w.state_row().await.map(|(state, _, _)| state).as_deref(),
+        Some("indeterminate")
+    );
+    assert_eq!(
+        w.release(lease_id.to_string().as_str()).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        w.state_row().await.map(|(state, _, _)| state).as_deref(),
+        Some("idle")
+    );
+
+    // The recovery deadline is max(indeterminate_since + 60s,
+    // last_access_expires_at): even after 61 seconds, a live access token
+    // keeps every other replica out.
+    let first: OAuthLeaseResponse = w.lease(0, 30).await.json().await.expect("lease");
+    let first_id = first.lease_id.expect("lease");
+    sqlx::query("UPDATE item_oauth_state SET lease_expires_at = $1 WHERE item_id = $2")
+        .bind(now_ms() - 1)
+        .bind(w.item.id().to_string())
+        .execute(&db)
+        .await
+        .expect("expire");
+    assert_eq!(w.lease(0, 30).await.status(), StatusCode::LOCKED);
+    sqlx::query(
+        "UPDATE item_oauth_state SET indeterminate_since = $1, last_access_expires_at = $2 WHERE item_id = $3",
+    )
+    .bind(now_ms() - 61_000)
+    .bind(now_ms() + 3_600_000)
+    .bind(w.item.id().to_string())
+    .execute(&db)
+    .await
+    .expect("future access expiry");
+    assert_eq!(w.lease(0, 30).await.status(), StatusCode::LOCKED);
+
+    // Once both parts of the deadline have passed, exactly one recovery
+    // lease exists. If it never commits, no second recovery generation is
+    // issued: the item needs re-authentication instead of infinite retries.
+    sqlx::query("UPDATE item_oauth_state SET last_access_expires_at = $1 WHERE item_id = $2")
+        .bind(now_ms() - 1)
+        .bind(w.item.id().to_string())
+        .execute(&db)
+        .await
+        .expect("expire access");
+    let res = w.lease(0, 30).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let recovery: OAuthLeaseResponse = res.json().await.expect("recovery");
+    assert!(recovery.recovery);
+    let recovery_id = recovery.lease_id.expect("recovery lease");
+    assert_ne!(first_id, recovery_id);
+    sqlx::query("UPDATE item_oauth_state SET lease_expires_at = $1 WHERE item_id = $2")
+        .bind(now_ms() - 1)
+        .bind(w.item.id().to_string())
+        .execute(&db)
+        .await
+        .expect("expire recovery");
+    assert_eq!(w.lease(0, 30).await.status(), StatusCode::LOCKED);
+    sqlx::query(
+        "UPDATE item_oauth_state SET indeterminate_since = $1, last_access_expires_at = $1 WHERE item_id = $2",
+    )
+    .bind(now_ms() - 61_000)
+    .bind(w.item.id().to_string())
+    .execute(&db)
+    .await
+    .expect("age recovery");
+    let res = w.lease(0, 30).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body: ErrorBody = res.json().await.expect("reauth required");
+    assert_eq!(body.error, ErrorCode::OAuthReauthRequired);
+}
+
+#[tokio::test]
+async fn the_device_oauth_lease_release_route_releases_only_the_device_lease() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    let lease_path = format!("/v1/account/items/{}/oauth-lease", w.item.id());
+    let release_path = format!("/v1/account/items/{}/oauth-lease/release", w.item.id());
+    let body = json!({"oauth_epoch": EPOCH, "expected_seq": 0, "ttl_secs": 30});
+    let res = w
+        .server
+        .post_auth(&w.ana, &lease_path)
+        .json(&body)
+        .send()
+        .await
+        .expect("device lease");
+    assert_eq!(res.status(), StatusCode::OK);
+    let lease: OAuthLeaseResponse = res.json().await.expect("device lease");
+    let lease_id = lease.lease_id.expect("lease");
+
+    let wrong = json!({"lease_id": klav_core::ids::OAuthLeaseId::generate(), "oauth_epoch": EPOCH});
+    assert_eq!(
+        w.server
+            .post_auth(&w.ana, &release_path)
+            .json(&wrong)
+            .send()
+            .await
+            .expect("wrong release")
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let body = json!({"lease_id": lease_id, "oauth_epoch": EPOCH});
+    let res = w
+        .server
+        .post_auth(&w.ana, &release_path)
+        .json(&body)
+        .send()
+        .await
+        .expect("device release");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        w.state_row().await.map(|(state, _, _)| state).as_deref(),
+        Some("idle")
+    );
+}
+
+#[tokio::test]
+async fn approvals_never_accept_oauth_refresh() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.grant(Vec::new()).await;
+    let body = json!({
+        "permission": "update",
+        "vault_id": w.vault.id,
+        "project_id": w.project.id,
+        "item_id": w.item.id(),
+        "reason": "write",
+        "claims": {"oauth_refresh": true},
+    });
+    assert_eq!(
+        w.agent_post("/v1/agent/approvals", &body).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn agent_oauth_update_fields_never_log_with_the_switch_off_either() {
+    let w = World::new().await;
+    let update = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &w.item_key, 2)
+        .await;
+    let mut body = update;
+    body.reset_oauth_state = true;
+    body.reset_oauth_epoch = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+    let agent_body = json!({"item": body, "reason": "must never be evaluated", "claims": {}});
+    let before: klav_proto::audit::AuditPage = w
+        .server
+        .get_auth(&w.ana, "/v1/audit?after=0")
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("audit page");
+    let res = w
+        .server
+        .agent_call(
+            &w.proxy,
+            Method::PUT,
+            &format!("/v1/agent/items/{}", w.item.id()),
+            Some(&agent_body),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let after: klav_proto::audit::AuditPage = w
+        .server
+        .get_auth(&w.ana, "/v1/audit?after=0")
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("audit page");
+    assert_eq!(before.entries.len(), after.entries.len());
+}
+
+#[tokio::test]
+async fn oauth_and_caller_switches_close_every_route_before_validation() {
+    let w = World::new().await;
+    let oauth_off = |res: reqwest::Response| async {
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let body: ErrorBody = res.json().await.expect("oauth off");
+        assert_eq!(body.error, ErrorCode::OAuthProfilesOff);
+    };
+    let lease_id = klav_core::ids::OAuthLeaseId::generate();
+    let lease_path = format!("/v1/agent/proxy/oauth-state/{}/lease", w.item.id());
+    for (path, body) in [
+        (
+            lease_path,
+            json!({"oauth_epoch": EPOCH, "expected_seq": 0, "ttl_secs": 30}),
+        ),
+        (
+            format!("/v1/agent/proxy/oauth-state/{}/commit", w.item.id()),
+            // Deliberately malformed as a token-state blob: the switch check
+            // must win before blob validation.
+            json!({"lease_id": lease_id, "oauth_epoch": EPOCH, "seq": 1, "blob": Blob::new(vec![1, 2]), "access_expires_at": now_ms()}),
+        ),
+        (
+            format!("/v1/agent/proxy/oauth-state/{}/release", w.item.id()),
+            json!({"lease_id": lease_id, "oauth_epoch": EPOCH}),
+        ),
+        (
+            format!(
+                "/v1/agent/proxy/oauth-state/{}/reauth-required",
+                w.item.id()
+            ),
+            json!({"oauth_epoch": EPOCH}),
+        ),
+    ] {
+        oauth_off(w.agent_post(&path, &body).await).await;
+    }
+    oauth_off(w.access("POST", TOKEN_HOST, TOKEN_PATH, true, None).await).await;
+
+    let device_lease = format!("/v1/account/items/{}/oauth-lease", w.item.id());
+    for (path, body) in [
+        (
+            device_lease,
+            json!({"oauth_epoch": EPOCH, "expected_seq": 0, "ttl_secs": 30}),
+        ),
+        (
+            format!("/v1/account/items/{}/oauth-lease/release", w.item.id()),
+            json!({"lease_id": lease_id, "oauth_epoch": EPOCH}),
+        ),
+    ] {
+        let res = w
+            .server
+            .post_auth(&w.ana, &path)
+            .json(&body)
+            .send()
+            .await
+            .expect("device oauth route");
+        oauth_off(res).await;
+    }
+
+    let mut reset = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &w.item_key, 2)
+        .await;
+    reset.reset_oauth_state = true;
+    reset.reset_oauth_epoch = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+    let mut reseal = w
+        .server
+        .update_item_body(&w.ana, &w.vault, &w.project, &w.item, &w.item_key, 2)
+        .await;
+    reseal.oauth_state = Some(klav_proto::agent::OAuthStateReseal {
+        lease_id,
+        oauth_epoch: klav_proto::agent::OAuthEpoch::parse(EPOCH).expect("epoch"),
+        expected_seq: 0,
+        seq: 1,
+        blob: Blob::new(blob()),
+    });
+    for body in [reset, reseal] {
+        let res = w
+            .server
+            .put_auth(
+                &w.ana,
+                &format!("/v1/vaults/{}/items/{}", w.vault.id, w.item.id()),
+            )
+            .json(&body)
+            .send()
+            .await
+            .expect("oauth item update");
+        oauth_off(res).await;
+    }
+
+    // The caller switch is independent: a caller field and every caller or
+    // caller-only grant form fail closed with proxy_callers_off.
+    let callers = World::new().await;
+    callers.switch("/v1/account/oauth-profiles").await;
+    callers.grant(Vec::new()).await;
+    let caller = TestAgent::new();
+    let res = callers
+        .access("GET", API_HOST, "/v1/projects", false, Some(caller.id))
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body: ErrorBody = res.json().await.expect("callers off");
+    assert_eq!(body.error, ErrorCode::ProxyCallersOff);
+    let mut payload = callers.payload(vec![ProxyCaller {
+        agent_id: caller.id,
+        public_identity: Blob::new(caller.keys.public().encode().to_vec()),
+        label: "caller".into(),
+        profiles: vec!["boat".into()],
+        rate_per_minute: 60,
+    }]);
+    payload.version = 3;
+    let res = callers.post_payload(&payload).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body: ErrorBody = res.json().await.expect("caller grant off");
+    assert_eq!(body.error, ErrorCode::ProxyCallersOff);
+    let mut caller_only = callers.payload(Vec::new());
+    caller_only.version = 3;
+    caller_only.profiles[0].caller_only = true;
+    let res = callers.post_payload(&caller_only).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body: ErrorBody = res.json().await.expect("caller-only grant off");
+    assert_eq!(body.error, ErrorCode::ProxyCallersOff);
 }
