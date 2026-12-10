@@ -1787,18 +1787,23 @@ async fn ask(
     let mut tx = state.db().pool.begin().await?;
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
     lock_agent(&mut tx, auth.agent_id).await?;
-    let mut grant_version = grant.version;
     if let (Some(caller_id), Some(item)) = (action.caller, action.item) {
         // Reload the proxy's current signed grant under the same account lock
         // as the audit write and approval insert: a concurrent replacement
         // that removed this caller must not leave an orphaned approval or an
-        // `agent.access outcome=ask` row `klav log verify` cannot attribute.
+        // `agent.access outcome=ask` row `klav log verify` cannot attribute,
+        // and any newer grant version invalidates the `ask` decision and
+        // `target_key` computed under the older grant (ask the caller to retry).
         crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
         let current = grant_of_in(&mut tx, auth.agent_id).await?;
         let caller = caller_in_grant(&current, item, caller_id).map_err(|_| ApiError::Forbidden)?;
+        if current.version != grant.version {
+            return Err(ApiError::conflict(
+                "the agent's grant changed while this request was in flight: retry",
+            ));
+        }
         check_caller_active(&mut *tx, auth.account_id, caller, now).await?;
         check_caller_unpaused(&mut *tx, auth.account_id, caller, now).await?;
-        grant_version = current.version;
     }
     // Pending requests expire lazily: mark this agent's old ones, so the
     // unique index on pending targets only holds live requests.
@@ -1860,7 +1865,7 @@ async fn ask(
         item_id: action.item,
         reason: action.reason.to_owned(),
         claims: action.claims.clone(),
-        grant_version,
+        grant_version: grant.version,
         requested_at: now,
         caller,
         items: action.items.to_vec(),
@@ -1883,7 +1888,7 @@ async fn ask(
     .bind(action.project.to_string())
     .bind(action.item.map(|i| i.to_string()))
     .bind(bytes)
-    .bind(to_i64(grant_version)?)
+    .bind(to_i64(grant.version)?)
     .bind(now)
     .bind(expires_at)
     .bind(key)

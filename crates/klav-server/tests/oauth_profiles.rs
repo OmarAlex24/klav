@@ -28,6 +28,7 @@ use klav_proto::agent::{
 use klav_proto::{Blob, ErrorBody, ErrorCode};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use sqlx::Row;
 
 const EPOCH: &str = "0123456789abcdef0123456789abcdef";
 const API_HOST: &str = "api.example.com";
@@ -2024,7 +2025,14 @@ async fn an_expired_policy_refuses_direct_refresh_and_every_oauth_proxy_route() 
 /// cannot attribute to the grant in force. Postgres only (row-lock ordering).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification() {
-    for case in ["refresh", "commit", "reauth", "denied-caller", "ask-caller"] {
+    for case in [
+        "refresh",
+        "commit",
+        "reauth",
+        "denied-caller",
+        "ask-caller",
+        "ask-caller-retained",
+    ] {
         let w = World::new().await;
         if !w.server.is_postgres() {
             return;
@@ -2038,17 +2046,22 @@ async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification()
             profiles: vec!["boat".into()],
             rate_per_minute: 60,
         };
-        let mut initial = w.payload(vec![caller]);
-        if case == "ask-caller" {
+        let mut initial = w.payload(vec![caller.clone()]);
+        if case == "ask-caller" || case == "ask-caller-retained" {
             let mut ask_rule = rule(w.item.id(), API_HOST, &["DELETE"], &["/v1"]);
             ask_rule.effect = Effect::Ask;
             initial.policy.rules.push(ask_rule);
         }
         assert_eq!(w.post_payload(&initial).await.status(), StatusCode::OK);
 
-        let mut replacement = w.payload(Vec::new());
+        let replacement_callers = if case == "ask-caller-retained" {
+            vec![caller]
+        } else {
+            Vec::new()
+        };
+        let mut replacement = w.payload(replacement_callers);
         replacement.version = 3;
-        if case != "denied-caller" && case != "ask-caller" {
+        if case != "denied-caller" && case != "ask-caller" && case != "ask-caller-retained" {
             replacement.profiles.clear();
         }
 
@@ -2082,7 +2095,7 @@ async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification()
                 )
                 .await
             }
-            "ask-caller" => {
+            "ask-caller" | "ask-caller-retained" => {
                 w.replace_grant_while_waiting(
                     &replacement,
                     w.access("DELETE", API_HOST, "/v1/drop", false, Some(w.issuer.id)),
@@ -2103,8 +2116,13 @@ async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification()
                 .await
             }
         };
-        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{case}");
-        if case == "ask-caller" {
+        let expected = if case == "ask-caller-retained" {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(res.status(), expected, "{case}");
+        if case == "ask-caller" || case == "ask-caller-retained" {
             let db = w.server.raw_db().await;
             let pending: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE agent_id = $1")
@@ -2182,6 +2200,46 @@ async fn concurrent_http_grant_replacement_on_ask_and_refresh_always_verifies() 
         with_caller.version = version;
         with_caller.policy.rules.push(ask_rule.clone());
         assert_eq!(w.post_payload(&with_caller).await.status(), StatusCode::OK);
+
+        // Also race a caller-retaining grant replacement (Round 4 D3): any
+        // stored pending approval must have a target_key matching its
+        // grant_version (never a v{N} row keyed to v{N-1}), and stale in-flight
+        // asks return 409 instead of rebinding to the new version.
+        version += 1;
+        let mut retained = w.payload(vec![caller.clone()]);
+        retained.version = version;
+        retained.policy.rules.push(ask_rule.clone());
+        let path2 = format!("/v1/retained-{round}");
+        let (grant_res, ask_res) = tokio::join!(
+            w.post_payload(&retained),
+            w.access("DELETE", API_HOST, &path2, false, Some(w.issuer.id))
+        );
+        assert_eq!(grant_res.status(), StatusCode::OK, "retained round {round}");
+        assert!(
+            matches!(
+                ask_res.status(),
+                StatusCode::ACCEPTED | StatusCode::CONFLICT
+            ),
+            "retained round {round}: {}",
+            ask_res.status()
+        );
+        if ask_res.status() == StatusCode::ACCEPTED {
+            let pending: klav_proto::agent::PendingApproval =
+                ask_res.json().await.expect("pending");
+            let db = w.server.raw_db().await;
+            let row = sqlx::query("SELECT grant_version, target_key FROM approvals WHERE id = $1")
+                .bind(pending.pending_approval_id.to_string())
+                .fetch_one(&db)
+                .await
+                .expect("approval row");
+            let stored_ver: i64 = row.try_get("grant_version").expect("ver");
+            let target_key: String = row.try_get("target_key").expect("key");
+            assert!(
+                target_key.starts_with(&format!("[{stored_ver},")),
+                "approval grant_version={stored_ver} must match target_key={target_key}"
+            );
+        }
+        w.log_verifies().await;
     }
 }
 
@@ -2296,9 +2354,9 @@ async fn paused_caller_in_flight_returns_approve_once_decision() {
         w.resume(w.issuer.id).await;
         assert_eq!(use_approval().await.status(), StatusCode::OK);
     } else {
-        // On SQLite, race real pause vs approve-once across rounds: whenever
-        // `423` is returned, the approval must remain unspent and succeed
-        // after resume.
+        // On SQLite, verify the up-front caller pause check leaves the
+        // approve-once decision unspent across pause/resume (the in-flight
+        // post-`spend()` race is exercised deterministically on Postgres above).
         w.pause(w.issuer.id).await;
         assert_eq!(use_approval().await.status(), StatusCode::LOCKED);
         w.resume(w.issuer.id).await;
