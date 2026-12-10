@@ -144,6 +144,9 @@ pub enum OAuthLeaseAnswer {
     Conflict(OAuthLeaseResponse),
     /// Another lease is live or indeterminate; wait `retry_after_secs`.
     Locked(OAuthLeaseResponse),
+    /// The item was reconnected under another OAuth epoch. The caller must
+    /// drop every stale OAuth value and read the fresh item before retrying.
+    EpochMismatch,
     /// The one-shot recovery lease was already used, or the item was
     /// latched: the person must reconnect it.
     ReauthRequired,
@@ -503,9 +506,20 @@ impl Session {
                 if coded.as_deref() == Some("oauth_reauth_required") {
                     return Ok(OAuthLeaseAnswer::ReauthRequired);
                 }
-                lease()
-                    .map(OAuthLeaseAnswer::Conflict)
-                    .ok_or_else(|| ClientError::Corrupt("OAuth lease conflict answer".into()))
+                if let Some(answer) = lease() {
+                    if answer
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| current.oauth_epoch != req.oauth_epoch)
+                    {
+                        return Ok(OAuthLeaseAnswer::EpochMismatch);
+                    }
+                    return Ok(OAuthLeaseAnswer::Conflict(answer));
+                }
+                if coded.as_deref() == Some("conflict") {
+                    return Ok(OAuthLeaseAnswer::EpochMismatch);
+                }
+                Err(ClientError::Corrupt("OAuth lease conflict answer".into()))
             }
             StatusCode::FORBIDDEN => Err(ClientError::Denied(
                 "the server refused the OAuth refresh lease".into(),
@@ -565,6 +579,9 @@ impl Session {
                 message: "the server refused the proxy's signature".into(),
                 current_version: None,
             }),
+            StatusCode::NOT_FOUND => Err(ClientError::NotFound(
+                "the OAuth state or its item is gone".into(),
+            )),
             _ => Err(ClientError::Network(format!(
                 "the OAuth state commit failed with HTTP {}",
                 res.status().as_u16()
@@ -595,6 +612,9 @@ impl Session {
                 message: "the server refused the proxy's signature".into(),
                 current_version: None,
             }),
+            StatusCode::NOT_FOUND => Err(ClientError::NotFound(
+                "the OAuth lease or its item is gone".into(),
+            )),
             _ => Err(ClientError::Network(format!(
                 "the OAuth lease release failed with HTTP {}",
                 res.status().as_u16()

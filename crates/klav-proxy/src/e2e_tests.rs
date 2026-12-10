@@ -654,7 +654,7 @@ async fn mode_a_end_to_end() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let state = Arc::new(ProxyState::new(session, client, addr.port()));
+    let state = ProxyState::new(session, client, addr.port()).into_arc();
     let served = Arc::clone(&state);
     tokio::spawn(async move {
         let listener = crate::listener::Limited::new(listener, crate::proxy::MAX_CONNECTIONS);

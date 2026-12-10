@@ -22,7 +22,7 @@ use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, SqlClass,
     Upgrade,
 };
-use klav_proto::agent::{ProxyProfile, TunnelProfile};
+use klav_proto::agent::{OAuthProfile, ProxyProfile, TunnelProfile};
 use klav_sdk::Agent;
 use klav_sdk::sandbox as issuer_api;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -37,6 +37,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use crate::channel::ChannelLimits;
 use crate::channel_e2e_tests::{Raw, claim_request, global_log, key, serve_layered};
 use crate::e2e_tests::common::ServerProcess;
+use crate::oauth_e2e_tests::{self, Provider as OAuthTokenProvider};
 use crate::proxy::ProxyState;
 use crate::sandbox_e2e_tests::{
     Manual, URL, account, real_now, register, register_with_code, request,
@@ -341,6 +342,9 @@ pub(crate) struct Setup {
     pg: Option<(String, String, String)>,
     /// The provider, when the test started it first.
     provider: Option<Provider>,
+    /// A second, rotating OAuth profile (`oauth-tunnel`) whose API is on
+    /// another loopback port and which owns this world's tunnel hosts.
+    oauth: bool,
     /// Klav Cloud's quotas, enforced as the enclave does.
     #[cfg(feature = "enclave")]
     cloud: Option<Arc<crate::enclave::quota::Quotas>>,
@@ -366,6 +370,7 @@ impl Default for Setup {
             upstream: None,
             pg: None,
             provider: None,
+            oauth: false,
             #[cfg(feature = "enclave")]
             cloud: None,
         }
@@ -383,6 +388,9 @@ pub(crate) struct World {
     port: u16,
     pub(crate) addr: SocketAddr,
     pub(crate) provider: Provider,
+    /// The OAuth profile's API provider and its token endpoint provider.
+    oauth_api: Option<Provider>,
+    oauth_tokens: Option<OAuthTokenProvider>,
     pub(crate) package: SandboxPackage,
     key: Arc<rustls::ClientConfig>,
     /// The answer to the claim.
@@ -395,6 +403,16 @@ pub(crate) async fn world(setup: Setup) -> World {
     let provider = match setup.provider {
         Some(p) => p,
         None => Provider::start().await,
+    };
+    let oauth_api = if setup.oauth {
+        Some(Provider::start().await)
+    } else {
+        None
+    };
+    let oauth_tokens = if setup.oauth {
+        Some(OAuthTokenProvider::start(true).await)
+    } else {
+        None
     };
     let mut ana = account(&server, &dir).await;
     let (proxy, pairing) = register_with_code(&server, &dir, "klav-proxy").await;
@@ -410,6 +428,14 @@ pub(crate) async fn world(setup: Setup) -> World {
             .expect("switch")
             .proxy_tunnels
     );
+    if setup.oauth {
+        assert!(
+            ana.turn_oauth_profiles_on()
+                .await
+                .expect("oauth switch")
+                .oauth_profiles
+        );
+    }
     let loc = ana.find_item("Northflank").expect("item");
     let pg_loc = match &setup.pg {
         None => None,
@@ -434,15 +460,47 @@ pub(crate) async fn world(setup: Setup) -> World {
             Some(ana.find_item("Postgres").expect("item"))
         }
     };
+    let oauth_loc = if setup.oauth {
+        let vault = ana.find_vault("Personal").expect("vault");
+        let project = ana.find_project(vault, "General").expect("project");
+        let token_port = oauth_tokens.as_ref().expect("oauth token provider").port();
+        let mut item = oauth_e2e_tests::oauth_item("client_secret_basic");
+        item.field_mut("token_url")
+            .expect("token_url")
+            .set_value(&format!("https://upstream.test:{token_port}/oauth/token"))
+            .expect("set token url");
+        Some(
+            ana.add_item(vault, project, &item)
+                .await
+                .expect("oauth item"),
+        )
+    } else {
+        None
+    };
     let mut handshake = get_on(loc.item, TUNNEL_HOST, "/tunnel");
     handshake.upgrades = vec![Upgrade::Websocket];
     handshake
         .domains
         .push(DomainPattern::parse(IMDS_HOST).expect("host"));
-    let mut rules = vec![
-        proxy_rule(Effect::Allow, get_on(loc.item, "upstream.test", "/v1")),
-        proxy_rule(setup.handshake, handshake),
-    ];
+    let mut rules = vec![proxy_rule(
+        Effect::Allow,
+        get_on(loc.item, "upstream.test", "/v1"),
+    )];
+    if !setup.oauth {
+        rules.push(proxy_rule(setup.handshake, handshake));
+    }
+    if let Some(oauth) = oauth_loc {
+        rules.push(proxy_rule(
+            Effect::Allow,
+            get_on(oauth.item, "upstream.test", "/v1"),
+        ));
+        let mut oauth_handshake = get_on(oauth.item, TUNNEL_HOST, "/tunnel");
+        oauth_handshake
+            .domains
+            .push(DomainPattern::parse(IMDS_HOST).expect("host"));
+        oauth_handshake.upgrades = vec![Upgrade::Websocket];
+        rules.push(proxy_rule(setup.handshake, oauth_handshake));
+    }
     if let Some(pg) = pg_loc {
         // The session's access names the tunnel host (ADR 0052 §9.2), so
         // the grant needs a read rule for each of the Northflank profile's
@@ -482,15 +540,19 @@ pub(crate) async fn world(setup: Setup) -> World {
         upstream: format!("https://upstream.test:{}", provider.port),
         rate_per_minute: Some(1000),
         mcp: None,
-        tunnel: Some(TunnelProfile {
-            hosts: vec![
-                TUNNEL_HOST.parse().expect("tunnel host"),
-                IMDS_HOST.parse().expect("tunnel host"),
-            ],
-            path_prefix: "/tunnel".parse().expect("prefix"),
-            idle_secs: setup.idle_secs,
-            max_secs: None,
-        }),
+        tunnel: if setup.oauth {
+            None
+        } else {
+            Some(TunnelProfile {
+                hosts: vec![
+                    TUNNEL_HOST.parse().expect("tunnel host"),
+                    IMDS_HOST.parse().expect("tunnel host"),
+                ],
+                path_prefix: "/tunnel".parse().expect("prefix"),
+                idle_secs: setup.idle_secs,
+                max_secs: None,
+            })
+        },
         pg: None,
         caller_only: false,
         oauth: None,
@@ -499,6 +561,46 @@ pub(crate) async fn world(setup: Setup) -> World {
         request_timeout_secs: None,
     }];
     let mut sandbox_profiles = vec!["northflank"];
+    if let Some(oauth) = oauth_loc {
+        items.push(oauth);
+        let api_port = oauth_api.as_ref().expect("oauth api").port;
+        let token_port = oauth_tokens.as_ref().expect("oauth token provider").port();
+        profiles.push(ProxyProfile {
+            name: "oauth-tunnel".into(),
+            item_id: Some(oauth.item),
+            field: None,
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            upstream: format!("https://upstream.test:{api_port}"),
+            rate_per_minute: Some(1000),
+            mcp: None,
+            tunnel: Some(TunnelProfile {
+                hosts: vec![
+                    TUNNEL_HOST.parse().expect("tunnel host"),
+                    IMDS_HOST.parse().expect("tunnel host"),
+                ],
+                path_prefix: "/tunnel".parse().expect("prefix"),
+                idle_secs: setup.idle_secs,
+                max_secs: None,
+            }),
+            pg: None,
+            caller_only: false,
+            oauth: Some(OAuthProfile {
+                grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+                token_url: format!("https://upstream.test:{token_port}/oauth/token"),
+                token_bridge: None,
+                token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
+                rotating_refresh: true,
+                extra_params: Default::default(),
+                min_ttl_secs: 60,
+                max_ttl_secs: 3600,
+            }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
+        });
+        sandbox_profiles.push("oauth-tunnel");
+    }
     if let Some(pg) = pg_loc {
         items.push(pg);
         profiles.push(ProxyProfile {
@@ -637,6 +739,8 @@ pub(crate) async fn world(setup: Setup) -> World {
         port,
         addr,
         provider,
+        oauth_api,
+        oauth_tokens,
         package,
         key,
         claimed,
@@ -701,6 +805,13 @@ impl World {
 
     pub(crate) fn api(&self) -> String {
         format!("upstream.test:{}", self.provider.port)
+    }
+
+    fn oauth_api(&self) -> String {
+        format!(
+            "upstream.test:{}",
+            self.oauth_api.as_ref().expect("oauth api").port
+        )
     }
 
     /// A WebSocket to the tunnel host at `path`, as the tool opens it: with
@@ -1956,4 +2067,66 @@ async fn a_held_delete_through_a_northflank_tunnel_is_approved_on_the_real_serve
     if let Some(d) = db.as_mut() {
         d.drop_all().await;
     }
+}
+
+/// ADR 0059 with ADR 0052 mode (b): an OAuth profile injects its minted
+/// bearer both into an ordinary mode-(b) API call and into a WebSocket
+/// tunnel handshake. The caller only ever sends `klav-placeholder`.
+#[tokio::test(flavor = "multi_thread")]
+async fn mode_b_calls_and_websocket_tunnels_can_use_an_oauth_profile() {
+    let w = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+
+    let target = w.oauth_api();
+    let mut io = w.open(&target).await.expect("connect");
+    io.write_all(
+        format!(
+            "GET /v1/echo HTTP/1.1\r\nhost: {target}\r\nauthorization: Bearer klav-placeholder\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .expect("write");
+    let (status, head, body) = answer(&mut io).await;
+    assert_eq!(status, 200, "{head}{body}");
+    let api = w.oauth_api.as_ref().expect("oauth api").requests();
+    assert_eq!(
+        api.last().and_then(|seen| seen.header("authorization")),
+        Some("Bearer access-1")
+    );
+    assert_eq!(
+        w.oauth_tokens
+            .as_ref()
+            .expect("oauth tokens")
+            .token_requests()
+            .len(),
+        1
+    );
+
+    let (mut ws, _) = w.tunnel("/tunnel/oauth").await.expect("101");
+    let hs = w.provider.requests().last().cloned().expect("handshake");
+    assert_eq!(hs.target, "/tunnel/oauth");
+    assert_eq!(
+        hs.header("authorization"),
+        Some("Bearer access-1"),
+        "the same cached OAuth access token enters the tunnel handshake"
+    );
+    ws.send(Message::text("oauth tunnel")).await.expect("send");
+    assert_eq!(
+        next_data(&mut ws).await,
+        Some(Message::text("oauth tunnel"))
+    );
+    ws.close(None).await.expect("close");
+    assert_eq!(
+        w.oauth_tokens
+            .as_ref()
+            .expect("oauth tokens")
+            .token_requests()
+            .len(),
+        1,
+        "the tunnel reuse did not mint a second token"
+    );
 }

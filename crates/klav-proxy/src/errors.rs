@@ -101,6 +101,14 @@ pub enum ProxyError {
     /// The provider rejected the refresh token with `invalid_grant`, or the
     /// server says the item must be re-authenticated (ADR 0059 §4).
     OAuthReauthRequired,
+    /// Another refresh lease for the same OAuth connection was still live
+    /// after the bounded waits (ADR 0059 §3.3): transient, never a provider
+    /// response problem.
+    OAuthLeaseBusy,
+    /// The item was reconnected under another OAuth epoch while a refresh
+    /// was in flight. This is internal to one retried authorization; if it
+    /// still reaches the caller it is the same failure as a config mismatch.
+    OAuthEpochChanged,
 }
 
 /// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3),
@@ -290,6 +298,8 @@ impl ProxyError {
             Self::BridgeRevoked => "klav_bridge_revoked",
             Self::OAuthConfigMismatch => "klav_oauth_config_mismatch",
             Self::OAuthReauthRequired => "klav_oauth_reauth_required",
+            Self::OAuthLeaseBusy => "klav_oauth_lease_busy",
+            Self::OAuthEpochChanged => "klav_oauth_config_mismatch",
         }
     }
 
@@ -315,8 +325,10 @@ impl ProxyError {
             Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
             Self::TunnelsFull => StatusCode::TOO_MANY_REQUESTS,
             Self::BridgeOffline | Self::BridgeBusy => StatusCode::SERVICE_UNAVAILABLE,
-            Self::BridgeRevoked | Self::OAuthConfigMismatch => StatusCode::FORBIDDEN,
-            Self::OAuthReauthRequired => StatusCode::SERVICE_UNAVAILABLE,
+            Self::BridgeRevoked | Self::OAuthConfigMismatch | Self::OAuthEpochChanged => {
+                StatusCode::FORBIDDEN
+            }
+            Self::OAuthReauthRequired | Self::OAuthLeaseBusy => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -470,6 +482,12 @@ impl ProxyError {
             }
             Self::OAuthReauthRequired => {
                 "This OAuth connection needs the person to sign in again before Klav can refresh it."
+            }
+            Self::OAuthLeaseBusy => {
+                "Another refresh of this OAuth connection is still finishing; try the call again shortly."
+            }
+            Self::OAuthEpochChanged => {
+                "This OAuth credential was connected again while Klav refreshed it; try the call again."
             }
             Self::SandboxRevoked => {
                 "This sandbox's access to Klav's credential proxy has ended: it was stopped, revoked, or its issuer was removed or paused."

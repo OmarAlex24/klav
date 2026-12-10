@@ -36,7 +36,9 @@ use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, Upgrade,
 };
 use klav_proto::Blob;
-use klav_proto::agent::{BridgeGrant, BridgeProfileTarget, ProxyProfile, TunnelProfile};
+use klav_proto::agent::{
+    BridgeGrant, BridgeProfileTarget, OAuthProfile, ProxyProfile, TunnelProfile,
+};
 use klav_proto::bridge::{ATTACH_VERSION, BridgeAttachRequest};
 use klav_sdk::Agent;
 use klav_sdk::sandbox as issuer_api;
@@ -48,6 +50,7 @@ use crate::channel::ChannelLimits;
 use crate::channel_e2e_tests::{Raw, claim_request, key, serve_layered};
 use crate::e2e_tests::Upstream;
 use crate::e2e_tests::common::ServerProcess;
+use crate::oauth_e2e_tests::{self, Provider as OAuthProvider};
 use crate::proxy::ProxyState;
 use crate::sandbox_e2e_tests::{
     Manual, URL, account, real_now, register, register_with_code, request,
@@ -726,6 +729,9 @@ pub(crate) struct Setup {
     /// with the account's `pg_guard` switch on; the sandbox then gets them
     /// with `qwen4` and `lan-pinned`.
     pub(crate) pg: Option<PgSetup>,
+    /// One rotating OAuth profile whose token endpoint itself crosses the
+    /// bridge (`lan-oauth`).
+    pub(crate) oauth: bool,
 }
 
 /// A database behind the bridge: the item's role and password, its
@@ -766,6 +772,8 @@ pub(crate) struct World {
     pub(crate) plain: Upstream,
     pub(crate) tls: Upstream,
     pub(crate) ws: Provider,
+    /// The OAuth provider behind `lan-oauth`, when [`Setup::oauth`].
+    pub(crate) oauth: Option<OAuthProvider>,
 }
 
 fn proxy_rule(effect: Effect, scope: Scope) -> Rule {
@@ -1100,6 +1108,66 @@ pub(crate) async fn lan_grant(ana: &mut Unlocked, bridge: &MockBridge, max: Opti
     }
 }
 
+/// Adds the rotating OAuth item, profile, rule and bridge target of
+/// [`Setup::oauth`]. Both the API calls and the token endpoint cross the same
+/// private bridge target; TLS terminates only at the LAN service.
+async fn oauth_lan_grant(ana: &mut Unlocked, bridge: &MockBridge, grant: &mut Grant) {
+    let vault = ana.find_vault("Personal").expect("vault");
+    let project = ana.find_project(vault, "General").expect("project");
+    let token_url = "bridge://home-lan/lan-oauth/oauth/token";
+    let mut item = oauth_e2e_tests::oauth_item("client_secret_basic");
+    item.field_mut("token_url")
+        .expect("token_url")
+        .set_value(token_url)
+        .expect("set token url");
+    let loc = ana
+        .add_item(vault, project, &item)
+        .await
+        .expect("oauth item");
+    let pin = fixture_pin();
+    let tls = BridgeTls::PinnedSpki {
+        sni: API.into(),
+        spki_sha256: pin,
+    };
+    let mut profile = bridge_profile(
+        "lan-oauth",
+        Some(loc.item),
+        API,
+        bridge.id,
+        "lan-oauth",
+        tls.clone(),
+    );
+    profile.oauth = Some(OAuthProfile {
+        grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+        token_url: token_url.into(),
+        token_bridge: Some(BridgeProfileTarget {
+            bridge_agent_id: bridge.id,
+            target: "lan-oauth".into(),
+            tls,
+        }),
+        token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
+        rotating_refresh: true,
+        extra_params: Default::default(),
+        min_ttl_secs: 60,
+        max_ttl_secs: 3600,
+    });
+    grant.profiles.push(profile);
+    grant.items.push(loc);
+    grant.rules.push(proxy_rule(
+        Effect::Allow,
+        Scope {
+            items: vec![loc.item],
+            domains: domains(&[API]),
+            methods: methods(&["GET"]),
+            path_prefixes: vec![PathPrefix::parse("/v1").expect("prefix")],
+            ..Scope::default()
+        },
+    ));
+    let targets = &mut grant.bridges[0].targets;
+    targets.push("lan-oauth".to_owned());
+    targets.sort();
+}
+
 pub(crate) async fn world(setup: Setup) -> World {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1125,8 +1193,19 @@ pub(crate) async fn world(setup: Setup) -> World {
             .expect("switch")
             .private_bridges
     );
+    if setup.oauth {
+        assert!(
+            ana.turn_oauth_profiles_on()
+                .await
+                .expect("oauth switch")
+                .oauth_profiles
+        );
+    }
     let bridge = approved_bridge(&server, &mut ana, proxy_id, "home-lan").await;
     let mut grant = lan_grant(&mut ana, &bridge, setup.max_streams).await;
+    if setup.oauth {
+        oauth_lan_grant(&mut ana, &bridge, &mut grant).await;
+    }
     if let Some(pg) = &setup.pg {
         assert!(ana.turn_pg_guard_on().await.expect("switch").pg_guard);
         pg_grant(&mut ana, &bridge, &mut grant, pg).await;
@@ -1154,11 +1233,14 @@ pub(crate) async fn world(setup: Setup) -> World {
         .expect("grant v: 7");
     assert!(report.complete());
     let mut t3 = register(&server, &dir, "t3-code").await;
-    let sandbox_profiles: Vec<&str> = if setup.pg.is_some() {
+    let mut sandbox_profiles: Vec<&str> = if setup.pg.is_some() {
         vec!["lan-pinned", "pg-off", "pg-pinned", "qwen4"]
     } else {
         PROFILES.to_vec()
     };
+    if setup.oauth {
+        sandbox_profiles.push("lan-oauth");
+    }
     let prepared = ana
         .prepare_issuer_add(
             "t3-code",
@@ -1182,6 +1264,14 @@ pub(crate) async fn world(setup: Setup) -> World {
     let plain = Upstream::start_plain().await;
     let tls = Upstream::start().await;
     let ws = Provider::start().await;
+    let oauth = if setup.oauth {
+        Some(OAuthProvider::start(true).await)
+    } else {
+        None
+    };
+    if let Some(provider) = &oauth {
+        bridge.serve("lan-oauth", Local::Tcp("http", local(provider.port())));
+    }
     bridge.serve("qwen4", Local::Tcp("http", local(plain.port)));
     bridge.serve("lan-pinned", Local::Tcp("http", local(tls.port)));
     bridge.serve("lan-full", Local::Tcp("http", local(tls.port)));
@@ -1239,6 +1329,7 @@ pub(crate) async fn world(setup: Setup) -> World {
         plain,
         tls,
         ws,
+        oauth,
     }
 }
 
@@ -2598,4 +2689,114 @@ async fn pending_approval(ana: &mut Unlocked) -> klav_core::ids::ApprovalId {
         assert!(started.elapsed() < 30 * SECOND, "the approval never showed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// ADR 0059 §4 and ADR 0058 §3: a rotating OAuth token endpoint can itself
+/// be a private-bridge target. The exchange never leaves the proxy directly:
+/// the bridge relays only TLS ciphertext, while the LAN provider receives
+/// the signed form and the API receives the minted bearer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oauth_token_endpoint_crosses_the_private_bridge_inside_tls() {
+    let w = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let _attached = w.attach().await;
+    let (status, head, body) = w.get("/lan-oauth/v1/data").await;
+    assert_eq!(status, 200, "{head}{body}");
+    let provider = w.oauth.as_ref().expect("oauth provider");
+    let token = provider.token_requests();
+    assert_eq!(token.len(), 1, "{token:?}");
+    assert!(token[0].body.contains("grant_type=refresh_token"));
+    assert!(token[0].body.contains("refresh_token=rt-1"));
+    let api = provider
+        .seen()
+        .into_iter()
+        .find(|r| r.target == "/v1/data")
+        .expect("the API call");
+    assert_eq!(api.authorization.as_deref(), Some("Bearer access-1"));
+
+    // A second immediate call uses the RAM token: exactly one token exchange
+    // crossed the bridge.
+    let (status, _, body) = w.get("/lan-oauth/v1/data").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(provider.token_requests().len(), 1);
+
+    let tap = String::from_utf8_lossy(&w.bridge.tapped()).into_owned();
+    for plaintext in ["rt-1", "client-secret", "access-1", "/oauth/token"] {
+        assert!(
+            !tap.contains(plaintext),
+            "the bridge host read {plaintext} inside the TLS stream"
+        );
+    }
+}
+
+/// ADR 0059 §3.3: if the person reconnects the item in the narrow window
+/// after the proxy's access check, the lease's `409` epoch mismatch is not
+/// surfaced as a transient server failure. The proxy evicts the stale epoch,
+/// reloads the fresh item and retries its authorization once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lease_epoch_mismatch_reloads_the_fresh_item_and_retries_once() {
+    let mut w = world(Setup {
+        oauth: true,
+        ..Setup::default()
+    })
+    .await;
+    let _attached = w.attach().await;
+    let (status, head, body) = w.get("/lan-oauth/v1/data").await;
+    assert_eq!(status, 200, "{head}{body}");
+    let provider = w.oauth.as_ref().expect("oauth provider");
+    assert_eq!(provider.token_requests().len(), 1);
+    let loc = w.ana.find_item("Provider OAuth").expect("oauth item");
+    assert!(w.state.oauth_cache.age_cached_for_test(loc.item, 301_000));
+
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let go = Arc::new(tokio::sync::Notify::new());
+    w.state
+        .hold_after_access(Arc::clone(&reached), Arc::clone(&go));
+    let key = Arc::clone(&w.key);
+    let addr = w.addr;
+    let call = tokio::spawn(async move {
+        let mut raw = Raw::with(&key, addr).await;
+        raw.send(b"GET /lan-oauth/v1/data HTTP/1.1\r\nhost: 127.0.0.1:8790\r\n\r\n")
+            .await
+            .expect("send");
+        raw.whole(15 * SECOND).await.expect("answer")
+    });
+    reached.notified().await;
+
+    let mut item = w.ana.open_item(loc).expect("open oauth item");
+    item.field_mut("oauth_epoch")
+        .expect("epoch")
+        .set_value("fedcba9876543210fedcba9876543210")
+        .expect("new epoch");
+    item.field_mut("refresh_token")
+        .expect("refresh token")
+        .set_value("rt-reset")
+        .expect("new refresh token");
+    w.ana
+        .reconnect_oauth_item(loc, &item)
+        .await
+        .expect("reconnect");
+    go.notify_one();
+
+    let (status, head, body) = call.await.expect("the proxied call finishes");
+    assert_eq!(status, 200, "{head}{body}");
+    let token = provider.token_requests();
+    assert_eq!(
+        token.len(),
+        2,
+        "one clean retry, not a second lease machine or exchange loop"
+    );
+    assert!(
+        token[1].body.contains("refresh_token=rt-reset"),
+        "{}",
+        token[1].body
+    );
+    assert!(
+        !token[1].body.contains("refresh_token=rt-2"),
+        "{}",
+        token[1].body
+    );
 }

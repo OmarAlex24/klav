@@ -93,14 +93,18 @@ impl SharedState {
         serde_json::to_vec(self).expect("the state serializes")
     }
 
-    /// Reads a hand-off's state: version 1 or 2, every account's state for
-    /// an enrolled account, and none twice.
+    /// Reads a hand-off's state: version 1, 2 or 3, every account's state
+    /// for an enrolled account, and none twice. A version 2 state carrying
+    /// version 3's OAuth fields is malformed, never silently accepted.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let state: Self =
             serde_json::from_slice(bytes).map_err(|_| "the hand-off state is malformed")?;
         match state.v {
             STATE_VERSION => {}
-            STATE_VERSION_BEFORE_OAUTH => {}
+            STATE_VERSION_BEFORE_OAUTH
+                if state.accounts.iter().all(|account| {
+                    account.oauth_watermarks.is_empty() && account.oauth_sync_pending.is_empty()
+                }) => {}
             STATE_VERSION_ENROLLMENTS_ONLY if state.accounts.is_empty() => {}
             v => return Err(format!("hand-off state version {v}")),
         }
@@ -172,7 +176,7 @@ mod tests {
         assert_eq!(one.revocation_cursor, 7);
 
         for bad in [
-            format!(r#"{{"v":3,"enrollments":[{}]}}"#, enrollment(1)),
+            format!(r#"{{"v":4,"enrollments":[{}]}}"#, enrollment(1)),
             format!(
                 r#"{{"v":1,"enrollments":[{}],"accounts":[{}]}}"#,
                 enrollment(1),
@@ -193,6 +197,52 @@ mod tests {
         ] {
             assert!(SharedState::decode(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    /// Version 3 carries OAuth watermarks and sealed pending commits; a
+    /// version 2 hand-off that nevertheless carries either is malformed.
+    #[test]
+    fn version_3_carries_oauth_state_and_version_2_rejects_it() {
+        let enrollment: Enrollment = serde_json::from_str(&enrollment(1)).expect("enrollment json");
+        let item = ItemId::from_bytes([7; 16]);
+        let epoch = OAuthEpoch::parse("0123456789abcdef0123456789abcdef").expect("epoch");
+        let pending = crate::oauth::PendingCommit {
+            item_id: item,
+            lease_id: klav_core::ids::OAuthLeaseId::generate(),
+            oauth_epoch: epoch.clone(),
+            seq: 43,
+            blob: Blob::new(vec![0x01, 0x17, 42]),
+            access_expires_at: 1_796_603_600_000,
+        };
+        let account = AccountState {
+            account_id: AccountId::from_bytes([1; 16]),
+            served: true,
+            store: StoreSnapshot::default(),
+            heartbeat: None,
+            revocation_cursor: 9,
+            oauth_watermarks: [(item, (epoch, 42))].into_iter().collect(),
+            oauth_sync_pending: vec![pending],
+        };
+        let state = SharedState {
+            v: STATE_VERSION,
+            enrollments: vec![enrollment],
+            accounts: vec![account],
+        };
+        let bytes = state.encode();
+        let decoded = SharedState::decode(&bytes).expect("v3 decodes");
+        let carried = decoded
+            .accounts
+            .first()
+            .expect("account")
+            .oauth_watermarks
+            .get(&item)
+            .map(|(_, seq)| *seq);
+        assert_eq!(carried, Some(42));
+        assert_eq!(decoded.accounts[0].oauth_sync_pending.len(), 1);
+
+        let mut v2: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        v2["v"] = serde_json::json!(STATE_VERSION_BEFORE_OAUTH);
+        assert!(SharedState::decode(&serde_json::to_vec(&v2).expect("json")).is_err());
     }
 
     /// ADR 0053 §13: an account's store carries the profiles attached to

@@ -514,22 +514,21 @@ impl Enclave {
                 .pg()
                 .set_dialer(crate::pg::upstream::Dialer::Egress(bridge));
         }
-        let state = Arc::new(
-            state
-                .with_channel_name(account.name.clone())
-                .with_sandboxes(sandboxes)
-                .with_max_body(limits.max_body)
-                // A stream lives as long as the account's quota lets it
-                // (ADR 0058 §4): the state's own cap would otherwise end it
-                // sooner, silently.
-                .with_stream_max(limits.sse_max)
-                .with_account_live_cap(limits.live_sandboxes)
-                .with_account_budget(
-                    limits.upstream_calls,
-                    limits.buffer_bytes,
-                    limits.queue_wait,
-                ),
-        );
+        let state = state
+            .with_channel_name(account.name.clone())
+            .with_sandboxes(sandboxes)
+            .with_max_body(limits.max_body)
+            // A stream lives as long as the account's quota lets it
+            // (ADR 0058 §4): the state's own cap would otherwise end it
+            // sooner, silently.
+            .with_stream_max(limits.sse_max)
+            .with_account_live_cap(limits.live_sandboxes)
+            .with_account_budget(
+                limits.upstream_calls,
+                limits.buffer_bytes,
+                limits.queue_wait,
+            )
+            .into_arc();
         if let Some((watermarks, pending)) = oauth_carried {
             state.oauth_cache.install_watermarks(watermarks);
             state.oauth_cache.install_pending(pending);

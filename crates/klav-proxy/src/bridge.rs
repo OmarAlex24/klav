@@ -65,6 +65,7 @@ use klav_proto::bridge::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls;
+use zeroize::Zeroizing;
 
 use crate::channel::{Admission, ChannelIo, Peer, fixed};
 use crate::errors::{Blocked, NotAllowed, ProxyError};
@@ -1523,7 +1524,24 @@ impl BridgeResponse {
 /// profile's TLS: the answer's head, its body to come. `host` is the
 /// `Host` written, when the caller has not; `has_credential` when the
 /// request carries a value of the vault.
-async fn send(
+/// Where a bridge HTTP send failed. A token exchange uses this to decide
+/// whether the provider definitely did not consume a rotating refresh token.
+enum SendPhase {
+    /// Nothing of the HTTP request reached the target.
+    BeforeSend(ProxyError),
+    /// The request may have reached the target; its outcome is ambiguous.
+    InFlight(ProxyError),
+}
+
+impl SendPhase {
+    fn error(self) -> ProxyError {
+        match self {
+            Self::BeforeSend(error) | Self::InFlight(error) => error,
+        }
+    }
+}
+
+async fn send_phased(
     state: &ProxyState,
     route: &BridgeRoute,
     sandbox: Option<SandboxId>,
@@ -1531,20 +1549,26 @@ async fn send(
     host: Option<&str>,
     has_credential: bool,
     req: HttpRequest,
-) -> Result<BridgeResponse, ProxyError> {
+) -> Result<BridgeResponse, SendPhase> {
     // HTTP and WebSocket routes always carry theirs; only Postgres has none.
     let tls = route
         .tls
         .as_ref()
-        .ok_or(ProxyError::UpstreamBlocked(Blocked::Certificate))?;
-    tls_allows(tls, has_credential)?;
-    let stream = open(state, route.bridge, &route.target, kind, sandbox).await?;
-    let io = with_tls(state, stream, tls).await?;
+        .ok_or(SendPhase::BeforeSend(ProxyError::UpstreamBlocked(
+            Blocked::Certificate,
+        )))?;
+    tls_allows(tls, has_credential).map_err(SendPhase::BeforeSend)?;
+    let stream = open(state, route.bridge, &route.target, kind, sandbox)
+        .await
+        .map_err(SendPhase::BeforeSend)?;
+    let io = with_tls(state, stream, tls)
+        .await
+        .map_err(SendPhase::BeforeSend)?;
     let unreachable = || ProxyError::UpstreamBlocked(Blocked::Unreachable);
     let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
         .handshake::<_, CountedBody>(TokioIo::new(io))
         .await
-        .map_err(|_| unreachable())?;
+        .map_err(|_| SendPhase::BeforeSend(unreachable()))?;
     let task = if kind == Kind::Ws {
         tokio::spawn(async move {
             let _ = conn.with_upgrades().await;
@@ -1559,33 +1583,60 @@ async fn send(
         .method(req.method)
         .uri(req.target)
         .body(req.body)
-        .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
+        .map_err(|_| SendPhase::BeforeSend(ProxyError::NotAllowed(NotAllowed::Malformed)))?;
     *request.headers_mut() = req.headers;
     if let Some(host) = host {
         request.headers_mut().insert(
             header::HOST,
-            HeaderValue::from_str(host)
-                .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?,
+            HeaderValue::from_str(host).map_err(|_| {
+                SendPhase::BeforeSend(ProxyError::NotAllowed(NotAllowed::Malformed))
+            })?,
         );
     }
     let res = sender
         .send_request(request)
         .await
-        .map_err(|_| unreachable())?;
+        .map_err(|_| SendPhase::InFlight(unreachable()))?;
     Ok(BridgeResponse { res, conn })
+}
+
+async fn send(
+    state: &ProxyState,
+    route: &BridgeRoute,
+    sandbox: Option<SandboxId>,
+    kind: Kind,
+    host: Option<&str>,
+    has_credential: bool,
+    req: HttpRequest,
+) -> Result<BridgeResponse, ProxyError> {
+    send_phased(state, route, sandbox, kind, host, has_credential, req)
+        .await
+        .map_err(SendPhase::error)
 }
 
 /// An OAuth token exchange through the token endpoint's signed private
 /// bridge (ADR 0059 §4). The response is bounded and never redirected; its
 /// JSON is parsed by the OAuth module, including error bodies such as
 /// `invalid_grant`.
+/// A token-call failure with enough transport truth for the OAuth lease:
+/// before-send and after-response failures are definite; an in-flight cut is
+/// the only ambiguous one.
+pub(crate) enum TokenCallError {
+    /// The request definitely did not reach the provider.
+    BeforeSend(ProxyError),
+    /// The request may have reached the provider.
+    InFlight(ProxyError),
+    /// A response arrived, so the provider definitely processed the request.
+    AfterResponse(ProxyError),
+}
+
 pub(crate) async fn token_call(
     state: &ProxyState,
     route: &BridgeRoute,
     path: &str,
-    form: &str,
-    basic: Option<&str>,
-) -> Result<Vec<u8>, ProxyError> {
+    form: Zeroizing<String>,
+    basic: Option<&Zeroizing<String>>,
+) -> Result<(StatusCode, Zeroizing<Vec<u8>>), TokenCallError> {
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(
@@ -1598,18 +1649,26 @@ pub(crate) async fn token_call(
     );
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(form.len()));
     if let Some(basic) = basic {
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Basic {basic}"))
-                .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Unreachable))?,
-        );
+        let mut credentials = Zeroizing::new(String::from("Basic "));
+        credentials.push_str(basic.as_str());
+        struct ZeroedText(Zeroizing<String>);
+        impl AsRef<[u8]> for ZeroedText {
+            fn as_ref(&self) -> &[u8] {
+                self.0.as_bytes()
+            }
+        }
+        let mut value = crate::profiles::shared_header(ZeroedText(credentials)).map_err(|_| {
+            TokenCallError::BeforeSend(ProxyError::UpstreamBlocked(Blocked::Unreachable))
+        })?;
+        value.set_sensitive(true);
+        headers.insert(header::AUTHORIZATION, value);
     }
     let host = route
         .tls
         .as_ref()
         .and_then(RouteTls::sni)
         .unwrap_or(&route.target);
-    let res = send(
+    let res = send_phased(
         state,
         route,
         None,
@@ -1620,12 +1679,18 @@ pub(crate) async fn token_call(
             method: Method::POST,
             target: path.to_owned(),
             headers,
-            body: crate::proxy::CountedBody::small(Bytes::copy_from_slice(form.as_bytes())),
+            body: crate::proxy::CountedBody::small(crate::oauth::zeroed_bytes(form)),
         },
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        SendPhase::BeforeSend(error) => TokenCallError::BeforeSend(error),
+        SendPhase::InFlight(error) => TokenCallError::InFlight(error),
+    })?;
     if res.status().is_redirection() {
-        return Err(ProxyError::UpstreamBlocked(Blocked::Redirect));
+        return Err(TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(
+            Blocked::Redirect,
+        )));
     }
     let json = res
         .headers()
@@ -1634,24 +1699,28 @@ pub(crate) async fn token_call(
         .is_some_and(|v| {
             v.split(';')
                 .next()
-                .is_some_and(|t| t.trim() == "application/json")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
         });
     if !json {
-        return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable));
+        return Err(TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(
+            Blocked::Unreachable,
+        )));
     }
     let mut res = res;
-    let mut out = Vec::new();
+    let mut out = Zeroizing::new(Vec::new());
     while let Some(chunk) = res
         .chunk()
         .await
-        .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Body))?
+        .map_err(|_| TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(Blocked::Body)))?
     {
         if out.len().saturating_add(chunk.len()) > 64 * 1024 {
-            return Err(ProxyError::UpstreamBlocked(Blocked::Body));
+            return Err(TokenCallError::AfterResponse(ProxyError::UpstreamBlocked(
+                Blocked::Body,
+            )));
         }
         out.extend_from_slice(&chunk);
     }
-    Ok(out)
+    Ok((res.status(), out))
 }
 
 /// An HTTP call of `profile` through its bridge: `Host` is the profile's

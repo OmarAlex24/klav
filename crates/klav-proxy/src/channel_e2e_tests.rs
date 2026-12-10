@@ -131,11 +131,12 @@ pub(crate) async fn serve_layered(
     )
     .expect("counts");
     let sandboxes = Sandboxes::open(store, clock).expect("store");
-    let state = Arc::new(configure(
+    let state = configure(
         ProxyState::new(session, client, port)
             .with_sandboxes(sandboxes)
             .with_counts(counts),
-    ));
+    )
+    .into_arc();
     tokio::spawn(state.counts().write_on_change());
     let served = Arc::clone(&state);
     tokio::spawn(async move {

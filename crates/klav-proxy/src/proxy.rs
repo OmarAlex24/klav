@@ -346,6 +346,11 @@ pub struct ProxyState {
     bridges: crate::bridge::Bridges,
     /// OAuth access-token RAM cache, per-item refresh flights and watermarks.
     pub(crate) oauth_cache: crate::oauth::OAuthCache,
+    /// The OAuth token exchange's whole deadline (tests shorten it).
+    oauth_exchange_ms: std::sync::atomic::AtomicU64,
+    /// A weak way back to the shared state, so an OAuth token exchange can
+    /// finish in a detached task even when its caller went away.
+    self_arc: Mutex<std::sync::Weak<ProxyState>>,
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -448,7 +453,46 @@ impl ProxyState {
             tunnel_port: Mutex::new(None),
             bridges: crate::bridge::Bridges::default(),
             oauth_cache: crate::oauth::OAuthCache::default(),
+            oauth_exchange_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(crate::oauth::EXCHANGE_DEADLINE.as_millis()).unwrap_or(u64::MAX),
+            ),
+            self_arc: Mutex::new(std::sync::Weak::new()),
         }
+    }
+
+    /// Wraps this state in its shared owner. OAuth refresh tasks use the
+    /// weak back-reference to outlive a caller that disconnects halfway.
+    pub fn into_arc(self) -> Arc<Self> {
+        let shared = Arc::new(self);
+        *shared.self_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&shared);
+        shared
+    }
+
+    /// This state as its shared owner. The proxy always serves it behind
+    /// [`Arc`]; tests build it the same way through [`Self::into_arc`].
+    pub(crate) fn shared(&self) -> Arc<Self> {
+        self.self_arc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .expect("ProxyState is always shared")
+    }
+
+    /// The OAuth token exchange's whole deadline.
+    pub(crate) fn oauth_exchange_deadline(&self) -> Duration {
+        Duration::from_millis(
+            self.oauth_exchange_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Another OAuth exchange deadline (tests).
+    #[cfg(test)]
+    pub(crate) fn set_oauth_exchange_deadline(&self, deadline: Duration) {
+        self.oauth_exchange_ms.store(
+            u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The private bridges attached to its channel.
@@ -1511,7 +1555,8 @@ impl ProxyState {
         session.refresh().await?;
         *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = profiles::of(&session);
         if session.grant().payload.version != before {
-            self.oauth_cache.clear();
+            let granted = session.grant().items.keys().copied().collect();
+            self.oauth_cache.clear_for_grant(&granted);
         }
         Ok(())
     }
@@ -2209,9 +2254,13 @@ pub(crate) struct Granted {
     pub(crate) redactor: Redactor,
     pub(crate) started: tokio::time::Instant,
     pub(crate) expiry: Option<tokio::time::Instant>,
+    /// The OAuth access-token generation sent upstream, for a `401`'s
+    /// coalescing check. `None` outside OAuth profiles.
+    pub(crate) oauth_generation: Option<u64>,
 }
 
 /// What an access is for.
+#[derive(Clone, Copy)]
 pub(crate) struct Asked<'a> {
     pub(crate) method: &'a str,
     pub(crate) path: &'a str,
@@ -2259,6 +2308,61 @@ pub(crate) async fn authorize_force(
     cut: &crate::cuts::CutHandle,
     force_oauth: bool,
 ) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
+    authorize_force_generation(state, profile, caller, asked, cut, force_oauth, None).await
+}
+
+/// [`authorize_force`], carrying the OAuth token generation the provider
+/// just rejected so a refresh already completed by a concurrent caller is
+/// reused instead of causing a second exchange.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn authorize_force_generation(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+    force_oauth: bool,
+    failed_generation: Option<u64>,
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
+    for attempt in 0..2 {
+        match authorize_force_once(
+            state,
+            profile,
+            caller,
+            asked,
+            cut,
+            force_oauth,
+            failed_generation,
+        )
+        .await
+        {
+            Err(ProxyError::OAuthEpochChanged) if attempt == 0 => {
+                if let Some(item) = profile.item() {
+                    state.oauth_cache.evict_item(item, false);
+                }
+                // The epoch belongs to the signed OAuth connection, not to
+                // this proxy's cache. Refresh the grant once so keys and
+                // profiles are the server's present truth, then authorize
+                // the same call cleanly against the fresh item.
+                let _ = state.refresh_grant().await;
+            }
+            result => return result,
+        }
+    }
+    unreachable!("the retry loop returns on its second pass")
+}
+
+/// One authorization attempt.
+#[allow(clippy::too_many_arguments)]
+async fn authorize_force_once(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+    force_oauth: bool,
+    failed_generation: Option<u64>,
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
     // A refusal comes back narrowed to the path or the method by
     // [`refused`], which logs the same decision it returns. A
     // credential-less bridge profile (`auth_none`, ADR 0058 §3.3) has no
@@ -2274,6 +2378,16 @@ pub(crate) async fn authorize_force(
     let accessed = match asked_item {
         Ok(item) => item,
         Err(e) => {
+            if profile.oauth.is_some()
+                && let Some(item) = profile.item()
+                && (matches!(e, ProxyError::AgentsPaused) || matches!(e, ProxyError::NotAllowed(_)))
+            {
+                // A pause or a server refusal makes RAM plaintext unusable.
+                // `access` has already dropped sealed pending commits only
+                // for the definite gone-item cases; a mere policy denial must
+                // never lose the only copy of a rotated refresh token.
+                state.oauth_cache.evict_item(item, false);
+            }
             state
                 .cut_for_call(caller.sandbox(), profile.bridge_id(), &e)
                 .await;
@@ -2320,14 +2434,22 @@ pub(crate) async fn authorize_force(
                 redactor: Redactor::whole_values(std::iter::empty::<&str>()),
                 started: tokio::time::Instant::now(),
                 expiry,
+                oauth_generation: None,
             },
         ));
     };
     // A temporary item expires on this machine's wall clock, online or
     // not (ADR 0056). Its value may not be put into a header at the
     // boundary, and no answer already in flight may outlive it.
-    let item_deadline = temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms())
-        .map_err(|()| ProxyError::NotAllowed(NotAllowed::Policy))?;
+    let item_deadline = match temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms()) {
+        Ok(deadline) => deadline,
+        Err(()) => {
+            if profile.oauth.is_some() {
+                state.oauth_cache.evict_item(item.id(), true);
+            }
+            return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+        }
+    };
     if let Some(item_deadline) = item_deadline {
         expiry = Some(expiry.map_or(item_deadline, |sandbox| sandbox.min(item_deadline)));
     }
@@ -2342,6 +2464,7 @@ pub(crate) async fn authorize_force(
             item_version,
             oauth_state.as_ref(),
             force_oauth,
+            failed_generation,
         )
         .await?;
         let redactor = material.redactor();
@@ -2351,6 +2474,7 @@ pub(crate) async fn authorize_force(
                 redactor,
                 started,
                 expiry,
+                oauth_generation: Some(material.generation()),
             },
         ));
     }
@@ -2367,6 +2491,7 @@ pub(crate) async fn authorize_force(
             redactor,
             started,
             expiry,
+            oauth_generation: None,
         },
     ))
 }
@@ -2447,16 +2572,13 @@ pub(crate) async fn send_upstream(
     if res.status() == reqwest::StatusCode::UNAUTHORIZED
         && profile.oauth.is_some()
         && replayable
-        && let Some(item) = profile.item()
-        && state.oauth_cache.forced_allowed(item)
+        && granted.oauth_generation.is_some()
     {
-        // One bounded retry of an idempotent, empty-bodied call: force the
-        // single-flight past the cached access token, then send the exact
-        // same upstream request with the new bearer. Non-empty and unsafe
-        // methods are never replayed by the proxy.
-        state.oauth_cache.forced_done(item);
-        drop(res);
-        let (credential, fresh) = authorize_force(
+        // One bounded retry of an idempotent, empty-bodied call. The token
+        // generation the provider rejected goes with it: if another caller's
+        // refresh already won the single-flight, this call reuses that newer
+        // token instead of minting one more.
+        let retry = authorize_force_generation(
             state,
             profile,
             caller,
@@ -2469,63 +2591,88 @@ pub(crate) async fn send_upstream(
             },
             &cut,
             true,
+            granted.oauth_generation,
         )
-        .await?;
-        let mut headers = plain_headers;
-        headers.insert(
-            header::ACCEPT_ENCODING,
-            HeaderValue::from_static("identity"),
-        );
-        if let Some(credential) = credential {
-            headers.insert(profile.header.clone(), credential);
-        }
-        res = send_once(
-            state,
-            profile,
-            caller,
-            upstream_method,
-            path,
-            query,
-            &url,
-            headers,
-            body,
-            &fresh,
-            &mut permit,
-            &mut cut,
-        )
-        .await?;
-        return Ok(sent(state, profile, res, fresh, permit, cut));
-    }
-    if res.status() == reqwest::StatusCode::UNAUTHORIZED
-        && profile.oauth.is_some()
-        && let Some(item) = profile.item()
-    {
-        // Non-replayable calls do not force a second token exchange in line;
-        // the bound is still consumed so a caller cannot use echoes of `401`
-        // as an unbounded refresh oracle.
-        if state.oauth_cache.forced_allowed(item) {
-            state.oauth_cache.forced_done(item);
-            // Refresh out of line with respect to the answer the caller
-            // already earned: the `401` itself is returned unchanged, but
-            // the next call does not reuse the token the provider rejected.
-            // The refresh is not retried in a loop and its failure never
-            // replaces the provider's own answer.
-            let _ = authorize_force(
+        .await;
+        if let Ok((credential, fresh)) = retry {
+            drop(res);
+            let mut headers = plain_headers;
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+            if let Some(credential) = credential {
+                headers.insert(profile.header.clone(), credential);
+            }
+            res = send_once(
                 state,
                 profile,
                 caller,
+                upstream_method,
+                path,
+                query,
+                &url,
+                headers,
+                body,
+                &fresh,
+                &mut permit,
+                &mut cut,
+            )
+            .await?;
+            return Ok(sent(state, profile, res, fresh, permit, cut));
+        }
+        // A failed forced refresh never replaces the provider's own answer:
+        // the original `401` below is the truthful result of this call.
+    }
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED
+        && profile.oauth.is_some()
+        && !replayable
+        && granted.oauth_generation.is_some()
+    {
+        // Non-replayable calls return the provider's `401` at once. The
+        // refresh is truly asynchronous, and the generation check inside the
+        // single-flight coalesces any number of concurrent `401`s into at
+        // most one token exchange.
+        let shared = state.shared();
+        let profile = profile.clone();
+        let caller = caller.clone();
+        let failed_generation = granted.oauth_generation;
+        let method_owned = method.to_owned();
+        let path_owned = path.to_owned();
+        let query_owned = query.map(str::to_owned);
+        let mcp_owned = mcp.map(|claims| {
+            (
+                claims.tool.map(str::to_owned),
+                claims.args.map(str::to_owned),
+                claims.local_client.map(str::to_owned),
+            )
+        });
+        tokio::spawn(async move {
+            let cut = shared.register_cut_on(caller.sandbox(), profile.bridge_target());
+            let mcp = mcp_owned
+                .as_ref()
+                .map(|(tool, args, local_client)| McpClaims {
+                    tool: tool.as_deref(),
+                    args: args.as_deref(),
+                    local_client: local_client.as_deref(),
+                });
+            let _ = authorize_force_generation(
+                &shared,
+                &profile,
+                &caller,
                 Asked {
-                    method,
-                    path,
-                    query,
+                    method: &method_owned,
+                    path: &path_owned,
+                    query: query_owned.as_deref(),
                     mcp,
                     target: Target::Upstream,
                 },
                 &cut,
                 true,
+                failed_generation,
             )
             .await;
-        }
+        });
     }
     Ok(sent(state, profile, res, granted, permit, cut))
 }
@@ -2651,6 +2798,7 @@ pub(crate) fn sent(
         redactor,
         started,
         expiry,
+        oauth_generation: _,
     } = granted;
     let tally = Tally {
         profile: profile.name.clone(),
@@ -3089,6 +3237,23 @@ async fn access(
                 }
             }
             Err(e) => {
+                if profile.oauth.is_some() {
+                    let evict = match &e {
+                        ClientError::Paused(_) => Some(false),
+                        ClientError::NotFound(_)
+                        | ClientError::AccountDeleting(_)
+                        | ClientError::Api {
+                            status: 401 | 404, ..
+                        } => Some(true),
+                        ClientError::Denied(_) | ClientError::Api { status: 403, .. } => {
+                            Some(false)
+                        }
+                        _ => None,
+                    };
+                    if let Some(clear_pending) = evict {
+                        state.oauth_cache.evict_item(item, clear_pending);
+                    }
+                }
                 let origin = if in_grant {
                     Origin::Asked
                 } else {

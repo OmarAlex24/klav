@@ -296,9 +296,14 @@ async fn take_lease(
     let exists = stored.is_some();
     let mut row = stored.unwrap_or_else(|| StateRow::absent(req.oauth_epoch.as_str()));
     if row.oauth_epoch != req.oauth_epoch.as_str() {
-        return Ok(state_response(
+        // This is not a sequence conflict and must never be mistaken for
+        // one: with a just-reconnected row there is no ciphertext whose
+        // epoch could disambiguate the bare lease body. A coded conflict
+        // tells the proxy to drop the stale epoch, reload the item and retry.
+        return Err(ApiError::Coded(
             StatusCode::CONFLICT,
-            lease_body(row.lease_state, None, false, row.current(), None),
+            klav_proto::ErrorCode::Conflict,
+            "the OAuth epoch no longer matches the item's current connection".into(),
         ));
     }
     let expected = to_i64(req.expected_seq)?;

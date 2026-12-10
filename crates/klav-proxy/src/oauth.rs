@@ -7,13 +7,15 @@
 //! part of a `Debug` implementation.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::http::{HeaderValue, header};
 use klav_client::{ClientError, ClientResult};
 use klav_core::crypto::oauth;
 use klav_core::crypto::oauth::OAuthTokenState;
-use klav_core::ids::ItemId;
+use klav_core::ids::{ItemId, OAuthLeaseId};
 use klav_core::model::Item;
 use klav_core::model::item::ItemKind;
 use klav_core::model::oauth::{OAuthGrantType, OAuthTokenAuthMethod, OAuthTokenUrl};
@@ -37,6 +39,13 @@ const MAX_ACCESS_TOKEN: usize = 16 * 1024;
 const LEASE_TTL_SECS: u32 = 30;
 /// Previous access tokens stay redacted for this overlap after rotation.
 const PREVIOUS_OVERLAP_MS: i64 = 60_000;
+/// The whole token exchange's hard deadline, safely inside the lease TTL.
+pub(crate) const EXCHANGE_DEADLINE: Duration = Duration::from_secs(15);
+/// One commit or release call never waits on the server indefinitely. The
+/// sealed token stays in `sync_pending` and the background retry owns recovery.
+const SERVER_WRITE_WAIT: Duration = Duration::from_secs(3);
+/// Bounded background retry of a transiently uncommitted sealed token.
+const RETRY_BACKOFF_SECS: [u64; 4] = [2, 5, 15, 30];
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -45,8 +54,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn denied(message: &'static str) -> ProxyError {
-    let _ = message;
+fn denied() -> ProxyError {
     ProxyError::NotAllowed(NotAllowed::Unverifiable)
 }
 
@@ -117,6 +125,7 @@ struct Cached {
     previous_until_ms: i64,
     refresh_token: Option<SecretBox<String>>,
     client_secret: Option<SecretBox<String>>,
+    generation: u64,
     issued_at_ms: i64,
     expires_at_ms: i64,
     ttl_secs: u64,
@@ -125,12 +134,17 @@ struct Cached {
 }
 
 impl Cached {
+    fn unexpired(&self, now: i64) -> bool {
+        self.expires_at_ms > now
+    }
+
     fn fresh(&self, now: i64) -> bool {
-        if self.expires_at_ms <= now {
+        if !self.unexpired(now) {
             return false;
         }
-        let elapsed = now.saturating_sub(self.issued_at_ms).max(0) as u64;
-        let used = elapsed.saturating_mul(5) >= self.ttl_secs.saturating_mul(4);
+        let elapsed_ms = now.saturating_sub(self.issued_at_ms).max(0) as u64;
+        let ttl_ms = self.ttl_secs.saturating_mul(1000);
+        let used = elapsed_ms >= ttl_ms.saturating_mul(80) / 100;
         let close = self.expires_at_ms.saturating_sub(now) <= 60_000;
         !(used || close)
     }
@@ -175,14 +189,33 @@ pub(crate) struct PendingCommit {
     pub(crate) access_expires_at: i64,
 }
 
-/// The OAuth RAM cache and its per-item watermarks. No secret is `Debug`.
-type ForcedRefresh = (i64, u32, Vec<i64>);
+struct RefreshBounds {
+    last_refresh_at: i64,
+    last_forced_at: i64,
+    backoff_ms: u32,
+    forced_times: Vec<i64>,
+}
 
+impl Default for RefreshBounds {
+    fn default() -> Self {
+        Self {
+            last_refresh_at: 0,
+            last_forced_at: 0,
+            backoff_ms: 60_000,
+            forced_times: Vec::new(),
+        }
+    }
+}
+
+/// The OAuth RAM cache and its per-item watermarks. No secret is `Debug`.
 pub(crate) struct OAuthCache {
     entries: Mutex<HashMap<ItemId, Arc<Entry>>>,
     watermarks: Mutex<HashMap<ItemId, (String, u64)>>,
     reauth: Mutex<HashSet<(ItemId, String)>>,
-    forced: Mutex<HashMap<ItemId, ForcedRefresh>>,
+    forced: Mutex<HashMap<ItemId, RefreshBounds>>,
+    retrying: Mutex<HashSet<ItemId>>,
+    retry_backoff_ms: Mutex<Vec<u64>>,
+    generations: std::sync::atomic::AtomicU64,
 }
 
 impl Default for OAuthCache {
@@ -192,6 +225,9 @@ impl Default for OAuthCache {
             watermarks: Mutex::new(HashMap::new()),
             reauth: Mutex::new(HashSet::new()),
             forced: Mutex::new(HashMap::new()),
+            retrying: Mutex::new(HashSet::new()),
+            retry_backoff_ms: Mutex::new(Vec::new()),
+            generations: std::sync::atomic::AtomicU64::new(1),
         }
     }
 }
@@ -212,14 +248,80 @@ impl OAuthCache {
             .clone()
     }
 
-    /// Drops every token. Called when the grant is refreshed: item expiry,
-    /// revocation, pause and epoch changes are then judged anew by the next
-    /// per-call access, and no stale secret survives them.
-    pub(crate) fn clear(&self) {
-        self.entries
+    /// Drops RAM access-token secrets when the grant changes, but preserves
+    /// the anti-rollback watermarks and every sealed `sync_pending` commit of
+    /// an item still granted. A sealed commit is the only copy of its rotated
+    /// refresh token and is never collateral damage of a profile reload.
+    pub(crate) fn clear_for_grant(&self, granted: &HashSet<ItemId>) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|item, _| granted.contains(item));
+        for entry in entries.values() {
+            *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        self.reauth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .retain(|(item, _)| granted.contains(item));
+        self.forced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|item, _| granted.contains(item));
+        self.retrying
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|item| granted.contains(item));
+        // Watermarks are deliberately not forgotten here: they are small,
+        // carry no secret, and forgetting one would reopen a rollback window
+        // if the item appears again under the same oauth_epoch.
+    }
+
+    /// Evicts and zeroizes every RAM plaintext secret of `item`. When the
+    /// item itself is gone (trash, expiry, revocation or a new epoch), its
+    /// sealed pending commits go too: the server will never accept them, or
+    /// the person explicitly replaced that OAuth connection.
+    pub(crate) fn evict_item(&self, item: ItemId, clear_pending: bool) {
+        if let Some(entry) = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .cloned()
+        {
+            *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if clear_pending {
+                entry
+                    .pending_commit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+            }
+        }
+        if clear_pending {
+            self.reauth
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(seen, _)| *seen != item);
+            self.forced
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&item);
+        }
+    }
+
+    fn drop_pending_of_other_epochs(&self, item: ItemId, epoch: &str) {
+        if let Some(entry) = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .cloned()
+        {
+            entry
+                .pending_commit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pending| pending.oauth_epoch.as_str() == epoch);
+        }
     }
 
     fn watermark(&self, item: ItemId, epoch: &str) -> u64 {
@@ -232,6 +334,27 @@ impl OAuthCache {
             .unwrap_or(0)
     }
 
+    fn highest_seq(&self, item: ItemId, epoch: &str) -> u64 {
+        let pending = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .map(|entry| {
+                entry
+                    .pending_commit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .filter(|pending| pending.oauth_epoch.as_str() == epoch)
+                    .map(|pending| pending.seq)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        self.watermark(item, epoch).max(pending)
+    }
+
     fn note_watermark(&self, item: ItemId, epoch: &str, seq: u64) {
         let mut all = self.watermarks.lock().unwrap_or_else(|e| e.into_inner());
         let entry = all.entry(item).or_insert_with(|| (epoch.to_owned(), 0));
@@ -239,6 +362,31 @@ impl OAuthCache {
             *entry = (epoch.to_owned(), seq);
         } else {
             entry.1 = entry.1.max(seq);
+        }
+    }
+
+    /// Fails closed when the server rolls back the newest sealed OAuth state
+    /// this proxy already saw for `(item, epoch)`. A missing state after a
+    /// nonzero watermark is a rollback too, not a fresh start.
+    fn validate_incoming(
+        &self,
+        item: ItemId,
+        epoch: &str,
+        state: Option<&OAuthStateBlob>,
+    ) -> Result<(), ProxyError> {
+        let watermark = self.highest_seq(item, epoch);
+        match state {
+            Some(blob) if blob.oauth_epoch.as_str() != epoch => Err(denied()),
+            Some(blob) if blob.seq < watermark => Err(denied()),
+            Some(blob) => {
+                // This is a highest-seen watermark, not merely a committed
+                // one: even a state a later commit never finishes still
+                // forbids every older blob the server may present next.
+                self.note_watermark(item, epoch, blob.seq);
+                Ok(())
+            }
+            None if watermark > 0 => Err(denied()),
+            None => Ok(()),
         }
     }
 
@@ -284,11 +432,16 @@ impl OAuthCache {
     pub(crate) fn install_pending(&self, pending: Vec<PendingCommit>) {
         for commit in pending {
             let entry = self.entry(commit.item_id);
-            entry
+            let mut pending = entry
                 .pending_commit
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(commit);
+                .unwrap_or_else(|e| e.into_inner());
+            if !pending
+                .iter()
+                .any(|p| p.lease_id == commit.lease_id && p.seq == commit.seq)
+            {
+                pending.push(commit);
+            }
         }
     }
 
@@ -318,30 +471,156 @@ impl OAuthCache {
             return false;
         };
         cached.issued_at_ms -= millis;
+        cached.expires_at_ms -= millis;
         true
     }
 
-    /// Whether a forced refresh after an upstream `401` is inside its
-    /// cooldown, backoff and ten-per-hour cap.
-    pub(crate) fn forced_allowed(&self, item: ItemId) -> bool {
-        let now = now_ms();
+    /// Ages the last successful refresh of `item` for forced-refresh tests.
+    #[cfg(test)]
+    pub(crate) fn age_refresh_for_test(&self, item: ItemId, millis: i64) {
         let mut all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
-        let (last, backoff, times) = all.entry(item).or_insert((0, 60_000, Vec::new()));
-        times.retain(|t| now.saturating_sub(*t) < 3_600_000);
-        times.len() < 10 && now.saturating_sub(*last) >= i64::from(*backoff)
+        let bounds = all.entry(item).or_default();
+        bounds.last_refresh_at -= millis;
+        bounds.last_forced_at -= millis;
+        for at in &mut bounds.forced_times {
+            *at -= millis;
+        }
     }
 
-    /// Records one forced refresh.
-    pub(crate) fn forced_done(&self, item: ItemId) {
-        let now = now_ms();
+    /// The forced-refresh state of `item` (tests).
+    #[cfg(test)]
+    pub(crate) fn forced_state_for_test(&self, item: ItemId) -> (i64, u32, usize) {
+        let all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bounds) = all.get(&item) else {
+            return (0, 60_000, 0);
+        };
+        (
+            bounds.last_refresh_at,
+            bounds.backoff_ms,
+            bounds.forced_times.len(),
+        )
+    }
+
+    /// Whether `item` still has RAM plaintext cached (tests).
+    #[cfg(test)]
+    pub(crate) fn has_cached_for_test(&self, item: ItemId) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .is_some_and(|entry| {
+                entry
+                    .cached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+            })
+    }
+
+    /// How many sealed commits of `item` still wait (tests).
+    #[cfg(test)]
+    pub(crate) fn pending_count_for_test(&self, item: ItemId) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&item)
+            .map(|entry| {
+                entry
+                    .pending_commit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Atomically checks and consumes one forced refresh. This runs only
+    /// under the item's single-flight lock: the cooldown, backoff and cap are
+    /// never a check-then-act race. `last_refresh_at` is every successful
+    /// refresh, not only a forced one.
+    fn forced_begin(&self, item: ItemId, now: i64) -> Result<(), u64> {
         let mut all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
-        let (last, backoff, times) = all.entry(item).or_insert((0, 60_000, Vec::new()));
-        *last = now;
-        *backoff = match *backoff {
+        let bounds = all.entry(item).or_default();
+        bounds
+            .forced_times
+            .retain(|at| now.saturating_sub(*at) < 3_600_000);
+        if bounds.forced_times.is_empty() && now.saturating_sub(bounds.last_forced_at) >= 3_600_000
+        {
+            bounds.backoff_ms = 60_000;
+        }
+        let cooldown = i64::from(bounds.backoff_ms).max(60_000);
+        let since_refresh = now.saturating_sub(bounds.last_refresh_at);
+        if bounds.forced_times.len() >= 10 {
+            let oldest = bounds.forced_times.first().copied().unwrap_or(now);
+            let retry = oldest.saturating_add(3_600_000).saturating_sub(now);
+            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(3600).max(1));
+        }
+        if since_refresh < cooldown {
+            let retry = cooldown - since_refresh;
+            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(300).max(1));
+        }
+        bounds.last_forced_at = now;
+        bounds.backoff_ms = match bounds.backoff_ms {
             60_000 => 120_000,
             _ => 300_000,
         };
-        times.push(now);
+        bounds.forced_times.push(now);
+        Ok(())
+    }
+
+    /// Records a successful refresh. A healthy non-forced cycle decays the
+    /// forced-refresh backoff to its 60 s floor.
+    fn note_refresh(&self, item: ItemId, forced: bool) {
+        let now = now_ms();
+        let mut all = self.forced.lock().unwrap_or_else(|e| e.into_inner());
+        let bounds = all.entry(item).or_default();
+        bounds.last_refresh_at = now;
+        if !forced {
+            bounds.backoff_ms = 60_000;
+        }
+    }
+
+    fn next_generation(&self) -> u64 {
+        self.generations.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn retry_backoffs(&self) -> Vec<u64> {
+        let configured = self
+            .retry_backoff_ms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if configured.is_empty() {
+            RETRY_BACKOFF_SECS
+                .iter()
+                .map(|secs| secs.saturating_mul(1000))
+                .collect()
+        } else {
+            configured
+        }
+    }
+
+    /// Another background retry schedule (tests).
+    #[cfg(test)]
+    pub(crate) fn set_retry_backoff_ms_for_test(&self, backoff_ms: &[u64]) {
+        *self
+            .retry_backoff_ms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = backoff_ms.to_vec();
+    }
+
+    fn mark_retrying(&self, item: ItemId) -> bool {
+        self.retrying
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(item)
+    }
+
+    fn finish_retrying(&self, item: ItemId) {
+        self.retrying
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&item);
     }
 }
 
@@ -350,12 +629,18 @@ impl OAuthCache {
 pub(crate) struct OAuthMaterial {
     header: HeaderValue,
     redactions: Vec<SecretBox<String>>,
+    generation: u64,
 }
 
 impl OAuthMaterial {
     /// The credential header.
     pub(crate) fn header(&self) -> HeaderValue {
         self.header.clone()
+    }
+
+    /// The token generation this header carries.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// A whole-value redactor for the current/previous access token,
@@ -379,12 +664,20 @@ fn valid_access_token(token: &str) -> bool {
         && !token.bytes().any(|b| b == b'\r' || b == b'\n')
 }
 
-fn form_encode(pairs: &[(String, String)]) -> String {
+fn form_encode(pairs: &[(String, Zeroizing<String>)]) -> Zeroizing<String> {
     let mut out = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in pairs {
-        out.append_pair(key, value);
+        out.append_pair(key, value.as_str());
     }
-    out.finish()
+    Zeroizing::new(out.finish())
+}
+
+fn form_component(text: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::new());
+    for piece in url::form_urlencoded::byte_serialize(text.as_bytes()) {
+        out.push_str(piece);
+    }
+    out
 }
 
 fn basic64(text: &str) -> Zeroizing<String> {
@@ -406,38 +699,81 @@ fn basic64(text: &str) -> Zeroizing<String> {
     Zeroizing::new(out)
 }
 
+fn basic_credentials(client_id: &str, secret: &str) -> Zeroizing<String> {
+    let mut joined = Zeroizing::new(String::new());
+    joined.push_str(&form_component(client_id));
+    joined.push(':');
+    joined.push_str(&form_component(secret));
+    basic64(&joined)
+}
+
 struct TokenAnswer {
     access_token: Zeroizing<String>,
     refresh_token: Option<Zeroizing<String>>,
     ttl_secs: u64,
 }
 
+#[derive(serde::Deserialize)]
+struct WireTokenAnswer {
+    #[serde(default)]
+    access_token: Option<Zeroizing<String>>,
+    #[serde(default)]
+    refresh_token: Option<Zeroizing<String>>,
+    #[serde(default)]
+    expires_in: Option<serde_json::Value>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
 fn parse_token_json(bytes: &[u8], profile: &Profile) -> Result<TokenAnswer, ProxyError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| token_failure())?;
-    if value.get("error").and_then(|v| v.as_str()) == Some("invalid_grant") {
+    let value: WireTokenAnswer = serde_json::from_slice(bytes).map_err(|_| token_failure())?;
+    if value.error.as_deref() == Some("invalid_grant") {
         return Err(ProxyError::OAuthReauthRequired);
     }
     let access = value
-        .get("access_token")
-        .and_then(|v| v.as_str())
+        .access_token
         .filter(|v| valid_access_token(v))
         .ok_or_else(token_failure)?;
-    let oauth = profile.oauth.as_ref().ok_or_else(|| denied(""))?;
-    let raw_ttl = value
-        .get("expires_in")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(3600)
-        .min(oauth.signed.max_ttl_secs);
+    let oauth = profile.oauth.as_ref().ok_or_else(denied)?;
+    let raw_ttl = match value.expires_in {
+        None | Some(serde_json::Value::Null) => 3600,
+        Some(serde_json::Value::Number(number)) => number
+            .as_u64()
+            .ok_or_else(token_failure)?
+            .min(oauth.signed.max_ttl_secs),
+        Some(_) => return Err(token_failure()),
+    };
     let ttl = raw_ttl.clamp(oauth.signed.min_ttl_secs, oauth.signed.max_ttl_secs);
     Ok(TokenAnswer {
-        access_token: Zeroizing::new(access.to_owned()),
-        refresh_token: value
-            .get("refresh_token")
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .map(|v| Zeroizing::new(v.to_owned())),
+        access_token: access,
+        refresh_token: value.refresh_token.filter(|v| !v.is_empty()),
         ttl_secs: ttl,
     })
+}
+
+fn secret_text(text: impl Into<String>) -> Zeroizing<String> {
+    Zeroizing::new(text.into())
+}
+
+/// A zeroizing owner for a token form or credential header inside `Bytes` /
+/// `HeaderValue`. Cloning those byte handles clones only the reference: the
+/// plaintext buffer is zeroed when the last handle goes.
+struct ZeroedText(Zeroizing<String>);
+
+impl AsRef<[u8]> for ZeroedText {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+pub(crate) fn zeroed_bytes(text: Zeroizing<String>) -> bytes::Bytes {
+    bytes::Bytes::from_owner(ZeroedText(text))
+}
+
+fn sensitive_header_text(text: Zeroizing<String>) -> Result<HeaderValue, ProxyError> {
+    let mut value = shared_header(ZeroedText(text)).map_err(|_| token_failure())?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 fn token_form(
@@ -449,44 +785,73 @@ fn token_form(
     let mut pairs = vec![
         (
             "grant_type".to_owned(),
-            oauth.signed.grant_type.as_str().to_owned(),
+            secret_text(oauth.signed.grant_type.as_str()),
         ),
-        ("client_id".to_owned(), fields.client_id.to_string()),
+        ("client_id".to_owned(), fields.client_id.clone()),
     ];
     match oauth.signed.grant_type {
         OAuthGrantType::RefreshToken => {
             if let Some(rt) = refresh_token {
-                pairs.push(("refresh_token".to_owned(), rt.to_owned()));
+                pairs.push(("refresh_token".to_owned(), secret_text(rt)));
             }
         }
         OAuthGrantType::ClientCredentials => {}
     }
-    if let Some(scopes) = &fields.scopes {
-        pairs.push(("scope".to_owned(), scopes.to_string()));
+    if let Some(scopes) = &fields.scopes
+        && !scopes.trim().is_empty()
+    {
+        pairs.push(("scope".to_owned(), scopes.clone()));
     }
     for (key, value) in &oauth.signed.extra_params {
-        pairs.push((key.clone(), value.clone()));
+        pairs.push((key.clone(), secret_text(value.clone())));
     }
     let mut basic = None;
     match oauth.signed.token_auth_method {
         OAuthTokenAuthMethod::ClientSecretPost => {
             if let Some(secret) = &fields.client_secret {
-                pairs.push(("client_secret".to_owned(), secret.to_string()));
+                pairs.push(("client_secret".to_owned(), secret.clone()));
             }
         }
         OAuthTokenAuthMethod::ClientSecretBasic => {
             if let Some(secret) = &fields.client_secret {
-                basic = Some(basic64(&format!(
-                    "{}:{}",
-                    url::form_urlencoded::byte_serialize(fields.client_id.as_bytes())
-                        .collect::<String>(),
-                    url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>()
-                )));
+                basic = Some(basic_credentials(&fields.client_id, secret));
             }
         }
         OAuthTokenAuthMethod::None => {}
     }
-    (Zeroizing::new(form_encode(&pairs)), basic)
+    (form_encode(&pairs), basic)
+}
+
+struct TokenHttpAnswer {
+    status: axum::http::StatusCode,
+    body: Zeroizing<Vec<u8>>,
+}
+
+/// How a token exchange ended when it did. The distinction decides whether
+/// the server lease may be released: only a response (even an error response)
+/// or a failure before the request went out is definite. A transport cut or
+/// deadline after sending is genuinely ambiguous and stays indeterminate.
+enum ExchangeFailure {
+    Definite(ProxyError),
+    Ambiguous(ProxyError),
+    InvalidGrant,
+}
+
+impl ExchangeFailure {
+    fn definite(error: ProxyError) -> Self {
+        Self::Definite(error)
+    }
+
+    fn ambiguous(error: ProxyError) -> Self {
+        Self::Ambiguous(error)
+    }
+
+    fn error(self) -> ProxyError {
+        match self {
+            Self::Definite(error) | Self::Ambiguous(error) => error,
+            Self::InvalidGrant => ProxyError::OAuthReauthRequired,
+        }
+    }
 }
 
 async fn token_exchange_https(
@@ -494,9 +859,9 @@ async fn token_exchange_https(
     host: &str,
     port: u16,
     path: &str,
-    form: &str,
-    basic: Option<&str>,
-) -> Result<Vec<u8>, ProxyError> {
+    form: Zeroizing<String>,
+    basic: Option<&Zeroizing<String>>,
+) -> Result<TokenHttpAnswer, ExchangeFailure> {
     let url = if port == 443 {
         format!("https://{host}{path}")
     } else {
@@ -507,13 +872,25 @@ async fn token_exchange_https(
         .header(header::ACCEPT, "application/json")
         .header(header::ACCEPT_ENCODING, "identity")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form.to_owned());
+        .body(zeroed_bytes(form));
     if let Some(basic) = basic {
-        req = req.header(header::AUTHORIZATION, format!("Basic {basic}"));
+        let mut credentials = Zeroizing::new(String::from("Basic "));
+        credentials.push_str(basic.as_str());
+        let value = sensitive_header_text(credentials).map_err(ExchangeFailure::definite)?;
+        req = req.header(header::AUTHORIZATION, value);
     }
-    let res = req.send().await.map_err(|_| token_failure())?;
-    if res.status().is_redirection() {
-        return Err(ProxyError::UpstreamBlocked(Blocked::Redirect));
+    let res = req.send().await.map_err(|e| {
+        if e.is_connect() || e.is_request() {
+            ExchangeFailure::definite(token_failure())
+        } else {
+            ExchangeFailure::ambiguous(token_failure())
+        }
+    })?;
+    let status = res.status();
+    if status.is_redirection() {
+        return Err(ExchangeFailure::definite(ProxyError::UpstreamBlocked(
+            Blocked::Redirect,
+        )));
     }
     let json = res
         .headers()
@@ -522,16 +899,78 @@ async fn token_exchange_https(
         .is_some_and(|v| {
             v.split(';')
                 .next()
-                .is_some_and(|t| t.trim() == "application/json")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
         });
     if !json {
-        return Err(token_failure());
+        return Err(ExchangeFailure::definite(token_failure()));
     }
-    let bytes = res.bytes().await.map_err(|_| token_failure())?;
-    if bytes.len() > MAX_TOKEN_RESPONSE {
-        return Err(ProxyError::UpstreamBlocked(Blocked::Body));
+    let mut res = res;
+    let mut out = Zeroizing::new(Vec::new());
+    loop {
+        let chunk = res
+            .chunk()
+            .await
+            .map_err(|_| ExchangeFailure::definite(ProxyError::UpstreamBlocked(Blocked::Body)))?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if out.len().saturating_add(chunk.len()) > MAX_TOKEN_RESPONSE {
+            return Err(ExchangeFailure::definite(ProxyError::UpstreamBlocked(
+                Blocked::Body,
+            )));
+        }
+        out.extend_from_slice(&chunk);
     }
-    Ok(bytes.to_vec())
+    Ok(TokenHttpAnswer { status, body: out })
+}
+
+fn bridge_send_failure(error: crate::bridge::TokenCallError) -> ExchangeFailure {
+    match error {
+        crate::bridge::TokenCallError::BeforeSend(error)
+        | crate::bridge::TokenCallError::AfterResponse(error) => ExchangeFailure::definite(error),
+        crate::bridge::TokenCallError::InFlight(error) => ExchangeFailure::ambiguous(error),
+    }
+}
+
+async fn token_exchange(
+    state: &ProxyState,
+    profile: &Profile,
+    form: Zeroizing<String>,
+    basic: Option<&Zeroizing<String>>,
+) -> Result<TokenHttpAnswer, ExchangeFailure> {
+    let oauth = profile.oauth.as_ref().expect("OAuth profile");
+    let exchange = async {
+        match &oauth.endpoint {
+            OAuthTokenUrl::Https { host, port, path } => {
+                token_exchange_https(state.upstream_client(), host, *port, path, form, basic).await
+            }
+            OAuthTokenUrl::Bridge { target, path, .. } => {
+                let Some(token_bridge) = &oauth.signed.token_bridge else {
+                    return Err(ExchangeFailure::definite(ProxyError::OAuthConfigMismatch));
+                };
+                let Some(tls) = crate::profiles::RouteTls::of(&token_bridge.tls) else {
+                    return Err(ExchangeFailure::definite(ProxyError::UpstreamBlocked(
+                        Blocked::Certificate,
+                    )));
+                };
+                let route = crate::profiles::BridgeRoute {
+                    bridge: token_bridge.bridge_agent_id,
+                    target: token_bridge.target.clone(),
+                    tls: Some(tls),
+                };
+                if route.target != *target {
+                    return Err(ExchangeFailure::definite(ProxyError::OAuthConfigMismatch));
+                }
+                crate::bridge::token_call(state, &route, path, form, basic)
+                    .await
+                    .map(|(status, body)| TokenHttpAnswer { status, body })
+                    .map_err(bridge_send_failure)
+            }
+        }
+    };
+    tokio::time::timeout(state.oauth_exchange_deadline(), exchange)
+        .await
+        .map_err(|_| ExchangeFailure::ambiguous(token_failure()))?
 }
 
 fn open_state(
@@ -539,13 +978,26 @@ fn open_state(
     item: ItemId,
     state: &OAuthStateBlob,
 ) -> Result<(u64, Zeroizing<String>), ProxyError> {
-    let key = session.grant().items.get(&item).ok_or_else(|| denied(""))?;
+    let key = session.grant().items.get(&item).ok_or_else(denied)?;
     let epoch = klav_core::crypto::oauth::parse_oauth_epoch(state.oauth_epoch.as_str())
-        .ok_or_else(|| denied(""))?;
+        .ok_or_else(denied)?;
     let opened =
         oauth::open_token_state(&key.key, &key.ctx, &epoch, state.seq, state.blob.as_bytes())
-            .map_err(|_| denied(""))?;
+            .map_err(|_| denied())?;
     Ok((state.seq, Zeroizing::new(opened.refresh_token().to_owned())))
+}
+
+fn open_checked_state(
+    cache: &OAuthCache,
+    session: &Session,
+    item: ItemId,
+    epoch: &str,
+    state: &OAuthStateBlob,
+) -> Result<(u64, Zeroizing<String>), ProxyError> {
+    cache.validate_incoming(item, epoch, Some(state))?;
+    let opened = open_state(session, item, state)?;
+    cache.note_watermark(item, epoch, opened.0);
+    Ok(opened)
 }
 
 fn cache_material(
@@ -557,12 +1009,219 @@ fn cache_material(
         profile.prefix.as_bytes(),
         cached.access_token.expose_secret().as_bytes(),
     );
-    let mut header = shared_header(bytes).map_err(|_| denied(""))?;
+    let mut header = shared_header(bytes).map_err(|_| denied())?;
     header.set_sensitive(true);
     Ok(OAuthMaterial {
         header,
         redactions: cached.redactions(now),
+        generation: cached.generation,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitOutcome {
+    Committed,
+    Transient,
+    Permanent,
+}
+
+fn permanent_write_error(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Denied(_)
+            | ClientError::NotFound(_)
+            | ClientError::AccountDeleting(_)
+            | ClientError::Api {
+                status: 401 | 403 | 404,
+                ..
+            }
+    )
+}
+
+async fn commit_once(state: &ProxyState, item: ItemId, req: &OAuthCommitRequest) -> CommitOutcome {
+    let call = async {
+        let session = state.session().await;
+        session.oauth_commit(item, req).await
+    };
+    match tokio::time::timeout(SERVER_WRITE_WAIT, call).await {
+        Ok(Ok(())) => CommitOutcome::Committed,
+        Ok(Err(error)) if permanent_write_error(&error) => CommitOutcome::Permanent,
+        Ok(Err(_)) | Err(_) => CommitOutcome::Transient,
+    }
+}
+
+async fn release_lease(state: &ProxyState, item: ItemId, lease: OAuthLeaseId, epoch: &str) {
+    let Some(epoch) = OAuthEpoch::parse(epoch) else {
+        return;
+    };
+    let req = OAuthReleaseRequest {
+        lease_id: lease,
+        oauth_epoch: epoch,
+    };
+    let call = async {
+        let session = state.session().await;
+        session.oauth_release(item, &req).await
+    };
+    let _ = tokio::time::timeout(SERVER_WRITE_WAIT, call).await;
+}
+
+async fn notify_reauth(state: &ProxyState, item: ItemId, epoch: &str) {
+    let Some(epoch) = OAuthEpoch::parse(epoch) else {
+        return;
+    };
+    let req = OAuthReauthRequiredRequest { oauth_epoch: epoch };
+    let call = async {
+        let session = state.session().await;
+        session.oauth_reauth_required(item, &req).await
+    };
+    let _ = tokio::time::timeout(SERVER_WRITE_WAIT, call).await;
+}
+
+fn same_pending_state(state: &OAuthStateBlob, commit: &PendingCommit) -> bool {
+    state.oauth_epoch == commit.oauth_epoch
+        && state.seq == commit.seq
+        && state.blob.as_bytes() == commit.blob.as_bytes()
+}
+
+/// Whether the server already has exactly this sealed commit. The probe uses
+/// `expected_seq = seq - 1`: if the server is ahead it answers `409` without
+/// touching the lease machine. In the rarer case that it is still behind and
+/// idle, the probe may acquire a one-second probe lease; it is released at
+/// once and no token exchange ever uses it.
+async fn pending_is_on_server(state: &ProxyState, commit: &PendingCommit) -> bool {
+    let req = OAuthLeaseRequest {
+        oauth_epoch: commit.oauth_epoch.clone(),
+        expected_seq: commit.seq.saturating_sub(1),
+        ttl_secs: 1,
+        current_access_expires_at: None,
+    };
+    let answer = {
+        let session = state.session().await;
+        session.oauth_lease(commit.item_id, &req).await
+    };
+    match answer {
+        Ok(OAuthLeaseAnswer::Conflict(answer)) | Ok(OAuthLeaseAnswer::Locked(answer)) => answer
+            .current
+            .as_ref()
+            .is_some_and(|current| same_pending_state(current, commit)),
+        Ok(OAuthLeaseAnswer::Acquired(answer)) => {
+            let found = answer
+                .current
+                .as_ref()
+                .is_some_and(|current| same_pending_state(current, commit));
+            if let Some(lease) = answer.lease_id {
+                release_lease(state, commit.item_id, lease, commit.oauth_epoch.as_str()).await;
+            }
+            found
+        }
+        _ => false,
+    }
+}
+
+fn remove_pending(entry: &Entry, commit: &PendingCommit) {
+    entry
+        .pending_commit
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|p| !(p.lease_id == commit.lease_id && p.seq == commit.seq));
+}
+
+/// One background pass over an item's pending sealed commits. A permanent
+/// rejection drops the commit only after checking whether it is in fact the
+/// state the server already stored (the lost-answer case); every other
+/// permanent rejection means the item or epoch is dead and the commit must go.
+async fn retry_pending_item(state: &ProxyState, item: ItemId) -> CommitOutcome {
+    let Some(entry) = state
+        .oauth_cache
+        .entries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&item)
+        .cloned()
+    else {
+        return CommitOutcome::Permanent;
+    };
+    let pending: Vec<PendingCommit> = entry
+        .pending_commit
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let mut transient = false;
+    for commit in pending {
+        let req = OAuthCommitRequest {
+            lease_id: commit.lease_id,
+            oauth_epoch: commit.oauth_epoch.clone(),
+            seq: commit.seq,
+            blob: commit.blob.clone(),
+            access_expires_at: commit.access_expires_at,
+        };
+        match commit_once(state, item, &req).await {
+            CommitOutcome::Committed => {
+                remove_pending(&entry, &commit);
+                state
+                    .oauth_cache
+                    .note_watermark(item, commit.oauth_epoch.as_str(), commit.seq);
+            }
+            CommitOutcome::Permanent => {
+                if pending_is_on_server(state, &commit).await {
+                    state
+                        .oauth_cache
+                        .note_watermark(item, commit.oauth_epoch.as_str(), commit.seq);
+                }
+                remove_pending(&entry, &commit);
+            }
+            CommitOutcome::Transient => transient = true,
+        }
+    }
+    if transient {
+        CommitOutcome::Transient
+    } else {
+        CommitOutcome::Committed
+    }
+}
+
+async fn retry_item_with_backoff(
+    state: std::sync::Weak<ProxyState>,
+    item: ItemId,
+    first_wait: Option<Duration>,
+) {
+    let backoffs = match state.upgrade() {
+        Some(state) => state.oauth_cache.retry_backoffs(),
+        None => return,
+    };
+    let mut first = true;
+    for millis in backoffs {
+        let wait = if first {
+            first_wait.unwrap_or(Duration::from_millis(millis))
+        } else {
+            Duration::from_millis(millis)
+        };
+        first = false;
+        tokio::time::sleep(wait).await;
+        let Some(shared) = state.upgrade() else {
+            // The proxy state is gone: recovery must not keep it, its session
+            // or its plaintext cache alive after shutdown.
+            return;
+        };
+        if retry_pending_item(&shared, item).await != CommitOutcome::Transient {
+            shared.oauth_cache.finish_retrying(item);
+            return;
+        }
+    }
+    if let Some(shared) = state.upgrade() {
+        shared.oauth_cache.finish_retrying(item);
+    }
+}
+
+fn spawn_pending_retry(state: Arc<ProxyState>, item: ItemId) {
+    if !state.oauth_cache.mark_retrying(item) {
+        return;
+    }
+    tokio::spawn(async move {
+        let weak = Arc::downgrade(&state);
+        drop(state);
+        retry_item_with_backoff(weak, item, None).await;
+    });
 }
 
 /// Retries this item's pending sealed commits once, in the item's own
@@ -579,14 +1238,11 @@ async fn drain_pending_commits(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let mut transient = false;
     for commit in pending {
-        let already = current.is_some_and(|state_blob| {
-            state_blob.oauth_epoch == commit.oauth_epoch
-                && state_blob.seq == commit.seq
-                && state_blob.blob.as_bytes() == commit.blob.as_bytes()
-        });
-        let done = if already {
-            true
+        let already = current.is_some_and(|state_blob| same_pending_state(state_blob, &commit));
+        let outcome = if already {
+            CommitOutcome::Committed
         } else {
             let req = OAuthCommitRequest {
                 lease_id: commit.lease_id,
@@ -595,39 +1251,486 @@ async fn drain_pending_commits(
                 blob: commit.blob.clone(),
                 access_expires_at: commit.access_expires_at,
             };
-            state
-                .session()
-                .await
-                .oauth_commit(item_id, &req)
-                .await
-                .is_ok()
+            commit_once(state, item_id, &req).await
         };
-        if done {
+        match outcome {
+            CommitOutcome::Committed => {
+                remove_pending(entry, &commit);
+                state
+                    .oauth_cache
+                    .note_watermark(item_id, commit.oauth_epoch.as_str(), commit.seq);
+            }
+            CommitOutcome::Permanent => {
+                if pending_is_on_server(state, &commit).await {
+                    state.oauth_cache.note_watermark(
+                        item_id,
+                        commit.oauth_epoch.as_str(),
+                        commit.seq,
+                    );
+                }
+                remove_pending(entry, &commit);
+            }
+            CommitOutcome::Transient => transient = true,
+        }
+    }
+    if transient {
+        spawn_pending_retry(state.shared(), item_id);
+    }
+}
+
+#[derive(Clone)]
+struct HeldLease {
+    lease_id: klav_core::ids::OAuthLeaseId,
+    epoch_text: String,
+    seq: u64,
+    current_blob: Option<OAuthStateBlob>,
+}
+
+struct Refreshed {
+    cached: Cached,
+}
+
+/// The part after a lease is acquired. Every error here is classified: a
+/// definite error releases the lease, while only a post-send transport cut or
+/// deadline leaves it to the server's indeterminate recovery.
+#[allow(clippy::too_many_arguments)]
+async fn perform_exchange(
+    state: &ProxyState,
+    profile: &Profile,
+    entry: &Arc<Entry>,
+    item_id: ItemId,
+    fields: &ItemOAuth,
+    item_version: u64,
+    epoch: Option<String>,
+    mut refresh_token: Option<Zeroizing<String>>,
+    lease: Option<HeldLease>,
+    force: bool,
+) -> Result<Refreshed, ExchangeFailure> {
+    let mut newest_seq = 0;
+    if let Some(held) = &lease {
+        newest_seq = held.seq;
+        if let Some(blob) = &held.current_blob {
+            let (seq, rt) = {
+                let session = state.session().await;
+                open_checked_state(
+                    &state.oauth_cache,
+                    &session,
+                    item_id,
+                    &held.epoch_text,
+                    blob,
+                )
+            }
+            .map_err(ExchangeFailure::definite)?;
+            newest_seq = newest_seq.max(seq);
+            refresh_token = Some(rt);
+        }
+    }
+
+    let (form, basic) = token_form(
+        profile,
+        fields,
+        refresh_token.as_deref().map(|v| v.as_str()),
+    );
+    let response = token_exchange(state, profile, form, basic.as_ref()).await?;
+    let parsed = parse_token_json(&response.body, profile);
+    let mut answer = match parsed {
+        Ok(answer) if response.status.is_success() => answer,
+        Err(ProxyError::OAuthReauthRequired) => return Err(ExchangeFailure::InvalidGrant),
+        Ok(_) | Err(_) => return Err(ExchangeFailure::definite(token_failure())),
+    };
+
+    let now = now_ms();
+    let expires =
+        now.saturating_add(i64::try_from(answer.ttl_secs.saturating_mul(1000)).unwrap_or(i64::MAX));
+    let response_refresh = answer.refresh_token.take();
+    if let Some(held) = &lease {
+        let rotated = response_refresh
+            .as_ref()
+            .is_some_and(|new| Some(new.as_str()) != refresh_token.as_deref().map(|v| v.as_str()));
+        if rotated {
+            let Some(epoch_bytes) = oauth::parse_oauth_epoch(&held.epoch_text) else {
+                return Err(ExchangeFailure::definite(denied()));
+            };
+            let Some(rt) = response_refresh.as_ref().or(refresh_token.as_ref()) else {
+                return Err(ExchangeFailure::definite(denied()));
+            };
+            let state_plain = OAuthTokenState::new(
+                rt.to_string(),
+                u64::try_from(now).unwrap_or(0),
+                fields.scopes.as_ref().map(|s| s.to_string()),
+            )
+            .map_err(|_| ExchangeFailure::definite(denied()))?;
+            let blob = {
+                let session = state.session().await;
+                let Some(granted) = session.grant().items.get(&item_id) else {
+                    return Err(ExchangeFailure::definite(denied()));
+                };
+                oauth::seal_token_state(
+                    &granted.key,
+                    &granted.ctx,
+                    &epoch_bytes,
+                    newest_seq + 1,
+                    &state_plain,
+                )
+                .map_err(|_| ExchangeFailure::definite(denied()))?
+            };
+            let Some(epoch_wire) = OAuthEpoch::parse(&held.epoch_text) else {
+                return Err(ExchangeFailure::definite(denied()));
+            };
+            let req = OAuthCommitRequest {
+                lease_id: held.lease_id,
+                oauth_epoch: epoch_wire.clone(),
+                seq: newest_seq + 1,
+                blob: klav_proto::Blob::new(blob),
+                access_expires_at: expires,
+            };
+            let pending = PendingCommit {
+                item_id,
+                lease_id: held.lease_id,
+                oauth_epoch: epoch_wire,
+                seq: newest_seq + 1,
+                blob: req.blob.clone(),
+                access_expires_at: expires,
+            };
             entry
                 .pending_commit
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|p| p.lease_id != commit.lease_id || p.seq != commit.seq);
-            state
-                .oauth_cache
-                .note_watermark(item_id, commit.oauth_epoch.as_str(), commit.seq);
+                .push(pending.clone());
+            match commit_once(state, item_id, &req).await {
+                CommitOutcome::Committed => {
+                    remove_pending(entry, &pending);
+                    state
+                        .oauth_cache
+                        .note_watermark(item_id, &held.epoch_text, newest_seq + 1);
+                }
+                CommitOutcome::Transient => {
+                    spawn_pending_retry(state.shared(), item_id);
+                    return Err(ExchangeFailure::ambiguous(server_failure()));
+                }
+                CommitOutcome::Permanent => {
+                    if pending_is_on_server(state, &pending).await {
+                        state
+                            .oauth_cache
+                            .note_watermark(item_id, &held.epoch_text, newest_seq + 1);
+                    }
+                    remove_pending(entry, &pending);
+                    return Err(ExchangeFailure::definite(server_failure()));
+                }
+            }
+        } else {
+            release_lease(state, item_id, held.lease_id, &held.epoch_text).await;
         }
     }
+
+    let now = now_ms();
+    let previous = entry
+        .cached
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .and_then(|old| old.unexpired(now).then_some(old.access_token));
+    let cached = Cached {
+        access_token: SecretBox::new(Box::new(answer.access_token.to_string())),
+        previous_access_token: previous,
+        previous_until_ms: now.saturating_add(PREVIOUS_OVERLAP_MS),
+        refresh_token: response_refresh
+            .as_ref()
+            .or(refresh_token.as_ref())
+            .map(|v| SecretBox::new(Box::new(v.to_string()))),
+        client_secret: fields
+            .client_secret
+            .as_ref()
+            .map(|v| SecretBox::new(Box::new(v.to_string()))),
+        generation: state.oauth_cache.next_generation(),
+        issued_at_ms: now,
+        expires_at_ms: expires,
+        ttl_secs: answer.ttl_secs,
+        oauth_epoch: epoch,
+        item_version,
+    };
+    state.oauth_cache.note_refresh(item_id, force);
+    Ok(Refreshed { cached })
 }
 
-/// A proactively or forcibly refreshed access token for one upstream call.
-pub(crate) async fn access_token(
+fn transient_failure(error: &ProxyError) -> bool {
+    matches!(
+        error,
+        ProxyError::ServerUnreachable
+            | ProxyError::UpstreamBlocked(_)
+            | ProxyError::RateLimited { .. }
+            | ProxyError::OAuthLeaseBusy
+    )
+}
+
+/// Takes the rotating refresh lease, resynchronizing sequence conflicts and
+/// never accepting a rolled-back `0x17` blob.
+async fn take_refresh_lease(
+    state: &ProxyState,
+    entry: &Arc<Entry>,
+    item_id: ItemId,
+    epoch_text: &str,
+    mut refresh_token: Option<Zeroizing<String>>,
+) -> Result<(HeldLease, Option<Zeroizing<String>>), ProxyError> {
+    let mut newest_seq = state.oauth_cache.watermark(item_id, epoch_text);
+    let mut current_blob = None;
+    let mut lease = None;
+    for _ in 0..4 {
+        let current_access_expires_at = entry
+            .cached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|c| c.expires_at_ms);
+        let response = {
+            let session = state.session().await;
+            session
+                .oauth_lease(
+                    item_id,
+                    &OAuthLeaseRequest {
+                        oauth_epoch: OAuthEpoch::parse(epoch_text).ok_or_else(denied)?,
+                        expected_seq: newest_seq,
+                        ttl_secs: LEASE_TTL_SECS,
+                        current_access_expires_at,
+                    },
+                )
+                .await
+        };
+        match response {
+            Ok(OAuthLeaseAnswer::Acquired(answer)) => {
+                let Some(lease_id) = answer.lease_id else {
+                    return Err(denied());
+                };
+                let bad_state = state
+                    .oauth_cache
+                    .validate_incoming(item_id, epoch_text, answer.current.as_ref())
+                    .is_err()
+                    || (answer.current.is_none()
+                        && state.oauth_cache.watermark(item_id, epoch_text) > 0);
+                if bad_state {
+                    // The provider has not been contacted: this is a definite
+                    // pre-send failure, so the just-acquired lease goes back.
+                    release_lease(state, item_id, lease_id, epoch_text).await;
+                    return Err(denied());
+                }
+                current_blob = answer.current.clone();
+                lease = Some(lease_id);
+                break;
+            }
+            Ok(OAuthLeaseAnswer::Conflict(answer)) => {
+                state.oauth_cache.validate_incoming(
+                    item_id,
+                    epoch_text,
+                    answer.current.as_ref(),
+                )?;
+                let Some(current) = answer.current else {
+                    return Err(denied());
+                };
+                let (seq, rt) = {
+                    let session = state.session().await;
+                    open_checked_state(&state.oauth_cache, &session, item_id, epoch_text, &current)?
+                };
+                newest_seq = newest_seq.max(seq);
+                refresh_token = Some(rt);
+                continue;
+            }
+            Ok(OAuthLeaseAnswer::Locked(answer)) => {
+                state.oauth_cache.validate_incoming(
+                    item_id,
+                    epoch_text,
+                    answer.current.as_ref(),
+                )?;
+                let wait = answer.retry_after_secs.unwrap_or(1).min(10);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                continue;
+            }
+            Ok(OAuthLeaseAnswer::EpochMismatch) => {
+                // This is still only the server's claim. Plaintext is stale,
+                // but sealed pending commits are dropped solely after the
+                // freshly decrypted item proves the epoch really changed.
+                state.oauth_cache.evict_item(item_id, false);
+                return Err(ProxyError::OAuthEpochChanged);
+            }
+            Ok(OAuthLeaseAnswer::ReauthRequired) => {
+                notify_reauth(state, item_id, epoch_text).await;
+                state.oauth_cache.latch_reauth(item_id, epoch_text);
+                return Err(ProxyError::OAuthReauthRequired);
+            }
+            Err(_) => return Err(server_failure()),
+        }
+    }
+    let Some(lease_id) = lease else {
+        return Err(ProxyError::OAuthLeaseBusy);
+    };
+    Ok((
+        HeldLease {
+            lease_id,
+            epoch_text: epoch_text.to_owned(),
+            seq: newest_seq,
+            current_blob,
+        },
+        refresh_token,
+    ))
+}
+
+/// Refreshes the token. The caller holds the item's single-flight lock.
+#[allow(clippy::too_many_arguments)]
+async fn refresh_access_token(
     state: &ProxyState,
     profile: &Profile,
+    entry: &Arc<Entry>,
     item_id: ItemId,
-    item: &Item,
-    item_version: u64,
-    server_state: Option<&OAuthStateBlob>,
+    mut item: Item,
+    mut item_version: u64,
+    mut server_state: Option<OAuthStateBlob>,
     force: bool,
 ) -> Result<OAuthMaterial, ProxyError> {
-    let oauth = profile.oauth.as_ref().ok_or_else(|| denied(""))?;
-    let fields = ItemOAuth::of(item).map_err(|_| ProxyError::OAuthConfigMismatch)?;
+    let oauth = profile.oauth.as_ref().ok_or_else(denied)?;
+    let mut fields = ItemOAuth::of(&item).map_err(|_| ProxyError::OAuthConfigMismatch)?;
     if !fields.matches(profile) {
+        return Err(ProxyError::OAuthConfigMismatch);
+    }
+
+    // HTTPS token endpoints are authorized directly against their signed URL.
+    // A `bridge://` token endpoint is never a direct `oauth_refresh` access
+    // (docs/api.md): the signed bridge attachment confines the target, and the
+    // lease machine authorizes rotating state separately.
+    if let OAuthTokenUrl::Https { host, port, path } = &oauth.endpoint {
+        let domain = if *port == 443 {
+            host.clone()
+        } else {
+            format!("{host}:{port}")
+        };
+        let direct = {
+            let session = state.session().await;
+            session
+                .oauth_refresh_access(item_id, &domain, path, item_version)
+                .await
+        };
+        match direct {
+            Ok(fresh) => {
+                item = *fresh.item;
+                item_version = fresh.version;
+                server_state = fresh.oauth_state;
+                fields = ItemOAuth::of(&item).map_err(|_| ProxyError::OAuthConfigMismatch)?;
+                if !fields.matches(profile) {
+                    return Err(ProxyError::OAuthConfigMismatch);
+                }
+            }
+            Err(error) => {
+                let gone = matches!(
+                    error,
+                    ClientError::NotFound(_)
+                        | ClientError::AccountDeleting(_)
+                        | ClientError::Api {
+                            status: 401 | 404,
+                            ..
+                        }
+                );
+                let paused = matches!(error, ClientError::Paused(_));
+                if gone || paused || matches!(error, ClientError::Denied(_)) {
+                    // Plaintext goes on every refusal. Sealed pending state
+                    // goes only when the item or proxy is definitely gone;
+                    // a policy or OAuth-switch denial is not a reconnection.
+                    state.oauth_cache.evict_item(item_id, gone);
+                }
+                return Err(match error {
+                    ClientError::Network(_) => server_failure(),
+                    ClientError::Paused(_) => ProxyError::AgentsPaused,
+                    _ => ProxyError::NotAllowed(NotAllowed::ServerDenied),
+                });
+            }
+        }
+    }
+
+    let epoch = fields.oauth_epoch.as_ref().map(|v| v.to_string());
+    if let Some(epoch) = &epoch
+        && state.oauth_cache.reauth_latched(item_id, epoch)
+    {
+        return Err(ProxyError::OAuthReauthRequired);
+    }
+    if let Some(epoch) = &epoch {
+        state
+            .oauth_cache
+            .drop_pending_of_other_epochs(item_id, epoch);
+    }
+    let rotating =
+        oauth.signed.rotating_refresh && oauth.signed.grant_type == OAuthGrantType::RefreshToken;
+    let mut refresh_token = fields.refresh_token.clone();
+    let mut lease = None;
+    if rotating {
+        let Some(epoch_text) = epoch.clone() else {
+            return Err(ProxyError::OAuthConfigMismatch);
+        };
+        state
+            .oauth_cache
+            .validate_incoming(item_id, &epoch_text, server_state.as_ref())?;
+        if let Some(server) = server_state.as_ref()
+            && server.oauth_epoch.as_str() == epoch_text
+        {
+            let (_, rt) = {
+                let session = state.session().await;
+                open_checked_state(&state.oauth_cache, &session, item_id, &epoch_text, server)?
+            };
+            refresh_token = Some(rt);
+        }
+        let (held, rt) =
+            take_refresh_lease(state, entry, item_id, &epoch_text, refresh_token).await?;
+        refresh_token = rt;
+        lease = Some(held);
+    }
+
+    let outcome = perform_exchange(
+        state,
+        profile,
+        entry,
+        item_id,
+        &fields,
+        item_version,
+        epoch,
+        refresh_token,
+        lease.clone(),
+        force,
+    )
+    .await;
+    let refreshed = match outcome {
+        Ok(refreshed) => refreshed,
+        Err(failure) => {
+            let invalid_grant = matches!(failure, ExchangeFailure::InvalidGrant);
+            let definite = matches!(failure, ExchangeFailure::Definite(_)) || invalid_grant;
+            if definite && let Some(held) = &lease {
+                release_lease(state, item_id, held.lease_id, &held.epoch_text).await;
+            }
+            if invalid_grant
+                && let Some(epoch_text) = lease.as_ref().map(|held| held.epoch_text.clone())
+            {
+                notify_reauth(state, item_id, &epoch_text).await;
+                state.oauth_cache.latch_reauth(item_id, &epoch_text);
+            }
+            return Err(failure.error());
+        }
+    };
+
+    let now = now_ms();
+    let material = cache_material(&refreshed.cached, profile, now)?;
+    *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(refreshed.cached);
+    Ok(material)
+}
+
+/// The inner OAuth authorization, detached by [`access_token`].
+#[allow(clippy::too_many_arguments)]
+async fn access_token_inner(
+    state: Arc<ProxyState>,
+    profile: Profile,
+    item_id: ItemId,
+    item: Item,
+    item_version: u64,
+    server_state: Option<OAuthStateBlob>,
+    force: bool,
+    failed_generation: Option<u64>,
+) -> Result<OAuthMaterial, ProxyError> {
+    let fields = ItemOAuth::of(&item).map_err(|_| ProxyError::OAuthConfigMismatch)?;
+    if !fields.matches(&profile) {
         return Err(ProxyError::OAuthConfigMismatch);
     }
     let epoch = fields.oauth_epoch.as_ref().map(|v| v.to_string());
@@ -638,19 +1741,27 @@ pub(crate) async fn access_token(
     }
     let entry = state.oauth_cache.entry(item_id);
     let _flight = entry.flight.lock().await;
-    drain_pending_commits(state, &entry, item_id, server_state).await;
+    drain_pending_commits(&state, &entry, item_id, server_state.as_ref()).await;
     let now = now_ms();
-    if !force
-        && let Some(cached) = entry
-            .cached
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        && cached.oauth_epoch == epoch
-        && cached.item_version == item_version
-        && cached.fresh(now)
     {
-        return cache_material(cached, profile, now);
+        let cached = entry.cached.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cached.as_ref()
+            && cached.oauth_epoch == epoch
+            && cached.item_version == item_version
+        {
+            if !force && cached.fresh(now) {
+                return cache_material(cached, &profile, now);
+            }
+            if force
+                && cached.unexpired(now)
+                && failed_generation.is_some_and(|failed| cached.generation > failed)
+            {
+                return cache_material(cached, &profile, now);
+            }
+        }
+    }
+    if force && let Err(retry_after) = state.oauth_cache.forced_begin(item_id, now) {
+        return Err(ProxyError::RateLimited { retry_after });
     }
 
     // A changed epoch or item version zeroes the previous RAM secrets simply
@@ -665,293 +1776,76 @@ pub(crate) async fn access_token(
         }
     }
 
-    let mut refresh_token = fields.refresh_token.clone();
-    if let Some(server) = server_state
-        && Some(server.oauth_epoch.as_str()) == epoch.as_deref()
-    {
-        state
-            .oauth_cache
-            .note_watermark(item_id, epoch.as_deref().unwrap_or_default(), server.seq);
-        let (_, rt) = open_state(&*state.session().await, item_id, server)?;
-        refresh_token = Some(rt);
-    }
-
-    let rotating =
-        oauth.signed.rotating_refresh && oauth.signed.grant_type == OAuthGrantType::RefreshToken;
-    let mut commit = None;
-    if rotating {
-        let Some(epoch_text) = epoch.clone() else {
-            return Err(ProxyError::OAuthConfigMismatch);
-        };
-        let mut newest_seq = state.oauth_cache.watermark(item_id, &epoch_text);
-        let mut current_blob = server_state.cloned();
-        let mut lease = None;
-        for _ in 0..4 {
-            let current_access_expires_at = entry
-                .cached
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|c| c.expires_at_ms);
-            let response = {
-                let session = state.session().await;
-                session
-                    .oauth_lease(
-                        item_id,
-                        &OAuthLeaseRequest {
-                            oauth_epoch: OAuthEpoch::parse(&epoch_text)
-                                .ok_or_else(|| denied(""))?,
-                            expected_seq: newest_seq,
-                            ttl_secs: LEASE_TTL_SECS,
-                            current_access_expires_at,
-                        },
-                    )
-                    .await
-            };
-            match response {
-                Ok(OAuthLeaseAnswer::Acquired(answer)) => {
-                    if let Some(current) = answer.current.clone() {
-                        newest_seq = newest_seq.max(current.seq);
-                        current_blob = Some(current);
-                    }
-                    lease = answer.lease_id;
-                    break;
-                }
-                Ok(OAuthLeaseAnswer::Conflict(answer)) => {
-                    if let Some(current) = answer.current {
-                        if current.oauth_epoch.as_str() != epoch_text {
-                            return Err(denied(""));
-                        }
-                        let (seq, rt) = open_state(&*state.session().await, item_id, &current)?;
-                        newest_seq = newest_seq.max(seq);
-                        refresh_token = Some(rt);
-                        state
-                            .oauth_cache
-                            .note_watermark(item_id, &epoch_text, newest_seq);
-                        continue;
-                    }
-                    return Err(ProxyError::OAuthReauthRequired);
-                }
-                Ok(OAuthLeaseAnswer::Locked(answer)) => {
-                    let wait = answer.retry_after_secs.unwrap_or(1).min(10);
-                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                    continue;
-                }
-                Ok(OAuthLeaseAnswer::ReauthRequired) => {
-                    state.oauth_cache.latch_reauth(item_id, &epoch_text);
-                    return Err(ProxyError::OAuthReauthRequired);
-                }
-                Err(_) => return Err(server_failure()),
-            }
-        }
-        let Some(lease_id) = lease else {
-            return Err(ProxyError::UpstreamBlocked(Blocked::Body));
-        };
-        if let Some(blob) = current_blob
-            && blob.oauth_epoch.as_str() == epoch_text
-        {
-            let (_, rt) = open_state(&*state.session().await, item_id, &blob)?;
-            refresh_token = Some(rt);
-            newest_seq = newest_seq.max(blob.seq);
-        }
-        commit = Some((lease_id, epoch_text, newest_seq));
-    }
-
-    // Direct server authorization of the token endpoint for HTTPS OAuth
-    // profiles. Bridge endpoints are already confined by their lease and by
-    // the signed bridge attachment; the server has no host claim for them.
-    if let OAuthTokenUrl::Https { host, port, path } = &oauth.endpoint {
-        let domain = if *port == 443 {
-            host.clone()
-        } else {
-            format!("{host}:{port}")
-        };
-        state
-            .session()
-            .await
-            .oauth_refresh_access(item_id, &domain, path, item_version)
-            .await
-            .map_err(|_| server_failure())?;
-    }
-
-    let (form, basic) = token_form(
-        profile,
-        &fields,
-        refresh_token.as_deref().map(|v| v.as_str()),
-    );
-    let bytes = match &oauth.endpoint {
-        OAuthTokenUrl::Https { host, port, path } => {
-            token_exchange_https(
-                state.upstream_client(),
-                host,
-                *port,
-                path,
-                form.as_str(),
-                basic.as_deref().map(|v| v.as_str()),
-            )
-            .await?
-        }
-        OAuthTokenUrl::Bridge { target, path, .. } => {
-            let Some(token_bridge) = &oauth.signed.token_bridge else {
-                return Err(ProxyError::OAuthConfigMismatch);
-            };
-            let Some(tls) = crate::profiles::RouteTls::of(&token_bridge.tls) else {
-                return Err(ProxyError::UpstreamBlocked(Blocked::Certificate));
-            };
-            let route = crate::profiles::BridgeRoute {
-                bridge: token_bridge.bridge_agent_id,
-                target: token_bridge.target.clone(),
-                tls: Some(tls),
-            };
-            if route.target != *target {
-                return Err(ProxyError::OAuthConfigMismatch);
-            }
-            crate::bridge::token_call(
-                state,
-                &route,
-                path,
-                form.as_str(),
-                basic.as_deref().map(|v| v.as_str()),
-            )
-            .await?
-        }
-    };
-    let answer = match parse_token_json(&bytes, profile) {
-        Ok(answer) => answer,
-        Err(ProxyError::OAuthReauthRequired) => {
-            if let Some(epoch_text) = epoch.clone() {
-                state.oauth_cache.latch_reauth(item_id, &epoch_text);
-                if let Some(epoch) = OAuthEpoch::parse(&epoch_text) {
-                    let _ = state
-                        .session()
-                        .await
-                        .oauth_reauth_required(
-                            item_id,
-                            &OAuthReauthRequiredRequest { oauth_epoch: epoch },
-                        )
-                        .await;
-                }
-            }
-            return Err(ProxyError::OAuthReauthRequired);
-        }
-        Err(e) => return Err(e),
-    };
-
-    let now = now_ms();
-    let expires =
-        now.saturating_add(i64::try_from(answer.ttl_secs.saturating_mul(1000)).unwrap_or(i64::MAX));
-    if let Some((lease_id, epoch_text, seq)) = commit {
-        let session = state.session().await;
-        let key = session
-            .grant()
-            .items
-            .get(&item_id)
-            .ok_or_else(|| denied(""))?;
-        let epoch_bytes = oauth::parse_oauth_epoch(&epoch_text).ok_or_else(|| denied(""))?;
-        let new_rt = answer.refresh_token.as_ref().or(refresh_token.as_ref());
-        let rotated = answer
-            .refresh_token
-            .as_ref()
-            .is_some_and(|new| Some(new.as_str()) != refresh_token.as_deref().map(|v| v.as_str()));
-        if rotated {
-            let rt = new_rt.ok_or_else(|| denied(""))?;
-            let state_plain = OAuthTokenState::new(
-                rt.to_string(),
-                u64::try_from(now).unwrap_or(0),
-                fields.scopes.as_ref().map(|s| s.to_string()),
-            )
-            .map_err(|_| denied(""))?;
-            let blob =
-                oauth::seal_token_state(&key.key, &key.ctx, &epoch_bytes, seq + 1, &state_plain)
-                    .map_err(|_| denied(""))?;
-            let epoch_wire = OAuthEpoch::parse(&epoch_text).ok_or_else(|| denied(""))?;
-            let req = OAuthCommitRequest {
-                lease_id,
-                oauth_epoch: epoch_wire.clone(),
-                seq: seq + 1,
-                blob: klav_proto::Blob::new(blob),
-                access_expires_at: expires,
-            };
-            let pending = PendingCommit {
-                item_id,
-                lease_id,
-                oauth_epoch: epoch_wire,
-                seq: seq + 1,
-                blob: req.blob.clone(),
-                access_expires_at: expires,
-            };
-            entry
-                .pending_commit
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(pending);
-            let mut committed = false;
-            for attempt in 0..3 {
-                if session.oauth_commit(item_id, &req).await.is_ok() {
-                    committed = true;
-                    break;
-                }
-                if attempt < 2 {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                }
-            }
-            if committed {
-                entry
-                    .pending_commit
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain(|p| !(p.lease_id == lease_id && p.seq == seq + 1));
-                state
-                    .oauth_cache
-                    .note_watermark(item_id, &epoch_text, seq + 1);
-            } else {
-                // The sealed refresh token stays in `sync_pending` and is retried
-                // by a future access or by a joining enclave. Never discard it.
-                return Err(server_failure());
-            }
-        } else {
-            let _ = session
-                .oauth_release(
-                    item_id,
-                    &OAuthReleaseRequest {
-                        lease_id,
-                        oauth_epoch: OAuthEpoch::parse(&epoch_text).ok_or_else(|| denied(""))?,
-                    },
-                )
-                .await;
-        }
-    }
-
-    let previous = entry
-        .cached
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .and_then(|old| {
-            (old.expires_at_ms > now).then(|| old.access_token.expose_secret().to_owned())
-        });
-    let cached = Cached {
-        access_token: SecretBox::new(Box::new(answer.access_token.to_string())),
-        previous_access_token: previous.map(|v| SecretBox::new(Box::new(v))),
-        previous_until_ms: now.saturating_add(PREVIOUS_OVERLAP_MS),
-        refresh_token: answer
-            .refresh_token
-            .as_ref()
-            .or(refresh_token.as_ref())
-            .map(|v| SecretBox::new(Box::new(v.to_string()))),
-        client_secret: fields
-            .client_secret
-            .as_ref()
-            .map(|v| SecretBox::new(Box::new(v.to_string()))),
-        issued_at_ms: now,
-        expires_at_ms: expires,
-        ttl_secs: answer.ttl_secs,
-        oauth_epoch: epoch,
+    let outcome = refresh_access_token(
+        &state,
+        &profile,
+        &entry,
+        item_id,
+        item,
         item_version,
-    };
-    let material = cache_material(&cached, profile, now)?;
-    *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(cached);
-    Ok(material)
+        server_state,
+        force,
+    )
+    .await;
+    match outcome {
+        Ok(material) => Ok(material),
+        Err(error) if !force && transient_failure(&error) => {
+            let now = now_ms();
+            let cached = entry.cached.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(cached) = cached.as_ref() else {
+                return Err(error);
+            };
+            if cached.oauth_epoch == epoch
+                && cached.item_version == item_version
+                && cached.unexpired(now)
+            {
+                cache_material(cached, &profile, now)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A proactively or forcibly refreshed access token for one upstream call.
+///
+/// The exchange runs in a detached task even though the caller awaits its
+/// answer through a one-shot channel. Dropping the caller's request future
+/// (a disconnect, a sandbox cut, a timeout above us) therefore never cancels
+/// an in-flight provider exchange or drops a rotated `RT_{n+1}` before its
+/// `0x17` seal and commit/release path have run.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn access_token(
+    state: &ProxyState,
+    profile: &Profile,
+    item_id: ItemId,
+    item: &Item,
+    item_version: u64,
+    server_state: Option<&OAuthStateBlob>,
+    force: bool,
+    failed_generation: Option<u64>,
+) -> Result<OAuthMaterial, ProxyError> {
+    let shared = state.shared();
+    let profile = profile.clone();
+    let item = item.clone();
+    let server_state = server_state.cloned();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let result = access_token_inner(
+            shared,
+            profile,
+            item_id,
+            item,
+            item_version,
+            server_state,
+            force,
+            failed_generation,
+        )
+        .await;
+        let _ = tx.send(result);
+    });
+    rx.await.unwrap_or_else(|_| Err(server_failure()))
 }
 
 /// Retries every sealed commit carried in `sync_pending` with its original
@@ -959,44 +1853,18 @@ pub(crate) async fn access_token(
 /// it for a later access, which resynchronizes through the lease machine.
 #[cfg(feature = "enclave")]
 pub(crate) async fn retry_pending_commits(state: Arc<ProxyState>) {
-    let pending = state.oauth_cache.pending_snapshot();
-    for commit in pending {
-        let req = OAuthCommitRequest {
-            lease_id: commit.lease_id,
-            oauth_epoch: commit.oauth_epoch.clone(),
-            seq: commit.seq,
-            blob: commit.blob.clone(),
-            access_expires_at: commit.access_expires_at,
-        };
-        for attempt in 0..5 {
-            let done = {
-                let session = state.session().await;
-                session.oauth_commit(commit.item_id, &req).await.is_ok()
-            };
-            if done {
-                if let Some(entry) = state
-                    .oauth_cache
-                    .entries
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&commit.item_id)
-                {
-                    entry
-                        .pending_commit
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|p| p.lease_id != commit.lease_id || p.seq != commit.seq);
-                }
-                state.oauth_cache.note_watermark(
-                    commit.item_id,
-                    commit.oauth_epoch.as_str(),
-                    commit.seq,
-                );
-                break;
-            }
-            if attempt < 4 {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
+    let mut items = HashSet::new();
+    for commit in state.oauth_cache.pending_snapshot() {
+        items.insert(commit.item_id);
+    }
+    for item in items {
+        if state.oauth_cache.mark_retrying(item) {
+            let shared = Arc::clone(&state);
+            tokio::spawn(async move {
+                let weak = Arc::downgrade(&shared);
+                drop(shared);
+                retry_item_with_backoff(weak, item, Some(Duration::ZERO)).await;
+            });
         }
     }
 }
@@ -1005,10 +1873,14 @@ pub(crate) async fn retry_pending_commits(state: Arc<ProxyState>) {
 mod tests {
     use super::*;
 
+    fn pair(key: &str, value: &str) -> (String, Zeroizing<String>) {
+        (key.to_owned(), Zeroizing::new(value.to_owned()))
+    }
+
     #[test]
     fn form_encoding_is_percent_encoded() {
         assert_eq!(
-            form_encode(&[("a b".into(), "x/y+z".into())]),
+            form_encode(&[pair("a b", "x/y+z")]).as_str(),
             "a+b=x%2Fy%2Bz"
         );
     }
@@ -1023,5 +1895,105 @@ mod tests {
     #[test]
     fn basic64_is_rfc4648() {
         assert_eq!(basic64("client:secret").as_str(), "Y2xpZW50OnNlY3JldA==");
+    }
+
+    #[test]
+    fn freshness_uses_milliseconds_against_milliseconds() {
+        let cached = Cached {
+            access_token: SecretBox::new(Box::new("access".to_owned())),
+            previous_access_token: None,
+            previous_until_ms: 0,
+            refresh_token: None,
+            client_secret: None,
+            generation: 1,
+            issued_at_ms: 1_000_000,
+            expires_at_ms: 1_000_000 + 3_600_000,
+            ttl_secs: 3600,
+            oauth_epoch: None,
+            item_version: 1,
+        };
+        assert!(cached.fresh(1_005_000), "five seconds old is fresh");
+        assert!(cached.fresh(1_000_000 + 2_879_999));
+        assert!(!cached.fresh(1_000_000 + 2_880_000), "80% is stale");
+        assert!(!cached.fresh(1_000_000 + 3_541_000), "under 60 s left");
+    }
+
+    #[test]
+    fn expires_in_must_be_numeric_when_present() {
+        let signed = klav_proto::agent::OAuthProfile {
+            grant_type: OAuthGrantType::RefreshToken,
+            token_url: "https://upstream.test/oauth/token".into(),
+            token_bridge: None,
+            token_auth_method: OAuthTokenAuthMethod::None,
+            rotating_refresh: false,
+            extra_params: Default::default(),
+            min_ttl_secs: 60,
+            max_ttl_secs: 3600,
+        };
+        let profile = Profile {
+            name: "oauth".into(),
+            resource: crate::profiles::ProfileResource::Item(ItemId::generate()),
+            field: None,
+            header: header::AUTHORIZATION,
+            prefix: "Bearer ".into(),
+            upstream: crate::profiles::Upstream {
+                host: "upstream.test".into(),
+                port: 443,
+            },
+            rate_per_minute: 60,
+            mcp: None,
+            tunnel: None,
+            request_timeout: None,
+            bridge: None,
+            oauth: Some(crate::profiles::OAuthRuntime {
+                endpoint: OAuthTokenUrl::Https {
+                    host: "upstream.test".into(),
+                    port: 443,
+                    path: "/oauth/token".into(),
+                },
+                signed,
+            }),
+        };
+        let parse = |json: &str| parse_token_json(json.as_bytes(), &profile);
+        assert!(parse(r#"{"access_token":"ok","expires_in":null}"#).is_ok());
+        assert!(parse(r#"{"access_token":"ok","expires_in":300}"#).is_ok());
+        assert!(parse(r#"{"access_token":"ok","expires_in":"300"}"#).is_err());
+        assert!(parse(r#"{"access_token":"ok","expires_in":true}"#).is_err());
+        assert!(parse(r#"{"access_token":"ok","expires_in":300.5}"#).is_err());
+    }
+
+    #[test]
+    fn incoming_oauth_state_never_moves_the_highest_seen_sequence_back() {
+        let cache = OAuthCache::default();
+        let item = ItemId::generate();
+        let epoch_text = "0123456789abcdef0123456789abcdef";
+        let epoch = OAuthEpoch::parse(epoch_text).expect("epoch");
+        let blob = |seq| OAuthStateBlob {
+            oauth_epoch: epoch.clone(),
+            seq,
+            blob: klav_proto::Blob::new(vec![0x17]),
+        };
+        assert!(
+            cache
+                .validate_incoming(item, epoch_text, Some(&blob(2)))
+                .is_ok()
+        );
+        assert!(
+            cache
+                .validate_incoming(item, epoch_text, Some(&blob(1)))
+                .is_err()
+        );
+        assert!(cache.validate_incoming(item, epoch_text, None).is_err());
+
+        // A reconnect's new epoch starts its own sequence, while the old
+        // epoch's watermark remains behind it.
+        let other = "fedcba9876543210fedcba9876543210";
+        let other_epoch = OAuthEpoch::parse(other).expect("epoch");
+        let reset = OAuthStateBlob {
+            oauth_epoch: other_epoch,
+            seq: 1,
+            blob: klav_proto::Blob::new(vec![0x17]),
+        };
+        assert!(cache.validate_incoming(item, other, Some(&reset)).is_ok());
     }
 }

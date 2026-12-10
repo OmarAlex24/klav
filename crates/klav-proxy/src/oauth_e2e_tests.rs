@@ -4,9 +4,10 @@
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use klav_client::item_grants::ItemGrantRequest;
-use klav_client::{Home, SignupRequest, signup};
+use klav_client::{Home, SignupRequest, Unlocked, signup};
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::ids::ItemId;
 use klav_core::model::item::{Item, ItemKind};
@@ -26,28 +27,41 @@ use crate::net::tests::FakeLookup;
 use crate::proxy::{ProxyState, router};
 
 const EMAIL: &str = "oauth-e2e@example.com";
-const EPOCH: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const EPOCH: &str = "0123456789abcdef0123456789abcdef";
 
 #[derive(Clone, Debug)]
-struct Seen {
-    target: String,
-    authorization: Option<String>,
-    body: String,
+pub(crate) struct Seen {
+    pub(crate) target: String,
+    pub(crate) authorization: Option<String>,
+    pub(crate) body: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenMode {
+    Normal,
+    Oversized,
+    Redirect,
+    Stall,
+    StringExpires,
+}
+
+#[derive(Clone, Copy)]
 struct Behavior {
     rotating: bool,
     invalid_from: usize,
+    token_delay_ms: u64,
+    token_ttl_secs: u64,
+    token_mode: TokenMode,
 }
 
-struct Provider {
+pub(crate) struct Provider {
     port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
     behavior: Arc<Mutex<Behavior>>,
 }
 
 impl Provider {
-    async fn start(rotating: bool) -> Self {
+    pub(crate) async fn start(rotating: bool) -> Self {
         let cert = CertificateDer::from(include_bytes!("../tests/fixtures/leaf.der").to_vec());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             include_bytes!("../tests/fixtures/leaf.key.der").to_vec(),
@@ -69,6 +83,9 @@ impl Provider {
         let behavior = Arc::new(Mutex::new(Behavior {
             rotating,
             invalid_from: 0,
+            token_delay_ms: 0,
+            token_ttl_secs: 300,
+            token_mode: TokenMode::Normal,
         }));
         let log = Arc::clone(&seen);
         let state = Arc::clone(&behavior);
@@ -91,11 +108,15 @@ impl Provider {
         }
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().expect("lock").clone()
     }
 
-    fn token_requests(&self) -> Vec<Seen> {
+    pub(crate) fn token_requests(&self) -> Vec<Seen> {
         self.seen()
             .into_iter()
             .filter(|r| r.target == "/oauth/token")
@@ -104,6 +125,18 @@ impl Provider {
 
     fn invalidate_from(&self, count: usize) {
         self.behavior.lock().expect("lock").invalid_from = count;
+    }
+
+    fn delay_token_answers(&self, millis: u64) {
+        self.behavior.lock().expect("lock").token_delay_ms = millis;
+    }
+
+    fn set_token_mode(&self, mode: TokenMode) {
+        self.behavior.lock().expect("lock").token_mode = mode;
+    }
+
+    fn set_token_ttl(&self, secs: u64) {
+        self.behavior.lock().expect("lock").token_ttl_secs = secs;
     }
 }
 
@@ -152,6 +185,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         body: body.clone(),
     });
 
+    let token_behavior = *behavior.lock().expect("lock");
     let (status, response) = if target == "/oauth/token" {
         let count = log
             .lock()
@@ -159,23 +193,40 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .iter()
             .filter(|r| r.target == "/oauth/token")
             .count();
-        let behavior = behavior.lock().expect("lock");
-        if behavior.invalid_from != 0 && count >= behavior.invalid_from {
-            (400, "{\"error\":\"invalid_grant\"}".to_owned())
-        } else {
-            let refresh = behavior
-                .rotating
-                .then(|| format!(",\"refresh_token\":\"rt-{}\"", count + 1));
-            (
+        match token_behavior.token_mode {
+            TokenMode::Redirect => (302, String::new()),
+            TokenMode::Oversized => (
                 200,
                 format!(
-                    "{{\"access_token\":\"access-{count}\",\"token_type\":\"Bearer\",\"expires_in\":300{}}}",
-                    refresh.unwrap_or_default()
+                    "{{\"access_token\":\"{}\",\"expires_in\":300}}",
+                    "a".repeat(70 * 1024)
                 ),
-            )
+            ),
+            TokenMode::StringExpires => (
+                200,
+                "{\"access_token\":\"access-string-ttl\",\"expires_in\":\"300\"}".to_owned(),
+            ),
+            TokenMode::Stall | TokenMode::Normal
+                if token_behavior.invalid_from != 0 && count >= token_behavior.invalid_from =>
+            {
+                (400, "{\"error\":\"invalid_grant\"}".to_owned())
+            }
+            TokenMode::Stall | TokenMode::Normal => {
+                let refresh = token_behavior
+                    .rotating
+                    .then(|| format!(",\"refresh_token\":\"rt-{}\"", count + 1));
+                (
+                    200,
+                    format!(
+                        "{{\"access_token\":\"access-{count}\",\"token_type\":\"Bearer\",\"expires_in\":{}{}}}",
+                        token_behavior.token_ttl_secs,
+                        refresh.unwrap_or_default()
+                    ),
+                )
+            }
         }
-    } else if target == "/v1/fail-first-token"
-        && authorization.as_deref() == Some("Bearer access-1")
+    } else if target == "/v1/fail-all"
+        || (target == "/v1/fail-first-token" && authorization.as_deref() == Some("Bearer access-1"))
     {
         (401, "{\"error\":\"expired\"}".to_owned())
     } else {
@@ -185,30 +236,72 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .unwrap_or("missing");
         (200, format!("{{\"token\":\"{token}\",\"ok\":true}}"))
     };
-    let reason = if status == 200 { "OK" } else { "ERROR" };
-    let extra = if target.starts_with("/v1/") {
-        "set-cookie: oauth_session=secret\r\nwww-authenticate: Bearer realm=\"provider\"\r\n"
-    } else {
-        ""
+    if target == "/oauth/token" && token_behavior.token_delay_ms != 0 {
+        tokio::time::sleep(Duration::from_millis(token_behavior.token_delay_ms)).await;
+    }
+    if target == "/v1/fail-first-token" {
+        // Concurrent idempotent callers must all have time to earn their
+        // first 401 with the same token generation.
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+    if target == "/oauth/token" && token_behavior.token_mode == TokenMode::Stall {
+        // A token endpoint that never answers. The exchange deadline, not
+        // this fixture, ends the test.
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        return Ok(());
+    }
+    let reason = match status {
+        200 => "OK",
+        302 => "Found",
+        _ => "ERROR",
     };
-    io.write_all(
-        format!(
-            "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n{response}",
-            response.len()
+    let mut extra = if target.starts_with("/v1/") {
+        "set-cookie: oauth_session=secret\r\nwww-authenticate: Bearer realm=\"provider\"\r\n"
+            .to_owned()
+    } else {
+        String::new()
+    };
+    if status == 302 {
+        extra.push_str("location: https://upstream.test/steal\r\n");
+    }
+    if target == "/oauth/token" && token_behavior.token_mode == TokenMode::Oversized {
+        io.write_all(
+            format!(
+                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n",
+                response.len()
+            )
+            .as_bytes(),
         )
-        .as_bytes(),
-    )
-    .await?;
+        .await?;
+        for piece in response.as_bytes().chunks(8 * 1024) {
+            io.write_all(piece).await?;
+            io.flush().await?;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    } else {
+        io.write_all(
+            format!(
+                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n{response}",
+                response.len()
+            )
+            .as_bytes(),
+        )
+        .await?;
+    }
     io.flush().await?;
     let _ = io.shutdown().await;
     Ok(())
 }
 
-fn oauth_item(auth_method: &str) -> Item {
+pub(crate) fn oauth_item(auth_method: &str) -> Item {
+    oauth_item_kind(auth_method, OAuthGrantType::RefreshToken)
+}
+
+fn oauth_item_kind(auth_method: &str, grant_type: OAuthGrantType) -> Item {
     let mut item = Item::from_template(ItemKind::OAuth, "Provider OAuth").expect("template");
     for (name, value) in [
         ("provider", "provider"),
-        ("grant_type", "refresh_token"),
+        ("grant_type", grant_type.as_str()),
         ("token_url", ""),
         ("authorize_url", "https://upstream.test/oauth/authorize"),
         ("client_id", "client"),
@@ -217,7 +310,9 @@ fn oauth_item(auth_method: &str) -> Item {
         ("oauth_epoch", EPOCH),
         ("token_auth_method", auth_method),
     ] {
-        if name != "token_url" {
+        let client_credentials_only = matches!(name, "refresh_token" | "oauth_epoch")
+            && grant_type == OAuthGrantType::ClientCredentials;
+        if name != "token_url" && !client_credentials_only {
             item.field_mut(name)
                 .expect("field")
                 .set_value(value)
@@ -251,13 +346,17 @@ struct World {
     server: ServerProcess,
     #[allow(dead_code)]
     dir: tempfile::TempDir,
+    ana: Unlocked,
     home: Home,
     item: klav_client::ItemLocation,
     provider: Provider,
     proxy: Running,
     state: Arc<ProxyState>,
+    proxy_id: klav_core::ids::AgentId,
+    request: ItemGrantRequest,
 }
 
+#[derive(Clone)]
 struct Running {
     base: String,
     caller: reqwest::Client,
@@ -290,7 +389,7 @@ async fn start_proxy(home: &Home) -> (Running, Arc<ProxyState>) {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let state = Arc::new(ProxyState::new(session, client, addr.port()));
+    let state = ProxyState::new(session, client, addr.port()).into_arc();
     let served = Arc::clone(&state);
     tokio::spawn(async move {
         let listener = crate::listener::Limited::new(listener, crate::proxy::MAX_CONNECTIONS);
@@ -309,6 +408,10 @@ async fn start_proxy(home: &Home) -> (Running, Arc<ProxyState>) {
 }
 
 async fn world(rotating: bool, item_auth_method: &str) -> World {
+    world_with(rotating, item_auth_method, OAuthGrantType::RefreshToken).await
+}
+
+async fn world_with(rotating: bool, item_auth_method: &str, grant_type: OAuthGrantType) -> World {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Provider::start(rotating).await;
@@ -329,7 +432,7 @@ async fn world(rotating: bool, item_auth_method: &str) -> World {
     let vault = ana.find_vault("Personal").expect("vault");
     let project = ana.find_project(vault, "General").expect("project");
     let token_url = format!("https://upstream.test:{}/oauth/token", provider.port);
-    let mut item = oauth_item(item_auth_method);
+    let mut item = oauth_item_kind(item_auth_method, grant_type);
     item.field_mut("token_url")
         .expect("token_url")
         .set_value(&token_url)
@@ -351,7 +454,12 @@ async fn world(rotating: bool, item_auth_method: &str) -> World {
     let proxy_id = report.agent_id.parse().expect("agent id");
     let mut rules = vec![
         rule(loc.item, &["GET"], &["/v1"]),
+        // The direct refresh authorization uses POST here. GET is granted
+        // too deliberately: the isolation E2E is vacuous if klav-server
+        // would refuse the API-shaped call anyway; it must be klav-proxy's
+        // own token-endpoint check that stops it.
         rule(loc.item, &["POST"], &["/oauth/token"]),
+        rule(loc.item, &["GET"], &["/oauth/token"]),
     ];
     rules.extend(
         [Permission::Reveal, Permission::Inject, Permission::Fill]
@@ -361,57 +469,57 @@ async fn world(rotating: bool, item_auth_method: &str) -> World {
                 ..Rule::new(p, Effect::Deny)
             }),
     );
-    ana.grant_items(
-        proxy_id,
-        ItemGrantRequest {
-            items: vec![loc],
-            profiles: vec![ProxyProfile {
-                name: "oauth".into(),
-                item_id: Some(loc.item),
-                field: None,
-                header: "authorization".into(),
-                prefix: "Bearer ".into(),
-                upstream: format!("https://upstream.test:{}", provider.port),
-                rate_per_minute: None,
-                mcp: None,
-                tunnel: None,
-                pg: None,
-                caller_only: false,
-                oauth: Some(OAuthProfile {
-                    grant_type: OAuthGrantType::RefreshToken,
-                    token_url,
-                    token_bridge: None,
-                    token_auth_method: OAuthTokenAuthMethod::ClientSecretBasic,
-                    rotating_refresh: rotating,
-                    extra_params: Default::default(),
-                    min_ttl_secs: 60,
-                    max_ttl_secs: 3600,
-                }),
-                auth_none: false,
-                bridge: None,
-                request_timeout_secs: None,
-            }],
-            policy: Policy {
-                rules,
-                expires_at: None,
-            },
-            issuers: Vec::new(),
-            local_clients: Vec::new(),
-            bridges: Vec::new(),
+    let signed = ItemGrantRequest {
+        items: vec![loc],
+        profiles: vec![ProxyProfile {
+            name: "oauth".into(),
+            item_id: Some(loc.item),
+            field: None,
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            upstream: format!("https://upstream.test:{}", provider.port),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: None,
+            caller_only: false,
+            oauth: Some(OAuthProfile {
+                grant_type,
+                token_url,
+                token_bridge: None,
+                token_auth_method: OAuthTokenAuthMethod::ClientSecretBasic,
+                rotating_refresh: rotating && grant_type == OAuthGrantType::RefreshToken,
+                extra_params: Default::default(),
+                min_ttl_secs: 60,
+                max_ttl_secs: 3600,
+            }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
+        }],
+        policy: Policy {
+            rules,
+            expires_at: None,
         },
-        &report.pairing_code,
-    )
-    .await
-    .expect("grant");
+        issuers: Vec::new(),
+        local_clients: Vec::new(),
+        bridges: Vec::new(),
+    };
+    ana.grant_items(proxy_id, signed.clone(), &report.pairing_code)
+        .await
+        .expect("grant");
     let (proxy, state) = start_proxy(&home).await;
     World {
         server,
         dir,
+        ana,
         home,
         item: loc,
         provider,
         proxy,
         state,
+        proxy_id,
+        request: signed,
     }
 }
 
@@ -424,6 +532,85 @@ async fn error(res: reqwest::Response) -> (StatusCode, String) {
         .unwrap_or_default()
         .to_owned();
     (status, code)
+}
+
+fn oauth_row(world: &World) -> Option<(u64, String)> {
+    oauth_row_in(&world.server, world.item.item)
+}
+
+pub(crate) fn oauth_row_in(
+    server: &ServerProcess,
+    item: klav_core::ids::ItemId,
+) -> Option<(u64, String)> {
+    let db = server.dir.path().join("klav.db");
+    let sql = format!(
+        "SELECT seq, lease_state FROM item_oauth_state WHERE item_id = '{}'",
+        item
+    );
+    let out = std::process::Command::new("sqlite3")
+        .arg(&db)
+        .arg(sql)
+        .output()
+        .expect("sqlite3");
+    assert!(
+        out.status.success(),
+        "sqlite3: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let line = text.lines().next()?;
+    let (seq, state) = line.split_once('|')?;
+    Some((seq.parse().expect("seq"), state.to_owned()))
+}
+
+fn oauth_reauth_marked(world: &World) -> bool {
+    let db = world.server.dir.path().join("klav.db");
+    let sql = format!(
+        "SELECT reauth_required_at IS NOT NULL FROM item_oauth_state WHERE item_id = '{}'",
+        world.item.item
+    );
+    let out = std::process::Command::new("sqlite3")
+        .arg(db)
+        .arg(sql)
+        .output()
+        .expect("sqlite3");
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).expect("utf-8").trim() == "1"
+}
+
+async fn wait_for(mut ready: impl FnMut() -> bool, what: &str) {
+    for _ in 0..120 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+impl World {
+    /// The person signs the same grant again, changed by `change`, and the
+    /// proxy reloads it. This is the grant-change path that must never drop
+    /// a sealed OAuth commit still waiting in RAM.
+    async fn regrant(&mut self, change: impl FnOnce(&mut ItemGrantRequest)) {
+        let proxy = self
+            .ana
+            .agent(&self.proxy_id.to_string())
+            .await
+            .expect("the proxy");
+        let mut request = self.request.clone();
+        request.issuers = proxy.grant.map(|g| g.issuers).unwrap_or_default();
+        change(&mut request);
+        let report = self
+            .ana
+            .grant_items(self.proxy_id, request.clone(), &proxy.pairing_code)
+            .await
+            .expect("the grant again");
+        assert!(report.complete());
+        request.issuers.clear();
+        self.request = request;
+        self.state.refresh().await.expect("refresh");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -534,6 +721,15 @@ async fn invalid_grant_latches_reauth_and_stops_exchanges() {
             "klav_oauth_reauth_required"
         )
     );
+    assert_eq!(
+        oauth_row(&world).map(|(_, state)| state),
+        Some("idle".to_owned()),
+        "invalid_grant is a definite provider answer: the lease was released"
+    );
+    assert!(
+        oauth_reauth_marked(&world),
+        "the proxy told the server, so the person gets the reauth event"
+    );
     let count = world.provider.token_requests().len();
     assert_eq!(count, 2);
     let (status, code) = error(world.proxy.get("/oauth/v1/data").await).await;
@@ -554,6 +750,17 @@ async fn invalid_grant_latches_reauth_and_stops_exchanges() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upstream_401_forces_one_refresh_and_replays_an_idempotent_call() {
     let world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 1);
+    // The 60 s floor is measured from this initial refresh. Age that
+    // success, so this test exercises the forced path rather than the floor.
+    world
+        .state
+        .oauth_cache
+        .age_refresh_for_test(world.item.item, 61_000);
     let res = world.proxy.get("/oauth/v1/fail-first-token").await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(world.provider.token_requests().len(), 2);
@@ -590,4 +797,776 @@ async fn token_endpoint_is_isolated_and_config_mismatch_is_refused() {
         (StatusCode::FORBIDDEN, "klav_oauth_config_mismatch")
     );
     assert!(mismatched.provider.token_requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_3600_second_token_stays_cached_at_five_seconds_and_refreshes_at_eighty_percent() {
+    let world = world(false, "client_secret_basic").await;
+    world.provider.set_token_ttl(3600);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 1);
+
+    // Five elapsed seconds are 5_000 ms, not five percent of a lifetime
+    // measured in seconds. The old unit mismatch refreshed here.
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 5_000)
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            world.proxy.get("/oauth/v1/data").await.status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        world.provider.token_requests().len(),
+        1,
+        "five seconds into 3600 s is still the same token across calls"
+    );
+
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 2_875_000)
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        world.provider.token_requests().len(),
+        2,
+        "exactly 80% of the lifetime refreshes proactively"
+    );
+
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 3_541_000)
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        world.provider.token_requests().len(),
+        3,
+        "under sixty seconds left also refreshes proactively"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_rotating_provider_refreshes_without_the_lease_machine() {
+    let world = world(false, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    let calls = world.provider.token_requests();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert!(
+            call.body.contains("grant_type=refresh_token"),
+            "{}",
+            call.body
+        );
+        assert!(call.body.contains("refresh_token=rt-1"), "{}", call.body);
+        assert!(
+            !call.body.contains("scope="),
+            "empty scopes are omitted: {}",
+            call.body
+        );
+    }
+    assert!(
+        oauth_row(&world).is_none(),
+        "a non-rotating provider has no 0x17 lease state"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn client_credentials_mints_without_a_refresh_token_or_lease() {
+    let world = world_with(
+        false,
+        "client_secret_basic",
+        OAuthGrantType::ClientCredentials,
+    )
+    .await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    let calls = world.provider.token_requests();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert!(
+            call.body.contains("grant_type=client_credentials"),
+            "{}",
+            call.body
+        );
+        assert!(!call.body.contains("refresh_token"), "{}", call.body);
+        assert!(!call.body.contains("scope="), "{}", call.body);
+    }
+    assert!(oauth_row(&world).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_oversized_redirected_and_stalled_token_answers_are_refused() {
+    for mode in [
+        TokenMode::StringExpires,
+        TokenMode::Oversized,
+        TokenMode::Redirect,
+    ] {
+        let world = world(true, "client_secret_basic").await;
+        world.provider.set_token_mode(mode);
+        let (status, code) = error(world.proxy.get("/oauth/v1/data").await).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (StatusCode::BAD_GATEWAY, "klav_upstream_blocked"),
+            "{mode:?}"
+        );
+        assert!(!world.state.oauth_cache.has_cached_for_test(world.item.item));
+        assert_eq!(
+            oauth_row(&world),
+            Some((0, "idle".to_owned())),
+            "a definite token-endpoint answer releases its lease: {mode:?}"
+        );
+    }
+
+    let world = world(true, "client_secret_basic").await;
+    world.provider.set_token_mode(TokenMode::Stall);
+    world
+        .state
+        .set_oauth_exchange_deadline(Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    let (status, code) = error(world.proxy.get("/oauth/v1/data").await).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::BAD_GATEWAY, "klav_upstream_blocked")
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the exchange deadline did not fire: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        oauth_row(&world),
+        Some((0, "leased".to_owned())),
+        "a post-send stall is genuinely ambiguous, so the lease is not released"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upstream_401_inside_the_sixty_second_floor_is_returned_without_a_refresh() {
+    let world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 1);
+    let res = world.proxy.get("/oauth/v1/fail-first-token").await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        world.provider.token_requests().len(),
+        1,
+        "the floor is measured from the initial refresh"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_upstream_401s_coalesce_into_one_forced_exchange() {
+    let world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    world
+        .state
+        .oauth_cache
+        .age_refresh_for_test(world.item.item, 61_000);
+    let (a, b, c, d) = tokio::join!(
+        world.proxy.get("/oauth/v1/fail-first-token"),
+        world.proxy.get("/oauth/v1/fail-first-token"),
+        world.proxy.get("/oauth/v1/fail-first-token"),
+        world.proxy.get("/oauth/v1/fail-first-token"),
+    );
+    for res in [a, b, c, d] {
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        world.provider.token_requests().len(),
+        2,
+        "one forced exchange serves every concurrent 401"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forced_refresh_backoff_and_the_ten_per_hour_cap_are_enforced() {
+    let world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 1);
+
+    world
+        .state
+        .oauth_cache
+        .age_refresh_for_test(world.item.item, 61_000);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/fail-all").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(world.provider.token_requests().len(), 2);
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .forced_state_for_test(world.item.item)
+            .1,
+        120_000,
+        "the first forced refresh escalates the cooldown to two minutes"
+    );
+
+    // Sixty-one seconds is past the floor but not past the two-minute
+    // backoff: no exchange. Sixty more seconds crosses it.
+    world
+        .state
+        .oauth_cache
+        .age_refresh_for_test(world.item.item, 61_000);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/fail-all").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(world.provider.token_requests().len(), 2);
+    world
+        .state
+        .oauth_cache
+        .age_refresh_for_test(world.item.item, 60_000);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/fail-all").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(world.provider.token_requests().len(), 3);
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .forced_state_for_test(world.item.item)
+            .1,
+        300_000
+    );
+
+    // A healthy non-forced refresh cycle decays the escalation to its floor.
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .forced_state_for_test(world.item.item)
+            .1,
+        60_000
+    );
+
+    while world
+        .state
+        .oauth_cache
+        .forced_state_for_test(world.item.item)
+        .2
+        < 10
+    {
+        world
+            .state
+            .oauth_cache
+            .age_refresh_for_test(world.item.item, 301_000);
+        assert_eq!(
+            world.proxy.get("/oauth/v1/fail-all").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let at_cap = world.provider.token_requests().len();
+    assert_eq!(
+        at_cap, 12,
+        "the initial and proactive refreshes plus ten forced refreshes"
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/fail-all").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        world.provider.token_requests().len(),
+        at_cap,
+        "the eleventh forced refresh inside the hour is refused locally"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_and_trash_zeroize_the_items_ram_cache() {
+    let paused = world(true, "client_secret_basic").await;
+    assert_eq!(
+        paused.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        paused
+            .state
+            .oauth_cache
+            .has_cached_for_test(paused.item.item)
+    );
+    let mut ana = paused.ana;
+    ana.pause_agents(None, 0).await.expect("pause");
+    let (status, code) = error(paused.proxy.get("/oauth/v1/data").await).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::LOCKED, "klav_agents_paused")
+    );
+    assert!(
+        !paused
+            .state
+            .oauth_cache
+            .has_cached_for_test(paused.item.item)
+    );
+
+    let trashed = world(true, "client_secret_basic").await;
+    trashed
+        .state
+        .oauth_cache
+        .set_retry_backoff_ms_for_test(&[60_000]);
+    assert_eq!(
+        trashed.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        trashed
+            .state
+            .oauth_cache
+            .has_cached_for_test(trashed.item.item)
+    );
+    assert!(
+        trashed
+            .state
+            .oauth_cache
+            .age_cached_for_test(trashed.item.item, 301_000)
+    );
+    trashed.provider.delay_token_answers(1_000);
+    let running = trashed.proxy.clone();
+    let request = tokio::spawn(async move { running.get("/oauth/v1/data").await });
+    wait_for(
+        || trashed.provider.token_requests().len() == 2,
+        "the rotating token exchange",
+    )
+    .await;
+    let frozen = trashed.server.freeze();
+    assert_eq!(
+        request.await.expect("the proxy task finishes").status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        trashed
+            .state
+            .oauth_cache
+            .pending_count_for_test(trashed.item.item),
+        1,
+        "the trash test starts with a live sealed sync_pending commit"
+    );
+    drop(frozen);
+
+    let mut ana = trashed.ana;
+    ana.trash_item(trashed.item).await.expect("trash");
+    let (status, code) = error(trashed.proxy.get("/oauth/v1/data").await).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::FORBIDDEN, "klav_not_allowed")
+    );
+    assert!(
+        !trashed
+            .state
+            .oauth_cache
+            .has_cached_for_test(trashed.item.item)
+    );
+    assert_eq!(
+        trashed
+            .state
+            .oauth_cache
+            .pending_count_for_test(trashed.item.item),
+        0,
+        "trashing the item also drops the sealed commit it can never use"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transient_proactive_refresh_failure_serves_the_still_valid_cached_token() {
+    let world = world(true, "client_secret_basic").await;
+    world
+        .state
+        .oauth_cache
+        .set_retry_backoff_ms_for_test(&[200, 200, 200]);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    // 241 seconds into a 300 second token: proactive refresh is due, but the
+    // current access token remains valid for almost another minute.
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    world.provider.delay_token_answers(1_000);
+    let running = world.proxy.clone();
+    let request = tokio::spawn(async move { running.get("/oauth/v1/data").await });
+    wait_for(
+        || world.provider.token_requests().len() == 2,
+        "the proactive token exchange",
+    )
+    .await;
+    let frozen = world.server.freeze();
+    let res = request.await.expect("the proxy task finishes");
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.text().await.expect("body");
+    assert!(
+        !body.contains("access-1"),
+        "even the fallback token is redacted from the echoed answer: {body}"
+    );
+    let api = world
+        .provider
+        .seen()
+        .into_iter()
+        .filter(|r| r.target == "/v1/data")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        api.last().and_then(|r| r.authorization.as_deref()),
+        Some("Bearer access-1"),
+        "the unexpired cached token answers while recovery is indeterminate"
+    );
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .pending_count_for_test(world.item.item),
+        1
+    );
+    drop(frozen);
+    wait_for(
+        || oauth_row(&world).is_some_and(|(seq, state)| seq == 2 && state == "idle"),
+        "the background commit",
+    )
+    .await;
+    assert_eq!(world.provider.token_requests().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_commit_recovers_in_the_background_without_a_second_exchange() {
+    let world = world(true, "client_secret_basic").await;
+    world
+        .state
+        .oauth_cache
+        .set_retry_backoff_ms_for_test(&[200, 200, 200]);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 301_000)
+    );
+    world.provider.delay_token_answers(1_000);
+    let running = world.proxy.clone();
+    let request = tokio::spawn(async move { running.get("/oauth/v1/data").await });
+    wait_for(
+        || world.provider.token_requests().len() == 2,
+        "the second token exchange",
+    )
+    .await;
+    let frozen = world.server.freeze();
+    let res = request.await.expect("the proxy task finishes");
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .pending_count_for_test(world.item.item),
+        1,
+        "the timed-out commit is sealed in sync_pending"
+    );
+    drop(frozen);
+    wait_for(
+        || oauth_row(&world).is_some_and(|(seq, state)| seq == 2 && state == "idle"),
+        "the background commit",
+    )
+    .await;
+    assert_eq!(
+        world.provider.token_requests().len(),
+        2,
+        "recovery committed the sealed RT; it never minted another token"
+    );
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .pending_count_for_test(world.item.item),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_disconnect_mid_exchange_still_preserves_the_rotated_refresh_token() {
+    let world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    world.provider.delay_token_answers(1_000);
+    let running = world.proxy.clone();
+    let request = tokio::spawn(async move { running.get("/oauth/v1/data").await });
+    wait_for(
+        || world.provider.token_requests().len() == 2,
+        "the second token exchange",
+    )
+    .await;
+    request.abort();
+    wait_for(
+        || oauth_row(&world).is_some_and(|(seq, state)| seq == 2 && state == "idle"),
+        "the detached exchange's commit",
+    )
+    .await;
+    assert_eq!(world.provider.token_requests().len(), 2);
+
+    // The detached task also installed its fresh access token in RAM: the
+    // next caller uses it directly instead of paying for another exchange.
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 2);
+    let api = world
+        .provider
+        .seen()
+        .into_iter()
+        .filter(|r| r.target == "/v1/data")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        api.last().and_then(|r| r.authorization.as_deref()),
+        Some("Bearer access-2")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_change_preserves_sync_pending_until_the_background_commit() {
+    let mut world = world(true, "client_secret_basic").await;
+    world
+        .state
+        .oauth_cache
+        .set_retry_backoff_ms_for_test(&[3_000, 3_000, 3_000]);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 301_000)
+    );
+    world.provider.delay_token_answers(1_000);
+    let running = world.proxy.clone();
+    let request = tokio::spawn(async move { running.get("/oauth/v1/data").await });
+    wait_for(
+        || world.provider.token_requests().len() == 2,
+        "the second token exchange",
+    )
+    .await;
+    let frozen = world.server.freeze();
+    let res = request.await.expect("the proxy task finishes");
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .pending_count_for_test(world.item.item),
+        1
+    );
+    drop(frozen);
+
+    world
+        .regrant(|request| request.profiles[0].rate_per_minute = Some(999))
+        .await;
+    assert_eq!(
+        world
+            .state
+            .oauth_cache
+            .pending_count_for_test(world.item.item),
+        1,
+        "a grant reload zeroes RAM access tokens but never the sealed commit"
+    );
+    wait_for(
+        || oauth_row(&world).is_some_and(|(seq, state)| seq == 2 && state == "idle"),
+        "the preserved background commit",
+    )
+    .await;
+    assert_eq!(world.provider.token_requests().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rolled_back_token_state_is_refused_before_any_exchange() {
+    let mut world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
+    world.server.snapshot("seq1");
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 2);
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(2));
+
+    world.server.restore("seq1");
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 241_000)
+    );
+    let (status, code) = error(world.proxy.get("/oauth/v1/data").await).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::FORBIDDEN, "klav_not_allowed")
+    );
+    assert_eq!(
+        world.provider.token_requests().len(),
+        2,
+        "the rolled-back 0x17 never reaches the provider"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renaming_the_item_preserves_the_committed_rotating_refresh_token() {
+    let mut world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(world.provider.token_requests().len(), 1);
+    let mut item = world.ana.open_item(world.item).expect("open item");
+    item.set_title("Provider OAuth renamed").expect("rename");
+    world
+        .ana
+        .update_item(world.item, &item)
+        .await
+        .expect("rename syncs");
+
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    let calls = world.provider.token_requests();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1].body.contains("refresh_token=rt-2"),
+        "{}",
+        calls[1].body
+    );
+    assert!(
+        !calls[1].body.contains("refresh_token=rt-1"),
+        "{}",
+        calls[1].body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_the_item_resets_the_oauth_epoch_and_sequence() {
+    let mut world = world(true, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
+    let mut item = world.ana.open_item(world.item).expect("open item");
+    item.field_mut("oauth_epoch")
+        .expect("epoch")
+        .set_value("fedcba9876543210fedcba9876543210")
+        .expect("set epoch");
+    item.field_mut("refresh_token")
+        .expect("refresh token")
+        .set_value("rt-reset")
+        .expect("set refresh token");
+    world
+        .ana
+        .reconnect_oauth_item(world.item, &item)
+        .await
+        .expect("reconnect");
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(0));
+
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    let calls = world.provider.token_requests();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1].body.contains("refresh_token=rt-reset"),
+        "{}",
+        calls[1].body
+    );
+    assert!(
+        !calls[1].body.contains("refresh_token=rt-2"),
+        "{}",
+        calls[1].body
+    );
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
 }
