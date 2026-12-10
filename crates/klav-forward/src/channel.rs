@@ -46,6 +46,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use klav_core::crypto::channel::{Side, TlsSigner};
 use klav_core::crypto::sandbox::{PIN_LEN, ed25519_from_spki, spki_matches_pin};
@@ -60,6 +61,8 @@ use rustls::{
     CertificateError, ClientConfig, CommonState, DigitallySignedStruct, DistinguishedName, Error,
     NamedGroup, PeerIncompatible, ServerConfig, SignatureAlgorithm, SignatureScheme,
 };
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 
 /// The only signature scheme of the channel.
 const SCHEME: SignatureScheme = SignatureScheme::ED25519;
@@ -233,6 +236,237 @@ impl rustls::server::ResolvesServerCert for KeysByName {
 /// the hybrid group ([`ChannelKxPolicy::PreferHybrid`]).
 pub fn client_config(signer: TlsSigner, pin: [u8; PIN_LEN]) -> Result<ClientConfig, Error> {
     client_config_with_policy(signer, pin, ChannelKxPolicy::PreferHybrid)
+}
+
+/// Why dialing the pinned channel failed, told apart before anything of a
+/// request was sent. The variants carry no address and no TLS or OS error
+/// text: they are safe to log and to map into user-facing errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChannelDialErrorKind {
+    /// The proxy's host name did not resolve (including no DNS answer in
+    /// time). No TCP connection was tried.
+    DnsResolution,
+    /// TCP connect did not finish before the dial deadline.
+    TcpConnectTimeout,
+    /// TCP connect was refused or failed with another I/O error.
+    TcpConnect,
+    /// TCP connected, but the TLS handshake did not finish before the
+    /// deadline. The peer's key was neither verified nor rejected.
+    TlsHandshakeTimeout,
+    /// TLS verification rejected the peer's key: it was not the pinned key.
+    TlsPinMismatch,
+    /// The TLS handshake failed for another reason (an alert, a peer that
+    /// is not the channel's TLS, a cut handshake).
+    TlsHandshake,
+}
+
+impl ChannelDialErrorKind {
+    /// Its stable, lower-case diagnostic name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DnsResolution => "dns_resolution",
+            Self::TcpConnectTimeout => "tcp_connect_timeout",
+            Self::TcpConnect => "tcp_connect_error",
+            Self::TlsHandshakeTimeout => "tls_handshake_timeout",
+            Self::TlsPinMismatch => "tls_pin_mismatch",
+            Self::TlsHandshake => "tls_handshake_error",
+        }
+    }
+
+    /// The `klav_*` code a forwarder or issuer reports for it.
+    pub fn refusal_code(self) -> &'static str {
+        match self {
+            Self::DnsResolution => "klav_channel_dns_failed",
+            Self::TcpConnectTimeout => "klav_channel_tcp_timeout",
+            Self::TcpConnect => "klav_channel_tcp_failed",
+            Self::TlsHandshakeTimeout => "klav_channel_tls_timeout",
+            Self::TlsPinMismatch => "klav_channel_pin_mismatch",
+            Self::TlsHandshake => "klav_channel_tls_failed",
+        }
+    }
+}
+
+/// A dial failure, with how long the attempt took. No source error is kept:
+/// its text may name the address, and the kind is what a person acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelDialError {
+    kind: ChannelDialErrorKind,
+    elapsed: Duration,
+    io_kind: Option<std::io::ErrorKind>,
+}
+
+impl ChannelDialError {
+    fn new(kind: ChannelDialErrorKind, started: tokio::time::Instant) -> Self {
+        Self {
+            kind,
+            elapsed: started.elapsed(),
+            io_kind: None,
+        }
+    }
+
+    fn io(kind: ChannelDialErrorKind, started: tokio::time::Instant, e: &std::io::Error) -> Self {
+        Self {
+            kind,
+            elapsed: started.elapsed(),
+            io_kind: Some(e.kind()),
+        }
+    }
+
+    /// Which stage failed.
+    pub fn kind(&self) -> ChannelDialErrorKind {
+        self.kind
+    }
+
+    /// How long the dial took, in milliseconds.
+    pub fn elapsed_ms(&self) -> u128 {
+        self.elapsed.as_millis()
+    }
+
+    /// One concise log line: the failure kind, the OS error kind when there
+    /// is one, and the elapsed milliseconds. Never the address, a header, a
+    /// token or a byte of a request or answer.
+    pub fn log_line(&self) -> String {
+        let io = self
+            .io_kind
+            .map(|kind| format!(" io={}", io_kind_name(kind)))
+            .unwrap_or_default();
+        format!(
+            "channel dial failed: kind={}{io} elapsed_ms={}",
+            self.kind.as_str(),
+            self.elapsed_ms()
+        )
+    }
+}
+
+impl std::fmt::Display for ChannelDialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} after {} ms", self.kind.as_str(), self.elapsed_ms())
+    }
+}
+
+impl std::error::Error for ChannelDialError {}
+
+/// `ErrorKind` as lower-case snake text, for diagnostics only.
+pub(crate) fn io_kind_name(kind: std::io::ErrorKind) -> String {
+    let debug = format!("{kind:?}");
+    let mut out = String::with_capacity(debug.len() + 4);
+    for (i, c) in debug.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i != 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Connects every resolved address in order. The outer deadline is the
+/// caller's: these are not one timeout per address.
+async fn connect_all(addrs: Vec<std::net::SocketAddr>) -> std::io::Result<TcpStream> {
+    let mut last = None;
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no resolved address")
+    }))
+}
+
+/// The TCP connect stage under the dial deadline, split out so its timeout
+/// classification is tested with a connect future that never completes
+/// (no test depends on how one network routes a dead address).
+pub(crate) async fn tcp_connect_stage<F>(
+    deadline: tokio::time::Instant,
+    started: tokio::time::Instant,
+    connect: F,
+) -> Result<TcpStream, ChannelDialError>
+where
+    F: std::future::Future<Output = std::io::Result<TcpStream>>,
+{
+    tokio::time::timeout_at(deadline, connect)
+        .await
+        .map_err(|_| ChannelDialError::new(ChannelDialErrorKind::TcpConnectTimeout, started))?
+        .map_err(|e| ChannelDialError::io(ChannelDialErrorKind::TcpConnect, started, &e))
+}
+
+/// Whether `e` is the custom verifier's rejection of the peer key (and
+/// nothing looser): rustls reaches the async TLS boundary inside an
+/// `io::Error`, possibly under another `io::Error` wrapper.
+fn rejected_pinned_key(e: &std::io::Error) -> bool {
+    let mut source = e
+        .get_ref()
+        .map(|inner| inner as &(dyn std::error::Error + 'static));
+    while let Some(err) = source {
+        if let Some(rustls) = err.downcast_ref::<Error>() {
+            return matches!(
+                rustls,
+                Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure)
+            );
+        }
+        source = err.source();
+    }
+    false
+}
+
+/// Says once per process that the kernel refused TCP keepalive on the
+/// channel's connections (a restricted sandbox): they go on without it.
+fn keepalive_refused(e: &std::io::Error) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::forward::tracing_line(&format!(
+            "warning: TCP keepalive is not available here ({}); the channel connects without it",
+            e.kind()
+        ));
+    }
+}
+
+/// Dials one pinned channel connection: DNS, TCP and the TLS handshake
+/// share `within` as one deadline, and the stage that failed is told apart.
+/// A timeout during the TLS half is never reported as a pin mismatch.
+pub async fn dial_channel(
+    address: &str,
+    name: ServerName<'static>,
+    config: Arc<ClientConfig>,
+    within: Duration,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, ChannelDialError> {
+    let started = tokio::time::Instant::now();
+    let deadline = started + within;
+    let resolved = tokio::time::timeout_at(deadline, tokio::net::lookup_host(address))
+        .await
+        .map_err(|_| ChannelDialError::new(ChannelDialErrorKind::DnsResolution, started))?
+        .map_err(|e| ChannelDialError::io(ChannelDialErrorKind::DnsResolution, started, &e))?;
+    let addrs: Vec<_> = resolved.collect();
+    if addrs.is_empty() {
+        return Err(ChannelDialError::new(
+            ChannelDialErrorKind::DnsResolution,
+            started,
+        ));
+    }
+    let tcp = tcp_connect_stage(deadline, started, connect_all(addrs)).await?;
+    tcp.set_nodelay(true)
+        .map_err(|e| ChannelDialError::io(ChannelDialErrorKind::TcpConnect, started, &e))?;
+    // Best effort, as on `klav-nitro-parent`: a sandbox kernel that
+    // refuses the keepalive options still connects.
+    if let Err(e) = crate::keepalive::set(&tcp) {
+        keepalive_refused(&e);
+    }
+    tokio::time::timeout_at(deadline, TlsConnector::from(config).connect(name, tcp))
+        .await
+        .map_err(|_| ChannelDialError::new(ChannelDialErrorKind::TlsHandshakeTimeout, started))?
+        .map_err(|e| {
+            let kind = if rejected_pinned_key(&e) {
+                ChannelDialErrorKind::TlsPinMismatch
+            } else {
+                ChannelDialErrorKind::TlsHandshake
+            };
+            ChannelDialError::io(kind, started, &e)
+        })
 }
 
 /// [`client_config`] with the key-exchange policy `kx`. No forwarder

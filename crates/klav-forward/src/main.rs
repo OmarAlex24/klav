@@ -572,7 +572,15 @@ fn up(args: &UpArgs) -> u8 {
         None => {
             let _ = child.kill();
             let _ = child.wait();
-            print_refusal(&Refusal::unreachable(), args.json);
+            print_refusal(
+                &Refusal {
+                    status: 503,
+                    error: "klav_proxy_unreachable".into(),
+                    message: "klav-forward stopped before it could say whether the sandbox was claimed.".into(),
+                    next: Some("Run `klav-forward status`; if nothing runs, tell the person this exact message.".into()),
+                },
+                args.json,
+            );
             1
         }
     }
@@ -979,7 +987,14 @@ async fn serve(
     };
     let proxy = match Proxy::new(&package.url, package.proxy_pin, TlsSigner::channel_key()) {
         Ok(p) => Arc::new(p),
-        Err(_) => return unused(Refusal::unreachable()),
+        Err(_) => {
+            return unused(Refusal {
+                status: 503,
+                error: "klav_proxy_unreachable".into(),
+                message: "The proxy address in this sandbox package is not a valid tls://host:port channel address.".into(),
+                next: Some("Tell the person this exact message and ask for a new sandbox; do not retry in a loop.".into()),
+            });
+        }
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(claim_wait_secs);
     let sent = AtomicBool::new(false);
@@ -1114,8 +1129,16 @@ async fn serve(
     };
     // A signal stops it without releasing; only `down` releases. A sandbox
     // the proxy ended stops it too, and frees the port (papercut 13).
+    let relay_profiles = Arc::new(
+        state
+            .sandbox
+            .profiles
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
     let down = tokio::select! {
-        () = forward::serve_sharing(listener, Arc::clone(&proxy), forward::RelayLimits::default(), calls) => Stop::Signal,
+        () = forward::serve_sharing_profiles(listener, Arc::clone(&proxy), forward::RelayLimits::default(), calls, relay_profiles) => Stop::Signal,
         () = mode_b_serving => Stop::Signal,
         () = pg_serving => Stop::Signal,
         () = ended => Stop::Signal,
@@ -1471,6 +1494,12 @@ const STATUS_CODES: &[&str] = &[
     "klav_rate_limited",
     "klav_proxy_store",
     "klav_forward_busy",
+    "klav_channel_dns_failed",
+    "klav_channel_tcp_timeout",
+    "klav_channel_tcp_failed",
+    "klav_channel_tls_timeout",
+    "klav_channel_pin_mismatch",
+    "klav_channel_tls_failed",
 ];
 
 /// Why the forwarder on a port did not say its sandbox.

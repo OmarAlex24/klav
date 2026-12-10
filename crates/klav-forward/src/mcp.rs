@@ -77,6 +77,12 @@ const KLAV_CODES: &[&str] = &[
     "klav_rate_limited",
     "klav_proxy_store",
     "klav_forward_busy",
+    "klav_channel_dns_failed",
+    "klav_channel_tcp_timeout",
+    "klav_channel_tcp_failed",
+    "klav_channel_tls_timeout",
+    "klav_channel_pin_mismatch",
+    "klav_channel_tls_failed",
 ];
 
 /// What the server keeps: only where the state files are.

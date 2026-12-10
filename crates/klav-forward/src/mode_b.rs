@@ -552,10 +552,13 @@ async fn intercept(
 ) {
     let host = target.host.to_ascii_lowercase();
     let authority = format!("{host}:{}", target.port);
-    let Ok(mut remote) = proxy.connect().await else {
-        drop(turn);
-        forward::answer_and_close(local, &unreachable_answer()).await;
-        return;
+    let mut remote = match proxy.connect().await {
+        Ok(remote) => remote,
+        Err(e) => {
+            drop(turn);
+            forward::answer_and_close(local, &dial_answer(proxy, &e)).await;
+            return;
+        }
     };
     let sent = async {
         remote
@@ -650,6 +653,16 @@ async fn proxy_answer<R: tokio::io::AsyncRead + Unpin>(remote: &mut R) -> Option
         remote.read_exact(&mut raw[start..]).await.ok()?;
     }
     Some(ProxyAnswer { status, error, raw })
+}
+
+fn dial_answer(proxy: &Proxy, error: &crate::channel::ChannelDialError) -> Vec<u8> {
+    let r = proxy.dial_refusal(error);
+    http::error_answer(
+        r.status,
+        "Service Unavailable",
+        &r.error,
+        &serde_json::to_value(&r).expect("json"),
+    )
 }
 
 fn unreachable_answer() -> Vec<u8> {

@@ -95,7 +95,7 @@ Draft 0043 found that mode (b) can't work as ADR 0036 §5 and §7 sketched it. A
   1. reads one `CONNECT host:port` head, at most 8 KiB within 20 s, and answers anything else `405 klav_not_allowed`;
   2. looks the host up among the claim's `hosts`:
      - **not found:** it answers `200` and relays bytes untouched over a direct TCP connection from the sandbox;
-     - **found:** it opens a channel connection and sends the same `CONNECT`. A refusal is passed to the tool as is, and an unreachable proxy gets `503 klav_proxy_unreachable`;
+     - **found:** it opens a channel connection and sends the same `CONNECT`. A refusal is passed to the tool as is, and an unreachable proxy gets `503` with the channel dial stage's `klav_channel_*` code (originally `klav_proxy_unreachable`, now reserved for a lost `CONNECT` answer after connecting);
   3. on the proxy's `200`, terminates the tool's TLS: TLS 1.3 only, ALPN `http/1.1` only, the leaf above, and SNI equal to the `CONNECT` host (otherwise an `unrecognized_name` alert);
   4. relays the decrypted bytes without parsing them.
 - **Clients that honor this, and the fallback:** `reqwest` (native roots), `curl` and OpenSSL, Node `fetch` with `NODE_USE_ENV_PROXY=1` (from Node 22.21 or 24.0), undici's `EnvHttpProxyAgent`, Go `net/http` and Python `requests`. All of these come from draft 0043's reading and are unconfirmed per version until layer 6's matrix. A client that refuses an Ed25519 chain gets P-256 keys from `klav-core` (§11). A client that pins certificates, carries its own roots with no override, or needs HTTP/2 fails closed: it holds only a placeholder (risk 120).

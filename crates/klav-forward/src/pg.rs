@@ -257,9 +257,12 @@ fn busy() -> Refusal {
 
 /// One session: the upgrade, then the bytes both ways.
 async fn session(local: TcpStream, profile: &str, proxy: &Proxy) {
-    let Ok(mut remote) = proxy.connect().await else {
-        refuse(local, &Refusal::unreachable()).await;
-        return;
+    let mut remote = match proxy.connect().await {
+        Ok(remote) => remote,
+        Err(e) => {
+            refuse(local, &proxy.dial_refusal(&e)).await;
+            return;
+        }
     };
     let head = format!(
         "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nupgrade: {UPGRADE}\r\nconnection: upgrade\r\ncontent-length: 0\r\n\r\n"

@@ -201,7 +201,7 @@ The same steps keep two or three replicas in sync after a restart of one of them
 #### 4.4 Setting it up again after total loss
 What actually happens, step by step:
 1. The first enclave to start with no live peer generates a new seed. It knows no account (§3.2: it keeps no per-account state), and it can't register anyone on its own: enrolling needs the account's signature (§6.1).
-2. Every account's hosted proxy agent now has keys nobody holds. Its channel fails the pin, so sandboxes get `klav_proxy_unreachable`; `GET /v1/attest` for it answers `404 klav_hosted_not_enrolled`; the server still lists the old agent.
+2. Every account's hosted proxy agent now has keys nobody holds. Its channel fails the pin (originally `klav_proxy_unreachable`; since 2026-12-09, `klav_channel_pin_mismatch`, or `klav_channel_tls_failed` when the enclave no longer holds a key for the SNI); `GET /v1/attest` for it answers `404 klav_hosted_not_enrolled`; the server still lists the old agent.
 3. A device of the person, on its next check (§2.2, at most daily, or when the Sandboxes section opens), sees the `404` together with the manifest's `seed_epoch` (a counter the release authority bumps in a new manifest after a total loss, so a device can tell "lost its keys" from "a broken endpoint"). It shows: "Klav Cloud's proxy lost its keys. Set it up again to keep using your credentials from sandboxes."
 4. The person opens one sheet, which:
    - enrolls again (§6.1): the enclave registers a **new agent**, with a new `agent_id` and so a new `a<agent_id>.proxy.klav.dev`;
