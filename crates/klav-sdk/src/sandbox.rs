@@ -207,7 +207,7 @@ pub enum SandboxError {
     /// Dialing Klav Cloud's channel failed before any byte of the request
     /// left. The carried error says exactly which stage failed; a timeout
     /// is never a pin mismatch.
-    ChannelDial(klav_forward::channel::ChannelDialError),
+    ChannelDial(ChannelDialError),
     /// The channel answered as a channel without the issuer API (its
     /// fallback refused a key bound to no sandbox): an enclave image from
     /// before ADR 0051 §19, or a self-hosted proxy at an address shaped

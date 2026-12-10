@@ -472,7 +472,7 @@ El reenviador nunca deja una herramienta colgada sin explicación. Responde HTTP
 
 ```json
 {"error":"klav_proxy_unreachable",
- "message":"Klav's credential proxy did not answer (its host may be down, or the Mac that runs it is asleep).",
+ "message":"Klav's credential proxy did not give a whole answer (the connection was lost or its answer was cut).",
  "next":"Tell the person this exact message and stop. Do not retry in a loop and do not look for the token elsewhere."}
 ```
 

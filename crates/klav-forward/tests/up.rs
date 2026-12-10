@@ -174,6 +174,24 @@ async fn stand_in_at(
                     let _ = tls.shutdown().await;
                     return;
                 }
+                if line.starts_with("GET /northflank/idle-close ") {
+                    let _ = tls
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .await;
+                    let _ = tls.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    let _ = tls.shutdown().await;
+                    return;
+                }
+                if line.starts_with("POST /northflank/early-refuse ") {
+                    let _ = tls
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 4\r\n\r\ndeny")
+                        .await;
+                    let _ = tls.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    let _ = tls.shutdown().await;
+                    return;
+                }
                 if line.starts_with("GET /northflank/cut ") {
                     // A whole first piece, then the connection closes
                     // without chunked transfer-coding's terminal piece:
@@ -545,7 +563,22 @@ async fn a_clean_close_after_a_complete_answer_logs_no_relay_cut() {
     }
     drop(tcp);
 
-    // 2. Complete answer where the proxy closes immediately after sending it.
+    // 2. Keep-alive complete answer, then the proxy closes while idle.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(b"GET /northflank/idle-close HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut idle_closed = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut idle_closed).await;
+    assert!(
+        idle_closed.ends_with(b"ok"),
+        "{}",
+        String::from_utf8_lossy(&idle_closed)
+    );
+
+    // 3. Complete answer where the proxy sends Connection: close immediately.
     let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
@@ -560,7 +593,30 @@ async fn a_clean_close_after_a_complete_answer_logs_no_relay_cut() {
         String::from_utf8_lossy(&second)
     );
 
-    // 3. `klav-forward status --json` against the forwarder's own port, then clean `down`.
+    // 4. Early whole 403 refusal without Connection: close while upload body still arrives.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(
+        b"POST /northflank/early-refuse HTTP/1.1\r\nhost: x\r\ncontent-length: 65536\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut refused = Vec::new();
+    while !refused.ends_with(b"deny") {
+        let mut byte = [0u8; 1];
+        let n = tokio::io::AsyncReadExt::read(&mut tcp, &mut byte)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "early refusal ended early");
+        refused.push(byte[0]);
+        assert!(refused.len() < 1024, "early refusal did not end");
+    }
+    let _ = tcp.write_all(&vec![b'a'; 65536]).await;
+    let mut rest = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut rest).await;
+
+    // 5. `klav-forward status --json` against the forwarder's own port, then clean `down`.
     let status = forward(&dir.0, None, &["status", "--json"]);
     assert!(status.status.success(), "{}", text(&status));
     let (out, said, _) = down_json(&dir.0);

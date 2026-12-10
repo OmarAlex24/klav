@@ -741,11 +741,14 @@ async fn relay(
 /// for this sandbox (never caller-controlled text), whether the request is
 /// `HEAD`, and how far the response framing got. Headers, tokens and
 /// bodies are read only to count framing and are never logged.
+/// HTTP/1.1 pipelining (sending a second request before the first response
+/// completes) is not tracked.
 struct ExchangeWatch {
     profiles: Arc<BTreeSet<String>>,
     request_line: Vec<u8>,
     request_done: bool,
     head_request: bool,
+    rearmed: bool,
     profile: Option<String>,
     response: ResponseWatch,
 }
@@ -757,18 +760,27 @@ impl ExchangeWatch {
             request_line: Vec::new(),
             request_done: false,
             head_request: false,
+            rearmed: false,
             profile: None,
             response: ResponseWatch::default(),
         }
     }
 
     fn request(&mut self, bytes: &[u8]) {
-        if self.request_done {
+        if self.request_done || matches!(self.response.state, ResponseState::Unknown) {
             return;
         }
         let newline = bytes.iter().position(|b| *b == b'\n');
         let take = newline.map_or(bytes.len(), |n| n + 1);
         self.request_line.extend_from_slice(&bytes[..take]);
+        if self.rearmed && !looks_like_http1_request_line_prefix(&self.request_line) {
+            // Leftover body bytes from an early refusal on a kept-alive
+            // connection are not a second request; claim nothing further.
+            self.request_done = true;
+            self.request_line.clear();
+            self.response.state = ResponseState::Unknown;
+            return;
+        }
         if newline.is_none() && self.request_line.len() <= http::MAX_HEAD {
             return;
         }
@@ -780,13 +792,24 @@ impl ExchangeWatch {
         // retained, even when the line itself is malformed.
         self.request_line.clear();
         let Some(line) = line else {
+            if self.rearmed {
+                self.response.state = ResponseState::Unknown;
+            }
             return;
         };
         let mut parts = line.split_whitespace();
-        let (Some(method), Some(path), Some(_version)) = (parts.next(), parts.next(), parts.next())
+        let (Some(method), Some(path), Some(version), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
         else {
+            if self.rearmed {
+                self.response.state = ResponseState::Unknown;
+            }
             return;
         };
+        if self.rearmed && !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+            self.response.state = ResponseState::Unknown;
+            return;
+        }
         self.head_request = method.eq_ignore_ascii_case("head");
         let segment = path
             .strip_prefix('/')
@@ -808,12 +831,14 @@ impl ExchangeWatch {
         self.response.push(bytes, self.head_request);
     }
 
-    fn complete(&self) -> bool {
-        self.response.complete()
+    fn can_rearm(&self) -> bool {
+        self.response.complete() && !self.response.connection_close
     }
 
     fn reset(&mut self) {
-        *self = Self::new(Arc::clone(&self.profiles));
+        let mut next = Self::new(Arc::clone(&self.profiles));
+        next.rearmed = true;
+        *self = next;
     }
 
     /// Where a remote end cuts the response, or `None` when it is complete,
@@ -835,10 +860,49 @@ impl ExchangeWatch {
     }
 }
 
+/// Whether `bytes` can still be the start of an HTTP/1.x request line
+/// (`METHOD SP target SP HTTP/1.x\r?\n`). Used only after a keep-alive reset
+/// so leftover upload body bytes after an early refusal are never mistaken
+/// for a new request.
+fn looks_like_http1_request_line_prefix(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let mut parts = line.split(|&b| b == b' ');
+    let method = parts.next().unwrap_or_default();
+    if method.is_empty() || method.len() > 16 || !method.iter().all(u8::is_ascii_uppercase) {
+        return false;
+    }
+    let Some(target) = parts.next() else {
+        return true;
+    };
+    if target.is_empty() {
+        return parts.next().is_none();
+    }
+    if !matches!(target[0], b'/' | b'*' | b'h' | b'H')
+        || !target.iter().all(|&b| (0x21..=0x7e).contains(&b))
+    {
+        return false;
+    }
+    let Some(version) = parts.next() else {
+        return true;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    b"HTTP/1.1".starts_with(version) || b"HTTP/1.0".starts_with(version)
+}
+
 #[derive(Default)]
 struct ResponseWatch {
     head: Vec<u8>,
     state: ResponseState,
+    connection_close: bool,
 }
 
 impl ResponseWatch {
@@ -847,13 +911,21 @@ impl ResponseWatch {
             self.head.extend_from_slice(bytes);
             if let Some(end) = self.head.windows(4).position(|w| w == b"\r\n\r\n") {
                 let rest = self.head.split_off(end + 4);
-                self.state = ResponseState::of_head(&self.head, head_request);
+                let parsed = HeadParse::of_head(&self.head, head_request);
                 self.head.clear();
-                if matches!(self.state, ResponseState::Interim) {
-                    self.state = ResponseState::Start;
-                    self.push(&rest, head_request);
-                } else {
-                    self.push_body(&rest);
+                match parsed {
+                    HeadParse::Interim => {
+                        self.state = ResponseState::Start;
+                        self.push(&rest, head_request);
+                    }
+                    HeadParse::Final {
+                        state,
+                        connection_close,
+                    } => {
+                        self.state = state;
+                        self.connection_close = connection_close;
+                        self.push_body(&rest);
+                    }
                 }
                 return;
             } else {
@@ -876,7 +948,6 @@ impl ResponseWatch {
             }
             ResponseState::Chunked(chunked) => chunked.push(bytes),
             ResponseState::Start
-            | ResponseState::Interim
             | ResponseState::CloseDelimited
             | ResponseState::Complete
             | ResponseState::Unknown => {}
@@ -890,7 +961,7 @@ impl ResponseWatch {
 
     fn cut_at(&self, clean_eof: bool) -> Option<&'static str> {
         match &self.state {
-            ResponseState::Start | ResponseState::Interim => Some("response_head"),
+            ResponseState::Start => Some("response_head"),
             ResponseState::Fixed { .. } => Some("fixed_length_body"),
             ResponseState::Chunked(c) if c.stage == ChunkStage::Done => None,
             ResponseState::Chunked(c) => Some(c.stage()),
@@ -907,17 +978,27 @@ enum ResponseState {
     Fixed {
         remaining: usize,
     },
-    Interim,
     Chunked(ChunkedWatch),
     CloseDelimited,
     Complete,
     Unknown,
 }
 
-impl ResponseState {
+enum HeadParse {
+    Interim,
+    Final {
+        state: ResponseState,
+        connection_close: bool,
+    },
+}
+
+impl HeadParse {
     fn of_head(head: &[u8], head_request: bool) -> Self {
         let Ok(text) = std::str::from_utf8(head) else {
-            return Self::Unknown;
+            return Self::Final {
+                state: ResponseState::Unknown,
+                connection_close: false,
+            };
         };
         let mut lines = text.split("\r\n");
         let Some(status) = lines
@@ -925,22 +1006,26 @@ impl ResponseState {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|status| status.parse::<u16>().ok())
         else {
-            return Self::Unknown;
+            return Self::Final {
+                state: ResponseState::Unknown,
+                connection_close: false,
+            };
         };
         if (100..200).contains(&status) {
             return if status == 101 {
                 // Switching Protocols is final; what follows is no longer
                 // HTTP response framing this watcher can know.
-                Self::Unknown
+                Self::Final {
+                    state: ResponseState::Unknown,
+                    connection_close: true,
+                }
             } else {
                 Self::Interim
             };
         }
-        if head_request || status == 204 || status == 304 {
-            return Self::Complete;
-        }
         let mut chunked = false;
         let mut length = None;
+        let mut connection_close = false;
         for line in lines {
             let Some((name, value)) = line.split_once(':') else {
                 continue;
@@ -952,19 +1037,36 @@ impl ResponseState {
                     .any(|part| part.trim().eq_ignore_ascii_case("chunked"));
             } else if name.eq_ignore_ascii_case("content-length") {
                 length = value.parse::<usize>().ok();
+            } else if name.eq_ignore_ascii_case("connection")
+                && value
+                    .split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("close"))
+            {
+                connection_close = true;
             }
         }
-        if chunked {
-            return Self::Chunked(ChunkedWatch::default());
-        }
-        if let Some(remaining) = length {
-            return if remaining == 0 {
-                Self::Complete
-            } else {
-                Self::Fixed { remaining }
+        if head_request || status == 204 || status == 304 {
+            return Self::Final {
+                state: ResponseState::Complete,
+                connection_close,
             };
         }
-        Self::CloseDelimited
+        let state = if chunked {
+            ResponseState::Chunked(ChunkedWatch::default())
+        } else if let Some(remaining) = length {
+            if remaining == 0 {
+                ResponseState::Complete
+            } else {
+                ResponseState::Fixed { remaining }
+            }
+        } else {
+            connection_close = true;
+            ResponseState::CloseDelimited
+        };
+        Self::Final {
+            state,
+            connection_close,
+        }
     }
 }
 
@@ -1098,9 +1200,6 @@ fn log_response_cut(
     let Some(at) = watch.cut_at(clean_eof) else {
         return;
     };
-    if at == "complete" {
-        return;
-    }
     let kind = io
         .map(|kind| format!(" kind={}", crate::channel::io_kind_name(kind)))
         .unwrap_or_default();
@@ -1189,7 +1288,7 @@ async fn pump_profiles<L, R>(
                 Ok(n) => {
                     if let Some(w) = &mut watch {
                         w.response(&down[..n]);
-                        if w.complete() {
+                        if w.can_rearm() {
                             w.reset();
                         }
                     }
@@ -1326,10 +1425,10 @@ mod tests {
         assert!(w.request_line.is_empty());
         w.response(b"HTTP/1.1 100 Continue\r\n\r\n");
         assert_eq!(w.cut_at(true), Some("response_head"));
-        assert!(!w.complete());
+        assert!(!w.can_rearm());
         w.response(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\n");
         assert_eq!(w.cut_at(true), None);
-        assert!(w.complete());
+        assert!(w.can_rearm());
         w.reset();
         assert_eq!(w.cut_at(true), None);
         assert_eq!(w.cut_at(false), None);
@@ -1338,6 +1437,42 @@ mod tests {
         assert_eq!(w.cut_at(true), Some("response_head"));
         w.response(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\na");
         assert_eq!(w.cut_at(true), Some("fixed_length_body"));
+
+        // A 1-byte start of a second request still catches a cut before headers.
+        let mut partial = ExchangeWatch::new(Arc::new(BTreeSet::from(["northflank".to_owned()])));
+        partial.request(b"GET /northflank/a HTTP/1.1\r\n\r\n");
+        partial.response(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+        assert!(partial.can_rearm());
+        partial.reset();
+        partial.request(b"G");
+        assert_eq!(partial.cut_at(true), Some("response_head"));
+
+        // Early refusal during a streaming upload (both with Connection: close
+        // and without it): leftover request body bytes never trigger a false cut.
+        let mut closed = ExchangeWatch::new(Arc::new(BTreeSet::from(["northflank".to_owned()])));
+        closed.request(b"POST /northflank/upload HTTP/1.1\r\ncontent-length: 8192\r\n\r\n");
+        closed.response(
+            b"HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 4\r\n\r\ndeny",
+        );
+        assert!(!closed.can_rearm());
+        closed.request(&[b'a'; 4096]);
+        assert_eq!(closed.cut_at(true), None);
+        assert_eq!(closed.cut_at(false), None);
+
+        for body in [
+            vec![b'a'; 4096],
+            vec![b'A'; 4096],
+            b"{\"query\":\"{ viewer { id } }\"}".to_vec(),
+        ] {
+            let mut ka = ExchangeWatch::new(Arc::new(BTreeSet::from(["northflank".to_owned()])));
+            ka.request(b"POST /northflank/upload HTTP/1.1\r\ncontent-length: 8192\r\n\r\n");
+            ka.response(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 4\r\n\r\ndeny");
+            assert!(ka.can_rearm());
+            ka.reset();
+            ka.request(&body);
+            assert_eq!(ka.cut_at(true), None);
+            assert_eq!(ka.cut_at(false), None);
+        }
     }
 
     /// Papercut 13: only a revocation well before the sandbox's time stops
