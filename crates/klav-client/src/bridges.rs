@@ -787,6 +787,8 @@ pub fn auth_none_profile(
             tls: spec.tls.clone(),
         }),
         auth_none: true,
+        oauth: None,
+        caller_only: false,
         request_timeout_secs: spec.request_timeout_secs,
     };
     let (host, _) = profile.upstream_host().ok_or_else(|| {

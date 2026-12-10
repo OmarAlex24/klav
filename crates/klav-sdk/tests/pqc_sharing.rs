@@ -350,6 +350,8 @@ fn items_request(item: ItemLocation) -> ItemGrantRequest {
             mcp: None,
             tunnel: None,
             pg: None,
+            caller_only: false,
+            oauth: None,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,
@@ -398,6 +400,7 @@ async fn proxied(session: &Session, item: ItemId) -> Result<Item, ClientError> {
                 include_attachments: false,
                 sandbox: None,
                 local_client: None,
+                caller: None,
                 items: Vec::new(),
             }),
         )

@@ -59,6 +59,7 @@ fn payload(request: &ItemGrantRequest) -> GrantPayload {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: request.bridges.clone(),
+        callers: Vec::new(),
         bridge: None,
     };
     p.v = p.needed_version();
@@ -271,6 +272,8 @@ fn removing_a_bridge_takes_its_profiles_rules_and_issuers_names() {
                 sni: "api.lan".into(),
             },
         }),
+        oauth: None,
+        caller_only: false,
         auth_none: false,
         request_timeout_secs: None,
     };

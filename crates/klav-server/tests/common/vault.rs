@@ -79,7 +79,7 @@ pub fn seal(
     let ctx = vault.item_ctx(project.id, item.id());
     Upload {
         wrapped_key: wrap_item_key(&project.key, &ctx, key),
-        sealed: seal_item(key, &ctx, version, item),
+        sealed: seal_item(key, &ctx, version, item).expect("seal"),
     }
 }
 
@@ -276,6 +276,8 @@ impl TestServer {
             expires_at: item.expires_at_ms(),
             attachment_keys: None,
             vault_key_generation: None,
+            reset_oauth_state: false,
+            oauth_state: None,
         }
     }
 }

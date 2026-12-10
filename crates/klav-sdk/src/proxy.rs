@@ -233,6 +233,7 @@ impl Session {
             include_attachments: false,
             sandbox: call.sandbox,
             local_client: None,
+            caller: None,
             items: Vec::new(),
         };
         let bytes =
@@ -326,12 +327,14 @@ impl Session {
                 pg_sql: call.pg.and_then(|pg| pg.sql.map(str::to_owned)),
                 bridge_id: None,
                 bridge_target: None,
+                oauth_refresh: false,
             },
             approval_id: None,
             task_id: None,
             include_attachments: false,
             sandbox: call.sandbox,
             local_client: call.local_client.map(str::to_owned),
+            caller: None,
             items: Vec::new(),
         };
         let bytes =
@@ -609,7 +612,11 @@ fn mcp_fits(
     }
     match &request.caller {
         Some(caller) => {
-            caller.sandbox_id == call.sandbox && caller.local_client.as_deref() == call.local_client
+            // Layer 1 does not carry an orchestrator caller in ProxyCall:
+            // such an approval can never fit, rather than being widened.
+            caller.caller.is_none()
+                && caller.sandbox_id == call.sandbox
+                && caller.local_client.as_deref() == call.local_client
         }
         None => call.local_client.is_none(),
     }
@@ -678,12 +685,14 @@ mod tests {
             Some(ApprovalCaller {
                 sandbox_id: None,
                 local_client: Some(name.into()),
+                caller: None,
             })
         };
         let sandbox = SandboxId::generate();
         let in_sandbox = Some(ApprovalCaller {
             sandbox_id: Some(sandbox),
             local_client: None,
+            caller: None,
         });
         let a = approval(Some("delete_x"), Some("A"), local("claude-code"));
         let mine = |tool, args| call(tool, args, None, Some("claude-code"));
@@ -727,6 +736,15 @@ mod tests {
         assert!(!mcp_fits(&call(None, None, None, None), &unnamed, true));
         let plain = approval(None, None, None);
         assert!(mcp_fits(&call(None, None, None, None), &plain, false));
+        // An approval naming an orchestrator caller never fits until calls
+        // carry one (Layer 2+): fail closed.
+        let mut orchestrated = approval(Some("delete_x"), Some("A"), local("claude-code"));
+        orchestrated.caller.as_mut().unwrap().caller = Some(AgentId::generate());
+        assert!(!mcp_fits(
+            &mine(Some("delete_x"), Some("A")),
+            &orchestrated,
+            false
+        ));
         assert!(!mcp_fits(
             &call(Some("delete_x"), Some("A"), None, None),
             &plain,

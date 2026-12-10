@@ -406,6 +406,12 @@ impl Profiles {
         let mut by_name = HashMap::new();
         let mut pg_by_name = HashMap::new();
         for p in &grant.payload.profiles {
+            // OAuth runtime and orchestrator-caller isolation are Layers
+            // 3–4. Until then those signed profiles are ignored whole:
+            // they are never degraded into static-Bearer profiles.
+            if p.oauth.is_some() || p.caller_only {
+                continue;
+            }
             // A profile through a private bridge (ADR 0058 §3) is served
             // only through a bridge of this grant that serves its target:
             // never sent over the internet to the host its upstream names.
@@ -744,6 +750,12 @@ impl Profile {
     /// value, nor one a header cannot carry. Errors never contain the
     /// value.
     pub fn credential(&self, item: &Item) -> ClientResult<(HeaderValue, Zeroizing<String>)> {
+        if item.kind() == ItemKind::OAuth {
+            return Err(ClientError::Denied(format!(
+                "profile {}: an OAuth item is never injected as a static Bearer token",
+                self.name
+            )));
+        }
         let field = self.field_name(item)?;
         let (kind, value) = klav_sdk::session::field_value(item, field)?;
         if kind == FieldKind::Totp {
@@ -1051,6 +1063,8 @@ mod tests {
             mcp: None,
             tunnel: None,
             pg: None,
+            caller_only: false,
+            oauth: None,
             auth_none: item_id.is_none(),
             bridge: Some(BridgeProfileTarget {
                 bridge_agent_id: via,
@@ -1143,6 +1157,7 @@ mod tests {
                     targets: vec!["lan".into(), "off".into(), "pg".into(), "qwen4".into()],
                     max_streams: None,
                 }],
+                callers: Vec::new(),
                 bridge: None,
             },
             keys: HashMap::new(),
@@ -1191,6 +1206,111 @@ mod tests {
         assert_eq!(profiles.shown_rules("lan")[0].hosts, ["lan.lan.test"]);
     }
 
+    /// ADR 0059 §1 guard 1 / T350: a plain static-credential profile must
+    /// never turn OAuth material (`refresh_token`, `client_secret`) into a
+    /// Bearer header, and Layer-1 proxy runtime ignores OAuth/caller-only
+    /// profiles rather than degrading them.
+    #[test]
+    fn oauth_material_is_never_a_static_bearer_and_v8_profiles_are_ignored() {
+        use klav_core::crypto::context::ItemContext;
+        use klav_core::crypto::keys::ItemKey;
+        use klav_core::ids::{AccountId, AgentId, ProjectId, VaultId};
+        use klav_core::model::item::ItemKind;
+        use klav_proto::agent::{GrantPayload, ProxyProfile};
+        use klav_sdk::grant::GrantedItemKey;
+
+        let mut item = Item::from_template(ItemKind::OAuth, "Boat").expect("template");
+        for (name, value) in [
+            ("provider", "boat"),
+            ("grant_type", "refresh_token"),
+            ("token_url", "https://boat.dev/oauth/token"),
+            ("client_id", "client"),
+            ("client_secret", "client-secret"),
+            ("refresh_token", "refresh-token"),
+            ("oauth_epoch", "0123456789abcdef0123456789abcdef"),
+            ("token_auth_method", "client_secret_post"),
+        ] {
+            item.field_mut(name)
+                .expect("field")
+                .set_value(value)
+                .expect("value");
+        }
+        for field in [None, Some("refresh_token"), Some("client_secret")] {
+            assert!(
+                profile(field).credential(&item).is_err(),
+                "field {field:?} must never become a static header"
+            );
+        }
+
+        let item_id = ItemId::generate();
+        let mut grant = GrantPayload {
+            v: 8,
+            account_id: AccountId::generate(),
+            agent_id: AgentId::generate(),
+            version: 1,
+            issued_at: 0,
+            policy: klav_core::policy::Policy::default(),
+            projects: Vec::new(),
+            items: Vec::new(),
+            profiles: Vec::new(),
+            issuers: Vec::new(),
+            sandbox: None,
+            local_clients: Vec::new(),
+            released: Vec::new(),
+            bridges: Vec::new(),
+            callers: Vec::new(),
+            bridge: None,
+        };
+        grant.profiles.push(ProxyProfile {
+            name: "oauth".into(),
+            item_id: Some(item_id),
+            field: None,
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            upstream: "https://api.example.com".into(),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: None,
+            caller_only: false,
+            oauth: Some(klav_proto::agent::OAuthProfile {
+                grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+                token_url: "https://boat.dev/oauth/token".into(),
+                token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
+                rotating_refresh: true,
+                token_bridge: None,
+                extra_params: Default::default(),
+                min_ttl_secs: 60,
+                max_ttl_secs: 3600,
+            }),
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
+        });
+        let mut caller_only = grant.profiles[0].clone();
+        caller_only.name = "caller".into();
+        caller_only.oauth = None;
+        caller_only.caller_only = true;
+        grant.profiles.push(caller_only);
+        let key = GrantedItemKey {
+            ctx: ItemContext {
+                account: grant.account_id,
+                vault: VaultId::generate(),
+                project: ProjectId::generate(),
+                item: item_id,
+            },
+            key: ItemKey::generate(),
+        };
+        let grant = OpenGrant {
+            payload: grant,
+            keys: HashMap::new(),
+            items: HashMap::from([(item_id, key)]),
+        };
+        let profiles = Profiles::from_grant(&grant);
+        assert!(profiles.get("oauth").is_none());
+        assert!(profiles.get("caller").is_none());
+    }
+
     /// and one whose endpoint does not parse is left out, never served as
     /// a plain profile whose session rule would let every tool through.
     #[test]
@@ -1213,6 +1333,8 @@ mod tests {
             mcp,
             tunnel: None,
             pg: None,
+            caller_only: false,
+            oauth: None,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,
@@ -1263,6 +1385,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
                 bridge: None,
             },
             keys: HashMap::new(),

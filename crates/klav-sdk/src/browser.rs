@@ -516,10 +516,11 @@ pub async fn fill(
     let (item_id, field) = session.locate(reference, scope)?;
     session.check_claim(permission, &[item_id], None)?;
     let info = session.item_info(item_id)?;
-    if info.kind == ItemKind::Database {
-        return Err(ClientError::Invalid(
-            "database items are never browser-filled: use their connection URL or structured fields explicitly (T313)".into(),
-        ));
+    if matches!(info.kind, ItemKind::Database | ItemKind::OAuth) {
+        return Err(ClientError::Invalid(match info.kind {
+            ItemKind::Database => "database items are never browser-filled: use their connection URL or structured fields explicitly (T313)".into(),
+            _ => "OAuth items are never browser-filled: only their OAuth proxy profile may use them".into(),
+        }));
     }
     let mut cdp = Cdp::connect(&target.endpoint).await?;
     let result = async {

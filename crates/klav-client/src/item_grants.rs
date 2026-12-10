@@ -301,6 +301,7 @@ impl Unlocked {
             local_clients: request.local_clients,
             released: Vec::new(),
             bridges: request.bridges,
+            callers: Vec::new(),
             bridge: None,
         };
         // At least 2 (it is a per-item grant), 3 only while it carries
@@ -725,7 +726,7 @@ impl Unlocked {
                 wrapped_key: Blob::new(wrap_attachment_key(&new_key, &actx, &key)),
             });
         }
-        let sealed = seal_item(&new_key, &ctx, version, &item);
+        let sealed = seal_item(&new_key, &ctx, version, &item)?;
         Ok(UpdateItem {
             version,
             wrapped_key: Blob::new(wrapped),
@@ -737,6 +738,8 @@ impl Unlocked {
             // The details keep the `0x15`/`0x16` as this device's copy has
             // them, sealed with the vault key it holds.
             vault_key_generation: self.vault_key_generation(loc.vault),
+            reset_oauth_state: false,
+            oauth_state: None,
         })
     }
 

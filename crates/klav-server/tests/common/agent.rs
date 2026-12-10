@@ -361,6 +361,7 @@ impl TestServer {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
             bridge: None,
         };
         let bytes = serde_json::to_vec(&payload).expect("test helper");
@@ -420,6 +421,7 @@ impl TestServer {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
             bridge: None,
         };
         Self::sign_payload(session, agent, &payload)

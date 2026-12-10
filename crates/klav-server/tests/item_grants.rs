@@ -9,19 +9,22 @@ use common::TestServer;
 use common::agent::{TestAgent, now_ms};
 use common::client::Session;
 use common::vault::{TestProject, TestVault, login_item, seal};
+use klav_core::crypto::agent::{self, TaskDecisionToSign};
 use klav_core::crypto::keys::{AttachmentKey, ItemKey};
 use klav_core::crypto::share::share_project_key;
 use klav_core::crypto::wrap::wrap_attachment_key;
-use klav_core::ids::{AttachmentId, ItemId, VaultId};
+use klav_core::ids::{AttachmentId, ItemId, TaskId, VaultId};
 use klav_core::model::item::{Item, SealedItem, open_item};
 use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
 };
+use klav_core::task::{TASK_FORMAT_VERSION, TaskAccessDecision, TaskDecision, TaskOffer};
 use klav_proto::Blob;
 use klav_proto::agent::{
     AgentItems, AgentUpdateItem, GRANT_PAYLOAD_VERSION, GrantPayload, ProxyProfile,
 };
 use klav_proto::sync::Changes;
+use klav_proto::task::OfferTask;
 use klav_proto::vault::{RewrappedAttachmentKey, UpdateItem};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -101,6 +104,8 @@ fn profile(name: &str, item: ItemId, host: &str) -> ProxyProfile {
         mcp: None,
         tunnel: None,
         pg: None,
+        caller_only: false,
+        oauth: None,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,
@@ -537,6 +542,8 @@ async fn rekeyed(
         expires_at: w.railway_item.expires_at_ms(),
         attachment_keys,
         vault_key_generation: None,
+        reset_oauth_state: false,
+        oauth_state: None,
     }
 }
 
@@ -1260,6 +1267,7 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
         bridge: None,
     };
     let post = |agent: &TestAgent, payload: &GrantPayload| {
@@ -1302,5 +1310,310 @@ async fn a_sandbox_grant_naming_another_accounts_agent_is_refused() {
             .await
             .status()
             .is_success()
+    );
+}
+
+/// The exact `400 oauth_profiles_off` an OAuth wire field must fail closed with.
+async fn assert_oauth_profiles_off(res: reqwest::Response, what: &str) {
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{what}");
+    let text = res.text().await.expect("error body");
+    assert!(
+        text.contains(r#""error":"oauth_profiles_off""#),
+        "{what}: raw body must carry the exact wire code: {text}"
+    );
+    assert!(!text.contains("o_auth_profiles_off"), "{what}: {text}");
+    assert_eq!(
+        serde_json::from_str::<klav_proto::ErrorBody>(&text)
+            .expect("error json")
+            .error,
+        klav_proto::ErrorCode::OAuthProfilesOff,
+        "{what}"
+    );
+}
+
+/// An agent with the vault's project grant, which tasks require.
+async fn rotation_agent(w: &World) -> TestAgent {
+    let agent = TestAgent::new();
+    w.server
+        .register_agent_ok(&agent, "ana@example.com", "rotator")
+        .await;
+    let grant = TestServer::build_grant(
+        &w.ana,
+        &agent,
+        1,
+        Policy::default(),
+        &[(&w.vault, &w.project)],
+    );
+    assert_eq!(
+        w.server.post_grant(&w.ana, &agent, &grant).await.status(),
+        StatusCode::OK
+    );
+    agent
+}
+
+/// A task the person offers `agent` for `rotate` on `item` at `host` (ADR 0022 §6).
+async fn offer_rotation_task(w: &World, agent: &TestAgent, item: ItemId, host: &str) -> TaskId {
+    let decided_at = now_ms();
+    let decision = TaskDecision {
+        v: TASK_FORMAT_VERSION,
+        task_id: TaskId::generate(),
+        agent_id: agent.id,
+        revision: 1,
+        expires_at_ms: u64::try_from(now_ms() + 3_600_000).expect("test"),
+        access: vec![TaskAccessDecision {
+            vault_id: w.vault.id,
+            project_id: w.project.id,
+            item_id: item,
+            permissions: vec![Permission::Rotate],
+            domains: vec![host.into()],
+            added_by_klav: vec![],
+        }],
+        offer: Some(TaskOffer {
+            task: "Rotate a repeated password".into(),
+            reason: "Every site needs its own password".into(),
+        }),
+    };
+    let bytes = serde_json::to_vec(&decision).expect("test");
+    let signature = agent::sign_task_decision(
+        &w.ana.identity,
+        &TaskDecisionToSign {
+            task: decision.task_id,
+            agent: decision.agent_id,
+            request: &[],
+            decision: &bytes,
+            approve: true,
+            decided_at_ms: u64::try_from(decided_at).expect("test"),
+        },
+    );
+    let body = OfferTask {
+        task_id: decision.task_id,
+        agent_id: decision.agent_id,
+        decision: Blob::new(bytes),
+        decided_at,
+        signature: Blob::new(signature.to_bytes().to_vec()),
+    };
+    let res = w
+        .server
+        .post_auth(&w.ana, "/v1/tasks")
+        .json(&body)
+        .send()
+        .await
+        .expect("offer");
+    if res.status() != StatusCode::CREATED {
+        panic!(
+            "rotation offer failed with {}: {}",
+            res.status(),
+            res.text().await.expect("error body")
+        );
+    }
+    decision.task_id
+}
+
+/// ADR 0059 §7 / Layer 1: every OAuth/caller field is wire format only.
+/// The server must refuse it with `400`, never accept it and silently
+/// ignore its security meaning.
+#[tokio::test]
+async fn oauth_and_caller_fields_fail_closed_until_layer_two() {
+    use klav_core::ids::OAuthLeaseId;
+    use klav_proto::agent::{
+        GRANT_PAYLOAD_VERSION_OAUTH_CALLERS, OAuthProfile, OAuthStateReseal, ProxyCaller,
+    };
+    use klav_proto::{ErrorBody, ErrorCode};
+
+    let w = world().await;
+    let oauth = || OAuthProfile {
+        grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+        token_url: "https://backboard.railway.app/oauth/token".into(),
+        token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretPost,
+        rotating_refresh: true,
+        token_bridge: None,
+        extra_params: Default::default(),
+        min_ttl_secs: 60,
+        max_ttl_secs: 3600,
+    };
+    // A v8 grant with an OAuth profile: 400 oauth_profiles_off.
+    let mut p = w.payload();
+    p.v = GRANT_PAYLOAD_VERSION_OAUTH_CALLERS;
+    p.profiles[0].oauth = Some(oauth());
+    let grant = TestServer::sign_payload(&w.ana, &w.proxy, &p);
+    let res = w.server.post_grant(&w.ana, &w.proxy, &grant).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::OAuthProfilesOff
+    );
+
+    // A v8 grant with orchestrator callers/caller_only: 400 proxy_callers_off.
+    let mut p = w.payload();
+    p.v = GRANT_PAYLOAD_VERSION_OAUTH_CALLERS;
+    p.profiles[0].caller_only = true;
+    let caller = TestAgent::new();
+    p.callers.push(ProxyCaller {
+        agent_id: caller.id,
+        public_identity: Blob::new(caller.keys.public().encode().to_vec()),
+        label: "t3-orchestrator".into(),
+        profiles: vec![p.profiles[0].name.clone()],
+        rate_per_minute: 60,
+    });
+    let grant = TestServer::sign_payload(&w.ana, &w.proxy, &p);
+    let res = w.server.post_grant(&w.ana, &w.proxy, &grant).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::ProxyCallersOff
+    );
+
+    // Once the plain grant is in force, AccessRequest.caller and
+    // claims.oauth_refresh are still refused before anything is evaluated.
+    let w = w.granted().await;
+    for (extra, claims, code) in [
+        (
+            json!({"caller": klav_core::ids::AgentId::generate()}),
+            json!({"domain": RAILWAY, "method": "POST", "path": "/graphql"}),
+            ErrorCode::ProxyCallersOff,
+        ),
+        (
+            json!({}),
+            json!({"domain": RAILWAY, "method": "POST", "path": "/graphql", "oauth_refresh": true}),
+            ErrorCode::OAuthProfilesOff,
+        ),
+    ] {
+        let res = w.access_with(w.railway.0, "proxy", claims, extra).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let text = res.text().await.expect("error body");
+        if code == ErrorCode::OAuthProfilesOff {
+            assert!(
+                text.contains(r#""error":"oauth_profiles_off""#),
+                "raw body must carry the exact wire code: {text}"
+            );
+            assert!(!text.contains("o_auth_profiles_off"), "{text}");
+        }
+        assert_eq!(
+            serde_json::from_str::<ErrorBody>(&text)
+                .expect("error json")
+                .error,
+            code
+        );
+    }
+
+    // A non-proxy access with the flag is refused before target-shape
+    // validation, item lookup or policy evaluation, with the same exact code.
+    let res = w
+        .access_with(
+            w.railway.0,
+            "reveal",
+            json!({"oauth_refresh": true}),
+            json!({}),
+        )
+        .await;
+    assert_oauth_profiles_off(res, "reveal access with claims.oauth_refresh").await;
+
+    // A rotation start is refused before the route rewrites the claims and
+    // before it looks for a task: first without one, then inside a live one.
+    let rotation = |task_id: Option<TaskId>| {
+        let mut body = json!({
+            "item_id": w.railway.0,
+            "reason": "rotate the API token password",
+            "claims": {"domain": RAILWAY, "oauth_refresh": true},
+        });
+        if let Some(task_id) = task_id {
+            body["task_id"] = json!(task_id);
+        }
+        body
+    };
+    let rotator = rotation_agent(&w).await;
+    let res = w
+        .server
+        .agent_call(
+            &rotator,
+            Method::POST,
+            "/v1/agent/rotations",
+            Some(&rotation(None)),
+        )
+        .await;
+    assert_oauth_profiles_off(res, "rotation start outside a task").await;
+
+    let task_id = offer_rotation_task(&w, &rotator, w.railway.0, RAILWAY).await;
+    let res = w
+        .server
+        .agent_call(
+            &rotator,
+            Method::POST,
+            "/v1/agent/rotations",
+            Some(&rotation(Some(task_id))),
+        )
+        .await;
+    assert_oauth_profiles_off(res, "rotation start inside a task").await;
+
+    // The same shared claims gate covers an ask-first probe (`202` without
+    // it): `POST /v1/agent/approvals` fails closed with the exact wire code.
+    let ask = json!({
+        "permission": "create",
+        "vault_id": w.vault.id,
+        "project_id": w.project.id,
+        "reason": "create an item",
+        "claims": {"oauth_refresh": true},
+    });
+    let res = w
+        .server
+        .agent_call(&w.proxy, Method::POST, "/v1/agent/approvals", Some(&ask))
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let text = res.text().await.expect("error body");
+    assert!(
+        text.contains(r#""error":"oauth_profiles_off""#),
+        "raw approvals body must carry the exact wire code: {text}"
+    );
+    assert!(!text.contains("o_auth_profiles_off"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ErrorBody>(&text)
+            .expect("error json")
+            .error,
+        ErrorCode::OAuthProfilesOff
+    );
+
+    // OAuth state writes on UpdateItem are refused both as a reset and as a
+    // resealed state blob.
+    let mut body = rekeyed(&w, 2, &ItemKey::generate(), None).await;
+    body.reset_oauth_state = true;
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.railway.0),
+        )
+        .json(&body)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::OAuthProfilesOff
+    );
+
+    let mut body = rekeyed(&w, 2, &ItemKey::generate(), None).await;
+    body.oauth_state = Some(OAuthStateReseal {
+        lease_id: OAuthLeaseId::generate(),
+        oauth_epoch: klav_proto::agent::OAuthEpoch::parse("0123456789abcdef0123456789abcdef")
+            .expect("epoch"),
+        expected_seq: 0,
+        seq: 1,
+        blob: Blob::new(vec![0x17; 32]),
+    });
+    let res = w
+        .server
+        .put_auth(
+            &w.ana,
+            &format!("/v1/vaults/{}/items/{}", w.vault.id, w.railway.0),
+        )
+        .json(&body)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res.json::<ErrorBody>().await.expect("error").error,
+        ErrorCode::OAuthProfilesOff
     );
 }

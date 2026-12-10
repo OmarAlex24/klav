@@ -406,6 +406,15 @@ async fn check_grant(
     {
         return Err(ApiError::sandbox_secret_requests_off());
     }
+    // OAuth profiles and orchestrator callers are wire format only in
+    // Layer 1 (ADR 0059 §7): the server must never accept and silently
+    // ignore them. Their switches have no implementation yet.
+    if payload.profiles.iter().any(|p| p.oauth.is_some()) {
+        return Err(ApiError::oauth_profiles_off());
+    }
+    if !payload.callers.is_empty() || payload.profiles.iter().any(|p| p.caller_only) {
+        return Err(ApiError::proxy_callers_off());
+    }
     // A grant that uses tunnels (`v: 5`, ADR 0052 §10) only while the
     // account's switch is on: an older device can't read it, and the person
     // turns the switch on only after updating every device.

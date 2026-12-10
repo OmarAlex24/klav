@@ -7,6 +7,7 @@ pub mod expiry;
 pub mod history;
 pub mod item;
 pub mod meta;
+pub mod oauth;
 pub mod passkey;
 pub mod preferences;
 pub mod record;

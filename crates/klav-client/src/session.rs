@@ -2848,7 +2848,7 @@ impl Unlocked {
                 project,
                 item: item.id(),
             };
-            let sealed = seal_item(&key, &ctx, 1, &item);
+            let sealed = seal_item(&key, &ctx, 1, &item)?;
             let project_version = p.version;
             let body = CreateItem {
                 id: item.id(),
@@ -2940,7 +2940,7 @@ impl Unlocked {
                 .get(&loc.project)
                 .ok_or_else(|| ClientError::NotFound(format!("project {}", loc.project)))?
                 .version;
-            let sealed = seal_item(&key, &ctx, version, &item);
+            let sealed = seal_item(&key, &ctx, version, &item)?;
             let body = UpdateItem {
                 version,
                 wrapped_key: wrapped,
@@ -2950,6 +2950,8 @@ impl Unlocked {
                 expires_at: item.expires_at_ms(),
                 attachment_keys: None,
                 vault_key_generation: self.vault_key_generation(loc.vault),
+                reset_oauth_state: false,
+                oauth_state: None,
             };
             let res: ClientResult<WireItem> = self
                 .send_json(

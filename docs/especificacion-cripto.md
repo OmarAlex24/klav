@@ -115,6 +115,8 @@ Etiquetas usadas en v1 (todas empiezan con `klav/v1/`):
 | `klav/v1/sig/bridge-attach` | un puente privado firma cada conexión al proxy (`attach`), ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) (§13.19) |
 | `klav/v1/bridge/targets-mac` | HMAC-SHA256 sobre los bytes exactos del `targets.json` local de un puente privado (`targets.json.mac`), ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) (§13.19) |
 | `klav/v1/sig/release-checksums` | la autoridad de publicación firma el `SHA256SUMS` de una versión, ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) (§13.20) |
+| `klav/v1/oauth/token-state` | AAD del estado de token OAuth2 de un elemento (`0x17`), ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) (§3.2) |
+| `klav/v1/sig/caller-attach` | un llamador de orquestador firma cada conexión al proxy (`attach`), ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) (§13.21) |
 
 Las etiquetas de HKDF (`kdf/…`) y el contexto de OPAQUE se usan como bytes ASCII tal cual, sin `lp`, salvo `kdf/local-key`, `kdf/keystore-wrap` y `kdf/account-wrap`, que llevan contexto y van dentro de `tuple` como `server/decoy-kdf-salt`; `proxy/hosted-account`, `proxy/hosted-seed` y `proxy/hosted-service` también van dentro de `tuple`. El resto siempre va dentro de `tuple`.
 
@@ -181,6 +183,7 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 | `0x14` | grant-labels | 42 + n | nombres de bóveda y proyecto para un agente, sellados con la llave de proyecto | §13.4 |
 | `0x15` | passkey-key | 74 | llave privada P-256 de una passkey, sellada con la llave de bóveda (ADR 0020) | §14.3 |
 | `0x16` | password-record | 42 + n | contraseñas anteriores y pendiente de un elemento, selladas con la llave de bóveda (ADR 0022) | §7.3 |
+| `0x17` | oauth-token-state | 42 + n (máx. 16 KiB de texto plano) | estado rotado del `refresh_token` OAuth2 de un elemento, sellado con su llave de elemento (ADR 0059 §3.2) | §3.2 |
 | `0x20` | shared-vault-key | 82 | llave de bóveda cifrada con HPKE para un miembro | §8 |
 | `0x21` | shared-project-key | 82 | llave de proyecto cifrada con HPKE para un miembro | §8 |
 | `0x22` | link-payload | 50 + n | paquete de un enlace de dispositivo, cifrado con HPKE para la llave efímera del dispositivo nuevo | §16 |
@@ -196,10 +199,10 @@ Cuentas, bóvedas, proyectos, elementos, adjuntos y campos se identifican con **
 
 Los tamaños v2 de los tipos que cambia el ADR 0057 están en §17.1.
 
-Los valores `0x0A–0x0F`, `0x17–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
+Los valores `0x0A–0x0F`, `0x18–0x1F`, `0x24`, `0x26`, `0x27`, `0x2A–0x2F`, `0x31–0x3F` y `0x44–0xFF` están reservados. El `0x24` es del comando de `inject` del ADR 0041, el `0x26` del reporte de origen del ADR 0047 y el `0x27` de §13.15 (ADR 0049), todavía sin implementar. El rango `0x40–0x4F` es para blobs que solo existen en el dispositivo: un servidor nunca debe recibirlos.
 
 ### 3.1 Sobre XChaCha20-Poly1305
-Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x09`, `0x15`, `0x16` y `0x43`):
+Los tipos `0x01–0x04`, `0x10–0x14` y `0x40–0x42` usan el mismo sobre (y también `0x09`, `0x15`, `0x16`, `0x17` y `0x43`):
 
 ```
 blob = header(2) ‖ nonce(24) ‖ ciphertext(n) ‖ tag(16)
@@ -210,6 +213,24 @@ AAD  = header ‖ tuple(label, contexto…)
 - `nonce` son 24 bytes aleatorios nuevos en cada sellado. Con nonces de 192 bits, la probabilidad de colisión es despreciable aunque una llave selle muchísimos mensajes.
 - Sobrecarga fija: 42 bytes.
 - Al abrir: se valida el encabezado (§2.4), que haya al menos `24 + 16` bytes tras él y luego el tag. **Cualquier** fallo de autenticación (llave equivocada, bit alterado, contexto distinto, versión distinta) devuelve el mismo error opaco `Decryption`.
+
+### 3.2 Estado de token OAuth2 (`kind = 0x17`, ADR 0059)
+
+El estado rotado de un `refresh_token` OAuth2 es un sobre XChaCha20-Poly1305 normal (§3.1) bajo la llave del elemento:
+
+```
+header = 0x01 ‖ 0x17
+aad    = header ‖ tuple("klav/v1/oauth/token-state", account_id(16), vault_id(16),
+                        project_id(16), item_id(16), oauth_epoch(16), u64_be(seq))
+```
+
+El texto plano es JSON UTF-8 estricto, sin campos desconocidos y de 16 KiB como máximo:
+
+```json
+{"v":1,"refresh_token":"…","rotated_at_ms":1796603600000,"scopes":"sandboxes:write"}
+```
+
+`v` es exactamente `1` (se compara como entero JSON, sin convertirlo antes a un byte, así que `257` no es `1`); el texto plano tiene que ser un objeto JSON (nunca una lista), `refresh_token` no puede estar vacío ni ser solo espacios y no lleva NUL, CR, LF, otro carácter de control ni espacios al principio o al final; `scopes` es opcional. Nunca lleva `access_token`. Los proveedores que no rotan no escriben este blob. Vectores en `oauth-proxy.json` (§11).
 
 ## 4. Llaves de la cuenta
 
@@ -684,6 +705,7 @@ Están en [`docs/vectores/`](vectores/), uno por formato, en JSON (campos binari
 | `invite.json` | códigos de invitación: escritura canónica, otras escrituras que dan los mismos bytes (minúsculas, sin prefijo ni guiones, con espacios, con `I`/`L`/`O`), resumen, y códigos que hay que rechazar (§4.7) |
 | `mcp-gateway.json` | la pasarela MCP: tokens de cliente local (`klc1_`) con su resumen y tokens que hay que rechazar, el resumen de los argumentos (también reordenados y ausentes), la coincidencia de los patrones de herramienta con patrones inválidos, y la evaluación de una llamada con herramienta (§13.4, §13.16) |
 | `tunnel-grant.json` | los túneles WebSocket: hosts de túnel con su `base` y con qué coinciden, hosts que hay que rechazar, la evaluación de un *handshake* (`upgrade`) contra una política con regla de túnel, y un `GrantPayload` `v: 5` con un perfil con `tunnel`, su mensaje y la firma de la cuenta (§13.4) |
+| `oauth-proxy.json` | los perfiles OAuth2 y llamadores de orquestador (ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md)): `ItemKind::OAuth` como `"oauth"` (nunca `"o_auth"`) y sin `urls`, el blob `0x17` con su AAD exacta y rechazo al cambiar cada campo, la firma `caller-attach`, el vector PKCE S256 del apéndice B de RFC 7636 y un `GrantPayload` `v: 8` firmado con perfiles `token_bridge` aceptados (`verify-full` y `pinned-spki`) y payloads que `klav-proto` debe rechazar, cada uno con el error por el que lo rechaza (§3.2, §13.4, §13.21) |
 | `bridge.json` | los puentes privados (ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md)): nombres de destino y el resumen `klav/v1/bridge/targets` (con listas que hay que rechazar), referencias `"<bridge_id_hex>/<destino>"` aceptadas y rechazadas, `BridgeTls` aceptados y rechazados, la firma `bridge-attach` con su mensaje, su cuerpo JSON y cada campo alterado, el descriptor `kbr1_` y descriptores que hay que rechazar, la firma `release-checksums` con etiquetas de versión rechazadas, el MAC `targets-mac` del `targets.json` de un puente, el aislamiento bidireccional de `bridge_targets` en la política (con políticas que `check_proxy` rechaza), un `GrantPayload` `v: 7` firmado con payloads que `klav-proto` debe rechazar, cada uno con el error por el que lo rechaza, el grant sin llaves del propio puente (`bridge`, con y sin proxy; rechazados con `v: 6`, un elemento, una regla o él mismo como proxy), y Postgres por un puente (`verify-full`, `pinned-spki` y `none` aceptados; `pinned-spki` antes de `v: 7` o fuera de `bridge`, un pin inválido, texto en claro y un transporte `bridge` junto a un `bridge` HTTP rechazados) (§13.4, §13.19, §13.20) |
 | `pg-proxy.json` | el proxy de Postgres: el intercambio SCRAM-SHA-256 de RFC 7677 §3 transcrito del RFC, un SCRAM-SHA-256-PLUS de Klav con `tls-server-end-point`, SASLprep y 600 000 iteraciones, el tope de iteraciones (cuentas aceptadas y rechazadas), resúmenes `pg_sql` (consulta simple, NULL frente a vacío, un formato para todos), una sentencia sellada (`0x29`) que se abre y recalcula su `pg_sql`, y la evaluación de las clases SQL (§13.4, §13.17). Los casos SCRAM se comprueban solo con `--features pg-scram` |
 | `sql-guard.json` | el clasificador SQL del proxy de Postgres (capa B, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §9.4): textos de sentencias con su clase, sus verbos, su número de sentencias y si tocan un ajuste fijado o control de transacciones, más las listas del clasificador (funciones permitidas de `pg_catalog`, excluidas y palabras clave). No es criptografía: lo comprueban `klav-proxy` y, contra PostgreSQL real, la tarea `test (postgres)` (§13.17) |
@@ -988,6 +1010,26 @@ afirmaciones  = afirmaciones + { bridge_id?, bridge_target? }
 - **`AccessRequest.item_id`** y **`AccessGranted.item`** pasan a ser opcionales y no se escriben si faltan; con valor, se escriben como antes. Faltan solo en la llamada sin credencial de un perfil `auth_none`, que nombra su destino en `claims.bridge_id` y `claims.bridge_target` (solo con `proxy`, el host, el método y la ruta, y nada de etiquetas, MCP, *upgrades* ni Postgres) y nada de aprobación, tarea, adjuntos, otros elementos ni cliente local. Una petición con elemento no lleva esas afirmaciones.
 - **`v: 7` solo con algo de lo anterior**, y siempre con ello: un `v` menor con algo de esto se rechaza, y un `v: 7` sin nada de esto también. Los lectores anteriores rechazan `v: 7` (`deny_unknown_fields`, versión desconocida): fallan cerrados.
 - **El interruptor.** Desde la capa 3, el servidor tiene el interruptor `private_bridges` de la cuenta (ADR 0058 §7). Mientras está apagado, rechaza con `400 private_bridges_off`, antes de evaluar o registrar nada, todo grant `v: 7`, todo acceso sin `item_id`, toda afirmación `bridge_*` y los informes de los puentes (§13.19). Encendido, exige además que cada puente de `bridges` sea un agente activo de la cuenta con la identidad que registró, byte a byte. `klav log verify` acepta un acceso sin elemento solo como la llamada sin credencial de arriba (§13.7), y `klav-proxy` deja fuera todo perfil de puente o sin elemento hasta la capa 5.
+
+**Versión 8: perfiles OAuth2 y llamadores de orquestador (ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) §2, §5 y §7).** Un superconjunto de `v: 7`, solo en el grant del proxy:
+
+```
+payload v8 = payload v7 del proxy + { callers: [ { agent_id, public_identity, label, profiles, rate_per_minute } ] }
+perfil     = perfil + { oauth?: { grant_type, token_url, token_bridge?, token_auth_method,
+                                  rotating_refresh, extra_params, min_ttl_secs, max_ttl_secs },
+                         caller_only?: true }
+```
+
+- **`oauth`:** solo en un perfil normal con `item_id`, nunca en uno de Postgres ni en `auth_none`, y nunca con `field`: el perfil no inyecta un campo del elemento, sino el `access_token` que la capa de OAuth obtiene con su `refresh_token` o con `client_credentials`. `header` y `upstream` siguen siendo obligatorios, y el host de `upstream` lo permite una regla de `proxy` para su elemento como en cualquier perfil HTTP.
+- **`grant_type`:** `"refresh_token"` o `"client_credentials"` (`OAuthGrantType`, la misma lista cerrada del elemento). **`token_auth_method`:** `"client_secret_basic"`, `"client_secret_post"` o `"none"` (`OAuthTokenAuthMethod`); `client_credentials` nunca usa `"none"`, porque la capa 1 no implementa clientes públicos de ese tipo.
+- **`token_url`:** una sola gramática canónica compartida por el elemento y el grant (`klav_core::model::oauth::parse_oauth_token_url`). Es `https://host[:puerto]/ruta` o `bridge://puente/destino/ruta`, sin userinfo, consulta, fragmento, barras invertidas, espacios ni caracteres de control. El host va en ASCII normalizado (punycode, minúsculas, como `upstream`), nunca es un literal IPv4 o IPv6 ni está vacío y la ruta es canónica: empieza por `/`, sin segmentos de puntos ni barras repetidas. El puerto es 1–65535, pero el puerto por defecto se omite: `:443` explícito se rechaza, igual que cualquier puerto con ceros iniciales (`:00000443`, `:08443`). En `bridge://`, el puente y el destino siguen la gramática de nombres de destino, y la ruta tiene la misma forma. Nada se normaliza al validar: otra escritura se rechaza.
+- **`token_bridge`:** obligatorio exactamente cuando `token_url` empieza por `bridge://` y prohibido con `https://`. Es el mismo `BridgeTarget` firmado de ADR 0058 (`{bridge_agent_id, target, tls}`, con `deny_unknown_fields`): `target` es el destino del `token_url`, `bridge_agent_id` es un puente de `bridges` del grant que sirve ese destino, y `tls` es `verify-full` o `pinned-spki`, nunca `"none"`, para que el host del puente no vea el `refresh_token` ni el `client_secret` en claro.
+- **`extra_params`:** como mucho 4 entradas. Cada clave es `^[A-Za-z0-9_.-]{1,64}$` y no es una clave reservada de OAuth o autenticación, sin distinguir mayúsculas (`grant_type`, `refresh_token`, `client_id`, `client_secret`, `client_assertion`, `client_assertion_type`, `code`, `code_verifier`, `redirect_uri`, `username`, `password` ni `scope`). Cada valor es ASCII, no vacío y sin caracteres de control (CR y LF incluidos), y la suma de los bytes de la clave y del valor no pasa de 256. Al leer el objeto se rechaza una clave repetida: nunca se queda la última en silencio. La capa 3 escribe el cuerpo del token request como `application/x-www-form-urlencoded`, percent-codificando cada clave y cada valor.
+- **`min_ttl_secs` y `max_ttl_secs`:** de 60 a 86 400, con `min_ttl_secs <= max_ttl_secs`. **`rotating_refresh`:** solo con `grant_type = "refresh_token"`.
+- **`caller_only`:** el perfil solo lo usan los llamadores de `callers`, nunca un emisor ni un cliente local. No se escribe en falso. El formato permite `caller_only` en cualquier perfil para las capas de aislamiento, pero ese perfil nunca aparece en `issuers[].profiles` ni en `local_clients[].profiles`.
+- **`callers`:** como mucho 16 llamadores. Cada uno es un agente distinto que no es el proxy, con su identidad pública (`0x05`), una etiqueta de 1 a 64 caracteres sin espacios Unicode alrededor ni caracteres ocultos, uno o más perfiles de este grant sin repetir y un ritmo de 1 a 6000 peticiones por minuto. Solo en un grant con perfiles. La capa 1 no lleva el llamador en las peticiones de acceso todavía: cualquier `caller`, o `oauth_refresh` combinado con otra forma de acceso, se rechaza en el formato (`oauth_fields_ok` / `caller_fields_ok`) y el servidor responde `400` antes de evaluar nada.
+- **`v: 8` solo con algo de lo anterior**, y siempre con ello: un `v` menor con `callers`, `oauth` o `caller_only` se rechaza, y un `v: 8` sin nada de eso también. Los lectores anteriores rechazan `v: 8` (`deny_unknown_fields`, versión desconocida): fallan cerrados. Los campos vacíos o en falso no se escriben, así que los grants `v: 1`–`v: 7` no cambian ni un byte.
+- **El interruptor.** En la capa 1 el servidor no implementa ni el runtime OAuth ni el aislamiento de llamadores: rechaza con `400` todo grant que use algo de `v: 8`, todo acceso con `caller` o `oauth_refresh`, y toda escritura de elemento con `reset_oauth_state` u `oauth_state`. `klav-proxy` y `proxy_admin` ignoran o rechazan todo perfil OAuth o `caller_only`, y un elemento OAuth nunca puede inyectarse como secreto estático ni aparecer en el navegador, `inject` o un entorno.
 
 **Entornos (ADR [0032](decisiones/0032-entornos-por-repositorio.md) §3.1 y §4), en cualquier versión.** Tres claves nuevas en la política y una en el payload, que no se escriben vacías o en falso, así que los grants sin ellas no cambian ni un byte:
 
@@ -1439,6 +1481,18 @@ mensaje = tuple("klav/v1/sig/release-checksums", etiqueta, SHA-256(sha256sums))
 - **La llave** es la de la autoridad de publicación (`crypto::release::RELEASE_AUTHORITY_KEYS`, ADR 0051 §11.5: la activa y la de respaldo), en Ed25519; `verify_release_checksums` recibe las llaves públicas en bruto de 32 bytes en esa forma y acepta la firma de cualquiera de ellas, con verificación estricta (sin firmas maleables ni llaves de orden pequeño). La firma se hace sin conexión (`SHA256SUMS.sig`, 64 bytes).
 - **`etiqueta`** sigue la gramática estricta de `scripts/release/kit.mjs`: semver estricto con la `v` inicial (`vMAYOR.MENOR.PARCHE`), sin ceros iniciales en los números, y opcionalmente `-` con identificadores ASCII alfanuméricos separados por puntos, ninguno vacío y sin ceros iniciales en los numéricos (`v0.17.0`, `v0.17.0-beta.1`), como mucho 64 bytes incluida la `v`. Va dentro del mensaje, así que la firma de una versión nunca avala los archivos de otra. Exigir una etiqueta no menor que `--min-version` es del que verifica (capa 8).
 - `sha256sums` son los bytes exactos del archivo, como mucho 1 MiB.
+
+### 13.21 Llamadores de orquestador: `caller-attach` (ADR 0059)
+
+Al abrir el canal fijado, el agente llamador firma con su identidad Ed25519:
+
+```
+mensaje = tuple("klav/v1/sig/caller-attach", account_id(16), proxy_agent_id(16),
+                caller_agent_id(16), channel_key_digest(32), channel_name,
+                u64_be(at_ms), nonce(16))
+```
+
+`channel_key_digest` es el SHA-256 del SPKI DER de la llave TLS efímera del canal; `channel_name` es exactamente el SNI/`Host`. El proxy lo verifica con la identidad del llamador firmada en `GrantPayload.callers` (`v: 8`). Vectores en `oauth-proxy.json`.
 
 ## 14. Passkeys
 
@@ -2141,3 +2195,4 @@ El ADR 0057 §5 deja el corte en manos de la persona, con presencia, y nunca en 
 | 2026-12-09 | **ADR 0057 en código, capa 11** (etapa B, el corte de la persona): §5.3: la generación de la rotación (`g + 1`, o `1` desde un `0x20` solo) y la de una bóveda creada después del corte; §8.3: `vault-keys.bin` fija también el SHA-256 de la envoltura aceptada en cada generación, y otra envoltura en una generación ya aceptada es un *rollback*; §12.2: `vault-keys.bin` en formato `2` (con `digest`, y lectura del `1`) y el propósito `pqc-cutover`; §17.11: los pasos del corte, lo que se sella otra vez (`0x12`, `0x02`, `0x15`, `0x16`), la comparación atómica en el servidor, el piso `2` y lo que el corte no puede borrar. Sin formatos de blob nuevos ni vectores nuevos. |
 | 2026-12-09 | **ADR 0057, revisión de la capa 11:** §14.7: cada alta de la cola de passkeys guarda `sealed_under` (las llaves con que se selló) y se sella otra vez con las actuales en cada sincronización; §17.11: `vault_key_generation` en cada escritura que lleva algo sellado con la llave de bóveda (`409 stale_vault_key`), el `0x22`, `0x25` y `0x29` en v1 rechazados con el piso en `2`, y las bóvedas purgadas fuera de `pqc-cutover.bin`. Ningún formato binario ni vector cambia. |
 | 2026-12-09 | **ADR 0057, segunda revisión de la capa 11:** §12.2: `pqc-cutover.bin` anota de cada bóveda su `0x09` y el `0x02` de cada proyecto, no su versión; §17.11: un proyecto está rotado cuando su `0x02` cambió (editar sus metadatos sube la versión sin cambiar la llave), ninguna escritura de un elemento sube un `0x15`/`0x16` que no abre con la llave de bóveda actual, y un puente privado (ADR 0058, sin llaves) no detiene el corte. Ningún formato binario ni vector cambia. |
+| 2026-12-09 | **ADR 0059 en código, capa 1** (`klav-core` y `klav-proto`): §2.3 y §3.2 ya tenían `klav/v1/oauth/token-state`, `klav/v1/sig/caller-attach` y el blob `0x17`; se endurece su texto plano (solo objeto, versión entera exacta y `refresh_token` sin controles ni espacios alrededor). §13.4: grant `v: 8` (`OAuthProfile`, `caller_only` y `callers`), su gramática estricta del endpoint de token compartida con el elemento, y sus rechazos hasta las capas del runtime OAuth y de aislamiento de llamadores. `oauth-proxy.json` gana el grant `v: 8` firmado y sus payloads rechazados; los casos y vectores firmados que ya estaban no cambian ni un byte. |

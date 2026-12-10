@@ -155,6 +155,13 @@ define_id!(
     BridgeInstanceId
 );
 
+define_id!(
+    /// Identifies one OAuth token-state refresh lease (ADR 0059 §3.3): chosen
+    /// by the server for each lease and presented by its holder at commit or
+    /// release.
+    OAuthLeaseId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

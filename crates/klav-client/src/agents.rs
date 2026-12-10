@@ -575,6 +575,7 @@ impl Unlocked {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
             bridge: Some(klav_proto::agent::BridgeSelfGrant { proxy }),
         };
         let recipient = share_recipient(&info, &public)?;
@@ -747,6 +748,7 @@ impl Unlocked {
             local_clients: Vec::new(),
             released: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
             bridge: None,
         };
         payload.v = payload.version_after(slot.floor);
@@ -1099,7 +1101,11 @@ pub fn pg_fields_ok(
 pub(crate) fn approval_mcp_ok(request: &ApprovalRequest) -> bool {
     let (sandbox, local) = match &request.caller {
         None => (None, None),
-        Some(c) if c.is_well_formed() => (c.sandbox_id, c.local_client.as_deref()),
+        // Layer 6 will display an orchestrator caller cleanly. Until then
+        // one makes the approval fail verification and show the security card.
+        Some(c) if c.is_well_formed() && c.caller.is_none() => {
+            (c.sandbox_id, c.local_client.as_deref())
+        }
         Some(_) => return false,
     };
     // A caller only on a proxied call.

@@ -3854,6 +3854,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
                 bridge: None,
             })
             .unwrap();
@@ -5710,6 +5711,7 @@ mod tests {
                 caller: Some(klav_proto::agent::ApprovalCaller {
                     sandbox_id: Some(klav_core::ids::SandboxId::generate()),
                     local_client: None,
+                    caller: None,
                 }),
                 items: Vec::new(),
             })
@@ -5871,7 +5873,10 @@ mod tests {
             assert_eq!(
                 crate::agents::approval_mcp_ok(&parsed),
                 tool_name_ok_for_test(tool)
-                    && parsed.caller.as_ref().is_none_or(|c| c.is_well_formed())
+                    && parsed
+                        .caller
+                        .as_ref()
+                        .is_none_or(|c| c.is_well_formed() && c.caller.is_none())
             );
             let signature = agent::sign_approval(
                 &w.keys,
@@ -5902,6 +5907,7 @@ mod tests {
         let client = |name: &str| klav_proto::agent::ApprovalCaller {
             sandbox_id: None,
             local_client: Some(name.into()),
+            caller: None,
         };
         w.check(
             vec![
@@ -5919,6 +5925,7 @@ mod tests {
                     Some(klav_proto::agent::ApprovalCaller {
                         sandbox_id: Some(SandboxId::generate()),
                         local_client: None,
+                        caller: None,
                     }),
                 ),
             ],
@@ -5933,6 +5940,15 @@ mod tests {
                 Some(klav_proto::agent::ApprovalCaller {
                     sandbox_id: None,
                     local_client: None,
+                    caller: None,
+                }),
+            ),
+            approval_for(
+                "deploy_worker",
+                Some(klav_proto::agent::ApprovalCaller {
+                    sandbox_id: None,
+                    local_client: None,
+                    caller: Some(AgentId::generate()),
                 }),
             ),
         ] {
@@ -6763,6 +6779,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges,
+                callers: Vec::new(),
                 bridge: None,
             })
             .unwrap();

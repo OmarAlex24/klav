@@ -355,7 +355,7 @@ mod tests {
     fn round_trips_through_both_sections() {
         let (item, world, key) = login_with_passkey();
         let item_key = ItemKey::generate();
-        let sealed = seal_item(&item_key, &world.ctx, 1, &item);
+        let sealed = seal_item(&item_key, &world.ctx, 1, &item).expect("seal");
         let back = open_item(&item_key, &world.ctx, 1, &sealed).unwrap();
         let passkey = back.passkey().unwrap();
         assert_eq!(passkey, item.passkey().unwrap());
@@ -486,7 +486,7 @@ mod tests {
             &item_key,
             &world.ctx,
             2,
-            &seal_item(&item_key, &world.ctx, 2, &item),
+            &seal_item(&item_key, &world.ctx, 2, &item).expect("seal"),
         )
         .unwrap();
         assert_eq!(back.passkey(), Some(&before));
@@ -548,7 +548,7 @@ mod tests {
         let project_key = ProjectKey::generate();
         let item_key = ItemKey::generate();
         let wrapped = wrap_item_key(&project_key, &world.ctx, &item_key);
-        let sealed = seal_item(&item_key, &world.ctx, 1, &item);
+        let sealed = seal_item(&item_key, &world.ctx, 1, &item).expect("seal");
 
         // What the agent does with its grant: project key → item key → item.
         let agent_item_key = unwrap_item_key(&project_key, &world.ctx, &wrapped).unwrap();

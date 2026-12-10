@@ -145,6 +145,8 @@ async fn world() -> World {
             mcp: None,
             tunnel: None,
             pg: None,
+            oauth: None,
+            caller_only: false,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,
@@ -199,6 +201,7 @@ async fn world() -> World {
         local_clients: Vec::new(),
         released: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
         bridge: None,
     };
     w.post_ok(

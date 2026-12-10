@@ -349,6 +349,8 @@ fn items_request(item: ItemLocation) -> ItemGrantRequest {
             mcp: None,
             tunnel: None,
             pg: None,
+            caller_only: false,
+            oauth: None,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,

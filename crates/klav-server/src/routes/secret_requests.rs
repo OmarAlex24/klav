@@ -1143,6 +1143,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
                 bridge: None,
             };
             let grant_bytes = serde_json::to_vec(&grant_payload).unwrap();
@@ -1216,6 +1217,7 @@ mod tests {
                 local_clients: Vec::new(),
                 released: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
                 bridge: None,
             };
             let grant_bytes = serde_json::to_vec(&grant_payload).unwrap();

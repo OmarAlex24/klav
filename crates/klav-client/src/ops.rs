@@ -696,6 +696,11 @@ impl Unlocked {
                 });
                 continue;
             }
+            if item.kind() == klav_core::model::item::ItemKind::OAuth {
+                return Err(ClientError::Denied(
+                    "an OAuth item is never injected: only its OAuth proxy profile may use it (a rotating refresh token must not split-brain)".into(),
+                ));
+            }
             let field = resolve_field(&item, &resolved.field)?;
             let canonical = format!("{}/{}", self.item_summary(loc)?.reference, field.name());
             let kind = field.kind();

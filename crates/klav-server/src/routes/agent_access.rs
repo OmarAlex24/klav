@@ -372,6 +372,18 @@ pub(crate) async fn check_bridge_switch(
     Ok(())
 }
 
+/// `400 oauth_profiles_off` for `claims.oauth_refresh` while OAuth profiles
+/// are off (ADR 0059 §7), whatever the permission and the route. Layer 1
+/// implements no way to turn them on, so the flag is wire format only. The
+/// refusal comes before target-shape validation, item lookup, evaluation or
+/// logging, so no route can accept the flag and silently ignore its meaning.
+pub(crate) fn check_oauth_switch(claims: &Claims) -> ApiResult<()> {
+    if claims.oauth_refresh {
+        return Err(ApiError::oauth_profiles_off());
+    }
+    Ok(())
+}
+
 /// Whether a Postgres statement's class always asks (ADR 0052 §13 #11): no
 /// lease ever serves `admin` or `unknown`, and the person approves each
 /// once.
@@ -1131,6 +1143,7 @@ pub(crate) async fn checked(
     task_id: Option<TaskId>,
     probe: bool,
 ) -> ApiResult<Gate> {
+    check_oauth_switch(action.claims)?;
     check_pg_switch(state, auth.account_id, action.claims).await?;
     check_bridge_switch(state, auth.account_id, action.claims).await?;
     check_claims(action.permission, action.claims)?;
@@ -1634,6 +1647,7 @@ async fn ask(
             named.then(|| ApprovalCaller {
                 sandbox_id: sandbox,
                 local_client: local.map(str::to_owned),
+                caller: None,
             })
         }
     };
@@ -1999,6 +2013,12 @@ async fn passkey_access(
 /// `POST /v1/agent/access`.
 async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Response> {
     let req: AccessRequest = auth.logged_json()?;
+    // Layer 1 carries the OAuth and caller wire fields only (ADR 0059 §7):
+    // accepting either here would silently ignore its security meaning.
+    check_oauth_switch(&req.claims)?;
+    if req.caller.is_some() {
+        return Err(ApiError::proxy_callers_off());
+    }
     // A call without an item, or with bridge claims, is a private bridge's
     // (ADR 0058 §3.3): only while the account's `private_bridges` switch is
     // on (`400 private_bridges_off`), and only in one shape: an item and no

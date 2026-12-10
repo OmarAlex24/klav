@@ -171,6 +171,8 @@ fn request(items: &[ItemLocation]) -> ItemGrantRequest {
             mcp: None,
             tunnel: None,
             pg: None,
+            caller_only: false,
+            oauth: None,
             auth_none: false,
             bridge: None,
             request_timeout_secs: None,
@@ -204,6 +206,7 @@ async fn proxied(session: &Session, item: ItemId) -> Result<Item, ClientError> {
                 include_attachments: false,
                 sandbox: None,
                 local_client: None,
+                caller: None,
                 items: Vec::new(),
             }),
         )
@@ -277,7 +280,7 @@ async fn revoking_a_proxy_changes_its_item_keys_and_regrants_the_other_holders()
     // A section sealed with B's old key, to tell the keys apart.
     let held = &b.grant().items[&railway.item];
     let ctx = held.ctx;
-    let probe = seal_item(&held.key, &ctx, 1, &old);
+    let probe = seal_item(&held.key, &ctx, 1, &old).expect("seal");
     b.refresh().await.expect("refresh");
     let after = &b.grant().payload;
     assert_eq!(after.v, 2);
@@ -574,7 +577,7 @@ async fn revoking_changes_the_key_of_an_item_in_the_trash() {
     let held = &b.grant().items[&spare.item];
     let ctx = held.ctx;
     let plain = ana.open_item(spare).expect("open");
-    let probe = seal_item(&held.key, &ctx, 1, &plain);
+    let probe = seal_item(&held.key, &ctx, 1, &plain).expect("seal");
     ana.trash_item(spare).await.expect("trash");
 
     let report = ana
@@ -705,7 +708,7 @@ async fn a_failed_upload_still_regrants_the_other_holders() {
     let mut b = Session::open(other).await.expect("b");
     let held = &b.grant().items[&spare.item];
     let ctx = held.ctx;
-    let probe = seal_item(&held.key, &ctx, 1, &ana.open_item(spare).expect("open"));
+    let probe = seal_item(&held.key, &ctx, 1, &ana.open_item(spare).expect("open")).expect("seal");
 
     // The server fails to store this agent's next grant (and only its).
     let failing = session.agent().id();

@@ -109,6 +109,18 @@ pub enum ErrorCode {
     /// alone. Sync, seal again with the new key and write again. Older
     /// clients, which do not know the code, show the status: `Conflict`.
     StaleVaultKey,
+    /// The request carries OAuth profile/state fields (a grant profile with
+    /// `oauth`, `claims.oauth_refresh`, or OAuth state fields of an item
+    /// write), and the account's `oauth_profiles` switch is off (400, ADR
+    /// 0059 §7). Layer 1 implements no way to turn the switch on.
+    #[serde(rename = "oauth_profiles_off")]
+    OAuthProfilesOff,
+    /// The request carries orchestrator-caller fields (grant `callers` or
+    /// `caller_only`, or `AccessRequest.caller`), and the account's
+    /// `proxy_callers` switch is off (400, ADR 0059 §7). Layer 1 implements
+    /// no way to turn the switch on.
+    #[serde(rename = "proxy_callers_off")]
+    ProxyCallersOff,
 }
 
 /// Body of every non-2xx JSON response.
@@ -238,5 +250,20 @@ mod tests {
             serde_json::to_string(&ErrorCode::QuotaExceeded).unwrap(),
             "\"quota_exceeded\""
         );
+    }
+
+    #[test]
+    fn oauth_error_codes_keep_their_exact_wire_names() {
+        for (code, wire) in [
+            (ErrorCode::OAuthProfilesOff, "oauth_profiles_off"),
+            (ErrorCode::ProxyCallersOff, "proxy_callers_off"),
+        ] {
+            assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{wire}\""));
+            assert_eq!(
+                serde_json::from_str::<ErrorCode>(&format!("\"{wire}\"")).unwrap(),
+                code
+            );
+        }
+        assert!(serde_json::from_str::<ErrorCode>("\"o_auth_profiles_off\"").is_err());
     }
 }

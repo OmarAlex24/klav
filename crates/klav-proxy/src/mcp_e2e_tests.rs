@@ -359,6 +359,8 @@ fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
         }),
         tunnel: None,
         pg: None,
+        caller_only: false,
+        oauth: None,
         auth_none: false,
         bridge: None,
         request_timeout_secs: None,

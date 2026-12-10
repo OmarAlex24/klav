@@ -563,7 +563,7 @@ impl Unlocked {
                 (Some(wire.version), key, wrapped)
             }
         };
-        let sealed = seal_item(&key, &ctx, base_version.map_or(1, |v| v + 1), item);
+        let sealed = seal_item(&key, &ctx, base_version.map_or(1, |v| v + 1), item)?;
         Ok(QueuedPasskey {
             vault: loc.vault,
             project: loc.project,
@@ -716,7 +716,7 @@ impl Unlocked {
         } else {
             q.wrapped_key.clone()
         };
-        let sealed = seal_item(&item_key, &ctx, q.version(), &item);
+        let sealed = seal_item(&item_key, &ctx, q.version(), &item)?;
         Ok(Some(QueuedPasskey {
             wrapped_key,
             overview: Blob::new(sealed.overview),
