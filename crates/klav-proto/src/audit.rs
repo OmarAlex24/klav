@@ -390,6 +390,11 @@ pub enum AgentRoute {
     /// `POST /v1/agent/bridge/conflict`: two live instances of one bridge
     /// attached to the proxy (`bridge.conflict`, ADR 0058 §2.3).
     BridgeConflict,
+    /// `POST /v1/agent/proxy/oauth-state/{item_id}/commit` (ADR 0059 §3).
+    OAuthCommit,
+    /// `POST /v1/agent/proxy/oauth-state/{item_id}/reauth-required` (ADR
+    /// 0059 §3.3).
+    OAuthReauth,
 }
 
 impl AgentRoute {
@@ -411,6 +416,8 @@ impl AgentRoute {
             "secret_request.created" => Self::SecretRequestCreate,
             "bridge.connected" => Self::BridgeConnected,
             "bridge.conflict" => Self::BridgeConflict,
+            "oauth.committed" => Self::OAuthCommit,
+            "oauth.reauth_required" => Self::OAuthReauth,
             "rotate.confirmed" | "rotate.cancelled" if e.actor == ActorKind::Agent => {
                 Self::RotateFinish
             }
@@ -421,7 +428,9 @@ impl AgentRoute {
 
     /// Whether the event must keep the body (ADR 0030 §4.2). The server
     /// refuses larger bodies on these routes, so an honest event always
-    /// has it; item writes carry the encrypted item and may not.
+    /// has it; item writes carry the encrypted item and may not. An OAuth
+    /// commit may also omit it: a maximum-size token state does not fit the
+    /// proof-body limit once base64 and JSON overhead are added.
     pub fn needs_body(self) -> bool {
         matches!(
             self,
@@ -437,6 +446,7 @@ impl AgentRoute {
                 | Self::SandboxStoreReset
                 | Self::BridgeConnected
                 | Self::BridgeConflict
+                | Self::OAuthReauth
         )
     }
 
@@ -497,6 +507,18 @@ impl AgentRoute {
             }
             Self::BridgeConnected => proof.method == "POST" && path == crate::bridge::PATH_ATTACHED,
             Self::BridgeConflict => proof.method == "POST" && path == crate::bridge::PATH_CONFLICT,
+            Self::OAuthCommit => {
+                proof.method == "POST"
+                    && e.item_id.is_some()
+                    && path_id::<ItemId>(path, "/v1/agent/proxy/oauth-state/", "/commit")
+                        == e.item_id
+            }
+            Self::OAuthReauth => {
+                proof.method == "POST"
+                    && e.item_id.is_some()
+                    && path_id::<ItemId>(path, "/v1/agent/proxy/oauth-state/", "/reauth-required")
+                        == e.item_id
+            }
             Self::RotateFinish => {
                 let step = if e.action == "rotate.confirmed" {
                     "/confirm"

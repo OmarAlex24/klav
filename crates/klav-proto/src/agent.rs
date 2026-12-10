@@ -35,6 +35,27 @@ pub const HEADER_SIGNATURE: &str = "klav-signature";
 /// Longest agent name.
 pub const MAX_AGENT_NAME: usize = 64;
 
+/// Parses the authority an OAuth refresh claim names: a bare canonical host
+/// for the HTTPS default port, or `host:port` for a non-default OAuth token
+/// endpoint. The port is canonical decimal (`1..=65535`, no leading zero),
+/// which keeps `:0443` from meaning another endpoint on one side of the wire
+/// and the signed one on the other.
+pub fn oauth_refresh_host_port(domain: &str) -> Option<(String, u16)> {
+    if let Some(host) = klav_core::policy::normalize_host(domain) {
+        return (host == domain).then_some((host, 443));
+    }
+    let (host, port) = domain.rsplit_once(':')?;
+    if host.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if port.len() > 1 && port.starts_with('0') {
+        return None;
+    }
+    let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+    let normalized = klav_core::policy::normalize_host(host)?;
+    (normalized == host).then_some((normalized, port))
+}
+
 /// State of an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3149,6 +3170,11 @@ pub struct AccessGranted {
     /// Its attachments, when asked for with `include_attachments`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AgentAttachment>,
+    /// Current sealed OAuth token state of the item when this is an OAuth
+    /// proxy access and the server has one (`v: 8`, ADR 0059 §3). Absent in
+    /// every other answer, so older clients see byte-identical responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_state: Option<OAuthStateBlob>,
     /// The approval that let this request through, if one did (the one
     /// the agent named, or one the server reused, ADR 0015 §2). The runtime
     /// verifies the person's signature on it when its own policy says
@@ -3528,6 +3554,17 @@ pub struct OAuthStateReseal {
     pub blob: Blob,
 }
 
+/// `POST /v1/agent/proxy/oauth-state/{item_id}/reauth-required` (ADR 0059
+/// §3.3): the proxy latched `invalid_grant` and stops refreshing until the
+/// person reconnects. It carries no token, scope or provider payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthReauthRequiredRequest {
+    /// Lowercase hexadecimal `oauth_epoch` whose refresh token the provider
+    /// rejected.
+    pub oauth_epoch: OAuthEpoch,
+}
+
 /// What the person is asked to approve. The server builds it once and
 /// stores its JSON bytes; the person signs exactly those bytes (spec §13.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3663,6 +3700,32 @@ pub struct SandboxSecretRequestsSwitch {
 pub struct PrivateBridgesSwitch {
     /// Whether the switch is on.
     pub private_bridges: bool,
+    /// When it was turned on (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// `GET /v1/account/oauth-profiles` and `POST /v1/account/oauth-profiles`
+/// (ADR 0059 §7): the account's switch for OAuth profiles, token refresh
+/// authorization and the OAuth state routes. `POST` turns it on, and nothing
+/// turns it off. An older server answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthProfilesSwitch {
+    /// Whether the switch is on.
+    pub oauth_profiles: bool,
+    /// When it was turned on (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// `GET /v1/account/proxy-callers` and `POST /v1/account/proxy-callers`
+/// (ADR 0059 §7): the account's switch for orchestrator callers, caller-only
+/// profiles and `AccessRequest.caller`. `POST` turns it on, and nothing turns
+/// it off. An older server answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyCallersSwitch {
+    /// Whether the switch is on.
+    pub proxy_callers: bool,
     /// When it was turned on (Unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
@@ -6504,6 +6567,7 @@ mod tests {
             attachment_keys: None,
             vault_key_generation: None,
             reset_oauth_state: false,
+            reset_oauth_epoch: None,
             oauth_state: None,
         };
         assert_eq!(
@@ -6582,5 +6646,34 @@ mod tests {
         }
         let decoded: OAuthEpoch = serde_json::from_str(&format!("\"{valid}\"")).unwrap();
         assert_eq!(decoded.as_str(), valid);
+    }
+
+    #[test]
+    fn oauth_refresh_host_port_rejects_non_canonical_ports_and_accepts_explicit_ones() {
+        assert_eq!(
+            oauth_refresh_host_port("auth.example.com"),
+            Some(("auth.example.com".to_owned(), 443))
+        );
+        assert_eq!(
+            oauth_refresh_host_port("auth.example.com:443"),
+            Some(("auth.example.com".to_owned(), 443))
+        );
+        assert_eq!(
+            oauth_refresh_host_port("auth.example.com:8443"),
+            Some(("auth.example.com".to_owned(), 8443))
+        );
+        for bad in [
+            "auth.example.com:0443",
+            "auth.example.com:08443",
+            "auth.example.com:0",
+            "auth.example.com:65536",
+            "auth.example.com:",
+            "AUTH.EXAMPLE.COM",
+            "auth.example.com.",
+            "auth.example.com.:8443",
+            "auth.example.com:8443:1",
+        ] {
+            assert_eq!(oauth_refresh_host_port(bad), None, "{bad:?}");
+        }
     }
 }

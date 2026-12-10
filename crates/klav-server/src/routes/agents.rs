@@ -31,8 +31,8 @@ use klav_core::crypto::v2::SHARED_KEY_V2_LEN;
 use klav_core::ids::{AccountId, AgentId};
 use klav_proto::agent::{
     AGENT_IDENTITY_V2_PATH, AgentFormats, AgentInfo, AgentList, AgentMe, AgentPauses, AgentStatus,
-    BridgeGrant, GrantPayload, HostedProxyStatus, PauseAgents, PauseState, RegisterAgentResponse,
-    RegisterHostedAgent, RevokeAgent, SignedGrant,
+    BridgeGrant, GrantPayload, HostedProxyStatus, PauseAgents, PauseState, ProxyCaller,
+    RegisterAgentResponse, RegisterHostedAgent, RevokeAgent, SignedGrant,
 };
 use klav_proto::audit::{ActorKind, AuditEvent};
 use klav_proto::auth::PublishIdentityV2;
@@ -406,14 +406,15 @@ async fn check_grant(
     {
         return Err(ApiError::sandbox_secret_requests_off());
     }
-    // OAuth profiles and orchestrator callers are wire format only in
-    // Layer 1 (ADR 0059 §7): the server must never accept and silently
-    // ignore them. Their switches have no implementation yet.
+    // OAuth profiles and orchestrator callers are independent one-way
+    // account switches (ADR 0059 §7). Off means fail closed: an older
+    // device cannot read the new grant fields and would silently drop
+    // their security meaning.
     if payload.profiles.iter().any(|p| p.oauth.is_some()) {
-        return Err(ApiError::oauth_profiles_off());
+        crate::routes::account::require_oauth_profiles(&state.db().pool, auth.account_id).await?;
     }
     if !payload.callers.is_empty() || payload.profiles.iter().any(|p| p.caller_only) {
-        return Err(ApiError::proxy_callers_off());
+        crate::routes::account::require_proxy_callers(&state.db().pool, auth.account_id).await?;
     }
     // A grant that uses tunnels (`v: 5`, ADR 0052 §10) only while the
     // account's switch is on: an older device can't read it, and the person
@@ -489,6 +490,12 @@ async fn check_grant(
     // copy, never the server's, so the two must be the same key.
     for bridge in &payload.bridges {
         check_bridge(state, auth.account_id, bridge).await?;
+    }
+    // Orchestrator callers of a `v: 8` grant (ADR 0059 §5.1): active agents
+    // of this account, each with the identity it registered, the one the
+    // person approved. The proxy checks every attach with the grant's copy.
+    for caller in &payload.callers {
+        check_caller(state, auth.account_id, caller).await?;
     }
     // An item in the trash may stay in a grant: a grant re-issued after a
     // new item key keeps every item it had (ADR 0036 §18), and a trashed
@@ -615,6 +622,41 @@ async fn check_bridge(state: &AppState, account: AccountId, bridge: &BridgeGrant
     if row.try_get::<Vec<u8>, _>("public_identity")? != bridge.public_identity.as_bytes() {
         return Err(ApiError::bad_request(format!(
             "grant: bridge {id}'s public identity is not the one it registered"
+        )));
+    }
+    Ok(())
+}
+
+/// An orchestrator caller of a grant `v: 8` (ADR 0059 §5.1): an active
+/// agent of `account` whose registered identity is the grant's, byte for
+/// byte (`400` otherwise), as [`check_bridge`].
+async fn check_caller(state: &AppState, account: AccountId, caller: &ProxyCaller) -> ApiResult<()> {
+    let id = caller.agent_id;
+    let row = sqlx::query(
+        "SELECT public_identity, status, expires_at FROM agents WHERE id = $1 AND account_id = $2",
+    )
+    .bind(id.to_string())
+    .bind(account.to_string())
+    .fetch_optional(&state.db().pool)
+    .await?
+    .ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "grant: caller {id} is not an agent of this account"
+        ))
+    })?;
+    let status = effective_status(
+        &row.try_get::<String, _>("status")?,
+        row.try_get("expires_at")?,
+        now_ms(),
+    )?;
+    if status != AgentStatus::Active {
+        return Err(ApiError::bad_request(format!(
+            "grant: caller {id} is not an active agent of this account (approve it first, or leave it out)"
+        )));
+    }
+    if row.try_get::<Vec<u8>, _>("public_identity")? != caller.public_identity.as_bytes() {
+        return Err(ApiError::bad_request(format!(
+            "grant: caller {id}'s public identity is not the one it registered"
         )));
     }
     Ok(())

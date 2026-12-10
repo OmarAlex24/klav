@@ -74,8 +74,12 @@ pub(crate) async fn purge_item(
         .bind(&id)
         .execute(&mut *w.tx)
         .await?;
+    sqlx::query("DELETE FROM item_oauth_state WHERE item_id = $1")
+        .bind(&id)
+        .execute(&mut *w.tx)
+        .await?;
     sqlx::query(
-        "UPDATE items SET wrapped_key = NULL, overview = NULL, details = NULL, expires_at = NULL, purged_at = $1, \
+        "UPDATE items SET wrapped_key = NULL, overview = NULL, details = NULL, expires_at = NULL, oauth_epoch = NULL, purged_at = $1, \
          revision = $2 WHERE id = $3",
     )
     .bind(w.now)
@@ -424,6 +428,7 @@ async fn delete_vault_data(state: &AppState, vault_id: VaultId, cutoff: i64) -> 
         "DELETE FROM approvals WHERE vault_id = $1",
         "DELETE FROM attachments WHERE vault_id = $1",
         "DELETE FROM item_versions WHERE item_id IN (SELECT id FROM items WHERE vault_id = $1)",
+        "DELETE FROM item_oauth_state WHERE item_id IN (SELECT id FROM items WHERE vault_id = $1)",
         "DELETE FROM items WHERE vault_id = $1",
         "DELETE FROM agent_projects WHERE vault_id = $1",
         "DELETE FROM projects WHERE vault_id = $1",

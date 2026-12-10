@@ -375,6 +375,20 @@ async fn issue(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Stat
             format!("this issuer may not use the profile {p}"),
         ));
     }
+    if let Some(payload) = grant_payload(&mut tx, auth.agent_id).await?
+        && let Some(p) = req.profiles.iter().find(|name| {
+            payload
+                .profiles
+                .iter()
+                .any(|profile| &profile.name == *name && profile.caller_only)
+        })
+    {
+        return Err(ApiError::Coded(
+            StatusCode::FORBIDDEN,
+            ErrorCode::ProfileNotAllowed,
+            format!("profile {p} is caller-only and never enters a sandbox"),
+        ));
+    }
     let max_ttl_ms = i64::try_from(issuer.max_ttl_secs)
         .unwrap_or(i64::MAX / 2_000)
         .saturating_mul(1000);

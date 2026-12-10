@@ -477,6 +477,7 @@ impl Session {
             attachment_keys: None,
             vault_key_generation: None,
             reset_oauth_state: false,
+            reset_oauth_epoch: None,
             oauth_state: None,
         };
         let tags = current.tags().to_vec();

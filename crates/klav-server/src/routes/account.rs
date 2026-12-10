@@ -22,8 +22,8 @@ use klav_core::crypto::{opaque, v2};
 use klav_core::ids::AccountId;
 use klav_proto::Blob;
 use klav_proto::agent::{
-    HostedProxyStatus, McpGatewaySwitch, PgGuardSwitch, PrivateBridgesSwitch, ProxyTunnelsSwitch,
-    SandboxSecretRequestsSwitch,
+    HostedProxyStatus, McpGatewaySwitch, OAuthProfilesSwitch, PgGuardSwitch, PrivateBridgesSwitch,
+    ProxyCallersSwitch, ProxyTunnelsSwitch, SandboxSecretRequestsSwitch,
 };
 use klav_proto::auth::{
     AccountDeleteFinishRequest, AccountDeleteStartRequest, AccountDeleteStartResponse,
@@ -64,6 +64,14 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/v1/account/private-bridges",
             get(private_bridges).post(private_bridges_on),
+        )
+        .route(
+            "/v1/account/oauth-profiles",
+            get(oauth_profiles).post(oauth_profiles_on),
+        )
+        .route(
+            "/v1/account/proxy-callers",
+            get(proxy_callers).post(proxy_callers_on),
         )
         .route("/v1/account/hosted-proxy", get(hosted_proxy))
 }
@@ -354,6 +362,118 @@ async fn private_bridges_on(
     let since = private_bridges_since(pool, auth.account_id).await?;
     Ok(Json(PrivateBridgesSwitch {
         private_bridges: since.is_some(),
+        since,
+    }))
+}
+
+/// When the account's `oauth_profiles` switch was turned on (Unix ms), or
+/// `None` while it is off (ADR 0059 §7).
+pub(crate) async fn oauth_profiles_since<'e, E>(db: E, account: AccountId) -> ApiResult<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let since: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT oauth_profiles_at FROM accounts WHERE id = $1")
+            .bind(account.to_string())
+            .fetch_optional(db)
+            .await?;
+    Ok(since.flatten())
+}
+
+/// `400 oauth_profiles_off` unless the account's `oauth_profiles` switch is on.
+pub(crate) async fn require_oauth_profiles<'e, E>(db: E, account: AccountId) -> ApiResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    match oauth_profiles_since(db, account).await? {
+        Some(_) => Ok(()),
+        None => Err(ApiError::oauth_profiles_off()),
+    }
+}
+
+async fn oauth_profiles(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<OAuthProfilesSwitch>> {
+    let since = oauth_profiles_since(&state.db().pool, auth.account_id).await?;
+    Ok(Json(OAuthProfilesSwitch {
+        oauth_profiles: since.is_some(),
+        since,
+    }))
+}
+
+/// Turns `oauth_profiles` on, person-only and one-way like `private_bridges`.
+async fn oauth_profiles_on(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<OAuthProfilesSwitch>> {
+    let pool = &state.db().pool;
+    sqlx::query(
+        "UPDATE accounts SET oauth_profiles_at = $1 WHERE id = $2 AND oauth_profiles_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(auth.account_id.to_string())
+    .execute(pool)
+    .await?;
+    let since = oauth_profiles_since(pool, auth.account_id).await?;
+    Ok(Json(OAuthProfilesSwitch {
+        oauth_profiles: since.is_some(),
+        since,
+    }))
+}
+
+/// When the account's `proxy_callers` switch was turned on (Unix ms), or
+/// `None` while it is off (ADR 0059 §7).
+pub(crate) async fn proxy_callers_since<'e, E>(db: E, account: AccountId) -> ApiResult<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let since: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT proxy_callers_at FROM accounts WHERE id = $1")
+            .bind(account.to_string())
+            .fetch_optional(db)
+            .await?;
+    Ok(since.flatten())
+}
+
+/// `400 proxy_callers_off` unless the account's `proxy_callers` switch is on.
+pub(crate) async fn require_proxy_callers<'e, E>(db: E, account: AccountId) -> ApiResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    match proxy_callers_since(db, account).await? {
+        Some(_) => Ok(()),
+        None => Err(ApiError::proxy_callers_off()),
+    }
+}
+
+async fn proxy_callers(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<ProxyCallersSwitch>> {
+    let since = proxy_callers_since(&state.db().pool, auth.account_id).await?;
+    Ok(Json(ProxyCallersSwitch {
+        proxy_callers: since.is_some(),
+        since,
+    }))
+}
+
+/// Turns `proxy_callers` on, person-only and one-way like `private_bridges`.
+async fn proxy_callers_on(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<ProxyCallersSwitch>> {
+    let pool = &state.db().pool;
+    sqlx::query(
+        "UPDATE accounts SET proxy_callers_at = $1 WHERE id = $2 AND proxy_callers_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(auth.account_id.to_string())
+    .execute(pool)
+    .await?;
+    let since = proxy_callers_since(pool, auth.account_id).await?;
+    Ok(Json(ProxyCallersSwitch {
+        proxy_callers: since.is_some(),
         since,
     }))
 }

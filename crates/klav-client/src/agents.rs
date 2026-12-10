@@ -1101,11 +1101,9 @@ pub fn pg_fields_ok(
 pub(crate) fn approval_mcp_ok(request: &ApprovalRequest) -> bool {
     let (sandbox, local) = match &request.caller {
         None => (None, None),
-        // Layer 6 will display an orchestrator caller cleanly. Until then
-        // one makes the approval fail verification and show the security card.
-        Some(c) if c.is_well_formed() && c.caller.is_none() => {
-            (c.sandbox_id, c.local_client.as_deref())
-        }
+        // An orchestrator caller is part of the approval shape (ADR 0059
+        // §5.2). It does not change the MCP grammar of sandbox/local.
+        Some(c) if c.is_well_formed() => (c.sandbox_id, c.local_client.as_deref()),
         Some(_) => return false,
     };
     // A caller only on a proxied call.

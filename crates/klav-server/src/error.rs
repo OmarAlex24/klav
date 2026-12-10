@@ -21,6 +21,9 @@ pub(crate) enum ApiError {
     Denied(String),
     /// The person paused this agent, or every agent (ADR 0033 §7.4).
     Paused(AgentPaused),
+    /// An orchestrator caller is paused: `423 agents_paused` (ADR 0059 §5.2),
+    /// while the proxy itself keeps the existing `403` pause answer.
+    PausedCaller(AgentPaused),
     /// The master password given to delete the account is wrong, or its
     /// OPAQUE handle is expired, used, or not for this (ADR 0037 §1).
     ReauthFailed,
@@ -134,22 +137,22 @@ impl ApiError {
     }
 
     /// `400 oauth_profiles_off` (ADR 0059 §7): OAuth profiles, refresh
-    /// claims or OAuth state writes are not implemented in Layer 1.
+    /// claims or OAuth state writes while the account's switch is off.
     pub(crate) fn oauth_profiles_off() -> Self {
         Self::Coded(
             StatusCode::BAD_REQUEST,
             ErrorCode::OAuthProfilesOff,
-            "OAuth profiles are off for this account: this Klav version implements only their wire format".into(),
+            "OAuth profiles are off for this account: the person turns them on once every device runs a Klav that knows them".into(),
         )
     }
 
-    /// `400 proxy_callers_off` (ADR 0059 §7): orchestrator callers are not
-    /// implemented in Layer 1.
+    /// `400 proxy_callers_off` (ADR 0059 §7): orchestrator callers while the
+    /// account's switch is off.
     pub(crate) fn proxy_callers_off() -> Self {
         Self::Coded(
             StatusCode::BAD_REQUEST,
             ErrorCode::ProxyCallersOff,
-            "orchestrator callers are off for this account: this Klav version implements only their wire format".into(),
+            "orchestrator callers are off for this account: the person turns them on once every device runs a Klav that knows them".into(),
         )
     }
 
@@ -232,8 +235,12 @@ impl ApiError {
                 ErrorCode::AccountDeleting,
                 "the person asked Klav to delete this account".into(),
             ),
-            Self::Paused(_) => (
-                StatusCode::FORBIDDEN,
+            Self::Paused(_) | Self::PausedCaller(_) => (
+                if matches!(self, Self::PausedCaller(_)) {
+                    StatusCode::LOCKED
+                } else {
+                    StatusCode::FORBIDDEN
+                },
                 ErrorCode::AgentsPaused,
                 "the person paused Klav for agents".into(),
             ),
@@ -294,7 +301,7 @@ impl IntoResponse for ApiError {
             _ => None,
         };
         let paused = match &self {
-            Self::Paused(p) => Some(*p),
+            Self::Paused(p) | Self::PausedCaller(p) => Some(*p),
             _ => None,
         };
         let last_at = match &self {

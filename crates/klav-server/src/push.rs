@@ -87,6 +87,9 @@ pub(crate) enum PushKind {
     /// proxy, which closed both (ADR 0058 §2.3; the ID is the bridge
     /// agent's). Never a target name, an address or a host.
     BridgeConflict,
+    /// An OAuth refresh token was rejected and the person must reconnect the
+    /// item (ADR 0059 §3.3; the ID is the item's). Never a token or scope.
+    OAuthReauth,
     /// The person asked to delete the account (ADR 0037 §5.4; no ID).
     AccountDeletion,
     /// The deletion was canceled (no ID).
@@ -105,6 +108,7 @@ impl PushKind {
             Self::SecretRequest => "secret_request",
             Self::Device => "device",
             Self::BridgeConflict => "bridge",
+            Self::OAuthReauth => "oauth_reauth",
             Self::AccountDeletion | Self::AccountCanceled | Self::AccountDeleted => "account",
         }
     }
@@ -126,6 +130,7 @@ impl PushKind {
             Self::SecretRequest => SECRET_REQUEST_PUSHES_PER_HOUR,
             Self::Device => DEVICE_PUSHES_PER_HOUR,
             Self::BridgeConflict => BRIDGE_PUSHES_PER_HOUR,
+            Self::OAuthReauth => APPROVAL_PUSHES_PER_HOUR,
             Self::AccountDeletion | Self::AccountCanceled | Self::AccountDeleted => {
                 ACCOUNT_PUSHES_PER_HOUR
             }
@@ -140,6 +145,7 @@ impl PushKind {
             Self::SecretRequest => ("PUSH_SECRET_REQUEST_TITLE", "PUSH_SECRET_REQUEST_BODY"),
             Self::Device => ("PUSH_DEVICE_TITLE", "PUSH_DEVICE_BODY"),
             Self::BridgeConflict => ("PUSH_BRIDGE_CONFLICT_TITLE", "PUSH_BRIDGE_CONFLICT_BODY"),
+            Self::OAuthReauth => ("PUSH_OAUTH_REAUTH_TITLE", "PUSH_OAUTH_REAUTH_BODY"),
             Self::AccountDeletion => ("PUSH_ACCOUNT_DELETION_TITLE", "PUSH_ACCOUNT_DELETION_BODY"),
             Self::AccountCanceled => ("PUSH_ACCOUNT_CANCELED_TITLE", "PUSH_ACCOUNT_CANCELED_BODY"),
             Self::AccountDeleted => ("PUSH_ACCOUNT_DELETED_TITLE", "PUSH_ACCOUNT_DELETED_BODY"),
@@ -522,6 +528,7 @@ async fn send_one(
                     PushKind::Device => PENDING_TTL_MS / 1000,
                     PushKind::Agent => PENDING_TTL_MS / 1000,
                     PushKind::BridgeConflict => BRIDGE_PUSH_TTL_SECS,
+                    PushKind::OAuthReauth => ACCOUNT_PUSH_TTL_SECS,
                     PushKind::AccountDeletion
                     | PushKind::AccountCanceled
                     | PushKind::AccountDeleted => ACCOUNT_PUSH_TTL_SECS,
@@ -665,6 +672,7 @@ mod tests {
             PushKind::Task,
             PushKind::SecretRequest,
             PushKind::BridgeConflict,
+            PushKind::OAuthReauth,
             PushKind::AccountDeletion,
             PushKind::AccountCanceled,
             PushKind::AccountDeleted,
