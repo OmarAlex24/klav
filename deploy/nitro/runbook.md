@@ -203,7 +203,7 @@ Devices refuse a `revoked` image in a later manifest. A joiner also refuses a se
 **If the image may have leaked the seed** (a compromise, not just a bug), treat the seed as gone. Revoke R_bad at once in N+1, then follow §8.2 on purpose with a fixed image: a new seed means new account keys, and every person sets the hosted proxy up again.
 
 ### 8.2 Total loss (both enclaves gone, or the seed compromised)
-What happens to people is in ADR 0051 §4.4: sandboxes fail with `klav_proxy_unreachable`, and `GET /v1/attest` answers `404 klav_hosted_not_enrolled` for every account until each person sets the proxy up again on a device.
+What happens to people is in ADR 0051 §4.4: sandboxes fail at channel dial time with the stage-specific `klav_channel_*` code (or with `klav_proxy_unreachable` only when an already-connected answer is lost), and `GET /v1/attest` answers `404 klav_hosted_not_enrolled` for every account until each person sets the proxy up again on a device.
 1. Publish a manifest with **`seed_epoch` + 1**, so devices can tell "lost its keys" from "a broken endpoint". Keep the current images.
 2. Genesis on the zone in service (§4, steps 2–3).
 3. **New service key:** a new seed means a new service key. Read the new public key from `GET /v1/status` and set it in `KLAV_HOSTED_PROXY_SERVICE_KEY` on `api.klav.dev` (§4 step 4) before anyone re-enrolls.

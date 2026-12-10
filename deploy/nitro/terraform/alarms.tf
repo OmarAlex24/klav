@@ -1,6 +1,6 @@
 # Alarms (runbook §9):
 #   - no healthy target: the zone in service is down, so the hosted proxy is
-#     down for everyone (sandboxes get klav_proxy_unreachable). Fail over to
+#     down for everyone (sandbox channel dials fail with klav_channel_* codes). Fail over to
 #     the standby (runbook §7) before anything else.
 #   - an unhealthy target: the parent in service fails its health check.
 #   - a parent's status check: a host problem, in service or standby; the

@@ -4,7 +4,8 @@
 //!
 //! A tool's call goes through as bytes: the proxy parses it, applies the
 //! profile, and answers every refusal with its own `Klav-Error` JSON. The
-//! forwarder answers by itself only when it cannot reach the proxy
+//! forwarder answers by itself when dialing the channel fails (the stage's
+//! `klav_channel_*` code) or a connected answer is lost
 //! (`klav_proxy_unreachable`).
 
 use std::collections::BTreeSet;
@@ -559,18 +560,6 @@ pub async fn serve_with(listener: TcpListener, proxy: Arc<Proxy>, limits: RelayL
     serve_sharing(listener, proxy, limits, calls).await;
 }
 
-/// [`serve_with`] with the sandbox's profile names, which let the relay
-/// log a cut with a profile that is known not to be caller-controlled text.
-pub async fn serve_with_profiles(
-    listener: TcpListener,
-    proxy: Arc<Proxy>,
-    limits: RelayLimits,
-    profiles: Arc<BTreeSet<String>>,
-) {
-    let calls = Arc::new(tokio::sync::Semaphore::new(limits.max_relayed));
-    serve_sharing_profiles(listener, proxy, limits, calls, profiles).await;
-}
-
 /// [`serve_with`], taking its call turns from `calls`: the forwarder's
 /// `max_relayed` channel connections, which mode (b)'s intercepted
 /// connections share ([`crate::mode_b::serve`]), so both together stay
@@ -777,16 +766,20 @@ impl ExchangeWatch {
         if self.request_done {
             return;
         }
-        let take = bytes
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(bytes.len(), |n| n + 1);
+        let newline = bytes.iter().position(|b| *b == b'\n');
+        let take = newline.map_or(bytes.len(), |n| n + 1);
         self.request_line.extend_from_slice(&bytes[..take]);
-        if take == bytes.len() && self.request_line.len() <= http::MAX_HEAD {
+        if newline.is_none() && self.request_line.len() <= http::MAX_HEAD {
             return;
         }
         self.request_done = true;
-        let Ok(line) = std::str::from_utf8(&self.request_line) else {
+        let line = std::str::from_utf8(&self.request_line)
+            .ok()
+            .map(str::to_owned);
+        // The line is bounded and parsed here; nothing of the headers is
+        // retained, even when the line itself is malformed.
+        self.request_line.clear();
+        let Some(line) = line else {
             return;
         };
         let mut parts = line.split_whitespace();
@@ -815,6 +808,14 @@ impl ExchangeWatch {
         self.response.push(bytes, self.head_request);
     }
 
+    fn complete(&self) -> bool {
+        self.response.complete()
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new(Arc::clone(&self.profiles));
+    }
+
     /// Where a remote end cuts the response, or `None` when it is complete
     /// (or its framing is one this diagnostic does not claim to know).
     fn cut_at(&self, clean_eof: bool) -> Option<&'static str> {
@@ -840,7 +841,12 @@ impl ResponseWatch {
                 let rest = self.head.split_off(end + 4);
                 self.state = ResponseState::of_head(&self.head, head_request);
                 self.head.clear();
-                self.push_body(&rest);
+                if matches!(self.state, ResponseState::Interim) {
+                    self.state = ResponseState::Start;
+                    self.push(&rest, head_request);
+                } else {
+                    self.push_body(&rest);
+                }
                 return;
             } else {
                 if self.head.len() > http::MAX_HEAD {
@@ -862,15 +868,21 @@ impl ResponseWatch {
             }
             ResponseState::Chunked(chunked) => chunked.push(bytes),
             ResponseState::Start
+            | ResponseState::Interim
             | ResponseState::CloseDelimited
             | ResponseState::Complete
             | ResponseState::Unknown => {}
         }
     }
 
+    fn complete(&self) -> bool {
+        matches!(&self.state, ResponseState::Complete)
+            || matches!(&self.state, ResponseState::Chunked(c) if c.stage == ChunkStage::Done)
+    }
+
     fn cut_at(&self, clean_eof: bool) -> Option<&'static str> {
         match &self.state {
-            ResponseState::Start => Some("response_head"),
+            ResponseState::Start | ResponseState::Interim => Some("response_head"),
             ResponseState::Fixed { .. } => Some("fixed_length_body"),
             ResponseState::Chunked(c) if c.stage == ChunkStage::Done => None,
             ResponseState::Chunked(c) => Some(c.stage()),
@@ -887,6 +899,7 @@ enum ResponseState {
     Fixed {
         remaining: usize,
     },
+    Interim,
     Chunked(ChunkedWatch),
     CloseDelimited,
     Complete,
@@ -906,11 +919,17 @@ impl ResponseState {
         else {
             return Self::Unknown;
         };
+        if (100..200).contains(&status) {
+            return if status == 101 {
+                // Switching Protocols is final; what follows is no longer
+                // HTTP response framing this watcher can know.
+                Self::Unknown
+            } else {
+                Self::Interim
+            };
+        }
         if head_request || status == 204 || status == 304 {
             return Self::Complete;
-        }
-        if (100..200).contains(&status) {
-            return Self::Unknown;
         }
         let mut chunked = false;
         let mut length = None;
@@ -1176,6 +1195,9 @@ async fn pump_profiles<L, R>(
                 Ok(n) => {
                     if let Some(w) = &mut watch {
                         w.response(&down[..n]);
+                        if w.complete() {
+                            w.reset();
+                        }
                     }
                     let sent = local_out.write_all(&down[..n]);
                     if !matches!(tokio::time::timeout(idle, sent).await, Ok(Ok(()))) {
@@ -1295,6 +1317,29 @@ mod tests {
         assert_eq!(sized.cut_at(true), Some("fixed_length_body"));
         sized.response(b"k");
         assert_eq!(sized.cut_at(true), None);
+    }
+
+    #[test]
+    fn the_exchange_watch_rearms_and_skips_interim_answers() {
+        let profiles = Arc::new(BTreeSet::from(["northflank".to_owned()]));
+        let mut w = ExchangeWatch::new(profiles);
+        for byte in b"HEAD /northflank/x HTTP/1.1\r\n" {
+            w.request(&[*byte]);
+        }
+        assert_eq!(w.profile(), "northflank");
+        assert!(w.request_line.is_empty());
+        w.response(b"HTTP/1.1 100 Continue\r\n\r\n");
+        assert_eq!(w.cut_at(true), Some("response_head"));
+        assert!(!w.complete());
+        w.response(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\n");
+        assert_eq!(w.cut_at(true), None);
+        assert!(w.complete());
+        w.reset();
+        w.request(b"GET /northflank/y HTTP/1.1\r\n\r\n");
+        w.response(b"HTTP/1.1 100 Continue\r\n\r\n");
+        assert_eq!(w.cut_at(true), Some("response_head"));
+        w.response(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\na");
+        assert_eq!(w.cut_at(true), Some("fixed_length_body"));
     }
 
     /// Papercut 13: only a revocation well before the sandbox's time stops

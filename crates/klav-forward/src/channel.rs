@@ -347,7 +347,7 @@ impl std::fmt::Display for ChannelDialError {
 impl std::error::Error for ChannelDialError {}
 
 /// `ErrorKind` as lower-case snake text, for diagnostics only.
-fn io_kind_name(kind: std::io::ErrorKind) -> String {
+pub(crate) fn io_kind_name(kind: std::io::ErrorKind) -> String {
     let debug = format!("{kind:?}");
     let mut out = String::with_capacity(debug.len() + 4);
     for (i, c) in debug.chars().enumerate() {

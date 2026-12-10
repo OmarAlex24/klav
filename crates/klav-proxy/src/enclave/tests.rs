@@ -2302,7 +2302,7 @@ async fn a_live_sandbox_goes_on_through_the_new_enclave_after_an_upgrade() {
     let (direct, _) = forwarder(&a.package, first_addr, sni(&a.channel)).await;
     assert_eq!(
         direct.claim(&a.package).await.expect_err("stopped").error,
-        "klav_channel_tcp_failed"
+        "klav_channel_tls_failed"
     );
 
     // A's sandbox goes on, through enclave 2, with the same forwarder.
@@ -3958,7 +3958,9 @@ async fn one_accounts_issuer_never_reaches_another_accounts_channel() {
     // before a byte of the request leaves.
     for wrong in [route(&hb.name, ha.pin), route(&ha.name, hb.pin)] {
         match issuer_api::list_at(&a.issuer, &wrong).await {
-            Err(SandboxError::ChannelUnreachable) => {}
+            Err(SandboxError::ChannelDial(e)) => {
+                assert_eq!(e.kind().refusal_code(), "klav_channel_pin_mismatch")
+            }
             other => panic!(
                 "{:?}",
                 other.map(|l| l.len()).map_err(|e| e.code().to_owned())

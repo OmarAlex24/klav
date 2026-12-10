@@ -203,10 +203,6 @@ pub enum SandboxError {
     NoProxy,
     /// Nothing answers on the proxy's port (`klav_proxy_unreachable`).
     ProxyUnreachable,
-    /// Klav Cloud's channel did not answer before TLS could be trusted
-    /// (`klav_proxy_unreachable`). Kept for compatibility; dial failures
-    /// are [`SandboxError::ChannelDial`], with their exact stage.
-    ChannelUnreachable,
     /// Dialing Klav Cloud's channel failed before any byte of the request
     /// left. The carried error says exactly which stage failed; a timeout
     /// is never a pin mismatch.
@@ -238,9 +234,7 @@ impl SandboxError {
     pub fn code(&self) -> &str {
         match self {
             Self::NoProxy => "klav_no_proxy",
-            Self::ProxyUnreachable | Self::ChannelUnreachable | Self::ChannelWithoutIssuerApi => {
-                "klav_proxy_unreachable"
-            }
+            Self::ProxyUnreachable | Self::ChannelWithoutIssuerApi => "klav_proxy_unreachable",
             Self::ChannelDial(e) => e.kind().refusal_code(),
             Self::Refused { code, .. } => code,
             Self::AnswerLost(_) => "klav_proxy_answer_lost",
@@ -258,9 +252,6 @@ impl std::fmt::Display for SandboxError {
             ),
             Self::ProxyUnreachable => f.write_str(
                 "Klav's credential proxy did not answer on this machine (is `klav-proxy serve` running, on this port?).",
-            ),
-            Self::ChannelUnreachable => f.write_str(
-                "Klav Cloud's credential proxy did not answer on this account's channel before TLS could be trusted.",
             ),
             Self::ChannelDial(e) => {
                 let refusal = klav_forward::forward::Refusal::dial(e, true);

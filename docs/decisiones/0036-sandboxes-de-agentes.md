@@ -491,6 +491,9 @@ El reenviador nunca deja una herramienta colgada sin explicación. Responde HTTP
 
 > Nota de implementación del 2026-11-10 (capa 6, revisión de #304): `klav_proxy_backlog` se añadió a esta tabla. Antes, un proxy con la cola de fines llena respondía `klav_server_unreachable`, que no era cierto: el servidor podía responder. Una CLI anterior lo trata como cualquier rechazo del proxy: muestra su `message` y su `next` y sale con 1.
 
+
+> Nota del 2026-12-09: `klav_proxy_unreachable` ya no cubre los fallos de apertura del canal. Antes de enviar una petición, el reenviador distingue `klav_channel_dns_failed`, `klav_channel_tcp_timeout`, `klav_channel_tcp_failed`, `klav_channel_tls_timeout`, `klav_channel_pin_mismatch` y `klav_channel_tls_failed`; el pin solo se nombra cuando la verificación TLS rechazó la llave presentada. `klav_proxy_unreachable` queda para una respuesta perdida o cortada después de conectar en las llamadas propias del reenviador, la subida de Postgres y el `CONNECT` del modo (b). Una respuesta retransmitida que se corta cierra el flujo de quien llama y se anota como `relay cut:` sin secretos.
+
 `klav-forward status` devuelve los mismos estados con los códigos de salida del ADR 0015. Lo que dice la skill sobre sandboxes lo define la enmienda del 2026-11-09 (E1). La skill pide al agente decir a la persona el mensaje tal cual, no reintentar en bucle y no buscar el token por otro lado. Con `klav_approval_pending`, debe decir qué pidió y esperar con `klav-forward approval wait ID`, en segundo plano.
 
 ### 11. El proxy propio en un servidor ajeno: a quién hay que creerle

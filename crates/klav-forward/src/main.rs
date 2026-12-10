@@ -572,7 +572,15 @@ fn up(args: &UpArgs) -> u8 {
         None => {
             let _ = child.kill();
             let _ = child.wait();
-            print_refusal(&Refusal::unreachable(), args.json);
+            print_refusal(
+                &Refusal {
+                    status: 503,
+                    error: "klav_proxy_unreachable".into(),
+                    message: "klav-forward stopped before it could say whether the sandbox was claimed.".into(),
+                    next: Some("Run `klav-forward status`; if nothing runs, tell the person this exact message.".into()),
+                },
+                args.json,
+            );
             1
         }
     }
@@ -979,7 +987,14 @@ async fn serve(
     };
     let proxy = match Proxy::new(&package.url, package.proxy_pin, TlsSigner::channel_key()) {
         Ok(p) => Arc::new(p),
-        Err(_) => return unused(Refusal::unreachable()),
+        Err(_) => {
+            return unused(Refusal {
+                status: 503,
+                error: "klav_proxy_unreachable".into(),
+                message: "The proxy address in this sandbox package is not a valid tls://host:port channel address.".into(),
+                next: Some("Tell the person this exact message and ask for a new sandbox; do not retry in a loop.".into()),
+            });
+        }
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(claim_wait_secs);
     let sent = AtomicBool::new(false);

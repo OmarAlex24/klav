@@ -160,6 +160,20 @@ async fn stand_in_at(
                     "next": "Stop and tell the person.",
                 })
                 .to_string();
+                if line.starts_with("GET /northflank/reuse ") {
+                    let first = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                    let _ = tls.write_all(first).await;
+                    let _ = tls.flush().await;
+                    let Some(_next) = klav_forward::http::read_head(&mut tls).await else {
+                        return;
+                    };
+                    let _ = tls
+                        .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nleak\r\n")
+                        .await;
+                    let _ = tls.flush().await;
+                    let _ = tls.shutdown().await;
+                    return;
+                }
                 if line.starts_with("GET /northflank/cut ") {
                     // A whole first piece, then the connection closes
                     // without chunked transfer-coding's terminal piece:
@@ -458,6 +472,48 @@ async fn a_proxy_cut_mid_response_is_logged_with_its_profile_and_no_bytes() {
     assert!(!line.contains("leak"), "{line}");
     assert!(!line.contains("authorization"), "{line}");
     assert!(!line.contains("klav-placeholder"), "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_second_response_on_a_kept_alive_connection_is_logged() {
+    let dir = Dir::new();
+    let sandbox = SandboxId::generate();
+    let proxy = stand_in(Answer::Claim, sandbox).await;
+    let package = package(&proxy, sandbox);
+    let mut stop = Kill(vec![]);
+    let port = up_any(&dir, &package, &mut stop);
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(b"GET /northflank/reuse HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut first = Vec::new();
+    while !first.ends_with(b"ok") {
+        let mut byte = [0u8; 1];
+        let n = tokio::io::AsyncReadExt::read(&mut tcp, &mut byte)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "first response ended early");
+        first.push(byte[0]);
+        assert!(first.len() < 1024, "first response did not end");
+    }
+    tcp.write_all(b"GET /northflank/reuse HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut all = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut all).await;
+    let log_path = dir.0.join("state/forward.log");
+    let begun = std::time::Instant::now();
+    let log = loop {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if log.contains("relay cut: profile=northflank") {
+            break log;
+        }
+        assert!(begun.elapsed() < std::time::Duration::from_secs(3), "{log}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert!(log.contains("at=chunked_"), "{log}");
 }
 
 /// Kills every forwarder a test started when it ends, also when it fails.
