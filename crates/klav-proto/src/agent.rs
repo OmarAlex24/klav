@@ -6647,4 +6647,33 @@ mod tests {
         let decoded: OAuthEpoch = serde_json::from_str(&format!("\"{valid}\"")).unwrap();
         assert_eq!(decoded.as_str(), valid);
     }
+
+    #[test]
+    fn oauth_refresh_host_port_rejects_non_canonical_ports_and_accepts_explicit_ones() {
+        assert_eq!(
+            oauth_refresh_host_port("auth.example.com"),
+            Some(("auth.example.com".to_owned(), 443))
+        );
+        assert_eq!(
+            oauth_refresh_host_port("auth.example.com:443"),
+            Some(("auth.example.com".to_owned(), 443))
+        );
+        assert_eq!(
+            oauth_refresh_host_port("auth.example.com:8443"),
+            Some(("auth.example.com".to_owned(), 8443))
+        );
+        for bad in [
+            "auth.example.com:0443",
+            "auth.example.com:08443",
+            "auth.example.com:0",
+            "auth.example.com:65536",
+            "auth.example.com:",
+            "AUTH.EXAMPLE.COM",
+            "auth.example.com.",
+            "auth.example.com.:8443",
+            "auth.example.com:8443:1",
+        ] {
+            assert_eq!(oauth_refresh_host_port(bad), None, "{bad:?}");
+        }
+    }
 }

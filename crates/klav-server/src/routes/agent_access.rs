@@ -1203,7 +1203,7 @@ async fn record(
         auth,
         action.sandbox,
         bridge.as_ref(),
-        Some((grant, action)),
+        Some(action),
         outcome,
         event,
     )
@@ -1246,17 +1246,17 @@ fn agent_event(
 }
 
 /// Appends `event`, the agent's `outcome` on an action for `sandbox`
-/// through `bridge` (see [`record]`).
+/// through `bridge` (see [`record`]).
 async fn append_agent_event(
     state: &AppState,
     auth: &AgentAuth,
     sandbox: Option<klav_core::ids::SandboxId>,
     bridge: Option<&BridgeTargetRef>,
-    caller_action: Option<(&Grant, &Action<'_>)>,
+    action: Option<&Action<'_>>,
     outcome: &str,
     mut event: AuditEvent,
 ) -> ApiResult<()> {
-    let caller = caller_action.and_then(|(_, action)| action.caller);
+    let caller = action.and_then(|action| action.caller);
     // Every agent append takes the account lock (`audit::append_in`); doing
     // it here also lets a caller or OAuth-refresh event re-read the signed
     // grant in the same serialization point as the write. A replacement
@@ -1284,11 +1284,7 @@ async fn append_agent_event(
                 .await?;
         }
     }
-    if let (Some(caller_id), Some((_grant, _action)), Some(item)) = (
-        caller,
-        caller_action,
-        caller_action.and_then(|(_, action)| action.item),
-    ) {
+    if let (Some(caller_id), Some(item)) = (caller, action.and_then(|action| action.item)) {
         // Reload the grant under the same account lock as the audit write,
         // as sandbox issuance does for `current_issuer`: a replacement that
         // removed this caller or profile is already visible here. A denied
@@ -1301,7 +1297,7 @@ async fn append_agent_event(
             check_caller_unpaused(&mut *tx, auth.account_id, caller, now).await?;
         }
     }
-    if let Some((_grant, action)) = caller_action
+    if let Some(action) = action
         && action.claims.oauth_refresh
     {
         let current = grant_of_in(&mut tx, auth.agent_id).await?;
@@ -1348,6 +1344,7 @@ pub(crate) async fn checked(
             if let (
                 Err(
                     ApiError::Paused(_)
+                    | ApiError::PausedCaller(_)
                     | ApiError::Unauthorized
                     | ApiError::BadRequest(_)
                     | ApiError::Forbidden
@@ -1790,6 +1787,19 @@ async fn ask(
     let mut tx = state.db().pool.begin().await?;
     crate::deletion::lock_account(&mut tx, auth.account_id).await?;
     lock_agent(&mut tx, auth.agent_id).await?;
+    let mut grant_version = grant.version;
+    if let (Some(caller_id), Some(item)) = (action.caller, action.item) {
+        // Reload the proxy's current signed grant under the same account lock
+        // as the audit write and approval insert: a concurrent replacement
+        // that removed this caller must not leave an orphaned approval or an
+        // `agent.access outcome=ask` row `klav log verify` cannot attribute.
+        crate::agentauth::still_active(&mut *tx, auth.agent_id, auth.account_id, now).await?;
+        let current = grant_of_in(&mut tx, auth.agent_id).await?;
+        let caller = caller_in_grant(&current, item, caller_id).map_err(|_| ApiError::Forbidden)?;
+        check_caller_active(&mut *tx, auth.account_id, caller, now).await?;
+        check_caller_unpaused(&mut *tx, auth.account_id, caller, now).await?;
+        grant_version = current.version;
+    }
     // Pending requests expire lazily: mark this agent's old ones, so the
     // unique index on pending targets only holds live requests.
     sqlx::query(
@@ -1850,7 +1860,7 @@ async fn ask(
         item_id: action.item,
         reason: action.reason.to_owned(),
         claims: action.claims.clone(),
-        grant_version: grant.version,
+        grant_version,
         requested_at: now,
         caller,
         items: action.items.to_vec(),
@@ -1873,7 +1883,7 @@ async fn ask(
     .bind(action.project.to_string())
     .bind(action.item.map(|i| i.to_string()))
     .bind(bytes)
-    .bind(to_i64(grant.version)?)
+    .bind(to_i64(grant_version)?)
     .bind(now)
     .bind(expires_at)
     .bind(key)
@@ -2520,6 +2530,11 @@ async fn access(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Res
         ));
     }
     if req.claims.oauth_refresh {
+        if req.approval_id.is_some() {
+            return Err(ApiError::bad_request(
+                "claims.oauth_refresh does not take approval_id",
+            ));
+        }
         check_claims(req.permission, &req.claims)?;
         let task = match req.task_id {
             Some(task_id) => Some(

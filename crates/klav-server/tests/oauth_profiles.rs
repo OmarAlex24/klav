@@ -497,19 +497,31 @@ impl World {
     }
 
     async fn pause(&self, agent: klav_core::ids::AgentId) {
+        self.set_pause(agent, true).await;
+    }
+
+    async fn resume(&self, agent: klav_core::ids::AgentId) {
+        self.set_pause(agent, false).await;
+    }
+
+    async fn set_pause(&self, agent: klav_core::ids::AgentId, pause: bool) {
         let at = now_ms();
         let signature = sign_pause(
             &self.ana.identity,
             &PauseToSign {
                 account: self.ana.account_id,
                 scope: PauseScope::Agent(agent),
-                pause: true,
+                pause,
                 at_ms: u64::try_from(at).expect("time"),
                 until_ms: 0,
             },
         );
         let body = PauseAgents {
-            state: PauseState::Pause,
+            state: if pause {
+                PauseState::Pause
+            } else {
+                PauseState::Resume
+            },
             at,
             until: 0,
             signature: Blob::new(signature.to_bytes().to_vec()),
@@ -2012,7 +2024,7 @@ async fn an_expired_policy_refuses_direct_refresh_and_every_oauth_proxy_route() 
 /// cannot attribute to the grant in force. Postgres only (row-lock ordering).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification() {
-    for case in ["refresh", "commit", "reauth", "denied-caller"] {
+    for case in ["refresh", "commit", "reauth", "denied-caller", "ask-caller"] {
         let w = World::new().await;
         if !w.server.is_postgres() {
             return;
@@ -2026,10 +2038,17 @@ async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification()
             profiles: vec!["boat".into()],
             rate_per_minute: 60,
         };
-        w.grant(vec![caller]).await;
+        let mut initial = w.payload(vec![caller]);
+        if case == "ask-caller" {
+            let mut ask_rule = rule(w.item.id(), API_HOST, &["DELETE"], &["/v1"]);
+            ask_rule.effect = Effect::Ask;
+            initial.policy.rules.push(ask_rule);
+        }
+        assert_eq!(w.post_payload(&initial).await.status(), StatusCode::OK);
+
         let mut replacement = w.payload(Vec::new());
         replacement.version = 3;
-        if case != "denied-caller" {
+        if case != "denied-caller" && case != "ask-caller" {
             replacement.profiles.clear();
         }
 
@@ -2063,6 +2082,13 @@ async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification()
                 )
                 .await
             }
+            "ask-caller" => {
+                w.replace_grant_while_waiting(
+                    &replacement,
+                    w.access("DELETE", API_HOST, "/v1/drop", false, Some(w.issuer.id)),
+                )
+                .await
+            }
             _ => {
                 w.replace_grant_while_waiting(
                     &replacement,
@@ -2078,6 +2104,205 @@ async fn grant_replacement_racing_oauth_audit_writes_never_breaks_verification()
             }
         };
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{case}");
+        if case == "ask-caller" {
+            let db = w.server.raw_db().await;
+            let pending: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE agent_id = $1")
+                    .bind(w.proxy.id.to_string())
+                    .fetch_one(&db)
+                    .await
+                    .expect("approvals count");
+            assert_eq!(pending, 0, "no orphaned approval stored on grant race");
+        }
         w.log_verifies().await;
     }
+}
+
+/// Concurrent real HTTP `POST /v1/agents/{id}/grant` replacements racing an
+/// `ask` caller access or a direct refresh never produce an audit chain that
+/// `klav log verify` rejects (Round 3 D1), and direct refresh rejects an
+/// unrelated `approval_id`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_http_grant_replacement_on_ask_and_refresh_always_verifies() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.switch("/v1/account/proxy-callers").await;
+    let caller = ProxyCaller {
+        agent_id: w.issuer.id,
+        public_identity: Blob::new(w.issuer.keys.public().encode().to_vec()),
+        label: "issuer".into(),
+        profiles: vec!["boat".into()],
+        rate_per_minute: 60,
+    };
+    let mut initial = w.payload(vec![caller.clone()]);
+    let mut ask_rule = rule(w.item.id(), API_HOST, &["DELETE"], &["/v1"]);
+    ask_rule.effect = Effect::Ask;
+    initial.policy.rules.push(ask_rule.clone());
+    assert_eq!(w.post_payload(&initial).await.status(), StatusCode::OK);
+
+    // Direct refresh rejects an unrelated approval_id cleanly.
+    let bad_refresh = w
+        .agent_post(
+            "/v1/agent/access",
+            &json!({
+                "item_id": w.item.id(),
+                "permission": "proxy",
+                "reason": "refresh",
+                "approval_id": klav_core::ids::ApprovalId::generate(),
+                "claims": {"domain": TOKEN_HOST, "method": "POST", "path": TOKEN_PATH, "oauth_refresh": true}
+            }),
+        )
+        .await;
+    assert_eq!(bad_refresh.status(), StatusCode::BAD_REQUEST);
+
+    let mut version = 2u64;
+    for round in 0..8u64 {
+        version += 1;
+        let mut without_caller = w.payload(Vec::new());
+        without_caller.version = version;
+        without_caller.policy.rules.push(ask_rule.clone());
+        let path = format!("/v1/race-{round}");
+        let (grant_res, ask_res) = tokio::join!(
+            w.post_payload(&without_caller),
+            w.access("DELETE", API_HOST, &path, false, Some(w.issuer.id))
+        );
+        assert_eq!(grant_res.status(), StatusCode::OK, "round {round}");
+        assert!(
+            matches!(
+                ask_res.status(),
+                StatusCode::ACCEPTED | StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN
+            ),
+            "round {round}: {}",
+            ask_res.status()
+        );
+        w.log_verifies().await;
+
+        version += 1;
+        let mut with_caller = w.payload(vec![caller.clone()]);
+        with_caller.version = version;
+        with_caller.policy.rules.push(ask_rule.clone());
+        assert_eq!(w.post_payload(&with_caller).await.status(), StatusCode::OK);
+    }
+}
+
+/// Round 3 D2: pausing an orchestrator caller while an approve-once access is
+/// in flight returns `423 agents_paused` and unspends the approval so the same
+/// `approval_id` succeeds once the person resumes the caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paused_caller_in_flight_returns_approve_once_decision() {
+    let w = World::new().await;
+    w.switch("/v1/account/oauth-profiles").await;
+    w.switch("/v1/account/proxy-callers").await;
+    let caller = ProxyCaller {
+        agent_id: w.issuer.id,
+        public_identity: Blob::new(w.issuer.keys.public().encode().to_vec()),
+        label: "issuer".into(),
+        profiles: vec!["boat".into()],
+        rate_per_minute: 60,
+    };
+    let mut payload = w.payload(vec![caller]);
+    let mut ask_rule = rule(w.item.id(), API_HOST, &["DELETE"], &["/v1"]);
+    ask_rule.effect = Effect::Ask;
+    payload.policy.rules.push(ask_rule);
+    assert_eq!(w.post_payload(&payload).await.status(), StatusCode::OK);
+
+    let res = w
+        .access("DELETE", API_HOST, "/v1/item-1", false, Some(w.issuer.id))
+        .await;
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    let pending: klav_proto::agent::PendingApproval = res.json().await.expect("pending");
+    let decided = w
+        .server
+        .decide(&w.ana, pending.pending_approval_id, true, 0)
+        .await;
+    assert_eq!(decided.status(), StatusCode::OK);
+
+    let approval_body = json!({
+        "item_id": w.item.id(),
+        "permission": "proxy",
+        "reason": "use the API",
+        "caller": w.issuer.id,
+        "approval_id": pending.pending_approval_id,
+        "claims": {"domain": API_HOST, "method": "DELETE", "path": "/v1/item-1", "oauth_refresh": false}
+    });
+    let use_approval = || w.agent_post("/v1/agent/access", &approval_body);
+
+    if w.server.is_postgres() {
+        // Deterministically hold the account lock after `gate()` spends the
+        // approve-once decision, insert the caller's pause row while held,
+        // and verify `checked()` returns `423` and unspends `used_at`.
+        let db = w.server.raw_db().await;
+        let held = w.server.raw_db().await;
+        let mut account = held.begin().await.expect("begin");
+        sqlx::query("UPDATE accounts SET updated_at = updated_at WHERE id = $1")
+            .bind(w.ana.account_id.to_string())
+            .execute(&mut *account)
+            .await
+            .expect("lock");
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *account)
+            .await
+            .expect("pid");
+        let pause_while_waiting = async {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) \
+                     AND query LIKE 'UPDATE accounts SET updated_at = updated_at%'",
+                )
+                .bind(holder)
+                .fetch_one(&db)
+                .await
+                .expect("waiting");
+                if waiting >= 1 {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "request never waited");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let at = now_ms() - 1_000;
+            let sig = sign_pause(
+                &w.ana.identity,
+                &PauseToSign {
+                    account: w.ana.account_id,
+                    scope: PauseScope::Agent(w.issuer.id),
+                    pause: true,
+                    at_ms: u64::try_from(at).expect("time"),
+                    until_ms: 0,
+                },
+            );
+            sqlx::query(
+                "INSERT INTO agent_pauses (account_id, scope, state, at_ms, until_ms, signature) \
+                 VALUES ($1, $2, 'pause', $3, 0, $4)",
+            )
+            .bind(w.ana.account_id.to_string())
+            .bind(w.issuer.id.to_string())
+            .bind(at)
+            .bind(sig.to_bytes().to_vec())
+            .execute(&mut *account)
+            .await
+            .expect("insert pause");
+            account.commit().await.expect("commit");
+        };
+        let (res, ()) = tokio::join!(use_approval(), pause_while_waiting);
+        assert_eq!(res.status(), StatusCode::LOCKED);
+        let used: Option<i64> = sqlx::query_scalar("SELECT used_at FROM approvals WHERE id = $1")
+            .bind(pending.pending_approval_id.to_string())
+            .fetch_one(&db)
+            .await
+            .expect("used_at");
+        assert_eq!(used, None, "approve-once decision must be returned on 423");
+        w.resume(w.issuer.id).await;
+        assert_eq!(use_approval().await.status(), StatusCode::OK);
+    } else {
+        // On SQLite, race real pause vs approve-once across rounds: whenever
+        // `423` is returned, the approval must remain unspent and succeed
+        // after resume.
+        w.pause(w.issuer.id).await;
+        assert_eq!(use_approval().await.status(), StatusCode::LOCKED);
+        w.resume(w.issuer.id).await;
+        assert_eq!(use_approval().await.status(), StatusCode::OK);
+    }
+    w.log_verifies().await;
 }
