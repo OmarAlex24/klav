@@ -816,9 +816,17 @@ impl ExchangeWatch {
         *self = Self::new(Arc::clone(&self.profiles));
     }
 
-    /// Where a remote end cuts the response, or `None` when it is complete
-    /// (or its framing is one this diagnostic does not claim to know).
+    /// Where a remote end cuts the response, or `None` when it is complete,
+    /// idle between exchanges (no byte of a next request or response seen),
+    /// or its framing is one this diagnostic does not claim to know.
     fn cut_at(&self, clean_eof: bool) -> Option<&'static str> {
+        let idle = !self.request_done
+            && self.request_line.is_empty()
+            && self.response.head.is_empty()
+            && matches!(self.response.state, ResponseState::Start);
+        if idle {
+            return None;
+        }
         self.response.cut_at(clean_eof)
     }
 
@@ -1094,21 +1102,7 @@ fn log_response_cut(
         return;
     }
     let kind = io
-        .map(|kind| {
-            let debug = format!("{kind:?}");
-            let mut out = String::new();
-            for (i, c) in debug.chars().enumerate() {
-                if c.is_ascii_uppercase() {
-                    if i != 0 {
-                        out.push('_');
-                    }
-                    out.push(c.to_ascii_lowercase());
-                } else {
-                    out.push(c);
-                }
-            }
-            format!(" kind={out}")
-        })
+        .map(|kind| format!(" kind={}", crate::channel::io_kind_name(kind)))
         .unwrap_or_default();
     tracing_line(&format!(
         "relay cut: profile={} reason={reason}{kind} at={at}",
@@ -1323,6 +1317,8 @@ mod tests {
     fn the_exchange_watch_rearms_and_skips_interim_answers() {
         let profiles = Arc::new(BTreeSet::from(["northflank".to_owned()]));
         let mut w = ExchangeWatch::new(profiles);
+        assert_eq!(w.cut_at(true), None);
+        assert_eq!(w.cut_at(false), None);
         for byte in b"HEAD /northflank/x HTTP/1.1\r\n" {
             w.request(&[*byte]);
         }
@@ -1335,6 +1331,8 @@ mod tests {
         assert_eq!(w.cut_at(true), None);
         assert!(w.complete());
         w.reset();
+        assert_eq!(w.cut_at(true), None);
+        assert_eq!(w.cut_at(false), None);
         w.request(b"GET /northflank/y HTTP/1.1\r\n\r\n");
         w.response(b"HTTP/1.1 100 Continue\r\n\r\n");
         assert_eq!(w.cut_at(true), Some("response_head"));

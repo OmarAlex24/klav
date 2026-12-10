@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use klav_core::ids::SandboxId;
 use klav_sdk::Agent;
-use klav_sdk::sandbox::{self, LiveSandbox, McpEndpoint, ProxyRoute, SandboxError, StartRequest};
+use klav_sdk::sandbox::{
+    self, ChannelDialErrorKind, LiveSandbox, McpEndpoint, ProxyRoute, SandboxError, StartRequest,
+};
 use klav_sdk::secret_file::SecretFile;
 use klav_sdk::{Redactor, StreamRedactor};
 use nix::sys::signal::{Signal, kill};
@@ -377,11 +379,15 @@ fn sandbox_error(e: SandboxError) -> CliError {
             "Tell the person this message, and that they can let this agent start sandboxes again with `klav proxy issuer add <agent>` (after `klav proxy use` if the account has no proxy), or in the Klav app (Development › Sandboxes). Do not run it yourself and do not copy keys into the sandbox. If the code can run on this machine, offer to run it here with `run_with_secrets` or `klav agent run`."
                 .to_owned(),
         ),
-        SandboxError::ChannelDial(e) => Some(if e.kind().refusal_code() == "klav_channel_pin_mismatch" {
-            "Tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox.".to_owned()
-        } else {
-            "Wait a minute and try once more; if it fails again, tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox.".to_owned()
-        }),
+        SandboxError::ChannelDial(e) => Some(
+            if matches!(e.kind(), ChannelDialErrorKind::TlsPinMismatch) {
+                "Tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox."
+                    .to_owned()
+            } else {
+                "Wait a minute and try once more; if it fails again, tell the person this exact message. Do not retry in a loop and do not copy keys into the sandbox."
+                    .to_owned()
+            },
+        ),
         SandboxError::ChannelWithoutIssuerApi => Some(
             "Tell the person this exact message: Klav Cloud's proxy may need its update, or the sandbox issuer's proxy address points at another proxy. Do not retry in a loop and do not copy keys into the sandbox."
                 .to_owned(),

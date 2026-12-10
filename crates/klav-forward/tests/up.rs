@@ -516,6 +516,66 @@ async fn a_cut_second_response_on_a_kept_alive_connection_is_logged() {
     assert!(log.contains("at=chunked_"), "{log}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_close_after_a_complete_answer_logs_no_relay_cut() {
+    let dir = Dir::new();
+    let sandbox = SandboxId::generate();
+    let proxy = stand_in(Answer::Claim, sandbox).await;
+    let package = package(&proxy, sandbox);
+    let mut stop = Kill(vec![]);
+    let port = up_any(&dir, &package, &mut stop);
+    let pid = state_pid(&dir.0).expect("state.json");
+
+    // 1. Keep-alive complete answer, then the caller closes cleanly (as curl does).
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(b"GET /northflank/reuse HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut first = Vec::new();
+    while !first.ends_with(b"ok") {
+        let mut byte = [0u8; 1];
+        let n = tokio::io::AsyncReadExt::read(&mut tcp, &mut byte)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "first response ended early");
+        first.push(byte[0]);
+        assert!(first.len() < 1024, "first response did not end");
+    }
+    drop(tcp);
+
+    // 2. Complete answer where the proxy closes immediately after sending it.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(b"GET /northflank/ping HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut second = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut second).await;
+    assert!(
+        second.ends_with(b"ok") || second.windows(12).any(|w| w == b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&second)
+    );
+
+    // 3. `klav-forward status --json` against the forwarder's own port, then clean `down`.
+    let status = forward(&dir.0, None, &["status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+    let (out, said, _) = down_json(&dir.0);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(said["status"], "stopped", "{said}");
+    assert!(gone(pid));
+    stop.forget(pid);
+
+    let log = std::fs::read_to_string(dir.0.join("state/forward.log")).unwrap_or_default();
+    assert!(
+        !log.contains("relay cut:"),
+        "clean closes must not log a false relay cut:\n{log}"
+    );
+}
+
 /// Kills every forwarder a test started when it ends, also when it fails.
 struct Kill(Vec<u32>);
 

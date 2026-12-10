@@ -478,7 +478,13 @@ El reenviador nunca deja una herramienta colgada sin explicación. Responde HTTP
 
 | `error` | HTTP | Cuándo |
 |---|---|---|
-| `klav_proxy_unreachable` | 503 | El reenviador no llega al proxy: su servidor está caído o el Mac duerme |
+| `klav_proxy_unreachable` | 503 | La respuesta del proxy se perdió o se cortó tras conectar en las llamadas propias del reenviador, la subida de Postgres o el `CONNECT` del modo (b) |
+| `klav_channel_dns_failed` | 503 | No se pudo resolver el host del canal del proxy |
+| `klav_channel_tcp_timeout` | 503 | Se agotó el plazo al abrir TCP hacia el canal del proxy |
+| `klav_channel_tcp_failed` | 503 | Falló la conexión TCP hacia el canal del proxy (p. ej. conexión rechazada) |
+| `klav_channel_tls_timeout` | 503 | Se agotó el plazo durante el *handshake* TLS del canal |
+| `klav_channel_pin_mismatch` | 503 | La verificación TLS rechazó la llave presentada por el proxy contra el pin fijado |
+| `klav_channel_tls_failed` | 503 | Falló el *handshake* TLS del canal por una causa distinta del pin |
 | `klav_server_unreachable` | 503 | El proxy no llega al servidor de Klav |
 | `klav_sandbox_expired` / `klav_sandbox_revoked` | 401 | TTL, `stop`, inactividad o señal de robo |
 | `klav_agents_paused` | 423 | La persona pausó los agentes (ADR [0033](0033-agentes-desde-la-app-de-mac.md) §7) |

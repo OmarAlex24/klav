@@ -33,6 +33,7 @@ use klav_core::crypto::sandbox::{
     PIN_LEN, SECRET_LEN, SandboxPackage, SandboxSecret, URL_SCHEME, proxy_pin,
 };
 use klav_core::ids::SandboxId;
+pub use klav_forward::channel::{ChannelDialError, ChannelDialErrorKind};
 use klav_proto::Blob;
 use klav_proto::agent::{
     AgentStatus, HEADER_AGENT, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
