@@ -171,7 +171,7 @@ async fn start(
     // An `oauth_refresh` claim while OAuth profiles are off answers
     // `400 oauth_profiles_off`, as on every agent route (ADR 0059 §7),
     // before this route rewrites the claims it logs.
-    crate::routes::agent_access::check_oauth_switch(&req.claims)?;
+    crate::routes::agent_access::check_oauth_switch(&state, auth.account_id, &req.claims).await?;
     // A `pg_*` claim while the account's `pg_guard` is off answers
     // `400 pg_guard_off`, as on every agent route (ADR 0052 §10).
     crate::routes::agent_access::check_pg_switch(&state, auth.account_id, &req.claims).await?;
@@ -218,6 +218,7 @@ async fn start(
         attachments: &[],
         sandbox: None,
         local_client: None,
+        caller: None,
         items: &[],
     };
     let task = match checked(
@@ -321,6 +322,7 @@ async fn finish(
         attachments: &[],
         sandbox: None,
         local_client: None,
+        caller: None,
         items: &[],
     };
     let kind = match to {

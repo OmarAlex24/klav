@@ -30,7 +30,7 @@ use klav_core::task::TaskRequest;
 use klav_proto::Blob;
 use klav_proto::agent::{
     AccessRequest, AgentAsk, AgentCreateItem, AgentTrashItem, AgentUpdateItem, ApprovalRequest,
-    BridgeGrant, GrantPayload,
+    BridgeGrant, GrantPayload, OAuthCommitRequest, OAuthReauthRequiredRequest,
 };
 use klav_proto::audit::{
     ActorKind, AgentProof, AgentRoute, AuditEntry, AuditEvent, AuditHeads, AuditPage, SignHead,
@@ -1856,7 +1856,9 @@ fn route_permission(route: AgentRoute) -> Option<Permission> {
         | AgentRoute::SandboxStoreReset
         | AgentRoute::SecretRequestCreate
         | AgentRoute::BridgeConnected
-        | AgentRoute::BridgeConflict => None,
+        | AgentRoute::BridgeConflict
+        | AgentRoute::OAuthCommit
+        | AgentRoute::OAuthReauth => None,
     }
 }
 
@@ -2018,6 +2020,54 @@ fn no_mcp_claims(entry: &Entry, claims: &klav_proto::agent::Claims) -> AuditResu
     Ok(())
 }
 
+/// OAuth state events name only their item's place. Everything else the
+/// proxy signed stays in the body, which must be in its format (ADR 0059
+/// §3.3); the server never sees the token inside the sealed blob.
+fn check_oauth_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> {
+    let e = &entry.event;
+    let differs = |what: &str| {
+        tampered(format!(
+            "event {} ({}): the {what} differs from what the proxy signed",
+            entry.seq, e.action
+        ))
+    };
+    if e.item_id.is_none() || e.vault_id.is_none() || e.project_id.is_none() {
+        return Err(differs("target"));
+    }
+    if e.permission.is_some()
+        || e.reason.is_some()
+        || e.outcome.is_some()
+        || e.domain.is_some()
+        || e.method.is_some()
+        || e.path.is_some()
+        || !e.attachments.is_empty()
+        || e.task_id.is_some()
+        || e.approval_id.is_some()
+        || e.lease_until.is_some()
+        || e.decided_at.is_some()
+    {
+        return Err(differs("data"));
+    }
+    // Only as an object: the server takes JSON objects on these routes.
+    let body = if is_json_object(body) { body } else { b"" };
+    if route == AgentRoute::OAuthCommit {
+        let req: OAuthCommitRequest = parse_body(entry, body)?;
+        let blob = req.blob.as_bytes();
+        let header = klav_core::crypto::encoding::Kind::OAuthTokenState.header();
+        if blob.len() <= klav_core::crypto::oauth::TOKEN_STATE_BLOB_OVERHEAD
+            || blob.len()
+                > klav_core::crypto::oauth::TOKEN_STATE_BLOB_OVERHEAD
+                    + klav_core::crypto::oauth::MAX_TOKEN_STATE
+            || !blob.starts_with(&header)
+        {
+            return Err(differs("token state blob"));
+        }
+    } else {
+        let _: OAuthReauthRequiredRequest = parse_body(entry, body)?;
+    }
+    Ok(())
+}
+
 /// What the event says must be what the agent signed (ADR 0030 §4.4).
 fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> {
     if route.is_sandbox() {
@@ -2025,6 +2075,9 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
     }
     if route.is_bridge() {
         return check_bridge_body(entry, route, body);
+    }
+    if matches!(route, AgentRoute::OAuthCommit | AgentRoute::OAuthReauth) {
+        return check_oauth_body(entry, route, body);
     }
     let e = &entry.event;
     let differs = |what: &str| {
@@ -2201,6 +2254,9 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
             AgentRoute::BridgeConnected | AgentRoute::BridgeConflict => {
                 return check_bridge_body(entry, route, body);
             }
+            AgentRoute::OAuthCommit | AgentRoute::OAuthReauth => {
+                return check_oauth_body(entry, route, body);
+            }
             AgentRoute::SecretRequestCreate => {
                 let req: CreateSecretRequest = parse_body(entry, body)?;
                 // A request for a sandbox (ADR 0053 §3.2): the event names
@@ -2241,6 +2297,25 @@ fn check_body(entry: &Entry, route: AgentRoute, body: &[u8]) -> AuditResult<()> 
 /// the item and the permission; the reason and host stay unchecked.
 fn check_fields_without_body(entry: &Entry, route: AgentRoute) -> AuditResult<()> {
     let e = &entry.event;
+    if matches!(route, AgentRoute::OAuthCommit | AgentRoute::OAuthReauth) {
+        if e.item_id.is_none()
+            || e.vault_id.is_none()
+            || e.project_id.is_none()
+            || e.permission.is_some()
+            || e.reason.is_some()
+            || e.outcome.is_some()
+            || e.domain.is_some()
+            || e.method.is_some()
+            || e.path.is_some()
+            || !e.attachments.is_empty()
+        {
+            return Err(tampered(format!(
+                "event {} ({}): invalid OAuth state metadata",
+                entry.seq, e.action
+            )));
+        }
+        return Ok(());
+    }
     if route == AgentRoute::SecretRequestCreate {
         let digest_ok = e
             .proposal_digest
@@ -5396,6 +5471,87 @@ mod tests {
     }
 
     #[test]
+    fn oauth_state_events_verify_and_reject_impossible_shapes() {
+        let w = World::new();
+        let epoch = klav_proto::agent::OAuthEpoch::parse("0123456789abcdef0123456789abcdef")
+            .expect("epoch");
+        let mut blob = vec![0x01, 0x17];
+        blob.resize(klav_core::crypto::oauth::TOKEN_STATE_BLOB_OVERHEAD + 1, 0);
+        let place = |e: &mut AuditEvent| {
+            e.vault_id = Some(VaultId::generate());
+            e.project_id = Some(ProjectId::generate());
+            e.item_id = Some(w.item);
+        };
+        let commit_body = serde_json::to_vec(&OAuthCommitRequest {
+            lease_id: klav_core::ids::OAuthLeaseId::generate(),
+            oauth_epoch: epoch.clone(),
+            seq: 1,
+            blob: Blob::new(blob.clone()),
+            access_expires_at: AT + 60_000,
+        })
+        .unwrap();
+        let path = format!("/v1/agent/proxy/oauth-state/{}/commit", w.item);
+        let mut commit = w.signed("oauth.committed", "POST", &path, Some(&commit_body), AT);
+        place(&mut commit);
+
+        let reauth_body = serde_json::to_vec(&OAuthReauthRequiredRequest {
+            oauth_epoch: epoch.clone(),
+        })
+        .unwrap();
+        let path = format!("/v1/agent/proxy/oauth-state/{}/reauth-required", w.item);
+        let mut reauth = w.signed(
+            "oauth.reauth_required",
+            "POST",
+            &path,
+            Some(&reauth_body),
+            AT,
+        );
+        place(&mut reauth);
+        w.check(vec![w.granted(), commit.clone(), reauth], &w.listed())
+            .unwrap();
+
+        // A large commit may omit its proof body (the route still ties the
+        // event to its item); reauth is small and must always keep it.
+        let path = format!("/v1/agent/proxy/oauth-state/{}/commit", w.item);
+        let mut without = w.signed("oauth.committed", "POST", &path, None, AT);
+        place(&mut without);
+        w.check(vec![w.granted(), without], &w.listed()).unwrap();
+        let path = format!("/v1/agent/proxy/oauth-state/{}/reauth-required", w.item);
+        let mut missing = w.signed("oauth.reauth_required", "POST", &path, None, AT);
+        place(&mut missing);
+        assert_rejected(
+            w.check(vec![w.granted(), missing], &w.listed()),
+            "lacks the body",
+        );
+
+        // Metadata nobody signed, and a blob that is not a kind-0x17 v1
+        // envelope, are tampering even when the signature itself is genuine.
+        let mut shaped = commit.clone();
+        shaped.outcome = Some("allow".into());
+        assert_rejected(
+            w.check(vec![w.granted(), shaped], &w.listed()),
+            "differs from what the proxy signed",
+        );
+        let mut bad_blob = blob;
+        bad_blob[1] = 0x11;
+        let bad_body = serde_json::to_vec(&OAuthCommitRequest {
+            lease_id: klav_core::ids::OAuthLeaseId::generate(),
+            oauth_epoch: epoch,
+            seq: 1,
+            blob: Blob::new(bad_blob),
+            access_expires_at: AT + 60_000,
+        })
+        .unwrap();
+        let path = format!("/v1/agent/proxy/oauth-state/{}/commit", w.item);
+        let mut bad = w.signed("oauth.committed", "POST", &path, Some(&bad_body), AT);
+        place(&mut bad);
+        assert_rejected(
+            w.check(vec![w.granted(), bad], &w.listed()),
+            "token state blob",
+        );
+    }
+
+    #[test]
     fn a_proxied_call_says_the_method_and_path_the_agent_signed() {
         let w = World::new();
         let proxied = || {
@@ -5873,10 +6029,7 @@ mod tests {
             assert_eq!(
                 crate::agents::approval_mcp_ok(&parsed),
                 tool_name_ok_for_test(tool)
-                    && parsed
-                        .caller
-                        .as_ref()
-                        .is_none_or(|c| c.is_well_formed() && c.caller.is_none())
+                    && parsed.caller.as_ref().is_none_or(|c| c.is_well_formed())
             );
             let signature = agent::sign_approval(
                 &w.keys,
@@ -5932,6 +6085,23 @@ mod tests {
             &w.listed(),
         )
         .unwrap();
+        // ADR 0059 §5.2: an orchestrator caller is the third well-formed
+        // caller variant.
+        w.check(
+            vec![
+                w.granted(),
+                approval_for(
+                    "deploy_worker",
+                    Some(klav_proto::agent::ApprovalCaller {
+                        sandbox_id: None,
+                        local_client: None,
+                        caller: Some(AgentId::generate()),
+                    }),
+                ),
+            ],
+            &w.listed(),
+        )
+        .unwrap();
         for bad in [
             approval_for("deploy worker", None),
             approval_for("deploy_worker", Some(client("Cursor\u{202e}"))),
@@ -5941,14 +6111,6 @@ mod tests {
                     sandbox_id: None,
                     local_client: None,
                     caller: None,
-                }),
-            ),
-            approval_for(
-                "deploy_worker",
-                Some(klav_proto::agent::ApprovalCaller {
-                    sandbox_id: None,
-                    local_client: None,
-                    caller: Some(AgentId::generate()),
                 }),
             ),
         ] {

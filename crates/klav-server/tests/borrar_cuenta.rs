@@ -1236,6 +1236,18 @@ async fn fill(server: &TestServer, creds: &Credentials) -> (Session, TestVault) 
         .await
         .expect("database");
     }
+    // OAuth companion state (ADR 0059, migration 0035): keyed by the item,
+    // so the purge removes it with the account's items.
+    sqlx::query(
+        "INSERT INTO item_oauth_state (item_id, account_id, oauth_epoch, seq, updated_at, lease_state) \
+         VALUES ($1, $2, 'purge-test', 0, $3, 'idle')",
+    )
+    .bind(item.id().to_string())
+    .bind(creds.account_id.to_string())
+    .bind(now)
+    .execute(&db)
+    .await
+    .expect("database");
     (phone, vault)
 }
 

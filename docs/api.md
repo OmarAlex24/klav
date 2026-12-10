@@ -40,6 +40,7 @@ SQL, rutas de archivos, trazas):
 | 401 | `unauthorized` | Falta el token, está vencido o revocado, o falló el login |
 | 403 | `forbidden` | Registro cerrado, o la operación es solo del dueño de la bóveda |
 | 403 | `agents_paused` | La persona pausó a ese agente o a todos (§8.1, Pausa) |
+| 423 | `agents_paused` | La persona pausó al llamador orquestador que un proxy nombra en `caller`; el proxy distingue así una pausa del llamador de la suya propia, que sigue siendo `403` (§8.19, ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) §5.2) |
 | 403 | `reauth_failed` | La contraseña maestra para borrar la cuenta no es correcta, o el `handle` venció, ya se usó, es de otra sesión o de un inicio de sesión (§2.4). Nunca `401`: la sesión sigue valiendo |
 | 403 | `account_deleting` | La persona pidió borrar la cuenta: a sus agentes (§2.4, §8.2) |
 | 403 | `not_issuer` | El emisor que nombra el proxy de credenciales no está en su grant, o ya no es un agente activo cuyo grant nombra a ese proxy (§8.8) |
@@ -53,6 +54,8 @@ SQL, rutas de archivos, trazas):
 | 400 | `pg_guard_off` | La petición trae una afirmación `claims.pg_*` (el proxy de Postgres), o el grant que se sube tiene un perfil de Postgres o una regla con `sql_classes`, y el interruptor `pg_guard` de la cuenta está apagado (§8.17, ADR [0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) §10). Solo lo recibe un cliente o agente nuevo: uno anterior no manda ni lo uno ni lo otro |
 | 400 | `sandbox_secret_requests_off` | La petición es una solicitud de secreto con `sandbox` (un proxy a nombre de uno de sus sandboxes), una decisión con `attach_sandbox`, o el grant que se sube es `v: 6` (un emisor con `secret_requests`), y el interruptor `sandbox_secret_requests` de la cuenta está apagado (§8.12, ADR [0053](decisiones/0053-sandbox-mcp.md) §9). Solo lo recibe un cliente, proxy o agente nuevo |
 | 400 | `private_bridges_off` | El grant que se sube es `v: 7`, la petición es un acceso sin `item_id`, trae `claims.bridge_id` o `claims.bridge_target`, o es un informe de un puente (`POST /v1/agent/bridge/attached` o `/conflict`), y el interruptor `private_bridges` de la cuenta está apagado (§8.18, ADR [0058](decisiones/0058-private-bridge-and-long-streaming.md) §7). Solo lo recibe un cliente o proxy nuevo |
+| 400 | `oauth_profiles_off` | El grant que se sube tiene un perfil OAuth, la petición trae `claims.oauth_refresh`, o es una ruta de estado OAuth, y el interruptor `oauth_profiles` de la cuenta está apagado (§8.19, ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) §7) |
+| 400 | `proxy_callers_off` | El grant que se sube tiene `callers` o un perfil `caller_only`, o la petición de acceso trae `caller`, y el interruptor `proxy_callers` de la cuenta está apagado (§8.19, ADR [0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) §7) |
 | 404 | `not_found` | No existe **o no eres miembro** (no se distingue a propósito) |
 | 404 | `sandbox_not_found` | Las rutas de §8.8 no conocen ese sandbox: este proxy nunca registró su `sandbox.issued`. Solo este código le dice al proxy que puede olvidar el fin pendiente de un sandbox; el `not_found` genérico de una ruta que el servidor no tiene no dice nada de él. Los servidores anteriores responden `not_found` |
 | 409 | `conflict` | Versión vieja, ID repetido, estado incompatible (p. ej. editar algo en la papelera) |
@@ -2239,6 +2242,32 @@ El [ADR 0058](decisiones/0058-private-bridge-and-long-streaming.md) añade el gr
 
 **La bitácora** (§9, especificación §13.7): `bridge.connected` y `bridge.conflict` llevan `agent_id` (el proxy) y `bridge_id`, y nada de elemento, permiso, razón, host ni resultado. `klav log verify` exige que el puente esté en los `bridges` del último grant del proxy que avaló la firma de la cuenta; en `bridge.connected`, además, la firma del puente con la identidad de ese grant, un `at_ms` a no más de 5 min del evento, al menos un destino del grant y un *nonce* que ningún `attach` anterior de ese puente usó. Un `agent.access` sin elemento solo vale como la llamada de arriba, y su `bridge_id` y `bridge_target` tienen que ser los firmados. `bridge_id` o `bridge_target` en cualquier otra acción es manipulación. Un `klav log verify` anterior falla ante el primero de estos eventos, como advierte la hoja del interruptor.
 
+### 8.19 Perfiles OAuth2 y llamadores de orquestador (ADR 0059, capa 2)
+
+El [ADR 0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) añade dos interruptores de cuenta, independientes y de un solo sentido. Mientras están apagados, las respuestas antiguas no cambian byte a byte; los campos nuevos se rechazan antes de evaluar o registrar nada:
+
+| Ruta | Quién | Respuesta |
+|---|---|---|
+| `GET /v1/account/oauth-profiles` | la persona (sesión) | `{ oauth_profiles, since? }`; un servidor anterior responde `404` |
+| `POST /v1/account/oauth-profiles` | la persona (sesión) | Lo enciende y responde como el `GET`. Repetirlo conserva el primer `since`; no hay ruta para apagarlo |
+| `GET /v1/account/proxy-callers` | la persona (sesión) | `{ proxy_callers, since? }`; un servidor anterior responde `404` |
+| `POST /v1/account/proxy-callers` | la persona (sesión) | Lo enciende y responde como el `GET`. Repetirlo conserva el primer `since`; no hay ruta para apagarlo |
+
+**Estado de tokens rotados.** Un perfil OAuth con `rotating_refresh` guarda en `item_oauth_state` solo el blob cifrado `0x17` (`oauth_epoch`, `seq` y ciphertext), nunca el token. El proxy coordina la rotación con estas rutas firmadas de agente:
+
+- `POST /v1/agent/proxy/oauth-state/{item_id}/lease`, cuerpo `{ oauth_epoch, expected_seq, ttl_secs, current_access_expires_at? }`. Un TTL omitido o `0` usa 30 s; el máximo es 120 s. Responde `200` con `{ state, lease_id?, recovery?, current?, retry_after_secs? }` al tomar el arrendamiento; `409` con el estado actual si el servidor tiene una secuencia mayor que `expected_seq`; y `423` con `retry_after_secs` si otro arrendamiento está vivo o indeterminado.
+- `POST /v1/agent/proxy/oauth-state/{item_id}/commit`, cuerpo `{ lease_id, oauth_epoch, seq, blob, access_expires_at }`. Solo el titular puede confirmar, exactamente con la secuencia guardada más uno y un sobre versión 1 de tipo `0x17` de como mucho 16 KiB de texto claro. Responde `204`, devuelve la fila a `idle` y registra `oauth.committed`.
+- `POST /v1/agent/proxy/oauth-state/{item_id}/release`, cuerpo `{ lease_id, oauth_epoch }`. Suelta un arrendamiento vivo sin tocar el blob y responde `204`.
+- `POST /v1/agent/proxy/oauth-state/{item_id}/reauth-required`, cuerpo `{ oauth_epoch }`. Si la época coincide con la fila guardada (o no hay fila), responde `204`, registra `oauth.reauth_required` y avisa a los dispositivos por push.
+
+Cuando un arrendamiento vence sin commit, la fila queda `indeterminate` al siguiente intento. Otro replica no puede tomarla hasta `max(indeterminate_since + 60 s, last_access_expires_at)`, pero el commit lento del `lease_id` original sigue aceptándose con `seq + 1`. Pasado ese plazo, el siguiente arrendamiento es de recuperación, se usa una sola vez y reemplaza al anterior. Todas estas rutas exigen una fila viva del elemento: papelera, expiración, purga, bóveda borrada o cuenta borrada la eliminan de verdad.
+
+**Ediciones y rotación de llave.** Una edición ordinaria de `UpdateItem` no toca la fila `0x17`. Una reconexión (`reset_oauth_state: true`, con un `oauth_epoch` nuevo autenticado dentro de `details`) la borra en la misma transacción; los dos campos nunca van juntos. Si el `ItemKey` rota (`attachment_keys` presente), el dispositivo de la persona toma antes `POST /v1/account/items/{item_id}/oauth-lease` y `UpdateItem` lleva `oauth_state: { lease_id, oauth_epoch, expected_seq, seq, blob }`; el servidor exige ese arrendamiento sin agente titular, la secuencia exacta y `seq = expected_seq + 1`, y confirma elemento y `0x17` re-sellado en la misma transacción o nada.
+
+**Acceso y refresco directo.** En un acceso `proxy` por un perfil OAuth, `AccessGranted.oauth_state` trae el blob actual si existe. Con `claims.oauth_refresh`, la petición nunca puede ir a un sandbox ni a un llamador, nunca se convierte en `ask` y tiene que ser exactamente `POST` al host HTTPS, puerto 443 y ruta del `token_url` firmado en `OAuthProfile`; cualquier otra coincidencia se rechaza con `403`. Un `token_url` de puente privado no es un refresco directo.
+
+**Llamadores.** `AccessRequest.caller` solo vale con `permission: proxy`, sin `sandbox` ni `local_client` y con el interruptor `proxy_callers` encendido. El agente tiene que estar en `grant.callers`, seguir activo con la misma identidad pública firmada y tener autorizado el perfil del elemento. Su pausa responde `423 agents_paused` con el objeto `paused`; la pausa del propio proxy sigue respondiendo `403`. Una aprobación de esa llamada queda ligada al llamador en su `target_key`, y la solicitud firmada usa la tercera variante de `ApprovalCaller`. Los perfiles `caller_only` nunca entran en un sandbox: `sandbox.issued` los rechaza con `403 profile_not_allowed`.
+
 ## 9. Bitácora
 
 Cada cuenta tiene una cadena de eventos con hash (especificación §13.7). El
@@ -2264,7 +2293,8 @@ registrado.
     `agents.paused`, `agents.resumed`, `sandbox.issued`, `sandbox.claimed`,
     `sandbox.revoked`, `sandbox.revoke_requested`, `sandbox.store_reset`,
     `secret_request.created`, `secret_request.decided`, `device.linked`,
-    `bridge.connected`, `bridge.conflict`,
+    `bridge.connected`, `bridge.conflict`, `oauth.committed`,
+    `oauth.reauth_required`,
     `vault.key_rotated` (la rotación de una llave de bóveda a la envoltura
     sola, con `vault_id` y `outcome` `generation N, P projects, I items`,
     §4.1) o `account.format_floor_raised` (el piso de la cuenta, con

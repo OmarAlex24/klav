@@ -432,9 +432,23 @@ pub(crate) async fn write_version(
     writer: Writer<'_>,
 ) -> ApiResult<Item> {
     let state = state.clone();
-    // OAuth state writes are wire format only in Layer 1 (ADR 0059 §7).
+    // OAuth state transitions are gated by the account switch (ADR 0059
+    // §7). An ordinary edit carries neither field and preserves the
+    // companion row untouched (§3.1).
     if req.reset_oauth_state || req.oauth_state.is_some() {
-        return Err(ApiError::oauth_profiles_off());
+        crate::routes::account::require_oauth_profiles(
+            &state.db().pool,
+            match writer {
+                Writer::Agent { account, .. } => account,
+                Writer::Person(auth) => auth.account_id,
+            },
+        )
+        .await?;
+    }
+    if req.reset_oauth_state && req.oauth_state.is_some() {
+        return Err(ApiError::bad_request(
+            "reset_oauth_state and oauth_state never go together",
+        ));
     }
     check_blobs(&state, &req.wrapped_key, &req.overview, &req.details)?;
     let new_version = to_i64(req.version)?;
@@ -514,6 +528,22 @@ pub(crate) async fn write_version(
     .await?;
     if let Some((owner, before)) = quota_before {
         crate::quota::check_growth(&mut w.tx, limits, &owner, before).await?;
+    }
+    // A manual reconnect changes the authenticated `oauth_epoch` inside the
+    // new details: the old companion state can never validly open again and
+    // is hard-deleted in the same write. An item-key rotation instead
+    // replaces it atomically with the device-resealed blob under the device
+    // lease; every ordinary edit reaches neither branch and preserves it.
+    if req.reset_oauth_state {
+        crate::routes::oauth::delete_state(&mut w.tx, item_id).await?;
+    }
+    if let Some(reseal) = &req.oauth_state {
+        if req.attachment_keys.is_none() {
+            return Err(ApiError::bad_request(
+                "oauth_state only accompanies an item-key rotation (attachment_keys)",
+            ));
+        }
+        crate::routes::oauth::commit_reseal(&mut w.tx, item_id, reseal, w.now).await?;
     }
     writer
         .log(&mut w, "item.updated", vault_id, cur.project_id, item_id)
@@ -615,6 +645,9 @@ pub(crate) async fn move_to_trash(
         .bind(item_id.to_string())
         .execute(&mut *w.tx)
         .await?;
+    // A trashed OAuth item is dead for proxies immediately: its companion
+    // refresh-token state never survives the trash (ADR 0059 §3.2).
+    crate::routes::oauth::delete_state(&mut w.tx, item_id).await?;
     writer
         .log(&mut w, "item.trashed", vault_id, cur.project_id, item_id)
         .await?;
