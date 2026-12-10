@@ -344,6 +344,16 @@ pub struct ProxyState {
     tunnel_port: Mutex<Option<u16>>,
     /// The private bridges attached to its channel (ADR 0058 §2.3).
     bridges: crate::bridge::Bridges,
+    /// OAuth access-token RAM cache, per-item refresh flights and watermarks.
+    pub(crate) oauth_cache: crate::oauth::OAuthCache,
+    /// The OAuth token exchange's whole deadline (tests shorten it).
+    oauth_exchange_ms: std::sync::atomic::AtomicU64,
+    /// One OAuth commit/release/write call's server timeout (tests shorten
+    /// it for recovery scheduling).
+    oauth_server_write_ms: std::sync::atomic::AtomicU64,
+    /// A weak way back to the shared state, so an OAuth token exchange can
+    /// finish in a detached task even when its caller went away.
+    self_arc: Mutex<std::sync::Weak<ProxyState>>,
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -445,7 +455,72 @@ impl ProxyState {
             #[cfg(test)]
             tunnel_port: Mutex::new(None),
             bridges: crate::bridge::Bridges::default(),
+            oauth_cache: crate::oauth::OAuthCache::default(),
+            oauth_exchange_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(crate::oauth::EXCHANGE_DEADLINE.as_millis()).unwrap_or(u64::MAX),
+            ),
+            oauth_server_write_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(crate::oauth::SERVER_WRITE_WAIT.as_millis()).unwrap_or(u64::MAX),
+            ),
+            self_arc: Mutex::new(std::sync::Weak::new()),
         }
+    }
+
+    /// Wraps this state in its shared owner. OAuth refresh tasks use the
+    /// weak back-reference to outlive a caller that disconnects halfway.
+    /// `Arc::new_cyclic` initializes that back-reference as part of the one
+    /// construction, so a shared state is never observable without it.
+    pub fn into_arc(self) -> Arc<Self> {
+        Arc::new_cyclic(|weak| {
+            let this = self;
+            *this.self_arc.lock().unwrap_or_else(|e| e.into_inner()) = weak.clone();
+            this
+        })
+    }
+
+    /// This state as its shared owner. [`Self::into_arc`] is the state's one
+    /// shared constructor and initializes the weak back-reference before the
+    /// `Arc` exists, so a normal state always returns `Some`; returning an
+    /// `Option` keeps this helper itself free of a panic path.
+    pub(crate) fn shared(&self) -> Option<Arc<Self>> {
+        self.self_arc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+    }
+
+    /// The OAuth token exchange's whole deadline.
+    pub(crate) fn oauth_exchange_deadline(&self) -> Duration {
+        Duration::from_millis(
+            self.oauth_exchange_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// One bounded OAuth server write (commit, release or reauth notice).
+    pub(crate) fn oauth_server_write_wait(&self) -> Duration {
+        Duration::from_millis(
+            self.oauth_server_write_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Another OAuth server-write timeout (tests).
+    #[cfg(test)]
+    pub(crate) fn set_oauth_server_write_wait(&self, wait: Duration) {
+        self.oauth_server_write_ms.store(
+            u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Another OAuth exchange deadline (tests).
+    #[cfg(test)]
+    pub(crate) fn set_oauth_exchange_deadline(&self, deadline: Duration) {
+        self.oauth_exchange_ms.store(
+            u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The private bridges attached to its channel.
@@ -619,6 +694,11 @@ impl ProxyState {
     /// The session, read.
     pub(crate) async fn session(&self) -> tokio::sync::RwLockReadGuard<'_, Session> {
         self.session.read().await
+    }
+
+    /// The hardened upstream HTTPS client.
+    pub(crate) fn upstream_client(&self) -> &reqwest::Client {
+        &self.client
     }
 
     /// The Postgres sessions' state.
@@ -1499,8 +1579,16 @@ impl ProxyState {
     /// Looks for a newer grant and takes its profiles and keys.
     pub(crate) async fn refresh_grant(&self) -> Result<(), ClientError> {
         let mut session = self.session.write().await;
+        let before = session.grant().payload.version;
         session.refresh().await?;
-        *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = profiles::of(&session);
+        let parsed = profiles::of(&session);
+        let granted_oauth = parsed.oauth_items();
+        *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = parsed;
+        if session.grant().payload.version != before {
+            self.oauth_cache.clear_for_grant(&granted_oauth);
+        } else {
+            self.oauth_cache.prune_ungranted(&granted_oauth);
+        }
         Ok(())
     }
 
@@ -2188,6 +2276,7 @@ pub(crate) struct Sent {
     redactor: Redactor,
     tally: Tally,
     held: Held,
+    strip_oauth_headers: bool,
 }
 
 /// What one access gave besides the credential: the redactor holding its
@@ -2196,9 +2285,13 @@ pub(crate) struct Granted {
     pub(crate) redactor: Redactor,
     pub(crate) started: tokio::time::Instant,
     pub(crate) expiry: Option<tokio::time::Instant>,
+    /// The OAuth access-token generation sent upstream, for a `401`'s
+    /// coalescing check. `None` outside OAuth profiles.
+    pub(crate) oauth_generation: Option<u64>,
 }
 
 /// What an access is for.
+#[derive(Clone, Copy)]
 pub(crate) struct Asked<'a> {
     pub(crate) method: &'a str,
     pub(crate) path: &'a str,
@@ -2233,6 +2326,74 @@ pub(crate) async fn authorize(
     asked: Asked<'_>,
     cut: &crate::cuts::CutHandle,
 ) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
+    authorize_force(state, profile, caller, asked, cut, false).await
+}
+
+/// [`authorize`], optionally forcing the OAuth single-flight past a fresh
+/// cached token after an upstream `401` (still inside the per-item bounds).
+pub(crate) async fn authorize_force(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+    force_oauth: bool,
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
+    authorize_force_generation(state, profile, caller, asked, cut, force_oauth, None).await
+}
+
+/// [`authorize_force`], carrying the OAuth token generation the provider
+/// just rejected so a refresh already completed by a concurrent caller is
+/// reused instead of causing a second exchange.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn authorize_force_generation(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+    force_oauth: bool,
+    failed_generation: Option<u64>,
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
+    for attempt in 0..2 {
+        match authorize_force_once(
+            state,
+            profile,
+            caller,
+            asked,
+            cut,
+            force_oauth,
+            failed_generation,
+        )
+        .await
+        {
+            Err(ProxyError::OAuthEpochChanged) if attempt == 0 => {
+                if let Some(item) = profile.item() {
+                    state.oauth_cache.evict_item(item, false);
+                }
+                // The epoch belongs to the signed OAuth connection, not to
+                // this proxy's cache. Refresh the grant once so keys and
+                // profiles are the server's present truth, then authorize
+                // the same call cleanly against the fresh item.
+                let _ = state.refresh_grant().await;
+            }
+            result => return result,
+        }
+    }
+    unreachable!("the retry loop returns on its second pass")
+}
+
+/// One authorization attempt.
+#[allow(clippy::too_many_arguments)]
+async fn authorize_force_once(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+    force_oauth: bool,
+    failed_generation: Option<u64>,
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
     // A refusal comes back narrowed to the path or the method by
     // [`refused`], which logs the same decision it returns. A
     // credential-less bridge profile (`auth_none`, ADR 0058 §3.3) has no
@@ -2245,15 +2406,28 @@ pub(crate) async fn authorize(
             .await
             .map(|()| None),
     };
-    let item = match asked_item {
+    let accessed = match asked_item {
         Ok(item) => item,
         Err(e) => {
+            if profile.oauth.is_some()
+                && let Some(item) = profile.item()
+                && (matches!(e, ProxyError::AgentsPaused) || matches!(e, ProxyError::NotAllowed(_)))
+            {
+                // A pause or a server refusal makes RAM plaintext unusable.
+                // `access` has already dropped sealed pending commits only
+                // for the definite gone-item cases; a mere policy denial must
+                // never lose the only copy of a rotated refresh token.
+                state.oauth_cache.evict_item(item, false);
+            }
             state
                 .cut_for_call(caller.sandbox(), profile.bridge_id(), &e)
                 .await;
             return Err(e);
         }
     };
+    let (item, item_version, oauth_state) = accessed
+        .map(|a| (Some(a.item), a.version, a.oauth_state))
+        .unwrap_or((None, 0, None));
     #[cfg(test)]
     state.after_access().await;
     // The sandbox may have ended while the server answered: it is checked
@@ -2291,19 +2465,50 @@ pub(crate) async fn authorize(
                 redactor: Redactor::whole_values(std::iter::empty::<&str>()),
                 started: tokio::time::Instant::now(),
                 expiry,
+                oauth_generation: None,
             },
         ));
     };
     // A temporary item expires on this machine's wall clock, online or
     // not (ADR 0056). Its value may not be put into a header at the
     // boundary, and no answer already in flight may outlive it.
-    let item_deadline = temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms())
-        .map_err(|()| ProxyError::NotAllowed(NotAllowed::Policy))?;
+    let item_deadline = match temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms()) {
+        Ok(deadline) => deadline,
+        Err(()) => {
+            if profile.oauth.is_some() {
+                state.oauth_cache.evict_item(item.id(), true);
+            }
+            return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+        }
+    };
     if let Some(item_deadline) = item_deadline {
         expiry = Some(expiry.map_or(item_deadline, |sandbox| sandbox.min(item_deadline)));
     }
     // From here the value is in memory: the deadlines count from now.
     let started = tokio::time::Instant::now();
+    if profile.oauth.is_some() {
+        let material = crate::oauth::access_token(
+            state,
+            profile,
+            item.id(),
+            &item,
+            item_version,
+            oauth_state.as_ref(),
+            force_oauth,
+            failed_generation,
+        )
+        .await?;
+        let redactor = material.redactor();
+        return Ok((
+            Some(material.header()),
+            Granted {
+                redactor,
+                started,
+                expiry,
+                oauth_generation: Some(material.generation()),
+            },
+        ));
+    }
     let (credential, secret) = profile
         .credential(&item)
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Policy))?;
@@ -2317,6 +2522,7 @@ pub(crate) async fn authorize(
             redactor,
             started,
             expiry,
+            oauth_generation: None,
         },
     ))
 }
@@ -2341,6 +2547,17 @@ pub(crate) async fn send_upstream(
         body,
         mcp,
     } = out;
+    if let Some(oauth) = &profile.oauth {
+        let endpoint_hit = match &profile.bridge {
+            Some(route) => oauth.matches_bridge(&route.target, path),
+            None => url
+                .host_str()
+                .is_some_and(|host| oauth.matches_https(host, profile.upstream.port, path)),
+        };
+        if endpoint_hit {
+            return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+        }
+    }
     let (credential, granted) = authorize(
         state,
         profile,
@@ -2365,6 +2582,214 @@ pub(crate) async fn send_upstream(
     }
     let upstream_method = Method::from_bytes(method.as_bytes())
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
+    let mut cut = cut;
+    let plain_headers = headers.clone();
+    let replayable = body.is_empty() && matches!(method, "GET" | "HEAD" | "DELETE" | "OPTIONS");
+    let mut res = send_once(
+        state,
+        profile,
+        caller,
+        upstream_method.clone(),
+        path,
+        query,
+        &url,
+        headers,
+        body.clone(),
+        &granted,
+        &mut permit,
+        &mut cut,
+    )
+    .await?;
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED
+        && profile.oauth.is_some()
+        && replayable
+        && granted.oauth_generation.is_some()
+    {
+        // One bounded retry of an idempotent, empty-bodied call. If another
+        // caller's refresh already won the single-flight, its newer cached
+        // token replays this same authorized call without a second access.
+        if let Some((item, failed)) = profile.item().zip(granted.oauth_generation)
+            && let Some(material) =
+                crate::oauth::cached_newer_material(state, profile, item, failed)
+        {
+            drop(res);
+            let mut headers = plain_headers;
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+            headers.insert(profile.header.clone(), material.header());
+            let fresh = Granted {
+                redactor: material.redactor(),
+                started: granted.started,
+                expiry: granted.expiry,
+                oauth_generation: Some(material.generation()),
+            };
+            res = send_once(
+                state,
+                profile,
+                caller,
+                upstream_method,
+                path,
+                query,
+                &url,
+                headers,
+                body,
+                &fresh,
+                &mut permit,
+                &mut cut,
+            )
+            .await?;
+            return Ok(sent(state, profile, res, fresh, permit, cut));
+        }
+        // The generation the provider rejected goes with the retry: if it
+        // is still current, this is the one caller that may force-refresh.
+        let retry = if granted.oauth_generation.is_some()
+            && oauth_forced_refresh_would_begin(state, profile)
+        {
+            Some(
+                authorize_force_generation(
+                    state,
+                    profile,
+                    caller,
+                    Asked {
+                        method,
+                        path,
+                        query,
+                        mcp,
+                        target: Target::Upstream,
+                    },
+                    &cut,
+                    true,
+                    granted.oauth_generation,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        if let Some(Ok((credential, fresh))) = retry {
+            drop(res);
+            let mut headers = plain_headers;
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+            if let Some(credential) = credential {
+                headers.insert(profile.header.clone(), credential);
+            }
+            res = send_once(
+                state,
+                profile,
+                caller,
+                upstream_method,
+                path,
+                query,
+                &url,
+                headers,
+                body,
+                &fresh,
+                &mut permit,
+                &mut cut,
+            )
+            .await?;
+            return Ok(sent(state, profile, res, fresh, permit, cut));
+        }
+        // A failed forced refresh never replaces the provider's own answer:
+        // the original `401` below is the truthful result of this call.
+    }
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED
+        && profile.oauth.is_some()
+        && !replayable
+        && granted.oauth_generation.is_some()
+    {
+        // Non-replayable calls return the provider's `401` at once. The
+        // refresh is truly asynchronous, and the generation check inside the
+        // single-flight coalesces any number of concurrent `401`s into at
+        // most one token exchange.
+        let shared = state.shared();
+        let profile = profile.clone();
+        let caller = caller.clone();
+        let failed_generation = granted.oauth_generation;
+        let worthwhile = failed_generation.is_some_and(|failed| {
+            profile.item().is_some_and(|item| {
+                !state.oauth_cache.has_newer_generation(item, failed)
+                    && oauth_forced_refresh_would_begin(state, &profile)
+            })
+        });
+        let method_owned = method.to_owned();
+        let path_owned = path.to_owned();
+        let query_owned = query.map(str::to_owned);
+        let mcp_owned = mcp.map(|claims| {
+            (
+                claims.tool.map(str::to_owned),
+                claims.args.map(str::to_owned),
+                claims.local_client.map(str::to_owned),
+            )
+        });
+        if worthwhile && let Some(shared) = shared {
+            tokio::spawn(async move {
+                let cut = shared.register_cut_on(caller.sandbox(), profile.bridge_target());
+                let mcp = mcp_owned
+                    .as_ref()
+                    .map(|(tool, args, local_client)| McpClaims {
+                        tool: tool.as_deref(),
+                        args: args.as_deref(),
+                        local_client: local_client.as_deref(),
+                    });
+                let _ = authorize_force_generation(
+                    &shared,
+                    &profile,
+                    &caller,
+                    Asked {
+                        method: &method_owned,
+                        path: &path_owned,
+                        query: query_owned.as_deref(),
+                        mcp,
+                        target: Target::Upstream,
+                    },
+                    &cut,
+                    true,
+                    failed_generation,
+                )
+                .await;
+            });
+        }
+    }
+    Ok(sent(state, profile, res, granted, permit, cut))
+}
+
+/// Whether this item's forced-refresh cooldown/cap would admit an exchange.
+/// Checking before a re-authorization avoids a second `/v1/agent/access`
+/// audit row (and possibly an ask card) for a retry that cannot refresh.
+fn oauth_forced_refresh_would_begin(state: &ProxyState, profile: &Profile) -> bool {
+    let Some(item) = profile.item() else {
+        return false;
+    };
+    state
+        .oauth_cache
+        .forced_would_begin(item, crate::oauth::now_ms())
+        .is_ok()
+}
+
+/// Sends one already-authorized upstream request and returns its response
+/// headers. The caller decides whether an OAuth `401` may be replayed; this
+/// helper itself never retries.
+#[allow(clippy::too_many_arguments)]
+async fn send_once(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    upstream_method: Method,
+    path: &str,
+    query: Option<&str>,
+    url: &reqwest::Url,
+    mut headers: HeaderMap,
+    body: Bytes,
+    granted: &Granted,
+    permit: &mut Slots,
+    cut: &mut crate::cuts::CutHandle,
+) -> Result<UpstreamResponse, ProxyError> {
     // The request timeout covers the answer's headers; once the body
     // starts, [`respond`] applies the body's own limits. The timeout is the
     // profile's, bounded by what the caller's forwarder keeps open (ADR
@@ -2384,13 +2809,12 @@ pub(crate) async fn send_upstream(
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
         permit.send_body(body)
     };
-    let mut cut = cut;
     let (started, expiry) = (granted.started, granted.expiry);
-    let res = match &profile.bridge {
+    match &profile.bridge {
         None => {
             let request = state
                 .client
-                .request(upstream_method, url)
+                .request(upstream_method, url.clone())
                 .headers(headers)
                 .body(reqwest::Body::wrap(body))
                 .send();
@@ -2401,9 +2825,9 @@ pub(crate) async fn send_upstream(
                 answer = tokio::time::timeout_at(started + timeout, request) => answer,
             };
             match answer {
-                Ok(Ok(res)) => UpstreamResponse::Public(res),
-                Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
-                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+                Ok(Ok(res)) => Ok(UpstreamResponse::Public(res)),
+                Ok(Err(e)) => Err(ProxyError::UpstreamBlocked(send_error(&e))),
+                Err(_) => Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
             }
         }
         // Through a private bridge (ADR 0058 §2.4): the same request,
@@ -2433,13 +2857,12 @@ pub(crate) async fn send_upstream(
                 answer = tokio::time::timeout_at(started + timeout, request) => answer,
             };
             match answer {
-                Ok(Ok(res)) => UpstreamResponse::Bridge(res),
-                Ok(Err(e)) => return Err(e),
-                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+                Ok(Ok(res)) => Ok(UpstreamResponse::Bridge(res)),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
             }
         }
-    };
-    Ok(sent(state, profile, res, granted, permit, cut))
+    }
 }
 
 /// The longest a sandbox's call may wait for its provider before its
@@ -2470,6 +2893,7 @@ pub(crate) fn sent(
         redactor,
         started,
         expiry,
+        oauth_generation: _,
     } = granted;
     let tally = Tally {
         profile: profile.name.clone(),
@@ -2493,6 +2917,7 @@ pub(crate) fn sent(
         redactor,
         tally,
         held,
+        strip_oauth_headers: profile.oauth.is_some(),
     }
 }
 
@@ -2608,6 +3033,18 @@ impl CountedBody {
             slot: Arc::new(Mutex::new(None)),
             sent: 0,
             len: 0,
+        }
+    }
+
+    /// A small internally generated body (an OAuth token exchange), bounded
+    /// by the OAuth field and parameter limits rather than by the caller-body
+    /// budget. Never used for a caller's body.
+    pub(crate) fn small(body: Bytes) -> Self {
+        let len = body.len();
+        Self {
+            slot: Arc::new(Mutex::new(Some((body, None)))),
+            sent: 0,
+            len,
         }
     }
 }
@@ -2734,6 +3171,14 @@ pub(crate) async fn read_body(
         .unwrap_or(Err(BodyError::Broken))
 }
 
+/// What the server delivered for one item access: the decrypted item, its
+/// version and the OAuth token state it attached for an OAuth profile.
+struct AccessedItem {
+    item: Box<klav_core::model::Item>,
+    version: u64,
+    oauth_state: Option<klav_proto::agent::OAuthStateBlob>,
+}
+
 /// Asks the server for the profile's item for this request and opens it,
 /// reusing an approval this same request already waits on. A key that no
 /// longer opens the item (the person changed it) makes the proxy take its
@@ -2744,7 +3189,7 @@ async fn access(
     item: ItemId,
     asked: &Asked<'_>,
     sandbox: Option<klav_core::ids::SandboxId>,
-) -> Result<Box<klav_core::model::Item>, ProxyError> {
+) -> Result<AccessedItem, ProxyError> {
     let Asked {
         method,
         path,
@@ -2837,6 +3282,7 @@ async fn access(
             Ok(ProxyAccess::Granted {
                 item: opened,
                 version,
+                oauth_state,
                 ..
             }) => {
                 state.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -2846,7 +3292,11 @@ async fn access(
                         tags: opened.tags().to_vec(),
                     },
                 );
-                return Ok(opened);
+                return Ok(AccessedItem {
+                    item: opened,
+                    version,
+                    oauth_state,
+                });
             }
             Ok(ProxyAccess::Pending {
                 approval_id,
@@ -2882,6 +3332,23 @@ async fn access(
                 }
             }
             Err(e) => {
+                if profile.oauth.is_some() {
+                    let evict = match &e {
+                        ClientError::Paused(_) => Some(false),
+                        ClientError::NotFound(_)
+                        | ClientError::AccountDeleting(_)
+                        | ClientError::Api {
+                            status: 401 | 404, ..
+                        } => Some(true),
+                        ClientError::Denied(_) | ClientError::Api { status: 403, .. } => {
+                            Some(false)
+                        }
+                        _ => None,
+                    };
+                    if let Some(clear_pending) = evict {
+                        state.oauth_cache.evict_item(item, clear_pending);
+                    }
+                }
                 let origin = if in_grant {
                     Origin::Asked
                 } else {
@@ -3266,6 +3733,7 @@ pub(crate) fn respond(
         redactor,
         mut tally,
         held,
+        strip_oauth_headers,
     } = sent;
     let status = res.status();
     if status.is_redirection() && status != reqwest::StatusCode::NOT_MODIFIED {
@@ -3292,6 +3760,7 @@ pub(crate) fn respond(
             || (for_sandbox && SANDBOX_DROPPED_RESPONSE_HEADERS.contains(&n))
             // No MCP client starts its own sign-in with the provider.
             || (is_mcp && n == "www-authenticate")
+            || (strip_oauth_headers && (n == "set-cookie" || n == "www-authenticate"))
         {
             continue;
         }
@@ -4936,6 +5405,7 @@ pub(crate) mod tests {
             mcp: None,
             tunnel: None,
             request_timeout: None,
+            oauth: None,
         };
         // A sandbox never reuses another's (or this machine's) approval.
         let one = klav_core::ids::SandboxId::generate();

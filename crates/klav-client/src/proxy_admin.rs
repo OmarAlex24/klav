@@ -1051,6 +1051,22 @@ impl Unlocked {
         .await
     }
 
+    /// Turns the account's `oauth_profiles` switch on (ADR 0059 §2): the
+    /// server then takes `v: 8` grants with OAuth profiles and serves the
+    /// OAuth state lease protocol. Nothing turns it off. Only the request:
+    /// the sheet that first asks the person to update every device is the
+    /// client's. An older server answers `404`.
+    pub async fn turn_oauth_profiles_on(
+        &mut self,
+    ) -> ClientResult<klav_proto::agent::OAuthProfilesSwitch> {
+        self.send_json(
+            reqwest::Method::POST,
+            "/v1/account/oauth-profiles",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// Turns the account's `private_bridges` switch on (ADR 0058 §7): the
     /// server then takes grants `v: 7`, calls without an item and the
     /// bridge reports, and `GET /v1/agent/me` advertises it. Nothing turns

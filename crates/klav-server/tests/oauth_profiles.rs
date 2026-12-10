@@ -754,7 +754,12 @@ async fn ordinary_edits_preserve_oauth_state_and_reconnect_deletes_it() {
         Some(("idle".into(), 0, false))
     );
     // The old epoch is now stale forever; the new empty epoch starts at sequence zero.
-    assert_eq!(w.lease(0, 30).await.status(), StatusCode::CONFLICT);
+    // With no ciphertext left, the conflict is coded explicitly rather than
+    // being indistinguishable from a sequence conflict.
+    let stale = w.lease(0, 30).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value = stale.json().await.expect("conflict body");
+    assert_eq!(body.get("error").and_then(|v| v.as_str()), Some("conflict"));
     let new_lease = json!({"oauth_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "expected_seq": 0, "ttl_secs": 30});
     let res = w
         .agent_post(

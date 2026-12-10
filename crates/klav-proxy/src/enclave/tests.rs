@@ -15,19 +15,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use klav_client::issuers::IssuerSpec;
+use klav_client::item_grants::ItemGrantRequest;
 use klav_client::proxy_admin::PairingCheck;
 use klav_client::{Home, SignupRequest, Unlocked, signup};
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::crypto::sandbox::{SandboxPackage, decode_package};
-use klav_core::ids::{AccountId, AgentId};
+use klav_core::ids::{AccountId, AgentId, ItemId};
 use klav_core::model::item::{Item, ItemKind};
 use klav_core::nitro::fake::{FakeAttestation, FakeNitro, FakeReleaseKey, test_pcrs};
 use klav_core::nitro::{Pcr, derive_account_keys, hosted_service_keys, sign_hosted_registration};
+use klav_core::policy::{
+    DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope,
+};
 use klav_forward::forward::{LEGACY_SERVER_NAME, Proxy as Forwarder, server_name_for};
 use klav_proto::Blob;
 use klav_proto::agent::{
-    AgentStatus, HostedProxyStatus, HostedRegistrationProof, RegisterHostedAgent,
+    AgentStatus, HostedProxyStatus, HostedRegistrationProof, OAuthEpoch, OAuthLeaseRequest,
+    OAuthProfile, ProxyProfile, RegisterHostedAgent,
 };
+use klav_sdk::proxy::OAuthLeaseAnswer;
 use klav_sdk::sandbox::{self as issuer_api, StartRequest};
 use klav_sdk::{Agent, KeyStore, MemoryAgent, Registration};
 use rustls::pki_types::ServerName;
@@ -1374,6 +1380,7 @@ async fn enroll(api_base: &str, person: &Unlocked, email: &str) -> (u16, Option<
 struct Hosted {
     person: Unlocked,
     account_id: AccountId,
+    proxy_id: AgentId,
     channel: String,
     package: SandboxPackage,
     issuer: Agent,
@@ -1401,6 +1408,7 @@ async fn enroll_and_start(
     Hosted {
         person: h.person,
         account_id: h.account_id,
+        proxy_id: h.agent_id,
         channel: h.channel,
         package: decode_package(&started.package).expect("package"),
         issuer: h.issuer,
@@ -1507,6 +1515,176 @@ async fn enroll_issuer(
         email: email.into(),
         token: token.into(),
     }
+}
+
+/// Replaces the hosted proxy's grant with one rotating OAuth profile and
+/// returns its item. The manual lease test below needs no upstream call, so
+/// the signed API and token endpoint only have to be well-formed.
+async fn grant_hosted_oauth(hosted: &mut Hosted) -> klav_client::ItemLocation {
+    hosted
+        .person
+        .turn_oauth_profiles_on()
+        .await
+        .expect("oauth switch");
+    let vault = hosted.person.find_vault("Personal").expect("vault");
+    let project = hosted
+        .person
+        .find_project(vault, "General")
+        .expect("project");
+    let mut item = crate::oauth_e2e_tests::oauth_item("client_secret_basic");
+    item.field_mut("token_url")
+        .expect("token_url")
+        .set_value("https://upstream.test/oauth/token")
+        .expect("set token url");
+    let loc = hosted
+        .person
+        .add_item(vault, project, &item)
+        .await
+        .expect("oauth item");
+    let proxy = hosted
+        .person
+        .agent(&hosted.proxy_id.to_string())
+        .await
+        .expect("hosted proxy");
+    let token_url = "https://upstream.test/oauth/token";
+    let profile = ProxyProfile {
+        name: "oauth".into(),
+        item_id: Some(loc.item),
+        field: None,
+        header: "authorization".into(),
+        prefix: "Bearer ".into(),
+        upstream: "https://upstream.test".into(),
+        rate_per_minute: None,
+        mcp: None,
+        tunnel: None,
+        pg: None,
+        caller_only: false,
+        oauth: Some(OAuthProfile {
+            grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+            token_url: token_url.into(),
+            token_bridge: None,
+            token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
+            rotating_refresh: true,
+            extra_params: Default::default(),
+            min_ttl_secs: 60,
+            max_ttl_secs: 3600,
+        }),
+        auth_none: false,
+        bridge: None,
+        request_timeout_secs: None,
+    };
+    let rule = Rule {
+        scope: Scope {
+            items: vec![loc.item],
+            domains: vec![DomainPattern::parse("upstream.test").expect("host")],
+            methods: vec![HttpMethod::parse("GET").expect("method")],
+            path_prefixes: vec![PathPrefix::parse("/v1").expect("path")],
+            ..Scope::default()
+        },
+        ..Rule::new(Permission::Proxy, Effect::Allow)
+    };
+    let mut rules = vec![rule];
+    rules.extend(
+        [Permission::Reveal, Permission::Inject, Permission::Fill]
+            .into_iter()
+            .map(|permission| Rule::new(permission, Effect::Deny)),
+    );
+    let report = hosted
+        .person
+        .grant_items(
+            hosted.proxy_id,
+            ItemGrantRequest {
+                items: vec![loc],
+                profiles: vec![profile],
+                policy: Policy {
+                    rules,
+                    expires_at: None,
+                },
+                issuers: Vec::new(),
+                local_clients: Vec::new(),
+                bridges: Vec::new(),
+            },
+            &proxy.pairing_code,
+        )
+        .await
+        .expect("hosted oauth grant");
+    assert!(report.complete());
+    loc
+}
+
+/// Takes a real OAuth lease on `state` and returns the sealed commit that
+/// lease would carry after the provider rotates to `refresh_token`. The
+/// commit is deliberately not sent: handing this sealed value off is what
+/// the test proves.
+async fn leased_pending(
+    state: &crate::proxy::ProxyState,
+    item: ItemId,
+    expected_seq: u64,
+    refresh_token: &str,
+) -> crate::oauth::PendingCommit {
+    let session = state.session().await;
+    let epoch = OAuthEpoch::parse(crate::oauth_e2e_tests::EPOCH).expect("epoch");
+    let answer = session
+        .oauth_lease(
+            item,
+            &OAuthLeaseRequest {
+                oauth_epoch: epoch.clone(),
+                expected_seq,
+                ttl_secs: 30,
+                current_access_expires_at: None,
+            },
+        )
+        .await
+        .expect("lease answer");
+    let OAuthLeaseAnswer::Acquired(answer) = answer else {
+        panic!("the lease was not acquired: {answer:?}");
+    };
+    assert_eq!(
+        answer
+            .current
+            .as_ref()
+            .map(|current| current.seq)
+            .unwrap_or(0),
+        expected_seq
+    );
+    let seq = expected_seq + 1;
+    let plain = klav_core::crypto::oauth::OAuthTokenState::new(refresh_token, now(), None)
+        .expect("token state");
+    let key = session.grant().items.get(&item).expect("item key");
+    let epoch_bytes = klav_core::crypto::oauth::parse_oauth_epoch(crate::oauth_e2e_tests::EPOCH)
+        .expect("epoch bytes");
+    let blob =
+        klav_core::crypto::oauth::seal_token_state(&key.key, &key.ctx, &epoch_bytes, seq, &plain)
+            .expect("seal");
+    crate::oauth::PendingCommit {
+        item_id: item,
+        lease_id: answer.lease_id.expect("lease id"),
+        oauth_epoch: epoch,
+        seq,
+        blob: Blob::new(blob),
+        access_expires_at: i64::try_from(now() + 300_000).expect("time"),
+    }
+}
+
+/// Commits `pending` through the proxy cache's own retry path.
+async fn commit_now(
+    state: Arc<crate::proxy::ProxyState>,
+    server: &ServerProcess,
+    pending: crate::oauth::PendingCommit,
+) {
+    let item = pending.item_id;
+    let seq = pending.seq;
+    state.oauth_cache.install_pending(vec![pending]);
+    crate::oauth::retry_pending_commits(Arc::clone(&state)).await;
+    eventually("the oauth commit", || {
+        crate::oauth_e2e_tests::oauth_row_in(server, item)
+            .is_some_and(|(seen, lease)| seen == seq && lease == "idle")
+    })
+    .await;
+    eventually("the pending commit left RAM", || {
+        state.oauth_cache.pending_count_for_test(item) == 0
+    })
+    .await;
 }
 
 fn start(label: &str) -> StartRequest {
@@ -4935,3 +5113,90 @@ async fn the_view_and_secret_requests_count_toward_the_accounts_rate() {
 
 #[cfg(feature = "nitro-parent")]
 mod bridges;
+
+/// ADR 0059 §3.4 with ADR 0051 §4.2: OAuth anti-rollback watermarks and a
+/// sealed `sync_pending` commit move in the version-3 hand-off. The joiner,
+/// not a caller trying again, completes that commit against the real server.
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_watermarks_and_sync_pending_move_and_complete_on_the_joiner() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let old = image("0.12.0");
+    let new = image("0.13.0");
+    let manifest = manifest(1, &[(&new, "current"), (&old, "draining")]);
+    world.repo.publish(1, &manifest);
+
+    let first = world.enclave_with(&old, &server.url, QuotaLimits::default());
+    first.start_fresh().expect("seed");
+    key_server_for(&mut server, &first);
+    first.load_manifest(manifest).expect("manifest");
+    let first_api = api(&first).await;
+    let upstream = Upstream::start().await;
+    let mut hosted = enroll_and_start(
+        &server,
+        &dir,
+        &first,
+        &first_api,
+        "oauth-handoff@example.com",
+        "tok_oauth_handoff_0123456789abcdef",
+        &upstream,
+    )
+    .await;
+    let item = grant_hosted_oauth(&mut hosted).await.item;
+    let first_state = first
+        .state_of(hosted.account_id)
+        .await
+        .expect("first proxy state");
+    first_state.refresh().await.expect("oauth grant refresh");
+    first_state
+        .oauth_cache
+        .set_retry_backoff_ms_for_test(&[50, 100, 200]);
+
+    // Establish a real seq=1 state through the proxy's own pending-commit
+    // recovery path, so the hand-off has a real watermark to carry.
+    let first_commit = leased_pending(&first_state, item, 0, "rt-handoff-1").await;
+    commit_now(Arc::clone(&first_state), &server, first_commit).await;
+    assert_eq!(
+        first_state
+            .oauth_cache
+            .watermarks_snapshot()
+            .get(&item)
+            .map(|(_, seq)| *seq),
+        Some(1)
+    );
+
+    // Seq=2 is leased and sealed but never committed on the old enclave.
+    let carried = leased_pending(&first_state, item, 1, "rt-handoff-2").await;
+    first_state.oauth_cache.install_pending(vec![carried]);
+    assert_eq!(first_state.oauth_cache.pending_count_for_test(item), 1);
+
+    let second = world.enclave_with(&new, &server.url, QuotaLimits::default());
+    second
+        .join(&first_api, &reqwest::Client::new())
+        .await
+        .expect("hand-off");
+    let second_state = second
+        .state_of(hosted.account_id)
+        .await
+        .expect("joiner proxy state");
+
+    eventually("the joiner committed the carried seq", || {
+        crate::oauth_e2e_tests::oauth_row_in(&server, item)
+            .is_some_and(|(seq, lease)| seq == 2 && lease == "idle")
+    })
+    .await;
+    eventually("the joiner dropped the finished pending commit", || {
+        second_state.oauth_cache.pending_count_for_test(item) == 0
+    })
+    .await;
+    assert_eq!(
+        second_state
+            .oauth_cache
+            .watermarks_snapshot()
+            .get(&item)
+            .map(|(_, seq)| *seq),
+        Some(2),
+        "the watermark crossed the hand-off and advanced only by the commit"
+    );
+}

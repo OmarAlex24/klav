@@ -958,11 +958,12 @@ pub async fn bind(opts: ServeOptions) -> Result<Bound, String> {
         .with_sandboxes(sandboxes)
         .with_heartbeats(heartbeats)
         .with_counts(counts);
-    let state = Arc::new(if opts.no_local_calls {
+    let state = if opts.no_local_calls {
         state.without_local_calls()
     } else {
         state
-    });
+    }
+    .into_arc();
     let profiles = state.profiles();
     tracing::info!(
         listen = %bound,

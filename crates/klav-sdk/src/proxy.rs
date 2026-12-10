@@ -18,7 +18,10 @@ use klav_core::bridge::BridgeTargetRef;
 use klav_core::ids::{ApprovalId, ItemId, ProjectId, VaultId};
 use klav_core::model::{Item, SealedItem, check_server_expiry, is_expired, open_item};
 use klav_core::policy::{self, Decision, Effect, Permission, Target};
-use klav_proto::agent::{AccessGranted, AccessRequest, ApprovalStatus, Claims, PendingApproval};
+use klav_proto::agent::{
+    AccessGranted, AccessRequest, ApprovalStatus, Claims, OAuthCommitRequest, OAuthLeaseRequest,
+    OAuthLeaseResponse, OAuthReauthRequiredRequest, OAuthReleaseRequest, PendingApproval,
+};
 use reqwest::{Method, StatusCode};
 
 use crate::session::{Session, now_secs};
@@ -115,6 +118,9 @@ pub enum ProxyAccess {
         version: u64,
         /// The approval that let it through.
         approval_id: Option<ApprovalId>,
+        /// Current sealed OAuth token state, when this is an OAuth proxy item
+        /// and the server has one (ADR 0059 §3).
+        oauth_state: Option<klav_proto::agent::OAuthStateBlob>,
     },
     /// The person has to decide first; a retry of the same request uses
     /// the decision once she takes it (ADR 0015 §2).
@@ -124,6 +130,37 @@ pub enum ProxyAccess {
         /// Until when she can decide (Unix ms).
         expires_at: i64,
     },
+}
+
+/// The answer of the three-state OAuth refresh lease endpoint (ADR 0059
+/// §3.3). The server uses `200`, `409` and `423` with the same state body;
+/// `409 oauth_reauth_required` is its own coded error.
+#[derive(Debug)]
+pub enum OAuthLeaseAnswer {
+    /// The caller holds the lease in the body.
+    Acquired(OAuthLeaseResponse),
+    /// The epoch or sequence conflicted; the body carries the newest state
+    /// the server knows when it has one.
+    Conflict(OAuthLeaseResponse),
+    /// Another lease is live or indeterminate; wait `retry_after_secs`.
+    Locked(OAuthLeaseResponse),
+    /// The item was reconnected under another OAuth epoch. The caller must
+    /// drop every stale OAuth value and read the fresh item before retrying.
+    EpochMismatch,
+    /// The one-shot recovery lease was already used, or the item was
+    /// latched: the person must reconnect it.
+    ReauthRequired,
+}
+
+/// What a direct OAuth refresh authorization returned: the freshly opened
+/// item and the newest sealed token state the server attached.
+pub struct OAuthRefreshAccess {
+    /// The item, decrypted.
+    pub item: Box<Item>,
+    /// Its version.
+    pub version: u64,
+    /// Current sealed token state, if any.
+    pub oauth_state: Option<klav_proto::agent::OAuthStateBlob>,
 }
 
 impl Session {
@@ -426,9 +463,284 @@ impl Session {
                     item: Box::new(item),
                     version: wire.version,
                     approval_id: granted.approval_id,
+                    oauth_state: granted.oauth_state,
                 })
             }
         }
+    }
+
+    /// Takes the three-state OAuth refresh lease of `item` (ADR 0059 §3.3).
+    /// The body is small and public-shaped; it never carries a token.
+    pub async fn oauth_lease(
+        &self,
+        item: ItemId,
+        req: &OAuthLeaseRequest,
+    ) -> ClientResult<OAuthLeaseAnswer> {
+        let bytes =
+            serde_json::to_vec(req).map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(
+                Method::POST,
+                &format!("/v1/agent/proxy/oauth-state/{item}/lease"),
+                Some(&bytes),
+            )
+            .await?;
+        let status = res.status();
+        let body = res
+            .bytes()
+            .await
+            .map_err(|e| ClientError::Network(klav_client::api::without_url(&e)))?;
+        let lease = || serde_json::from_slice::<OAuthLeaseResponse>(&body).ok();
+        match status {
+            StatusCode::OK => lease()
+                .map(OAuthLeaseAnswer::Acquired)
+                .ok_or_else(|| ClientError::Corrupt("OAuth lease answer".into())),
+            StatusCode::LOCKED => lease()
+                .map(OAuthLeaseAnswer::Locked)
+                .ok_or_else(|| ClientError::Corrupt("OAuth lease locked answer".into())),
+            StatusCode::CONFLICT => {
+                let coded = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("error")?.as_str().map(str::to_owned));
+                if coded.as_deref() == Some("oauth_reauth_required") {
+                    return Ok(OAuthLeaseAnswer::ReauthRequired);
+                }
+                if let Some(answer) = lease() {
+                    if answer
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| current.oauth_epoch != req.oauth_epoch)
+                    {
+                        return Ok(OAuthLeaseAnswer::EpochMismatch);
+                    }
+                    return Ok(OAuthLeaseAnswer::Conflict(answer));
+                }
+                if coded.as_deref() == Some("conflict") {
+                    return Ok(OAuthLeaseAnswer::EpochMismatch);
+                }
+                Err(ClientError::Corrupt("OAuth lease conflict answer".into()))
+            }
+            StatusCode::FORBIDDEN => Err(ClientError::Denied(
+                "the server refused the OAuth refresh lease".into(),
+            )),
+            StatusCode::UNAUTHORIZED => Err(ClientError::Api {
+                status: 401,
+                code: None,
+                message: "the server refused the proxy's signature".into(),
+                current_version: None,
+            }),
+            _ => {
+                let value: serde_json::Value = serde_json::from_slice(&body)
+                    .map_err(|_| ClientError::Corrupt("OAuth lease error answer".into()))?;
+                Err(ClientError::Api {
+                    status: status.as_u16(),
+                    code: serde_json::from_value::<klav_proto::ErrorCode>(
+                        value
+                            .get("error")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                    )
+                    .ok(),
+                    message: value
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("the server refused the OAuth refresh lease")
+                        .to_owned(),
+                    current_version: None,
+                })
+            }
+        }
+    }
+
+    /// Commits a newly sealed rotating refresh token under `lease_id`.
+    pub async fn oauth_commit(&self, item: ItemId, req: &OAuthCommitRequest) -> ClientResult<()> {
+        let bytes =
+            serde_json::to_vec(req).map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(
+                Method::POST,
+                &format!("/v1/agent/proxy/oauth-state/{item}/commit"),
+                Some(&bytes),
+            )
+            .await?;
+        match res.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::CONFLICT => Err(ClientError::Denied(
+                "the OAuth lease, epoch or sequence no longer matches the server".into(),
+            )),
+            StatusCode::FORBIDDEN => Err(ClientError::Denied(
+                "the server refused the OAuth state commit".into(),
+            )),
+            StatusCode::UNAUTHORIZED => Err(ClientError::Api {
+                status: 401,
+                code: None,
+                message: "the server refused the proxy's signature".into(),
+                current_version: None,
+            }),
+            StatusCode::NOT_FOUND => Err(ClientError::NotFound(
+                "the OAuth state or its item is gone".into(),
+            )),
+            _ => Err(ClientError::Network(format!(
+                "the OAuth state commit failed with HTTP {}",
+                res.status().as_u16()
+            ))),
+        }
+    }
+
+    /// Releases an OAuth refresh lease that produced no new refresh token.
+    pub async fn oauth_release(&self, item: ItemId, req: &OAuthReleaseRequest) -> ClientResult<()> {
+        let bytes =
+            serde_json::to_vec(req).map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(
+                Method::POST,
+                &format!("/v1/agent/proxy/oauth-state/{item}/release"),
+                Some(&bytes),
+            )
+            .await?;
+        match res.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::CONFLICT | StatusCode::FORBIDDEN => Err(ClientError::Denied(
+                "the OAuth lease no longer matches the server".into(),
+            )),
+            StatusCode::UNAUTHORIZED => Err(ClientError::Api {
+                status: 401,
+                code: None,
+                message: "the server refused the proxy's signature".into(),
+                current_version: None,
+            }),
+            StatusCode::NOT_FOUND => Err(ClientError::NotFound(
+                "the OAuth lease or its item is gone".into(),
+            )),
+            _ => Err(ClientError::Network(format!(
+                "the OAuth lease release failed with HTTP {}",
+                res.status().as_u16()
+            ))),
+        }
+    }
+
+    /// Latches `invalid_grant` on the server, best effort and idempotent.
+    pub async fn oauth_reauth_required(
+        &self,
+        item: ItemId,
+        req: &OAuthReauthRequiredRequest,
+    ) -> ClientResult<()> {
+        let bytes =
+            serde_json::to_vec(req).map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(
+                Method::POST,
+                &format!("/v1/agent/proxy/oauth-state/{item}/reauth-required"),
+                Some(&bytes),
+            )
+            .await?;
+        if res.status() == StatusCode::NO_CONTENT {
+            return Ok(());
+        }
+        Err(ClientError::Network(format!(
+            "the OAuth re-authentication notice failed with HTTP {}",
+            res.status().as_u16()
+        )))
+    }
+
+    /// Directly authorizes one OAuth token refresh against the signed token
+    /// endpoint (ADR 0059 §4): `POST /v1/agent/access` with
+    /// `claims.oauth_refresh`, never a sandbox, caller or approval. The item
+    /// comes back decrypted; its OAuth state is the server's current `0x17`.
+    pub async fn oauth_refresh_access(
+        &self,
+        item: ItemId,
+        domain: &str,
+        path: &str,
+        seen: u64,
+    ) -> ClientResult<OAuthRefreshAccess> {
+        let body = AccessRequest {
+            item_id: Some(item),
+            permission: Permission::Proxy,
+            reason: "OAuth token refresh".into(),
+            claims: Claims {
+                domain: Some(domain.to_owned()),
+                method: Some("POST".into()),
+                path: Some(path.to_owned()),
+                oauth_refresh: true,
+                ..Claims::default()
+            },
+            approval_id: None,
+            task_id: None,
+            include_attachments: false,
+            sandbox: None,
+            local_client: None,
+            caller: None,
+            items: Vec::new(),
+        };
+        let bytes =
+            serde_json::to_vec(&body).map_err(|e| ClientError::Invalid(format!("request: {e}")))?;
+        let res = self
+            .agent
+            .send(Method::POST, "/v1/agent/access", Some(&bytes))
+            .await?;
+        if res.status() == StatusCode::ACCEPTED {
+            return Err(ClientError::Security(
+                "the server asked for an approval of an OAuth refresh, which never asks".into(),
+            ));
+        }
+        if res.status() == StatusCode::FORBIDDEN {
+            return Err(ClientError::Denied(
+                "the server refused the OAuth refresh authorization".into(),
+            ));
+        }
+        let granted: AccessGranted = klav_client::api::json(res).await?;
+        let granted_key = self
+            .grant
+            .items
+            .get(&item)
+            .ok_or_else(|| ClientError::NotFound(format!("item {item} in the grant")))?;
+        let wire = granted.item.as_ref().ok_or_else(|| {
+            ClientError::Security("the server granted the OAuth refresh without its item".into())
+        })?;
+        if wire.id != item
+            || wire.vault_id != granted_key.ctx.vault
+            || wire.project_id != granted_key.ctx.project
+        {
+            return Err(ClientError::Security(
+                "the server returned another item than the one granted".into(),
+            ));
+        }
+        if wire.version < seen {
+            return Err(ClientError::Rollback(format!(
+                "item {item} went back from version {seen} to {}",
+                wire.version
+            )));
+        }
+        let sealed = SealedItem {
+            overview: wire
+                .overview
+                .as_ref()
+                .ok_or_else(|| ClientError::Corrupt("item without overview".into()))?
+                .as_bytes()
+                .to_vec(),
+            details: wire
+                .details
+                .as_ref()
+                .ok_or_else(|| ClientError::Corrupt("item without details".into()))?
+                .as_bytes()
+                .to_vec(),
+        };
+        let opened = open_item(&granted_key.key, &granted_key.ctx, wire.version, &sealed)?;
+        check_server_expiry(opened.expires_at_ms(), wire.expires_at)
+            .map_err(|e| ClientError::Security(e.to_string()))?;
+        if is_expired(opened.expires_at_ms(), crate::agent::now_ms()) {
+            return Err(ClientError::NotFound(format!("item {item}")));
+        }
+        Ok(OAuthRefreshAccess {
+            item: Box::new(opened),
+            version: wire.version,
+            oauth_state: granted.oauth_state,
+        })
     }
 
     /// Seals one Postgres statement for its approval card (kind `0x29`,

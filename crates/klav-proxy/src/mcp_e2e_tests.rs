@@ -21,7 +21,7 @@ use klav_core::policy::{
     DomainPattern, Effect, HttpMethod, PathPrefix, Permission, Policy, Rule, Scope, ToolPattern,
 };
 use klav_proto::Blob;
-use klav_proto::agent::{LocalClient, McpHeader, McpProfile, ProxyProfile};
+use klav_proto::agent::{LocalClient, McpHeader, McpProfile, OAuthProfile, ProxyProfile};
 use klav_sdk::KeyStoreChoice;
 use reqwest::StatusCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -31,6 +31,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::app::{InitOptions, StartEnv, init, load};
 use crate::e2e_tests::common::ServerProcess;
 use crate::net::tests::FakeLookup;
+use crate::oauth_e2e_tests::{self, Provider as OAuthTokenProvider};
 use crate::proxy::{ProxyState, router};
 
 const EMAIL: &str = "ana@example.com";
@@ -632,11 +633,7 @@ async fn local_clients_through_the_mcp_gateway() {
         .await
         .expect("bind");
     let addr: SocketAddr = listener.local_addr().expect("addr");
-    let state = Arc::new(ProxyState::new(
-        session,
-        test_client(fake.port),
-        addr.port(),
-    ));
+    let state = ProxyState::new(session, test_client(fake.port), addr.port()).into_arc();
     let served = Arc::clone(&state);
     tokio::spawn(async move {
         let listener = crate::listener::Limited::new(listener, crate::proxy::MAX_CONNECTIONS);
@@ -1650,11 +1647,7 @@ async fn the_persons_client_grants_mcp_profiles_and_local_clients() {
         .await
         .expect("bind");
     let addr: SocketAddr = listener.local_addr().expect("addr");
-    let state = Arc::new(ProxyState::new(
-        session,
-        test_client(fake.port),
-        addr.port(),
-    ));
+    let state = ProxyState::new(session, test_client(fake.port), addr.port()).into_arc();
     let served = Arc::clone(&state);
     tokio::spawn(async move {
         let listener = crate::listener::Limited::new(listener, crate::proxy::MAX_CONNECTIONS);
@@ -1747,4 +1740,153 @@ async fn the_persons_client_grants_mcp_profiles_and_local_clients() {
         matches!(err, klav_client::ClientError::NotFound(_)),
         "{err}"
     );
+}
+
+/// ADR 0059 with ADR 0049: an MCP profile can be OAuth-backed. The remote
+/// MCP server receives the minted bearer, never the refresh token or the
+/// client's local token, and an echoed bearer is redacted from the MCP
+/// answer returned to the caller.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_tool_calls_can_use_an_oauth_profile() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeMcp::start().await;
+    let tokens = OAuthTokenProvider::start(true).await;
+    let (mut ana, _) = signup(
+        &Home::at(dir.path().join("laptop")),
+        SignupRequest {
+            server: server.url.clone(),
+            email: EMAIL.into(),
+            password: MasterPassword::new("correct horse battery staple"),
+            device_name: "laptop".into(),
+            device_kind: klav_proto::auth::DeviceKind::Cli,
+            invite: None,
+        },
+    )
+    .await
+    .expect("sign-up");
+    let vault = ana.find_vault("Personal").expect("vault");
+    let project = ana.find_project(vault, "General").expect("project");
+    let token_url = format!("https://upstream.test:{}/oauth/token", tokens.port());
+    let mut oauth_item = oauth_e2e_tests::oauth_item("client_secret_basic");
+    oauth_item
+        .field_mut("token_url")
+        .expect("token_url")
+        .set_value(&token_url)
+        .expect("set token url");
+    let oauth = ana
+        .add_item(vault, project, &oauth_item)
+        .await
+        .expect("oauth item");
+    let home = Home::at(dir.path().join("proxy"));
+    let report = init(InitOptions {
+        home: home.clone(),
+        name: "klav-proxy".into(),
+        server: server.url.clone(),
+        email: EMAIL.into(),
+        key_store: KeyStoreChoice::File,
+        key_file: None,
+        env: StartEnv::default(),
+    })
+    .await
+    .expect("init");
+    let proxy_id: klav_core::ids::AgentId = report.agent_id.parse().expect("id");
+    let prepared = ana
+        .prepare_proxy_use(Some("klav-proxy"))
+        .await
+        .expect("use");
+    ana.commit_proxy_use(prepared).await.expect("use");
+    ana.turn_oauth_profiles_on().await.expect("oauth switch");
+    ana.turn_mcp_gateway_on().await.expect("mcp switch");
+
+    let claude = LocalClientToken::generate();
+    let mut profile = mcp_profile("maple", oauth.item, fake.origin());
+    profile.oauth = Some(OAuthProfile {
+        grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
+        token_url,
+        token_bridge: None,
+        token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
+        rotating_refresh: true,
+        extra_params: Default::default(),
+        min_ttl_secs: 60,
+        max_ttl_secs: 3600,
+    });
+    let mut rules = tool_rules(oauth.item);
+    for p in [Permission::Reveal, Permission::Inject, Permission::Fill] {
+        rules.push(Rule::new(p, Effect::Deny));
+    }
+    ana.grant_items(
+        proxy_id,
+        ItemGrantRequest {
+            items: vec![oauth],
+            profiles: vec![profile],
+            policy: Policy {
+                rules,
+                expires_at: None,
+            },
+            issuers: Vec::new(),
+            local_clients: vec![LocalClient {
+                name: "claude-code".into(),
+                token_digest: Blob::new(claude.digest(proxy_id).expect("digest").to_vec()),
+                profiles: vec!["maple".into()],
+            }],
+            bridges: Vec::new(),
+        },
+        &report.pairing_code,
+    )
+    .await
+    .expect("grant oauth mcp");
+
+    let agent = load(&home, "klav-proxy", &StartEnv::default()).expect("load proxy");
+    let session = klav_sdk::Session::open(agent).await.expect("session");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr: SocketAddr = listener.local_addr().expect("addr");
+    let state = ProxyState::new(session, test_client(fake.port), addr.port()).into_arc();
+    let served = Arc::clone(&state);
+    tokio::spawn(async move {
+        let listener = crate::listener::Limited::new(listener, crate::proxy::MAX_CONNECTIONS);
+        let _ = axum::serve(listener, router(served)).await;
+    });
+    state.refresh().await.expect("refresh");
+    let c = Client {
+        base: format!("http://{addr}"),
+        http: reqwest::Client::builder().no_proxy().build().expect("http"),
+    };
+    let init_body = format!(
+        r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"protocolVersion":"{VERSION}","capabilities":{{}},"clientInfo":{{"name":"t","version":"1"}}}}}}"#
+    );
+    let a = c.rpc(&claude, None, init_body).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    let sid = a.session().expect("session");
+    let a = c
+        .rpc(&claude, Some(&sid), call(1, "query_logs", r#"{"q":"x"}"#))
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+
+    let tool_hit = fake
+        .hits()
+        .into_iter()
+        .find(|hit| String::from_utf8_lossy(&hit.body).contains("query_logs"))
+        .expect("the tool reached the MCP server");
+    assert_eq!(tool_hit.header("authorization"), Some("Bearer access-1"));
+    assert!(
+        !tool_hit
+            .headers
+            .iter()
+            .any(|(n, v)| n == "authorization" && v.contains("klc1_")),
+        "the caller's local-client token never left the proxy"
+    );
+    assert!(
+        !a.body.contains("access-1"),
+        "the echoed bearer is redacted: {}",
+        a.body
+    );
+    assert!(
+        !a.body.contains("rt-1") && !a.body.contains("client-secret"),
+        "no OAuth secret reached the caller: {}",
+        a.body
+    );
+    assert_eq!(tokens.token_requests().len(), 1);
 }

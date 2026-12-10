@@ -176,11 +176,10 @@ async fn serve(
     let port = listener.local_addr().expect("addr").port();
     let heartbeats = crate::heartbeat::Heartbeats::open(crate::heartbeat::path_of(&store));
     let sandboxes = Sandboxes::open(store, clock).expect("store");
-    let state = Arc::new(
-        ProxyState::new(session, reqwest::Client::new(), port)
-            .with_sandboxes(sandboxes)
-            .with_heartbeats(heartbeats),
-    );
+    let state = ProxyState::new(session, reqwest::Client::new(), port)
+        .with_sandboxes(sandboxes)
+        .with_heartbeats(heartbeats)
+        .into_arc();
     let served = Arc::clone(&state);
     tokio::spawn(async move {
         let _ = axum::serve(listener, router(served)).await;
