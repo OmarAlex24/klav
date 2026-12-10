@@ -46,6 +46,11 @@ pub struct ProxyCall<'a> {
     /// 0036 E3.3): the server refuses it unless the sandbox and its issuer
     /// are live (`403 sandbox_revoked`).
     pub sandbox: Option<klav_core::ids::SandboxId>,
+    /// The orchestrator caller the call comes from, through the pinned
+    /// channel (ADR 0059 §5.2): the server checks it against the proxy's
+    /// signed `callers` (`403` when it is not one, or no longer active) and
+    /// its pause (`423 agents_paused`). Never with `sandbox`.
+    pub caller: Option<klav_core::ids::AgentId>,
     /// An MCP `tools/call` (ADR 0049 §5.4): the tool's name, in the tool
     /// grammar, evaluated by the policy and sent as `claims.mcp_tool`.
     pub mcp_tool: Option<&'a str>,
@@ -106,6 +111,8 @@ pub struct BridgeCall<'a> {
     pub reason: &'a str,
     /// The sandbox the call comes from, if any.
     pub sandbox: Option<klav_core::ids::SandboxId>,
+    /// The orchestrator caller the call comes from, if any (ADR 0059 §5.2).
+    pub caller: Option<klav_core::ids::AgentId>,
 }
 
 /// What the server answered.
@@ -270,7 +277,7 @@ impl Session {
             include_attachments: false,
             sandbox: call.sandbox,
             local_client: None,
-            caller: None,
+            caller: call.caller,
             items: Vec::new(),
         };
         let bytes =
@@ -371,7 +378,7 @@ impl Session {
             include_attachments: false,
             sandbox: call.sandbox,
             local_client: call.local_client.map(str::to_owned),
-            caller: None,
+            caller: call.caller,
             items: Vec::new(),
         };
         let bytes =
@@ -391,6 +398,15 @@ impl Session {
                     expires_at: p.expires_at,
                 })
             }
+            // The grant changed while this access was in flight (ADR 0059
+            // §5.2): the caller retries against the new grant, which the
+            // proxy loads first.
+            StatusCode::CONFLICT => Err(ClientError::Api {
+                status: 409,
+                code: None,
+                message: "the grant changed while this access was in flight: retry".into(),
+                current_version: None,
+            }),
             // A sandbox's call the server bars keeps its code: the proxy
             // ends nothing on it, and tells the sandbox it is over. A call
             // through a revoked private bridge keeps its code too: the
@@ -924,13 +940,11 @@ fn mcp_fits(
     }
     match &request.caller {
         Some(caller) => {
-            // Layer 1 does not carry an orchestrator caller in ProxyCall:
-            // such an approval can never fit, rather than being widened.
-            caller.caller.is_none()
+            caller.caller == call.caller
                 && caller.sandbox_id == call.sandbox
                 && caller.local_client.as_deref() == call.local_client
         }
-        None => call.local_client.is_none(),
+        None => call.local_client.is_none() && call.caller.is_none(),
     }
 }
 
@@ -981,6 +995,7 @@ mod tests {
             tags: &[],
             reason: "credential proxy call",
             sandbox,
+            caller: None,
             mcp_tool: tool,
             mcp_args: args,
             local_client: local,
@@ -1048,15 +1063,34 @@ mod tests {
         assert!(!mcp_fits(&call(None, None, None, None), &unnamed, true));
         let plain = approval(None, None, None);
         assert!(mcp_fits(&call(None, None, None, None), &plain, false));
-        // An approval naming an orchestrator caller never fits until calls
-        // carry one (Layer 2+): fail closed.
-        let mut orchestrated = approval(Some("delete_x"), Some("A"), local("claude-code"));
-        orchestrated.caller.as_mut().unwrap().caller = Some(AgentId::generate());
+        // An approval naming an orchestrator caller fits only that
+        // caller's call (ADR 0059 §5.2): exactly one of the approval's
+        // caller fields is ever set, so a caller's approval names no
+        // sandbox and no local client.
+        let caller_id = AgentId::generate();
+        let orchestrated = approval(
+            Some("delete_x"),
+            Some("A"),
+            Some(ApprovalCaller {
+                sandbox_id: None,
+                local_client: None,
+                caller: Some(caller_id),
+            }),
+        );
         assert!(!mcp_fits(
             &mine(Some("delete_x"), Some("A")),
             &orchestrated,
             false
         ));
+        let mut as_caller = call(Some("delete_x"), Some("A"), None, None);
+        as_caller.caller = Some(caller_id);
+        assert!(mcp_fits(&as_caller, &orchestrated, false));
+        let mut other_caller = call(Some("delete_x"), Some("A"), None, None);
+        other_caller.caller = Some(AgentId::generate());
+        assert!(!mcp_fits(&other_caller, &orchestrated, false));
+        // A caller's call never rides on an approval that names no caller.
+        assert!(!mcp_fits(&as_caller, &unnamed, false));
+        assert!(!mcp_fits(&as_caller, &plain, true));
         assert!(!mcp_fits(
             &call(Some("delete_x"), Some("A"), None, None),
             &plain,

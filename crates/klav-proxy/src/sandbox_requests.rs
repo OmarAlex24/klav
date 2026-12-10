@@ -284,7 +284,7 @@ pub(crate) fn save(path: &Path, ledger: &Ledger) -> Result<(), String> {
 pub(crate) fn attachable(profiles: &crate::profiles::Profiles, name: &str) -> bool {
     profiles
         .get(name)
-        .is_some_and(|p| p.mcp.is_none() && p.tunnel.is_none())
+        .is_some_and(|p| p.mcp.is_none() && p.tunnel.is_none() && !p.caller_only)
         && profiles.pg(name).is_none()
 }
 

@@ -2753,6 +2753,20 @@ pub struct AgentMe {
     /// never send it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paused_bridges: Vec<AgentId>,
+    /// Orchestrator callers named in this proxy's grant that are revoked
+    /// or no longer exist (ADR 0059 §5.2), so the proxy cuts them within
+    /// `GRANT_REFRESH` (30 s) without waiting for a proxied call. Sent only
+    /// while the account's `proxy_callers` switch is on. Older servers
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone_callers: Vec<AgentId>,
+    /// Orchestrator callers named in this proxy's grant that are currently
+    /// paused (individually or because the account's agents are paused), so
+    /// the proxy cuts active streams within `GRANT_REFRESH` (30 s). Sent
+    /// only while the account's `proxy_callers` switch is on. Older servers
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused_callers: Vec<AgentId>,
     /// `true` while the account's `mcp_gateway` switch is on (ADR 0049 §9):
     /// the runtime may send MCP claims and `local_client`. Absent while it
     /// is off, so the answer stays what it was. Older servers never send
@@ -4174,6 +4188,8 @@ mod tests {
             gone_issuers: Vec::new(),
             gone_bridges: Vec::new(),
             paused_bridges: Vec::new(),
+            gone_callers: Vec::new(),
+            paused_callers: Vec::new(),
             mcp_gateway: None,
             proxy_tunnels: None,
             pg_guard: None,
@@ -4187,6 +4203,7 @@ mod tests {
         assert!(!json.contains("formats"));
         assert!(!json.contains("private_bridges"));
         assert!(!json.contains("gone_bridges") && !json.contains("paused_bridges"));
+        assert!(!json.contains("gone_callers") && !json.contains("paused_callers"));
         let on = AgentMe {
             sandbox_secret_requests: Some(true),
             ..me

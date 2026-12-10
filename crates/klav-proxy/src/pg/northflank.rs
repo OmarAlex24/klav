@@ -443,7 +443,7 @@ impl StateTunnels {
         let permit = self.state.take_slots(sandbox).await.map_err(access_error)?;
         let cut = self.state.register_cut(sandbox);
         self.state
-            .check_rates(&profile, sandbox)
+            .check_rates(&profile, &self.caller)
             .map_err(access_error)?;
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
@@ -528,7 +528,7 @@ impl StateTunnels {
         let permit = self.state.take_slots(sandbox).await.map_err(access_error)?;
         let cut = self.state.register_cut(sandbox);
         self.state
-            .check_rates(&profile, sandbox)
+            .check_rates(&profile, &self.caller)
             .map_err(access_error)?;
         let opened = crate::tunnel::open_upstream(
             &self.state,

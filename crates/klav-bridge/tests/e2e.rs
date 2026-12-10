@@ -684,6 +684,7 @@ async fn world(sse_pause: Duration) -> World {
                     targets: vec!["lan-pinned".into(), "qwen4".into()],
                     max_streams: None,
                 }],
+                callers: Vec::new(),
             },
             &pairing,
         )

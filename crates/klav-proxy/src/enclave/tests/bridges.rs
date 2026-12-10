@@ -173,6 +173,7 @@ async fn bridges_attach_through_the_parent_count_egress_and_hold_the_accounts_qu
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: grants,
+                callers: Vec::new(),
             },
             &pairing,
         )
@@ -464,6 +465,7 @@ async fn the_real_klav_bridge_serves_through_the_parent_and_leaks_nothing_to_it(
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: vec![bridge_grant(&bridge, &["lan-pinned", "qwen4"], None)],
+                callers: Vec::new(),
             },
             &pairing,
         )

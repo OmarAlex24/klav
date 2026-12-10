@@ -170,6 +170,11 @@ pub(crate) fn build(
             .filter(|r| r.in_force(now_secs))
             .cloned()
             .collect();
+        // A `caller_only` profile is never a sandbox's (T360), as one the
+        // grant no longer has: left out.
+        if profiles.get(name).is_some_and(|p| p.caller_only) {
+            continue;
+        }
         if let Some(p) = profiles.get(name) {
             out.push(ViewProfile {
                 name: name.clone(),

@@ -1800,11 +1800,18 @@ pub(crate) async fn isolate(
     let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<Peer>>().cloned() else {
         return next.run(req).await;
     };
-    let attach = matches!(req.uri().path(), ROUTE | BOOT_ROUTE);
+    let path = req.uri().path();
+    let attach = matches!(path, ROUTE | BOOT_ROUTE);
+    let caller = crate::callers::is_caller_route(path);
     let key_state = crate::claims::key_state(&state, &peer.key).await;
+    // Each key's kind reaches only its own routes (ADR 0058 §2.3, ADR 0059
+    // §5.2): a bridge's key only its attach and boot probe, a caller's
+    // only its attach and its profiles, and a sandbox's neither of those.
+    // Everything else is refused by default, whoever asks.
     let refused = match key_state {
         crate::claims::KeyState::LiveBridge => !attach,
-        crate::claims::KeyState::LiveSandbox => attach,
+        crate::claims::KeyState::LiveSandbox => attach || caller,
+        crate::claims::KeyState::LiveCaller => !caller,
         _ => false,
     };
     if refused {

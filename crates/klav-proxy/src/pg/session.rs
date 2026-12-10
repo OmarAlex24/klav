@@ -803,6 +803,7 @@ fn cut_message(reason: CutReason) -> &'static str {
         CutReason::SandboxEnded => "Klav: this sandbox's access ended",
         CutReason::Paused => "Klav: the person paused Klav's agents",
         CutReason::BridgeGone => "Klav: the private bridge to this database is gone",
+        CutReason::CallerRevoked => "Klav: this caller's access ended",
     }
 }
 

@@ -380,6 +380,7 @@ async fn world() -> World {
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
             },
             &pairing,
         )

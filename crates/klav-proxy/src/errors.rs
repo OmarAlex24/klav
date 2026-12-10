@@ -109,6 +109,10 @@ pub enum ProxyError {
     /// was in flight. This is internal to one retried authorization; if it
     /// still reaches the caller it is the same failure as a config mismatch.
     OAuthEpochChanged,
+    /// The orchestrator caller this key was bound to is out of the proxy's
+    /// grant or revoked (ADR 0059 §5.2): `403 klav_caller_revoked`, the
+    /// answer `klav caller up` stops retrying on.
+    CallerRevoked,
 }
 
 /// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3),
@@ -300,6 +304,7 @@ impl ProxyError {
             Self::OAuthReauthRequired => "klav_oauth_reauth_required",
             Self::OAuthLeaseBusy => "klav_oauth_lease_busy",
             Self::OAuthEpochChanged => "klav_oauth_config_mismatch",
+            Self::CallerRevoked => "klav_caller_revoked",
         }
     }
 
@@ -329,6 +334,7 @@ impl ProxyError {
                 StatusCode::FORBIDDEN
             }
             Self::OAuthReauthRequired | Self::OAuthLeaseBusy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::CallerRevoked => StatusCode::FORBIDDEN,
         }
     }
 
@@ -488,6 +494,9 @@ impl ProxyError {
             }
             Self::OAuthEpochChanged => {
                 "This OAuth credential was connected again while Klav refreshed it; try the call again."
+            }
+            Self::CallerRevoked => {
+                "This caller is out of the proxy's grant or was revoked: stop retrying, and check its standing with the person."
             }
             Self::SandboxRevoked => {
                 "This sandbox's access to Klav's credential proxy has ended: it was stopped, revoked, or its issuer was removed or paused."

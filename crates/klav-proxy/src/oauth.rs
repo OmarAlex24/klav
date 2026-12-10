@@ -2259,6 +2259,7 @@ mod tests {
                 },
                 signed,
             }),
+            caller_only: false,
         };
         let parse = |json: &str| parse_token_json(json.as_bytes(), &profile);
         assert!(parse(r#"{"access_token":"ok","expires_in":null}"#).is_ok());

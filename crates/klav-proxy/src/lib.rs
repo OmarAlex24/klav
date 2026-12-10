@@ -15,6 +15,7 @@
 
 pub mod app;
 pub mod bridge;
+pub mod callers;
 pub mod channel;
 pub mod claims;
 pub mod cli;
@@ -48,6 +49,8 @@ mod view;
 
 #[cfg(test)]
 mod bridge_e2e_tests;
+#[cfg(test)]
+mod caller_e2e_tests;
 #[cfg(test)]
 mod channel_e2e_tests;
 #[cfg(test)]

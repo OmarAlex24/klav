@@ -61,6 +61,11 @@ pub struct ItemGrantRequest {
     /// carries them over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bridges: Vec<BridgeGrant>,
+    /// The orchestrator callers that may attach to this proxy's channel
+    /// (`v: 8`, ADR 0059 §5.1), each with the profiles it may use. A change
+    /// to the credentials carries them over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<klav_proto::agent::ProxyCaller>,
 }
 
 /// Result of [`Unlocked::grant_items`].
@@ -301,7 +306,7 @@ impl Unlocked {
             local_clients: request.local_clients,
             released: Vec::new(),
             bridges: request.bridges,
-            callers: Vec::new(),
+            callers: request.callers,
             bridge: None,
         };
         // At least 2 (it is a per-item grant), 3 only while it carries

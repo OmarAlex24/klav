@@ -1603,6 +1603,7 @@ async fn grant_hosted_oauth(hosted: &mut Hosted) -> klav_client::ItemLocation {
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
             },
             &proxy.pairing_code,
         )
@@ -5199,4 +5200,175 @@ async fn oauth_watermarks_and_sync_pending_move_and_complete_on_the_joiner() {
         Some(2),
         "the watermark crossed the hand-off and advanced only by the commit"
     );
+}
+
+/// ADR 0059 §5.4 (audit A8): an orchestrator caller's calls through the
+/// enclave's tap are metered exactly as a sandbox's — the account's
+/// per-minute rate, its body cap and its day's egress all apply to
+/// `/_klav/caller/<profile>/*`, while the attach itself is never metered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callers_calls_obey_the_enclaves_quotas() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let limits = QuotaLimits {
+        requests_per_minute: 3,
+        max_body: 64,
+        ..QuotaLimits::default()
+    };
+    let enclave = world.enclave_with(&img, &server.url, limits);
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let addr = channel(&enclave).await;
+    let upstream = Upstream::start().await;
+    let mut h = enroll_issuer(
+        &server,
+        &dir,
+        &api_base,
+        "ana@example.com",
+        "tok_live_caller_quota_0123456789ab",
+        &upstream,
+    )
+    .await;
+
+    // The caller enters the grant before the account's proxy first starts,
+    // so it never waits on a refresh: the `northflank` profile as enrolled,
+    // plus the caller's entry. The issuer's place in the grant stays.
+    h.person
+        .turn_proxy_callers_on()
+        .await
+        .expect("callers switch");
+    let caller =
+        crate::caller_e2e_tests::MockCaller::register(&server, &mut h.person, "orchestrator").await;
+    let loc = h.person.find_item("Northflank").expect("the item");
+    let proxy = h
+        .person
+        .agent(&h.agent_id.to_string())
+        .await
+        .expect("the proxy");
+    let signed = ItemGrantRequest {
+        items: vec![loc],
+        profiles: vec![ProxyProfile {
+            name: "northflank".into(),
+            item_id: Some(loc.item),
+            field: None,
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            upstream: format!("https://upstream.test:{}", upstream.port),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: None,
+            caller_only: false,
+            oauth: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
+        }],
+        policy: Policy {
+            rules: vec![
+                Rule {
+                    scope: Scope {
+                        items: vec![loc.item],
+                        domains: vec![DomainPattern::parse("upstream.test").expect("host")],
+                        methods: vec![
+                            HttpMethod::parse("GET").expect("method"),
+                            HttpMethod::parse("POST").expect("method"),
+                        ],
+                        path_prefixes: vec![PathPrefix::parse("/v1").expect("path")],
+                        ..Scope::default()
+                    },
+                    ..Rule::new(Permission::Proxy, Effect::Allow)
+                },
+                Rule::new(Permission::Reveal, Effect::Deny),
+                Rule::new(Permission::Inject, Effect::Deny),
+                Rule::new(Permission::Fill, Effect::Deny),
+            ],
+            expires_at: None,
+        },
+        issuers: proxy.grant.map(|g| g.issuers).unwrap_or_default(),
+        local_clients: Vec::new(),
+        bridges: Vec::new(),
+        callers: vec![caller.entry(&["northflank"], 1200)],
+    };
+    let report = h
+        .person
+        .grant_items(h.agent_id, signed, &proxy.pairing_code)
+        .await
+        .expect("grant with the caller");
+    assert!(report.complete());
+
+    // The account's proxy starts (with the caller already in its grant).
+    let port = enclave.issuer_port(h.account_id).await.expect("serving");
+    let started = issuer_api::start(&mut h.issuer, port, &start("chat-1"))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    let dial = crate::bridge_e2e_tests::Dial {
+        addr,
+        name: h.channel.clone(),
+        pin: package.proxy_pin,
+        account: h.account_id,
+        proxy: h.agent_id,
+    };
+
+    // The caller attaches — unmetered — and calls: three pass inside the
+    // account's minute, the fourth is the enclave's `429` (the grant's own
+    // rates are far above, so only the enclave's cap can trip).
+    // The account's channel routing is live before the caller first
+    // dials (the start answer came back through the issuer API, not the
+    // channel).
+    let probe = key(package.proxy_pin);
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        if Raw::named(&probe, addr, sni(&h.channel)).await.is_some() {
+            break;
+        }
+        assert!(tries < 50, "the channel never took the caller's handshake");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (_conn, key, status, _) = caller.attach(&dial).await;
+    assert_eq!(status, 200);
+    for i in 0..3 {
+        let (status, _, body) = caller
+            .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+            .await;
+        assert_eq!(status, 200, "call {i}: {body}");
+    }
+    let (status, _, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(status, 429, "{body}");
+    assert!(
+        body.contains("klav_rate_limited"),
+        "the enclave's rate answer: {body}"
+    );
+    assert!(
+        enclave.egress_today(h.account_id) > 0,
+        "the caller's calls count toward the account's egress"
+    );
+    // The egress counted exactly the caller's calls: no sandbox called.
+    assert!(upstream.requests().len() >= 3);
+
+    // The body cap stops a caller's oversized call before the proxy's own
+    // state: nothing reaches the upstream.
+    let before = upstream.requests().len();
+    let big = format!(
+        "POST /_klav/caller/northflank/v1/upload HTTP/1.1\r\nhost: 127.0.0.1:8792\r\ncontent-length: 65\r\n\r\n{}",
+        "x".repeat(65)
+    );
+    let (status, _, _) = caller.call_with(&dial, &key, &big).await;
+    assert_eq!(status, 413, "the body cap");
+    assert_eq!(
+        upstream.requests().len(),
+        before,
+        "the oversized call never reached the upstream"
+    );
+    drop(h.person);
 }

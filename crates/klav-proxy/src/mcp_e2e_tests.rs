@@ -621,6 +621,7 @@ async fn local_clients_through_the_mcp_gateway() {
                 client("cursor", &cursor, &["maple", "linear"]),
             ],
             bridges: Vec::new(),
+            callers: Vec::new(),
         },
         &report.pairing_code,
     )
@@ -1293,6 +1294,7 @@ async fn sandboxes_through_the_mcp_gateway() {
             issuers,
             local_clients: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
         },
         &view.pairing_code,
     )
@@ -1831,6 +1833,7 @@ async fn mcp_tool_calls_can_use_an_oauth_profile() {
                 profiles: vec!["maple".into()],
             }],
             bridges: Vec::new(),
+            callers: Vec::new(),
         },
         &report.pairing_code,
     )

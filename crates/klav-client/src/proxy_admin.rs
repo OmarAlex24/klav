@@ -1067,6 +1067,23 @@ impl Unlocked {
         .await
     }
 
+    /// Turns the account's `proxy_callers` switch on (ADR 0059 §5.1): the
+    /// server then takes `v: 8` grants whose `callers` name orchestrator
+    /// callers and checks their pause and standing on every caller access.
+    /// Nothing turns it off. Only the request: the sheet that first asks
+    /// the person to update every device is the client's. An older server
+    /// answers `404`.
+    pub async fn turn_proxy_callers_on(
+        &mut self,
+    ) -> ClientResult<klav_proto::agent::ProxyCallersSwitch> {
+        self.send_json(
+            reqwest::Method::POST,
+            "/v1/account/proxy-callers",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// Turns the account's `private_bridges` switch on (ADR 0058 §7): the
     /// server then takes grants `v: 7`, calls without an item and the
     /// bridge reports, and `GET /v1/agent/me` advertises it. Nothing turns
@@ -2181,6 +2198,7 @@ impl Unlocked {
             issuers: payload.issuers.clone(),
             local_clients: payload.local_clients.clone(),
             bridges: payload.bridges.clone(),
+            callers: payload.callers.clone(),
         };
         let mut gone = Vec::new();
         for GrantedItem {
@@ -2500,7 +2518,7 @@ pub(crate) fn check_candidate(grant: &ProxyGrant, request: &ItemGrantRequest) ->
         local_clients: request.local_clients.clone(),
         released: Vec::new(),
         bridges: request.bridges.clone(),
-        callers: Vec::new(),
+        callers: request.callers.clone(),
         bridge: None,
     };
     // The `v` the signer writes: 3 while issuers remain (a candidate
@@ -4246,6 +4264,7 @@ mod tests {
                     .collect(),
                 expires_at: None,
             },
+            callers: Vec::new(),
         };
         ensure_value_denies(&mut request.policy);
         strip_item(&mut request, b);
