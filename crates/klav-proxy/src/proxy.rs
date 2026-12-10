@@ -344,6 +344,8 @@ pub struct ProxyState {
     tunnel_port: Mutex<Option<u16>>,
     /// The private bridges attached to its channel (ADR 0058 §2.3).
     bridges: crate::bridge::Bridges,
+    /// OAuth access-token RAM cache, per-item refresh flights and watermarks.
+    pub(crate) oauth_cache: crate::oauth::OAuthCache,
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -445,6 +447,7 @@ impl ProxyState {
             #[cfg(test)]
             tunnel_port: Mutex::new(None),
             bridges: crate::bridge::Bridges::default(),
+            oauth_cache: crate::oauth::OAuthCache::default(),
         }
     }
 
@@ -619,6 +622,11 @@ impl ProxyState {
     /// The session, read.
     pub(crate) async fn session(&self) -> tokio::sync::RwLockReadGuard<'_, Session> {
         self.session.read().await
+    }
+
+    /// The hardened upstream HTTPS client.
+    pub(crate) fn upstream_client(&self) -> &reqwest::Client {
+        &self.client
     }
 
     /// The Postgres sessions' state.
@@ -1499,8 +1507,12 @@ impl ProxyState {
     /// Looks for a newer grant and takes its profiles and keys.
     pub(crate) async fn refresh_grant(&self) -> Result<(), ClientError> {
         let mut session = self.session.write().await;
+        let before = session.grant().payload.version;
         session.refresh().await?;
         *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = profiles::of(&session);
+        if session.grant().payload.version != before {
+            self.oauth_cache.clear();
+        }
         Ok(())
     }
 
@@ -2188,6 +2200,7 @@ pub(crate) struct Sent {
     redactor: Redactor,
     tally: Tally,
     held: Held,
+    strip_oauth_headers: bool,
 }
 
 /// What one access gave besides the credential: the redactor holding its
@@ -2233,6 +2246,19 @@ pub(crate) async fn authorize(
     asked: Asked<'_>,
     cut: &crate::cuts::CutHandle,
 ) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
+    authorize_force(state, profile, caller, asked, cut, false).await
+}
+
+/// [`authorize`], optionally forcing the OAuth single-flight past a fresh
+/// cached token after an upstream `401` (still inside the per-item bounds).
+pub(crate) async fn authorize_force(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    asked: Asked<'_>,
+    cut: &crate::cuts::CutHandle,
+    force_oauth: bool,
+) -> Result<(Option<HeaderValue>, Granted), ProxyError> {
     // A refusal comes back narrowed to the path or the method by
     // [`refused`], which logs the same decision it returns. A
     // credential-less bridge profile (`auth_none`, ADR 0058 §3.3) has no
@@ -2245,7 +2271,7 @@ pub(crate) async fn authorize(
             .await
             .map(|()| None),
     };
-    let item = match asked_item {
+    let accessed = match asked_item {
         Ok(item) => item,
         Err(e) => {
             state
@@ -2254,6 +2280,9 @@ pub(crate) async fn authorize(
             return Err(e);
         }
     };
+    let (item, item_version, oauth_state) = accessed
+        .map(|a| (Some(a.item), a.version, a.oauth_state))
+        .unwrap_or((None, 0, None));
     #[cfg(test)]
     state.after_access().await;
     // The sandbox may have ended while the server answered: it is checked
@@ -2304,6 +2333,27 @@ pub(crate) async fn authorize(
     }
     // From here the value is in memory: the deadlines count from now.
     let started = tokio::time::Instant::now();
+    if profile.oauth.is_some() {
+        let material = crate::oauth::access_token(
+            state,
+            profile,
+            item.id(),
+            &item,
+            item_version,
+            oauth_state.as_ref(),
+            force_oauth,
+        )
+        .await?;
+        let redactor = material.redactor();
+        return Ok((
+            Some(material.header()),
+            Granted {
+                redactor,
+                started,
+                expiry,
+            },
+        ));
+    }
     let (credential, secret) = profile
         .credential(&item)
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Policy))?;
@@ -2341,6 +2391,17 @@ pub(crate) async fn send_upstream(
         body,
         mcp,
     } = out;
+    if let Some(oauth) = &profile.oauth {
+        let endpoint_hit = match &profile.bridge {
+            Some(route) => oauth.matches_bridge(&route.target, path),
+            None => url
+                .host_str()
+                .is_some_and(|host| oauth.matches_https(host, profile.upstream.port, path)),
+        };
+        if endpoint_hit {
+            return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+        }
+    }
     let (credential, granted) = authorize(
         state,
         profile,
@@ -2365,6 +2426,128 @@ pub(crate) async fn send_upstream(
     }
     let upstream_method = Method::from_bytes(method.as_bytes())
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
+    let mut cut = cut;
+    let plain_headers = headers.clone();
+    let replayable = body.is_empty() && matches!(method, "GET" | "HEAD" | "DELETE" | "OPTIONS");
+    let mut res = send_once(
+        state,
+        profile,
+        caller,
+        upstream_method.clone(),
+        path,
+        query,
+        &url,
+        headers,
+        body.clone(),
+        &granted,
+        &mut permit,
+        &mut cut,
+    )
+    .await?;
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED
+        && profile.oauth.is_some()
+        && replayable
+        && let Some(item) = profile.item()
+        && state.oauth_cache.forced_allowed(item)
+    {
+        // One bounded retry of an idempotent, empty-bodied call: force the
+        // single-flight past the cached access token, then send the exact
+        // same upstream request with the new bearer. Non-empty and unsafe
+        // methods are never replayed by the proxy.
+        state.oauth_cache.forced_done(item);
+        drop(res);
+        let (credential, fresh) = authorize_force(
+            state,
+            profile,
+            caller,
+            Asked {
+                method,
+                path,
+                query,
+                mcp,
+                target: Target::Upstream,
+            },
+            &cut,
+            true,
+        )
+        .await?;
+        let mut headers = plain_headers;
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        if let Some(credential) = credential {
+            headers.insert(profile.header.clone(), credential);
+        }
+        res = send_once(
+            state,
+            profile,
+            caller,
+            upstream_method,
+            path,
+            query,
+            &url,
+            headers,
+            body,
+            &fresh,
+            &mut permit,
+            &mut cut,
+        )
+        .await?;
+        return Ok(sent(state, profile, res, fresh, permit, cut));
+    }
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED
+        && profile.oauth.is_some()
+        && let Some(item) = profile.item()
+    {
+        // Non-replayable calls do not force a second token exchange in line;
+        // the bound is still consumed so a caller cannot use echoes of `401`
+        // as an unbounded refresh oracle.
+        if state.oauth_cache.forced_allowed(item) {
+            state.oauth_cache.forced_done(item);
+            // Refresh out of line with respect to the answer the caller
+            // already earned: the `401` itself is returned unchanged, but
+            // the next call does not reuse the token the provider rejected.
+            // The refresh is not retried in a loop and its failure never
+            // replaces the provider's own answer.
+            let _ = authorize_force(
+                state,
+                profile,
+                caller,
+                Asked {
+                    method,
+                    path,
+                    query,
+                    mcp,
+                    target: Target::Upstream,
+                },
+                &cut,
+                true,
+            )
+            .await;
+        }
+    }
+    Ok(sent(state, profile, res, granted, permit, cut))
+}
+
+/// Sends one already-authorized upstream request and returns its response
+/// headers. The caller decides whether an OAuth `401` may be replayed; this
+/// helper itself never retries.
+#[allow(clippy::too_many_arguments)]
+async fn send_once(
+    state: &ProxyState,
+    profile: &Profile,
+    caller: &Caller,
+    upstream_method: Method,
+    path: &str,
+    query: Option<&str>,
+    url: &reqwest::Url,
+    mut headers: HeaderMap,
+    body: Bytes,
+    granted: &Granted,
+    permit: &mut Slots,
+    cut: &mut crate::cuts::CutHandle,
+) -> Result<UpstreamResponse, ProxyError> {
     // The request timeout covers the answer's headers; once the body
     // starts, [`respond`] applies the body's own limits. The timeout is the
     // profile's, bounded by what the caller's forwarder keeps open (ADR
@@ -2384,13 +2567,12 @@ pub(crate) async fn send_upstream(
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
         permit.send_body(body)
     };
-    let mut cut = cut;
     let (started, expiry) = (granted.started, granted.expiry);
-    let res = match &profile.bridge {
+    match &profile.bridge {
         None => {
             let request = state
                 .client
-                .request(upstream_method, url)
+                .request(upstream_method, url.clone())
                 .headers(headers)
                 .body(reqwest::Body::wrap(body))
                 .send();
@@ -2401,9 +2583,9 @@ pub(crate) async fn send_upstream(
                 answer = tokio::time::timeout_at(started + timeout, request) => answer,
             };
             match answer {
-                Ok(Ok(res)) => UpstreamResponse::Public(res),
-                Ok(Err(e)) => return Err(ProxyError::UpstreamBlocked(send_error(&e))),
-                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+                Ok(Ok(res)) => Ok(UpstreamResponse::Public(res)),
+                Ok(Err(e)) => Err(ProxyError::UpstreamBlocked(send_error(&e))),
+                Err(_) => Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
             }
         }
         // Through a private bridge (ADR 0058 §2.4): the same request,
@@ -2433,13 +2615,12 @@ pub(crate) async fn send_upstream(
                 answer = tokio::time::timeout_at(started + timeout, request) => answer,
             };
             match answer {
-                Ok(Ok(res)) => UpstreamResponse::Bridge(res),
-                Ok(Err(e)) => return Err(e),
-                Err(_) => return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
+                Ok(Ok(res)) => Ok(UpstreamResponse::Bridge(res)),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(ProxyError::UpstreamBlocked(Blocked::Unreachable)),
             }
         }
-    };
-    Ok(sent(state, profile, res, granted, permit, cut))
+    }
 }
 
 /// The longest a sandbox's call may wait for its provider before its
@@ -2493,6 +2674,7 @@ pub(crate) fn sent(
         redactor,
         tally,
         held,
+        strip_oauth_headers: profile.oauth.is_some(),
     }
 }
 
@@ -2608,6 +2790,18 @@ impl CountedBody {
             slot: Arc::new(Mutex::new(None)),
             sent: 0,
             len: 0,
+        }
+    }
+
+    /// A small internally generated body (an OAuth token exchange), bounded
+    /// by the OAuth field and parameter limits rather than by the caller-body
+    /// budget. Never used for a caller's body.
+    pub(crate) fn small(body: Bytes) -> Self {
+        let len = body.len();
+        Self {
+            slot: Arc::new(Mutex::new(Some((body, None)))),
+            sent: 0,
+            len,
         }
     }
 }
@@ -2734,6 +2928,14 @@ pub(crate) async fn read_body(
         .unwrap_or(Err(BodyError::Broken))
 }
 
+/// What the server delivered for one item access: the decrypted item, its
+/// version and the OAuth token state it attached for an OAuth profile.
+struct AccessedItem {
+    item: Box<klav_core::model::Item>,
+    version: u64,
+    oauth_state: Option<klav_proto::agent::OAuthStateBlob>,
+}
+
 /// Asks the server for the profile's item for this request and opens it,
 /// reusing an approval this same request already waits on. A key that no
 /// longer opens the item (the person changed it) makes the proxy take its
@@ -2744,7 +2946,7 @@ async fn access(
     item: ItemId,
     asked: &Asked<'_>,
     sandbox: Option<klav_core::ids::SandboxId>,
-) -> Result<Box<klav_core::model::Item>, ProxyError> {
+) -> Result<AccessedItem, ProxyError> {
     let Asked {
         method,
         path,
@@ -2837,6 +3039,7 @@ async fn access(
             Ok(ProxyAccess::Granted {
                 item: opened,
                 version,
+                oauth_state,
                 ..
             }) => {
                 state.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -2846,7 +3049,11 @@ async fn access(
                         tags: opened.tags().to_vec(),
                     },
                 );
-                return Ok(opened);
+                return Ok(AccessedItem {
+                    item: opened,
+                    version,
+                    oauth_state,
+                });
             }
             Ok(ProxyAccess::Pending {
                 approval_id,
@@ -3266,6 +3473,7 @@ pub(crate) fn respond(
         redactor,
         mut tally,
         held,
+        strip_oauth_headers,
     } = sent;
     let status = res.status();
     if status.is_redirection() && status != reqwest::StatusCode::NOT_MODIFIED {
@@ -3292,6 +3500,7 @@ pub(crate) fn respond(
             || (for_sandbox && SANDBOX_DROPPED_RESPONSE_HEADERS.contains(&n))
             // No MCP client starts its own sign-in with the provider.
             || (is_mcp && n == "www-authenticate")
+            || (strip_oauth_headers && (n == "set-cookie" || n == "www-authenticate"))
         {
             continue;
         }
@@ -4936,6 +5145,7 @@ pub(crate) mod tests {
             mcp: None,
             tunnel: None,
             request_timeout: None,
+            oauth: None,
         };
         // A sandbox never reuses another's (or this machine's) approval.
         let one = klav_core::ids::SandboxId::generate();

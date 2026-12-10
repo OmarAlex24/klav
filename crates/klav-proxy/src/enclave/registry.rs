@@ -10,19 +10,23 @@
 //! a store holds the SHA-256 of each sandbox's secret and channel key,
 //! never a secret or a key. None of it is logged, and none has a `Debug`.
 
-use klav_core::ids::{AccountId, AgentId};
+use klav_core::ids::{AccountId, AgentId, ItemId};
 use klav_proto::Blob;
+use klav_proto::agent::OAuthEpoch;
 use serde::{Deserialize, Serialize};
 
 use crate::heartbeat::HeartbeatFile;
 use crate::sandboxes::StoreSnapshot;
 
 /// The format of [`SharedState`] a holder writes.
-pub const STATE_VERSION: u32 = 2;
+pub const STATE_VERSION: u32 = 3;
 /// Layer 3's format: the enrollments only. A joiner still reads it, from a
 /// holder of the previous image during a rolling upgrade; its accounts
 /// start with empty stores.
 pub const STATE_VERSION_ENROLLMENTS_ONLY: u32 = 1;
+/// Version 2: sandbox stores, heartbeats and revocation cursors, without
+/// OAuth refresh state.
+pub const STATE_VERSION_BEFORE_OAUTH: u32 = 2;
 
 /// One account the enclave serves.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +64,13 @@ pub(crate) struct AccountState {
     /// The position in the account's log of the last revocation by the
     /// person its proxy acted on.
     pub(crate) revocation_cursor: u64,
+    /// Newest OAuth token-state sequence seen per item (version 3).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub(crate) oauth_watermarks: std::collections::HashMap<ItemId, (OAuthEpoch, u64)>,
+    /// Sealed OAuth token states whose `/commit` did not finish. They carry
+    /// no plaintext refresh token.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) oauth_sync_pending: Vec<crate::oauth::PendingCommit>,
 }
 
 /// What a hand-off carries besides the seed.
@@ -89,6 +100,7 @@ impl SharedState {
             serde_json::from_slice(bytes).map_err(|_| "the hand-off state is malformed")?;
         match state.v {
             STATE_VERSION => {}
+            STATE_VERSION_BEFORE_OAUTH => {}
             STATE_VERSION_ENROLLMENTS_ONLY if state.accounts.is_empty() => {}
             v => return Err(format!("hand-off state version {v}")),
         }
@@ -99,6 +111,12 @@ impl SharedState {
                 .iter()
                 .any(|e| e.account_id == account.account_id)
                 || !seen.insert(account.account_id)
+                || account
+                    .oauth_watermarks
+                    .keys()
+                    .chain(account.oauth_sync_pending.iter().map(|p| &p.item_id))
+                    .count()
+                    > 1024
             {
                 return Err("the hand-off state is malformed".into());
             }
@@ -129,7 +147,7 @@ mod tests {
     /// and this layer's; it refuses another version, an account's state
     /// for an account not enrolled, and one account twice.
     #[test]
-    fn a_joiner_reads_version_1_and_2_and_nothing_else() {
+    fn a_joiner_reads_versions_1_2_and_3_and_nothing_else() {
         let v1 = format!(r#"{{"v":1,"enrollments":[{}]}}"#, enrollment(1));
         let state = SharedState::decode(v1.as_bytes()).expect("v1");
         assert_eq!(state.enrollments.len(), 1);
@@ -189,6 +207,8 @@ mod tests {
             store: StoreSnapshot::default(),
             heartbeat: None,
             revocation_cursor: 0,
+            oauth_watermarks: Default::default(),
+            oauth_sync_pending: Vec::new(),
         };
         let text = serde_json::to_string(&empty).expect("json");
         assert!(!text.contains("requests"), "{text}");

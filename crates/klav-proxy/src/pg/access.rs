@@ -155,6 +155,7 @@ impl ServerAccess {
                 item: opened,
                 version,
                 approval_id,
+                ..
             }) => {
                 self.state
                     .record_seen(item, version, opened.tags().to_vec());
@@ -162,6 +163,7 @@ impl ServerAccess {
                     item: opened,
                     version,
                     approval_id,
+                    oauth_state: None,
                 })
             }
             Ok(pending) => Ok(pending),

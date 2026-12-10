@@ -644,6 +644,15 @@ pub(crate) async fn open_upstream(
         mut headers,
         protocols,
     } = hs;
+    if let Some(oauth) = &profile.oauth {
+        let endpoint_hit = match &profile.bridge {
+            Some(route) => oauth.matches_bridge(&route.target, path),
+            None => oauth.matches_https(host, state.tunnel_port(), path),
+        };
+        if endpoint_hit {
+            return Err(ProxyError::NotAllowed(NotAllowed::Policy));
+        }
+    }
     let (credential, granted) = crate::proxy::authorize(
         state,
         profile,
@@ -1367,6 +1376,7 @@ mod tests {
                 max: Duration::from_secs(3600),
             }),
             request_timeout: None,
+            oauth: None,
         }
     }
 

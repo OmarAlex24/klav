@@ -95,6 +95,12 @@ pub enum ProxyError {
     /// The private bridge a profile goes through was revoked (the server's
     /// `403 bridge_revoked`, ADR 0058 §2.3).
     BridgeRevoked,
+    /// The decrypted OAuth item does not byte-match the signed OAuth profile
+    /// (ADR 0059 §2): `403 klav_oauth_config_mismatch`.
+    OAuthConfigMismatch,
+    /// The provider rejected the refresh token with `invalid_grant`, or the
+    /// server says the item must be re-authenticated (ADR 0059 §4).
+    OAuthReauthRequired,
 }
 
 /// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3),
@@ -282,6 +288,8 @@ impl ProxyError {
             Self::BridgeOffline => "klav_bridge_offline",
             Self::BridgeBusy => "klav_bridge_busy",
             Self::BridgeRevoked => "klav_bridge_revoked",
+            Self::OAuthConfigMismatch => "klav_oauth_config_mismatch",
+            Self::OAuthReauthRequired => "klav_oauth_reauth_required",
         }
     }
 
@@ -307,7 +315,8 @@ impl ProxyError {
             Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
             Self::TunnelsFull => StatusCode::TOO_MANY_REQUESTS,
             Self::BridgeOffline | Self::BridgeBusy => StatusCode::SERVICE_UNAVAILABLE,
-            Self::BridgeRevoked => StatusCode::FORBIDDEN,
+            Self::BridgeRevoked | Self::OAuthConfigMismatch => StatusCode::FORBIDDEN,
+            Self::OAuthReauthRequired => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -455,6 +464,12 @@ impl ProxyError {
             }
             Self::BridgeRevoked => {
                 "The person revoked the private bridge this credential goes through."
+            }
+            Self::OAuthConfigMismatch => {
+                "This OAuth credential no longer matches the OAuth profile the person signed; connect it again before Klav uses it."
+            }
+            Self::OAuthReauthRequired => {
+                "This OAuth connection needs the person to sign in again before Klav can refresh it."
             }
             Self::SandboxRevoked => {
                 "This sandbox's access to Klav's credential proxy has ended: it was stopped, revoked, or its issuer was removed or paused."

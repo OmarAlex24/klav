@@ -29,6 +29,7 @@ pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod net;
+pub(crate) mod oauth;
 #[cfg(feature = "nitro-parent")]
 pub mod parent;
 pub mod paths;
@@ -62,6 +63,8 @@ mod locked_e2e_tests;
 mod mcp_e2e_tests;
 #[cfg(test)]
 mod mode_b_e2e_tests;
+#[cfg(test)]
+mod oauth_e2e_tests;
 #[cfg(test)]
 mod pg_forward_e2e_tests;
 #[cfg(test)]

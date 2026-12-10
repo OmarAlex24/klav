@@ -367,6 +367,8 @@ impl Enclave {
                     store: serving.state.sandboxes().snapshot().await,
                     heartbeat: Some(serving.state.heartbeats().snapshot().await),
                     revocation_cursor: serving.state.revocation_cursor(),
+                    oauth_watermarks: serving.state.oauth_cache.watermarks_snapshot(),
+                    oauth_sync_pending: serving.state.oauth_cache.pending_snapshot(),
                 }),
                 None => account.carried().map(|mut c| {
                     c.served |= served;
@@ -382,6 +384,8 @@ impl Enclave {
                     store: crate::sandboxes::StoreSnapshot::default(),
                     heartbeat: None,
                     revocation_cursor: 0,
+                    oauth_watermarks: Default::default(),
+                    oauth_sync_pending: Vec::new(),
                 });
             }
         }
@@ -476,6 +480,9 @@ impl Enclave {
         // After a hand-off, the holder's store, channel keys and heartbeat:
         // a claimed sandbox's forwarder goes on with the same channel key.
         let carried = account.carried();
+        let oauth_carried = carried
+            .as_ref()
+            .map(|c| (c.oauth_watermarks.clone(), c.oauth_sync_pending.clone()));
         let clock: Arc<dyn crate::sandboxes::Clock> = Arc::new(crate::sandboxes::SystemClock);
         let (sandboxes, heartbeats, cursor) = match carried {
             Some(c) => (
@@ -523,6 +530,11 @@ impl Enclave {
                     limits.queue_wait,
                 ),
         );
+        if let Some((watermarks, pending)) = oauth_carried {
+            state.oauth_cache.install_watermarks(watermarks);
+            state.oauth_cache.install_pending(pending);
+            tokio::spawn(crate::oauth::retry_pending_commits(Arc::clone(&state)));
+        }
         // Before this account's proxy becomes reachable: its switches and
         // gone issuers, not 30 s later. The account lock is still held, so
         // no connection can reach the state while this read is under way.

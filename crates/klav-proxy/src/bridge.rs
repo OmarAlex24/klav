@@ -1575,6 +1575,85 @@ async fn send(
     Ok(BridgeResponse { res, conn })
 }
 
+/// An OAuth token exchange through the token endpoint's signed private
+/// bridge (ADR 0059 §4). The response is bounded and never redirected; its
+/// JSON is parsed by the OAuth module, including error bodies such as
+/// `invalid_grant`.
+pub(crate) async fn token_call(
+    state: &ProxyState,
+    route: &BridgeRoute,
+    path: &str,
+    form: &str,
+    basic: Option<&str>,
+) -> Result<Vec<u8>, ProxyError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(form.len()));
+    if let Some(basic) = basic {
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {basic}"))
+                .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Unreachable))?,
+        );
+    }
+    let host = route
+        .tls
+        .as_ref()
+        .and_then(RouteTls::sni)
+        .unwrap_or(&route.target);
+    let res = send(
+        state,
+        route,
+        None,
+        Kind::Http,
+        Some(host),
+        true,
+        HttpRequest {
+            method: Method::POST,
+            target: path.to_owned(),
+            headers,
+            body: crate::proxy::CountedBody::small(Bytes::copy_from_slice(form.as_bytes())),
+        },
+    )
+    .await?;
+    if res.status().is_redirection() {
+        return Err(ProxyError::UpstreamBlocked(Blocked::Redirect));
+    }
+    let json = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|t| t.trim() == "application/json")
+        });
+    if !json {
+        return Err(ProxyError::UpstreamBlocked(Blocked::Unreachable));
+    }
+    let mut res = res;
+    let mut out = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|_| ProxyError::UpstreamBlocked(Blocked::Body))?
+    {
+        if out.len().saturating_add(chunk.len()) > 64 * 1024 {
+            return Err(ProxyError::UpstreamBlocked(Blocked::Body));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 /// An HTTP call of `profile` through its bridge: `Host` is the profile's
 /// nominal upstream, which no one resolves.
 pub(crate) async fn http_call(

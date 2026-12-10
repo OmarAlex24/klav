@@ -91,10 +91,57 @@ pub enum RouteTls {
     },
 }
 
+/// Runtime form of a signed OAuth profile (ADR 0059): the signed fields
+/// byte-for-byte plus the token endpoint already in its canonical shape.
+#[derive(Debug, Clone)]
+pub struct OAuthRuntime {
+    /// The signed profile, exactly as the grant carries it.
+    pub signed: klav_proto::agent::OAuthProfile,
+    /// Its token endpoint.
+    pub endpoint: klav_core::model::oauth::OAuthTokenUrl,
+}
+
+impl OAuthRuntime {
+    /// Whether `host:port/path` is this profile's token endpoint, with the
+    /// same trailing-slash normalization as `klav-proto`'s canonical helper.
+    pub(crate) fn matches_https(&self, host: &str, port: u16, path: &str) -> bool {
+        let klav_core::model::oauth::OAuthTokenUrl::Https {
+            host: token_host,
+            port: token_port,
+            path: token_path,
+        } = &self.endpoint
+        else {
+            return false;
+        };
+        token_host == host
+            && *token_port == port
+            && without_trailing_slash(token_path) == without_trailing_slash(path)
+    }
+
+    /// Whether a call through this profile's own private bridge targets the
+    /// OAuth token endpoint (`bridge://` token endpoints only).
+    pub(crate) fn matches_bridge(&self, target: &str, path: &str) -> bool {
+        let klav_core::model::oauth::OAuthTokenUrl::Bridge {
+            target: token_target,
+            path: token_path,
+            ..
+        } = &self.endpoint
+        else {
+            return false;
+        };
+        token_target == target && without_trailing_slash(token_path) == without_trailing_slash(path)
+    }
+}
+
+pub(crate) fn without_trailing_slash(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
 impl RouteTls {
     /// Ready to use, or `None` when the pinned configuration cannot be
     /// built (the profile is then left out, never sent without it).
-    fn of(tls: &BridgeTls) -> Option<Self> {
+    pub(crate) fn of(tls: &BridgeTls) -> Option<Self> {
         Some(match tls {
             BridgeTls::Off => Self::Off,
             BridgeTls::VerifyFull { sni } => Self::VerifyFull { sni: sni.clone() },
@@ -108,6 +155,14 @@ impl RouteTls {
     /// Whether a credential may go through it: anything but `Off`.
     pub fn protects_credentials(&self) -> bool {
         !matches!(self, Self::Off)
+    }
+
+    /// The TLS server name, when this route has one.
+    pub(crate) fn sni(&self) -> Option<&str> {
+        match self {
+            Self::Off => None,
+            Self::VerifyFull { sni } | Self::PinnedSpki { sni, .. } => Some(sni),
+        }
     }
 }
 
@@ -153,6 +208,9 @@ pub struct Profile {
     /// through that private bridge, never to the internet. `upstream` is
     /// then a nominal name: the `Host` written and what rules match.
     pub bridge: Option<BridgeRoute>,
+    /// The signed OAuth profile, when this item's credential is an OAuth
+    /// access token minted by the proxy (ADR 0059).
+    pub oauth: Option<OAuthRuntime>,
 }
 
 /// What lets a [`Profile`] open WebSocket tunnels, ready to use.
@@ -406,12 +464,52 @@ impl Profiles {
         let mut by_name = HashMap::new();
         let mut pg_by_name = HashMap::new();
         for p in &grant.payload.profiles {
-            // OAuth runtime and orchestrator-caller isolation are Layers
-            // 3–4. Until then those signed profiles are ignored whole:
-            // they are never degraded into static-Bearer profiles.
-            if p.oauth.is_some() || p.caller_only {
+            // Orchestrator-caller isolation is Layer 4. Until then those
+            // signed profiles are ignored whole. OAuth profiles are active
+            // here, and are never degraded into static-Bearer profiles.
+            if p.caller_only {
                 continue;
             }
+            let oauth = match &p.oauth {
+                Some(signed) => {
+                    let Some(endpoint) =
+                        klav_core::model::oauth::parse_oauth_token_url(&signed.token_url)
+                    else {
+                        continue;
+                    };
+                    if let klav_core::model::oauth::OAuthTokenUrl::Bridge {
+                        bridge, target, ..
+                    } = &endpoint
+                    {
+                        let Some(token_bridge) = &signed.token_bridge else {
+                            continue;
+                        };
+                        let Some(bridge_grant) = grant
+                            .payload
+                            .bridges
+                            .iter()
+                            .find(|b| b.label == *bridge && b.serves(target))
+                        else {
+                            continue;
+                        };
+                        if RouteTls::of(&token_bridge.tls)
+                            .is_none_or(|tls| !tls.protects_credentials())
+                        {
+                            continue;
+                        }
+                        if token_bridge.target != *target
+                            || token_bridge.bridge_agent_id != bridge_grant.agent_id
+                        {
+                            continue;
+                        }
+                    }
+                    Some(OAuthRuntime {
+                        signed: signed.clone(),
+                        endpoint,
+                    })
+                }
+                None => None,
+            };
             // A profile through a private bridge (ADR 0058 §3) is served
             // only through a bridge of this grant that serves its target:
             // never sent over the internet to the host its upstream names.
@@ -505,6 +603,7 @@ impl Profiles {
                         )
                     }),
                     bridge: route,
+                    oauth,
                 },
             );
         }
@@ -787,12 +886,12 @@ impl Profile {
 
 /// The bytes of a header that carries a value (ADR 0044 §3.3): zeroed when
 /// the last [`HeaderValue`] sharing them drops. No `Debug`, no `Display`.
-struct HeaderBytes(Vec<u8>);
+pub(crate) struct HeaderBytes(Vec<u8>);
 
 impl HeaderBytes {
     /// `prefix` then `value`, in a buffer sized once, so the value is never
     /// copied by a reallocation.
-    fn new(prefix: &[u8], value: &[u8]) -> Self {
+    pub(crate) fn new(prefix: &[u8], value: &[u8]) -> Self {
         let mut bytes = Vec::with_capacity(prefix.len() + value.len());
         bytes.extend_from_slice(prefix);
         bytes.extend_from_slice(value);
@@ -860,7 +959,9 @@ mod header_bytes_seen {
 /// `HeaderValue::from_maybe_shared` keeps that `Bytes` as it is when given
 /// one (`http` 1.5.0, `HeaderValue::from_shared`). A value a header can't
 /// carry drops `owner` here.
-fn shared_header<T>(owner: T) -> Result<HeaderValue, axum::http::header::InvalidHeaderValue>
+pub(crate) fn shared_header<T>(
+    owner: T,
+) -> Result<HeaderValue, axum::http::header::InvalidHeaderValue>
 where
     T: AsRef<[u8]> + Send + 'static,
 {
@@ -898,6 +999,7 @@ mod tests {
             tunnel: None,
             request_timeout: None,
             bridge: None,
+            oauth: None,
         }
     }
 
@@ -1211,7 +1313,7 @@ mod tests {
     /// Bearer header, and Layer-1 proxy runtime ignores OAuth/caller-only
     /// profiles rather than degrading them.
     #[test]
-    fn oauth_material_is_never_a_static_bearer_and_v8_profiles_are_ignored() {
+    fn oauth_material_is_never_a_static_bearer_and_caller_only_profiles_are_ignored() {
         use klav_core::crypto::context::ItemContext;
         use klav_core::crypto::keys::ItemKey;
         use klav_core::ids::{AccountId, AgentId, ProjectId, VaultId};
@@ -1307,7 +1409,7 @@ mod tests {
             items: HashMap::from([(item_id, key)]),
         };
         let profiles = Profiles::from_grant(&grant);
-        assert!(profiles.get("oauth").is_none());
+        assert!(profiles.get("oauth").is_some());
         assert!(profiles.get("caller").is_none());
     }
 
