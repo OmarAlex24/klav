@@ -1263,10 +1263,12 @@ async fn a_new_boot_id_moves_the_bridge_make_before_break() {
             .min_by_key(|t| t.opened)
             .cloned()
             .expect("zone A's first connection");
+        // Pick the earliest still-open zone B connection: a later 500 ms boot
+        // probe can also be in flight (closed.is_none()) after zone A closes.
         let new = log
             .iter()
             .filter(|t| t.backend == zone_b.channel && t.closed.is_none())
-            .max_by_key(|t| t.opened)
+            .min_by_key(|t| t.opened)
             .cloned();
         if let Some(new) = new
             && old.closed.is_some()
