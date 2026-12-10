@@ -472,7 +472,9 @@ pub(crate) async fn world(setup: Setup) -> World {
         let mut item = oauth_e2e_tests::oauth_item("client_secret_basic");
         item.field_mut("token_url")
             .expect("token_url")
-            .set_value(&format!("https://{TUNNEL_HOST}:{token_port}/oauth/token"))
+            .set_value(&format!(
+                "https://{TUNNEL_HOST}:{token_port}/tunnel/oauth/token"
+            ))
             .expect("set token url");
         Some(
             ana.add_item(vault, project, &item)
@@ -503,9 +505,6 @@ pub(crate) async fn world(setup: Setup) -> World {
         oauth_handshake
             .domains
             .push(DomainPattern::parse(IMDS_HOST).expect("host"));
-        oauth_handshake
-            .path_prefixes
-            .push(PathPrefix::parse("/oauth/token").expect("prefix"));
         oauth_handshake.upgrades = vec![Upgrade::Websocket];
         rules.push(proxy_rule(setup.handshake, oauth_handshake));
     }
@@ -595,7 +594,7 @@ pub(crate) async fn world(setup: Setup) -> World {
             caller_only: false,
             oauth: Some(OAuthProfile {
                 grant_type: klav_core::model::oauth::OAuthGrantType::RefreshToken,
-                token_url: format!("https://{TUNNEL_HOST}:{token_port}/oauth/token"),
+                token_url: format!("https://{TUNNEL_HOST}:{token_port}/tunnel/oauth/token"),
                 token_bridge: None,
                 token_auth_method: klav_core::model::oauth::OAuthTokenAuthMethod::ClientSecretBasic,
                 rotating_refresh: true,
@@ -2159,7 +2158,7 @@ async fn websocket_calls_to_the_oauth_token_endpoint_are_refused_before_access()
     let handshakes = w.oauth_tokens.as_ref().expect("oauth tokens").seen().len();
 
     let err = w
-        .tunnel_to(TUNNEL_HOST, "/oauth/token")
+        .tunnel_to(TUNNEL_HOST, "/tunnel/oauth/token")
         .await
         .expect_err("the token endpoint is never a tunnel destination");
     let (status, code, body) = refused(err);

@@ -211,11 +211,49 @@ impl Default for RefreshBounds {
     }
 }
 
+impl RefreshBounds {
+    /// Checks the 10-per-hour forced-refresh cap and the cooldown measured from
+    /// the last successful refresh (of any kind), returning the effective
+    /// backoff on success or `retry_after` seconds on refusal.
+    fn check_forced(&self, now: i64) -> Result<u32, u64> {
+        let mut recent_count = 0usize;
+        let mut oldest_recent = None;
+        for &at in &self.forced_times {
+            if now.saturating_sub(at) < 3_600_000 {
+                recent_count += 1;
+                if oldest_recent.is_none() {
+                    oldest_recent = Some(at);
+                }
+            }
+        }
+        let backoff_ms =
+            if recent_count == 0 && now.saturating_sub(self.last_forced_at) >= 3_600_000 {
+                60_000
+            } else {
+                self.backoff_ms
+            };
+        let cooldown = i64::from(backoff_ms).max(60_000);
+        let since_refresh = now.saturating_sub(self.last_refresh_at);
+        if recent_count >= 10 {
+            let oldest = oldest_recent.unwrap_or(now);
+            let retry = oldest.saturating_add(3_600_000).saturating_sub(now);
+            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(3600).max(1));
+        }
+        if since_refresh < cooldown {
+            let retry = cooldown - since_refresh;
+            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(300).max(1));
+        }
+        Ok(backoff_ms)
+    }
+}
+
 /// The OAuth RAM cache and its per-item watermarks. No secret is `Debug`.
 pub(crate) struct OAuthCache {
     entries: Mutex<HashMap<ItemId, Arc<Entry>>>,
     watermarks: Mutex<HashMap<ItemId, (String, u64)>>,
-    reauth: Mutex<HashSet<(ItemId, String)>>,
+    /// Latched `(item_id, oauth_epoch)` pairs mapped to whether `/reauth-required`
+    /// has already been delivered to `klav-server`.
+    reauth: Mutex<HashMap<(ItemId, String), bool>>,
     forced: Mutex<HashMap<ItemId, RefreshBounds>>,
     retrying: Mutex<HashSet<ItemId>>,
     retry_backoff_ms: Mutex<Vec<u64>>,
@@ -227,7 +265,7 @@ impl Default for OAuthCache {
         Self {
             entries: Mutex::new(HashMap::new()),
             watermarks: Mutex::new(HashMap::new()),
-            reauth: Mutex::new(HashSet::new()),
+            reauth: Mutex::new(HashMap::new()),
             forced: Mutex::new(HashMap::new()),
             retrying: Mutex::new(HashSet::new()),
             retry_backoff_ms: Mutex::new(Vec::new()),
@@ -296,7 +334,7 @@ impl OAuthCache {
         self.reauth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(item, _)| granted.contains(item));
+            .retain(|(item, _), _| granted.contains(item));
         self.forced
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -336,7 +374,7 @@ impl OAuthCache {
             self.reauth
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|(seen, _)| *seen != item);
+                .retain(|(seen, _), _| *seen != item);
             self.forced
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -348,7 +386,7 @@ impl OAuthCache {
         self.reauth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(seen, seen_epoch)| *seen != item || seen_epoch == epoch);
+            .retain(|(seen, seen_epoch), _| *seen != item || seen_epoch == epoch);
         if let Some(entry) = self
             .entries
             .lock()
@@ -514,21 +552,25 @@ impl OAuthCache {
         }
     }
 
-    fn reauth_latched(&self, item: ItemId, epoch: &str) -> bool {
+    fn reauth_state(&self, item: ItemId, epoch: &str) -> Option<bool> {
         self.reauth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(&(item, epoch.to_owned()))
+            .get(&(item, epoch.to_owned()))
+            .copied()
     }
 
-    fn latch_reauth(&self, item: ItemId, epoch: &str) {
-        let inserted = self
-            .reauth
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((item, epoch.to_owned()));
-        if inserted {
-            tracing::warn!(item = %item, "OAuth provider re-authentication is required");
+    fn latch_reauth(&self, item: ItemId, epoch: &str, notified: bool) {
+        let mut all = self.reauth.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (item, epoch.to_owned());
+        match all.get_mut(&key) {
+            Some(was_notified) => {
+                *was_notified |= notified;
+            }
+            None => {
+                all.insert(key, notified);
+                tracing::warn!(item = %item, "OAuth provider re-authentication is required");
+            }
         }
     }
 
@@ -627,23 +669,9 @@ impl OAuthCache {
         bounds
             .forced_times
             .retain(|at| now.saturating_sub(*at) < 3_600_000);
-        if bounds.forced_times.is_empty() && now.saturating_sub(bounds.last_forced_at) >= 3_600_000
-        {
-            bounds.backoff_ms = 60_000;
-        }
-        let cooldown = i64::from(bounds.backoff_ms).max(60_000);
-        let since_refresh = now.saturating_sub(bounds.last_refresh_at);
-        if bounds.forced_times.len() >= 10 {
-            let oldest = bounds.forced_times.first().copied().unwrap_or(now);
-            let retry = oldest.saturating_add(3_600_000).saturating_sub(now);
-            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(3600).max(1));
-        }
-        if since_refresh < cooldown {
-            let retry = cooldown - since_refresh;
-            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(300).max(1));
-        }
+        let backoff_ms = bounds.check_forced(now)?;
         bounds.last_forced_at = now;
-        bounds.backoff_ms = match bounds.backoff_ms {
+        bounds.backoff_ms = match backoff_ms {
             60_000 => 120_000,
             _ => 300_000,
         };
@@ -685,26 +713,7 @@ impl OAuthCache {
         let Some(bounds) = all.get(&item) else {
             return Ok(());
         };
-        let mut forced_times = bounds.forced_times.clone();
-        forced_times.retain(|at| now.saturating_sub(*at) < 3_600_000);
-        let backoff_ms =
-            if forced_times.is_empty() && now.saturating_sub(bounds.last_forced_at) >= 3_600_000 {
-                60_000
-            } else {
-                bounds.backoff_ms
-            };
-        let cooldown = i64::from(backoff_ms).max(60_000);
-        let since_refresh = now.saturating_sub(bounds.last_refresh_at);
-        if forced_times.len() >= 10 {
-            let oldest = forced_times.first().copied().unwrap_or(now);
-            let retry = oldest.saturating_add(3_600_000).saturating_sub(now);
-            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(3600).max(1));
-        }
-        if since_refresh < cooldown {
-            let retry = cooldown - since_refresh;
-            return Err(u64::try_from((retry + 999) / 1000).unwrap_or(300).max(1));
-        }
-        Ok(())
+        bounds.check_forced(now).map(|_| ())
     }
 
     /// Whether an unexpired cached token is newer than the generation a
@@ -1244,16 +1253,19 @@ async fn release_lease(state: &ProxyState, item: ItemId, lease: OAuthLeaseId, ep
     let _ = tokio::time::timeout(state.oauth_server_write_wait(), call).await;
 }
 
-async fn notify_reauth(state: &ProxyState, item: ItemId, epoch: &str) {
+async fn notify_reauth(state: &ProxyState, item: ItemId, epoch: &str) -> bool {
     let Some(epoch) = OAuthEpoch::parse(epoch) else {
-        return;
+        return false;
     };
     let req = OAuthReauthRequiredRequest { oauth_epoch: epoch };
     let call = async {
         let session = state.session().await;
         session.oauth_reauth_required(item, &req).await
     };
-    let _ = tokio::time::timeout(state.oauth_server_write_wait(), call).await;
+    matches!(
+        tokio::time::timeout(state.oauth_server_write_wait(), call).await,
+        Ok(Ok(()))
+    )
 }
 
 fn same_pending_state(state: &OAuthStateBlob, commit: &PendingCommit) -> bool {
@@ -1286,9 +1298,12 @@ async fn probe_pending(state: &ProxyState, commit: &PendingCommit) -> PendingPro
         ttl_secs: 1,
         current_access_expires_at: None,
     };
-    let answer = {
+    let call = async {
         let session = state.session().await;
         session.oauth_lease(commit.item_id, &req).await
+    };
+    let Ok(answer) = tokio::time::timeout(state.oauth_server_write_wait(), call).await else {
+        return PendingProbe::Unknown;
     };
     match answer {
         Ok(OAuthLeaseAnswer::Conflict(answer)) | Ok(OAuthLeaseAnswer::Locked(answer)) => {
@@ -1709,6 +1724,7 @@ async fn take_refresh_lease(
     item_id: ItemId,
     epoch_text: &str,
     mut refresh_token: Option<Zeroizing<String>>,
+    fail_fast_on_lock: bool,
 ) -> Result<(HeldLease, Option<Zeroizing<String>>), ProxyError> {
     let mut newest_seq = state.oauth_cache.watermark(item_id, epoch_text);
     let mut current_blob = None;
@@ -1778,6 +1794,9 @@ async fn take_refresh_lease(
                     epoch_text,
                     answer.current.as_ref(),
                 )?;
+                if fail_fast_on_lock {
+                    return Err(ProxyError::OAuthLeaseBusy);
+                }
                 let wait = answer.retry_after_secs.unwrap_or(1).min(10);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 continue;
@@ -1790,8 +1809,10 @@ async fn take_refresh_lease(
                 return Err(ProxyError::OAuthEpochChanged);
             }
             Ok(OAuthLeaseAnswer::ReauthRequired) => {
-                notify_reauth(state, item_id, epoch_text).await;
-                state.oauth_cache.latch_reauth(item_id, epoch_text);
+                let notified = notify_reauth(state, item_id, epoch_text).await;
+                state
+                    .oauth_cache
+                    .latch_reauth(item_id, epoch_text, notified);
                 return Err(ProxyError::OAuthReauthRequired);
             }
             Err(_) => return Err(server_failure()),
@@ -1822,6 +1843,7 @@ async fn refresh_access_token(
     mut item_version: u64,
     mut server_state: Option<OAuthStateBlob>,
     force: bool,
+    fail_fast_on_lock: bool,
 ) -> Result<OAuthMaterial, ProxyError> {
     let oauth = profile.oauth.as_ref().ok_or_else(denied)?;
     let mut fields = ItemOAuth::of(&item).map_err(|_| ProxyError::OAuthConfigMismatch)?;
@@ -1883,8 +1905,11 @@ async fn refresh_access_token(
 
     let epoch = fields.oauth_epoch.as_ref().map(|v| v.to_string());
     if let Some(epoch) = &epoch
-        && state.oauth_cache.reauth_latched(item_id, epoch)
+        && let Some(notified) = state.oauth_cache.reauth_state(item_id, epoch)
     {
+        if !notified && notify_reauth(state, item_id, epoch).await {
+            state.oauth_cache.latch_reauth(item_id, epoch, true);
+        }
         return Err(ProxyError::OAuthReauthRequired);
     }
     if let Some(epoch) = &epoch {
@@ -1912,8 +1937,15 @@ async fn refresh_access_token(
             };
             refresh_token = Some(rt);
         }
-        let (held, rt) =
-            take_refresh_lease(state, entry, item_id, &epoch_text, refresh_token).await?;
+        let (held, rt) = take_refresh_lease(
+            state,
+            entry,
+            item_id,
+            &epoch_text,
+            refresh_token,
+            fail_fast_on_lock,
+        )
+        .await?;
         refresh_token = rt;
         lease = Some(held);
     }
@@ -1946,8 +1978,10 @@ async fn refresh_access_token(
                     .map(|held| held.epoch_text.clone())
                     .or_else(|| fields.oauth_epoch.as_ref().map(|epoch| epoch.to_string()))
             {
-                notify_reauth(state, item_id, &epoch_text).await;
-                state.oauth_cache.latch_reauth(item_id, &epoch_text);
+                let notified = notify_reauth(state, item_id, &epoch_text).await;
+                state
+                    .oauth_cache
+                    .latch_reauth(item_id, &epoch_text, notified);
             }
             return Err(failure.error());
         }
@@ -1977,12 +2011,20 @@ async fn access_token_inner(
     }
     let epoch = fields.oauth_epoch.as_ref().map(|v| v.to_string());
     if let Some(epoch) = &epoch
-        && state.oauth_cache.reauth_latched(item_id, epoch)
+        && state.oauth_cache.reauth_state(item_id, epoch) == Some(true)
     {
         return Err(ProxyError::OAuthReauthRequired);
     }
     let entry = state.oauth_cache.entry(item_id);
     let _flight = entry.flight.lock().await;
+    if let Some(epoch) = &epoch
+        && let Some(notified) = state.oauth_cache.reauth_state(item_id, epoch)
+    {
+        if !notified && notify_reauth(&state, item_id, epoch).await {
+            state.oauth_cache.latch_reauth(item_id, epoch, true);
+        }
+        return Err(ProxyError::OAuthReauthRequired);
+    }
     drain_pending_commits(&state, &entry, item_id, server_state.as_ref()).await;
     let now = now_ms();
     {
@@ -2014,7 +2056,7 @@ async fn access_token_inner(
 
     // A changed epoch or item version zeroes the previous RAM secrets simply
     // by replacing the cache entry; `SecretBox` zeroes on drop.
-    {
+    let fail_fast_on_lock = {
         let mut cached = entry.cached.lock().unwrap_or_else(|e| e.into_inner());
         if cached
             .as_ref()
@@ -2022,7 +2064,11 @@ async fn access_token_inner(
         {
             *cached = None;
         }
-    }
+        !force
+            && cached.as_ref().is_some_and(|c| {
+                c.oauth_epoch == epoch && c.item_version == item_version && c.unexpired(now)
+            })
+    };
 
     let outcome = refresh_access_token(
         &state,
@@ -2033,6 +2079,7 @@ async fn access_token_inner(
         item_version,
         server_state,
         force,
+        fail_fast_on_lock,
     )
     .await;
     match outcome {

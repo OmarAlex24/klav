@@ -146,7 +146,7 @@ impl Provider {
     pub(crate) fn token_requests(&self) -> Vec<Seen> {
         self.seen()
             .into_iter()
-            .filter(|r| r.target == "/oauth/token")
+            .filter(|r| is_token_target(&r.target))
             .collect()
     }
 
@@ -180,6 +180,10 @@ impl Provider {
         let _ = self.stop.send(true);
         self.stopped.notified().await;
     }
+}
+
+fn is_token_target(target: &str) -> bool {
+    matches!(target, "/oauth/token" | "/tunnel/oauth/token")
 }
 
 async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -228,19 +232,19 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     });
 
     let token_behavior = behavior.lock().expect("lock").clone();
-    if target == "/oauth/token" && token_behavior.token_mode == TokenMode::CloseAfterRead {
+    if is_token_target(&target) && token_behavior.token_mode == TokenMode::CloseAfterRead {
         // The request line, headers and body were read (and logged) in full;
         // closing now is an in-flight cut after the token endpoint consumed
         // the rotating refresh token, never a pre-send connect failure.
         let _ = io.shutdown().await;
         return Ok(());
     }
-    let (status, response) = if target == "/oauth/token" {
+    let (status, response) = if is_token_target(&target) {
         let count = log
             .lock()
             .expect("lock")
             .iter()
-            .filter(|r| r.target == "/oauth/token")
+            .filter(|r| is_token_target(&r.target))
             .count();
         match token_behavior.token_mode {
             TokenMode::Redirect => (302, String::new()),
@@ -294,13 +298,13 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .unwrap_or("missing");
         (200, format!("{{\"token\":\"{token}\",\"ok\":true}}"))
     };
-    if target == "/oauth/token"
+    if is_token_target(&target)
         && let Some(gate) = &token_behavior.token_gate
     {
         let mut open = gate.subscribe();
         let _ = open.wait_for(|open| *open).await;
     }
-    if target == "/oauth/token" && token_behavior.token_delay_ms != 0 {
+    if is_token_target(&target) && token_behavior.token_delay_ms != 0 {
         tokio::time::sleep(Duration::from_millis(token_behavior.token_delay_ms)).await;
     }
     if target == "/v1/fail-first-token" {
@@ -326,7 +330,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    if target == "/oauth/token" && token_behavior.token_mode == TokenMode::Stall {
+    if is_token_target(&target) && token_behavior.token_mode == TokenMode::Stall {
         // A token endpoint that never answers. The exchange deadline, not
         // this fixture, ends the test.
         tokio::time::sleep(Duration::from_secs(3600)).await;
@@ -346,7 +350,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     if status == 302 {
         extra.push_str("location: https://upstream.test/steal\r\n");
     }
-    if target == "/oauth/token" && token_behavior.token_mode == TokenMode::CloseMidBody {
+    if is_token_target(&target) && token_behavior.token_mode == TokenMode::CloseMidBody {
         io.write_all(
             format!(
                 "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n",
@@ -361,7 +365,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         let _ = io.shutdown().await;
         return Ok(());
     }
-    if target == "/oauth/token" && token_behavior.token_mode == TokenMode::Oversized {
+    if is_token_target(&target) && token_behavior.token_mode == TokenMode::Oversized {
         io.write_all(
             format!(
                 "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n",
@@ -2267,5 +2271,142 @@ async fn a_server_oauth_reauth_conflict_is_notified_and_latched() {
         world.provider.token_requests().len(),
         1,
         "the server-side reauth refusal happened before any second token exchange"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proactive_refresh_with_valid_cached_token_fails_fast_on_locked_lease() {
+    let world = world(true, "client_secret_basic").await;
+    world.provider.set_token_ttl(3_600);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 2_881_000)
+    );
+    // An in-flight cut leaves the lease `leased`, while the 3,600 s cached
+    // token still has ~719 s of valid life in RAM.
+    world.provider.set_token_mode(TokenMode::CloseAfterRead);
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        oauth_row(&world).map(|(_, state)| state),
+        Some("leased".to_owned())
+    );
+    // Expire the short proactive-failure backoff so the next call re-enters
+    // the lease machine against the locked row: it must fail fast on the
+    // first 423 and serve the still-valid cached token instead of stalling
+    // for 8–40 s.
+    world
+        .state
+        .oauth_cache
+        .age_proactive_failure_for_test(world.item.item, 16_000);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "proactive refresh against a leased row stalled for {:?}",
+        started.elapsed()
+    );
+
+    // Same when the row has transitioned to `indeterminate`: still fast.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("time")
+        .as_millis() as i64;
+    sql_write(
+        &world.server,
+        format!(
+            "UPDATE item_oauth_state SET lease_state = 'indeterminate', indeterminate_since = {}, last_access_expires_at = {} WHERE item_id = '{}'",
+            now - 1_000,
+            now + 600_000,
+            world.item.item
+        ),
+    );
+    world
+        .state
+        .oauth_cache
+        .age_proactive_failure_for_test(world.item.item, 16_000);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "proactive refresh against an indeterminate row stalled for {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reauth_notice_lost_to_a_server_blip_is_retried_on_the_next_call() {
+    let world = world(false, "client_secret_basic").await;
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        world
+            .state
+            .oauth_cache
+            .age_cached_for_test(world.item.item, 301_000)
+    );
+    world.provider.invalidate_from(2);
+    let gate = world.provider.gate_token_answers();
+    let running = world.proxy.clone();
+    let req = tokio::spawn(async move { running.get("/oauth/v1/data").await });
+    wait_for(
+        || world.provider.token_requests().len() == 2,
+        "the invalid_grant exchange",
+    )
+    .await;
+    // Freeze the server while the proxy receives `invalid_grant` and tries
+    // to call `/reauth-required`.
+    let frozen = world.server.freeze();
+    gate.send(true).expect("open token gate");
+    let (status, code) = error(req.await.expect("req")).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "klav_oauth_reauth_required"
+        )
+    );
+    drop(frozen);
+    assert_eq!(
+        audit_action_count(&world.server, "oauth.reauth_required"),
+        0,
+        "the notice was lost while the server was frozen"
+    );
+
+    // Once the server is reachable again, the next call delivers the
+    // pending reauth notice without contacting the OAuth provider again.
+    let (status, code) = error(world.proxy.get("/oauth/v1/data").await).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "klav_oauth_reauth_required"
+        )
+    );
+    assert_eq!(
+        audit_action_count(&world.server, "oauth.reauth_required"),
+        1,
+        "the proxy retried the lost reauth notice once the server recovered"
+    );
+    assert_eq!(
+        world.provider.token_requests().len(),
+        2,
+        "the local reauth latch still prevented another provider exchange"
     );
 }
