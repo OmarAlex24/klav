@@ -887,8 +887,10 @@ pub(crate) async fn forward(
         caller: who.clone(),
         session: session.clone(),
     };
-    let mut permit = state.take_slots(caller.sandbox()).await?;
-    let cut = state.register_cut(caller.sandbox());
+    let mut permit = state
+        .take_slots(crate::proxy::SlotOwner::of(&caller))
+        .await?;
+    let cut = state.register_cut_for(&caller, None);
     let (idle, total) = state.body_waits();
     let max = if method == Method::POST {
         MAX_REQUEST

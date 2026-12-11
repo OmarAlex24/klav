@@ -46,7 +46,7 @@ const PRETTY_TOOL: &str = "{\n  \"name\": \"get_trace\",\n  \"description\": \"c
 
 /// What the fake MCP server answers `tools/list` with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     /// One JSON answer.
     Json,
     /// An SSE answer with a ping, a sampling request, notifications and an
@@ -55,6 +55,9 @@ enum Mode {
     /// An SSE answer with only its priming event: the list waits for the
     /// resumed `GET` (SEP-1699).
     Poll,
+    /// A GET stream that says it is ready, then waits for the test's
+    /// gate before sending a canary tick.
+    Open,
     /// A list with a name twice.
     Duplicates,
     /// The same names, one definition changed.
@@ -63,7 +66,7 @@ enum Mode {
 
 /// One request as the fake server saw it.
 #[derive(Debug, Clone)]
-struct Hit {
+pub(crate) struct Hit {
     method: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -79,10 +82,11 @@ impl Hit {
 }
 
 /// A fake remote MCP server on `upstream.test`.
-struct FakeMcp {
+pub(crate) struct FakeMcp {
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
     mode: Arc<Mutex<Mode>>,
+    stream_gate: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone)]
@@ -92,10 +96,12 @@ struct Shared {
     /// The list a `Poll` answer holds for the resumed `GET`.
     held: Arc<Mutex<Option<String>>>,
     sessions: Arc<std::sync::atomic::AtomicU32>,
+    /// Opens the canary tick of an `Open` GET stream.
+    stream_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl FakeMcp {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let cert = CertificateDer::from(include_bytes!("../tests/fixtures/leaf.der").to_vec());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             include_bytes!("../tests/fixtures/leaf.key.der").to_vec(),
@@ -118,8 +124,13 @@ impl FakeMcp {
             mode: Arc::new(Mutex::new(Mode::Json)),
             held: Arc::new(Mutex::new(None)),
             sessions: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            stream_gate: Arc::new(tokio::sync::Semaphore::new(0)),
         };
-        let (hits, mode) = (Arc::clone(&shared.hits), Arc::clone(&shared.mode));
+        let (hits, mode, stream_gate) = (
+            Arc::clone(&shared.hits),
+            Arc::clone(&shared.mode),
+            Arc::clone(&shared.stream_gate),
+        );
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
@@ -131,18 +142,29 @@ impl FakeMcp {
                 });
             }
         });
-        Self { port, hits, mode }
+        Self {
+            port,
+            hits,
+            mode,
+            stream_gate,
+        }
     }
 
-    fn hits(&self) -> Vec<Hit> {
+    pub(crate) fn hits(&self) -> Vec<Hit> {
         self.hits.lock().expect("lock").clone()
     }
 
-    fn set(&self, mode: Mode) {
+    pub(crate) fn set(&self, mode: Mode) {
         *self.mode.lock().expect("lock") = mode;
     }
 
-    fn origin(&self) -> String {
+    /// Lets an `Open` GET stream send its canary tick (tests of a cut:
+    /// if the proxy did not cut it, this byte sequence reaches the client).
+    pub(crate) fn release_stream_tick(&self) {
+        self.stream_gate.add_permits(1);
+    }
+
+    pub(crate) fn origin(&self) -> String {
         format!("https://upstream.test:{}", self.port)
     }
 }
@@ -177,6 +199,18 @@ fn list_answer(id: &Value, mode: Mode, pretty: bool) -> String {
         r#"{{"jsonrpc":"2.0","id":{id},"result":{{"tools":{},"nextCursor":"page-2"}}}}"#,
         tools(mode, pretty)
     )
+}
+
+/// Writes one chunk of a chunked body, and flushes it.
+async fn write_chunk<S: tokio::io::AsyncWrite + Unpin>(
+    io: &mut S,
+    data: &[u8],
+) -> std::io::Result<()> {
+    io.write_all(format!("{:x}\r\n", data.len()).as_bytes())
+        .await?;
+    io.write_all(data).await?;
+    io.write_all(b"\r\n").await?;
+    io.flush().await
 }
 
 async fn serve_mcp<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -222,6 +256,42 @@ async fn serve_mcp<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mode = *shared.mode.lock().expect("lock");
     let json = "application/json";
     let sse = "text/event-stream";
+    if method == "GET" && mode == Mode::Open {
+        io.write_all(
+            b"HTTP/1.1 200 OK
+content-type: text/event-stream
+transfer-encoding: chunked
+connection: close
+
+",
+        )
+        .await?;
+        write_chunk(&mut io, b": ready\n\n").await?;
+        shared
+            .stream_gate
+            .acquire()
+            .await
+            .map_err(std::io::Error::other)?
+            .forget();
+        // The canary after the test opens its gate: a server ping, which
+        // the gateway passes. A proxy that failed to cut the stream lets
+        // it reach the client; a cut stream makes this write fail instead.
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if write_chunk(
+                &mut io,
+                br#"data: {"jsonrpc":"2.0","id":"tick-after-gate","method":"ping"}
+
+"#,
+            )
+            .await
+            .is_err()
+            {
+                return Ok(());
+            }
+        }
+        return Ok(());
+    }
     let (status, kind, extra, out): (u16, &str, String, String) = match (
         method.as_str(),
         msg["method"].as_str(),
@@ -336,7 +406,7 @@ fn rule(effect: Effect, item: ItemId, methods: &[&str], tools: &[&str]) -> Rule 
 /// The rules of an MCP profile on `item`: the session, reads allowed,
 /// deletions asked, one tool denied by name; any other tool is unlisted,
 /// so denied.
-fn tool_rules(item: ItemId) -> Vec<Rule> {
+pub(crate) fn tool_rules(item: ItemId) -> Vec<Rule> {
     vec![
         rule(Effect::Allow, item, &["POST", "GET", "DELETE"], &[]),
         rule(Effect::Allow, item, &["POST"], &["query_*", "get_*"]),
@@ -345,7 +415,7 @@ fn tool_rules(item: ItemId) -> Vec<Rule> {
     ]
 }
 
-fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
+pub(crate) fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
     ProxyProfile {
         name: name.into(),
         item_id: Some(item),
@@ -368,7 +438,7 @@ fn mcp_profile(name: &str, item: ItemId, upstream: String) -> ProxyProfile {
     }
 }
 
-async fn add(ana: &mut Unlocked, title: &str, value: &str) -> ItemLocation {
+pub(crate) async fn add(ana: &mut Unlocked, title: &str, value: &str) -> ItemLocation {
     let vault = ana.find_vault("Personal").expect("vault");
     let project = ana.find_project(vault, "General").expect("project");
     let mut item = Item::from_template(ItemKind::Login, title).expect("item");

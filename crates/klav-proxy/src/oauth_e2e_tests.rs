@@ -2057,6 +2057,14 @@ async fn a_forged_high_sequence_is_not_authenticated_and_does_not_poison_the_wat
 #[tokio::test(flavor = "multi_thread")]
 async fn background_commit_retry_continues_past_four_transient_server_failures() {
     let world = world(true, "client_secret_basic").await;
+    // The first exchange commits with the default server-write bound: the
+    // tightened one below is for the frozen retry loop, and applying it to
+    // this write would make a slow machine fail the call it sets up.
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
     world
         .state
         .oauth_cache
@@ -2064,11 +2072,6 @@ async fn background_commit_retry_continues_past_four_transient_server_failures()
     world
         .state
         .set_oauth_server_write_wait(Duration::from_millis(30));
-    assert_eq!(
-        world.proxy.get("/oauth/v1/data").await.status(),
-        StatusCode::OK
-    );
-    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
     assert!(
         world
             .state
@@ -2412,7 +2415,7 @@ async fn a_reauth_notice_lost_to_a_server_blip_is_retried_on_the_next_call() {
     );
 }
 
-/// ADR 0059 §9 T367 / the lease machine of layer 3: a fresh replica with
+/// ADR 0059 §9 T356 / the lease machine of layer 3: a fresh replica with
 /// no cached token, finding the refresh lease held by another replica,
 /// waits it out — never fails fast — and, once the holder commits and
 /// releases, resynchronizes the newer sealed generation through the

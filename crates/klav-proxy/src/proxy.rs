@@ -242,8 +242,8 @@ pub struct ProxyState {
     /// ([`DEFAULT_BODY_BUFFER_BUDGET`], or the account's on Klav Cloud's
     /// proxy): each piece of a body takes its bytes as it arrives.
     body_buffer: Arc<tokio::sync::Semaphore>,
-    /// Each sandbox's own share of `in_flight` ([`SANDBOX_IN_FLIGHT`]).
-    sandbox_in_flight: Mutex<HashMap<klav_core::ids::SandboxId, Arc<tokio::sync::Semaphore>>>,
+    /// Each agent's own share of `in_flight` ([`SANDBOX_IN_FLIGHT`]).
+    in_flight_shares: Mutex<HashMap<SlotOwner, Arc<tokio::sync::Semaphore>>>,
     /// [`REQUEST_BODY_IDLE`], in ms (tests shorten it).
     request_body_idle_ms: std::sync::atomic::AtomicU64,
     /// [`BODY_IDLE`], in ms (tests shorten it).
@@ -358,6 +358,30 @@ pub struct ProxyState {
     self_arc: Mutex<std::sync::Weak<ProxyState>>,
 }
 
+/// Whose own share of the calls in flight a request takes: a sandbox's,
+/// an orchestrator caller's, or none for a program on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SlotOwner {
+    /// A sandbox's own share.
+    Sandbox(klav_core::ids::SandboxId),
+    /// An orchestrator caller's own share (ADR 0059 §5.2): never the
+    /// sandbox-less share every caller would otherwise pile into.
+    Caller(klav_core::ids::AgentId),
+    /// A program on this machine: no own share.
+    Local,
+}
+
+impl SlotOwner {
+    /// The owner of `caller`'s own share.
+    pub(crate) fn of(caller: &Caller) -> Self {
+        match caller {
+            Caller::Sandbox { bound, .. } => Self::Sandbox(bound.sandbox_id),
+            Caller::Orchestrator { caller, .. } => Self::Caller(*caller),
+            Caller::Local => Self::Local,
+        }
+    }
+}
+
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
 /// the enclave's middleware counts:
 /// - **calls to providers at once:** [`ProxyState`]'s `in_flight` is sized
@@ -413,7 +437,7 @@ impl ProxyState {
             no_local_calls: false,
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
             body_buffer: Arc::new(tokio::sync::Semaphore::new(DEFAULT_BODY_BUFFER_BUDGET)),
-            sandbox_in_flight: Mutex::new(HashMap::new()),
+            in_flight_shares: Mutex::new(HashMap::new()),
             #[cfg(test)]
             access_gate: Mutex::new(None),
             #[cfg(test)]
@@ -815,6 +839,7 @@ impl ProxyState {
         // (ADR 0036 §7, note of 2026-11-19): a new one is refused anyway.
         // So does every private bridge (ADR 0058 §2.3).
         if paused {
+            self.oauth_cache.evict_all_plaintext();
             self.cuts.cut_all_paused();
             self.bridges.end_all(self, crate::bridge::Gone::Paused);
         }
@@ -1535,16 +1560,13 @@ impl ProxyState {
     }
 
     /// The slots a request holds until its answer ends: one of all, and
-    /// for a sandbox one of its own. A full share of the sandbox, or a full
+    /// for an agent one of its own. A full share of the agent, or a full
     /// proxy, is `429 klav_rate_limited` at once; on Klav Cloud's proxy a
     /// call waits its turn among the account's for a while first, then
     /// gets `503 klav_proxy_backlog` ([`ProxyState::with_account_budget`]).
-    pub(crate) async fn take_slots(
-        &self,
-        sandbox: Option<klav_core::ids::SandboxId>,
-    ) -> Result<Slots, ProxyError> {
+    pub(crate) async fn take_slots(&self, owner: SlotOwner) -> Result<Slots, ProxyError> {
         let busy = ProxyError::RateLimited { retry_after: 1 };
-        let own = self.take_own_slot(sandbox).ok_or_else(|| busy.clone())?;
+        let own = self.take_own_slot(owner).ok_or_else(|| busy.clone())?;
         let all = match &self.account_budget {
             Some(budget) => tokio::time::timeout(
                 budget.queue_wait,
@@ -1569,27 +1591,24 @@ impl ProxyState {
         })
     }
 
-    /// The sandbox's own slot: `Some(None)` for a call that is not a
-    /// sandbox's, `None` when the sandbox's share is full.
-    fn take_own_slot(
-        &self,
-        sandbox: Option<klav_core::ids::SandboxId>,
-    ) -> Option<Option<tokio::sync::OwnedSemaphorePermit>> {
-        Some(match sandbox {
-            Some(id) => {
+    /// The agent's own slot: `Some(None)` for a call from this machine,
+    /// `None` when the agent's share is full.
+    fn take_own_slot(&self, owner: SlotOwner) -> Option<Option<tokio::sync::OwnedSemaphorePermit>> {
+        Some(match owner {
+            SlotOwner::Sandbox(_) | SlotOwner::Caller(_) => {
                 let mut shares = self
-                    .sandbox_in_flight
+                    .in_flight_shares
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                // Forget the shares nobody holds (ended sandboxes, idle
-                // ones): each held slot keeps a clone of its share.
+                // Forget the shares nobody holds (ended or idle agents):
+                // each held slot keeps a clone of its share.
                 shares.retain(|_, s| Arc::strong_count(s) > 1);
                 let share = shares
-                    .entry(id)
+                    .entry(owner)
                     .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(SANDBOX_IN_FLIGHT)));
                 Some(Arc::clone(share).try_acquire_owned().ok()?)
             }
-            None => None,
+            SlotOwner::Local => None,
         })
     }
 
@@ -1630,6 +1649,14 @@ impl ProxyState {
     pub async fn refresh(&self) -> Result<(), ClientError> {
         let refreshed = self.refresh_grant().await;
         self.note_pause(&refreshed);
+        if matches!(refreshed, Err(ClientError::Paused(_))) {
+            // A paused refresh never returns before the pause's memory
+            // hygiene: every RAM OAuth plaintext goes now (sealed pending
+            // commits stay), and the Caller Guard cuts every attached
+            // caller's streams with the pause reason within this refresh.
+            self.oauth_cache.evict_all_plaintext();
+            crate::callers::enforce(self).await;
+        }
         refreshed?;
         if let Err(e) = self.refresh_gone_issuers().await {
             tracing::warn!(
@@ -1644,11 +1671,14 @@ impl ProxyState {
     pub(crate) async fn refresh_grant(&self) -> Result<(), ClientError> {
         let mut session = self.session.write().await;
         let before = session.grant().payload.version;
+        let before_callers = session.grant().payload.callers.clone();
         session.refresh().await?;
         let parsed = profiles::of(&session);
         let granted_oauth = parsed.oauth_items();
         *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = parsed;
         if session.grant().payload.version != before {
+            self.callers
+                .note_grant_callers(&before_callers, &session.grant().payload.callers);
             self.oauth_cache.clear_for_grant(&granted_oauth);
         } else {
             self.oauth_cache.prune_ungranted(&granted_oauth);
@@ -1673,7 +1703,7 @@ impl ProxyState {
             return NotAllowed::ServerDenied;
         };
         let session = self.session.read().await;
-        let now = u64::try_from(klav_core_now_ms() / 1000).unwrap_or(0);
+        let now = u64::try_from(now_ms() / 1000).unwrap_or(0);
         outside_rules(
             &session.grant().payload.policy,
             item,
@@ -1855,6 +1885,7 @@ pub(crate) async fn serve_call(state: &ProxyState, req: Request, caller: Caller)
     let started = Instant::now();
     let method = req.method().clone();
     let sandbox = caller.sandbox();
+    let orchestrator = caller.orchestrator();
     let result = forward(state, req, caller).await;
     let (status, error) = match &result {
         Ok(res) => (res.status().as_u16(), ""),
@@ -1867,6 +1898,7 @@ pub(crate) async fn serve_call(state: &ProxyState, req: Request, caller: Caller)
         status,
         error,
         sandbox = sandbox.map(|s| s.to_string()),
+        caller = orchestrator.map(|c| c.to_string()),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "proxied call"
     );
@@ -2284,7 +2316,7 @@ pub(crate) async fn forward_to(
     // ([`CountedBody`]). Taken, and the body read, before the
     // rates: a call refused for a slot, or for a body that stalls, never
     // spends a rate (review of #306, N3).
-    let mut permit = state.take_slots(caller.sandbox()).await?;
+    let mut permit = state.take_slots(SlotOwner::of(caller)).await?;
     // Registered before the server is asked for the item: an end of the
     // sandbox or a pause from here on cuts this call, its answer included
     // (ADR 0036 §7, note of 2026-11-19). One that came before is the
@@ -2601,7 +2633,7 @@ async fn authorize_force_once(
     // A temporary item expires on this machine's wall clock, online or
     // not (ADR 0056). Its value may not be put into a header at the
     // boundary, and no answer already in flight may outlive it.
-    let item_deadline = match temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms()) {
+    let item_deadline = match temporary_item_deadline(item.expires_at_ms(), now_ms()) {
         Ok(deadline) => deadline,
         Err(()) => {
             if profile.oauth.is_some() {
@@ -2897,7 +2929,7 @@ fn oauth_forced_refresh_would_begin(state: &ProxyState, profile: &Profile) -> bo
     };
     state
         .oauth_cache
-        .forced_would_begin(item, crate::oauth::now_ms())
+        .forced_would_begin(item, crate::proxy::now_ms())
         .is_ok()
 }
 
@@ -3380,7 +3412,7 @@ async fn access(
                 forget();
                 return Err(ProxyError::ApprovalDenied);
             }
-            ApprovalStatus::Pending if info.expires_at > klav_core_now_ms() => {
+            ApprovalStatus::Pending if info.expires_at > now_ms() => {
                 return Err(ProxyError::ApprovalPending {
                     approval_id: id,
                     expires_at: info.expires_at,
@@ -3591,7 +3623,7 @@ fn remember(
     id: ApprovalId,
     expires_at: i64,
 ) {
-    let now = klav_core_now_ms();
+    let now = now_ms();
     pending.retain(|_, (_, until)| *until > now);
     while pending.len() >= MAX_PENDING {
         let Some(first) = pending
@@ -3606,7 +3638,7 @@ fn remember(
     pending.insert(key, (id, expires_at));
 }
 
-fn klav_core_now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -5678,7 +5710,7 @@ pub(crate) mod tests {
 
     #[test]
     fn remembered_approvals_are_capped_and_expire() {
-        let now = klav_core_now_ms();
+        let now = now_ms();
         let mut pending = HashMap::new();
         remember(&mut pending, "old".into(), ApprovalId::generate(), now - 1);
         remember(
@@ -5965,8 +5997,8 @@ pub(crate) mod tests {
 
     #[test]
     fn temporary_item_deadline_is_inclusive_and_permanent_items_have_none() {
-        let expires = klav_core_now_ms() + 60_000;
-        assert!(temporary_item_deadline(None, klav_core_now_ms()).is_ok_and(|d| d.is_none()));
+        let expires = now_ms() + 60_000;
+        assert!(temporary_item_deadline(None, now_ms()).is_ok_and(|d| d.is_none()));
         assert!(temporary_item_deadline(Some(expires), expires - 1).is_ok_and(|d| d.is_some()));
         assert!(temporary_item_deadline(Some(expires), expires).is_err());
         assert!(temporary_item_deadline(Some(expires), expires + 1).is_err());

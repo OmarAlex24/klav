@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    /// ADR 0059 §5.4 (audit A8): a caller's profile calls are metered
+    /// ADR 0059 §5.2 (audit A8): a caller's profile calls are metered
     /// exactly as a sandbox's — the path is a call, its first segment the
     /// profile — while the attach never is.
     #[test]

@@ -14,6 +14,7 @@
 //! limits and mode (a), on a loopback-only listener.
 
 pub mod app;
+pub(crate) mod attach;
 pub mod bridge;
 pub mod callers;
 pub mod channel;

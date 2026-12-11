@@ -247,6 +247,7 @@ async fn setup(server: &ServerProcess, home: &std::path::Path, email: &str) -> M
         tags: &[],
         reason: "MCP call from claude-code",
         sandbox: None,
+        caller: None,
         mcp_tool: tool,
         mcp_args: tool.map(|_| args.as_str()),
         local_client: Some("claude-code"),

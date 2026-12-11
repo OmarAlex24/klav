@@ -67,10 +67,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls;
 use zeroize::Zeroizing;
 
-use crate::channel::{Admission, ChannelIo, Peer, fixed};
+use crate::attach::{AttachClient, channel_of, from_a_browser, lock, only};
+use crate::channel::{Admission, ChannelIo, Peer};
 use crate::errors::{Blocked, NotAllowed, ProxyError};
 use crate::profiles::{BridgeRoute, Profile, RouteTls};
-use crate::proxy::{CountedBody, ProxyState};
+use crate::proxy::{CountedBody, ProxyState, now_ms};
 use crate::tunnel::Outside;
 
 /// The route a bridge attaches on.
@@ -361,10 +362,6 @@ pub struct Bridges {
     bytes: Mutex<Option<ByteCount>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 impl Bridges {
     /// Caps the distinct bridges attached at once (Klav Cloud's quota).
     pub(crate) fn set_cap(&self, cap: usize) {
@@ -534,20 +531,6 @@ pub(crate) struct Pending {
     pub(crate) live: Arc<Live>,
 }
 
-/// Why an attach is refused, as the bridge reads it.
-fn refused(status: StatusCode, code: &'static str, message: &str) -> Response {
-    fixed(
-        status,
-        code,
-        message,
-        "klav-bridge: retry with backoff, and stop on klav_bridge_revoked.",
-    )
-}
-
-fn not_allowed(message: &str) -> Response {
-    refused(StatusCode::FORBIDDEN, "klav_not_allowed", message)
-}
-
 /// `POST /_klav/bridge/attach?channel=<channel_name>` (ADR 0058 §2.3).
 pub(crate) async fn attach(
     State(state): State<Arc<ProxyState>>,
@@ -571,25 +554,6 @@ pub(crate) async fn attach(
     res
 }
 
-/// Whether `headers` carry a browser's `Origin` or `Sec-Fetch-Site`.
-fn from_a_browser(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site")
-}
-
-/// The one value of a header, if it has exactly one.
-fn only<'a>(headers: &'a HeaderMap, name: &header::HeaderName) -> Option<&'a [u8]> {
-    let mut all = headers.get_all(name).iter();
-    match (all.next(), all.next()) {
-        (Some(v), None) => Some(v.as_bytes()),
-        _ => None,
-    }
-}
-
-/// The `channel` of a query that names exactly that.
-fn channel_of(query: Option<&str>) -> Option<&str> {
-    query?.strip_prefix("channel=").filter(|v| !v.contains('&'))
-}
-
 async fn accept(
     state: &Arc<ProxyState>,
     peer: &Peer,
@@ -598,22 +562,23 @@ async fn accept(
 ) -> Response {
     // A page in a sandbox's browser never attaches anything.
     if from_a_browser(req.headers()) {
-        return not_allowed(
+        return AttachClient::Bridge.not_allowed(
             "Klav's credential proxy refuses a bridge attach that carries a browser's Origin or Sec-Fetch-Site header.",
         );
     }
     // The name the bridge dialed and signed: the channel's SNI, its Host
     // and its query, all the same (and the account's own on Klav Cloud).
     let Some(name) = peer.sni.as_deref() else {
-        return not_allowed("A bridge attaches only on a named channel.");
+        return AttachClient::Bridge.not_allowed("A bridge attaches only on a named channel.");
     };
     #[cfg(feature = "enclave")]
     if state.channel_name().is_some_and(|own| own != name) {
-        return not_allowed("This is not this account's channel.");
+        return AttachClient::Bridge.not_allowed("This is not this account's channel.");
     }
     let host_ok = only(req.headers(), &header::HOST).is_some_and(|h| h == name.as_bytes());
     if !host_ok || channel_of(req.uri().query()) != Some(name) {
-        return not_allowed("The attach's Host and channel must be the channel's name.");
+        return AttachClient::Bridge
+            .not_allowed("The attach's Host and channel must be the channel's name.");
     }
     let upgrade_ok = only(req.headers(), &header::UPGRADE)
         .is_some_and(|u| u.eq_ignore_ascii_case(UPGRADE_PROTOCOL.as_bytes()));
@@ -625,7 +590,7 @@ async fn accept(
         .flat_map(|v| v.split(','))
         .any(|t| t.trim().eq_ignore_ascii_case("upgrade"));
     if req.method() != Method::POST || !upgrade_ok || !connection_ok {
-        return refused(
+        return AttachClient::Bridge.refused(
             StatusCode::BAD_REQUEST,
             "klav_bad_request",
             "A bridge attach is a POST with Connection: upgrade and Upgrade: klav-bridge/1.",
@@ -634,7 +599,7 @@ async fn accept(
     // Mandatory hybrid post-quantum key exchange on the bridge hop (ADR
     // 0058 §2.2, T348): a classical TLS 1.3 connection never attaches.
     if peer.kx != Some(rustls::NamedGroup::X25519MLKEM768) {
-        return refused(
+        return AttachClient::Bridge.refused(
             StatusCode::UPGRADE_REQUIRED,
             "klav_pq_required",
             "A private bridge attaches only over TLS 1.3 with the X25519MLKEM768 key exchange.",
@@ -642,7 +607,8 @@ async fn accept(
     }
     // A sandbox's key is never a bridge's (route isolation).
     if crate::claims::key_state(state, &peer.key).await == crate::claims::KeyState::LiveSandbox {
-        return not_allowed("This channel key belongs to a sandbox: it never attaches a bridge.");
+        return AttachClient::Bridge
+            .not_allowed("This channel key belongs to a sandbox: it never attaches a bridge.");
     }
     let on_upgrade = hyper::upgrade::on(&mut req);
     let slot = req.extensions().get::<BridgeSlot>().cloned();
@@ -652,7 +618,7 @@ async fn accept(
     )
     .await;
     let bad = || {
-        refused(
+        AttachClient::Bridge.refused(
             StatusCode::BAD_REQUEST,
             "klav_bad_request",
             "The attach body is not a bridge attach (strict JSON, at most 8 KiB).",
@@ -669,11 +635,12 @@ async fn accept(
     }
     let bridge = attach.bridge_agent_id;
     let Some(grant) = state.bridge_grant(bridge).await else {
-        return not_allowed("This bridge is not a bridge of this proxy's grant.");
+        return AttachClient::Bridge
+            .not_allowed("This bridge is not a bridge of this proxy's grant.");
     };
-    let now_ms = u64::try_from(klav_core_now_ms()).unwrap_or(0);
+    let now_ms = u64::try_from(now_ms()).unwrap_or(0);
     if !attach.fresh_at(now_ms) {
-        return not_allowed(
+        return AttachClient::Bridge.not_allowed(
             "The attach's time is more than 5 minutes from the proxy's clock: check the bridge's clock.",
         );
     }
@@ -681,13 +648,15 @@ async fn accept(
         PublicIdentity::decode(grant.public_identity.as_bytes()),
         state.ids().await,
     ) else {
-        return not_allowed("This bridge is not a bridge of this proxy's grant.");
+        return AttachClient::Bridge
+            .not_allowed("This bridge is not a bridge of this proxy's grant.");
     };
     if attach
         .verify(&identity, account, proxy, peer.key, name)
         .is_err()
     {
-        return not_allowed("The attach is not signed by this bridge for this channel.");
+        return AttachClient::Bridge
+            .not_allowed("The attach is not signed by this bridge for this channel.");
     }
     // It serves what it attached with that the grant lists: the grant may
     // list fewer targets than the bridge's `targets.json` exposes (a target
@@ -699,11 +668,12 @@ async fn accept(
         .cloned()
         .collect();
     if served.is_empty() {
-        return not_allowed("The bridge names no target this proxy's grant lists for it.");
+        return AttachClient::Bridge
+            .not_allowed("The bridge names no target this proxy's grant lists for it.");
     }
     // Single use, once the signature holds: unsigned noise never fills it.
     if !state.bridges().take_nonce(bridge, attach.nonce.as_bytes()) {
-        return not_allowed(
+        return AttachClient::Bridge.not_allowed(
             "This attach was already used: a bridge signs a new nonce for each connection.",
         );
     }
@@ -754,7 +724,7 @@ async fn accept(
                     "could not report a private bridge's clone to the server"
                 );
             }
-            let mut res = refused(
+            let mut res = AttachClient::Bridge.refused(
                 StatusCode::CONFLICT,
                 "klav_bridge_conflict",
                 "Another instance of this bridge is attached and answering: both were closed, and the person was told.",
@@ -802,9 +772,8 @@ async fn accept(
             .iter()
             .any(|c| c.channel_key_sha256.as_bytes() == peer.key.as_slice())
         {
-            return not_allowed(
-                "This channel key belongs to a sandbox: it never attaches a bridge.",
-            );
+            return AttachClient::Bridge
+                .not_allowed("This channel key belongs to a sandbox: it never attaches a bridge.");
         }
         lock(&state.bridges().live).insert(bridge, Arc::clone(&live));
     }
@@ -826,7 +795,7 @@ async fn accept(
 /// `409`: the same instance is attached with this `conn_seq` or a later
 /// one.
 fn stale() -> Response {
-    refused(
+    AttachClient::Bridge.refused(
         StatusCode::CONFLICT,
         "klav_bridge_conflict",
         "This bridge is already attached with this connection or a later one.",
@@ -835,7 +804,7 @@ fn stale() -> Response {
 
 /// `429`: the account has as many bridges attached as it may.
 fn over_quota() -> Response {
-    let mut res = refused(
+    let mut res = AttachClient::Bridge.refused(
         StatusCode::TOO_MANY_REQUESTS,
         "klav_rate_limited",
         "This account already has as many private bridges attached as it may at once.",
@@ -858,30 +827,32 @@ pub(crate) async fn boot(
     req: Request,
 ) -> Response {
     if from_a_browser(req.headers()) {
-        return not_allowed(
+        return AttachClient::Bridge.not_allowed(
             "Klav's credential proxy refuses a bridge probe that carries a browser's Origin or Sec-Fetch-Site header.",
         );
     }
     let Some(name) = peer.sni.as_deref() else {
-        return not_allowed("A bridge probes only a named channel.");
+        return AttachClient::Bridge.not_allowed("A bridge probes only a named channel.");
     };
     #[cfg(feature = "enclave")]
     if state.channel_name().is_some_and(|own| own != name) {
-        return not_allowed("This is not this account's channel.");
+        return AttachClient::Bridge.not_allowed("This is not this account's channel.");
     }
     let host_ok = only(req.headers(), &header::HOST).is_some_and(|h| h == name.as_bytes());
     if !host_ok || channel_of(req.uri().query()) != Some(name) {
-        return not_allowed("The probe's Host and channel must be the channel's name.");
+        return AttachClient::Bridge
+            .not_allowed("The probe's Host and channel must be the channel's name.");
     }
     if peer.kx != Some(rustls::NamedGroup::X25519MLKEM768) {
-        return refused(
+        return AttachClient::Bridge.refused(
             StatusCode::UPGRADE_REQUIRED,
             "klav_pq_required",
             "A private bridge probes only over TLS 1.3 with the X25519MLKEM768 key exchange.",
         );
     }
     if crate::claims::key_state(&state, &peer.key).await == crate::claims::KeyState::LiveSandbox {
-        return not_allowed("This channel key belongs to a sandbox: it never probes a bridge.");
+        return AttachClient::Bridge
+            .not_allowed("This channel key belongs to a sandbox: it never probes a bridge.");
     }
     let mut res = Response::new(Body::empty());
     res.headers_mut()
@@ -898,13 +869,13 @@ fn server_refusal(e: &ClientError) -> Response {
         ClientError::Api {
             code: Some(klav_proto::ErrorCode::BridgeRevoked),
             ..
-        } => refused(
+        } => AttachClient::Bridge.refused(
             StatusCode::FORBIDDEN,
             "klav_bridge_revoked",
             "The person revoked this private bridge: stop retrying.",
         ),
         ClientError::Paused(_) => {
-            let mut res = refused(
+            let mut res = AttachClient::Bridge.refused(
                 StatusCode::LOCKED,
                 "klav_agents_paused",
                 "The person paused this bridge or Klav's agents.",
@@ -915,19 +886,13 @@ fn server_refusal(e: &ClientError) -> Response {
             );
             res
         }
-        ClientError::Network(_) => refused(
+        ClientError::Network(_) => AttachClient::Bridge.refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "klav_server_unreachable",
             "Klav's credential proxy could not reach the Klav server to log this attach.",
         ),
-        _ => not_allowed("The Klav server refused this bridge's attach."),
+        _ => AttachClient::Bridge.not_allowed("The Klav server refused this bridge's attach."),
     }
-}
-
-fn klav_core_now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Why the Bridge Guard closes `live` now, if it does: this proxy paused,

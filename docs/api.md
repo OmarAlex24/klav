@@ -1319,7 +1319,7 @@ y no se puede repetir más tarde.
 
 | Método y ruta | Respuesta |
 |---|---|
-| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, gone_bridges?, paused_bridges?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, private_bridges?, hosted_proxy?, formats? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15; `private_bridges`, `gone_bridges` y `paused_bridges`: §8.18; `formats`: abajo) |
+| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, gone_bridges?, paused_bridges?, gone_callers?, paused_callers?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, private_bridges?, hosted_proxy?, formats? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15; `private_bridges`, `gone_bridges` y `paused_bridges`: §8.18; `gone_callers` y `paused_callers`: §8.19; `formats`: abajo) |
 | `PUT /v1/agent/identity-v2` | `204` (§8.1) |
 
 `formats` (ADR 0057, capas 07 y 08) es `{ identity_v2,
@@ -2243,7 +2243,7 @@ El [ADR 0058](decisiones/0058-private-bridge-and-long-streaming.md) añade el gr
 
 **La bitácora** (§9, especificación §13.7): `bridge.connected` y `bridge.conflict` llevan `agent_id` (el proxy) y `bridge_id`, y nada de elemento, permiso, razón, host ni resultado. `klav log verify` exige que el puente esté en los `bridges` del último grant del proxy que avaló la firma de la cuenta; en `bridge.connected`, además, la firma del puente con la identidad de ese grant, un `at_ms` a no más de 5 min del evento, al menos un destino del grant y un *nonce* que ningún `attach` anterior de ese puente usó. Un `agent.access` sin elemento solo vale como la llamada de arriba, y su `bridge_id` y `bridge_target` tienen que ser los firmados. `bridge_id` o `bridge_target` en cualquier otra acción es manipulación. Un `klav log verify` anterior falla ante el primero de estos eventos, como advierte la hoja del interruptor.
 
-### 8.19 Perfiles OAuth2 y llamadores de orquestador (ADR 0059, capa 2)
+### 8.19 Perfiles OAuth2 y llamadores de orquestador (ADR 0059, capas 2–4)
 
 El [ADR 0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) añade dos interruptores de cuenta, independientes y de un solo sentido. Mientras están apagados, las respuestas antiguas no cambian byte a byte; los campos nuevos se rechazan antes de evaluar o registrar nada:
 

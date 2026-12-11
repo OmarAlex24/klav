@@ -1505,4 +1505,40 @@ mod tests {
             Ledger::default()
         );
     }
+
+    /// ADR 0059 §5.1 (T360): a `caller_only` profile is never one a
+    /// sandbox may attach, though the grant in force has it and it is a
+    /// base-URL profile — the guard, not its absence from the grant, is
+    /// what refuses it.
+    #[test]
+    fn a_caller_only_profile_is_never_attachable() {
+        let profile = |name: &str, caller_only: bool| crate::profiles::Profile {
+            name: name.into(),
+            resource: crate::profiles::ProfileResource::Item(klav_core::ids::ItemId::generate()),
+            field: None,
+            header: axum::http::header::AUTHORIZATION,
+            prefix: "Bearer ".into(),
+            upstream: crate::profiles::Upstream {
+                host: "api.example.com".into(),
+                port: 443,
+            },
+            rate_per_minute: 60,
+            mcp: None,
+            tunnel: None,
+            request_timeout: None,
+            bridge: None,
+            oauth: None,
+            caller_only,
+        };
+        let profiles = crate::profiles::Profiles::from_list(vec![
+            profile("api", false),
+            profile("callers", true),
+        ]);
+        assert!(attachable(&profiles, "api"), "a base-URL profile attaches");
+        assert!(
+            !attachable(&profiles, "callers"),
+            "a caller_only profile never does, though the grant has it"
+        );
+        assert!(!attachable(&profiles, "unknown"), "an unknown one neither");
+    }
 }

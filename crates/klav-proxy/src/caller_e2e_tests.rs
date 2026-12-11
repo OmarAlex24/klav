@@ -28,7 +28,7 @@ use klav_proto::caller::{ATTACH_VERSION, CallerAttachRequest};
 use klav_sdk::Agent;
 use klav_sdk::sandbox as issuer_api;
 
-use crate::bridge_e2e_tests::{Dial, error_of, local};
+use crate::bridge_e2e_tests::{Dial, channel_key, error_of, local};
 use crate::channel::ChannelLimits;
 use crate::channel_e2e_tests::{Raw, claim_request, serve_layered};
 use crate::e2e_tests::Upstream;
@@ -282,6 +282,7 @@ pub(crate) struct World {
     pub(crate) dial: Dial,
     pub(crate) tls: Upstream,
     pub(crate) oauth: OAuthProvider,
+    pub(crate) mcp: Option<crate::mcp_e2e_tests::FakeMcp>,
 }
 
 /// What a world is built with.
@@ -289,11 +290,21 @@ pub(crate) struct World {
 pub(crate) struct Setup {
     /// The caller's rate per minute (the world's default is 120).
     pub(crate) rate: Option<u32>,
+    /// The channel's limits (tests of admission shorten them).
+    pub(crate) channel_limits: Option<ChannelLimits>,
     /// An issuer, for the cross-role and the `caller_only` tests.
     pub(crate) issuer: bool,
     /// The OAuth profile is `client_credentials` rather than a rotating
     /// `refresh_token`.
     pub(crate) client_credentials: bool,
+    /// Add an MCP profile the caller may use.
+    pub(crate) mcp: bool,
+    /// The channel name the proxy's state believes is its own (Klav
+    /// Cloud's, ADR 0051 §3.4), when it is not the one callers dial: the
+    /// enclave-only attach guard's negative test. Without the `enclave`
+    /// feature the guard does not exist and this is ignored.
+    #[cfg_attr(not(feature = "enclave"), allow(dead_code))]
+    pub(crate) own_channel: Option<String>,
 }
 
 pub(crate) fn proxy_rule(effect: Effect, scope: Scope) -> Rule {
@@ -342,6 +353,9 @@ pub(crate) async fn world(setup: Setup) -> World {
             .expect("oauth switch")
             .oauth_profiles
     );
+    if setup.mcp {
+        ana.turn_mcp_gateway_on().await.expect("mcp switch");
+    }
     let caller = MockCaller::register(&server, &mut ana, "test-caller").await;
     // The items: the shared static one (`account` added it as
     // "Northflank"), a caller-only static one, and the OAuth one.
@@ -350,6 +364,11 @@ pub(crate) async fn world(setup: Setup) -> World {
     let shared_item = ana.find_item("Northflank").expect("item");
     let tls = Upstream::start().await;
     let provider = OAuthProvider::start(true).await;
+    let mcp = if setup.mcp {
+        Some(crate::mcp_e2e_tests::FakeMcp::start().await)
+    } else {
+        None
+    };
     let token_url = format!("https://upstream.test:{}/oauth/token", provider.port());
     let grant_type = if setup.client_credentials {
         klav_core::model::oauth::OAuthGrantType::ClientCredentials
@@ -420,11 +439,25 @@ pub(crate) async fn world(setup: Setup) -> World {
         max_ttl_secs: 3600,
     });
     oauth_profile.field = None;
-    let profiles = vec![
+    let mut profiles = vec![
         static_profile("boat", boat_item.item, true),
         oauth_profile,
         static_profile("shared", shared_item.item, false),
     ];
+    let mut items = vec![boat_item, oauth_loc, shared_item];
+    let mut caller_profiles = vec!["boat", "boat-restricted", "shared"];
+    let mut mcp_rules = Vec::new();
+    if let Some(fake) = &mcp {
+        let mcp_item = crate::mcp_e2e_tests::add(&mut ana, "MCP", "mcp_provider_token").await;
+        items.push(mcp_item);
+        profiles.push(crate::mcp_e2e_tests::mcp_profile(
+            "mcp",
+            mcp_item.item,
+            fake.origin(),
+        ));
+        caller_profiles.push("mcp");
+        mcp_rules.extend(crate::mcp_e2e_tests::tool_rules(mcp_item.item));
+    }
     let rule_for = |items: Vec<klav_core::ids::ItemId>| {
         proxy_rule(
             Effect::Allow,
@@ -433,6 +466,7 @@ pub(crate) async fn world(setup: Setup) -> World {
                 domains: domains(&["upstream.test"]),
                 methods: methods(&["GET", "POST"]),
                 path_prefixes: vec![
+                    PathPrefix::parse("/").expect("prefix"),
                     PathPrefix::parse("/v1").expect("prefix"),
                     PathPrefix::parse("/oauth/token").expect("prefix"),
                 ],
@@ -444,6 +478,9 @@ pub(crate) async fn world(setup: Setup) -> World {
         rule_for(vec![boat_item.item]),
         rule_for(vec![oauth_loc.item]),
         rule_for(vec![shared_item.item]),
+    ];
+    rules.extend(mcp_rules);
+    rules.extend([
         // A `DELETE` of any of them asks the person.
         proxy_rule(
             Effect::Ask,
@@ -455,14 +492,14 @@ pub(crate) async fn world(setup: Setup) -> World {
                 ..Scope::default()
             },
         ),
-    ];
+    ]);
     rules.extend(
         [Permission::Reveal, Permission::Inject, Permission::Fill]
             .into_iter()
             .map(|p| Rule::new(p, Effect::Deny)),
     );
     let signed = ItemGrantRequest {
-        items: vec![boat_item, oauth_loc, shared_item],
+        items,
         profiles,
         policy: Policy {
             rules,
@@ -471,10 +508,7 @@ pub(crate) async fn world(setup: Setup) -> World {
         issuers: Vec::new(),
         local_clients: Vec::new(),
         bridges: Vec::new(),
-        callers: vec![caller.entry(
-            &["boat", "boat-restricted", "shared"],
-            setup.rate.unwrap_or(120),
-        )],
+        callers: vec![caller.entry(&caller_profiles, setup.rate.unwrap_or(120))],
     };
     let report = ana
         .grant_items(proxy_id, signed.clone(), &pairing)
@@ -509,14 +543,21 @@ pub(crate) async fn world(setup: Setup) -> World {
         None
     };
     let clock = Arc::new(Manual(std::sync::atomic::AtomicI64::new(real_now())));
+    #[cfg(feature = "enclave")]
+    let configure = |s: crate::proxy::ProxyState| match &setup.own_channel {
+        Some(name) => s.with_channel_name(name.clone()),
+        None => s,
+    };
+    #[cfg(not(feature = "enclave"))]
+    let configure = |s: crate::proxy::ProxyState| s;
     let (state, port, addr, _) = serve_layered(
         proxy,
         clock,
         dir.path().join("proxy.sandbox-store"),
         crate::channel_e2e_tests::upstream_client(),
-        ChannelLimits::default(),
+        setup.channel_limits.unwrap_or_default(),
         None,
-        |s| s,
+        configure,
         |routes, _| routes,
     )
     .await;
@@ -543,13 +584,15 @@ pub(crate) async fn world(setup: Setup) -> World {
         dial,
         tls,
         oauth: provider,
+        mcp,
     }
 }
 
 impl World {
-    /// The person signs the proxy's grant again, changed by `change`; the
-    /// proxy takes it at once.
-    pub(crate) async fn regrant(&mut self, change: impl FnOnce(&mut ItemGrantRequest)) {
+    /// The person signs the proxy's grant again, changed by `change`.
+    /// Unlike [`Self::regrant`], the proxy is not refreshed: callers that
+    /// need the server's real stale-grant `409` use this.
+    pub(crate) async fn sign_grant(&mut self, change: impl FnOnce(&mut ItemGrantRequest)) {
         let proxy = self
             .ana
             .agent(&self.proxy_id.to_string())
@@ -566,6 +609,12 @@ impl World {
         assert!(report.complete());
         request.issuers.clear();
         self.request = request;
+    }
+
+    /// The person signs the proxy's grant again, changed by `change`; the
+    /// proxy takes it at once.
+    pub(crate) async fn regrant(&mut self, change: impl FnOnce(&mut ItemGrantRequest)) {
+        self.sign_grant(change).await;
         self.state.refresh().await.expect("refresh");
     }
 
@@ -614,6 +663,38 @@ impl World {
     }
 }
 
+/// Sends an attach whose SNI, query, `Host` and extra headers the test
+/// chooses independently. Correct attaches use [`MockCaller::post_attach`];
+/// this exists only for negative cases.
+#[allow(clippy::too_many_arguments)]
+async fn post_attach_parts(
+    dial: &Dial,
+    config: &Arc<rustls::ClientConfig>,
+    sni: &str,
+    host: &str,
+    query: &str,
+    body: &[u8],
+    extra_headers: &str,
+) -> Raw {
+    let server_name = rustls::pki_types::ServerName::try_from(sni.to_owned()).expect("name");
+    let mut raw = Raw::named(config, dial.addr, server_name)
+        .await
+        .expect("handshake");
+    let head = format!(
+        "POST /_klav/caller/attach?channel={query} HTTP/1.1
+host: {host}
+content-type: application/json
+content-length: {}
+{extra_headers}
+",
+        body.len()
+    );
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    raw.send(&bytes).await.expect("send");
+    raw
+}
+
 // --- The tests -------------------------------------------------------------------
 
 /// ADR 0059 §5.2, T360/T363: a caller attaches with a signed request and
@@ -636,10 +717,8 @@ async fn a_caller_attaches_and_calls_its_profiles_and_the_log_verifies() {
         .await;
     assert_eq!(status, 200, "{head}");
     assert!(
-        body.contains("\\u2060")
-            || body.contains('\u{2060}')
-            || !body.contains("boat_secret_token"),
-        "the echo is redacted: {body}"
+        !body.contains("boat_secret_token_0123456789"),
+        "the exact credential never reaches the caller: {body}"
     );
     assert!(!head.contains("x-echo: bearer boat_secret"), "{head}");
     assert!(!head.contains("klav-error"), "{head}");
@@ -723,12 +802,8 @@ async fn an_attach_is_refused_with_a_replayed_nonce_a_stale_time_or_a_wrong_chan
     let (status, answer) = raw.answer(5 * SECOND).await.expect("an answer");
     assert_eq!(status, 403, "{answer}");
 
-    // A channel name that is not the one dialed: signed and sent for
-    // `other.test` while the SNI is `other.test` too, so the proxy's own
-    // name check is what refuses — hmm, SNI, Host and query agree, but the
-    // enclave check is not in play here; the signature check binds the
-    // name, so instead sign for the right name but send another in the
-    // query.
+    // Signed for the right channel but sent with another one in the
+    // query: the channel triple (SNI, Host and query) must agree.
     let (config3, digest3) = signer_key(w.dial.pin);
     let correct = w.caller.correct_body(&w.dial, digest3);
     let server_name = rustls::pki_types::ServerName::try_from(w.dial.name.clone()).expect("name");
@@ -773,6 +848,411 @@ async fn a_pooled_connection_shares_the_keys_binding() {
         .get_with(&w.dial, &key, "/_klav/caller/boat/v1/echo")
         .await;
     assert_eq!(status, 200, "{head} {body}");
+}
+
+/// ADR 0059 §5.2 and ADR 0057 §1: the attach is refused with a browser's
+/// headers, a `Host` other than the signed channel, a method other than
+/// POST, or a classical-only key exchange.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_is_refused_with_browser_headers_a_wrong_host_a_wrong_method_or_classical_kx() {
+    let w = world(Setup::default()).await;
+    let (config, digest) = signer_key(w.dial.pin);
+    let body = w.caller.correct_body(&w.dial, digest);
+
+    // Browser headers are refused before the body or its nonce is read.
+    for extra in [
+        "origin: https://evil.example
+",
+        "sec-fetch-site: cross-site
+",
+    ] {
+        let mut raw = post_attach_parts(
+            &w.dial,
+            &config,
+            &w.dial.name,
+            &w.dial.name,
+            &w.dial.name,
+            &body,
+            extra,
+        )
+        .await;
+        let (status, answer) = raw.answer(5 * SECOND).await.expect("an answer");
+        assert_eq!(
+            (status, error_of(&answer).as_str()),
+            (403, "klav_not_allowed"),
+            "{extra}"
+        );
+    }
+
+    // SNI and query name the signed channel, but `Host` does not.
+    let mut raw = post_attach_parts(
+        &w.dial,
+        &config,
+        &w.dial.name,
+        "wrong-channel.test",
+        &w.dial.name,
+        &body,
+        "",
+    )
+    .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("an answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_not_allowed"),
+        "Host mismatch"
+    );
+
+    // `GET` on the exact attach route is the channel's coded refusal, not
+    // axum's bare `405`.
+    let (status, head, answer) = w
+        .caller
+        .call_with(
+            &w.dial,
+            &(Arc::clone(&config), digest),
+            "GET /_klav/caller/attach HTTP/1.1
+host: 127.0.0.1:8792
+
+",
+        )
+        .await;
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_not_allowed"),
+        "{head}"
+    );
+    assert!(head.contains("klav-error: klav_not_allowed"), "{head}");
+
+    // A classical-only TLS 1.3 connection never attaches a caller.
+    let (classical, classical_digest) = channel_key(&w.dial, true);
+    let classical_body = w.caller.correct_body(&w.dial, classical_digest);
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &classical, &w.dial.name.clone(), &classical_body)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("an answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (426, "klav_pq_required"),
+        "{answer}"
+    );
+}
+
+/// ADR 0059 §5.2: `/_klav/caller/<profile>/` is the profile's upstream
+/// root, `attach` is reserved below the prefix, and absolute-form targets
+/// are refused before the caller rewrite can hide them.
+#[tokio::test(flavor = "multi_thread")]
+async fn caller_routes_reach_the_root_and_refuse_reserved_or_absolute_forms() {
+    let w = world(Setup::default()).await;
+    let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200);
+
+    // The trailing-slash form reaches the profile's upstream `/`, exactly
+    // like a sandbox's `/<profile>/`, never the sandbox fallback.
+    let before = w.tls.requests().len();
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &key, "/_klav/caller/boat/")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let seen = w.tls.requests();
+    assert_eq!(seen.len(), before + 1);
+    assert_eq!(seen.last().expect("root call").target, "/");
+
+    // `attach` is reserved below the caller prefix: neither it nor a path
+    // under it can be a profile name or fall through to the sandbox route.
+    for path in ["/_klav/caller/attach/", "/_klav/caller/attach/v1/echo"] {
+        let (status, _, body) = w.caller.get_with(&w.dial, &key, path).await;
+        assert_eq!(
+            (status, error_of(&body).as_str()),
+            (403, "klav_not_allowed"),
+            "{path}"
+        );
+    }
+
+    // Absolute-form URIs are refused before the rewrite, even when their
+    // authority is the profile's own upstream.
+    let before = w.tls.requests().len();
+    for target in [
+        "http://upstream.test/_klav/caller/boat/v1/echo",
+        "http://evil.test/_klav/caller/boat/v1/echo",
+    ] {
+        let request = format!(
+            "GET {target} HTTP/1.1
+host: 127.0.0.1:8792
+
+"
+        );
+        let (status, _, body) = w.caller.call_with(&w.dial, &key, &request).await;
+        assert_eq!(
+            (status, error_of(&body).as_str()),
+            (403, "klav_not_allowed"),
+            "{target}"
+        );
+    }
+    assert_eq!(
+        w.tls.requests().len(),
+        before,
+        "no absolute-form call reached an upstream"
+    );
+}
+
+/// ADR 0059 §5.2 (audit A17): `Admission::bind_key` binds every pooled
+/// connection of the attach's key, including one that connected before the
+/// attach. It survives both the unbound cap's eviction and the unbound
+/// deadline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preconnected_pooled_connection_survives_unbound_eviction_after_bind_key() {
+    // Two unbound slots: the attach's own connection must not evict the
+    // preconnected one before `bind_key` can run. The later noise key is
+    // what fills the cap.
+    let limits = ChannelLimits {
+        max_unbound: 2,
+        unbound_deadline: Duration::from_millis(300),
+        bound_recheck: Duration::from_millis(100),
+        shutdown_grace: Duration::from_millis(100),
+        ..Default::default()
+    };
+    let w = world(Setup {
+        channel_limits: Some(limits),
+        ..Default::default()
+    })
+    .await;
+
+    let (config, digest) = signer_key(w.dial.pin);
+    let name = rustls::pki_types::ServerName::try_from(w.dial.name.clone()).expect("name");
+    // This connection never attaches. It is unbound when it connects.
+    let mut pooled = Raw::named(&config, w.dial.addr, name.clone())
+        .await
+        .expect("handshake");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The attach on a second connection of the same key binds both.
+    let body = w.caller.correct_body(&w.dial, digest);
+    let mut attach = w
+        .caller
+        .post_attach(&w.dial, &config, &w.dial.name.clone(), &body)
+        .await;
+    let (status, answer) = attach.answer(5 * SECOND).await.expect("attach answer");
+    assert_eq!(status, 200, "{answer}");
+
+    // One more unbound key fills the cap. If the preconnected one were
+    // still in the unbound list, it would be the oldest and would be
+    // evicted here.
+    let (noise, _) = signer_key(w.dial.pin);
+    let _noise = Raw::named(&noise, w.dial.addr, name)
+        .await
+        .expect("noise handshake");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Past the unbound deadline and the eviction, the preconnected pooled
+    // connection still calls: `bind_key` removed it from the unbound list.
+    pooled
+        .send(
+            b"GET /_klav/caller/boat/v1/echo HTTP/1.1
+host: 127.0.0.1:8792
+
+",
+        )
+        .await
+        .expect("send");
+    let (status, head, body) = pooled.whole(15 * SECOND).await.expect("pooled answer");
+    assert_eq!(status, 200, "{head} {body}");
+}
+
+/// ADR 0059 §5.2: a caller whose binding disappears after the server's
+/// access answer never reaches the upstream: the same-caller recheck after
+/// access refuses the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_removed_during_its_access_gets_nothing_injected() {
+    let w = world(Setup::default()).await;
+    let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200);
+    let (reached, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    w.state
+        .hold_after_access(Arc::clone(&reached), Arc::clone(&go));
+    let mut raw = Raw::with(&key.0, w.addr).await;
+    raw.send(
+        b"GET /_klav/caller/boat/v1/echo HTTP/1.1
+host: 127.0.0.1:8792
+
+",
+    )
+    .await
+    .expect("send");
+    tokio::time::timeout(5 * SECOND, reached.notified())
+        .await
+        .expect("the call reaches its access");
+    let live = w.state.callers().live_by_key(&key.1).expect("live caller");
+    w.state.callers().remove_live_without_cut_for_test(&live);
+    let before = w.tls.requests().len();
+    go.notify_one();
+    let (status, _, body) = raw.whole(5 * SECOND).await.expect("answer");
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_caller_revoked"),
+        "{body}"
+    );
+    assert_eq!(w.tls.requests().len(), before, "nothing went upstream");
+}
+
+/// ADR 0059 §5.2, T363: a caller's streaming MCP `GET` is registered
+/// under the caller, not the sandbox lane: pausing the caller cuts that
+/// stream immediately, before the provider's next event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_callers_mcp_stream_is_cut_immediately() {
+    let mut w = world(Setup {
+        mcp: true,
+        ..Default::default()
+    })
+    .await;
+    let fake = w.mcp.as_ref().expect("mcp upstream");
+    fake.set(crate::mcp_e2e_tests::Mode::Open);
+    let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200);
+
+    let mut raw = Raw::with(&key.0, w.addr).await;
+    raw.send(
+        b"GET /_klav/caller/mcp/mcp HTTP/1.1\r\nhost: 127.0.0.1:8792\r\naccept: text/event-stream\r\nmcp-protocol-version: 2025-11-25\r\n\r\n",
+    )
+    .await
+    .expect("send");
+    // The stream is open: its priming comment arrived. The provider then
+    // waits on the test's gate, so no second event is already in flight.
+    let mut opened = Vec::new();
+    for _ in 0..20 {
+        opened.extend_from_slice(
+            &raw.read_some(Duration::from_millis(500))
+                .await
+                .expect("the MCP stream opens"),
+        );
+        if String::from_utf8_lossy(&opened).contains(": ready") {
+            break;
+        }
+    }
+    assert!(
+        String::from_utf8_lossy(&opened).contains(": ready"),
+        "the MCP stream opened: {}",
+        String::from_utf8_lossy(&opened)
+    );
+
+    w.ana
+        .pause_agents(Some(w.caller.id), 0)
+        .await
+        .expect("pause");
+    w.state.refresh().await.expect("refresh");
+    // Let the provider write its canary now. If the caller registration
+    // were missing (or still registered as a sandbox), the stream would
+    // stay open and this ping would arrive.
+    fake.release_stream_tick();
+    let rest = raw
+        .read_until_closed(5 * SECOND)
+        .await
+        .expect("the pause closes the MCP stream");
+    assert!(
+        !String::from_utf8_lossy(&rest).contains("tick-after-gate"),
+        "no provider event after the pause: {}",
+        String::from_utf8_lossy(&rest)
+    );
+}
+
+/// ADR 0059 §5.2: nonce replay stays impossible after more than eight
+/// fresh attaches inside the same minute; the cache never evicts an
+/// unexpired nonce to make room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_nonce_is_still_refused_after_many_fresh_attaches() {
+    let w = world(Setup::default()).await;
+    let (config, digest) = signer_key(w.dial.pin);
+    let first = w.caller.correct_body(&w.dial, digest);
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &config, &w.dial.name.clone(), &first)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("first attach");
+    assert_eq!(status, 200, "{answer}");
+    drop(raw);
+
+    // Eight more fresh nonces of the same caller and key, well inside the
+    // ±60 s window. A cache capped at eight that evicted the oldest would
+    // accept the replay below; the live-nonce cache must not.
+    for i in 0..8 {
+        let body = w.caller.correct_body(&w.dial, digest);
+        let mut raw = w
+            .caller
+            .post_attach(&w.dial, &config, &w.dial.name.clone(), &body)
+            .await;
+        let (status, answer) = raw.answer(5 * SECOND).await.expect("fresh attach");
+        assert_eq!(status, 200, "fresh attach {i}: {answer}");
+        drop(raw);
+    }
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &config, &w.dial.name.clone(), &first)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("replay answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_not_allowed"),
+        "the first nonce is still single-use: {answer}"
+    );
+}
+
+/// ADR 0059 §5.2: restarting a caller never leaks one live channel key
+/// per restart. Idle superseded keys are reaped; the newest idle key keeps
+/// only its short grace.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_restart_cycles_do_not_leak_live_caller_keys() {
+    let w = world(Setup::default()).await;
+    for i in 0..60 {
+        let (conn, _key, status, code) = w.caller.attach(&w.dial).await;
+        assert_eq!(status, 200, "attach {i}: {code}");
+        drop(conn);
+        if i % 10 == 9 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    w.state.refresh().await.expect("refresh");
+    assert_eq!(
+        w.state.callers().all().len(),
+        1,
+        "only the newest idle key remains during its grace"
+    );
+}
+
+/// ADR 0059 §5.2, T363: pausing the caller itself cuts its stream in
+/// flight immediately through the Caller Guard's `pause_callers`, while
+/// the binding stays for the resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_pause_cuts_the_callers_streams() {
+    let mut w = world(Setup::default()).await;
+    let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200);
+    let mut streaming = Raw::with(&key.0, w.addr).await;
+    streaming
+        .send(
+            b"GET /_klav/caller/boat/v1/sse HTTP/1.1
+host: 127.0.0.1:8792
+accept: text/event-stream
+
+",
+        )
+        .await
+        .expect("send");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    w.ana
+        .pause_agents(Some(w.caller.id), 0)
+        .await
+        .expect("pause");
+    w.state.refresh().await.expect("refresh");
+    assert!(
+        streaming.closed_within(5 * SECOND).await,
+        "the caller pause cut the stream in flight"
+    );
+    assert!(w.state.callers().has_key(&key.1));
 }
 
 /// ADR 0059 §5.1 guard 2 (audit A17, T360): a live caller's key reaches
@@ -895,9 +1375,19 @@ async fn a_caller_only_profile_is_refused_on_every_non_caller_path() {
     .await;
     let (sandbox_key, _) = w.sandbox_key().await;
 
+    // As if a proxy from before these guards had issued it: the
+    // caller_only profile is in the sandbox's own signed list, so what
+    // refuses it below is each guard and nothing else. No server grant
+    // can put it there (an issuer may never name one, ADR 0059 §7): this
+    // is the corruption the defense in depth exists for.
+    {
+        let mut store = w.state.sandboxes().store.lock().await;
+        let stored = store.sandboxes.first_mut().expect("one sandbox");
+        stored.profiles.push("boat".into());
+    }
+
     // The sandbox fallback (`/<profile>/*` through the channel), even of a
-    // caller_only profile: unknown, though the issuer never names it. Ask
-    // directly with the sandbox's key, as if it had been issued.
+    // caller_only profile the sandbox's own list names: unknown.
     let mut raw = Raw::with(&sandbox_key, w.addr).await;
     raw.send(b"GET /boat/v1/echo HTTP/1.1\r\nhost: 127.0.0.1:8792\r\n\r\n")
         .await
@@ -930,6 +1420,51 @@ async fn a_caller_only_profile_is_refused_on_every_non_caller_path() {
         "the view has no caller_only profile: {view}"
     );
     assert!(view.contains("shared"), "the view has shared: {view}");
+
+    // The Postgres upgrade's entry. The server signs no Postgres grants
+    // before layer 14, so the target of the profile's name is the test's
+    // own; the upgrade is otherwise exactly the channel's. A shared
+    // profile's upgrade answers `101` first: the harness really reaches
+    // the acceptance the `caller_only` guard then denies `boat`.
+    let pg_target = |name: &str| crate::pg::PgTarget {
+        name: name.into(),
+        item: w.request.items[0].item,
+        pg: klav_proto::agent::PgProfile {
+            transport: klav_proto::agent::PgTransport::Direct {
+                host: "upstream.test".into(),
+                port: 5432,
+            },
+            databases: vec!["app".into()],
+            user_field: "username".into(),
+            tls: klav_proto::agent::PgTls::VerifyFull,
+            write_item_id: None,
+            allow_cleartext_over_tls: false,
+        },
+    };
+    let upgrade = |profile: &str| {
+        format!(
+            "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n"
+        )
+    };
+    w.state
+        .pg()
+        .set_upstream(crate::pg::e2e_tests::direct_upstream());
+    w.state.pg().set_test_profile(pg_target("shared"));
+    w.state.pg().set_guard(true);
+    let mut raw = Raw::with(&sandbox_key, w.addr).await;
+    raw.send(upgrade("shared").as_bytes()).await.expect("send");
+    let (status, _) = raw.answer(5 * SECOND).await.expect("answer");
+    assert_eq!(status, 101, "the control upgrade is accepted");
+    w.state.pg().set_test_profile(pg_target("boat"));
+    let mut raw = Raw::with(&sandbox_key, w.addr).await;
+    raw.send(upgrade("boat").as_bytes()).await.expect("send");
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_not_allowed"),
+        "caller_only on the Postgres upgrade"
+    );
+    w.state.pg().set_guard(false);
 
     // The caller itself uses it.
     let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
@@ -1042,6 +1577,15 @@ async fn an_account_pause_cuts_the_callers_streams_and_answers_423() {
     let mut w = world(Setup::default()).await;
     let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
     assert_eq!(status, 200);
+    // Fill the RAM OAuth cache first: the paused refresh must zero it even
+    // though the grant refresh itself is refused.
+    let (status, _, _) = w
+        .caller
+        .get_with(&w.dial, &key, "/_klav/caller/boat-restricted/v1/echo")
+        .await;
+    assert_eq!(status, 200);
+    let oauth_item = w.request.items[1].item;
+    assert!(w.state.oauth_cache.has_cached_for_test(oauth_item));
 
     // A stream in flight through the caller.
     let mut raw = Raw::with(&key.0, w.addr).await;
@@ -1059,6 +1603,10 @@ async fn an_account_pause_cuts_the_callers_streams_and_answers_423() {
     assert!(
         matches!(refused, Err(klav_client::ClientError::Paused(_))),
         "{refused:?}"
+    );
+    assert!(
+        !w.state.oauth_cache.has_cached_for_test(oauth_item),
+        "the paused refresh zeroed every RAM OAuth plaintext secret"
     );
 
     // The stream ends within the recheck, and a new call is `423`.
@@ -1118,10 +1666,32 @@ async fn a_revoked_caller_is_cut_and_answered_403_within_the_recheck() {
         (403, "klav_caller_revoked"),
         "{body}"
     );
-    // A fresh attach is refused the same way: the caller is out of the
-    // grant.
-    let (_conn, _key, status, code) = w.caller.attach(&w.dial).await;
-    assert_eq!(status, 403, "{code}");
+    // Re-attaching on the old tombstoned key gives Layer 5 the exact halt
+    // signal, but only because the fresh attach signature verifies against
+    // the identity that key last proved.
+    let old_body = w.caller.correct_body(&w.dial, key.1);
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &key.0, &w.dial.name.clone(), &old_body)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("an answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_caller_revoked"),
+        "old key re-attach: {answer}"
+    );
+    // A fresh key (a restarted `klav caller up`) gets the same coded halt,
+    // verified against the removed-caller tombstone.
+    let (_conn, _fresh_key, status, code) = w.caller.attach(&w.dial).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (403, "klav_caller_revoked"),
+        "fresh key re-attach"
+    );
+    // An unknown or badly authenticated caller still gets only the wide
+    // refusal: the tombstone never becomes an enumeration oracle.
+    let (status, code) = w.caller.attach_as_stranger(&w.dial).await;
+    assert_eq!((status, code.as_str()), (403, "klav_not_allowed"));
 }
 
 /// ADR 0059 §5.2: the caller's own `rate_per_minute` is enforced per
@@ -1186,10 +1756,10 @@ async fn a_caller_call_in_ask_waits_for_the_persons_decision() {
     let _ = w.log().await;
 }
 
-/// ADR 0059 §5.2: the grant changing under an `ask` approval — the
-/// server's `409` — makes the proxy refresh the grant and retry cleanly:
-/// the caller gets a fresh pending approval of the grant in force, whose
-/// approval then lets the call through.
+/// ADR 0059 §5.2: the grant changing while an `ask` access is in flight
+/// — the server's real `409` — makes the proxy refresh the grant and
+/// retry cleanly: the caller gets a pending approval of the grant in
+/// force, whose approval then lets the call through.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grant_change_under_an_ask_retries_cleanly() {
     let mut w = world(Setup::default()).await;
@@ -1197,39 +1767,56 @@ async fn a_grant_change_under_an_ask_retries_cleanly() {
     assert_eq!(status, 200);
     let delete =
         "DELETE /_klav/caller/boat/v1/projects/p1 HTTP/1.1\r\nhost: 127.0.0.1:8792\r\n\r\n";
-    let (status, _, body) = w.caller.call_with(&w.dial, &key, delete).await;
-    assert_eq!(status, 409, "{body}");
-    let first: serde_json::Value = serde_json::from_str(&body).expect("json");
-    let first_id = first["approval_id"].as_str().expect("id").to_owned();
 
-    // The person approves, then signs the grant again (a version change,
-    // nothing else): the approval belongs to the old version.
-    let id: klav_core::ids::ApprovalId = first_id.parse().expect("approval id");
-    let view = w.ana.find_approval(&first_id).await.expect("listed");
-    w.ana
-        .decide_approval(id, true, None, &view.request_digest)
-        .await
-        .expect("approve");
-    w.regrant(|r| {
+    // The access is sent while the server holds the old grant in the
+    // access route, and the grant is replaced before the ask path reloads
+    // it under the account lock: the `409` is the server's real narrow
+    // race, never a proxy test double or a refresh arranged beforehand.
+    let stale_version = w.state.session().await.grant().payload.version;
+    let hook = w._server.dir.path().join("data");
+    let reached = hook.join("test-grant-race-reached");
+    let resume = hook.join("test-grant-race-resume");
+    std::fs::write(hook.join("test-grant-race-arm"), b"").expect("arm");
+
+    let mut raw = Raw::with(&key.0, w.addr).await;
+    raw.send(delete.as_bytes()).await.expect("send");
+    let retry = tokio::spawn(async move { raw.whole(15 * SECOND).await });
+    for _ in 0..500 {
+        if reached.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        reached.exists(),
+        "the access passed the old grant and reached the ask's lock"
+    );
+    w.sign_grant(|r| {
         for caller in &mut r.callers {
             caller.rate_per_minute = 119;
         }
     })
     .await;
-
-    // The retry crosses the version change: the server answers `409`, the
-    // proxy refreshes and retries cleanly, and what comes back is a fresh
-    // pending approval of the grant in force — never a stuck caller.
-    let (status, _, body) = w.caller.call_with(&w.dial, &key, delete).await;
+    assert_eq!(
+        w.state.session().await.grant().payload.version,
+        stale_version,
+        "the proxy still holds the old grant when the server answers 409"
+    );
+    std::fs::write(&resume, b"").expect("resume");
+    let (status, _, body) = retry.await.expect("retry task").expect("retry answer");
+    assert_eq!(
+        w.state.session().await.grant().payload.version,
+        stale_version + 1,
+        "the 409 arm refreshed the proxy before retrying"
+    );
     assert_eq!(status, 409, "{body}");
-    let second: serde_json::Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(second["error"], "klav_approval_pending");
-    let second_id = second["approval_id"].as_str().expect("id").to_owned();
-    assert_ne!(second_id, first_id, "a fresh approval, of the new grant");
+    let pending: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(pending["error"], "klav_approval_pending");
+    let approval = pending["approval_id"].as_str().expect("id").to_owned();
 
-    // Approved again, the same call goes through.
-    let id: klav_core::ids::ApprovalId = second_id.parse().expect("approval id");
-    let view = w.ana.find_approval(&second_id).await.expect("listed");
+    // Approved, the same call goes through under the grant now in force.
+    let id: klav_core::ids::ApprovalId = approval.parse().expect("approval id");
+    let view = w.ana.find_approval(&approval).await.expect("listed");
     w.ana
         .decide_approval(id, true, None, &view.request_digest)
         .await

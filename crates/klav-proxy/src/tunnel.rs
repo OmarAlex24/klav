@@ -505,7 +505,9 @@ async fn handshake(
         .take_long_lived(sandbox)
         .ok_or(ProxyError::TunnelsFull)?;
     // A call slot for the handshake only: the open tunnel holds its own.
-    let permit = state.take_slots(Some(sandbox)).await?;
+    let permit = state
+        .take_slots(crate::proxy::SlotOwner::of(caller))
+        .await?;
     // Registered before the server is asked, as every call (T295), and
     // with its private bridge, if any.
     let cut = state.register_cut_on(Some(sandbox), profile.bridge_target());

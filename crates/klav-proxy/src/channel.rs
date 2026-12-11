@@ -37,6 +37,10 @@
 //!     ([`crate::bridge`], ADR 0058 §2.3): the connection then carries the
 //!     bridge's reversed HTTP/2, and its key never reaches any other route
 //!     (nor a sandbox's key this one);
+//!   - `POST /_klav/caller/attach` attaches an orchestrator caller, and
+//!     `/_klav/caller/<profile>/*` serves its calls
+//!     ([`crate::callers`], ADR 0059 §5.2): caller keys reach only those
+//!     routes, and sandbox or bridge keys neither;
 //!   - any other path is a call to one of the sandbox's profiles, as mode
 //!     (a) on the loopback listener: `/<profile>/<path>`.
 //!
@@ -446,8 +450,15 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
         .route(crate::bridge::ROUTE, post(crate::bridge::attach))
         .route(crate::bridge::BOOT_ROUTE, get(crate::bridge::boot))
-        .route(crate::callers::ROUTE_ATTACH, post(crate::callers::attach))
+        .route(
+            crate::callers::ROUTE_ATTACH,
+            post(crate::callers::attach).fallback(crate::callers::attach_wrong_method),
+        )
         .route(crate::callers::ROUTE_PROFILE, any(crate::callers::call))
+        .route(
+            crate::callers::ROUTE_PROFILE_SLASH,
+            any(crate::callers::call),
+        )
         .route(
             crate::callers::ROUTE_PROFILE_REST,
             any(crate::callers::call),
@@ -588,6 +599,13 @@ impl Admission {
     /// The keys that hold at least one connection now.
     pub(crate) fn connected_keys(&self) -> std::collections::HashSet<[u8; 32]> {
         self.lock().per_key.keys().copied().collect()
+    }
+
+    /// How many open channel connections `key` holds now. Tickets leave
+    /// the count when their connection task ends, so this is the guard's
+    /// idle signal for attached callers.
+    pub(crate) fn open_of(&self, key: &[u8; 32]) -> usize {
+        self.lock().per_key.get(key).copied().unwrap_or(0)
     }
 
     /// `key` was just bound to a sandbox, or attached a private bridge:
