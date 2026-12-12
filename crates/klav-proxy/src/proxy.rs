@@ -17,8 +17,8 @@
 //! [`NON_SSE_BODY_MAX`]. A `text/event-stream` answer waits
 //! [`STREAM_IDLE`] for a piece, lives at most [`STREAM_MAX`], and its
 //! redactor emits through each line end; while its provider is silent, a
-//! comment goes out between two events every [`SSE_KEEPALIVE`] (ADR 0058
-//! §4, [`crate::sse_keepalive`]). Every answer is cut when its sandbox
+//! comment goes out between two events every [`SSE_KEEPALIVE`], sooner
+//! during an unfinished upload (ADRs 0058 §4 and 0061). Every answer is cut when its sandbox
 //! ends or the person pauses the agents (ADR 0036 §7, notes of 2026-11-19
 //! and 2026-12-09).
 
@@ -84,6 +84,9 @@ pub const MAX_STREAM_IDLE: Duration = Duration::from_secs(10 * 60);
 /// goes out, and between two of them: only between two events
 /// ([`crate::sse_keepalive`], ADR 0058 §4).
 pub const SSE_KEEPALIVE: Duration = Duration::from_secs(30);
+/// An early SSE answer can hold an unread upload. Detect an abandoned
+/// reader across both half-close-capable hops while it does (ADR 0061).
+const UPLOAD_KEEPALIVE: Duration = Duration::from_secs(5);
 /// Longest a call from a forwarder from before ADR 0058 (its claim says
 /// no `relay_idle_secs`) waits for its provider: that forwarder cuts a
 /// connection silent for 240 s, so the proxy answers first.
@@ -3106,6 +3109,13 @@ impl Slots {
         CountedBody { slot, sent: 0, len }
     }
 
+    /// The guard outlives the upload. The slot empties at its last piece.
+    fn upload_pending(&self) -> bool {
+        self.sending
+            .as_ref()
+            .is_some_and(|guard| guard.0.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+    }
+
     /// Gives the body's share of the budget back: there is no body to send.
     pub(crate) fn drop_body(&mut self) {
         self.buffer = None;
@@ -3985,15 +3995,19 @@ fn redacted_body(
         // on every cut regardless of what was counted, so the end's timing
         // never depends on the count.
         let mut tally = tally;
-        let _permit = permit;
         let tx = tx;
         // A stream's bytes as they leave, after the redactor and the
         // transform: where they stand between two events.
-        let mut events = keepalive.map(|every| (crate::sse_keepalive::Tracker::new(), every));
-        // A keepalive is due `every` after the caller last got bytes: a
-        // provider's piece the redactor or the transform holds (a line not
-        // ended yet) sends nothing, so it moves nothing here.
-        let mut next_keepalive = keepalive.map(|every| tokio::time::Instant::now() + every);
+        let mut events = keepalive.map(|_| crate::sse_keepalive::Tracker::new());
+        let mut every = keepalive.map(|normal| {
+            if permit.upload_pending() {
+                normal.min(UPLOAD_KEEPALIVE)
+            } else {
+                normal
+            }
+        });
+        // Only emitted bytes or a keepalive opportunity move this clock.
+        let mut last_tick = tokio::time::Instant::now();
         loop {
             // Only a piece from the provider starts this wait again: a
             // keepalive never does, so a provider silent for `idle` ends
@@ -4013,11 +4027,17 @@ fn redacted_body(
                         Ok(Ok(None)) => NextBodyPiece::End,
                         Ok(Ok(Some(chunk))) => NextBodyPiece::Chunk(chunk),
                     },
-                    () = sleep_until_or_never(next_keepalive) => {
-                        let Some((events, every)) = events.as_mut() else {
+                    () = sleep_until_or_never(every.map(|interval| last_tick + interval)) => {
+                        let Some(events) = events.as_mut() else {
                             continue;
                         };
-                        next_keepalive = Some(tokio::time::Instant::now() + *every);
+                        // Recheck only on early ticks. Once the upload is
+                        // sent, count the normal interval from the same output.
+                        if every != keepalive && !permit.upload_pending() {
+                            every = keepalive;
+                            continue;
+                        }
+                        last_tick = tokio::time::Instant::now();
                         if events.state() != crate::sse_keepalive::State::AtBoundary {
                             continue;
                         }
@@ -4057,7 +4077,7 @@ fn redacted_body(
                         held.extend_from_slice(&end);
                         last = held;
                     }
-                    if let Some((events, _)) = events.as_mut() {
+                    if let Some(events) = events.as_mut() {
                         last = events.finish(last);
                     }
                     match send_body_piece(
@@ -4110,14 +4130,14 @@ fn redacted_body(
                     continue;
                 }
                 let out = match events.as_mut() {
-                    Some((events, every)) => {
+                    Some(events) => {
                         // After an early keepalive, without a leading BOM
                         // ([`crate::sse_keepalive`]).
                         let out = events.outgoing(Bytes::from(out));
                         if out.is_empty() {
                             continue;
                         }
-                        next_keepalive = Some(tokio::time::Instant::now() + *every);
+                        last_tick = tokio::time::Instant::now();
                         out
                     }
                     None => Bytes::from(out),
@@ -4530,13 +4550,22 @@ pub(crate) mod tests {
     const SECRET: &str = "secret-value-0123456789";
 
     fn body_with(res: reqwest::Response, redactor: StreamRedactor, limits: BodyLimits) -> Body {
+        body_with_slots(res, redactor, limits, Slots::single())
+    }
+
+    fn body_with_slots(
+        res: reqwest::Response,
+        redactor: StreamRedactor,
+        limits: BodyLimits,
+        slots: Slots,
+    ) -> Body {
         let tally = Tally {
             profile: "p".into(),
             count: 0,
             partial: 0,
             counts: Arc::new(crate::counts::Counts::in_memory()),
         };
-        redacted_body(res.into(), redactor, tally, Slots::single(), limits, None)
+        redacted_body(res.into(), redactor, tally, slots, limits, None)
     }
 
     /// A provider's answer fed piece by piece through the sender, as a
@@ -5000,6 +5029,37 @@ pub(crate) mod tests {
         assert_eq!(DEFAULT_MAX_BODY, 32 * 1024 * 1024);
         assert_eq!(DEFAULT_BODY_BUFFER_BUDGET, 128 * 1024 * 1024);
         assert_eq!(klav_forward::forward::RELAY_IDLE, Duration::from_secs(660));
+    }
+
+    /// A provider can start answering before taking the request. Once it
+    /// takes the last piece, even an already scheduled early tick must
+    /// respect the normal interval again.
+    #[tokio::test]
+    async fn only_a_pending_upload_accelerates_sse_keepalives() {
+        use http_body_util::BodyExt;
+        let (feed, res) = live_upstream();
+        let redactor = StreamRedactor::by_lines(Redactor::whole_values([SECRET]));
+        let mut slots = Slots::single();
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        slots.hold(Some(Arc::clone(&budget).try_acquire_owned().unwrap()));
+        let mut upload = slots.send_body(Bytes::from_static(b"x"));
+        let mut limits = keepalive_limits(STREAM_IDLE);
+        limits.keepalive = Some(SSE_KEEPALIVE);
+        let mut body = body_with_slots(res, redactor, limits, slots);
+        let wait = Duration::from_secs(8);
+        assert_eq!(
+            next_piece(&mut body, wait).await,
+            Some(Ok(Bytes::from_static(KEEPALIVE)))
+        );
+        assert_eq!(budget.available_permits(), 0);
+        upload.frame().await.expect("upload").expect("piece");
+        assert_eq!(budget.available_permits(), 1);
+        assert_eq!(next_piece(&mut body, wait).await, None);
+        send(&feed, b"data: done\n\n");
+        assert_eq!(
+            next_piece(&mut body, SHORT).await,
+            Some(Ok(Bytes::from_static(b"data: done\n\n")))
+        );
     }
 
     /// The self-hosted budget for bodies held at once (ADR 0058 §4): a
