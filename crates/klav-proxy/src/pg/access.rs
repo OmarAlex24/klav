@@ -231,6 +231,7 @@ fn pg_call<'a>(
         tags: &[],
         reason,
         sandbox: Some(sandbox),
+        caller: None,
         mcp_tool: None,
         mcp_args: None,
         local_client: None,

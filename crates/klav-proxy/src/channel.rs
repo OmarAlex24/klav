@@ -37,6 +37,10 @@
 //!     ([`crate::bridge`], ADR 0058 §2.3): the connection then carries the
 //!     bridge's reversed HTTP/2, and its key never reaches any other route
 //!     (nor a sandbox's key this one);
+//!   - `POST /_klav/caller/attach` attaches an orchestrator caller, and
+//!     `/_klav/caller/<profile>/*` serves its calls
+//!     ([`crate::callers`], ADR 0059 §5.2): caller keys reach only those
+//!     routes, and sandbox or bridge keys neither;
 //!   - any other path is a call to one of the sandbox's profiles, as mode
 //!     (a) on the loopback listener: `/<profile>/<path>`.
 //!
@@ -53,7 +57,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use klav_core::crypto::channel::TlsSigner;
@@ -446,6 +450,19 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .route(crate::pg::entry::ROUTE, post(crate::pg::entry::upgrade))
         .route(crate::bridge::ROUTE, post(crate::bridge::attach))
         .route(crate::bridge::BOOT_ROUTE, get(crate::bridge::boot))
+        .route(
+            crate::callers::ROUTE_ATTACH,
+            post(crate::callers::attach).fallback(crate::callers::attach_wrong_method),
+        )
+        .route(crate::callers::ROUTE_PROFILE, any(crate::callers::call))
+        .route(
+            crate::callers::ROUTE_PROFILE_SLASH,
+            any(crate::callers::call),
+        )
+        .route(
+            crate::callers::ROUTE_PROFILE_REST,
+            any(crate::callers::call),
+        )
         .fallback(call)
         // A private bridge's key on a sandbox's route, or a sandbox's on
         // the attach: `403` before any of them (ADR 0058 §2.3).
@@ -489,7 +506,7 @@ pub(crate) async fn serve_routes(
             break;
         };
         while connections.try_join_next().is_some() {}
-        let bound = claims::is_bound(&state, &peer.key).await;
+        let bound = claims::is_bound(&state, &peer.key).await || state.callers().has_key(&peer.key);
         let Some(ticket) = Admission::admit(&admission, &peer, bound, &limits) else {
             continue;
         };
@@ -584,6 +601,13 @@ impl Admission {
         self.lock().per_key.keys().copied().collect()
     }
 
+    /// How many open channel connections `key` holds now. Tickets leave
+    /// the count when their connection task ends, so this is the guard's
+    /// idle signal for attached callers.
+    pub(crate) fn open_of(&self, key: &[u8; 32]) -> usize {
+        self.lock().per_key.get(key).copied().unwrap_or(0)
+    }
+
     /// `key` was just bound to a sandbox, or attached a private bridge:
     /// every connection with it leaves the unbound list at once, so none of
     /// them can be evicted for a newcomer, also the one that made the claim
@@ -675,10 +699,12 @@ async fn connection(
                     req.extensions_mut().insert(bridge);
                     return tower.call(req).await;
                 }
-                // A private bridge's key never opens mode (b).
-                if crate::claims::key_state(&state, &key).await
-                    == crate::claims::KeyState::LiveBridge
-                {
+                // A private bridge's or an orchestrator caller's key never
+                // opens mode (b) (ADR 0058 §2.3, ADR 0059 §5.2).
+                if matches!(
+                    crate::claims::key_state(&state, &key).await,
+                    crate::claims::KeyState::LiveBridge | crate::claims::KeyState::LiveCaller
+                ) {
                     return Ok(crate::errors::ProxyError::NotAllowed(
                         crate::errors::NotAllowed::KeyRoute,
                     )
@@ -858,7 +884,9 @@ impl<'a> Guard<'a> {
         let now_state = claims::key_state(state, &peer.key).await;
         let bound = matches!(
             now_state,
-            claims::KeyState::LiveSandbox | claims::KeyState::LiveBridge
+            claims::KeyState::LiveSandbox
+                | claims::KeyState::LiveBridge
+                | claims::KeyState::LiveCaller
         );
         let ended_before = now_state == claims::KeyState::Ended;
         if bound {
@@ -921,7 +949,12 @@ impl<'a> Guard<'a> {
                 () = self.check.as_mut(), if !closing => {
                     let now_state = claims::key_state(&self.state, &self.peer.key).await;
                     let ended_here = now_state == claims::KeyState::Ended && !self.ended_before;
-                    if matches!(now_state, claims::KeyState::LiveSandbox | claims::KeyState::LiveBridge) {
+                    if matches!(
+                        now_state,
+                        claims::KeyState::LiveSandbox
+                            | claims::KeyState::LiveBridge
+                            | claims::KeyState::LiveCaller
+                    ) {
                         if !self.bound {
                             self.bound = true;
                             self.ticket.bind();

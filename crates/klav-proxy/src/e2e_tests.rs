@@ -648,6 +648,7 @@ async fn mode_a_end_to_end() {
             issuers: Vec::new(),
             local_clients: Vec::new(),
             bridges: Vec::new(),
+            callers: Vec::new(),
         },
         &report.pairing_code,
     )

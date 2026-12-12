@@ -312,6 +312,8 @@ pub enum KeyState {
     LiveSandbox,
     /// A private bridge's attached connection's key.
     LiveBridge,
+    /// An orchestrator caller's attached key (ADR 0059 §5.2).
+    LiveCaller,
     /// Bound to a sandbox since the proxy started, and that sandbox is no
     /// longer live (stopped, revoked, expired, ended).
     Ended,
@@ -327,6 +329,9 @@ pub async fn key_state(state: &ProxyState, key: &[u8; 32]) -> KeyState {
     }
     if state.bridges().has_key(key) {
         return KeyState::LiveBridge;
+    }
+    if state.callers().has_key(key) {
+        return KeyState::LiveCaller;
     }
     if state
         .sandboxes()
@@ -415,7 +420,7 @@ pub async fn claim(
         // A bridge's key never becomes a sandbox's: decided under the
         // store's lock, which an attach holds while it takes a key too
         // (`bridge::attach`), so the two never both win the same key.
-        if state.bridges().has_key(&key) {
+        if state.bridges().has_key(&key) || state.callers().has_key(&key) {
             return Err(ChannelError::BridgeKey);
         }
         let record = store.channels.iter().find(|c| c.sandbox_id == sandbox);

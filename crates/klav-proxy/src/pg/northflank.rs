@@ -440,10 +440,14 @@ impl StateTunnels {
         if url.path() != path || url.host_str() != Some(profile.upstream.host.as_str()) {
             return Err(UpstreamError::Discovery);
         }
-        let permit = self.state.take_slots(sandbox).await.map_err(access_error)?;
+        let permit = self
+            .state
+            .take_slots(crate::proxy::SlotOwner::of(&self.caller))
+            .await
+            .map_err(access_error)?;
         let cut = self.state.register_cut(sandbox);
         self.state
-            .check_rates(&profile, sandbox)
+            .check_rates(&profile, &self.caller)
             .map_err(access_error)?;
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
@@ -525,10 +529,14 @@ impl StateTunnels {
         if url.path() != path || url.query().is_some() || url.host_str() != Some(&found.host) {
             return Err(UpstreamError::Tunnel("klav_not_allowed"));
         }
-        let permit = self.state.take_slots(sandbox).await.map_err(access_error)?;
+        let permit = self
+            .state
+            .take_slots(crate::proxy::SlotOwner::of(&self.caller))
+            .await
+            .map_err(access_error)?;
         let cut = self.state.register_cut(sandbox);
         self.state
-            .check_rates(&profile, sandbox)
+            .check_rates(&profile, &self.caller)
             .map_err(access_error)?;
         let opened = crate::tunnel::open_upstream(
             &self.state,

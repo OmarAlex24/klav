@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::errors::{Blocked, NotAllowed, ProxyError};
 use crate::profiles::{HeaderBytes, Profile, shared_header};
-use crate::proxy::ProxyState;
+use crate::proxy::{ProxyState, now_ms};
 
 /// Longest access token the proxy puts in a header.
 const MAX_ACCESS_TOKEN: usize = 16 * 1024;
@@ -50,13 +50,6 @@ const RETRY_BACKOFF_SECS: [u64; 4] = [2, 5, 15, 30];
 /// How long a transient proactive-refresh failure suppresses another proactive
 /// attempt while the still-valid cached token is served.
 const PROACTIVE_FAILURE_BACKOFF_MS: i64 = 15_000;
-
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 fn denied() -> ProxyError {
     ProxyError::NotAllowed(NotAllowed::Unverifiable)
@@ -343,6 +336,23 @@ impl OAuthCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|item| granted.contains(item));
+    }
+
+    /// Evicts and zeroizes every RAM plaintext OAuth secret of every item,
+    /// keeping every sealed pending commit intact. A pause makes plaintext
+    /// unusable; a sealed commit is still the only copy of a rotated
+    /// refresh token and must survive it.
+    pub(crate) fn evict_all_plaintext(&self) {
+        let entries: Vec<_> = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for entry in entries {
+            *entry.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     /// Evicts and zeroizes every RAM plaintext secret of `item`. When the
@@ -2259,6 +2269,7 @@ mod tests {
                 },
                 signed,
             }),
+            caller_only: false,
         };
         let parse = |json: &str| parse_token_json(json.as_bytes(), &profile);
         assert!(parse(r#"{"access_token":"ok","expires_in":null}"#).is_ok());

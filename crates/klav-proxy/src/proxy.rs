@@ -33,7 +33,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use klav_client::ClientError;
-use klav_core::ids::{ApprovalId, ItemId};
+use klav_core::ids::{AgentId, ApprovalId, ItemId};
 use klav_proto::agent::ApprovalStatus;
 use klav_sdk::{ProxyAccess, Redactor, Session, StreamRedactor};
 use tokio::sync::RwLock;
@@ -193,13 +193,13 @@ const DROPPED_RESPONSE_HEADERS: [&str; 8] = [
     "upgrade",
 ];
 
-/// Headers a sandbox never gets back from the provider: they set a
-/// credential of the provider's own (a session cookie), or start a sign-in
-/// that would end in one (`WWW-Authenticate`: an MCP client would begin
-/// an OAuth flow with the provider, and get a token that works without the
-/// proxy; ADR 0036 §7, note of 2026-11-19, T148).
-const SANDBOX_DROPPED_RESPONSE_HEADERS: [&str; 3] =
-    ["set-cookie", "set-cookie2", "www-authenticate"];
+/// Headers an agent (a sandbox or an orchestrator caller) never gets back
+/// from the provider: they set a credential of the provider's own (a
+/// session cookie), or start a sign-in that would end in one
+/// (`WWW-Authenticate`: an MCP client would begin an OAuth flow with the
+/// provider, and get a token that works without the proxy; ADR 0036 §7,
+/// note of 2026-11-19, T148; ADR 0059 §4).
+const AGENT_DROPPED_RESPONSE_HEADERS: [&str; 3] = ["set-cookie", "set-cookie2", "www-authenticate"];
 
 /// What the proxy remembers of an item between calls: never its value.
 #[derive(Default, Clone)]
@@ -245,8 +245,8 @@ pub struct ProxyState {
     /// ([`DEFAULT_BODY_BUFFER_BUDGET`], or the account's on Klav Cloud's
     /// proxy): each piece of a body takes its bytes as it arrives.
     body_buffer: Arc<tokio::sync::Semaphore>,
-    /// Each sandbox's own share of `in_flight` ([`SANDBOX_IN_FLIGHT`]).
-    sandbox_in_flight: Mutex<HashMap<klav_core::ids::SandboxId, Arc<tokio::sync::Semaphore>>>,
+    /// Each agent's own share of `in_flight` ([`SANDBOX_IN_FLIGHT`]).
+    in_flight_shares: Mutex<HashMap<SlotOwner, Arc<tokio::sync::Semaphore>>>,
     /// [`REQUEST_BODY_IDLE`], in ms (tests shorten it).
     request_body_idle_ms: std::sync::atomic::AtomicU64,
     /// [`BODY_IDLE`], in ms (tests shorten it).
@@ -347,6 +347,8 @@ pub struct ProxyState {
     tunnel_port: Mutex<Option<u16>>,
     /// The private bridges attached to its channel (ADR 0058 §2.3).
     bridges: crate::bridge::Bridges,
+    /// The orchestrator callers attached to its channel (ADR 0059 §5.2).
+    callers: crate::callers::Callers,
     /// OAuth access-token RAM cache, per-item refresh flights and watermarks.
     pub(crate) oauth_cache: crate::oauth::OAuthCache,
     /// The OAuth token exchange's whole deadline (tests shorten it).
@@ -357,6 +359,30 @@ pub struct ProxyState {
     /// A weak way back to the shared state, so an OAuth token exchange can
     /// finish in a detached task even when its caller went away.
     self_arc: Mutex<std::sync::Weak<ProxyState>>,
+}
+
+/// Whose own share of the calls in flight a request takes: a sandbox's,
+/// an orchestrator caller's, or none for a program on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SlotOwner {
+    /// A sandbox's own share.
+    Sandbox(klav_core::ids::SandboxId),
+    /// An orchestrator caller's own share (ADR 0059 §5.2): never the
+    /// sandbox-less share every caller would otherwise pile into.
+    Caller(klav_core::ids::AgentId),
+    /// A program on this machine: no own share.
+    Local,
+}
+
+impl SlotOwner {
+    /// The owner of `caller`'s own share.
+    pub(crate) fn of(caller: &Caller) -> Self {
+        match caller {
+            Caller::Sandbox { bound, .. } => Self::Sandbox(bound.sandbox_id),
+            Caller::Orchestrator { caller, .. } => Self::Caller(*caller),
+            Caller::Local => Self::Local,
+        }
+    }
 }
 
 /// Klav Cloud's per-account budget (ADR 0051 §3.3), apart from the quotas
@@ -414,7 +440,7 @@ impl ProxyState {
             no_local_calls: false,
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
             body_buffer: Arc::new(tokio::sync::Semaphore::new(DEFAULT_BODY_BUFFER_BUDGET)),
-            sandbox_in_flight: Mutex::new(HashMap::new()),
+            in_flight_shares: Mutex::new(HashMap::new()),
             #[cfg(test)]
             access_gate: Mutex::new(None),
             #[cfg(test)]
@@ -458,6 +484,7 @@ impl ProxyState {
             #[cfg(test)]
             tunnel_port: Mutex::new(None),
             bridges: crate::bridge::Bridges::default(),
+            callers: crate::callers::Callers::default(),
             oauth_cache: crate::oauth::OAuthCache::default(),
             oauth_exchange_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(crate::oauth::EXCHANGE_DEADLINE.as_millis()).unwrap_or(u64::MAX),
@@ -560,6 +587,28 @@ impl ProxyState {
             .iter()
             .find(|b| b.agent_id == agent)
             .cloned()
+    }
+
+    /// The signed grant entry of orchestrator caller `agent` (ADR 0059
+    /// §5.1), if the grant in force lists it.
+    pub(crate) async fn caller_grant(
+        &self,
+        agent: klav_core::ids::AgentId,
+    ) -> Option<klav_proto::agent::ProxyCaller> {
+        self.session
+            .read()
+            .await
+            .grant()
+            .payload
+            .callers
+            .iter()
+            .find(|c| c.agent_id == agent)
+            .cloned()
+    }
+
+    /// The orchestrator callers attached to its channel.
+    pub(crate) fn callers(&self) -> &crate::callers::Callers {
+        &self.callers
     }
 
     /// The proxy's account and agent IDs.
@@ -749,17 +798,25 @@ impl ProxyState {
         )
     }
 
-    /// The profile's rate and, for a sandbox, its own (ADR 0036 §8): both
-    /// checked before either is charged, so a sandbox over its own rate
-    /// never spends the profile's, which other callers share.
-    pub(crate) fn check_rates(
-        &self,
-        profile: &Profile,
-        sandbox: Option<klav_core::ids::SandboxId>,
-    ) -> Result<(), ProxyError> {
-        let sandbox_rate = sandbox.map(|id| (format!("sandbox:{id}"), SANDBOX_RATE_PER_MINUTE));
+    /// The profile's rate and, for a sandbox, its own (ADR 0036 §8), and
+    /// for an orchestrator caller its signed `rate_per_minute` (ADR 0059
+    /// §5.1): all checked before either is charged, so a caller over its
+    /// own rate never spends the profile's, which other callers share.
+    pub(crate) fn check_rates(&self, profile: &Profile, caller: &Caller) -> Result<(), ProxyError> {
+        let sandbox_rate = caller
+            .sandbox()
+            .map(|id| (format!("sandbox:{id}"), SANDBOX_RATE_PER_MINUTE));
+        let caller_rate = match caller {
+            Caller::Orchestrator {
+                caller,
+                rate_per_minute,
+                ..
+            } if *rate_per_minute > 0 => Some((format!("caller:{caller}"), *rate_per_minute)),
+            _ => None,
+        };
         let mut rates = vec![(profile.name.clone(), profile.rate_per_minute)];
         rates.extend(sandbox_rate);
+        rates.extend(caller_rate);
         self.limits
             .check_all(&rates, Instant::now())
             .map_err(|retry_after| ProxyError::RateLimited { retry_after })
@@ -785,6 +842,7 @@ impl ProxyState {
         // (ADR 0036 §7, note of 2026-11-19): a new one is refused anyway.
         // So does every private bridge (ADR 0058 §2.3).
         if paused {
+            self.oauth_cache.evict_all_plaintext();
             self.cuts.cut_all_paused();
             self.bridges.end_all(self, crate::bridge::Gone::Paused);
         }
@@ -813,6 +871,20 @@ impl ProxyState {
         bridge: Option<crate::cuts::BridgeTarget>,
     ) -> crate::cuts::CutHandle {
         self.cuts.register_on(sandbox, bridge)
+    }
+
+    /// [`Self::register_cut_on`] for a call, whoever it comes from: an
+    /// orchestrator caller's registers with its caller too, so its end
+    /// cuts the call (ADR 0059 §5.2).
+    pub(crate) fn register_cut_for(
+        &self,
+        caller: &Caller,
+        bridge: Option<crate::cuts::BridgeTarget>,
+    ) -> crate::cuts::CutHandle {
+        match caller {
+            Caller::Orchestrator { caller: id, .. } => self.cuts.register_caller(*id, bridge),
+            _ => self.cuts.register_on(caller.sandbox(), bridge),
+        }
     }
 
     /// Shortens [`STREAM_MAX`] and [`STREAM_IDLE`] (tests).
@@ -923,7 +995,7 @@ impl ProxyState {
     pub(crate) fn request_timeout_for(&self, profile: &Profile, caller: &Caller) -> Duration {
         let wanted = profile.request_timeout.unwrap_or(self.request_timeout);
         match caller {
-            Caller::Local => wanted,
+            Caller::Local | Caller::Orchestrator { .. } => wanted,
             Caller::Sandbox { bound, .. } => {
                 #[cfg(test)]
                 if bound.relay_idle_secs.is_none()
@@ -1013,6 +1085,23 @@ impl ProxyState {
             }
         }
         self.cut_for(sandbox, e).await;
+    }
+
+    /// [`Self::cut_for_call`] for an orchestrator caller's call: a `423`
+    /// may be the caller's own pause — the refresh the guard needs to cut
+    /// its streams and zero its OAuth cache is due at once, not within
+    /// `GRANT_REFRESH` — and the caller's calls in flight are cut as
+    /// paused either way.
+    pub(crate) async fn cut_for_caller_call(&self, caller: AgentId, e: &ProxyError) {
+        if matches!(e, ProxyError::AgentsPaused) {
+            self.cuts().pause_callers(&[caller]);
+            if let Err(err) = self.refresh().await {
+                tracing::warn!(
+                    kind = redacted_kind(&err),
+                    "could not ask the server whose pause refused a caller's call"
+                );
+            }
+        }
     }
 
     async fn cut_sandboxes_for(&self, sandbox: klav_core::ids::SandboxId, e: &ProxyError) {
@@ -1474,16 +1563,13 @@ impl ProxyState {
     }
 
     /// The slots a request holds until its answer ends: one of all, and
-    /// for a sandbox one of its own. A full share of the sandbox, or a full
+    /// for an agent one of its own. A full share of the agent, or a full
     /// proxy, is `429 klav_rate_limited` at once; on Klav Cloud's proxy a
     /// call waits its turn among the account's for a while first, then
     /// gets `503 klav_proxy_backlog` ([`ProxyState::with_account_budget`]).
-    pub(crate) async fn take_slots(
-        &self,
-        sandbox: Option<klav_core::ids::SandboxId>,
-    ) -> Result<Slots, ProxyError> {
+    pub(crate) async fn take_slots(&self, owner: SlotOwner) -> Result<Slots, ProxyError> {
         let busy = ProxyError::RateLimited { retry_after: 1 };
-        let own = self.take_own_slot(sandbox).ok_or_else(|| busy.clone())?;
+        let own = self.take_own_slot(owner).ok_or_else(|| busy.clone())?;
         let all = match &self.account_budget {
             Some(budget) => tokio::time::timeout(
                 budget.queue_wait,
@@ -1508,27 +1594,24 @@ impl ProxyState {
         })
     }
 
-    /// The sandbox's own slot: `Some(None)` for a call that is not a
-    /// sandbox's, `None` when the sandbox's share is full.
-    fn take_own_slot(
-        &self,
-        sandbox: Option<klav_core::ids::SandboxId>,
-    ) -> Option<Option<tokio::sync::OwnedSemaphorePermit>> {
-        Some(match sandbox {
-            Some(id) => {
+    /// The agent's own slot: `Some(None)` for a call from this machine,
+    /// `None` when the agent's share is full.
+    fn take_own_slot(&self, owner: SlotOwner) -> Option<Option<tokio::sync::OwnedSemaphorePermit>> {
+        Some(match owner {
+            SlotOwner::Sandbox(_) | SlotOwner::Caller(_) => {
                 let mut shares = self
-                    .sandbox_in_flight
+                    .in_flight_shares
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                // Forget the shares nobody holds (ended sandboxes, idle
-                // ones): each held slot keeps a clone of its share.
+                // Forget the shares nobody holds (ended or idle agents):
+                // each held slot keeps a clone of its share.
                 shares.retain(|_, s| Arc::strong_count(s) > 1);
                 let share = shares
-                    .entry(id)
+                    .entry(owner)
                     .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(SANDBOX_IN_FLIGHT)));
                 Some(Arc::clone(share).try_acquire_owned().ok()?)
             }
-            None => None,
+            SlotOwner::Local => None,
         })
     }
 
@@ -1569,6 +1652,14 @@ impl ProxyState {
     pub async fn refresh(&self) -> Result<(), ClientError> {
         let refreshed = self.refresh_grant().await;
         self.note_pause(&refreshed);
+        if matches!(refreshed, Err(ClientError::Paused(_))) {
+            // A paused refresh never returns before the pause's memory
+            // hygiene: every RAM OAuth plaintext goes now (sealed pending
+            // commits stay), and the Caller Guard cuts every attached
+            // caller's streams with the pause reason within this refresh.
+            self.oauth_cache.evict_all_plaintext();
+            crate::callers::enforce(self).await;
+        }
         refreshed?;
         if let Err(e) = self.refresh_gone_issuers().await {
             tracing::warn!(
@@ -1583,11 +1674,14 @@ impl ProxyState {
     pub(crate) async fn refresh_grant(&self) -> Result<(), ClientError> {
         let mut session = self.session.write().await;
         let before = session.grant().payload.version;
+        let before_callers = session.grant().payload.callers.clone();
         session.refresh().await?;
         let parsed = profiles::of(&session);
         let granted_oauth = parsed.oauth_items();
         *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = parsed;
         if session.grant().payload.version != before {
+            self.callers
+                .note_grant_callers(&before_callers, &session.grant().payload.callers);
             self.oauth_cache.clear_for_grant(&granted_oauth);
         } else {
             self.oauth_cache.prune_ungranted(&granted_oauth);
@@ -1612,7 +1706,7 @@ impl ProxyState {
             return NotAllowed::ServerDenied;
         };
         let session = self.session.read().await;
-        let now = u64::try_from(klav_core_now_ms() / 1000).unwrap_or(0);
+        let now = u64::try_from(now_ms() / 1000).unwrap_or(0);
         outside_rules(
             &session.grant().payload.policy,
             item,
@@ -1667,9 +1761,12 @@ impl ProxyState {
             .any(|p| p.pg.is_some());
         // Its private bridges (ADR 0058 §2.1): which are gone or paused.
         let bridges = !session.grant().payload.bridges.is_empty();
+        // Its orchestrator callers (ADR 0059 §5.1): the same.
+        let callers = !session.grant().payload.callers.is_empty();
         let mut bridge_states = (Vec::new(), Vec::new());
+        let mut caller_states = (Vec::new(), Vec::new());
         let (gone, gateway, tunnels_on, pg_on, requests_on) =
-            if !issuers && !mcp && !tunnels && !pg && !bridges {
+            if !issuers && !mcp && !tunnels && !pg && !bridges && !callers {
                 (Vec::new(), false, false, false, false)
             } else {
                 let res = session
@@ -1688,6 +1785,9 @@ impl ProxyState {
                 session.agent().note_formats(me.formats.as_ref());
                 if bridges {
                     bridge_states = (me.gone_bridges.clone(), me.paused_bridges.clone());
+                }
+                if callers {
+                    caller_states = (me.gone_callers.clone(), me.paused_callers.clone());
                 }
                 (
                     if issuers { me.gone_issuers } else { Vec::new() },
@@ -1710,6 +1810,9 @@ impl ProxyState {
         // The Bridge Guard at once, not 5 s later (ADR 0058 §2.3).
         self.bridges.set_states(bridge_states.0, bridge_states.1);
         crate::bridge::enforce(self).await;
+        // The Caller Guard with it (ADR 0059 §5.2).
+        self.callers.set_states(caller_states.0, caller_states.1);
+        crate::callers::enforce(self).await;
         Ok(())
     }
 }
@@ -1739,14 +1842,39 @@ pub(crate) enum Caller {
         bound: crate::claims::Bound,
         key: [u8; 32],
     },
+    /// An orchestrator caller, through the pinned channel (ADR 0059 §5.2):
+    /// the caller its key is attached as, that key, the profiles of its
+    /// signed grant entry as the call was accepted, and its own rate.
+    Orchestrator {
+        caller: klav_core::ids::AgentId,
+        key: [u8; 32],
+        profiles: Arc<Vec<String>>,
+        rate_per_minute: u32,
+    },
 }
 
 impl Caller {
     pub(crate) fn sandbox(&self) -> Option<klav_core::ids::SandboxId> {
         match self {
-            Self::Local => None,
+            Self::Local | Self::Orchestrator { .. } => None,
             Self::Sandbox { bound, .. } => Some(bound.sandbox_id),
         }
+    }
+
+    /// The orchestrator caller it comes from, if one.
+    pub(crate) fn orchestrator(&self) -> Option<klav_core::ids::AgentId> {
+        match self {
+            Self::Orchestrator { caller, .. } => Some(*caller),
+            _ => None,
+        }
+    }
+
+    /// Whether the receiver is an agent that gets actions, not values (a
+    /// sandbox or an orchestrator caller): its responses never carry a
+    /// provider credential of their own (`Set-Cookie`, `WWW-Authenticate`;
+    /// ADR 0059 §4).
+    pub(crate) fn gets_actions(&self) -> bool {
+        !matches!(self, Self::Local)
     }
 }
 
@@ -1760,6 +1888,7 @@ pub(crate) async fn serve_call(state: &ProxyState, req: Request, caller: Caller)
     let started = Instant::now();
     let method = req.method().clone();
     let sandbox = caller.sandbox();
+    let orchestrator = caller.orchestrator();
     let result = forward(state, req, caller).await;
     let (status, error) = match &result {
         Ok(res) => (res.status().as_u16(), ""),
@@ -1772,6 +1901,7 @@ pub(crate) async fn serve_call(state: &ProxyState, req: Request, caller: Caller)
         status,
         error,
         sandbox = sandbox.map(|s| s.to_string()),
+        caller = orchestrator.map(|c| c.to_string()),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "proxied call"
     );
@@ -1802,6 +1932,7 @@ fn judgeable_method(method: &str) -> bool {
 /// server's approval key for `proxy` and the exact query, so a remembered
 /// approval is never checked for a request with another query. (The
 /// server's own key has no query: see `api.md` §8.7.)
+#[allow(clippy::too_many_arguments)]
 fn approval_key(
     profile: &Profile,
     target: Target<'_>,
@@ -1809,11 +1940,12 @@ fn approval_key(
     path: &str,
     query: Option<&str>,
     sandbox: Option<klav_core::ids::SandboxId>,
+    orchestrator: Option<klav_core::ids::AgentId>,
     mcp: Option<McpClaims<'_>>,
 ) -> String {
     let mcp = mcp.map(|m| (m.tool, m.args, m.local_client));
     format!(
-        "{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}",
+        "{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}",
         profile.resource,
         target.host(profile),
         target.upgrade(),
@@ -1821,6 +1953,7 @@ fn approval_key(
         path,
         query,
         sandbox,
+        orchestrator,
         mcp
     )
 }
@@ -2082,7 +2215,9 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
     // runs here, on every request of a kept-alive connection.
     let foreign = match &caller {
         Caller::Local => not_local(&parts.headers, state.local_port),
-        Caller::Sandbox { .. } => not_sandbox_local(&parts.headers),
+        // A caller's local listener relays bytes and checks nothing, as a
+        // sandbox's forwarder does (ADR 0059 §5.2): the same check here.
+        Caller::Sandbox { .. } | Caller::Orchestrator { .. } => not_sandbox_local(&parts.headers),
     };
     if foreign {
         return Err(ProxyError::NotAllowed(NotAllowed::NotLocal));
@@ -2105,6 +2240,12 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
         .get(name)
         .cloned()
         .ok_or(ProxyError::NotAllowed(NotAllowed::UnknownProfile))?;
+    // A `caller_only` profile is for orchestrator callers alone (ADR 0059
+    // §5.1, T360): on every other path it is, for the caller, a profile
+    // the proxy does not have.
+    if profile.caller_only && !matches!(caller, Caller::Orchestrator { .. }) {
+        return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+    }
     // A sandbox only uses the profiles it was started with, and the
     // base-URL ones the person attached to it from one of its secret
     // requests (ADR 0053 §5; checked again here, since a later grant may
@@ -2118,6 +2259,13 @@ async fn forward(state: &ProxyState, req: Request, caller: Caller) -> Result<Res
         if !issued && !attached {
             return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
         }
+    }
+    // An orchestrator caller only uses the profiles of its signed grant
+    // entry (ADR 0059 §5.2; checked again here, as the sandbox's are).
+    if let Caller::Orchestrator { profiles, .. } = &caller
+        && !profiles.iter().any(|p| p == name)
+    {
+        return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
     }
     if profile.mcp.is_some() {
         return crate::mcp::forward(state, parts, body, caller, profile).await;
@@ -2171,15 +2319,13 @@ pub(crate) async fn forward_to(
     // ([`CountedBody`]). Taken, and the body read, before the
     // rates: a call refused for a slot, or for a body that stalls, never
     // spends a rate (review of #306, N3).
-    let mut permit = state.take_slots(caller.sandbox()).await?;
+    let mut permit = state.take_slots(SlotOwner::of(caller)).await?;
     // Registered before the server is asked for the item: an end of the
     // sandbox or a pause from here on cuts this call, its answer included
     // (ADR 0036 §7, note of 2026-11-19). One that came before is the
     // server's refusal, or the check of the sandbox after the access. A
     // call through a private bridge is cut with the bridge too.
-    let cut = state
-        .cuts
-        .register_on(caller.sandbox(), profile.bridge_target());
+    let cut = state.register_cut_for(caller, profile.bridge_target());
     let idle = Duration::from_millis(
         state
             .request_body_idle_ms
@@ -2195,7 +2341,7 @@ pub(crate) async fn forward_to(
     .await
     .map_err(|e| state.body_refusal(e))?;
     permit.hold(held);
-    state.check_rates(profile, caller.sandbox())?;
+    state.check_rates(profile, caller)?;
     let sent = send_upstream(
         state,
         profile,
@@ -2213,7 +2359,7 @@ pub(crate) async fn forward_to(
         cut,
     )
     .await?;
-    respond(sent, caller.sandbox().is_some(), None)
+    respond(sent, caller.gets_actions(), None)
 }
 
 /// A request ready for the upstream, once its checks passed.
@@ -2402,10 +2548,8 @@ async fn authorize_force_once(
     // credential-less bridge profile (`auth_none`, ADR 0058 §3.3) has no
     // item: the server judges its bridge target, and nothing is decrypted.
     let asked_item = match profile.item() {
-        Some(item) => access(state, profile, item, &asked, caller.sandbox())
-            .await
-            .map(Some),
-        None => bridge_access(state, profile, &asked, caller.sandbox())
+        Some(item) => access(state, profile, item, &asked, caller).await.map(Some),
+        None => bridge_access(state, profile, &asked, caller)
             .await
             .map(|()| None),
     };
@@ -2421,6 +2565,9 @@ async fn authorize_force_once(
                 // for the definite gone-item cases; a mere policy denial must
                 // never lose the only copy of a rotated refresh token.
                 state.oauth_cache.evict_item(item, false);
+            }
+            if let Some(id) = caller.orchestrator() {
+                state.cut_for_caller_call(id, &e).await;
             }
             state
                 .cut_for_call(caller.sandbox(), profile.bridge_id(), &e)
@@ -2456,6 +2603,20 @@ async fn authorize_force_once(
             tokio::time::Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0)),
         );
     }
+    if let Caller::Orchestrator {
+        caller: id, key, ..
+    } = caller
+    {
+        // It must still be the same caller, attached with the same key: the
+        // server authorised this call for that one.
+        let still = state
+            .callers()
+            .live_by_key(key)
+            .is_some_and(|live| live.caller == *id);
+        if !still {
+            return Err(ProxyError::CallerRevoked);
+        }
+    }
     if let Some(reason) = cut.reason() {
         return Err(cut_error(reason));
     }
@@ -2475,7 +2636,7 @@ async fn authorize_force_once(
     // A temporary item expires on this machine's wall clock, online or
     // not (ADR 0056). Its value may not be put into a header at the
     // boundary, and no answer already in flight may outlive it.
-    let item_deadline = match temporary_item_deadline(item.expires_at_ms(), klav_core_now_ms()) {
+    let item_deadline = match temporary_item_deadline(item.expires_at_ms(), now_ms()) {
         Ok(deadline) => deadline,
         Err(()) => {
             if profile.oauth.is_some() {
@@ -2732,7 +2893,7 @@ pub(crate) async fn send_upstream(
         });
         if worthwhile && let Some(shared) = shared {
             tokio::spawn(async move {
-                let cut = shared.register_cut_on(caller.sandbox(), profile.bridge_target());
+                let cut = shared.register_cut_for(&caller, profile.bridge_target());
                 let mcp = mcp_owned
                     .as_ref()
                     .map(|(tool, args, local_client)| McpClaims {
@@ -2771,7 +2932,7 @@ fn oauth_forced_refresh_would_begin(state: &ProxyState, profile: &Profile) -> bo
     };
     state
         .oauth_cache
-        .forced_would_begin(item, crate::oauth::now_ms())
+        .forced_would_begin(item, crate::proxy::now_ms())
         .is_ok()
 }
 
@@ -2930,6 +3091,7 @@ pub(crate) fn cut_error(reason: crate::cuts::CutReason) -> ProxyError {
         crate::cuts::CutReason::SandboxEnded => ProxyError::SandboxRevoked,
         crate::cuts::CutReason::Paused => ProxyError::AgentsPaused,
         crate::cuts::CutReason::BridgeGone => ProxyError::BridgeOffline,
+        crate::cuts::CutReason::CallerRevoked => ProxyError::CallerRevoked,
     }
 }
 
@@ -3198,7 +3360,7 @@ async fn access(
     profile: &Profile,
     item: ItemId,
     asked: &Asked<'_>,
-    sandbox: Option<klav_core::ids::SandboxId>,
+    caller: &Caller,
 ) -> Result<AccessedItem, ProxyError> {
     let Asked {
         method,
@@ -3207,7 +3369,18 @@ async fn access(
         mcp,
         target,
     } = *asked;
-    let key = approval_key(profile, target, method, path, query, sandbox, mcp);
+    let sandbox = caller.sandbox();
+    let orchestrator = caller.orchestrator();
+    let key = approval_key(
+        profile,
+        target,
+        method,
+        path,
+        query,
+        sandbox,
+        orchestrator,
+        mcp,
+    );
     let waiting = state
         .pending
         .lock()
@@ -3249,7 +3422,7 @@ async fn access(
                 forget();
                 return Err(ProxyError::ApprovalDenied);
             }
-            ApprovalStatus::Pending if info.expires_at > klav_core_now_ms() => {
+            ApprovalStatus::Pending if info.expires_at > now_ms() => {
                 return Err(ProxyError::ApprovalPending {
                     approval_id: id,
                     expires_at: info.expires_at,
@@ -3276,6 +3449,10 @@ async fn access(
             // the log.
             let in_grant = session.grant().items.contains_key(&item);
             let mut call = profile.call(item, method, path, &seen.tags, sandbox);
+            call.caller = orchestrator;
+            if orchestrator.is_some() {
+                call.reason = "credential proxy call from an orchestrator caller";
+            }
             if let Target::Tunnel(host) = target {
                 call.host = host;
                 call.upgrade = target.upgrade();
@@ -3322,6 +3499,26 @@ async fn access(
                     approval_id,
                     expires_at,
                 });
+            }
+            Err(ClientError::Api { status: 409, .. }) if !retried => {
+                retried = true;
+                // The grant changed while this access was in flight (the
+                // server's `409` of ADR 0059 §5.2): refresh it, so the
+                // retry is judged against the grant now in force.
+                if let Err(e) = state.refresh_grant().await {
+                    return Err(refused(
+                        state,
+                        profile,
+                        target,
+                        method,
+                        path,
+                        sandbox,
+                        &e,
+                        Origin::Asked,
+                    )
+                    .await);
+                }
+                continue;
             }
             Err(ClientError::Crypto(_)) if !retried => {
                 retried = true;
@@ -3381,8 +3578,9 @@ async fn bridge_access(
     state: &ProxyState,
     profile: &Profile,
     asked: &Asked<'_>,
-    sandbox: Option<klav_core::ids::SandboxId>,
+    caller: &Caller,
 ) -> Result<(), ProxyError> {
+    let sandbox = caller.sandbox();
     let target = profile
         .bridge
         .as_ref()
@@ -3399,12 +3597,15 @@ async fn bridge_access(
                 host: &profile.upstream.host,
                 method: asked.method,
                 path: asked.path,
-                reason: if sandbox.is_some() {
+                reason: if caller.orchestrator().is_some() {
+                    "credential proxy call from an orchestrator caller through a private bridge"
+                } else if sandbox.is_some() {
                     "credential proxy call from a sandbox through a private bridge"
                 } else {
                     "credential proxy call through a private bridge"
                 },
                 sandbox,
+                caller: caller.orchestrator(),
             })
             .await
     };
@@ -3432,7 +3633,7 @@ fn remember(
     id: ApprovalId,
     expires_at: i64,
 ) {
-    let now = klav_core_now_ms();
+    let now = now_ms();
     pending.retain(|_, (_, until)| *until > now);
     while pending.len() >= MAX_PENDING {
         let Some(first) = pending
@@ -3447,7 +3648,7 @@ fn remember(
     pending.insert(key, (id, expires_at));
 }
 
-fn klav_core_now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -3735,7 +3936,7 @@ pub(crate) type McpAnswer = Box<
 /// (ADR 0049 §2.4, T265), and its body goes through `mcp`.
 pub(crate) fn respond(
     sent: Sent,
-    for_sandbox: bool,
+    for_agent: bool,
     mcp: Option<McpAnswer>,
 ) -> Result<Response, ProxyError> {
     let Sent {
@@ -3767,7 +3968,7 @@ pub(crate) fn respond(
             // A cookie the provider sets is a credential of its own, usable
             // without the proxy and after the sandbox ends: a sandbox gets
             // actions, not values.
-            || (for_sandbox && SANDBOX_DROPPED_RESPONSE_HEADERS.contains(&n))
+            || (for_agent && AGENT_DROPPED_RESPONSE_HEADERS.contains(&n))
             // No MCP client starts its own sign-in with the provider.
             || (is_mcp && n == "www-authenticate")
             || (strip_oauth_headers && (n == "set-cookie" || n == "www-authenticate"))
@@ -3845,6 +4046,8 @@ enum BodyCutReason {
     AgentsPaused,
     /// The private bridge the call went through is gone.
     BridgeGone,
+    /// The orchestrator caller the call came from is out of the grant.
+    CallerRevoked,
     /// The redactor's hold grew past its cap.
     RedactorLimit,
     /// The upstream body broke.
@@ -3863,6 +4066,7 @@ impl BodyCutReason {
             Self::SandboxEnded => "sandbox_ended",
             Self::AgentsPaused => "agents_paused",
             Self::BridgeGone => "bridge_gone",
+            Self::CallerRevoked => "caller_revoked",
             Self::RedactorLimit => "redactor_limit",
             Self::UpstreamError => "upstream_error",
             Self::CallerDisconnected => "caller_disconnected",
@@ -3877,6 +4081,7 @@ impl From<crate::cuts::CutReason> for BodyCutReason {
             crate::cuts::CutReason::SandboxEnded => Self::SandboxEnded,
             crate::cuts::CutReason::Paused => Self::AgentsPaused,
             crate::cuts::CutReason::BridgeGone => Self::BridgeGone,
+            crate::cuts::CutReason::CallerRevoked => Self::CallerRevoked,
         }
     }
 }
@@ -5466,20 +5671,40 @@ pub(crate) mod tests {
             tunnel: None,
             request_timeout: None,
             oauth: None,
+            caller_only: false,
         };
         // A sandbox never reuses another's (or this machine's) approval.
         let one = klav_core::ids::SandboxId::generate();
         let two = klav_core::ids::SandboxId::generate();
         let up = Target::Upstream;
         let keys = [
-            approval_key(&profile, up, "DELETE", "/v1/items/1", None, None, None),
-            approval_key(&profile, up, "DELETE", "/v1/items/1", Some(""), None, None),
+            approval_key(
+                &profile,
+                up,
+                "DELETE",
+                "/v1/items/1",
+                None,
+                None,
+                None,
+                None,
+            ),
+            approval_key(
+                &profile,
+                up,
+                "DELETE",
+                "/v1/items/1",
+                Some(""),
+                None,
+                None,
+                None,
+            ),
             approval_key(
                 &profile,
                 up,
                 "DELETE",
                 "/v1/items/1",
                 Some("a=1"),
+                None,
                 None,
                 None,
             ),
@@ -5491,9 +5716,28 @@ pub(crate) mod tests {
                 Some("a=2"),
                 None,
                 None,
+                None,
             ),
-            approval_key(&profile, up, "DELETE", "/v1/items/1", None, Some(one), None),
-            approval_key(&profile, up, "DELETE", "/v1/items/1", None, Some(two), None),
+            approval_key(
+                &profile,
+                up,
+                "DELETE",
+                "/v1/items/1",
+                None,
+                Some(one),
+                None,
+                None,
+            ),
+            approval_key(
+                &profile,
+                up,
+                "DELETE",
+                "/v1/items/1",
+                None,
+                Some(two),
+                None,
+                None,
+            ),
             // A handshake never reuses a plain call's approval, nor one to
             // another tunnel host (ADR 0052 §3).
             approval_key(
@@ -5504,12 +5748,14 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
             ),
             approval_key(
                 &profile,
                 Target::Tunnel("t.example.com"),
                 "DELETE",
                 "/v1/items/1",
+                None,
                 None,
                 None,
                 None,
@@ -5524,7 +5770,7 @@ pub(crate) mod tests {
 
     #[test]
     fn remembered_approvals_are_capped_and_expire() {
-        let now = klav_core_now_ms();
+        let now = now_ms();
         let mut pending = HashMap::new();
         remember(&mut pending, "old".into(), ApprovalId::generate(), now - 1);
         remember(
@@ -5811,8 +6057,8 @@ pub(crate) mod tests {
 
     #[test]
     fn temporary_item_deadline_is_inclusive_and_permanent_items_have_none() {
-        let expires = klav_core_now_ms() + 60_000;
-        assert!(temporary_item_deadline(None, klav_core_now_ms()).is_ok_and(|d| d.is_none()));
+        let expires = now_ms() + 60_000;
+        assert!(temporary_item_deadline(None, now_ms()).is_ok_and(|d| d.is_none()));
         assert!(temporary_item_deadline(Some(expires), expires - 1).is_ok_and(|d| d.is_some()));
         assert!(temporary_item_deadline(Some(expires), expires).is_err());
         assert!(temporary_item_deadline(Some(expires), expires + 1).is_err());

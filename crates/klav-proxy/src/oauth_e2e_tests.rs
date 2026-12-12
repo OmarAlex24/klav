@@ -615,6 +615,7 @@ async fn world_with(rotating: bool, item_auth_method: &str, grant_type: OAuthGra
         issuers: Vec::new(),
         local_clients: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
     };
     ana.grant_items(proxy_id, signed.clone(), &report.pairing_code)
         .await
@@ -2056,6 +2057,14 @@ async fn a_forged_high_sequence_is_not_authenticated_and_does_not_poison_the_wat
 #[tokio::test(flavor = "multi_thread")]
 async fn background_commit_retry_continues_past_four_transient_server_failures() {
     let world = world(true, "client_secret_basic").await;
+    // The first exchange commits with the default server-write bound: the
+    // tightened one below is for the frozen retry loop, and applying it to
+    // this write would make a slow machine fail the call it sets up.
+    assert_eq!(
+        world.proxy.get("/oauth/v1/data").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
     world
         .state
         .oauth_cache
@@ -2063,11 +2072,6 @@ async fn background_commit_retry_continues_past_four_transient_server_failures()
     world
         .state
         .set_oauth_server_write_wait(Duration::from_millis(30));
-    assert_eq!(
-        world.proxy.get("/oauth/v1/data").await.status(),
-        StatusCode::OK
-    );
-    assert_eq!(oauth_row(&world).map(|(seq, _)| seq), Some(1));
     assert!(
         world
             .state
@@ -2408,5 +2412,83 @@ async fn a_reauth_notice_lost_to_a_server_blip_is_retried_on_the_next_call() {
         world.provider.token_requests().len(),
         2,
         "the local reauth latch still prevented another provider exchange"
+    );
+}
+
+/// ADR 0059 §9 T356 / the lease machine of layer 3: a fresh replica with
+/// no cached token, finding the refresh lease held by another replica,
+/// waits it out — never fails fast — and, once the holder commits and
+/// releases, resynchronizes the newer sealed generation through the
+/// conflict answer and exchanges it. Guards `fail_fast_on_lock`: it must
+/// stay `true` only when an unexpired cached token can still serve.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_without_a_cached_token_waits_out_the_lease_and_resyncs() {
+    let mut world = world(true, "client_secret_basic").await;
+
+    // Replica B: a second proxy of the same account, granted the same item.
+    let home_b = Home::at(world.dir.path().join("proxy-b"));
+    let report_b = init(InitOptions {
+        home: home_b.clone(),
+        name: "klav-proxy".into(),
+        server: world.server.url.clone(),
+        email: EMAIL.into(),
+        key_store: KeyStoreChoice::File,
+        key_file: None,
+        env: StartEnv::default(),
+    })
+    .await
+    .expect("init replica");
+    let replica_id: klav_core::ids::AgentId = report_b.agent_id.parse().expect("agent id");
+    world
+        .ana
+        .grant_items(replica_id, world.request.clone(), &report_b.pairing_code)
+        .await
+        .expect("grant replica");
+    let (replica, _state_b) = start_proxy(&home_b).await;
+
+    // The token endpoint holds its answers at the gate. Replica A starts
+    // its first exchange: it takes the lease and stalls inside it.
+    let gate = world.provider.gate_token_answers();
+    let a = world.proxy.clone();
+    let a_call = tokio::spawn(async move { a.get("/oauth/v1/data").await });
+    wait_for(
+        || world.provider.token_requests().len() == 1,
+        "replica A's exchange inside the lease",
+    )
+    .await;
+
+    // Replica B calls with nothing cached: the lease answer is `423
+    // Locked`. It must wait, not fail.
+    let b = replica.clone();
+    let b_call = tokio::spawn(async move { b.get("/oauth/v1/data").await });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        world.provider.token_requests().len() == 1,
+        "the waiting replica never exchanges behind the lease"
+    );
+    gate.send(true).expect("open the token answer gate");
+
+    // A finishes and releases; B's retry resynchronizes the committed
+    // generation and exchanges it — both calls succeed.
+    let res_a = tokio::time::timeout(Duration::from_secs(15), a_call)
+        .await
+        .expect("replica A answered")
+        .expect("join");
+    assert_eq!(res_a.status(), StatusCode::OK, "replica A");
+    let res_b = tokio::time::timeout(Duration::from_secs(15), b_call)
+        .await
+        .expect("replica B answered")
+        .expect("join");
+    assert_eq!(
+        res_b.status(),
+        StatusCode::OK,
+        "replica B waited and succeeded"
+    );
+    let token_requests = world.provider.token_requests();
+    assert_eq!(token_requests.len(), 2, "{token_requests:?}");
+    assert!(
+        token_requests[1].body.contains("refresh_token=rt-2"),
+        "replica B resynchronized the committed generation: {:?}",
+        token_requests[1].body
     );
 }

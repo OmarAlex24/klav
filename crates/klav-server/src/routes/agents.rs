@@ -991,6 +991,21 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         }
         _ => (Vec::new(), Vec::new()),
     };
+    // Orchestrator callers (ADR 0059 §5.2): said only while the account's
+    // `proxy_callers` switch is on, as `mcp_gateway`.
+    let proxy_callers =
+        crate::routes::account::proxy_callers_since(&state.db().pool, auth.account_id)
+            .await?
+            .map(|_| true);
+    // The callers of a proxy's grant that no longer work, so the proxy
+    // cuts them within `GRANT_REFRESH` without waiting for a proxied call,
+    // as the bridges.
+    let (gone_callers, paused_callers) = match (&proxy_callers, &payload) {
+        (Some(true), Some(payload)) => {
+            caller_states(&state, auth.account_id, &payload.callers).await?
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
     // Klav Cloud's hosted proxy (ADR 0051 §3.5): said only to the agents it
     // registered, so every other agent's answer stays byte for byte.
     let hosted: i64 = sqlx::query_scalar("SELECT hosted FROM agents WHERE id = $1")
@@ -1046,6 +1061,8 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
         gone_issuers,
         gone_bridges,
         paused_bridges,
+        gone_callers,
+        paused_callers,
         mcp_gateway,
         proxy_tunnels,
         pg_guard,
@@ -1147,6 +1164,33 @@ async fn bridge_states(
     let mut conn = state.db().pool.acquire().await?;
     for bridge in bridges {
         let id = bridge.agent_id;
+        match crate::routes::bridges::bridge_works(&mut conn, account, id, now).await {
+            Ok(()) => {}
+            Err(ApiError::Paused(_)) => paused.push(id),
+            Err(ApiError::Coded(_, ErrorCode::BridgeRevoked, _)) => gone.push(id),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((gone, paused))
+}
+
+/// The orchestrator callers of `callers` that are gone (revoked, denied,
+/// lapsed or not agents of the account) and those that are paused, alone
+/// or with every agent, as [`bridge_states`] judges the bridges, each in
+/// the grant's order (ADR 0059 §5.2).
+async fn caller_states(
+    state: &AppState,
+    account: AccountId,
+    callers: &[ProxyCaller],
+) -> ApiResult<(Vec<AgentId>, Vec<AgentId>)> {
+    let (mut gone, mut paused) = (Vec::new(), Vec::new());
+    if callers.is_empty() {
+        return Ok((gone, paused));
+    }
+    let now = now_ms();
+    let mut conn = state.db().pool.acquire().await?;
+    for caller in callers {
+        let id = caller.agent_id;
         match crate::routes::bridges::bridge_works(&mut conn, account, id, now).await {
             Ok(()) => {}
             Err(ApiError::Paused(_)) => paused.push(id),

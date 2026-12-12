@@ -155,7 +155,7 @@ pub(crate) fn hosts(state: &ProxyState, names: &[String]) -> Vec<String> {
     let profiles = state.profiles();
     let mut out = std::collections::BTreeSet::new();
     for profile in names.iter().filter_map(|n| profiles.get(n)) {
-        if profile.mcp.is_some() {
+        if profile.mcp.is_some() || profile.caller_only {
             continue;
         }
         out.insert(profile.upstream_shown());
@@ -229,6 +229,7 @@ fn choose(
     let mut found = names
         .iter()
         .filter_map(|n| profiles.get(n))
+        .filter(|p| !p.caller_only)
         .filter_map(|p| {
             if p.upstream.host == host && p.upstream.port == port {
                 Some((p, false))
@@ -504,11 +505,13 @@ async fn handshake(
         .take_long_lived(sandbox)
         .ok_or(ProxyError::TunnelsFull)?;
     // A call slot for the handshake only: the open tunnel holds its own.
-    let permit = state.take_slots(Some(sandbox)).await?;
+    let permit = state
+        .take_slots(crate::proxy::SlotOwner::of(caller))
+        .await?;
     // Registered before the server is asked, as every call (T295), and
     // with its private bridge, if any.
     let cut = state.register_cut_on(Some(sandbox), profile.bridge_target());
-    state.check_rates(profile, Some(sandbox))?;
+    state.check_rates(profile, caller)?;
     let mut headers = crate::proxy::forwarded_headers(&parts.headers, &profile.header);
     for name in &TOOL_HANDSHAKE_HEADERS {
         headers.remove(name);
@@ -989,6 +992,7 @@ pub(crate) async fn run(relay: Relay, mut outside: watch::Receiver<Option<Outsid
                     crate::cuts::CutReason::SandboxEnded => "klav_sandbox_revoked",
                     crate::cuts::CutReason::Paused => "klav_agents_paused",
                     crate::cuts::CutReason::BridgeGone => "klav_bridge_offline",
+                    crate::cuts::CutReason::CallerRevoked => "klav_caller_revoked",
                 })),
                 () = tokio::time::sleep_until(deadline) => ctl.stop(if at_expiry {
                     Stop::Cut(1008, "klav_sandbox_expired")
@@ -1377,6 +1381,7 @@ mod tests {
             }),
             request_timeout: None,
             oauth: None,
+            caller_only: false,
         }
     }
 
@@ -1439,5 +1444,29 @@ mod tests {
             assert!(pick(&mine, bad, true).is_err(), "{bad}");
         }
         assert!(pick(&mine, "https://rt.example.com:443/", true).is_err());
+    }
+
+    /// ADR 0059 §5.1 (T360): a `caller_only` profile never opens for a
+    /// sandbox's `CONNECT`, though the sandbox's signed list names it —
+    /// neither its upstream nor one of its tunnel hosts.
+    #[test]
+    fn a_connect_never_opens_a_caller_only_profile() {
+        let mut callers =
+            tunnel_profile("callers", "callers.example.com", &["co.example.com"], false);
+        callers.caller_only = true;
+        let profiles = crate::profiles::Profiles::from_list(vec![
+            tunnel_profile("api", "api.example.com", &[], false),
+            callers,
+        ]);
+        let names: Vec<String> = ["api", "callers"].iter().map(|s| (*s).to_owned()).collect();
+        let pick = |target: &str| {
+            let uri: Uri = target.parse().unwrap();
+            choose(&profiles, true, &names, &uri, &HeaderMap::new())
+        };
+        for target in ["callers.example.com:443", "co.example.com:443"] {
+            assert!(pick(target).is_err(), "{target}");
+        }
+        let opened = pick("api.example.com:443").expect("api still opens");
+        assert_eq!(opened.profile.as_str(), "api");
     }
 }

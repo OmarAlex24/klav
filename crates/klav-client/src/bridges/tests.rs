@@ -309,6 +309,7 @@ fn removing_a_bridge_takes_its_profiles_rules_and_issuers_names() {
             bridge_entry(home, &["qwen4", "lan-api"]),
             bridge_entry(other, &["ollama"]),
         ],
+        callers: Vec::new(),
     };
 
     // One target only: its profile, its rule, the issuer's name of it.

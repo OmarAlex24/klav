@@ -1319,7 +1319,7 @@ y no se puede repetir más tarde.
 
 | Método y ruta | Respuesta |
 |---|---|
-| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, gone_bridges?, paused_bridges?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, private_bridges?, hosted_proxy?, formats? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15; `private_bridges`, `gone_bridges` y `paused_bridges`: §8.18; `formats`: abajo) |
+| `GET /v1/agent/me` | `{ id, name, status, lapsed?, account_id, account_public_identity, grant?, paused?, account_delete_at?, gone_issuers?, gone_bridges?, paused_bridges?, gone_callers?, paused_callers?, mcp_gateway?, proxy_tunnels?, pg_guard?, sandbox_secret_requests?, private_bridges?, hosted_proxy?, formats? }` (`proxy_tunnels`: §8.16; `pg_guard`: §8.17; `sandbox_secret_requests`: §8.12; `hosted_proxy`: §8.15; `private_bridges`, `gone_bridges` y `paused_bridges`: §8.18; `gone_callers` y `paused_callers`: §8.19; `formats`: abajo) |
 | `PUT /v1/agent/identity-v2` | `204` (§8.1) |
 
 `formats` (ADR 0057, capas 07 y 08) es `{ identity_v2,
@@ -2243,7 +2243,7 @@ El [ADR 0058](decisiones/0058-private-bridge-and-long-streaming.md) añade el gr
 
 **La bitácora** (§9, especificación §13.7): `bridge.connected` y `bridge.conflict` llevan `agent_id` (el proxy) y `bridge_id`, y nada de elemento, permiso, razón, host ni resultado. `klav log verify` exige que el puente esté en los `bridges` del último grant del proxy que avaló la firma de la cuenta; en `bridge.connected`, además, la firma del puente con la identidad de ese grant, un `at_ms` a no más de 5 min del evento, al menos un destino del grant y un *nonce* que ningún `attach` anterior de ese puente usó. Un `agent.access` sin elemento solo vale como la llamada de arriba, y su `bridge_id` y `bridge_target` tienen que ser los firmados. `bridge_id` o `bridge_target` en cualquier otra acción es manipulación. Un `klav log verify` anterior falla ante el primero de estos eventos, como advierte la hoja del interruptor.
 
-### 8.19 Perfiles OAuth2 y llamadores de orquestador (ADR 0059, capa 2)
+### 8.19 Perfiles OAuth2 y llamadores de orquestador (ADR 0059, capas 2–4)
 
 El [ADR 0059](decisiones/0059-oauth2-profiles-and-orchestrator-callers.md) añade dos interruptores de cuenta, independientes y de un solo sentido. Mientras están apagados, las respuestas antiguas no cambian byte a byte; los campos nuevos se rechazan antes de evaluar o registrar nada:
 
@@ -2268,7 +2268,7 @@ Cuando un arrendamiento vence sin commit, la fila queda `indeterminate` al sigui
 
 **Acceso y refresco directo.** En un acceso `proxy` por un perfil OAuth, `AccessGranted.oauth_state` trae el blob actual si existe. Con `claims.oauth_refresh`, la petición nunca puede ir a un sandbox ni a un llamador, nunca se convierte en `ask` y tiene que ser exactamente `POST` al host HTTPS, puerto y ruta del `token_url` firmado en `OAuthProfile` (el puerto 443 puede omitirse; otro puerto explícito, por ejemplo `:8443`, tiene que coincidir exactamente); cualquier otra coincidencia se rechaza con `403`. Ninguna regla de alcance puede autorizar ni debilitar ese cotejo. Además, un acceso de proxy que no sea `oauth_refresh` hacia ese host:puerto y ruta se rechaza siempre con `403`, así ningún sandbox ni llamador hereda `POST token_url`. Un `token_url` de puente privado no es un refresco directo.
 
-**Llamadores.** `AccessRequest.caller` solo vale con `permission: proxy`, sin `sandbox` ni `local_client` y con el interruptor `proxy_callers` encendido. El agente tiene que estar en `grant.callers`, seguir activo con la misma identidad pública firmada y tener autorizado el perfil del elemento. Su pausa responde `423 agents_paused` con el objeto `paused`; la pausa del propio proxy sigue respondiendo `403`. Una aprobación de esa llamada queda ligada al llamador en su `target_key`, y la solicitud firmada usa la tercera variante de `ApprovalCaller`. Los perfiles `caller_only` nunca entran en un sandbox: `sandbox.issued` los rechaza con `403 profile_not_allowed`.
+**Llamadores.** `AccessRequest.caller` solo vale con `permission: proxy`, sin `sandbox` ni `local_client` y con el interruptor `proxy_callers` encendido. El agente tiene que estar en `grant.callers`, seguir activo con la misma identidad pública firmada y tener autorizado el perfil del elemento. Su pausa responde `423 agents_paused` con el objeto `paused`; la pausa del propio proxy sigue respondiendo `403`. Una aprobación de esa llamada queda ligada al llamador en su `target_key`, y la solicitud firmada usa la tercera variante de `ApprovalCaller`. Los perfiles `caller_only` nunca entran en un sandbox: `sandbox.issued` los rechaza con `403 profile_not_allowed`. Si el grant cambia mientras un `ask` del llamador está en vuelo, el acceso responde `409 conflict` y el proxy reintenta contra el grant nuevo tras recargarlo.
 
 ## 9. Bitácora
 

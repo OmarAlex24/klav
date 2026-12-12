@@ -380,6 +380,7 @@ async fn world() -> World {
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
             },
             &pairing,
         )
@@ -858,7 +859,11 @@ async fn an_ended_sandbox_has_no_view() {
 async fn the_view_takes_no_call_slot() {
     let w = world().await;
     let mut held = Vec::new();
-    while let Ok(slots) = w.state.take_slots(Some(w.a.id)).await {
+    while let Ok(slots) = w
+        .state
+        .take_slots(crate::proxy::SlotOwner::Sandbox(w.a.id))
+        .await
+    {
         held.push(slots);
     }
     assert_eq!(held.len(), crate::proxy::SANDBOX_IN_FLIGHT);
