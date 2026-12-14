@@ -208,10 +208,10 @@ struct IssuerDraft: Equatable {
         }
     }
 
-    var spec: ProxyIssuerSpecInput? {
+    func spec(injectAsk: Bool = false) -> ProxyIssuerSpecInput? {
         guard validationProblem == nil else { return nil }
         return ProxyIssuerSpecInput(profiles: profiles.sorted(), url: Self.normalized(url), maxTtlSecs: maxTtlSecs,
-                                    maxLive: maxLive, injectAsk: false)
+                                    maxLive: maxLive, injectAsk: injectAsk)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -238,8 +238,8 @@ struct IssuerProfilesSheet: View {
 
     @State private var draft: IssuerDraft
     @State private var preview: ProxyIssuerPreviewInfo?
-    @State private var reviewing = false
     @State private var everyDeviceUpdated = false
+    @State private var wordsMatch = false
     @State private var removing = false
     @State private var busy = false
     @State private var problem: String?
@@ -318,8 +318,21 @@ struct IssuerProfilesSheet: View {
     private var editor: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Title(title, size: 22)
+                HStack {
+                    Title(title, size: 22)
+                    Spacer()
+                    SmallAction(title: "Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
                 if let intro {
+                    let name = preview?.issuer ?? model.agentsCache.value?.agents.first { $0.agent.id == agentId }?.agent.name
+                    HStack {
+                        if let name {
+                            Text(verbatim: "“\(AgentText.line(name, max: 64))”").lineLimit(1)
+                                .font(.ui(14, .semibold)).foregroundStyle(Palette.tinta)
+                        }
+                        Text(verbatim: AgentText.idPrefix(agentId)).font(.mono(12)).foregroundStyle(Palette.gris)
+                    }
                     Text(verbatim: intro)
                         .font(.ui(13)).foregroundStyle(Palette.tinta)
                         .fixedSize(horizontal: false, vertical: true)
@@ -418,7 +431,7 @@ struct IssuerProfilesSheet: View {
                         HStack(spacing: 9) {
                             Image(systemName: chosen ? "checkmark.square.fill" : "square")
                                 .foregroundStyle(chosen ? Palette.cobalto : Palette.gris)
-                            Text(verbatim: profile).font(.ui(13)).foregroundStyle(full ? Palette.gris : Palette.tinta)
+                            Text(verbatim: profileDetail(profile)).font(.ui(13)).foregroundStyle(full ? Palette.gris : Palette.tinta)
                             Spacer()
                         }
                         .contentShape(Rectangle())
@@ -454,7 +467,9 @@ struct IssuerProfilesSheet: View {
                 .frame(maxWidth: 280)
             }
 
-            if let validation = draft.validationProblem {
+            if draft.profiles.isEmpty {
+                Text("Choose at least one profile.").font(.ui(12)).foregroundStyle(Palette.gris)
+            } else if let validation = draft.validationProblem {
                 Notice(text: validation)
             } else if sameAsNow {
                 Text("Nothing changes.").font(.ui(12)).foregroundStyle(Palette.gris)
@@ -521,6 +536,22 @@ struct IssuerProfilesSheet: View {
         }
     }
 
+    private func profileDetail(_ profile: String) -> String {
+        guard let row = model.credentialProxy?.credentials.first(where: { $0.profile == profile }) else { return profile }
+        return ShareWords.detail(row)
+    }
+
+    private func canApply(_ shown: ProxyIssuerPreviewInfo) -> Bool {
+        !busy && (!shown.firstOnAccount || everyDeviceUpdated)
+            && (!shown.pending || (shown.pairingWords.split(separator: " ").count == 6 && wordsMatch))
+            && selectionMatches(shown)
+    }
+
+    private func selectionMatches(_ shown: ProxyIssuerPreviewInfo) -> Bool {
+        guard shown.issuerId == agentId, shown.proxyId == model.credentialProxy?.agentId else { return false }
+        return model.section != .proxies || model.firstIssuerCandidates.contains { $0.agent.id == agentId }
+    }
+
     @ViewBuilder
     private func reviewBlock(_ shown: ProxyIssuerPreviewInfo) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -534,11 +565,22 @@ struct IssuerProfilesSheet: View {
                         .font(.ui(12, .medium)).foregroundStyle(Palette.tinta)
                     Text(verbatim: shown.pairingWords).font(.system(size: 13, design: .monospaced))
                         .foregroundStyle(Palette.cobalto)
+                    Toggle("I checked all six words on the machine that starts my sandboxes.", isOn: $wordsMatch)
+                        .font(.ui(12.5))
                 }
                 .padding(10)
                 .background(Palette.niebla)
             }
             ForEach(shown.warnings, id: \.self) { Notice(text: $0, tone: .info) }
+            if shown.injectAsk {
+                Text("This change makes the agent ask before injecting credentials. Check this permission again if you approve the agent again.")
+                    .font(.ui(12.5)).foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if shown.injectAllowed {
+                SmallAction(title: "Require approval before injecting credentials…") {
+                    Task { await review(injectAsk: true) }
+                }
+            }
             if shown.firstOnAccount {
                 CheckRow(state: everyDeviceUpdated ? .on : .off,
                          label: String(localized: "Every device and klav-proxy runs a Klav with sandbox issuers"),
@@ -547,9 +589,12 @@ struct IssuerProfilesSheet: View {
                         .font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
                 }
             }
+            if !selectionMatches(shown) {
+                Notice(text: String(localized: "This selection has changed. Close this window and choose the agent again."))
+            }
             HStack(spacing: 10) {
                 SmallAction(title: "Back") { preview = nil }
-                SmallAction(title: "Apply", filled: true, disabled: busy || (shown.firstOnAccount && !everyDeviceUpdated)) {
+                SmallAction(title: "Apply", filled: true, disabled: !canApply(shown)) {
                     Task { await apply(shown) }
                 }
             }
@@ -577,20 +622,23 @@ struct IssuerProfilesSheet: View {
         IssuerDraft.limits(maxLive: shown.maxLive, maxTtlSecs: shown.maxTtlSecs)
     }
 
-    private func review() async {
-        guard let spec = draft.spec else { return }
+    private func review(injectAsk: Bool = false) async {
+        guard let request = draft.spec(injectAsk: injectAsk) else { return }
+        preview = nil
+        wordsMatch = false
+        everyDeviceUpdated = false
         busy = true
         problem = nil
         defer { busy = false }
         do {
-            preview = try await model.run { try $0.proxyIssuerPreview(agent: agentId, spec: spec) }
+            preview = try await model.run { try $0.proxyIssuerPreview(agent: agentId, spec: request) }
         } catch {
             problem = describe(error)
         }
     }
 
     private func apply(_ shown: ProxyIssuerPreviewInfo) async {
-        guard let spec = draft.spec else { return }
+        guard canApply(shown), let spec = draft.spec(injectAsk: shown.injectAsk) else { return }
         busy = true
         problem = nil
         defer { busy = false }
@@ -769,6 +817,8 @@ enum SandboxIssuerWords {
         case usedBy([String])
         /// The account has issuers, and none has its profile yet.
         case notEnabled
+        /// A named profile is available but no issuer has been set up.
+        case needsIssuer
     }
 
     /// An issuer's name, or the start of its ID when the server no longer
@@ -778,10 +828,12 @@ enum SandboxIssuerWords {
         return name.isEmpty ? AgentText.idPrefix(row.agentId) : name
     }
 
-    /// Nil when there is nothing to say: no profile, the proxy isn't read
-    /// yet, or the account has no sandbox issuer.
+    /// Without a profile or a proxy there is no sandbox action.
     static func row(profile: String?, in proxy: CredentialProxyInfo?) -> RowState? {
-        guard let profile, !profile.isEmpty, let proxy, !proxy.issuers.isEmpty else { return nil }
+        guard let profile, !profile.isEmpty, let proxy else { return nil }
+        if proxy.issuers.isEmpty {
+            return proxy.sandboxProfiles.contains(profile) ? .needsIssuer : nil
+        }
         let using = proxy.issuers.filter { $0.profiles.contains(profile) }.map(name)
         return using.isEmpty ? .notEnabled : .usedBy(using)
     }
@@ -921,7 +973,7 @@ struct SandboxIssuersReview: View {
 /// sandboxes may use its profile; or, when the account has issuers and
 /// none has it, «Not enabled for sandboxes» with «Allow in sandboxes…»,
 /// which opens the issuer's own «Manage sandbox profiles» with the profile
-/// checked. Nothing without issuers.
+/// checked. Without issuers it opens Setup.
 struct SandboxIssuersLine: View {
     @EnvironmentObject private var model: MacModel
     let profile: String?
@@ -937,6 +989,9 @@ struct SandboxIssuersLine: View {
                     .font(.ui(inBlock ? 12 : 11.5)).foregroundStyle(Palette.gris)
                     .frame(width: inBlock ? 92 : nil, alignment: .leading)
                 switch state {
+                case .needsIssuer:
+                    Text(verbatim: StartWords.noIssuers)
+                        .font(.ui(inBlock ? 12.5 : 11.5)).foregroundStyle(Palette.gris)
                 case .usedBy(let names):
                     Text(verbatim: names.joined(separator: ", "))
                         .font(.mono(inBlock ? 12.5 : 11)).foregroundStyle(Palette.tinta)
@@ -946,7 +1001,11 @@ struct SandboxIssuersLine: View {
                         .font(.ui(inBlock ? 12.5 : 11.5)).foregroundStyle(Palette.gris)
                 }
                 Spacer(minLength: 8)
-                manage(state, issuers: issuers)
+                if state == .needsIssuer {
+                    SmallAction(title: "Open setup") { model.section = .proxies }.fixedSize()
+                } else {
+                    manage(state, issuers: issuers)
+                }
             }
             .sheet(item: $managing) { request in
                 IssuerProfilesSheet(agentId: request.agentId,

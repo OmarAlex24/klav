@@ -6084,6 +6084,26 @@
         }
       }
     },
+    "Choose profiles for agent %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir perfiles para el agente %@"
+          }
+        }
+      }
+    },
+    "Choose profiles…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir perfiles…"
+          }
+        }
+      }
+    },
     "Choose projects & approve": {
       "localizations": {
         "es": {
@@ -6100,6 +6120,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Elegir capturas"
+          }
+        }
+      }
+    },
+    "Choose the agent that starts your sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige el agente que inicia tus sandboxes"
           }
         }
       }
@@ -9772,6 +9802,16 @@
         }
       }
     },
+    "I checked all six words on the machine that starts my sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobé las seis palabras en el equipo que inicia mis sandboxes."
+          }
+        }
+      }
+    },
     "ID %@": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -11339,6 +11379,16 @@
         }
       }
     },
+    "Klav couldn’t load the agents.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo cargar la lista de agentes."
+          }
+        }
+      }
+    },
     "Klav couldn’t open its data": {
       "extractionState": "manual",
       "localizations": {
@@ -12524,6 +12574,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Letras, números y _, sin empezar por un número (hasta 128)."
+          }
+        }
+      }
+    },
+    "Limits": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Límites"
           }
         }
       }
@@ -13801,6 +13861,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aún no hay agentes"
+          }
+        }
+      }
+    },
+    "No available agent. Register the service that starts your sandboxes, or check paused agents in Agents.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay agentes disponibles. Registra el servicio que inicia tus sandboxes o revisa los agentes en pausa en Agentes."
           }
         }
       }
@@ -15639,6 +15709,16 @@
         }
       }
     },
+    "Open agents": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir Agentes"
+          }
+        }
+      }
+    },
     "Open credentials": {
       "localizations": {
         "es": {
@@ -16735,6 +16815,16 @@
         }
       }
     },
+    "Pending approval": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pendiente de aprobación"
+          }
+        }
+      }
+    },
     "Pending change: did the new password work?": {
       "comment": "AgentMark on an item with a pending password (ADR 0022 §5)",
       "extractionState": "manual",
@@ -17757,6 +17847,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Solicitudes"
+          }
+        }
+      }
+    },
+    "Require approval before injecting credentials…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pedir permiso antes de inyectar credenciales…"
           }
         }
       }
@@ -23138,6 +23238,16 @@
         }
       }
     },
+    "This change makes the agent ask before injecting credentials. Check this permission again if you approve the agent again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El agente tendrá que pedir permiso antes de inyectar credenciales. Vuelve a revisar este permiso si autorizas al agente de nuevo."
+          }
+        }
+      }
+    },
     "This code is shown by a device that’s already signed in. Scan or paste it on the new device instead.": {
       "localizations": {
         "es": {
@@ -23574,6 +23684,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este sandbox ya terminó. Puedes guardar el elemento igual, pero él ya no podrá usarlo."
+          }
+        }
+      }
+    },
+    "This selection has changed. Close this window and choose the agent again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La selección cambió. Cierra esta ventana y vuelve a elegir el agente."
           }
         }
       }
@@ -24450,6 +24570,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hasta %lld a la vez, cada uno por %@ como máximo"
+          }
+        }
+      }
+    },
+    "Up to %lld live sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hasta %lld sandboxes activos"
           }
         }
       }
