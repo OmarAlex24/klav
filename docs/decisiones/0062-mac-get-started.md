@@ -33,3 +33,25 @@ The guide adds a sidebar entry even for people who only use passwords.
 It has no required sequence, completion preference or separate copies of
 the five Sentinel tabs. Opening it grants no access, provisions no machines
 and leaves the existing Cloud entitlement and confirmation steps in place.
+
+## Proposed amendment, 2026-12-14 · First sandbox issuer
+
+When Sentinel already has a profile, Setup lets the person choose the
+registered agent that starts their sandboxes. Show pending registrations
+separately from active agents and identify each by ID as well as name.
+Do not preselect an agent or a profile. The person still runs the
+orchestrator on their own infrastructure.
+
+Reuse the issuer editor and signed preview from ADR 0036. Show the
+destination of each profile so the GitHub API and Git over HTTPS can
+be distinguished. For a pending registration, require the person to
+compare the six words with the machine they registered. This approves
+the agent without granting it any projects. Keep the existing version
+checks, device compatibility confirmation and presence check. When the
+preview reports that the agent may inject without approval, offer the
+existing `inject: ask` option. Request a new preview and clear both
+confirmations when the person selects it.
+
+Do not offer a new issuer from a failed or invalidated read. The action
+does not create a VM, register a remote machine, change a project's
+configuration or assert that GitHub accepted a clone.

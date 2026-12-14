@@ -160,7 +160,7 @@ final class McpGatewayTests: XCTestCase {
 
     /// Each server's «Sandboxes» row: the issuers whose sandboxes may use
     /// its profile, «Not enabled for sandboxes» when the account has
-    /// issuers and none does, and no row without issuers.
+    /// issuers and none does, and Setup for the first issuer.
     func testEachServerSaysWhichSandboxIssuersMayUseIt() throws {
         let engine = SampleEngine(locked: false, touchID: true)
         let proxy = try engine.credentialProxy()
@@ -176,6 +176,8 @@ final class McpGatewayTests: XCTestCase {
                        .usedBy([AgentText.idPrefix(proxy.issuers[0].agentId)]))
         var none = proxy
         none.issuers = []
+        XCTAssertEqual(SandboxIssuerWords.row(profile: maple.profile, in: none), .needsIssuer)
+        none.credentials.removeAll { $0.profile == maple.profile }
         XCTAssertNil(SandboxIssuerWords.row(profile: maple.profile, in: none))
     }
 

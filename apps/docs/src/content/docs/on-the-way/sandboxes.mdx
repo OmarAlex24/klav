@@ -98,6 +98,17 @@ klav proxy grant ITEM --profile zenith --mcp-url https://zenith.decodelabs.ai/mc
 
 ### Manage an issuer from the Mac
 
+An issuer is the service on your infrastructure that starts sandboxes. First register its agent on the machine that runs it. Then open **Sentinel › Setup** on your Mac.
+
+1. If Sentinel has no profiles yet, use **Allow credential…** to add one.
+2. Under **Sandbox issuers**, click **Choose the agent that starts your sandboxes**. Match the ID as well as the name. If you just registered the agent, click **Check again**. If your agent is paused, click **Open agents** to review its status.
+3. Click **Choose profiles…** for that agent. Select only the profiles it needs and set the limits. Check the destination beside the profile. For example, `api.github.com` serves GitHub API calls. A Git checkout over HTTPS uses `github.com`.
+4. Click **Review the change…**. For a pending agent, compare all six words with the ones on the machine you registered. If any word differs, cancel. Approving a pending issuer gives it no vault projects.
+5. If the agent can inject credentials without asking, you can click **Require approval before injecting credentials…**. Review the new permission and compare the words again. Check that permission again if you later approve the agent for a project.
+6. Confirm device compatibility if prompted, then click **Apply** and use Touch ID or your master password. Setup lists the issuer and its profiles.
+
+This gives the issuer permission to request those profiles. Your orchestrator still chooses which profiles each project uses. Verify a checkout in that project before relying on its Git access.
+
 An agent that is already a sandbox issuer has **Manage sandbox profiles…** on its page in Agents; Sentinel › Setup lists every issuer with its profiles and limits. In Sentinel › Credentials and › MCP servers, each credential and server says which issuers may hand it to their sandboxes, or **Not enabled for sandboxes**, with **Allow in sandboxes…**, which opens the issuer's sheet with that profile already checked (with more than one issuer, pick which). The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.
 
 An agent that isn't an issuer of the account's current proxy gets the same sheet to become one. A standard agent shows **Allow starting sandboxes…** once the proxy holds a profile, and an issuer of a proxy the account no longer uses, such as an older self-hosted `klav-proxy` after a switch to Klav Cloud, shows **Move to Klav Cloud Sentinel…** (or the proxy's name). Pick its profiles and limits, review, and sign with Touch ID. With Klav Cloud the address is its verified channel, so there is nothing to type; with your own proxy, give the address sandboxes reach it at, `tls://host:port`, the same as `klav proxy issuer add --url`. With no credential proxy, or one that holds no profiles yet, the sheet says what is missing, and **Open Sentinel** opens Sentinel › Setup, or › Credentials for a proxy with no profiles.

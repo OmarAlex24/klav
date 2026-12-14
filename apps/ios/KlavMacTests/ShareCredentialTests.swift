@@ -725,7 +725,7 @@ final class ShareCredentialTests: XCTestCase {
 
     /// Credentials lists which Sentinel it is and, for each credential,
     /// the issuers whose grant names its profile; with issuers and none
-    /// for it, «Not enabled for sandboxes»; without issuers, nothing.
+    /// for it, «Not enabled for sandboxes». Without issuers, open Setup.
     func testCredentialsSayWhoHoldsThemAndWhoMayUseThem() throws {
         let engine = SampleEngine(locked: false, touchID: true)
         let proxy = try engine.credentialProxy()
@@ -743,7 +743,8 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertNil(SandboxIssuerWords.row(profile: "maple", in: nil), "nothing before the proxy is read")
         var noIssuers = proxy
         noIssuers.issuers = []
-        XCTAssertNil(SandboxIssuerWords.row(profile: "maple", in: noIssuers), "no issuer: nothing to say")
+        XCTAssertEqual(SandboxIssuerWords.row(profile: "maple", in: noIssuers), .needsIssuer)
+        XCTAssertNil(SandboxIssuerWords.row(profile: "missing", in: noIssuers))
 
         engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
         XCTAssertEqual(ShareWords.who(try engine.credentialProxy()), "klav-cloud-proxy · Klav Cloud Sentinel")

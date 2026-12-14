@@ -917,7 +917,7 @@ final class AgentGrantsTests: XCTestCase {
         XCTAssertEqual(IssuerDraft(row: row), IssuerDraft(row: row))
         var draft = IssuerDraft(row: row)
         draft.toggle("maple")
-        let spec = try XCTUnwrap(draft.spec)
+        let spec = try XCTUnwrap(draft.spec())
         XCTAssertEqual(spec.profiles, ["maple", "northflank"])
         XCTAssertEqual(spec.maxTtlSecs, 28_800)
         XCTAssertEqual(spec.maxLive, 3)
@@ -979,7 +979,7 @@ final class AgentGrantsTests: XCTestCase {
                        String(localized: "Move to \(String(localized: "Klav Cloud Sentinel"))…"))
         var draft = IssuerDraft.new(url: target.startURL(nil))
         draft.toggle("northflank")
-        let spec = draft.spec
+        let spec = draft.spec()
         XCTAssertEqual(spec?.url, "tls://a6f1c.proxy.klav.dev:443")
         XCTAssertEqual(spec?.profiles, ["northflank"])
         XCTAssertEqual(spec?.maxTtlSecs, 28_800)
@@ -994,7 +994,7 @@ final class AgentGrantsTests: XCTestCase {
         var draft = IssuerDraft.new(url: "")
         draft.toggle("northflank")
         XCTAssertNotNil(draft.validationProblem, "no address for an own proxy")
-        XCTAssertNil(draft.spec)
+        XCTAssertNil(draft.spec())
         draft.url = "https://100.104.57.126:9443"
         XCTAssertNotNil(draft.validationProblem, "a sandbox reaches the proxy over tls://")
         draft.url = "tls://100.104.57.126"
@@ -1003,7 +1003,7 @@ final class AgentGrantsTests: XCTestCase {
         XCTAssertNotNil(draft.validationProblem)
         draft.url = " 100.104.57.126:9443 "
         XCTAssertNil(draft.validationProblem)
-        XCTAssertEqual(draft.spec?.url, "tls://100.104.57.126:9443", "a bare host:port gets tls://")
+        XCTAssertEqual(draft.spec()?.url, "tls://100.104.57.126:9443", "a bare host:port gets tls://")
 
         // Klav Cloud: the channel, nothing typed.
         guard case .add(let target, _, _) = IssuerSheetPlan(proxy: cloudProxy(), agentId: "ag1", wasIssuer: false,
@@ -1041,7 +1041,7 @@ final class AgentGrantsTests: XCTestCase {
                                                              formerProxy: nil) else { return XCTFail() }
         var draft = IssuerDraft.new(url: target.startURL(nil))
         draft.toggle("northflank")
-        let spec = try XCTUnwrap(draft.spec)
+        let spec = try XCTUnwrap(draft.spec())
         let preview = try engine.proxyIssuerPreview(agent: "ag1", spec: spec)
         XCTAssertEqual(preview.issuerId, "ag1")
         XCTAssertEqual(preview.profiles, ["northflank"])
@@ -1054,6 +1054,121 @@ final class AgentGrantsTests: XCTestCase {
         let after = IssuerSheetPlan(proxy: try engine.credentialProxy(), agentId: "ag1", wasIssuer: true, formerProxy: nil)
         guard case .manage(let row, _) = after else { return XCTFail("\(after)") }
         XCTAssertEqual(row.url, spec.url)
+    }
+
+    func testFirstIssuerListsDistinctEligibleAgentsAndNeverChoosesForMe() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.sandboxScenario = "empty"
+        engine.sampleIssuers = []
+        let model = try await unlocked(engine)
+        model.section = .proxies
+        await model.loadCloudProxy()
+        await model.loadAgents()
+        let agents = model.firstIssuerCandidates
+        XCTAssertEqual(agents.map(\.agent.id), ["ag3", "ag1", "ag2"])
+        XCTAssertNil(model.managingIssuer)
+
+        var excluded = Array(repeating: try XCTUnwrap(agents.first), count: 7)
+        for i in excluded.indices { excluded[i].agent.id = "excluded-\(i)" }
+        excluded[0].role = .proxy
+        excluded[1].agent.credentialProxy = true
+        excluded[2].role = .sandboxIssuer
+        excluded[3].itemCount = 1
+        excluded[4].agent.expiresAt = 1
+        excluded[5].paused = AgentPauseInfo(everyone: false, sinceMs: 1, untilMs: nil)
+        excluded[6].agent.id = try XCTUnwrap(model.credentialProxy?.agentId)
+        model.agentsCache.land(AgentsRead(agents: excluded, revocations: []),
+                               mark: model.agentsCache.mark, at: Date())
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        model.chooseFirstIssuer("ag1")
+        XCTAssertNil(model.managingIssuer)
+
+        await model.loadAgents(force: true)
+        model.chooseFirstIssuer("ag1")
+        XCTAssertEqual(model.managingIssuer?.agentId, "ag1")
+        model.chooseFirstIssuer("ag2")
+        XCTAssertEqual(model.managingIssuer?.agentId, "ag1")
+        model.allowInSentinel()
+        XCTAssertFalse(model.sharingCredential)
+        XCTAssertTrue(engine.issuerAddCalls.isEmpty)
+        model.lock()
+        try await settle { model.phase == .locked }
+        XCTAssertNil(model.managingIssuer)
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+    }
+
+    func testFirstIssuerFailsClosedAndRecoversOnFreshReads() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.sandboxScenario = "empty"
+        engine.sampleIssuers = []
+        let model = try await unlocked(engine)
+        model.section = .proxies
+        await model.loadCloudProxy()
+        await model.loadAgents()
+        func show(_ proxy: CredentialProxyInfo) {
+            model.credentialProxyCache.land(proxy, mark: model.credentialProxyCache.mark, at: Date())
+        }
+        show(ownProxy(credentials: []))
+        XCTAssertEqual(model.firstIssuerStep, .credential)
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        show(ownProxy(issuers: [t3Row]))
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        show(cloudProxy(SampleCloud.failing(.unverified, reason: "image_revoked")))
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        var noAddress = cloudProxy()
+        noAddress.hosted.channel = nil
+        show(noAddress)
+        XCTAssertEqual(model.firstIssuerStep, .check)
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        model.credentialProxyCache.fail("offline", mark: model.credentialProxyCache.mark, at: Date())
+        XCTAssertEqual(model.firstIssuerStep, .check)
+        show(cloudProxy())
+        XCTAssertEqual(model.firstIssuerStep, .choose)
+        XCTAssertFalse(model.firstIssuerCandidates.isEmpty)
+        model.agentsCache.fail("offline", mark: model.agentsCache.mark, at: Date())
+        model.chooseFirstIssuer("ag3")
+        XCTAssertNil(model.managingIssuer)
+        await model.loadAgents(force: true)
+        model.credentialProxyCache.invalidate()
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        show(cloudProxy())
+        model.chooseFirstIssuer("ag3")
+        XCTAssertEqual(model.managingIssuer?.agentId, "ag3")
+        XCTAssertTrue(engine.issuerAddCalls.isEmpty)
+    }
+
+    func testPendingIssuerComparesWordsAndGetsOnlySelectedProfiles() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.sampleIssuers = []
+        var draft = IssuerDraft.new(url: "tls://proxy.example:9443")
+        XCTAssertNil(draft.spec())
+        draft.toggle("northflank")
+        let spec = try XCTUnwrap(draft.spec())
+        let preview = try engine.proxyIssuerPreview(agent: "ag3", spec: spec)
+        XCTAssertTrue(preview.pending)
+        XCTAssertTrue(preview.firstOnAccount)
+        XCTAssertTrue(preview.injectAllowed)
+        XCTAssertFalse(preview.injectAsk)
+        let ask = try XCTUnwrap(draft.spec(injectAsk: true))
+        let revised = try engine.proxyIssuerPreview(agent: "ag3", spec: ask)
+        XCTAssertTrue(revised.injectAsk)
+        XCTAssertEqual(revised.profiles, preview.profiles)
+        XCTAssertEqual(preview.pairingWords.split(separator: " ").count, 6)
+        func submit(_ words: String?, updated: Bool = true) throws -> ProxyIssuerReportInfo {
+            try engine.proxyIssuerAddWithPassword(
+                agent: "ag3", spec: spec, proxyBaseVersion: preview.proxyBaseVersion,
+                issuerBaseVersion: preview.issuerBaseVersion, shownIssuer: preview.issuerId,
+                shownProxy: preview.proxyId, everyDeviceUpdated: updated, shownWords: words, password: nil)
+        }
+        XCTAssertThrowsError(try submit(nil))
+        XCTAssertThrowsError(try submit("other words"))
+        XCTAssertThrowsError(try submit(preview.pairingWords, updated: false))
+        XCTAssertTrue(engine.issuerAddCalls.isEmpty)
+        XCTAssertTrue(try submit(preview.pairingWords).complete)
+        let agent = try XCTUnwrap(engine.agents().first { $0.id == "ag3" })
+        XCTAssertEqual(agent.status, "active")
+        XCTAssertTrue(agent.projects.isEmpty)
+        XCTAssertEqual(engine.sampleIssuers.map(\.profiles), [["northflank"]])
     }
 
     func testTheIssuerAddWordsAreInSpanish() throws {
