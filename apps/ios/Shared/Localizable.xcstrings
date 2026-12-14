@@ -1766,17 +1766,6 @@
         }
       }
     },
-    "%lld of 3 done": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes): beside the pane's title",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld de 3 listos"
-          }
-        }
-      }
-    },
     "%lld of 6 max": {
       "comment": "How many profiles a sandbox issuer carries, of the 6 it may carry at most",
       "localizations": {
@@ -2050,13 +2039,12 @@
         }
       }
     },
-    "%lld sandbox issuers can start sandboxes.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
+    "%lld sandbox issuers have access to a credential.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld emisores pueden arrancar sandboxes."
+            "value": "%lld emisores de sandboxes tienen acceso a alguna credencial."
           }
         }
       }
@@ -2457,13 +2445,12 @@
         }
       }
     },
-    "1 sandbox issuer can start sandboxes.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
+    "1 sandbox issuer has access to a credential.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "1 emisor puede arrancar sandboxes."
+            "value": "1 emisor de sandboxes tiene acceso a una credencial."
           }
         }
       }
@@ -3193,17 +3180,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Añade un servidor MCP remoto a tu proxy. Los clientes de este Mac se conectan a él en 127.0.0.1 por klav-proxy y nunca ven su llave."
-          }
-        }
-      }
-    },
-    "Add a sandbox issuer: the machine of yours that starts sandboxes. Setup shows how.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añade un emisor de sandboxes: la máquina tuya que arranca los sandboxes. Configuración te muestra cómo."
           }
         }
       }
@@ -4021,17 +3997,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permitir que inicie sandboxes…"
-          }
-        }
-      }
-    },
-    "Allow the credential a sandbox needs. Sentinel gets only that one, after you review it.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permite la credencial que necesita un sandbox. Sentinel recibe solo esa, después de que la revises."
           }
         }
       }
@@ -5169,6 +5134,16 @@
         }
       }
     },
+    "Before you add a server, check Sentinel in Setup. You can use Klav Cloud Sentinel or your own proxy.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes de añadir un servidor, revisa Sentinel en Configuración. Puedes usar Klav Cloud Sentinel o tu propio proxy."
+          }
+        }
+      }
+    },
     "Birth date": {
       "comment": "Field name",
       "localizations": {
@@ -5681,6 +5656,16 @@
         }
       }
     },
+    "Check that a sandbox issuer is active, has an address and isn’t paused.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa que haya un emisor activo, con dirección y sin pausa."
+          }
+        }
+      }
+    },
     "Check the code": {
       "localizations": {
         "es": {
@@ -5946,12 +5931,32 @@
         }
       }
     },
+    "Choose Klav Cloud Sentinel or run your own proxy.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige Klav Cloud Sentinel o usa tu propio proxy."
+          }
+        }
+      }
+    },
     "Choose Klav in Set Up Codes In to save the two-step verification codes you scan with the camera or open in Safari. You choose the login and confirm before anything is saved.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Elige Klav en «Configurar códigos en» y los códigos de verificación en dos pasos que escanees con la cámara o abras en Safari se abrirán en Klav. Tú eliges el login y confirmas antes de que se guarde nada."
+          }
+        }
+      }
+    },
+    "Choose a credential and review who can use it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige una credencial y revisa quién puede usarla."
           }
         }
       }
@@ -6200,13 +6205,12 @@
         }
       }
     },
-    "Choose «Add MCP server…», pick the vault item that holds its key, and review what each tool may do.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes): «Add MCP server…» is the button in Sentinel › MCP servers",
+    "Choose “Add MCP server…” and review the permissions for each tool.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Elige «Añadir servidor MCP…», escoge el elemento de la bóveda que guarda su llave y revisa qué puede hacer cada herramienta."
+            "value": "Elige «Añadir servidor MCP…» y revisa los permisos de cada herramienta."
           }
         }
       }
@@ -6748,6 +6752,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Conecta Claude Code, Codex o Cursor en Conectar apps y apruébalo aquí con Touch ID. Para cualquier otro, en la terminal del agente: klav agent register --name <nombre>"
+          }
+        }
+      }
+    },
+    "Connect Claude Code, Codex or another app on this Mac directly to your vault.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecta Claude Code, Codex u otra app de este Mac directamente a tu bóveda."
+          }
+        }
+      }
+    },
+    "Connect a remote server and choose which tools your agents can use.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecta un servidor remoto y elige qué herramientas pueden usar tus agentes."
           }
         }
       }
@@ -9157,17 +9181,6 @@
         }
       }
     },
-    "For an agent on this Mac, Connect apps adds Klav to Claude Code, Codex and others. That works with your vault here, not through Sentinel.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Para un agente en este Mac, Conectar apps añade Klav a Claude Code, Codex y otros. Eso funciona con tu bóveda aquí, no a través de Sentinel."
-          }
-        }
-      }
-    },
     "For how long": {
       "extractionState": "manual",
       "localizations": {
@@ -9911,6 +9924,16 @@
         }
       }
     },
+    "Import passwords…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar contraseñas…"
+          }
+        }
+      }
+    },
     "Imported": {
       "localizations": {
         "es": {
@@ -9941,6 +9964,16 @@
         }
       }
     },
+    "In Credentials, choose “Allow in sandboxes…” next to the credential your project needs.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Credenciales, selecciona «Permitir en sandboxes…» junto a la credencial que necesita tu proyecto."
+          }
+        }
+      }
+    },
     "In Sentinel": {
       "comment": "Allow a credential in Sentinel: an item Sentinel holds already",
       "localizations": {
@@ -9959,17 +9992,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "En Sentinel · %@"
-          }
-        }
-      }
-    },
-    "In Setup, choose Klav Cloud Sentinel or your own klav-proxy.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes): Setup is Sentinel › Setup («Configuración»)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En Configuración, elige Klav Cloud Sentinel o tu propio klav-proxy."
           }
         }
       }
@@ -11257,17 +11279,6 @@
         }
       }
     },
-    "Klav couldn’t check Sentinel, so nothing here counts as set up yet.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Klav no pudo comprobar Sentinel, así que aquí nada cuenta como configurado todavía."
-          }
-        }
-      }
-    },
     "Klav couldn’t check for generated passwords or passkeys that never reached your account: if you delete this copy, any are lost.": {
       "localizations": {
         "es": {
@@ -11294,6 +11305,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav no pudo comprobar el targets.json de este Mac (%@), así que ningún cambio parte de él."
+          }
+        }
+      }
+    },
+    "Klav couldn’t check your MCP servers.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron comprobar tus servidores MCP."
           }
         }
       }
@@ -11369,24 +11390,12 @@
         }
       }
     },
-    "Klav couldn’t read your MCP servers, so this step isn’t done yet.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
+    "Klav couldn’t read your vault.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Klav no pudo leer tus servidores MCP, así que este paso aún no cuenta como hecho."
-          }
-        }
-      }
-    },
-    "Klav couldn’t read your vault, so this step isn’t done yet.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Klav no pudo leer tu bóveda, así que este paso aún no cuenta como hecho."
+            "value": "No se pudo leer tu bóveda."
           }
         }
       }
@@ -11397,6 +11406,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav no pudo quitar estos archivos; bórralos para cortar la extensión de desarrollo: %@"
+          }
+        }
+      }
+    },
+    "Klav couldn’t verify Sentinel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar Sentinel."
           }
         }
       }
@@ -12366,6 +12385,16 @@
         }
       }
     },
+    "Let a project use a credential without copying its key into the sandbox.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite que un proyecto use una credencial sin copiar la llave al sandbox."
+          }
+        }
+      }
+    },
     "Let at least one method go through.": {
       "localizations": {
         "es": {
@@ -12926,16 +12955,6 @@
         }
       }
     },
-    "MCP servers go through your own credential proxy, and this account has none yet. Set one up with klav proxy use own, then add a server:": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los servidores MCP pasan por tu propio proxy de credenciales, y esta cuenta aún no tiene uno. Configúralo con klav proxy use own y después añade un servidor:"
-          }
-        }
-      }
-    },
     "MCP tool call": {
       "comment": "Header of an MCP approval card",
       "localizations": {
@@ -13473,17 +13492,6 @@
         }
       }
     },
-    "Needs Sentinel first.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Primero necesita Sentinel."
-          }
-        }
-      }
-    },
     "Needs attention": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -13501,17 +13509,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hay que volver a conectarlo"
-          }
-        }
-      }
-    },
-    "Needs you": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes): a step's tag when something needs the person",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Te necesita"
           }
         }
       }
@@ -15580,17 +15577,6 @@
         }
       }
     },
-    "Open Sandboxes to see what happened.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abre Sandboxes para ver qué pasó."
-          }
-        }
-      }
-    },
     "Open Sentinel": {
       "localizations": {
         "es": {
@@ -15607,6 +15593,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir Ajustes"
+          }
+        }
+      }
+    },
+    "Open Setup to see how to connect the service that starts your sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Configuración puedes ver cómo conectar el servicio que crea tus sandboxes."
           }
         }
       }
@@ -15639,6 +15635,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abre about:logins en Firefox."
+          }
+        }
+      }
+    },
+    "Open credentials": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir credenciales"
           }
         }
       }
@@ -17451,17 +17457,6 @@
         }
       }
     },
-    "Remote MCP servers your agents call through Sentinel, with a rule for each tool.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Servidores MCP remotos a los que tus agentes llaman a través de Sentinel, con una regla para cada herramienta."
-          }
-        }
-      }
-    },
     "Remove": {
       "comment": "Remove the sites an agent added",
       "localizations": {
@@ -17996,6 +17991,16 @@
         }
       }
     },
+    "Review the alerts in Sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa las alertas de Sandboxes."
+          }
+        }
+      }
+    },
     "Review the change": {
       "localizations": {
         "es": {
@@ -18012,6 +18017,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Revisar el cambio…"
+          }
+        }
+      }
+    },
+    "Review your Sentinel setup.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa la configuración de Sentinel."
           }
         }
       }
@@ -18748,17 +18763,6 @@
         }
       }
     },
-    "Runs what has to work while your devices sleep: Klav Cloud Sentinel, in an attested enclave, or your own klav-proxy.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hace funcionar lo que debe seguir mientras tus dispositivos duermen: Klav Cloud Sentinel, en un enclave atestado, o tu propio klav-proxy."
-          }
-        }
-      }
-    },
     "Runs where you put it and holds only the credential values you share with it. It never sees your master password, vault keys, or items you did not share.": {
       "comment": "Development › Map trust inspector (docs/macos.md §13)",
       "localizations": {
@@ -19042,17 +19046,6 @@
         }
       }
     },
-    "Save a first login…": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes): opens the item editor on a new login",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guardar un primer login…"
-          }
-        }
-      }
-    },
     "Save a new item (%@)": {
       "comment": "Secret request create heading (ADR 0046)",
       "extractionState": "manual",
@@ -19088,6 +19081,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guardar una passkey con Klav"
+          }
+        }
+      }
+    },
+    "Save a password…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar contraseña…"
           }
         }
       }
@@ -19189,17 +19192,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guarda el primero con +, o desde la terminal o el navegador."
-          }
-        }
-      }
-    },
-    "Save the login of a site you use, or bring your passwords from another password manager.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guarda el login de un sitio que uses, o trae tus contraseñas de otro gestor de contraseñas."
           }
         }
       }
@@ -19898,17 +19890,6 @@
         }
       }
     },
-    "Sentinel holds no credential yet.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sentinel todavía no tiene ninguna credencial."
-          }
-        }
-      }
-    },
     "Sentinel holds no profile yet, so its grant can’t list %@ until a credential goes through it. %@": {
       "localizations": {
         "es": {
@@ -19925,17 +19906,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sentinel todavía no tiene ningún perfil: añadirlo pide Touch ID o tu contraseña maestra una sola vez, para la lista de este Mac, y luego muestra el comando que comparte su primera credencial."
-          }
-        }
-      }
-    },
-    "Sentinel isn’t set up yet.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sentinel aún no está configurado."
           }
         }
       }
@@ -20018,17 +19988,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "El grant de Sentinel pasa a un formato que las apps y los proxies de Klav antiguos no leen."
-          }
-        }
-      }
-    },
-    "Sentinel’s setup needs you.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La configuración de Sentinel te necesita."
           }
         }
       }
@@ -20955,17 +20914,6 @@
         }
       }
     },
-    "Something in Sandboxes needs you.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Algo en Sandboxes te necesita."
-          }
-        }
-      }
-    },
     "Something went wrong: %@": {
       "localizations": {
         "es": {
@@ -21045,17 +20993,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Empezar de nuevo"
-          }
-        }
-      }
-    },
-    "Start wherever you like. Each step opens the screen that does it, and nothing changes until you confirm it there.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Empieza por donde quieras. Cada paso abre la pantalla que lo hace, y nada cambia hasta que lo confirmes ahí."
           }
         }
       }
@@ -23744,17 +23681,6 @@
         }
       }
     },
-    "Throwaway machines where agents work and call APIs through Sentinel, without ever holding a key.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Máquinas desechables donde los agentes trabajan y llaman a APIs a través de Sentinel, sin tener nunca una llave."
-          }
-        }
-      }
-    },
     "Title": {
       "localizations": {
         "es": {
@@ -25250,17 +25176,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esperando…"
-          }
-        }
-      }
-    },
-    "Waits until Sentinel is ready.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Espera a que Sentinel esté listo."
           }
         }
       }
@@ -26783,6 +26698,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu bóveda sigue cifrada de extremo a extremo en tus dispositivos; Sentinel, el enclave atestado de Klav Cloud o tu propio klav-proxy, usa solo las credenciales que le permites, así que los sandboxes y los servidores MCP remotos nunca las tienen."
+          }
+        }
+      }
+    },
+    "Your vault stays private. Sentinel uses only the credentials you approve for each connection.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu bóveda sigue siendo privada. Sentinel solo usa las credenciales que autorices para cada conexión."
           }
         }
       }

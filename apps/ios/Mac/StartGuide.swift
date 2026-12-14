@@ -46,6 +46,7 @@ enum StartAction: Hashable, CaseIterable {
     case newLogin
     /// File › Import… (`MacModel.startImport`).
     case importPasswords
+    case checkVault
     case openLogins
     /// Sentinel › Setup, while there is no Sentinel.
     case setUpSentinel
@@ -59,20 +60,22 @@ enum StartAction: Hashable, CaseIterable {
     /// «Allow credential…», the window's one sheet.
     case allowCredential
     case openSandboxes
+    case openCredentials
     /// Agents › Connect apps.
     case connectApps
 
     var title: LocalizedStringKey {
         switch self {
-        case .newLogin: return "Save a first login…"
-        case .importPasswords: return "Import from another password manager…"
+        case .newLogin: return "Save a password…"
+        case .importPasswords: return "Import passwords…"
         case .openLogins: return "Open logins"
         case .setUpSentinel: return "Set up Sentinel"
         case .openSetup: return "Open setup"
-        case .checkSentinel, .checkMcpServers: return "Check again"
+        case .checkVault, .checkSentinel, .checkMcpServers: return "Check again"
         case .openMcpServers: return "Open MCP servers"
         case .allowCredential: return "Allow credential…"
         case .openSandboxes: return "Open sandboxes"
+        case .openCredentials: return "Open credentials"
         case .connectApps: return "Connect apps"
         }
     }
@@ -89,8 +92,9 @@ enum StartAction: Hashable, CaseIterable {
         case .setUpSentinel, .openSetup: return .proxies
         case .openMcpServers: return .mcpServers
         case .openSandboxes: return .sandboxes
+        case .openCredentials: return .sentinelCredentials
         case .connectApps: return .clients
-        case .newLogin, .importPasswords, .checkSentinel, .checkMcpServers, .allowCredential: return nil
+        case .newLogin, .importPasswords, .checkVault, .checkSentinel, .checkMcpServers, .allowCredential: return nil
         }
     }
 }
@@ -129,9 +133,6 @@ struct StartGuide {
     var mcp: StartStep
     var sandboxes: StartStep
 
-    /// The three paths that are done.
-    var doneCount: Int { [passwords, mcp, sandboxes].filter { $0.status == .done }.count }
-
     init(_ facts: StartFacts) {
         passwords = Self.passwords(facts.vault)
         sentinel = Self.sentinel(facts.proxy, setupNeedsYou: facts.setupNeedsYou)
@@ -141,16 +142,9 @@ struct StartGuide {
             mcp = Self.mcp(facts.mcp)
             sandboxes = Self.sandboxes(proxy, needYou: facts.sandboxesNeedYou)
         } else {
-            // While there is none, Sentinel comes first; while it is
-            // checked or needs the person, these wait for it.
-            let waiting: StartStep
-            switch sentinel.status {
-            case .checking: waiting = StartStep(status: .checking, line: StartWords.checkingSentinel)
-            case .next: waiting = StartStep(status: .waiting, line: StartWords.needsSentinel)
-            default: waiting = StartStep(status: .waiting, line: StartWords.waitsForSentinel)
-            }
-            mcp = waiting
-            sandboxes = waiting
+            let status: StartStep.Status = sentinel.status == .checking ? .checking : .waiting
+            mcp = StartStep(status: status, line: StartWords.mcpAbout)
+            sandboxes = StartStep(status: status, line: StartWords.sandboxesAbout)
         }
     }
 
@@ -159,13 +153,14 @@ struct StartGuide {
         case .reading:
             return StartStep(status: .checking, line: StartWords.readingVault)
         case .failed(let problem):
-            return StartStep(status: .unknown, line: StartWords.vaultUnread, problem: problem)
+            return StartStep(status: .unknown, line: StartWords.vaultUnread, problem: problem,
+                             actions: [.checkVault])
         case .read(let count) where count.logins > 0:
             return StartStep(status: .done, line: StartWords.logins(count.logins),
                              actions: [.openLogins, .importPasswords])
         case .read(let count):
             return StartStep(status: .next, line: count.items == 0 ? StartWords.emptyVault : StartWords.noLogins,
-                             next: StartWords.passwordsNext, actions: [.newLogin, .importPasswords])
+                             actions: [.newLogin, .importPasswords])
         }
     }
 
@@ -178,7 +173,7 @@ struct StartGuide {
                              actions: [.checkSentinel, .openSetup])
         case .read(let proxy):
             if proxy.mode == .none {
-                return StartStep(status: .next, line: StartWords.noSentinel, next: StartWords.sentinelNext,
+                return StartStep(status: .next, line: StartWords.sentinelNext,
                                  actions: [.setUpSentinel])
             }
             let hosted = proxy.mode == .klav ? proxy.hosted : nil
@@ -234,49 +229,56 @@ struct StartGuide {
     static func sandboxes(_ proxy: CredentialProxyInfo, needYou: Bool) -> StartStep {
         if needYou {
             return StartStep(status: .attention, line: StartWords.sandboxesNeedYou,
-                             next: StartWords.openSandboxesNext, actions: [.openSandboxes])
+                             actions: [.openSandboxes])
         }
         // A sandbox's issuer is granted profiles of credentials Sentinel
         // holds: the credential comes first.
-        if proxy.credentials.isEmpty {
-            return StartStep(status: .next, line: StartWords.noCredentials, next: StartWords.credentialNext,
-                             actions: [.allowCredential])
+        let profiles = proxy.sandboxProfiles
+        if profiles.isEmpty {
+            return StartStep(status: .next, line: StartWords.credentialNext, actions: [.allowCredential])
         }
         // Empty also when the grant isn't known: never «Done» from that.
         if proxy.issuers.isEmpty {
             return StartStep(status: .next, line: StartWords.noIssuers, next: StartWords.issuerNext,
                              actions: [.openSetup])
         }
-        return StartStep(status: .done, line: StartWords.issuers(proxy.issuers.count),
+        // A paused issuer that already holds a profile needs attention.
+        // Its credential row offers “Manage issuers…”, not a new grant.
+        let granted = proxy.issuers.filter { !profiles.isDisjoint(with: $0.profiles) }
+        let candidates = granted.isEmpty ? proxy.issuers : granted
+        let available = candidates.filter {
+            $0.active && !$0.paused && !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if available.isEmpty {
+            return StartStep(status: .attention, line: StartWords.issuerUnavailable, actions: [.openSetup])
+        }
+        if granted.isEmpty {
+            return StartStep(status: .next, line: StartWords.noGrant, actions: [.openCredentials])
+        }
+        return StartStep(status: .done, line: StartWords.issuers(available.count),
                          actions: [.openSandboxes, .allowCredential])
     }
 }
 
 /// The guide's words, apart for the tests. Sentinel is a name.
 enum StartWords {
-    static let intro = String(localized: "Start wherever you like. Each step opens the screen that does it, and nothing changes until you confirm it there.")
-
     static let readingVault = String(localized: "Reading your vault…")
-    static let vaultUnread = String(localized: "Klav couldn’t read your vault, so this step isn’t done yet.")
+    static let vaultUnread = String(localized: "Klav couldn’t read your vault.")
     static let emptyVault = String(localized: "Your vault is empty.")
     static let noLogins = String(localized: "No logins yet.")
-    static let passwordsNext = String(localized: "Save the login of a site you use, or bring your passwords from another password manager.")
     static func logins(_ count: Int) -> String {
         count == 1 ? String(localized: "1 login in your vault.")
                    : String(localized: "\(Int64(count)) logins in your vault.")
     }
 
-    static let sentinelAbout = String(localized: "Runs what has to work while your devices sleep: Klav Cloud Sentinel, in an attested enclave, or your own klav-proxy.")
+    static let sentinelAbout = String(localized: "Your vault stays private. Sentinel uses only the credentials you approve for each connection.")
     static let checkingSentinel = String(localized: "Checking Sentinel…")
-    static let sentinelUnread = String(localized: "Klav couldn’t check Sentinel, so nothing here counts as set up yet.")
-    static let noSentinel = String(localized: "Sentinel isn’t set up yet.")
-    static let sentinelNext = String(localized: "In Setup, choose Klav Cloud Sentinel or your own klav-proxy.")
-    static let setupNeedsYou = String(localized: "Sentinel’s setup needs you.")
+    static let sentinelUnread = String(localized: "Klav couldn’t verify Sentinel.")
+    static let sentinelNext = String(localized: "Choose Klav Cloud Sentinel or run your own proxy.")
+    static let setupNeedsYou = String(localized: "Review your Sentinel setup.")
     static let sentinelCantTake = String(localized: "Sentinel can’t take credentials right now.")
     static let openSetupNext = String(localized: "Open Setup to see what it needs.")
     static let pendingNext = String(localized: "It starts working once you allow its first credential.")
-    static let needsSentinel = String(localized: "Needs Sentinel first.")
-    static let waitsForSentinel = String(localized: "Waits until Sentinel is ready.")
     static func sentinelReady(_ proxy: CredentialProxyInfo) -> String {
         if proxy.mode == .klav { return String(localized: "Klav Cloud Sentinel, attested.") }
         let name = AgentText.line(proxy.agentName ?? "", max: 40)
@@ -284,35 +286,31 @@ enum StartWords {
                             : String(localized: "Your own klav-proxy, “\(name)”.")
     }
 
-    static let mcpAbout = String(localized: "Remote MCP servers your agents call through Sentinel, with a rule for each tool.")
+    static let mcpAbout = String(localized: "Connect a remote server and choose which tools your agents can use.")
     static let checkingMcp = String(localized: "Checking your MCP servers…")
-    static let mcpUnread = String(localized: "Klav couldn’t read your MCP servers, so this step isn’t done yet.")
+    static let mcpUnread = String(localized: "Klav couldn’t check your MCP servers.")
     static let mcpUnavailable = String(localized: "Your Klav server doesn’t offer MCP servers yet.")
     static let gatewayOff = String(localized: "The MCP gateway is off.")
     static let gatewayNext = String(localized: "Turn on the MCP gateway, then add your first server.")
     static let noMcpServers = String(localized: "No MCP servers yet.")
-    static let mcpNext = String(localized: "Choose «Add MCP server…», pick the vault item that holds its key, and review what each tool may do.")
+    static let mcpNext = String(localized: "Choose “Add MCP server…” and review the permissions for each tool.")
     static let openMcpNext = String(localized: "Open MCP servers to see what it needs.")
     static func mcpServers(_ count: Int) -> String {
         count == 1 ? String(localized: "1 MCP server goes through Sentinel.")
                    : String(localized: "\(Int64(count)) MCP servers go through Sentinel.")
     }
-    static let connectApps = String(localized: "For an agent on this Mac, Connect apps adds Klav to Claude Code, Codex and others. That works with your vault here, not through Sentinel.")
+    static let connectApps = String(localized: "Connect Claude Code, Codex or another app on this Mac directly to your vault.")
 
-    static let sandboxesAbout = String(localized: "Throwaway machines where agents work and call APIs through Sentinel, without ever holding a key.")
-    static let sandboxesNeedYou = String(localized: "Something in Sandboxes needs you.")
-    static let openSandboxesNext = String(localized: "Open Sandboxes to see what happened.")
-    static let noCredentials = String(localized: "Sentinel holds no credential yet.")
-    static let credentialNext = String(localized: "Allow the credential a sandbox needs. Sentinel gets only that one, after you review it.")
+    static let sandboxesAbout = String(localized: "Let a project use a credential without copying its key into the sandbox.")
+    static let sandboxesNeedYou = String(localized: "Review the alerts in Sandboxes.")
+    static let credentialNext = String(localized: "Choose a credential and review who can use it.")
+    static let issuerUnavailable = String(localized: "Check that a sandbox issuer is active, has an address and isn’t paused.")
+    static let noGrant = String(localized: "In Credentials, choose “Allow in sandboxes…” next to the credential your project needs.")
     static let noIssuers = String(localized: "No sandbox issuer yet.")
-    static let issuerNext = String(localized: "Add a sandbox issuer: the machine of yours that starts sandboxes. Setup shows how.")
+    static let issuerNext = String(localized: "Open Setup to see how to connect the service that starts your sandboxes.")
     static func issuers(_ count: Int) -> String {
-        count == 1 ? String(localized: "1 sandbox issuer can start sandboxes.")
-                   : String(localized: "\(Int64(count)) sandbox issuers can start sandboxes.")
-    }
-
-    static func progress(_ done: Int) -> String {
-        String(localized: "\(Int64(done)) of 3 done")
+        count == 1 ? String(localized: "1 sandbox issuer has access to a credential.")
+                   : String(localized: "\(Int64(count)) sandbox issuers have access to a credential.")
     }
 
     /// A step's tag: its state in words, never in color alone.
@@ -320,7 +318,7 @@ enum StartWords {
         switch status {
         case .checking: return String(localized: "Checking…")
         case .unknown: return String(localized: "Not confirmed")
-        case .attention: return String(localized: "Needs you")
+        case .attention: return String(localized: "Needs attention")
         case .waiting: return String(localized: "Needs Sentinel")
         case .unavailable: return String(localized: "Not available")
         case .next: return String(localized: "To do")
@@ -361,6 +359,7 @@ extension MacModel {
     /// A step's button. A sheet never opens over another one (the model's
     /// own guards); the rest only move the window.
     func runStart(_ action: StartAction) {
+        guard canRunStart(action) else { return }
         if let section = action.section {
             self.section = section
             return
@@ -370,6 +369,7 @@ extension MacModel {
         case .newLogin: newItem()
         case .importPasswords: startImport()
         case .allowCredential: allowInSentinel()
+        case .checkVault: loadVaultSnapshot()
         case .checkSentinel: Task { await self.loadCloudProxy() }
         case .checkMcpServers: Task { await self.loadMcpServers(force: true) }
         default: break
@@ -378,8 +378,7 @@ extension MacModel {
 
     /// Whether a step's button can act now.
     func canRunStart(_ action: StartAction) -> Bool {
-        guard !accountDeleted else { return false }
-        return !action.opensSheet || (canChangeItems && !sheetOpen)
+        paneReadsAllowed && !sheetOpen && (!action.opensSheet || canChangeItems)
     }
 }
 
@@ -393,31 +392,25 @@ struct StartPane: View {
     var body: some View {
         let guide = model.startGuide
         VStack(spacing: 0) {
-            PaneHeader(title: "Get started", detail: StartWords.progress(guide.doneCount))
+            PaneHeader(title: "Get started")
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: StartWords.intro)
-                        .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 20)
                     SectionLabel("Your vault").padding(.bottom, 12)
                     FieldBlock {
                         StartStepRow(icon: Kind.login.icon, title: "Passwords", step: guide.passwords)
                     }
                     SectionLabel("Sentinel").padding(.top, 28).padding(.bottom, 8)
                     // Why the vault never needs Sentinel, and what it is for.
-                    Text(verbatim: SentinelWords.note)
+                    Text(verbatim: StartWords.sentinelAbout)
                         .font(.ui(12.5)).foregroundStyle(Palette.gris)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, 12)
                     FieldBlock {
-                        StartStepRow(icon: .server, title: "Where Sentinel runs", about: StartWords.sentinelAbout,
-                                     step: guide.sentinel)
+                        StartStepRow(icon: .server, title: "Where Sentinel runs", step: guide.sentinel)
                         Rule()
-                        StartStepRow(icon: .plug, title: "MCP servers", about: StartWords.mcpAbout, step: guide.mcp)
+                        StartStepRow(icon: .plug, title: "MCP servers", step: guide.mcp)
                         Rule()
-                        StartStepRow(icon: .cube, title: "Sandboxes", about: StartWords.sandboxesAbout,
-                                     step: guide.sandboxes)
+                        StartStepRow(icon: .cube, title: "Sandboxes", step: guide.sandboxes)
                     }
                     connectApps.padding(.top, 20)
                 }
@@ -450,13 +443,12 @@ struct StartPane: View {
     }
 }
 
-/// One step: its icon in a 28 pt square, its name and state, what it is,
+/// One step: its icon in a 28 pt square, its name and state,
 /// what is known, the next action in words and its buttons.
 private struct StartStepRow: View {
     @EnvironmentObject private var model: MacModel
     let icon: Icon
     let title: LocalizedStringKey
-    var about: String?
     let step: StartStep
 
     var body: some View {
@@ -472,11 +464,6 @@ private struct StartStepRow: View {
                     Tag(text: StartWords.status(step.status), color: tagColor)
                     Spacer(minLength: 0)
                     if step.status == .checking { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                }
-                if let about {
-                    Text(verbatim: about)
-                        .font(.ui(12.5)).foregroundStyle(Palette.gris)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(verbatim: step.line)
                     .font(.ui(13)).foregroundStyle(Palette.tinta)

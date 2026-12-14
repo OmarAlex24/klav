@@ -92,6 +92,7 @@ Todas las capturas usan la bóveda de ejemplo (§4), sin valores reales. Las de 
   - abajo, junto a las filas de agentes y en tinta, un `klav` más viejo que el de la app: «Hay un klav más viejo en ~/.cargo/bin/klav. Tu terminal puede ejecutarlo en lugar del de esta app.», con «Mostrar» (abre Ajustes › Este Mac) y «Ahora no». Para VoiceOver, los dos botones nombran la ruta (§3, Otro `klav` en el PATH);
   - Abrir Klav, Bloquear y Salir.
 - **La ventana tiene una barra lateral** ([ADR 0055](decisiones/0055-vault-and-sentinel-architecture.md) §3.1) con la bóveda personal primero:
+  - «Primeros pasos», también en Ir, abre la guía de la bóveda y de Sentinel ([ADR 0062](decisiones/0062-mac-get-started.md)),
   - todos los elementos, Logins (con sus *passkeys*), Códigos de un solo uso y «Más», que pliega tarjetas, notas seguras, direcciones y archivos y solo sale si alguno tiene elementos (se abre a mano, y lo recuerda este Mac, o mientras uno de sus tipos está elegido); Salud de la bóveda; y las bóvedas si hay más de una, con un «+» discreto junto a su título para «Nueva bóveda…». Cada fila dice cuántos elementos tiene. «Papelera» va al final de «Más», solo mientras tiene algo o está elegida (ADR 0055, capa 2);
   - una línea y Solicitudes, sola: lo que pide una decisión nunca se oculta (ADR 0033 E1);
   - el grupo «Desarrollo», cuando la bóveda tiene una llave de API, una base de datos, un entorno o una llave SSH, o un proyecto tiene un repositorio enlazado: «Llaves y entornos», una sola fila para los cuatro tipos con una pestaña por tipo sobre la lista (solo los que tienen elementos, más el elegido), y debajo cada repositorio enlazado;
@@ -179,6 +180,23 @@ Todas las capturas usan la bóveda de ejemplo (§4), sin valores reales. Las de 
   | ⌘O | Abrir Klav (desde el panel) |
 
 - **Portapapeles:** solo en este Mac (`.currentHostOnly`, sin Universal Clipboard) y marcado como oculto y transitorio (`org.nspasteboard.ConcealedType` y `TransientType`), para que los gestores de portapapeles no lo guarden. Se vacía a los 30 s si nadie copió otra cosa.
+
+### Primeros pasos
+
+Al desbloquear, la ventana sigue en «Todos los elementos». Si la bóveda está vacía, desde ahí se puede abrir «Primeros pasos» o importar directamente. La guía se puede volver a abrir desde la barra lateral o el menú Ir incluso cuando «Agentes» está oculto.
+
+- **Contraseñas** abre el editor de un login o el importador. Funciona también sin Sentinel. «Conectar apps» conecta las apps de este Mac con la bóveda local.
+- **Dónde corre Sentinel** abre Configuración. Desde ahí se puede elegir Klav Cloud Sentinel si la cuenta tiene acceso o usar un proxy propio.
+- **Servidores MCP** abre la pestaña para activar el gateway, añadir un servidor remoto y revisar las reglas de sus herramientas.
+- **Sandboxes** lleva a permitir la primera credencial, revisar el emisor o abrir Credenciales para elegir «Permitir en sandboxes…». Un emisor solo cuenta si está activo, sin pausa, tiene dirección y puede usar el perfil de al menos una credencial de Sentinel. La guía no prueba el acceso a un repositorio concreto.
+
+La guía aprovecha las lecturas de los paneles (§14). Si la última lectura falló o se invalidó, el resultado anterior deja de contar. Al bloquear o cambiar de cuenta se descartan los datos. Abrir la guía no concede permisos.
+
+| Ventana de muestra | Claro | Oscuro |
+|---|---|---|
+| Bóveda vacía en versiones anteriores | ![Antes se explicaba cómo copiar un elemento](img/mac/inicio-antes-claro.png) | ![Consejo anterior en modo oscuro](img/mac/inicio-antes-oscuro.png) |
+| Bóveda vacía actual | ![Entrada a la guía y al importador](img/mac/inicio-vacio-claro.png) | ![Entrada a la guía en modo oscuro](img/mac/inicio-vacio-oscuro.png) |
+| Primeros pasos | ![Contraseñas y conexiones opcionales](img/mac/inicio-guia-claro.png) | ![Primeros pasos en modo oscuro](img/mac/inicio-guia-oscuro.png) |
 
 ### Diseño
 
@@ -736,14 +754,14 @@ Lo que ya estaba:
 
 ## 10. Servidores MCP (ADR 0049, capa 6)
 
-Sentinel › Servidores MCP (⌘8), la segunda pestaña de Sentinel. Lo arma `Mac/Development/McpServersPane.swift`, y lo lee de `mcp_servers` de `DaemonEngine`: `proxy_status` y las operaciones `mcp_gateway` y `mcp_gateway_older` de `klavd`. Muestra nombres, *hosts* y patrones; nunca una llave, un token de cliente ni su resumen.
+Sentinel › Servidores MCP (⌘8), la tercera pestaña de Sentinel. Lo arma `Mac/Development/McpServersPane.swift`, y lo lee de `mcp_servers` de `DaemonEngine`: `proxy_status` y las operaciones `mcp_gateway` y `mcp_gateway_older` de `klavd`. Muestra nombres, *hosts* y patrones; nunca una llave, un token de cliente ni su resumen.
 
 - **Cada servidor** es un perfil MCP del grant del proxy, en una fila compacta de un solo bloque, para que quepan seis u ocho en pantalla (pedido de Omar del 2026-12-09): su nombre, el título del elemento y el servidor (`api.maple.dev/mcp`), con «Copiar URL» mientras el proxy de este Mac corre; debajo, una píldora por carril que tiene patrones (los primeros tres y «+N»; un carril vacío no sale) y la línea «Sandboxes». Un clic en la fila la abre, y abierta muestra en un bloque:
   - «En esta Mac», la URL a la que se conecta un cliente local (`http://127.0.0.1:8790/maple/mcp`, el puerto por defecto de `klav-proxy`), con «Copiar»;
   - las reglas de herramientas en tres carriles, como las firmó la persona: «Permitidas», «Te preguntan» y «Denegadas», cada patrón tal cual (`get_*`, `create_api_key`), solo los carriles que tienen alguno; «Cualquier otra herramienta queda denegada y oculta de la lista» (Q3) sale una vez, al pie del panel;
   - «Clientes»: los clientes locales que el grant deja usar ese perfil, por su nombre conocido («Claude Code y Codex»), o el comando para conectar uno;
   - «Sandboxes», solo si la cuenta tiene emisores: los que pueden dárselo a sus sandboxes, o «Sin acceso desde sandboxes». A la derecha, «Permitir en sandboxes…» (si ninguno lo tiene) o «Gestionar emisores…»; con más de un emisor, un menú con cada uno. Abren la hoja del emisor («Gestionar perfiles de sandbox», la misma de su ficha), con el perfil ya marcado si tiene sitio. Lo mismo en cada credencial de Sentinel › Credenciales.
-- **Sin servidores**, el botón «Añadir servidor MCP…» y, debajo, el comando que hace lo mismo (`klav proxy grant … --mcp-url … --tools-allow … --tools-ask …`); sin proxy, que primero hace falta uno (`klav proxy use own`). Los problemas del ajuste del proxy salen arriba, en las palabras de `klav-client`.
+- **Sin servidores**, «Abrir configuración» lleva a Sentinel › Configuración si falta un proxy o si el elegido no puede recibir credenciales. Allí se puede comprobar Klav Cloud Sentinel o elegir un proxy propio. Cuando Sentinel puede recibir la credencial, se ofrecen «Añadir servidor MCP…» y el comando equivalente. Si la versión del servidor no admite la pasarela, se muestra el aviso de actualización. Abrir la pestaña no activa la pasarela ni concede acceso.
 - **«Añadir servidor MCP…»** (ADR 0049 §2.2), en el encabezado y en el panel vacío, cuando el servidor conoce el gateway y el proxy de la cuenta (el propio o el de Klav Cloud) puede recibir una credencial (`CredentialProxyInfo.canShare`; antes de leerlo, basta con que la lista nombre un proxy). Abre una hoja (`Mac/Development/AddMcpServer.swift`) que firma lo mismo que `klav proxy grant ITEM --profile NOMBRE --mcp-url URL --tools-…`, con el mismo contrato que «Permitir credencial…» (§9):
   - **Servidor:** la URL (`https://zenith.decodelabs.ai/mcp`), partida como la parte `--mcp-url` en `https://host[:puerto]` y el *endpoint* (`/mcp`). Solo `https`, con ruta, sin consulta, fragmento ni usuario, un nombre de host con punto (nunca una IP) y el *endpoint* que acepta `klav-client` (64 bytes, sin `.`, `..` ni `//`). Un host internacionalizado se escribe en su forma ASCII (`xn--…`): debajo sale el host entero con cada etiqueta `xn--` en rojo y el aviso de *punycode* (T235). El perfil sale del host (`zenith`, `mcp.linear.app` → `linear`; sin etiquetas genéricas como `mcp` o `api`, ni `xn--`), con `-2`, `-3`… si el proxy ya lo usa para otro elemento, hasta que la persona lo escribe; debajo, la URL local (`http://127.0.0.1:8790/zenith/mcp`). No hay *presets*: los del gateway se rechazan hasta su prueba a mano (§2.3), y la hoja lo dice.
   - **Credencial:** el elemento, buscado como en «Permitir credencial…», con el campo si no es un login ni una llave de API, y la nota de que los servidores que solo aceptan OAuth todavía no funcionan (§4).
@@ -769,6 +787,13 @@ Sentinel › Servidores MCP (⌘8), la segunda pestaña de Sentinel. Lo arma `Ma
 - Editar las reglas de un servidor ya añadido o conectar un cliente desde la app: se hace con `klav proxy grant --mcp-url` y `klav client connect`. «Añadir servidor MCP…» con el mismo elemento reemplaza su perfil, y la revisión lo dice. Tampoco escribe cabeceras fijas (`--mcp-header`): `klav-ffi` ya las lleva (`McpSpecInput.headers`), pero la hoja no las pide.
 
 Desde la capa 11 (§11), arriba del panel sale la fila «Este Mac» con el estado del proxy en este Mac y «Arrancar» o «Detener», porque los clientes locales solo llegan a los servidores a través de él; con Klav Cloud Sentinel y ningún proxy en este Mac no sale, porque solo diría cómo configurar uno en la terminal (eso queda en Configuración). Si ese proxy escucha en otro puerto que 8790 y sirve el perfil, la URL local y «Copiar» usan su puerto (la nota 7 de la capa 6 del ADR 0049 decía que la app no lo sabía).
+
+Al abrir la pestaña sin servidores ni proxy, las versiones anteriores pedían configurar un proxy propio desde la terminal. «Abrir configuración» permite elegir también Klav Cloud Sentinel.
+
+| Sin servidores MCP | Claro | Oscuro |
+|---|---|---|
+| Versión anterior | ![Instrucciones para un proxy propio](img/mac/mcp-antes-claro.png) | ![Instrucciones anteriores en modo oscuro](img/mac/mcp-antes-oscuro.png) |
+| Versión actual | ![Acceso a Configuración](img/mac/mcp-configurar-claro.png) | ![Acceso a Configuración en modo oscuro](img/mac/mcp-configurar-oscuro.png) |
 
 ## 11. El proxy de credenciales en este Mac (ADR 0036 §1, E3.5, capa 11)
 

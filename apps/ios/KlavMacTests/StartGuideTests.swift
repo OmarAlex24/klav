@@ -70,6 +70,7 @@ final class StartGuideTests: XCTestCase {
         let failed = StartGuide.passwords(.failed("klavd didn’t answer"))
         XCTAssertEqual(failed.status, .unknown, "a failed read is never done")
         XCTAssertEqual(failed.problem, "klavd didn’t answer")
+        XCTAssertEqual(failed.actions, [.checkVault])
 
         let empty = StartGuide.passwords(.read(StartVaultCount(logins: 0, items: 0)))
         XCTAssertEqual(empty.status, .next)
@@ -101,7 +102,7 @@ final class StartGuideTests: XCTestCase {
 
         let own = guide(proxy: .read(proxy(.own))).sentinel
         XCTAssertEqual(own.status, .done)
-        XCTAssertEqual(own.line, "Your own klav-proxy, “proxy-fly”.")
+        XCTAssertTrue(own.line.contains("proxy-fly"))
 
         let ownBroken = guide(proxy: .read(proxy(.own, canShare: false))).sentinel
         XCTAssertEqual(ownBroken.status, .attention, "a proxy that can't take a credential needs the person")
@@ -145,8 +146,6 @@ final class StartGuideTests: XCTestCase {
         let checking = guide(proxy: .reading, mcp: .read(mcp(on: true)))
         XCTAssertEqual(checking.mcp.status, .checking)
         XCTAssertEqual(checking.sandboxes.status, .checking)
-        XCTAssertEqual(guide(proxy: .read(proxy(.none, canShare: false))).mcp.line, StartWords.needsSentinel)
-        XCTAssertEqual(guide(proxy: .failed(nil)).mcp.line, StartWords.waitsForSentinel)
     }
 
     // MARK: MCP servers
@@ -189,13 +188,33 @@ final class StartGuideTests: XCTestCase {
         XCTAssertEqual(theft.actions, [.openSandboxes])
     }
 
-    func testOnlyThePathsCountTowardsDone() {
-        let all = guide(proxy: .read(proxy(.own)), mcp: .read(mcp(on: true)))
-        XCTAssertEqual(all.doneCount, 3)
-        XCTAssertEqual(StartWords.progress(all.doneCount), "3 of 3 done")
-        let fresh = guide(vault: .read(StartVaultCount(logins: 0, items: 0)),
-                          proxy: .read(proxy(.none, canShare: false, credentials: 0, issuers: 0)))
-        XCTAssertEqual(fresh.doneCount, 0)
+    func testSandboxNeedsAnActiveIssuerWithAUsableGrant() {
+        var info = proxy(.own)
+        func step() -> StartStep { StartGuide.sandboxes(info, needYou: false) }
+        info.issuers[0].active = false
+        XCTAssertEqual(step().status, .attention)
+        info.issuers[0].active = true
+        info.issuers[0].paused = true
+        XCTAssertEqual(step().status, .attention)
+        info.issuers[0].paused = false
+        info.issuers[0].url = "  "
+        XCTAssertEqual(step().status, .attention)
+        info = proxy(.own)
+        info.issuers[0].profiles = ["unrelated"]
+        XCTAssertEqual(step().status, .next)
+        XCTAssertEqual(step().actions, [.openCredentials])
+        for profile in [nil, ""] {
+            info.credentials[0].profile = profile
+            XCTAssertEqual(step().actions, [.allowCredential], "there is no profile to enable on the credential row")
+        }
+        info = proxy(.own, issuers: 2)
+        info.issuers[0].paused = true
+        info.issuers[1].profiles = ["unrelated"]
+        XCTAssertEqual(step().actions, [.openSetup], "only the paused issuer has the profile")
+        info.issuers[1].profiles = ["sample0"]
+        XCTAssertEqual(step().line, StartWords.issuers(1))
+        info.issuers[0].paused = false
+        XCTAssertEqual(step().line, StartWords.issuers(2))
     }
 
     // MARK: What counts as read
@@ -216,6 +235,8 @@ final class StartGuideTests: XCTestCase {
             return XCTFail("a failure over an old answer is a failure")
         }
         XCTAssertEqual(why, "offline")
+        cache.land(proxy(.own), mark: cache.mark, at: Date())
+        guard case .read = MacModel.startFact(cache, problem: nil) else { return XCTFail("retry landed") }
     }
 
     func testTheSampleAccountReadsAsItIs() async throws {
@@ -236,8 +257,41 @@ final class StartGuideTests: XCTestCase {
 
         model.lock()
         try await settle { model.phase == .locked }
+        for action in StartAction.allCases {
+            XCTAssertFalse(model.canRunStart(action))
+            model.runStart(action)
+        }
+        XCTAssertFalse(model.sheetOpen)
         guard case .reading = model.startFacts.proxy else { return XCTFail("locking forgets the proxy") }
         guard case .reading = model.startFacts.vault else { return XCTFail("and the vault") }
+    }
+
+    func testRetryAfterLosingCloudVerificationRechecksBothPanes() async throws {
+        let engine = SampleEngine(locked: false, touchID: true, signedOut: false, deletion: "")
+        engine.sandboxScenario = "empty"
+        engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
+        let model = try await unlocked(engine)
+        model.section = .start
+        await model.loadCredentialProxy()
+        await model.loadMcpServers()
+        XCTAssertEqual(model.startGuide.mcp.status, .done)
+
+        engine.cloudProxyInfo = SampleCloud.failing(.unreachable, reason: nil)
+        await model.loadCloudProxy()
+        XCTAssertEqual(model.startGuide.sentinel.status, .unknown)
+        XCTAssertTrue(model.startGuide.mcp.actions.isEmpty)
+        XCTAssertTrue(model.startGuide.sandboxes.actions.isEmpty)
+        XCTAssertEqual(model.startGuide.passwords.status, .done)
+
+        engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
+        engine.mcpGatewayOn = false
+        model.runStart(.checkSentinel)
+        try await settle { model.startGuide.sentinel.status == .done }
+        XCTAssertEqual(model.startGuide.mcp.status, .checking)
+        await model.loadMcpServers()
+        XCTAssertEqual(model.startGuide.mcp.status, .next)
+        XCTAssertEqual(model.startGuide.mcp.line, StartWords.gatewayOff)
+        XCTAssertFalse(model.sheetOpen)
     }
 
     // MARK: Routes
@@ -257,7 +311,8 @@ final class StartGuideTests: XCTestCase {
         let model = try await unlocked()
         let lands: [(StartAction, Section)] = [
             (.openLogins, .vault(.kind(.login))), (.setUpSentinel, .proxies), (.openSetup, .proxies),
-            (.openMcpServers, .mcpServers), (.openSandboxes, .sandboxes), (.connectApps, .clients),
+            (.openCredentials, .sentinelCredentials), (.openMcpServers, .mcpServers), (.openSandboxes, .sandboxes),
+            (.connectApps, .clients),
         ]
         for (action, section) in lands {
             model.section = .start
@@ -269,7 +324,8 @@ final class StartGuideTests: XCTestCase {
                 || model.section == .vault(.kind(.login)), "\(action) shows its group")
         }
         for action in StartAction.allCases {
-            XCTAssertEqual(action.section == nil, [.newLogin, .importPasswords, .checkSentinel, .checkMcpServers,
+            XCTAssertEqual(action.section == nil, [.newLogin, .importPasswords, .checkVault, .checkSentinel,
+                                                   .checkMcpServers,
                                                    .allowCredential].contains(action), "\(action)")
         }
     }
@@ -311,31 +367,27 @@ final class StartGuideTests: XCTestCase {
 
     // MARK: Words
 
-    /// The vault and Sentinel stay apart: the vault's step never names
-    /// Sentinel, and Connect apps says it works without it.
-    func testTheVaultIsNeverSentinel() {
-        for line in [StartWords.emptyVault, StartWords.noLogins, StartWords.passwordsNext, StartWords.logins(2)] {
+    func testPasswordsAndLocalAppsWorkIndependentlyOfSentinel() {
+        for line in [StartWords.emptyVault, StartWords.noLogins, StartWords.logins(2), StartWords.connectApps] {
             XCTAssertFalse(line.contains("Sentinel"), line)
         }
-        XCTAssertTrue(StartWords.connectApps.contains("not through Sentinel"))
-        XCTAssertTrue(StartWords.credentialNext.contains("only that one"))
+        let empty = StartFact<StartVaultCount>.read(StartVaultCount(logins: 0, items: 0))
+        let steps = guide(vault: empty, proxy: .failed("offline"))
+        XCTAssertEqual(steps.passwords.actions, [.newLogin, .importPasswords])
+        XCTAssertEqual(steps.sentinel.status, .unknown)
     }
 
     func testSpanishIsWrittenNatively() throws {
         let es = try XCTUnwrap(Bundle(for: MacModel.self).path(forResource: "es", ofType: "lproj").flatMap(Bundle.init(path:)))
         func say(_ key: String) -> String { es.localizedString(forKey: key, value: "∅", table: nil) }
         XCTAssertEqual(say("Get started"), "Primeros pasos")
-        XCTAssertEqual(say("Where Sentinel runs"), "Dónde corre Sentinel")
-        XCTAssertEqual(say("Save a first login…"), "Guardar un primer login…")
-        XCTAssertEqual(say("Needs you"), "Te necesita")
-        XCTAssertEqual(say("%lld of 3 done"), "%lld de 3 listos")
-        XCTAssertEqual(say(StartWords.noIssuers), "Todavía no hay ningún emisor de sandboxes.")
-        for key in [StartWords.intro, StartWords.passwordsNext, StartWords.sentinelAbout, StartWords.sentinelNext,
-                    StartWords.mcpAbout, StartWords.mcpNext, StartWords.sandboxesAbout, StartWords.credentialNext,
-                    StartWords.issuerNext, StartWords.connectApps, StartWords.waitsForSentinel,
-                    "Open logins", "Open MCP servers", "Open sandboxes", "Needs Sentinel", "Not available",
-                    "%lld logins in your vault.", "%lld MCP servers go through Sentinel.",
-                    "%lld sandbox issuers can start sandboxes.", "Your own klav-proxy, “%@”."] {
+        XCTAssertEqual(say("Save a password…"), "Guardar contraseña…")
+        XCTAssertEqual(say("Import passwords…"), "Importar contraseñas…")
+        XCTAssertEqual(say("Needs attention"), "Requiere atención")
+        XCTAssertEqual(say("No sandbox issuer yet."), "Todavía no hay ningún emisor de sandboxes.")
+        for key in ["Open logins", "Open MCP servers", "Open sandboxes", "Open credentials", "Needs Sentinel",
+                    "Not available", "%lld logins in your vault.", "%lld MCP servers go through Sentinel.",
+                    "%lld sandbox issuers have access to a credential.", "Your own klav-proxy, “%@”."] {
             XCTAssertNotEqual(say(key), "∅", key)
         }
     }

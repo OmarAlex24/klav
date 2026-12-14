@@ -433,6 +433,7 @@ Terms from ADR [0038](decisiones/0038-deployed-services.md) (accepted). The sand
 | barra de menús (de macOS) / panel de la barra de menús | menu bar / menu bar panel | macOS; `apps/ios/Mac/MenuBar.swift`, the Mac app's panel under the key |
 | menú en la página | in-page menu | |
 | app de iOS / app de Mac | iOS app / Mac app | |
+| Primeros pasos | Get started | Mac sidebar and Go menu. The optional guide for passwords, remote MCP servers and sandboxes (ADR 0062). |
 | Ajustes | Settings | UI |
 | Configurar este Mac | Set up this Mac | UI; ADR 0027 §4 |
 | servicio en segundo plano | background service | UI, the first step of "Set up this Mac": `klavd` as a login item |

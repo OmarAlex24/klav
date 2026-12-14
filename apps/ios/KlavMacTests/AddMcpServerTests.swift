@@ -193,6 +193,22 @@ final class AddMcpServerTests: XCTestCase {
         XCTAssertEqual(engine.sampleIssuers.first?.profiles, ["northflank"])
     }
 
+    /// A missing local proxy does not rule out Klav Cloud Sentinel.
+    func testAddingTheFirstServerWithCloudSentinel() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.sandboxScenario = "none"
+        engine.mcpGatewayOn = false
+        engine.mcpNeedsUpdateWarning = false
+        let info = try engine.mcpServers()
+        XCTAssertNil(info.proxy)
+        XCTAssertFalse(McpServersWords.canAdd(info, proxy: nil))
+        XCTAssertFalse(McpServersWords.canAdd(info, proxy: try engine.credentialProxy()))
+        engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c", credentials: 0)
+        XCTAssertTrue(McpServersWords.canAdd(info, proxy: try engine.credentialProxy()))
+        engine.cloudProxyInfo = SampleCloud.failing(.unverified, reason: "image_revoked")
+        XCTAssertFalse(McpServersWords.canAdd(info, proxy: try engine.credentialProxy()))
+    }
+
     /// The button: only once the server knows the gateway, and the
     /// account's proxy can take a credential.
     func testTheButtonNeedsAProxyThatCanTakeACredential() throws {
