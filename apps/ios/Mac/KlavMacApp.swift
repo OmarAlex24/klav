@@ -340,6 +340,7 @@ struct KlavCommands: Commands {
             Button("Keys & environments") { model.section = .vault(.developer) }
             // After the deletion only the vault is left (D-C).
             Group {
+                Button("Get started") { model.section = .start }
                 Button("Requests") { model.section = .requests }
                     .keyboardShortcut("2", modifiers: [.command])
                 Button("Agents") { model.section = .agents }

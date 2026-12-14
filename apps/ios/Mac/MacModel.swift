@@ -12,6 +12,9 @@ let macLog = Logger(subsystem: "dev.klav.mac", category: "app")
 /// bar and every «Open …» land on the right tab.
 enum Section: Hashable {
     case vault(VaultFilter)
+    /// «Get started» (StartGuide.swift): passwords, MCP servers and
+    /// sandboxes in one place, each opening the screen that does it.
+    case start
     case requests
     /// Agents › Agents (ADR 0033 E1, ⌘3): the account's agents.
     case agents
@@ -64,6 +67,7 @@ extension Section {
     init?(launchName: String) {
         switch launchName {
         case "vault": self = .vault(.all)
+        case "start": self = .start
         case "keys": self = .vault(.developer)
         case "requests": self = .requests
         case "agents": self = .agents

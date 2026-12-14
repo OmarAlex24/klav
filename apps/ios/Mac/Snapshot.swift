@@ -6,8 +6,9 @@ import AppKit
 ///
 ///   -KlavAppearance light|dark    the app's appearance
 ///   -KlavOpen main,menu           windows to open at launch
-///   -KlavSection requests|agents|clients|sentinel|sandboxes|credentials|mcp|setup|map|activity|health|keys|vault|trash
+///   -KlavSection requests|agents|clients|sentinel|sandboxes|credentials|mcp|setup|map|activity|health|keys|vault|trash|start
 ///                                 the window's section (`Section(launchName:)`):
+///                                 start is «Get started»;
 ///                                 clients is Agents › Connect apps; sandboxes
 ///                                 (or sentinel), credentials, mcp, setup (or
 ///                                 proxies) and map are Sentinel's tabs; keys is

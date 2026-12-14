@@ -25,18 +25,29 @@ struct SentinelPane: View {
     }
 
     private var tabs: [PaneTab<Section>] {
-        let board = model.sandboxBoard
-        return [
-            PaneTab(value: .sandboxes, title: Text("Sandboxes"), count: board?.live.count,
-                    alert: model.sandboxIntegrity != nil || !(board?.thefts.isEmpty ?? true)
-                        || !model.unregisteredRevocations.isEmpty),
+        [
+            PaneTab(value: .sandboxes, title: Text("Sandboxes"), count: model.sandboxBoard?.live.count,
+                    alert: model.sandboxesNeedYou),
             PaneTab(value: .sentinelCredentials, title: Text("Credentials"),
                     count: model.credentialProxy?.credentials.count),
             PaneTab(value: .mcpServers, title: Text("MCP servers")),
-            PaneTab(value: .proxies, title: Text("Setup"),
-                    alert: model.cloudProxy?.needsAttention == true || board?.proxy?.noSigns == .rollback),
+            PaneTab(value: .proxies, title: Text("Setup"), alert: model.sentinelSetupNeedsYou),
             PaneTab(value: .map, title: Text("Map")),
         ]
+    }
+}
+
+extension MacModel {
+    /// Sandboxes carries its red square: a read that failed its checks, a
+    /// theft signal, or a revocation the server didn't log.
+    var sandboxesNeedYou: Bool {
+        sandboxIntegrity != nil || !(sandboxBoard?.thefts.isEmpty ?? true) || !unregisteredRevocations.isEmpty
+    }
+
+    /// Setup carries its red square: Klav Cloud Sentinel failing its check,
+    /// or a heartbeat the server held back.
+    var sentinelSetupNeedsYou: Bool {
+        cloudProxy?.needsAttention == true || sandboxBoard?.proxy?.noSigns == .rollback
     }
 }
 

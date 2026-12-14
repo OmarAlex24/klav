@@ -1,5 +1,12 @@
 import SwiftUI
 
+extension CredentialProxyInfo {
+    /// Only a named credential profile can be granted to a sandbox issuer.
+    var sandboxProfiles: Set<String> {
+        Set(credentials.compactMap(\.profile).filter { !$0.isEmpty })
+    }
+}
+
 /// Which issuer «Manage sandbox profiles…» edits (ADR 0036 §4). A sheet
 /// request, so locking the vault closes it like the other sheets.
 /// `adding`: the profile «Allow in sandboxes…» opened it for, checked in
@@ -37,7 +44,7 @@ enum IssuerSheetPlan: Equatable {
         let target = IssuerTarget(proxy)
         if let row = proxy.issuers.first(where: { $0.agentId == agentId }) {
             self = .manage(row, target)
-        } else if !proxy.credentials.contains(where: { $0.profile?.isEmpty == false }) {
+        } else if proxy.sandboxProfiles.isEmpty {
             self = .noProfiles(proxy: target.proxy)
         } else if proxy.mode == .klav && target.hostedURL == nil {
             self = .cloudUnverified
@@ -274,7 +281,7 @@ struct IssuerProfilesSheet: View {
     }
 
     private var availableProfiles: [String] {
-        Array(Set((model.credentialProxy?.credentials ?? []).compactMap(\.profile))).sorted()
+        model.credentialProxy?.sandboxProfiles.sorted() ?? []
     }
 
     private var sameAsNow: Bool {
@@ -774,7 +781,7 @@ enum SandboxIssuerWords {
     /// Nil when there is nothing to say: no profile, the proxy isn't read
     /// yet, or the account has no sandbox issuer.
     static func row(profile: String?, in proxy: CredentialProxyInfo?) -> RowState? {
-        guard let profile, let proxy, !proxy.issuers.isEmpty else { return nil }
+        guard let profile, !profile.isEmpty, let proxy, !proxy.issuers.isEmpty else { return nil }
         let using = proxy.issuers.filter { $0.profiles.contains(profile) }.map(name)
         return using.isEmpty ? .notEnabled : .usedBy(using)
     }

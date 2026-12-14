@@ -171,7 +171,8 @@ struct McpServersPane: View {
         }
         if let problem { Notice(text: problem).padding(.bottom, 12) }
         if info.servers.isEmpty {
-            empty(info)
+            // Older servers already show the update notice above.
+            if info.gatewayOn != nil { empty }
         } else {
             FieldBlock {
                 ForEach(Array(info.servers.enumerated()), id: \.element.profile) { index, server in
@@ -191,24 +192,30 @@ struct McpServersPane: View {
         }
     }
 
-    private func empty(_ info: McpServersInfo) -> some View {
+    private var empty: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("No MCP servers yet")
                 .font(.ui(16, .medium)).foregroundStyle(Palette.tinta)
-            Text(info.proxy == nil
-                 ? String(localized: "MCP servers go through your own credential proxy, and this account has none yet. Set one up with klav proxy use own, then add a server:")
-                 : String(localized: "Add a remote MCP server that takes an API key, with the tools it may call:"))
-                .font(.ui(13)).foregroundStyle(Palette.gris)
-                .fixedSize(horizontal: false, vertical: true)
             if canAdd {
+                Text("Add a remote MCP server that takes an API key, with the tools it may call:")
+                    .font(.ui(13)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button("Add MCP server…") { model.addingMcpServer = true }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
                     .fixedSize()
                     .padding(.vertical, 6)
                 Text("Or from the terminal:")
                     .font(.ui(12)).foregroundStyle(Palette.gris)
+                CommandLine(text: "klav proxy grant ITEM --profile NAME --mcp-url https://HOST/mcp --tools-allow 'get_*' --tools-ask 'delete_*'")
+            } else {
+                Text("Before you add a server, check Sentinel in Setup. You can use Klav Cloud Sentinel or your own proxy.")
+                    .font(.ui(13)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open setup") { model.section = .proxies }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                    .fixedSize()
+                    .padding(.vertical, 6)
             }
-            CommandLine(text: "klav proxy grant ITEM --profile NAME --mcp-url https://HOST/mcp --tools-allow 'get_*' --tools-ask 'delete_*'")
         }
     }
 }
