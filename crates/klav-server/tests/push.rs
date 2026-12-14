@@ -480,6 +480,38 @@ async fn a_statement_is_pushed_only_once_its_sealed_sql_arrives() {
     }
 }
 
+/// A deferred SQLite transaction that has already read the token cannot
+/// upgrade to a writer while another connection is writing.
+#[tokio::test]
+async fn push_registration_waits_for_another_writer() {
+    let server = TestServer::start().await;
+    let creds = server.signup("ana@example.com", "pw").await;
+    let phone = server.login(&creds, "iPhone").await;
+    let db = server.raw_db().await;
+    let mut writer = db.begin().await.unwrap();
+    sqlx::query("UPDATE accounts SET updated_at = updated_at WHERE id = $1")
+        .bind(phone.account_id.to_string())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+    let register = server
+        .put_auth(&phone, "/v1/devices/current/push")
+        .json(&json!({"token": PHONE, "environment": "sandbox"}))
+        .send();
+    let (response, ()) = tokio::join!(register, async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        writer.commit().await.unwrap();
+    });
+    assert_eq!(response.unwrap().status(), StatusCode::NO_CONTENT);
+    let device: String = sqlx::query_scalar("SELECT device_id FROM push_tokens WHERE token = $1")
+        .bind(PHONE)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(device, phone.device_id.to_string());
+}
+
 /// ADR 0037 §5.4: asking, canceling and the deletion itself reach the
 /// phones with a key and no ID; the last one reaches them although the
 /// deletion removed their tokens.
