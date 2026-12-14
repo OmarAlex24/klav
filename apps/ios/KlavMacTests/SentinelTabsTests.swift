@@ -84,17 +84,28 @@ final class SentinelTabsTests: XCTestCase {
         XCTAssertTrue(model.sentinelSetupUnfinished, "but no sandbox issuer yet: Setup keeps the prompt")
     }
 
-    /// Step 1 offers «Use Klav Cloud Sentinel» only to an entitled account;
-    /// the rest see the invite-only beta, and the row elsewhere still says
-    /// nothing to them.
+    /// An invitation requires a confirmed lack of access. An older
+    /// answer cannot enable Cloud while a new one is pending or failed.
     func testStepOneOffersKlavCloudOnlyWhenEntitled() {
-        XCTAssertEqual(CloudOffer(nil, failed: false), .reading, "no flash of the beta while it loads")
-        XCTAssertEqual(CloudOffer(nil, failed: true), .inviteOnly)
-        XCTAssertEqual(CloudOffer(SampleCloud.notUsed(entitled: true), failed: false), .use)
-        XCTAssertEqual(CloudOffer(SampleCloud.notUsed(entitled: false), failed: false), .inviteOnly)
-        XCTAssertEqual(CloudOffer(SampleCloud.notUsed(entitled: nil), failed: false), .inviteOnly)
-        let unreachable = SampleCloud.failing(.unreachable, reason: "unreachable")
-        XCTAssertEqual(CloudOffer(unreachable, failed: false), .other(CloudProxyWords.headline(unreachable)))
+        var cache = PaneCache<CredentialProxyInfo>()
+        var proxy = noSentinel
+        func offer(_ hosted: HostedProxyInfo) -> CloudOffer {
+            proxy.hosted = hosted
+            cache.land(proxy, mark: cache.mark, at: Date())
+            return CloudOffer(cache)
+        }
+        XCTAssertEqual(CloudOffer(cache), .reading)
+        cache.fail("offline", mark: cache.mark, at: Date())
+        XCTAssertEqual(CloudOffer(cache), .retry)
+        XCTAssertEqual(offer(SampleCloud.notUsed(entitled: true)), .use)
+        cache.invalidate()
+        XCTAssertEqual(CloudOffer(cache), .reading)
+        cache.fail("offline", mark: cache.mark, at: Date())
+        XCTAssertEqual(CloudOffer(cache), .retry)
+        XCTAssertEqual(offer(SampleCloud.notUsed(entitled: false)), .inviteOnly)
+        XCTAssertEqual(offer(SampleCloud.notUsed(entitled: nil)), .retry)
+        XCTAssertEqual(offer(SampleCloud.failing(.unreachable, reason: "unreachable")), .retry)
+        XCTAssertEqual(offer(SampleCloud.notUsed(entitled: true)), .use)
 
         XCTAssertNil(CloudProxyWords.headline(SampleCloud.notUsed(entitled: false)))
         XCTAssertNil(CloudProxyWords.headline(SampleCloud.notUsed(entitled: nil)))
@@ -117,11 +128,14 @@ final class SentinelTabsTests: XCTestCase {
         defaults.set("none", forKey: "KlavSampleSandboxes")
         let invite = try SampleEngine(locked: false, touchID: true).credentialProxy()
         XCTAssertEqual(invite.mode, .none)
-        XCTAssertEqual(CloudOffer(invite.hosted, failed: false), .inviteOnly)
+        var cache = PaneCache<CredentialProxyInfo>()
+        cache.land(invite, mark: cache.mark, at: Date())
+        XCTAssertEqual(CloudOffer(cache), .inviteOnly)
 
         defaults.removeObject(forKey: "KlavSampleCloud")
         let entitled = try SampleEngine(locked: false, touchID: true).credentialProxy()
-        XCTAssertEqual(CloudOffer(entitled.hosted, failed: false), .use)
+        cache.land(entitled, mark: cache.mark, at: Date())
+        XCTAssertEqual(CloudOffer(cache), .use)
 
         defaults.removeObject(forKey: "KlavSampleSandboxes")
         defaults.set("none", forKey: "KlavSampleIssuers")

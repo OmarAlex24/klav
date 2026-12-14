@@ -52,8 +52,7 @@ struct AddMcpServerSheet: View {
     /// Development › MCP servers reads its list again.
     let added: () async -> Void
 
-    @State private var items: [ItemInfo] = []
-    @State private var search = ""
+    @State private var picker = SentinelItems()
     @State private var draft = McpServerDraft()
     /// The preview and the exact spec it was made from: the grant sends it.
     @State private var preview: ProxyGrantPreviewInfo?
@@ -72,7 +71,7 @@ struct AddMcpServerSheet: View {
     }
 
     private var proxy: CredentialProxyInfo? { model.credentialProxy }
-    private var chosen: ItemInfo? { items.first { $0.id == draft.itemId } }
+    private var chosen: ItemInfo? { picker.items.first { $0.id == draft.itemId } }
 
     /// The profiles the proxy holds for other items: a new one can't take
     /// them. The chosen item's own is replaced, and the review says so.
@@ -96,6 +95,17 @@ struct AddMcpServerSheet: View {
     }
 
     var body: some View {
+        SentinelCredentialForm(picker: $picker, pick: pick) { form }
+        .task { await load() }
+        .onChange(of: draft.url) { _, _ in draft.urlChanged(taken: taken) }
+        // On a Mac without Touch ID, the master password over this sheet.
+        .sheet(item: model.passwordPromptHere(.addMcpServerSheet)) { prompt in
+            PasswordSheet(prompt: prompt).environmentObject(model)
+        }
+        .onDisappear { model.withdrawPrompt(over: .addMcpServerSheet) }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -111,14 +121,6 @@ struct AddMcpServerSheet: View {
             }
             footer
         }
-        .background(Palette.papel)
-        .task { await load() }
-        .onChange(of: draft.url) { _, _ in draft.urlChanged(taken: taken) }
-        // On a Mac without Touch ID, the master password over this sheet.
-        .sheet(item: model.passwordPromptHere(.addMcpServerSheet)) { prompt in
-            PasswordSheet(prompt: prompt).environmentObject(model)
-        }
-        .onDisappear { model.withdrawPrompt(over: .addMcpServerSheet) }
     }
 
     // MARK: Choosing
@@ -141,7 +143,7 @@ struct AddMcpServerSheet: View {
         SectionLabel("Server").padding(.top, 24).padding(.bottom, 8)
         labelled("Server URL") { input($draft.url, key: "url", prompt: "https://mcp.example.com/mcp") }
         serverLine.padding(.top, 8)
-        Text("Klav doesn’t ship MCP server presets yet: each one comes once its hand test confirms the vendor’s endpoint, auth and tool names. Until then, name the server and its tools here.")
+        Text("Enter the HTTPS URL from your MCP provider. Klav suggests a profile name you can change.")
             .font(.ui(12)).foregroundStyle(Palette.gris)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 8)
@@ -164,12 +166,9 @@ struct AddMcpServerSheet: View {
                 .padding(.top, 6)
         }
 
-        SectionLabel("Credential").padding(.top, 24).padding(.bottom, 8)
-        TextField("", text: $search, prompt: placeholder("Search by title, vault or project", font: .ui(14)))
-            .textFieldStyle(.plain)
-            .focused($focus, equals: "search")
-            .inputBox(focused: focus == "search", font: .ui(14))
-        itemList.padding(.top, 8)
+        SentinelCredentialPicker(picker: $picker, selection: draft.itemId,
+                                 retry: { Task { await load() } }, pick: pick)
+            .disabled(busy || !model.canChangeItems)
         Text("Use an API key or personal access token the server takes in a header. Servers that only sign in with OAuth don’t work through Klav yet.")
             .font(.ui(12)).foregroundStyle(Palette.gris)
             .fixedSize(horizontal: false, vertical: true)
@@ -302,63 +301,9 @@ struct AddMcpServerSheet: View {
 
     private var needsField: Bool { chosen.map { !ShareDraft.hasMainSecret($0.kind) } ?? false }
 
-    private var shown: [ItemInfo] {
-        let text = search.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return items }
-        return items.filter { item in
-            [item.title, item.vault, item.project, item.username ?? ""].contains {
-                $0.localizedCaseInsensitiveContains(text)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var itemList: some View {
-        let list = shown
-        if list.isEmpty {
-            Text(items.isEmpty
-                 ? String(localized: "Your vault has no item to use yet. Save the server’s API key as an item, then come back.")
-                 : String(localized: "No item matches."))
-                .font(.ui(13)).foregroundStyle(Palette.gris)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 8)
-        } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { Rule() }
-                        itemRow(item)
-                    }
-                }
-            }
-            .frame(height: min(CGFloat(list.count) * 49, 196))
-            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
-        }
-    }
-
-    private func itemRow(_ item: ItemInfo) -> some View {
-        let selected = draft.itemId == item.id
-        return Button {
-            draft.itemId = item.id
-            problem = nil
-        } label: {
-            HStack(spacing: 12) {
-                Tile(title: item.title, site: item.urls.first, size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: item.title).font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
-                    Text(verbatim: "\(item.vault) / \(item.project) · \(item.kind.shortName)")
-                        .font(.ui(11.5)).foregroundStyle(Palette.gris).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Mark(on: selected)
-            }
-            .padding(.horizontal, 10).frame(height: 48)
-            .background(selected ? Palette.niebla : Palette.papel)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "\(item.title), \(item.vault) / \(item.project)"))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    private func pick(_ item: ItemInfo) {
+        draft.itemId = item.id
+        problem = nil
     }
 
     private func authRow(_ auth: McpServerDraft.Auth, title: String, note: String) -> some View {
@@ -621,16 +566,15 @@ struct AddMcpServerSheet: View {
     // MARK: Calls
 
     private func load() async {
+        picker.load = .reading
         // The pane's list may not have read the account's proxy yet (the
         // map, or a first open): read it once, here.
         await model.loadCredentialProxy(ifMissing: true)
         do {
             let list = try await model.run { try $0.items(query: ItemQuery()) }
-            // As «Allow credential…»: klavd refuses what can't be shared
-            // in its own words.
-            items = list.filter { $0.kind != .environment && !$0.trashed }
+            picker.loaded(list)
             #if DEBUG
-            if Snapshot.addMcpServer, let first = items.first(where: { $0.kind == .apiKey }) ?? items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
+            if Snapshot.addMcpServer, let first = picker.items.first(where: { $0.kind == .apiKey }) ?? picker.items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
                 draft.itemId = first.id
                 draft.url = "https://zenith.decodelabs.ai/mcp"
                 draft.urlChanged(taken: taken)
@@ -639,7 +583,7 @@ struct AddMcpServerSheet: View {
             }
             #endif
         } catch {
-            problem = describe(error)
+            picker.load = .failed(describe(error))
         }
     }
 

@@ -8310,6 +8310,16 @@
         }
       }
     },
+    "Enter the HTTPS URL from your MCP provider. Klav suggests a profile name you can change.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingresa la URL HTTPS de tu servidor MCP. Klav te propone un nombre de perfil que puedes cambiar."
+          }
+        }
+      }
+    },
     "Enter the master password.": {
       "localizations": {
         "es": {
@@ -9470,6 +9480,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lo recibe ahora"
+          }
+        }
+      }
+    },
+    "GitHub API": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API de GitHub"
           }
         }
       }
@@ -11359,6 +11379,16 @@
         }
       }
     },
+    "Klav couldn’t check your access to Klav Cloud Sentinel. Check your connection and try again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo comprobar si tienes acceso a Klav Cloud Sentinel. Revisa tu conexión y vuelve a intentarlo."
+          }
+        }
+      }
+    },
     "Klav couldn’t count the items in those projects; it wraps all of their keys again, with their stored versions.": {
       "localizations": {
         "es": {
@@ -11607,16 +11637,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav no lee el archivo que Twilio manda si pides tus datos: sus códigos van cifrados con un esquema que Twilio no documenta."
-          }
-        }
-      }
-    },
-    "Klav doesn’t ship MCP server presets yet: each one comes once its hand test confirms the vendor’s endpoint, auth and tool names. Until then, name the server and its tools here.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Klav todavía no trae presets de servidores MCP: cada uno llega cuando su prueba a mano confirma el endpoint, la autenticación y los nombres de herramientas del proveedor. Mientras tanto, indica aquí el servidor y sus herramientas."
           }
         }
       }
@@ -13593,6 +13613,26 @@
         }
       }
     },
+    "New API key": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva llave de API"
+          }
+        }
+      }
+    },
+    "New API key…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva llave de API…"
+          }
+        }
+      }
+    },
     "New Environment": {
       "comment": "Menu command",
       "localizations": {
@@ -13969,16 +14009,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ningún elemento coincide."
-          }
-        }
-      }
-    },
-    "No item to share yet.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Todavía no hay nada que compartir."
           }
         }
       }
@@ -19195,6 +19225,16 @@
         }
       }
     },
+    "Save an API key in your vault first. You’ll choose what Sentinel can use it for next.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Primero guarda una llave de API en tu bóveda. Después eliges para qué puede usarla Sentinel."
+          }
+        }
+      }
+    },
     "Save and grant credential proxy for %@": {
       "comment": "Presence prompt for secret request proxy grant (ADR 0046, T239)",
       "extractionState": "manual",
@@ -23688,6 +23728,16 @@
         }
       }
     },
+    "This saves the key to your vault. You’ll review access separately in Sentinel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La llave se guardará en tu bóveda. Después podrás revisar los permisos en Sentinel."
+          }
+        }
+      }
+    },
     "This selection has changed. Close this window and choose the agent again.": {
       "localizations": {
         "es": {
@@ -24753,12 +24803,12 @@
         }
       }
     },
-    "Use a fine-grained token scoped to the repositories you want.": {
+    "Use a fine-grained token for the repositories you need. Cloning over HTTPS uses a separate Git profile on github.com.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Usa un token de granularidad fina limitado a los repositorios que quieras."
+            "value": "Limita el token a los repositorios que necesites. Para clonar por HTTPS se usa otro perfil de Git en github.com."
           }
         }
       }
@@ -26776,16 +26826,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu bóveda"
-          }
-        }
-      }
-    },
-    "Your vault has no item to use yet. Save the server’s API key as an item, then come back.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tu bóveda todavía no tiene un elemento que usar. Guarda la llave de API del servidor como elemento y vuelve."
           }
         }
       }

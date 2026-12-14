@@ -337,19 +337,22 @@ private struct SentinelChoice: View {
 
     @ViewBuilder
     private var cloud: some View {
-        let offer = CloudOffer(model.cloudProxy, failed: model.cloudProxyProblem != nil)
+        let offer = CloudOffer(model.credentialProxyCache)
         option(icon: .server) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Klav Cloud Sentinel").font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
                 switch offer {
                 case .use: Tag(text: String(localized: "Managed"), color: Palette.gris)
                 case .inviteOnly: Tag(text: String(localized: "Invite-only beta"), color: Palette.gris)
-                case .reading, .other: EmptyView()
+                case .reading, .retry, .other: EmptyView()
                 }
                 Spacer(minLength: 8)
                 switch offer {
                 case .reading:
                     ProgressView().controlSize(.small)
+                case .retry:
+                    SmallAction(title: "Check again") { Task { await model.loadCloudProxy() } }
+                        .fixedSize()
                 case .use:
                     SmallAction(title: "Use Klav Cloud Sentinel") { Task { await model.actOnCloudProxy(.use) } }
                         .disabled(model.cloudProxyBusy).fixedSize()
@@ -365,6 +368,8 @@ private struct SentinelChoice: View {
             switch offer {
             case .reading:
                 paragraph(SentinelWords.cloudManaged)
+            case .retry:
+                paragraph(String(localized: "Klav couldn’t check your access to Klav Cloud Sentinel. Check your connection and try again."))
             case .use:
                 paragraph(SentinelWords.cloudManaged)
                 Text(verbatim: CloudProxyWords.useNote(replacesOwn: false))
@@ -467,22 +472,28 @@ enum CloudOffer: Equatable {
     case reading
     /// «Use Klav Cloud Sentinel»: the account is entitled to it.
     case use
-    /// The invite-only beta, with klav.dev: not entitled, or not known.
+    /// A failed check says nothing about eligibility.
+    case retry
+    /// The account is known to have no beta access.
     case inviteOnly
     /// Not used, yet in another state (it can't be checked, an older
     /// Klav): its own line, and no action.
     case other(String?)
 
-    init(_ info: HostedProxyInfo?, failed: Bool) {
-        guard let info else {
-            self = failed ? .inviteOnly : .reading
+    init(_ cache: PaneCache<CredentialProxyInfo>) {
+        guard cache.landed, let info = cache.value?.hosted else {
+            self = cache.current ? .retry : .reading
             return
         }
         guard info.state == .notUsed else {
-            self = .other(CloudProxyWords.headline(info))
+            self = info.state == .unreachable ? .retry : .other(CloudProxyWords.headline(info))
             return
         }
-        self = info.entitled == true ? .use : .inviteOnly
+        switch info.entitled {
+        case true: self = .use
+        case false: self = .inviteOnly
+        case nil: self = .retry
+        }
     }
 }
 
