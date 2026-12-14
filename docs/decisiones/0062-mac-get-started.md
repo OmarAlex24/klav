@@ -55,3 +55,19 @@ confirmations when the person selects it.
 Do not offer a new issuer from a failed or invalidated read. The action
 does not create a VM, register a remote machine, change a project's
 configuration or assert that GitHub accepted a clone.
+
+## Proposed amendment, 2026-12-14 · First credential
+
+An empty vault must let the person continue from **Allow credential** or
+**Add MCP server**. Offer the vault's existing API key editor in the same
+sheet. Cancel returns to the draft. Saving selects the new item by ID and
+keeps it in the vault even if the person cancels the connection later.
+
+Only item metadata returns to the picker. A vault save must never grant a
+profile, turn on a gateway or approve an issuer. Each action keeps its own
+review and confirmation. Show existing profiles in both pickers so people
+can save a separate item instead of replacing a working connection.
+Distinguish the GitHub API preset from Git over HTTPS.
+
+A failed read cannot establish Cloud eligibility or an empty vault. Offer
+a retry in place. Keep the invitation for accounts without beta access.

@@ -11,6 +11,9 @@ import SwiftUI
 struct ItemEditorSheet: View {
     @EnvironmentObject private var model: MacModel
     let request: EditorRequest
+    /// Sentinel reuses this editor in its sheet. Only the saved item's
+    /// metadata goes back to the picker. Cancel returns nil.
+    var finishKey: ((ItemInfo?) -> Void)? = nil
 
     @State private var detail: ItemDetail?
     @State private var kind: Kind = .login
@@ -72,7 +75,11 @@ struct ItemEditorSheet: View {
     }
 
     private var canSave: Bool {
-        !busy && !title.trimmingCharacters(in: .whitespaces).isEmpty && !taken && (!editing || detail != nil)
+        if finishKey != nil {
+            guard kind == .apiKey, projectId != nil,
+                  let key = values["api_key"], !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        }
+        return !busy && !title.trimmingCharacters(in: .whitespaces).isEmpty && !taken && (!editing || detail != nil)
             && expiry.problem(now: ExpiryFormatting.now()) == nil
     }
 
@@ -85,7 +92,7 @@ struct ItemEditorSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Title(editing ? "Edit" : "New item", size: 22)
+                Title(finishKey != nil ? "New API key" : (editing ? "Edit" : "New item"), size: 22)
                 if let detail {
                     Text(verbatim: "\(detail.info.vault) / \(detail.info.project)")
                         .font(.ui(13)).foregroundStyle(Palette.gris)
@@ -99,7 +106,13 @@ struct ItemEditorSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if !editing {
-                        kindPicker
+                        if finishKey != nil {
+                            Text("This saves the key to your vault. You’ll review access separately in Sentinel.")
+                                .font(.ui(13)).foregroundStyle(Palette.gris)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            kindPicker
+                        }
                         labelled("Where") {
                             ProjectMenu(projects: projects, selection: $projectId,
                                         newProject: { newProject = true }, newVault: { newVault = true })
@@ -161,9 +174,12 @@ struct ItemEditorSheet: View {
 
             HStack(spacing: 8) {
                 Spacer()
-                Button("Cancel") { model.editor = nil }
-                    .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
-                    .keyboardShortcut(.cancelAction)
+                Button("Cancel") {
+                    if let finishKey { finishKey(nil) } else { model.editor = nil }
+                }
+                .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
+                .keyboardShortcut(.cancelAction)
+                .disabled(finishKey != nil && busy)
                 Button(busy ? "Saving…" : (editing ? "Save the changes" : "Save to the vault")) { save() }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
                     .fixedSize()
@@ -174,7 +190,7 @@ struct ItemEditorSheet: View {
             .frame(height: 60)
             .overlay(alignment: .top) { Rule() }
         }
-        .frame(width: 560, height: 640)
+        .frame(width: finishKey == nil ? 560 : nil, height: finishKey == nil ? 640 : nil)
         .background(Palette.papel)
         // The master password for the notes (ADR 0041): over the editor,
         // which is itself a sheet of the window.
@@ -471,7 +487,13 @@ struct ItemEditorSheet: View {
                     info = try await model.run { try $0.createItem(input: input) }
                 }
                 forget()
-                model.saved(info, created: current == nil)
+                if let finishKey {
+                    guard model.canChangeItems else { return }
+                    model.changed()
+                    finishKey(info)
+                } else {
+                    model.saved(info, created: current == nil)
+                }
             } catch KlavError.Locked {
                 model.refresh()
             } catch {

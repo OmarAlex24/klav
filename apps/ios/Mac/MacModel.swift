@@ -1777,7 +1777,7 @@ final class MacModel: ObservableObject, RequestsModel {
     var sheetOpen: Bool {
         editor != nil || trashing != nil || moving != nil || purging != nil || passwordPrompt != nil || uninstalling
             || creatingEnvironment || importing || creatingVault || creatingProject
-            || sharingCredential || revokingCredential != nil || linkingRepo != nil || managingIssuer != nil
+            || sharingCredential || revokingCredential != nil || linkingRepo != nil || managingIssuer != nil || addingMcpServer
     }
 
     /// «New item» (⌘N): of the kind the list shows, if the editor makes

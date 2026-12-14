@@ -370,7 +370,7 @@ enum ShareWords {
         case "maple": return "Maple"
         case "anthropic": return "Anthropic"
         case "openai": return "OpenAI"
-        case "github": return "GitHub"
+        case "github": return String(localized: "GitHub API")
         default: return name
         }
     }
@@ -394,7 +394,7 @@ enum ShareWords {
         switch name {
         case "maple": return String(localized: "Every MCP call is the same POST: use a restricted, read-only key.")
         case "anthropic", "openai": return String(localized: "Model calls are billable: set a spend cap on the key.")
-        case "github": return String(localized: "Use a fine-grained token scoped to the repositories you want.")
+        case "github": return String(localized: "Use a fine-grained token for the repositories you need. Cloning over HTTPS uses a separate Git profile on github.com.")
         default: return nil
         }
     }
@@ -742,6 +742,157 @@ struct SentinelItemSection: View {
     }
 }
 
+/// The credential and MCP forms use the same vault picker. The editor
+/// returns only item metadata, never the value typed into it.
+struct SentinelItems {
+    var items: [ItemInfo] = []
+    var search = ""
+    var creatingKey = false
+    enum Load: Equatable { case reading, failed(String), ready }
+    var load: Load = .reading
+
+    mutating func loaded(_ list: [ItemInfo], opening id: String? = nil) {
+        items = list.filter { $0.kind != .environment && !$0.trashed }
+        if let id, let index = items.firstIndex(where: { $0.id == id }) {
+            let opened = items.remove(at: index)
+            items.insert(opened, at: 0)
+        }
+        load = .ready
+    }
+
+    mutating func finish(_ item: ItemInfo?) {
+        creatingKey = false
+        guard let item else { return }
+        search = ""
+        items.insert(item, at: 0)
+    }
+
+    var shown: [ItemInfo] {
+        let text = search.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return items }
+        return items.filter { item in
+            [item.title, item.vault, item.project, item.username ?? ""].contains {
+                $0.localizedCaseInsensitiveContains(text)
+            }
+        }
+    }
+
+}
+
+/// Swap content inside the same sheet so the connection draft stays
+/// alive and its load task does not restart when the editor closes.
+struct SentinelCredentialForm<Content: View>: View {
+    @Binding var picker: SentinelItems
+    let pick: (ItemInfo) -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if picker.creatingKey {
+                ItemEditorSheet(request: .create(.apiKey), finishKey: { item in
+                    picker.finish(item)
+                    if let item { pick(item) }
+                })
+            } else {
+                content()
+            }
+        }
+        .background(Palette.papel)
+    }
+}
+
+struct SentinelCredentialPicker: View {
+    @EnvironmentObject private var model: MacModel
+    @Binding var picker: SentinelItems
+    let selection: String?
+    let retry: () -> Void
+    let pick: (ItemInfo) -> Void
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            SectionLabel("Credential")
+            if picker.load == .ready, !picker.items.isEmpty {
+                SmallAction(title: "New API key…") { picker.creatingKey = true }
+                    .fixedSize()
+            }
+        }
+        .padding(.top, 24).padding(.bottom, 8)
+        switch picker.load {
+        case .reading:
+            ProgressView().controlSize(.small)
+        case .failed(let problem):
+            Notice(text: problem)
+            SmallAction(title: "Check again", action: retry).padding(.top, 8)
+        case .ready where picker.items.isEmpty:
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Save an API key in your vault first. You’ll choose what Sentinel can use it for next.")
+                    .font(.ui(13)).foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+                SmallAction(title: "New API key…", filled: true) { picker.creatingKey = true }
+            }
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        case .ready:
+            TextField("", text: $picker.search, prompt: placeholder("Search by title, vault or project", font: .ui(14)))
+                .textFieldStyle(.plain)
+                .focused($searching)
+                .inputBox(focused: searching, font: .ui(14))
+            itemList.padding(.top, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var itemList: some View {
+        let list = picker.shown
+        if list.isEmpty {
+            Text("No item matches.").font(.ui(13)).foregroundStyle(Palette.gris).padding(.vertical, 8)
+        } else {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Rule() }
+                        itemRow(item)
+                    }
+                }
+            }
+            .frame(height: min(CGFloat(list.count) * 49, 196))
+            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        }
+    }
+
+    private func itemRow(_ item: ItemInfo) -> some View {
+        let selected = selection == item.id
+        let held = model.credentialProxy?.credentials.first { $0.itemId == item.id }
+        return Button {
+            pick(item)
+        } label: {
+            HStack(spacing: 12) {
+                Tile(title: item.title, site: item.urls.first, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: item.title).font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
+                    Text(verbatim: "\(item.vault) / \(item.project) · \(item.kind.shortName)")
+                        .font(.ui(11.5)).foregroundStyle(Palette.gris).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                // Sentinel holds it: sharing it again replaces its profile.
+                if let held {
+                    Tag(text: ShareWords.inSentinel(held), color: Palette.cobalto).fixedSize()
+                }
+                Mark(on: selected)
+            }
+            .padding(.horizontal, 10).frame(height: 48)
+            .background(selected ? Palette.niebla : Palette.papel)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: [item.title, "\(item.vault) / \(item.project)", held.map(ShareWords.inSentinel)]
+            .compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+}
+
 /// «Allow credential…»: the item and how Sentinel uses it, then what klavd
 /// will sign, then Touch ID (or the master password).
 struct ShareCredentialSheet: View {
@@ -750,8 +901,7 @@ struct ShareCredentialSheet: View {
     /// The item an item's «Use in Sentinel…» opened it on.
     var initialItemId: String?
 
-    @State private var items: [ItemInfo] = []
-    @State private var search = ""
+    @State private var picker = SentinelItems()
     @State private var draft = ShareDraft()
     @State private var presets: [ProxyPresetInfo] = proxyPresets()
     /// The preview and the exact spec it was made from: the share sends it.
@@ -771,9 +921,19 @@ struct ShareCredentialSheet: View {
     @FocusState private var focus: String?
 
     private var proxy: CredentialProxyInfo? { model.credentialProxy }
-    private var chosen: ItemInfo? { items.first { $0.id == draft.itemId } }
+    private var chosen: ItemInfo? { picker.items.first { $0.id == draft.itemId } }
 
     var body: some View {
+        SentinelCredentialForm(picker: $picker, pick: pick) { form }
+        .task { await load() }
+        // On a Mac without Touch ID, the master password over this sheet.
+        .sheet(item: model.passwordPromptHere(.shareCredentialSheet)) { prompt in
+            PasswordSheet(prompt: prompt).environmentObject(model)
+        }
+        .onDisappear { model.withdrawPrompt(over: .shareCredentialSheet) }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             ScrollViewReader { scroller in
                 ScrollView {
@@ -796,13 +956,6 @@ struct ShareCredentialSheet: View {
             }
             footer
         }
-        .background(Palette.papel)
-        .task { await load() }
-        // On a Mac without Touch ID, the master password over this sheet.
-        .sheet(item: model.passwordPromptHere(.shareCredentialSheet)) { prompt in
-            PasswordSheet(prompt: prompt).environmentObject(model)
-        }
-        .onDisappear { model.withdrawPrompt(over: .shareCredentialSheet) }
     }
 
     // MARK: Choosing
@@ -822,12 +975,9 @@ struct ShareCredentialSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 4)
 
-        SectionLabel("Credential").padding(.top, 24).padding(.bottom, 8)
-        TextField("", text: $search, prompt: placeholder("Search by title, vault or project", font: .ui(14)))
-            .textFieldStyle(.plain)
-            .focused($focus, equals: "search")
-            .inputBox(focused: focus == "search", font: .ui(14))
-        itemList.padding(.top, 8)
+        SentinelCredentialPicker(picker: $picker, selection: draft.itemId,
+                                 retry: { Task { await load() } }, pick: pick)
+            .disabled(busy || !model.canChangeItems)
         if let replacing = replacingNotice {
             Text(verbatim: replacing)
                 .font(.ui(12.5)).foregroundStyle(Palette.tinta)
@@ -1001,67 +1151,6 @@ struct ShareCredentialSheet: View {
     }
 
     private var needsField: Bool { chosen.map { !ShareDraft.hasMainSecret($0.kind) } ?? false }
-
-    private var shown: [ItemInfo] {
-        let text = search.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return items }
-        return items.filter { item in
-            [item.title, item.vault, item.project, item.username ?? ""].contains {
-                $0.localizedCaseInsensitiveContains(text)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var itemList: some View {
-        let list = shown
-        if list.isEmpty {
-            Text(items.isEmpty ? "No item to share yet." : "No item matches.")
-                .font(.ui(13)).foregroundStyle(Palette.gris)
-                .padding(.vertical, 8)
-        } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { Rule() }
-                        itemRow(item)
-                    }
-                }
-            }
-            .frame(height: min(CGFloat(list.count) * 49, 196))
-            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
-        }
-    }
-
-    private func itemRow(_ item: ItemInfo) -> some View {
-        let selected = draft.itemId == item.id
-        let held = proxy?.credentials.first { $0.itemId == item.id }
-        return Button {
-            pick(item)
-        } label: {
-            HStack(spacing: 12) {
-                Tile(title: item.title, site: item.urls.first, size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: item.title).font(.ui(13.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
-                    Text(verbatim: "\(item.vault) / \(item.project) · \(item.kind.shortName)")
-                        .font(.ui(11.5)).foregroundStyle(Palette.gris).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                // Sentinel holds it: sharing it again replaces its profile.
-                if let held {
-                    Tag(text: ShareWords.inSentinel(held), color: Palette.cobalto).fixedSize()
-                }
-                Mark(on: selected)
-            }
-            .padding(.horizontal, 10).frame(height: 48)
-            .background(selected ? Palette.niebla : Palette.papel)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: [item.title, "\(item.vault) / \(item.project)", held.map(ShareWords.inSentinel)]
-            .compactMap { $0 }.joined(separator: ", ")))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
 
     /// An item chosen: the form starts over from it (`ShareDraft.choose`),
     /// and so do «Sandboxes» and «Advanced» (open when it has tunnels).
@@ -1356,21 +1445,13 @@ struct ShareCredentialSheet: View {
     // MARK: Calls
 
     private func load() async {
+        picker.load = .reading
         do {
             let list = try await model.run { try $0.items(query: ItemQuery()) }
-            // Environments have their own screens; nothing else is left out
-            // here, and klavd refuses what can't be shared (Klav's own
-            // project) in its own words.
-            var listed = list.filter { $0.kind != .environment && !$0.trashed }
-            // Opened from an item: that one chosen, first in the list.
-            if let id = initialItemId, let index = listed.firstIndex(where: { $0.id == id }) {
-                let opened = listed.remove(at: index)
-                listed.insert(opened, at: 0)
-            }
-            items = listed
-            draft = ShareDraft(opening: initialItemId, in: listed, presets: presets, proxy: proxy)
+            picker.loaded(list, opening: initialItemId)
+            draft = ShareDraft(opening: initialItemId, in: picker.items, presets: presets, proxy: proxy)
             #if DEBUG
-            if Snapshot.shareCredential, let first = items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
+            if Snapshot.shareCredential, let first = picker.items.first(where: { ShareDraft.hasMainSecret($0.kind) }) {
                 pick(first)
                 if Snapshot.shareCustom {
                     draft.how = .custom
@@ -1387,7 +1468,7 @@ struct ShareCredentialSheet: View {
             }
             #endif
         } catch {
-            problem = describe(error)
+            picker.load = .failed(describe(error))
         }
     }
 
