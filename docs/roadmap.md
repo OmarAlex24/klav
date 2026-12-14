@@ -641,7 +641,10 @@ Omar lo decidió el 2026-12-03: la bóveda (de extremo a extremo, en los disposi
 - [x] Capa 4: crear una bóveda o un proyecto en la app de Mac (Archivo › Nueva bóveda… y Nuevo proyecto…, el «+» de Bóvedas y «Nuevo proyecto…» y «Nueva bóveda…» en el «Dónde» del editor y de la importación)
 - [x] Capa 5: adjuntos en la app de Mac («Adjuntos» en la ficha: «Guardar…» por la puerta de presencia y en `0600`, y «Adjuntar archivo…»)
 - [x] Pulido de la capa 1 tras probar `v0.15.0` (enmienda del 2026-12-04): Sentinel en cinco pestañas (Sandboxes, Credenciales, Servidores MCP, Configuración y Mapa), «Permitir credencial…» en lugar de «Compartir una credencial…» y «Usar en Sentinel…» desde la ficha de una llave de API o una base de datos, el prompt para configurar Sentinel con un agente mientras no hay ninguno, y «Enlazar repo…» en todas las pestañas de «Llaves y entornos», en la ficha de un entorno o de un elemento, con «Elegir repo local…» y «Nuevo proyecto…»; sin cambios en `crates/`
-- [ ] Capa 6: configurar Sentinel desde la app de Mac (antes, su ADR o enmienda)
+- [x] «Primeros pasos» en Mac ([ADR 0062](decisiones/0062-mac-get-started.md)) reúne contraseñas, servidores MCP y sandboxes. Abre las pantallas existentes y comprueba los permisos por perfil antes de dar un emisor por configurado.
+- [x] Capa 6, primer emisor ([enmienda al ADR 0062](decisiones/0062-mac-get-started.md)): elegir un agente registrado desde Configuración, comparar sus seis palabras si sigue pendiente y revisar los perfiles y límites antes de autorizar.
+- [x] Capa 6, primera credencial ([enmienda al ADR 0062](decisiones/0062-mac-get-started.md)): comprobar el acceso a Cloud, guardar una llave desde Credenciales o MCP y volver a la conexión para revisar el permiso por separado.
+- [ ] Capa 6: completar la configuración de Sentinel desde la app de Mac (antes, su ADR o enmienda).
 
 ### Credenciales temporales (aceptado, ADR [0056](decisiones/0056-temporary-credentials.md))
 

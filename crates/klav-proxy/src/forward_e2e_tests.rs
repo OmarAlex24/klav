@@ -41,6 +41,10 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with_methods(&["GET"]).await
+}
+
+async fn world_with_methods(methods: &[&str]) -> World {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
     let upstream = Upstream::start().await;
@@ -49,6 +53,7 @@ async fn world() -> World {
         &format!("https://upstream.test:{}", upstream.port),
     );
     spec.rate_per_minute = Some(1000);
+    spec.methods = methods.iter().map(|method| (*method).to_owned()).collect();
     let (ana, proxy, t3) = setup_with(&server, &dir, spec).await;
     let clock = Arc::new(Manual(AtomicI64::new(real_now())));
     let (state, port, addr, stop) = serve_limited(
@@ -124,6 +129,64 @@ async fn call(port: u16, path: &str) -> reqwest::Response {
         .send()
         .await
         .expect("an answer")
+}
+
+/// A slow reader of a Git response must not monopolize the only worker.
+/// Check the binary data incrementally, including the last partial chunk,
+/// and verify the other sandbox can finish a request every 10 MiB.
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_pack_preserves_bytes_and_lets_another_sandbox_progress() {
+    let mut w = world_with_methods(&["GET", "POST"]).await;
+    let first = w.start("clone").await;
+    let second = w.start("other").await;
+    let a = w.forwarder(&first);
+    a.claim(&first).await.expect("first claim");
+    let b = w.forwarder(&second);
+    b.claim(&second).await.expect("second claim");
+    let (git, other) = (relay(a).await, relay(b).await);
+    let mut body = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{git}/northflank/v1/git-upload-pack"
+        ))
+        .header("authorization", "Bearer klav-placeholder")
+        .send()
+        .await
+        .expect("git response");
+    assert_eq!(body.status(), 200);
+    let block = crate::e2e_tests::pack_block();
+    const STEP: usize = 10 * 1024 * 1024;
+    let mut received = 0;
+    let mut checked = 0;
+    let mut tail = Vec::new();
+    while let Some(bytes) = body.chunk().await.expect("whole body") {
+        let mut rest = bytes.as_ref();
+        while received < 10 * STEP && !rest.is_empty() {
+            let offset = received % block.len();
+            let count = rest.len().min(block.len() - offset);
+            assert!(
+                rest[..count] == block[offset..offset + count],
+                "binary mismatch at {received}"
+            );
+            rest = &rest[count..];
+            received += count;
+        }
+        tail.extend_from_slice(rest);
+        assert!(tail.len() <= klav_sdk::actions::REDACTED.len());
+        if received / STEP > checked {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            tokio::time::timeout(5 * SECOND, async {
+                let response = call(other, "/northflank/v1/projects").await;
+                assert_eq!(response.status(), 200);
+                assert_eq!(response.text().await.expect("body"), "ok");
+            })
+            .await
+            .expect("second sandbox starved");
+            checked += 1;
+        }
+    }
+    assert_eq!(received, 10 * STEP);
+    assert_eq!(checked, 10);
+    assert!(tail == klav_sdk::actions::REDACTED.as_bytes());
 }
 
 /// The forwarder claims the sandbox and relays a tool's call; the

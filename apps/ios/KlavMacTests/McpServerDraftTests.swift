@@ -189,6 +189,8 @@ final class McpServerDraftTests: XCTestCase {
         draft.field = "token"
         XCTAssertNil(draft.problem(kind: .note, taken: []))
         XCTAssertEqual(draft.spec(kind: .note, taken: [])?.field, "token")
+        draft.itemId = "new-key"
+        XCTAssertNil(draft.spec(kind: .apiKey, taken: [])?.field, "never reuse the field hidden for a new API key")
         draft = zenith()
         draft.url = "http://zenith.decodelabs.ai/mcp"
         XCTAssertEqual(draft.problem(kind: .apiKey, taken: []), McpServerWords.urlProblem(.notHttps))

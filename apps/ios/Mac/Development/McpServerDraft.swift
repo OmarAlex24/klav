@@ -201,7 +201,11 @@ struct McpServerDraft: Equatable {
     /// a header of the person's choice.
     enum Auth: Hashable { case bearer, header }
 
-    var itemId: String?
+    var itemId: String? {
+        // The field belongs to this vault item. It is hidden for an API
+        // key or login and must never follow a change of credential.
+        didSet { if itemId != oldValue { field = "" } }
+    }
     var url = "https://"
     var profile = ""
     /// The person typed the profile: a new URL no longer renames it.

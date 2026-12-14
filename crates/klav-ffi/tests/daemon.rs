@@ -866,7 +866,8 @@ fn proxy_revoke_works_through_klavd() {
     daemon.join();
 }
 
-/// «Allow for sandbox issuers» through `DaemonEngine`: the preview names
+/// Setup pairs a pending issuer through `DaemonEngine`, then
+/// «Allow for sandbox issuers» shares another profile. The preview names
 /// the issuer that gains the profile, the share signs the profile and the
 /// issuer's new profile in one version of the proxy's grant (one presence),
 /// the issuer row keeps its limits and says it is active, and klavd
@@ -941,28 +942,6 @@ fn a_share_through_klavd_gives_its_profile_to_the_chosen_issuer() {
                 .expect("grant")
                 .complete()
         );
-        let issuer_spec = klav_client::issuers::IssuerSpec {
-            profiles: vec!["northflank".into()],
-            url: "tls://proxy.example.com:8443".into(),
-            max_ttl_secs: Some(3600),
-            max_live: Some(2),
-            ..klav_client::issuers::IssuerSpec::default()
-        };
-        let prepared = u
-            .prepare_issuer_add(
-                &issuer.to_string(),
-                &issuer_spec,
-                PairingCheck::Typed(Some(&issuer_words)),
-            )
-            .await
-            .expect("prepare issuer");
-        prepared.require_updated_devices(true).expect("ack");
-        assert!(
-            u.commit_issuer_change(prepared)
-                .await
-                .expect("issuer")
-                .complete()
-        );
         zenith.item
     });
 
@@ -970,6 +949,59 @@ fn a_share_through_klavd_gives_its_profile_to_the_chosen_issuer() {
     let daemon = Daemon::start(&home);
     wait_until("klavd", || engine.status().running);
     engine.unlock(Some(PASSWORD.into()), None).expect("unlock");
+    // Setup chooses by ID. All three agents registered with the same name.
+    let candidates = engine.dev_agents().expect("agents");
+    let pending = candidates
+        .iter()
+        .find(|entry| entry.agent.id == issuer.to_string())
+        .expect("pending issuer");
+    assert_eq!(pending.agent.status, "pending");
+    assert!(!pending.agent.credential_proxy);
+    let mut spec = klav_ffi::ProxyIssuerSpecInput {
+        profiles: vec!["northflank".into()],
+        url: "tls://proxy.example.com:8443".into(),
+        max_ttl_secs: Some(3600),
+        max_live: Some(2),
+        inject_ask: false,
+    };
+    let original = engine
+        .proxy_issuer_preview(pending.agent.id.clone(), spec.clone())
+        .expect("preview first issuer");
+    assert!(original.inject_allowed && !original.inject_ask);
+    spec.inject_ask = true;
+    let shown = engine
+        .proxy_issuer_preview(pending.agent.id.clone(), spec.clone())
+        .expect("review again with inject set to ask");
+    assert!(shown.inject_ask);
+    assert_eq!(shown.profiles, original.profiles);
+    assert!(shown.pending && shown.first_on_account);
+    assert_eq!(shown.issuer_id, pending.agent.id);
+    assert_eq!(shown.proxy_id, proxy.to_string());
+    assert!(shown.pairing_words == issuer_words);
+    let apply = |updated, words| {
+        engine.proxy_issuer_add_with_password(
+            pending.agent.id.clone(),
+            spec.clone(),
+            shown.proxy_base_version,
+            shown.issuer_base_version,
+            shown.issuer_id.clone(),
+            shown.proxy_id.clone(),
+            updated,
+            words,
+            Some(PASSWORD.into()),
+        )
+    };
+    assert!(matches!(apply(true, None), Err(KlavError::Security { .. })));
+    assert!(apply(false, Some(issuer_words.clone())).is_err());
+    assert!(
+        engine
+            .credential_proxy()
+            .expect("still empty")
+            .issuers
+            .is_empty()
+    );
+    let added = apply(true, Some(issuer_words)).expect("pair through klavd");
+    assert!(added.complete && added.issuer.projects.is_empty());
     let before = engine.credential_proxy().expect("credential proxy");
     assert_eq!(before.issuers.len(), 1);
     assert!(before.issuers[0].active);

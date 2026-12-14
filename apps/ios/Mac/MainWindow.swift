@@ -121,6 +121,7 @@ struct MainWindow: View {
         case .vault(let filter): VaultPane(filter: filter)
         // Read-only after the deletion (D-C): nothing for the agents.
         case _ where model.accountDeleted: VaultPane(filter: .all)
+        case .start: StartPane()
         case .requests: RequestsPane()
         // One branch per pane with tabs: changing tabs keeps the pane.
         case .agents, .clients: AgentsHubPane()
@@ -221,6 +222,12 @@ private struct Sidebar: View {
             .frame(height: 52)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
+                    // On every vault, new or full, above it: the default
+                    // section stays All items. Not after the deletion (D-C).
+                    if !model.accountDeleted {
+                        Row(icon: .check, title: "Get started", section: .start)
+                            .padding(.bottom, 6)
+                    }
                     personal
                     // What asks for a decision stays on its own, above any
                     // group: it is never hidden (ADR 0033, E1). After the

@@ -3694,9 +3694,12 @@ extension SampleEngine {
     func proxyIssuerPreview(agent: String, spec: ProxyIssuerSpecInput) throws -> ProxyIssuerPreviewInfo {
         try locked {
             // An agent that is not an issuer yet becomes one, as
-            // `klav proxy issuer add` does: active, and never the proxy.
+            // `klav proxy issuer add` does: pending or active, never the proxy.
             let listed = sampleIssuers.first(where: { $0.agentId == agent || $0.name == agent })
-            let candidate = agentList.first { ($0.id == agent || $0.name == agent) && $0.status == "active" }
+            let candidate = agentList.first {
+                ($0.id == agent || $0.name == agent)
+                    && ($0.status == "active" || ($0.status == "pending" && $0.expiresAt > Self.now))
+            }
             guard let row = listed ?? candidate.flatMap({ item -> ProxyIssuerRowInfo? in
                 guard !item.credentialProxy, grants[item.id]?.readOnly != .proxy else { return nil }
                 return ProxyIssuerRowInfo(agentId: item.id, name: item.name, profiles: [], url: "",
@@ -3720,12 +3723,12 @@ extension SampleEngine {
             }
             guard unknown.isEmpty else { throw KlavError.Invalid(message: "the proxy has no profile \(unknown[0])") }
             return ProxyIssuerPreviewInfo(
-                issuerId: row.agentId, issuer: row.name, pending: false,
-                pairingWords: "orbit lantern maple quartz ember tide",
+                issuerId: row.agentId, issuer: row.name, pending: candidate?.status == "pending",
+                pairingWords: candidate?.pairingWords ?? "orbit lantern maple quartz ember tide",
                 proxyId: proxyNow().agentId ?? SandboxSamples.proxy, proxy: proxyNow().agentName ?? "proxy-fly",
                 remove: false, url: spec.url, profiles: spec.profiles,
                 maxTtlSecs: spec.maxTtlSecs ?? 28_800, maxLive: spec.maxLive ?? 3,
-                injectAllowed: false, injectAsk: spec.injectAsk, firstOnAccount: false,
+                injectAllowed: true, injectAsk: spec.injectAsk, firstOnAccount: sampleIssuers.isEmpty,
                 proxyBaseVersion: proxyNow().mode == .own ? sampleProxy.ownVersion : sampleProxy.cloudVersion,
                 issuerBaseVersion: 1, issuerChanges: true, proxyChanges: true,
                 warnings: spec.injectAsk ? [] : ["agent \"\(row.name)\" may `inject` without asking once it is approved for a project"])
@@ -3743,6 +3746,9 @@ extension SampleEngine {
         if preview.pending, shownWords != preview.pairingWords {
             throw KlavError.Security(message: "the key is not the one whose words were shown; nothing signed")
         }
+        if preview.firstOnAccount, !everyDeviceUpdated {
+            throw KlavError.Invalid(message: "confirm every device is updated before adding the first issuer")
+        }
         try presence(true, password)
         return try locked {
             let row = ProxyIssuerRowInfo(agentId: preview.issuerId, name: preview.issuer,
@@ -3753,6 +3759,11 @@ extension SampleEngine {
                 sampleIssuers[index] = row
             } else {
                 sampleIssuers.append(row)
+            }
+            if preview.pending, let index = agentList.firstIndex(where: { $0.id == row.agentId }) {
+                agentList[index].status = "active"
+                agentList[index].pairingWords = ""
+                agentList[index].projects = []
             }
             issuerAddCalls.append("\(preview.issuerId) \(spec.profiles.joined(separator: ","))")
             return ProxyIssuerReportInfo(issuer: issuerAgent(preview.issuerId, name: preview.issuer),

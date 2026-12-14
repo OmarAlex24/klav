@@ -200,7 +200,8 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(github.pathPrefixes, ["/"])
         XCTAssertEqual(ShareWords.presetName("anthropic"), "Anthropic")
         XCTAssertEqual(ShareWords.presetName("openai"), "OpenAI")
-        XCTAssertEqual(ShareWords.presetName("github"), "GitHub")
+        XCTAssertEqual(ShareWords.presetName("github"), "GitHub API")
+        XCTAssertTrue(ShareWords.presetHint("github")?.contains("github.com") == true)
         XCTAssertNotNil(ShareWords.presetNote("anthropic"))
         XCTAssertNotNil(ShareWords.presetNote("openai"))
         XCTAssertNotNil(ShareWords.presetNote("github"))
@@ -519,6 +520,60 @@ final class ShareCredentialTests: XCTestCase {
         return info
     }
 
+    func testCredentialPickerKeepsTheDraftOnCancelAndSelectsByIDOnSave() throws {
+        var picker = SentinelItems()
+        XCTAssertEqual(picker.load, .reading)
+        picker.load = .failed("offline")
+        XCTAssertNotEqual(picker.load, .ready)
+        picker.loaded([])
+        XCTAssertEqual(picker.load, .ready)
+        XCTAssertTrue(picker.shown.isEmpty)
+
+        let first = try item("GitHub", id: "first")
+        let other = try item("Key", id: "other")
+        var trashed = try item("Deleted", id: "trash")
+        trashed.trashed = true
+        picker.loaded([first, trashed, try item("Env", kind: .environment), other], opening: other.id)
+        XCTAssertEqual(picker.shown.map(\.id), ["other", "first"])
+        picker.search = "key"
+        picker.creatingKey = true
+        picker.finish(nil)
+        XCTAssertFalse(picker.creatingKey)
+        XCTAssertEqual(picker.shown.map(\.id), ["other"])
+        picker.creatingKey = true
+        let saved = try item("GitHub", id: "new")
+        picker.finish(saved)
+        XCTAssertFalse(picker.creatingKey)
+        XCTAssertEqual(picker.search, "")
+        XCTAssertEqual(picker.shown.map(\.id), ["new", "other", "first"])
+    }
+
+    func testSavingAKeyLeavesCloudWaitingUntilTheSeparateReview() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.sandboxScenario = "none"
+        engine.cloudProxyInfo = SampleCloud.notUsed()
+        engine.sampleIssuers = []
+        let model = try await unlocked(engine)
+        await model.actOnCloudProxy(.use)
+        await model.loadCloudProxy()
+        let proxy = try XCTUnwrap(model.credentialProxy)
+        XCTAssertTrue(proxy.pending)
+        let input = ItemDraft.newItem(kind: .apiKey, title: "GitHub API for Mac", project: nil,
+                                      specs: ItemDraft.templateFields(.apiKey), typed: ["api_key": "sample"],
+                                      site: "", notes: "")
+        let saved = try engine.createItem(input: input)
+        var draft = ShareDraft()
+        let presets = proxyPresets()
+        draft.choose(saved, presets: presets, proxy: proxy)
+        let spec = try XCTUnwrap(draft.spec(presets: presets, kind: saved.kind))
+        XCTAssertEqual(spec.upstream, "https://api.github.com")
+        let preview = try engine.proxyGrantPreview(itemId: saved.id, spec: spec)
+        XCTAssertEqual(preview.profile, "github")
+        XCTAssertTrue(engine.proxyGrantCalls.isEmpty)
+        XCTAssertTrue(try engine.credentialProxy().pending)
+        XCTAssertTrue(try engine.credentialProxy().credentials.isEmpty)
+    }
+
     /// Omar's AWS key no longer opens on Northflank: the way comes from the
     /// item's sites and title, a preset only when they name it, Custom
     /// otherwise, filled in from its title and first site.
@@ -725,7 +780,7 @@ final class ShareCredentialTests: XCTestCase {
 
     /// Credentials lists which Sentinel it is and, for each credential,
     /// the issuers whose grant names its profile; with issuers and none
-    /// for it, «Not enabled for sandboxes»; without issuers, nothing.
+    /// for it, «Not enabled for sandboxes». Without issuers, open Setup.
     func testCredentialsSayWhoHoldsThemAndWhoMayUseThem() throws {
         let engine = SampleEngine(locked: false, touchID: true)
         let proxy = try engine.credentialProxy()
@@ -743,7 +798,8 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertNil(SandboxIssuerWords.row(profile: "maple", in: nil), "nothing before the proxy is read")
         var noIssuers = proxy
         noIssuers.issuers = []
-        XCTAssertNil(SandboxIssuerWords.row(profile: "maple", in: noIssuers), "no issuer: nothing to say")
+        XCTAssertEqual(SandboxIssuerWords.row(profile: "maple", in: noIssuers), .needsIssuer)
+        XCTAssertNil(SandboxIssuerWords.row(profile: "missing", in: noIssuers))
 
         engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
         XCTAssertEqual(ShareWords.who(try engine.credentialProxy()), "klav-cloud-proxy · Klav Cloud Sentinel")
@@ -773,6 +829,8 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(say("Allow credential…"), "Permitir credencial…")
         XCTAssertEqual(say("Allow a credential in Sentinel"), "Permitir una credencial en Sentinel")
         XCTAssertEqual(say("Allow in Sentinel"), "Permitir en Sentinel")
+        XCTAssertEqual(say("New API key…"), "Nueva llave de API…")
+        XCTAssertEqual(say("GitHub API"), "API de GitHub")
         XCTAssertEqual(say("Use in Sentinel…"), "Usar en Sentinel…")
         XCTAssertEqual(say("Attested — allow a credential to activate it."),
                        "Atestado: permítele una credencial para activarlo.")

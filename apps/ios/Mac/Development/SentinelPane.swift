@@ -25,18 +25,64 @@ struct SentinelPane: View {
     }
 
     private var tabs: [PaneTab<Section>] {
-        let board = model.sandboxBoard
-        return [
-            PaneTab(value: .sandboxes, title: Text("Sandboxes"), count: board?.live.count,
-                    alert: model.sandboxIntegrity != nil || !(board?.thefts.isEmpty ?? true)
-                        || !model.unregisteredRevocations.isEmpty),
+        [
+            PaneTab(value: .sandboxes, title: Text("Sandboxes"), count: model.sandboxBoard?.live.count,
+                    alert: model.sandboxesNeedYou),
             PaneTab(value: .sentinelCredentials, title: Text("Credentials"),
                     count: model.credentialProxy?.credentials.count),
             PaneTab(value: .mcpServers, title: Text("MCP servers")),
-            PaneTab(value: .proxies, title: Text("Setup"),
-                    alert: model.cloudProxy?.needsAttention == true || board?.proxy?.noSigns == .rollback),
+            PaneTab(value: .proxies, title: Text("Setup"), alert: model.sentinelSetupNeedsYou),
             PaneTab(value: .map, title: Text("Map")),
         ]
+    }
+}
+
+extension MacModel {
+    /// Sandboxes carries its red square: a read that failed its checks, a
+    /// theft signal, or a revocation the server didn't log.
+    var sandboxesNeedYou: Bool {
+        sandboxIntegrity != nil || !(sandboxBoard?.thefts.isEmpty ?? true) || !unregisteredRevocations.isEmpty
+    }
+
+    /// Setup carries its red square: Klav Cloud Sentinel failing its check,
+    /// or a heartbeat the server held back.
+    var sentinelSetupNeedsYou: Bool {
+        cloudProxy?.needsAttention == true || sandboxBoard?.proxy?.noSigns == .rollback
+    }
+
+    /// Setup and its selection handler must agree, even if the account
+    /// changes between showing the list and choosing an agent.
+    enum FirstIssuerStep { case setup, check, alerts, credential, choose }
+
+    var firstIssuerStep: FirstIssuerStep {
+        if credentialProxyCache.current && !credentialProxyCache.landed { return .check }
+        guard paneReadsAllowed, let proxy = credentialProxy, proxy.issuers.isEmpty,
+              startGuide.sentinel.status == .done else { return .setup }
+        if sandboxesNeedYou { return .alerts }
+        if proxy.sandboxProfiles.isEmpty { return .credential }
+        guard proxy.agentId != nil, proxy.mode != .klav || IssuerTarget(proxy).hostedURL != nil else { return .check }
+        return .choose
+    }
+
+    /// The first issuer must be distinct from the proxy. Only offer
+    /// registrations and agents that can go through the standard review.
+    var firstIssuerCandidates: [DevAgentInfo] {
+        guard firstIssuerStep == .choose, everyonePaused == nil,
+              agentsCache.landed, let read = agentsCache.value else { return [] }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let board = AgentsBoard(read.agents)
+        return (board.waiting + board.agents).filter { item in
+            let agent = item.agent
+            return item.role == .standard && !agent.credentialProxy && agent.id != credentialProxy?.agentId
+                && item.itemCount == 0 && item.paused == nil && pause(ofAgent: agent.id) == nil
+                && (agent.status == "active" || agent.expiresAt > now)
+        }
+    }
+
+    func chooseFirstIssuer(_ id: String) {
+        guard section == .proxies, canChangeItems, !sheetOpen,
+              firstIssuerCandidates.contains(where: { $0.agent.id == id }) else { return }
+        managingIssuer = IssuerProfilesRequest(agentId: id)
     }
 }
 
@@ -291,19 +337,22 @@ private struct SentinelChoice: View {
 
     @ViewBuilder
     private var cloud: some View {
-        let offer = CloudOffer(model.cloudProxy, failed: model.cloudProxyProblem != nil)
+        let offer = CloudOffer(model.credentialProxyCache)
         option(icon: .server) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Klav Cloud Sentinel").font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
                 switch offer {
                 case .use: Tag(text: String(localized: "Managed"), color: Palette.gris)
                 case .inviteOnly: Tag(text: String(localized: "Invite-only beta"), color: Palette.gris)
-                case .reading, .other: EmptyView()
+                case .reading, .retry, .other: EmptyView()
                 }
                 Spacer(minLength: 8)
                 switch offer {
                 case .reading:
                     ProgressView().controlSize(.small)
+                case .retry:
+                    SmallAction(title: "Check again") { Task { await model.loadCloudProxy() } }
+                        .fixedSize()
                 case .use:
                     SmallAction(title: "Use Klav Cloud Sentinel") { Task { await model.actOnCloudProxy(.use) } }
                         .disabled(model.cloudProxyBusy).fixedSize()
@@ -319,6 +368,8 @@ private struct SentinelChoice: View {
             switch offer {
             case .reading:
                 paragraph(SentinelWords.cloudManaged)
+            case .retry:
+                paragraph(String(localized: "Klav couldn’t check your access to Klav Cloud Sentinel. Check your connection and try again."))
             case .use:
                 paragraph(SentinelWords.cloudManaged)
                 Text(verbatim: CloudProxyWords.useNote(replacesOwn: false))
@@ -421,31 +472,37 @@ enum CloudOffer: Equatable {
     case reading
     /// «Use Klav Cloud Sentinel»: the account is entitled to it.
     case use
-    /// The invite-only beta, with klav.dev: not entitled, or not known.
+    /// A failed check says nothing about eligibility.
+    case retry
+    /// The account is known to have no beta access.
     case inviteOnly
     /// Not used, yet in another state (it can't be checked, an older
     /// Klav): its own line, and no action.
     case other(String?)
 
-    init(_ info: HostedProxyInfo?, failed: Bool) {
-        guard let info else {
-            self = failed ? .inviteOnly : .reading
+    init(_ cache: PaneCache<CredentialProxyInfo>) {
+        guard cache.landed, let info = cache.value?.hosted else {
+            self = cache.current ? .retry : .reading
             return
         }
         guard info.state == .notUsed else {
-            self = .other(CloudProxyWords.headline(info))
+            self = info.state == .unreachable ? .retry : .other(CloudProxyWords.headline(info))
             return
         }
-        self = info.entitled == true ? .use : .inviteOnly
+        switch info.entitled {
+        case true: self = .use
+        case false: self = .inviteOnly
+        case nil: self = .retry
+        }
     }
 }
 
 /// Step 2, the sandbox issuers of the account's proxy (ADR 0036 §4): what
 /// one is, until the setup is done, and each with the profiles its
-/// sandboxes may use and its limits, or that there is none yet. Its page changes them («Manage
-/// sandbox profiles…»), with the exact change before signing.
+/// sandboxes may use and its limits. Setup uses the same editor as Agents.
 private struct IssuersBlock: View {
     @EnvironmentObject private var model: MacModel
+    @State private var choosing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -464,14 +521,89 @@ private struct IssuersBlock: View {
                     }
                 }
                 .padding(.top, 4)
-            } else if model.credentialProxy != nil || model.sentinelNotSetUp {
-                Text(verbatim: SentinelWords.noIssuers)
-                    .font(.ui(13)).foregroundStyle(Palette.tinta)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
+            } else {
+                switch model.firstIssuerStep {
+                case .alerts:
+                    SmallAction(title: "Open sandboxes") { model.section = .sandboxes }
+                case .credential:
+                    SmallAction(title: "Allow credential…", filled: true) { model.allowInSentinel() }
+                        .disabled(!model.canChangeItems || model.sheetOpen)
+                case .check:
+                    Text(verbatim: StartWords.sentinelUnread).font(.ui(12.5)).foregroundStyle(Palette.gris)
+                    SmallAction(title: "Check again") { Task { await model.loadCloudProxy() } }
+                case .choose where choosing:
+                    candidates.task(id: model.paneReadKey(.agents)) { await model.loadAgents() }
+                case .choose:
+                    Button { choosing = true } label: {
+                        Text("Choose the agent that starts your sandboxes")
+                    }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                case .setup:
+                    if model.credentialProxy != nil || model.sentinelNotSetUp {
+                        Text(verbatim: SentinelWords.noIssuers)
+                            .font(.ui(13)).foregroundStyle(Palette.tinta)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
+                    }
+                }
             }
         }
         .padding(.top, 28)
+        .sheet(item: $model.managingIssuer) { request in
+            IssuerProfilesSheet(agentId: request.agentId,
+                                plan: IssuerSheetPlan(proxy: model.credentialProxy, agentId: request.agentId,
+                                                      wasIssuer: false, formerProxy: nil))
+                .environmentObject(model)
+        }
+    }
+
+    private var candidates: some View {
+        let choices = model.firstIssuerCandidates
+        return VStack(alignment: .leading, spacing: 10) {
+            if !model.agentsCache.current {
+                ProgressView().controlSize(.small)
+            } else {
+                if !model.agentsCache.landed {
+                    Notice(text: model.agentsCache.problem ?? String(localized: "Klav couldn’t load the agents."))
+                } else if choices.isEmpty {
+                    Text("No available agent. Register the service that starts your sandboxes, or check paused agents in Agents.")
+                        .font(.ui(12.5)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    FieldBlock {
+                        ForEach(Array(choices.enumerated()), id: \.element.agent.id) { index, item in
+                            if index > 0 { Rule() }
+                            candidate(item.agent)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    SmallAction(title: "Check again") { Task { await model.loadAgents(force: true) } }
+                    SmallAction(title: "Open agents") { model.openAgent = nil; model.section = .agents }
+                    SmallAction(title: "Cancel") { choosing = false }
+                }
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private func candidate(_ agent: AgentItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: "“\(AgentText.line(agent.name, max: 64))”")
+                    .font(.ui(13, .medium)).lineLimit(1)
+                HStack {
+                    Text(verbatim: AgentText.idPrefix(agent.id)).font(.mono(11))
+                    Text(agent.status == "pending" ? "Pending approval" : "Active").font(.ui(12))
+                }.foregroundStyle(Palette.gris)
+            }
+            Spacer(minLength: 4)
+            SmallAction(title: "Choose profiles…",
+                        label: String(localized: "Choose profiles for agent \(AgentText.idPrefix(agent.id))")) {
+                model.chooseFirstIssuer(agent.id)
+            }.fixedSize()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
     }
 }
 

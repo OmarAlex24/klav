@@ -136,6 +136,11 @@ impl Upstream {
     }
 }
 
+/// A binary payload generated one block at a time on both ends of the relay.
+pub(crate) fn pack_block() -> [u8; 16 * 1024] {
+    std::array::from_fn(|i| (i.wrapping_mul(131) ^ (i >> 3)) as u8)
+}
+
 async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut io: S,
     log: Arc<Mutex<Vec<Seen>>>,
@@ -203,6 +208,23 @@ async fn serve_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     log.lock().expect("lock").push(seen.clone());
     let auth = seen.header("authorization").unwrap_or_default().to_owned();
     match seen.target.as_str() {
+        "/v1/git-upload-pack" => {
+            io.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/x-git-upload-pack-result\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+            )
+            .await?;
+            let block = pack_block();
+            for _ in 0..100 * 1024 * 1024 / block.len() {
+                chunk(&mut io, &block).await?;
+            }
+            // Split the fixture value across upstream writes after the binary data.
+            let value = auth.strip_prefix("Bearer ").expect("fixture credential");
+            let (a, b) = value.as_bytes().split_at(value.len() / 2);
+            chunk(&mut io, a).await?;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            chunk(&mut io, b).await?;
+            io.write_all(b"0\r\n\r\n").await?;
+        }
         // Echoes the credential in a header and, split over two chunks, in
         // the body; and tries to pass for the proxy with `Klav-Error`.
         "/v1/echo" => {

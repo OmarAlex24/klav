@@ -65,9 +65,11 @@ Until it holds its first credential, the proxy waits, and the Mac says "Attested
 
 In Sentinel › Credentials, **Allow credential…** gives Sentinel, the account's proxy (Klav Cloud's, or your own), one item from your vault, with no terminal. Your vault stays end-to-end encrypted on your devices: Sentinel only gets the credentials you allow, one at a time, and injects them on the wire, so sandboxes and remote MCP servers never hold the raw secret. An API key's or a database's page in Keys & environments has **Use in Sentinel…**, which opens the same sheet with that item chosen, and says "Allowed in Sentinel" once it is.
 
-1. Pick the item. The sheet lists titles, vaults and projects, never a value.
-2. Pick how it's used: the **Northflank**, **Maple**, **Anthropic**, **OpenAI** or **GitHub** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
+1. Pick a vault item, or click **New API key…** to save one and return here. Each item already in Sentinel shows its profile. If you need to keep that profile and add a second one, use a separate item.
+2. Pick how it's used: the **Northflank**, **Maple**, **Anthropic**, **OpenAI** or **GitHub API** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
 3. Review what Klav signs, choose **Allow in Sentinel**, and confirm with Touch ID (or your master password).
+
+The **GitHub API** preset uses `api.github.com`. Cloning a repository over HTTPS requires a separate Git profile on `github.com` and the project must request that profile.
 
 In **Custom**, **LLM gateway (cliproxy)** fills a starter profile for a self-hosted OpenAI/Anthropic gateway such as cliproxy or LiteLLM: profile `cliproxy`, `Authorization: Bearer`, `POST` through and path `/v1`. Type your gateway's host after `https://` and review it as usual. From the terminal, the same shape is:
 
@@ -85,7 +87,7 @@ When the account already has sandbox issuers, the same sheet has a **Sandboxes**
 The MCP gateway takes your agents, on your Mac and in sandboxes, to a remote MCP server through the same proxy, with the server's key added by the proxy and each tool allowed, asked about or denied. It is still in its hand tests. In Sentinel › MCP servers, **Add MCP server…** registers one from your vault, with no terminal:
 
 1. Type the server's URL, such as `https://zenith.decodelabs.ai/mcp`. It must be `https://` with the endpoint's path, and an internationalized host is written in its `xn--…` form, shown in red so you can check every character. The profile name comes from the host (`zenith`), and the sheet shows the address your agents on this Mac connect to, such as `http://127.0.0.1:8790/zenith/mcp`.
-2. Pick the item that holds the server's API key or personal access token. Servers that only sign in with OAuth don't work yet.
+2. Pick the item that holds the server's API key or personal access token. **New API key…** lets you save a new one without losing the URL, profile or tool rules you entered. Servers that only sign in with OAuth don't work yet.
 3. Pick how the key is sent: **Bearer token** (`Authorization: Bearer …`, the default) or **Another header**, such as `x-api-key`.
 4. Set the tool rules in three lanes, **Allowed**, **Asks you** and **Denied**, with exact tool names, names ending in `*` (`get_*`) or `*` alone. By default every tool asks you first; **Reads go through, writes ask** is a starting point to edit. Any tool no rule names is denied and hidden from the agent's tool list, and when a tool matches more than one lane, the strictest wins.
 5. Review what Klav signs: the host in full, the endpoint, the header, the tool lanes and the local address. Then confirm with Touch ID (or your master password).
@@ -97,6 +99,17 @@ klav proxy grant ITEM --profile zenith --mcp-url https://zenith.decodelabs.ai/mc
 ```
 
 ### Manage an issuer from the Mac
+
+An issuer is the service on your infrastructure that starts sandboxes. First register its agent on the machine that runs it. Then open **Sentinel › Setup** on your Mac.
+
+1. If Sentinel has no profiles yet, use **Allow credential…** to add one.
+2. Under **Sandbox issuers**, click **Choose the agent that starts your sandboxes**. Match the ID as well as the name. If you just registered the agent, click **Check again**. If your agent is paused, click **Open agents** to review its status.
+3. Click **Choose profiles…** for that agent. Select only the profiles it needs and set the limits. Check the destination beside the profile. For example, `api.github.com` serves GitHub API calls. A Git checkout over HTTPS uses `github.com`.
+4. Click **Review the change…**. For a pending agent, compare all six words with the ones on the machine you registered. If any word differs, cancel. Approving a pending issuer gives it no vault projects.
+5. If the agent can inject credentials without asking, you can click **Require approval before injecting credentials…**. Review the new permission and compare the words again. Check that permission again if you later approve the agent for a project.
+6. Confirm device compatibility if prompted, then click **Apply** and use Touch ID or your master password. Setup lists the issuer and its profiles.
+
+This gives the issuer permission to request those profiles. Your orchestrator still chooses which profiles each project uses. Verify a checkout in that project before relying on its Git access.
 
 An agent that is already a sandbox issuer has **Manage sandbox profiles…** on its page in Agents; Sentinel › Setup lists every issuer with its profiles and limits. In Sentinel › Credentials and › MCP servers, each credential and server says which issuers may hand it to their sandboxes, or **Not enabled for sandboxes**, with **Allow in sandboxes…**, which opens the issuer's sheet with that profile already checked (with more than one issuer, pick which). The sheet toggles the profiles held by the account's credential proxy (at most 6), edits the maximum sandbox lifetime (5 minutes to 24 hours, with 1 h, 4 h, 8 h and 24 h shortcuts) and the maximum number of live sandboxes (1 to 50), then previews the exact signed change before Touch ID or the master password. A pending issuer shows its six pairing words there, never in the automatic sharing flow. The same sheet can remove the agent as an issuer; a change that stops halfway is finished by running the same action again.
 
@@ -143,7 +156,7 @@ A model can think for minutes before its first word, and pause in the middle of 
 
 - **A stream stays open up to 60 minutes,** and is cut after 5 minutes in which the provider sends nothing.
 - **A long non-stream download stays open up to 15 minutes,** and is cut after 60 seconds in which the provider sends nothing. The request timeout (120 seconds by default) bounds only the wait for response headers.
-- **Silence keeps the connection alive.** When your tool has received nothing for 30 seconds, because the provider is quiet or a line is still arriving, the proxy sends an empty comment line, only between two events, never inside one. Clients of server-sent events ignore it, and every hop on the way sees traffic. It doesn't stretch the 5 minutes: only the provider's own bytes count for those.
+- **Quiet streams stay connected.** After 30 seconds of silence, the proxy sends a comment between events. If the provider starts streaming while the proxy still holds part of your upload, that interval drops to 5 seconds so the proxy can detect a disconnected reader sooner. It returns to 30 seconds when the upload leaves the buffer. Event stream clients ignore these comments. Only data from the provider resets the 5-minute idle timer.
 - **More calls at once:** 12 per sandbox, so parallel subagents don't queue behind each other.
 - **Klav Cloud Sentinel holds up to 24 streams per account.** When all 24 are open, a call that asks for a stream (`Accept: text/event-stream`), or goes to a profile that waits more than 120 seconds for its provider, such as a model's, gets `429 klav_rate_limited` before Klav Cloud calls the provider, so it costs nothing. A stream that a short-timeout profile returns without being asked is checked when its headers arrive: it gets the same `429`, but the provider was already called. Either way, no open stream is closed to make room.
 

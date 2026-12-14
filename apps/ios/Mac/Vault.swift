@@ -370,13 +370,16 @@ struct VaultPane: View {
             } else {
                 Text(visibleItems.isEmpty ? "Your vault is empty" : "Pick an item")
                     .font(.ui(15, .medium)).foregroundStyle(Palette.tinta)
-                Text("Copy a password with ⌘C and a user name with ⇧⌘C once it’s open.")
-                    .font(.ui(13)).foregroundStyle(Palette.gris)
-                // A first vault: what another password manager holds is one step away.
                 if model.canChangeItems, model.vaultItems?.isEmpty == true {
-                    Button("Import from another password manager…") { model.startImport() }
+                    if filter == .all {
+                        Button("Get started") { model.section = .start }
+                            .buttonStyle(PrimaryButtonStyle(compact: true))
+                    }
+                    Button("Import…") { model.startImport() }
                         .buttonStyle(SecondaryButtonStyle(compact: true, block: false))
-                        .padding(.top, 6)
+                } else {
+                    Text("Copy a password with ⌘C and a user name with ⇧⌘C once it’s open.")
+                        .font(.ui(13)).foregroundStyle(Palette.gris)
                 }
             }
         }
