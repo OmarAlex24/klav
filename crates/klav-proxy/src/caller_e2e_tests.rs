@@ -24,7 +24,7 @@ use klav_core::policy::{
 };
 use klav_proto::Blob;
 use klav_proto::agent::{OAuthProfile, ProxyCaller, ProxyProfile};
-use klav_proto::caller::{ATTACH_VERSION, CallerAttachRequest};
+use klav_proto::caller::{ATTACH_VERSION, CallerAttachRequest, CallerAttached};
 use klav_sdk::Agent;
 use klav_sdk::sandbox as issuer_api;
 
@@ -163,20 +163,31 @@ impl MockCaller {
         raw
     }
 
+    /// A correct attach of an already generated channel key: the open
+    /// connection and the answer's status and error code.
+    pub(crate) async fn attach_with_key(
+        &self,
+        dial: &Dial,
+        key: &(Arc<rustls::ClientConfig>, [u8; 32]),
+    ) -> (Raw, u16, String) {
+        let body = self.correct_body(dial, key.1);
+        let raw = self
+            .post_attach(dial, &key.0, &dial.name.clone(), &body)
+            .await;
+        let mut answer = raw;
+        let (status, body) = answer.answer(5 * SECOND).await.expect("an answer");
+        (answer, status, error_of(&body))
+    }
+
     /// A correct attach on a fresh key: the open connection, the key, and
     /// the answer's status and error code.
     pub(crate) async fn attach(
         &self,
         dial: &Dial,
     ) -> (Raw, (Arc<rustls::ClientConfig>, [u8; 32]), u16, String) {
-        let (config, digest) = signer_key(dial.pin);
-        let body = self.correct_body(dial, digest);
-        let raw = self
-            .post_attach(dial, &config, &dial.name.clone(), &body)
-            .await;
-        let mut answer = raw;
-        let (status, body) = answer.answer(5 * SECOND).await.expect("an answer");
-        (answer, (config, digest), status, error_of(&body))
+        let key = signer_key(dial.pin);
+        let (raw, status, error) = self.attach_with_key(dial, &key).await;
+        (raw, key, status, error)
     }
 
     /// A call on a fresh connection sharing an attached key (a pooled
@@ -1059,13 +1070,14 @@ host: 127.0.0.1:8792
     assert_eq!(status, 200, "{head} {body}");
 }
 
-/// ADR 0059 §5.2: a caller whose binding disappears after the server's
-/// access answer never reaches the upstream: the same-caller recheck after
-/// access refuses the call.
+/// ADR 0059 §5.2: a caller key that rotation retires after the server's
+/// access answer never reaches the upstream: the same-key recheck after
+/// access refuses the call, with the retryable key-ended refusal rather
+/// than the caller's permanent halt signal.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_removed_during_its_access_gets_nothing_injected() {
+async fn a_call_whose_key_rotation_ends_during_access_gets_nothing_injected() {
     let w = world(Setup::default()).await;
-    let (_conn, key, status, _) = w.caller.attach(&w.dial).await;
+    let (_attach_conn, key, status, _) = w.caller.attach(&w.dial).await;
     assert_eq!(status, 200);
     let (reached, go) = (
         Arc::new(tokio::sync::Notify::new()),
@@ -1085,14 +1097,21 @@ host: 127.0.0.1:8792
     tokio::time::timeout(5 * SECOND, reached.notified())
         .await
         .expect("the call reaches its access");
-    let live = w.state.callers().live_by_key(&key.1).expect("live caller");
-    w.state.callers().remove_live_without_cut_for_test(&live);
+    // Fill the caller's key cap, then pass it: the first key is retired
+    // operationally while its call waits after access.
+    let mut rotation = Vec::new();
+    for i in 0..crate::callers::MAX_LIVE_KEYS_PER_CALLER {
+        let (conn, _key, status, code) = w.caller.attach(&w.dial).await;
+        assert_eq!(status, 200, "rotation attach {i}: {code}");
+        rotation.push(conn);
+    }
+    assert!(!w.state.callers().has_key(&key.1));
     let before = w.tls.requests().len();
     go.notify_one();
     let (status, _, body) = raw.whole(5 * SECOND).await.expect("answer");
     assert_eq!(
         (status, error_of(&body).as_str()),
-        (403, "klav_caller_revoked"),
+        (403, "klav_not_allowed"),
         "{body}"
     );
     assert_eq!(w.tls.requests().len(), before, "nothing went upstream");
@@ -1219,6 +1238,335 @@ async fn attach_restart_cycles_do_not_leak_live_caller_keys() {
         w.state.callers().all().len(),
         1,
         "only the newest idle key remains during its grace"
+    );
+}
+
+/// Round 2 regression: an idle key's end is operational, never a caller
+/// revocation. While it is gone its calls get the wide retryable refusal;
+/// the same key can attach again with a fresh nonce and call.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_caller_key_is_not_a_revocation_and_can_attach_again() {
+    let w = world(Setup::default()).await;
+    let (conn, key, status, _) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200);
+    drop(conn);
+    for _ in 0..20 {
+        if w.state.channel_admission().open_of(&key.1) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(w.state.channel_admission().open_of(&key.1), 0);
+    let live = w.state.callers().live_by_key(&key.1).expect("live caller");
+    w.state.callers().force_idle_past_grace_for_test(&live);
+    w.state.callers().reap_idle(&w.state);
+    assert!(!w.state.callers().has_key(&key.1));
+
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &key, "/_klav/caller/boat/v1/echo")
+        .await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed"),
+        "an idle key's gap is never the permanent halt signal: {body}"
+    );
+    assert!(
+        body.contains("attach with a fresh nonce") && body.contains("stop on klav_caller_revoked"),
+        "the safe refusal says how to reconnect, not to stop: {body}"
+    );
+
+    let (conn, status, code) = w.caller.attach_with_key(&w.dial, &key).await;
+    assert_eq!(status, 200, "{code}");
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &key, "/_klav/caller/boat/v1/echo")
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    // A second process answering with a fresh key supersedes the idle one:
+    // the same operational rules there — never the halt signal, and the
+    // replaced key itself can come back with a fresh nonce.
+    drop(conn);
+    for _ in 0..20 {
+        if w.state.channel_admission().open_of(&key.1) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_second_conn, _second_key, status, code) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200, "{code}");
+    assert!(
+        !w.state.callers().has_key(&key.1),
+        "the superseded idle key is reaped by the second attach"
+    );
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &key, "/_klav/caller/boat/v1/echo")
+        .await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed"),
+        "a replaced key is not a revoked caller: {body}"
+    );
+    let (_conn, status, code) = w.caller.attach_with_key(&w.dial, &key).await;
+    assert_eq!(status, 200, "{code}");
+}
+
+/// Round 2 regression: the fifth live key retires only the oldest key.
+/// Streams on the caller's other valid keys continue, the retired key's
+/// gap is not `klav_caller_revoked`, and it can attach again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fifth_caller_key_retires_only_the_oldest_key() {
+    let w = world(Setup::default()).await;
+    let mut connections = Vec::new();
+    let mut keys = Vec::new();
+    for i in 0..crate::callers::MAX_LIVE_KEYS_PER_CALLER {
+        let (conn, key, status, code) = w.caller.attach(&w.dial).await;
+        assert_eq!(status, 200, "attach {i}: {code}");
+        connections.push(conn);
+        keys.push(key);
+    }
+
+    // A stream on the newest valid key, already open before the rotation.
+    let mut stream = Raw::with(&keys[3].0, w.addr).await;
+    stream
+        .send(
+            b"GET /_klav/caller/boat/v1/sse HTTP/1.1
+host: 127.0.0.1:8792
+accept: text/event-stream
+
+",
+        )
+        .await
+        .expect("send");
+    stream
+        .read_some(5 * SECOND)
+        .await
+        .expect("the stream opened");
+
+    // The fifth concurrent attachment fits by retiring the first key only.
+    let (conn5, key5, status, code) = w.caller.attach(&w.dial).await;
+    assert_eq!(status, 200, "{code}");
+    connections.push(conn5);
+    assert!(!w.state.callers().has_key(&keys[0].1));
+    for key in &keys[1..] {
+        assert!(w.state.callers().has_key(&key.1));
+    }
+    assert!(w.state.callers().has_key(&key5.1));
+    assert!(
+        !stream.closed_within(Duration::from_millis(500)).await,
+        "retiring one key must not cut streams on the caller's other valid keys"
+    );
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &keys[1], "/_klav/caller/boat/v1/echo")
+        .await;
+    assert_eq!(status, 200, "another valid key still calls: {body}");
+
+    // The retired key's gap is retryable, and the same key can come back
+    // with a fresh nonce.
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &keys[0], "/_klav/caller/boat/v1/echo")
+        .await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed"),
+        "a rotated key is not a revoked caller: {body}"
+    );
+    let (conn, status, code) = w.caller.attach_with_key(&w.dial, &keys[0]).await;
+    assert_eq!(status, 200, "{code}");
+    connections.push(conn);
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &keys[0], "/_klav/caller/boat/v1/echo")
+        .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// Round 2 regression: pausing a caller zeroes the RAM OAuth plaintext
+/// behind its profiles even when it has no live channel key. The cache
+/// here was filled by a local call, so no caller binding exists at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_caller_without_a_live_key_zeroes_the_oauth_cache() {
+    let mut w = world(Setup::default()).await;
+    let (status, code) = w.local_get("/boat-restricted/v1/echo").await;
+    assert_eq!(status, 200, "{code}");
+    let oauth_item = w.request.items[1].item;
+    assert!(w.state.oauth_cache.has_cached_for_test(oauth_item));
+
+    w.ana
+        .pause_agents(Some(w.caller.id), 0)
+        .await
+        .expect("pause");
+    w.state.refresh().await.expect("refresh");
+    assert!(
+        !w.state.oauth_cache.has_cached_for_test(oauth_item),
+        "the caller pause zeroed the RAM OAuth plaintext even without a live key"
+    );
+}
+
+/// ADR 0059 T363: an account-wide pause zeroes RAM OAuth plaintext even
+/// when no caller is attached. This pins the no-live-caller case apart
+/// from the per-caller regression above.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_pause_without_a_live_caller_zeroes_the_oauth_cache() {
+    let mut w = world(Setup::default()).await;
+    let (status, code) = w.local_get("/boat-restricted/v1/echo").await;
+    assert_eq!(status, 200, "{code}");
+    let oauth_item = w.request.items[1].item;
+    assert!(w.state.oauth_cache.has_cached_for_test(oauth_item));
+
+    w.ana.pause_agents(None, 0).await.expect("pause");
+    let refused = w.state.refresh().await;
+    assert!(
+        matches!(refused, Err(klav_client::ClientError::Paused(_))),
+        "{refused:?}"
+    );
+    assert!(!w.state.oauth_cache.has_cached_for_test(oauth_item));
+}
+
+/// ADR 0059 T363: a local call refused by the server as paused evicts
+/// the OAuth item's RAM plaintext immediately, without waiting for the
+/// proxy's next grant refresh.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_423_refusal_zeroes_the_oauth_cache() {
+    let mut w = world(Setup::default()).await;
+    let (status, code) = w.local_get("/boat-restricted/v1/echo").await;
+    assert_eq!(status, 200, "{code}");
+    let oauth_item = w.request.items[1].item;
+    assert!(w.state.oauth_cache.has_cached_for_test(oauth_item));
+
+    w.ana.pause_agents(None, 0).await.expect("pause");
+    // No refresh here: the server refusal of this very call is what must
+    // evict the plaintext.
+    let (status, code) = w.local_get("/boat-restricted/v1/echo").await;
+    assert_eq!(
+        (status, code.as_str()),
+        (423, "klav_agents_paused"),
+        "the local call is the paused refusal"
+    );
+    assert!(!w.state.oauth_cache.has_cached_for_test(oauth_item));
+}
+
+/// Round 2 regression with a real signed grant: a profile really named
+/// `attach` is reserved below the caller prefix. It is neither advertised
+/// in the attach answer nor routed, though it is in the caller's entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_reserved_attach_profile_is_neither_advertised_nor_routed() {
+    let mut w = world(Setup::default()).await;
+    w.regrant(|r| {
+        r.profiles
+            .iter_mut()
+            .find(|p| p.name == "shared")
+            .expect("shared profile")
+            .name = "attach".into();
+        for caller in &mut r.callers {
+            for profile in &mut caller.profiles {
+                if profile == "shared" {
+                    *profile = "attach".into();
+                }
+            }
+        }
+    })
+    .await;
+
+    let key = signer_key(w.dial.pin);
+    let body = w.caller.correct_body(&w.dial, key.1);
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &key.0, &w.dial.name.clone(), &body)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("attach answer");
+    assert_eq!(status, 200, "{answer}");
+    let attached: CallerAttached = serde_json::from_str(&answer).expect("attach json");
+    assert!(
+        !attached.profiles.iter().any(|p| p == "attach"),
+        "the reserved profile is not advertised: {answer}"
+    );
+    assert!(attached.profiles.iter().any(|p| p == "boat"));
+
+    let before = w.tls.requests().len();
+    let (status, _, body) = w
+        .caller
+        .get_with(&w.dial, &key, "/_klav/caller/attach/v1/echo")
+        .await;
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed"),
+        "the reserved profile is never routed"
+    );
+    assert_eq!(w.tls.requests().len(), before, "nothing reached upstream");
+}
+
+/// ADR 0059 §5.2: after a caller leaves the grant, an unauthenticated
+/// attach still gets only the wide refusal; once the removed caller
+/// proves the identity the grant last signed, it gets the halt signal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_caller_proves_itself_before_the_halt_signal() {
+    let mut w = world(Setup::default()).await;
+    let caller_id = w.caller.id;
+    w.regrant(|r| r.callers.retain(|c| c.agent_id != caller_id))
+        .await;
+
+    let key = signer_key(w.dial.pin);
+    let stranger = IdentityKeyPair::generate();
+    let bad = w
+        .caller
+        .signed_body(&w.dial, key.1, &w.dial.name, &stranger, |_| {});
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &key.0, &w.dial.name.clone(), &bad)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_not_allowed"),
+        "a bad signature never learns the revocation: {answer}"
+    );
+
+    let good = w.caller.correct_body(&w.dial, key.1);
+    let mut raw = w
+        .caller
+        .post_attach(&w.dial, &key.0, &w.dial.name.clone(), &good)
+        .await;
+    let (status, answer) = raw.answer(5 * SECOND).await.expect("answer");
+    assert_eq!(
+        (status, error_of(&answer).as_str()),
+        (403, "klav_caller_revoked"),
+        "the verified removed caller gets the halt signal: {answer}"
+    );
+}
+
+/// ADR 0059 §5.2 and ADR 0058 §4: a caller's own share is bounded, and
+/// bounding it never takes the slots a program on this machine can use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callers_own_share_leaves_local_work_possible() {
+    let w = world(Setup::default()).await;
+    let owner = crate::proxy::SlotOwner::Caller(w.caller.id);
+    let mut held = Vec::new();
+    for _ in 0..crate::proxy::SANDBOX_IN_FLIGHT {
+        held.push(w.state.take_slots(owner).await.expect("caller slot"));
+    }
+    assert!(
+        w.state.take_slots(owner).await.is_err(),
+        "the caller's own share is full"
+    );
+    for _ in 0..(crate::proxy::MAX_IN_FLIGHT - crate::proxy::SANDBOX_IN_FLIGHT) {
+        held.push(
+            w.state
+                .take_slots(crate::proxy::SlotOwner::Local)
+                .await
+                .expect("local slot"),
+        );
+    }
+    assert!(
+        w.state
+            .take_slots(crate::proxy::SlotOwner::Local)
+            .await
+            .is_err(),
+        "only the proxy-wide cap stops local work"
     );
 }
 

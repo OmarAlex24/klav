@@ -242,6 +242,12 @@ pub enum NotAllowed {
     /// private bridge's key on a sandbox's route, a sandbox's on the
     /// bridge's attach.
     KeyRoute,
+    /// A caller route's channel key is not attached as a caller: either
+    /// it never was, or its attachment ended operationally — idle, or
+    /// retired for a newer key — while its caller remains granted (ADR
+    /// 0059 §5.2). It may attach; this is never the permanent revocation
+    /// signal.
+    CallerKeyNotAttached,
 }
 
 /// Why the provider's answer was blocked.
@@ -430,6 +436,9 @@ impl ProxyError {
             Self::NotAllowed(NotAllowed::KeyRoute) => {
                 "This channel key belongs to a private bridge or to a sandbox, and this route is not for it."
             }
+            Self::NotAllowed(NotAllowed::CallerKeyNotAttached) => {
+                "This channel key is not attached as a caller: attach with a fresh nonce before calling; if it went idle or a newer key replaced it, attach it again."
+            }
             Self::NotAllowed(NotAllowed::UpgradeRefused) => {
                 "Klav's credential proxy opens a WebSocket only to a tunnel host the person signed, never to an API host."
             }
@@ -559,6 +568,9 @@ impl ProxyError {
             }
             Self::McpSessionUnknown => {
                 "Start a new MCP session (initialize again) without the old MCP-Session-Id."
+            }
+            Self::NotAllowed(NotAllowed::CallerKeyNotAttached) => {
+                "Attach this caller with a fresh nonce, then retry the call; use backoff, and stop on klav_caller_revoked."
             }
             Self::ApprovalDenied | Self::NotAllowed(_) => {
                 "Tell the person this exact message and stop. Do not retry another way and do not look for the token elsewhere."

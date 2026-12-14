@@ -34,9 +34,13 @@
 //!   on a fresh key gets the same halt signal only after its signature
 //!   verifies. A paused caller keeps its binding: its calls answer `423`
 //!   locally, its streams in flight are cut as paused, and the RAM OAuth
-//!   cache of the items behind its profiles is zeroed (T363). Idle keys
-//!   are reaped, so restarts never accumulate live keys for the proxy's
-//!   lifetime.
+//!   cache of the items behind its profiles is zeroed (T363), whether or
+//!   not the caller has a live key. Idle keys are reaped, so restarts
+//!   never accumulate live keys for the proxy's lifetime. Reaping an idle
+//!   key and retiring the oldest key for a newer attachment are
+//!   operational key ends, never caller revocations: they neither cut the
+//!   caller's other keys nor leave the permanent-halt tombstone, and the
+//!   same key may attach again with a fresh nonce.
 //!
 //! Nothing here is secret: the attach carries no key, and the grant names
 //! callers and profiles by their IDs and names only.
@@ -83,17 +87,20 @@ const LIVE_NONCES_PER_CALLER: usize = 64;
 /// The nonce replay cache's overall bound. Unexpired entries are never
 /// evicted to make room; a full cache refuses more attaches instead.
 const MAX_NONCES: usize = 4096;
-/// The tombstones of removed callers and ended caller keys, bounded: a
-/// caller removed and re-added more times than this in one proxy run
-/// answers `klav_not_allowed` in the end, which denies it the same way.
+/// The tombstones of removed callers and revoked caller keys, bounded:
+/// churn beyond this in one proxy run answers `klav_not_allowed` in the
+/// end, which denies the same way.
 const MAX_TOMBSTONES: usize = 1024;
 /// Live channel keys one caller may hold at once. Reattaching past it
 /// retires the oldest key.
-const MAX_LIVE_KEYS_PER_CALLER: usize = 4;
+pub(crate) const MAX_LIVE_KEYS_PER_CALLER: usize = 4;
 /// How long the newest key of a caller may have no channel connection
 /// before the guard reaps it. A key superseded by a newer attach is reaped
 /// as soon as it has none.
 const IDLE_KEY_GRACE: Duration = Duration::from_secs(30);
+/// The reserved name below the caller prefix: the attach route, never a
+/// callable or advertised profile.
+const RESERVED_ATTACH_PROFILE: &str = "attach";
 /// `Retry-After` of a paused caller's answers.
 const PAUSED_RETRY_AFTER: &str = "60";
 /// `Retry-After` of a nonce-cap refusal: the oldest unexpired nonce leaves
@@ -137,7 +144,9 @@ impl LiveCaller {
 struct LiveNonce {
     caller: AgentId,
     nonce: Vec<u8>,
-    expires: Instant,
+    /// The last Unix millisecond whose freshness check still accepts the
+    /// signature (`at_ms + ATTACH_CLOCK_SKEW_MS`, inclusive).
+    valid_until_ms: u64,
 }
 
 /// Whether a signed nonce may attach.
@@ -152,9 +161,10 @@ enum NonceUse {
     Busy,
 }
 
-/// A channel key whose caller binding ended, with the identity it last
-/// proved. The identity never leaves memory in a log; it is public, and
-/// only verifies a later attach before the halt signal.
+/// A channel key whose caller was revoked or left the grant while bound,
+/// with the identity it last proved. The identity never leaves memory in
+/// a log; it is public, and only verifies a later attach before the halt
+/// signal.
 struct EndedKey {
     key: [u8; 32],
     caller: AgentId,
@@ -172,8 +182,9 @@ pub struct Callers {
     nonces: Mutex<VecDeque<LiveNonce>>,
     /// The server's last `gone_callers` and `paused_callers`.
     states: Mutex<(Vec<AgentId>, Vec<AgentId>)>,
-    /// The keys whose binding ended, newest last: their calls answer
-    /// `klav_caller_revoked` rather than the wide `klav_not_allowed`.
+    /// The keys whose caller was revoked or left the grant while bound,
+    /// newest last: their calls answer `klav_caller_revoked` rather than
+    /// the wide `klav_not_allowed`. Operationally ended keys are absent.
     ended: Mutex<VecDeque<EndedKey>>,
     /// Callers the grant once listed and no longer does, newest last:
     /// `(caller, last public identity)`. The identity verifies a restart's
@@ -216,13 +227,14 @@ impl Callers {
         lock(&self.live).values().cloned().collect()
     }
 
-    /// Whether `key`'s binding ended: its calls answer
-    /// `klav_caller_revoked`.
+    /// Whether `key` was bound when its caller was revoked or left the
+    /// grant: its calls answer `klav_caller_revoked`.
     pub(crate) fn ended_key(&self, key: &[u8; 32]) -> bool {
         lock(&self.ended).iter().any(|ended| ended.key == *key)
     }
 
-    /// The identity `key` last proved for `caller`, if its binding ended.
+    /// The identity `key` last proved for `caller`, if its caller was
+    /// revoked or left the grant while bound.
     fn ended_identity(&self, key: &[u8; 32], caller: AgentId) -> Option<Vec<u8>> {
         lock(&self.ended)
             .iter()
@@ -278,8 +290,7 @@ impl Callers {
     /// the future edge); unexpired entries are never evicted for space.
     fn take_nonce(&self, caller: AgentId, nonce: &[u8], at_ms: u64, now_ms: u64) -> NonceUse {
         let mut nonces = lock(&self.nonces);
-        let now = Instant::now();
-        nonces.retain(|live| live.expires > now);
+        nonces.retain(|live| live.valid_until_ms >= now_ms);
         if nonces
             .iter()
             .any(|live| live.caller == caller && live.nonce.as_slice() == nonce)
@@ -292,67 +303,81 @@ impl Callers {
         }
         // `at_ms` may sit anywhere in the ±60 s freshness window. A
         // signature already 59 s old has one second left; one 59 s in the
-        // future stays acceptable for almost two minutes. The replay cache
-        // must cover the whole remaining life of the signature, never a
+        // future stays acceptable for almost two minutes. The freshness
+        // check includes both boundary milliseconds, so the replay cache
+        // lives through the whole last valid millisecond too, never a
         // fixed hour and never less.
-        let skew = i128::from(ATTACH_CLOCK_SKEW_MS);
-        let signed_delta = i128::from(at_ms) - i128::from(now_ms);
-        let lifetime = skew.saturating_add(signed_delta).clamp(0, 2 * skew);
-        let lifetime = u64::try_from(lifetime).unwrap_or(2 * ATTACH_CLOCK_SKEW_MS);
         nonces.push_back(LiveNonce {
             caller,
             nonce: nonce.to_vec(),
-            expires: now + Duration::from_millis(lifetime),
+            valid_until_ms: at_ms.saturating_add(ATTACH_CLOCK_SKEW_MS),
         });
         NonceUse::Fresh
     }
 
-    /// Removes `live` without cutting or tombstoning it (tests of the
-    /// per-call recheck, which must be what refuses the call).
+    /// Marks `live` as having already used its whole idle grace, so a
+    /// test exercises the guard's real reaper without waiting it out.
     #[cfg(test)]
-    pub(crate) fn remove_live_without_cut_for_test(&self, live: &Arc<LiveCaller>) {
+    pub(crate) fn force_idle_past_grace_for_test(&self, live: &Arc<LiveCaller>) {
+        let at = Instant::now()
+            .checked_sub(IDLE_KEY_GRACE)
+            .unwrap_or_else(Instant::now);
+        live.mark_idle(at);
+    }
+
+    /// Removes `live`'s binding if it is still this one's.
+    fn remove_live(&self, live: &Arc<LiveCaller>) -> bool {
         let mut map = lock(&self.live);
         if map.get(&live.key).is_some_and(|l| Arc::ptr_eq(l, live)) {
             map.remove(&live.key);
+            true
+        } else {
+            false
         }
     }
 
-    /// Ends the binding of `live`'s key, if it is still this one's: its
-    /// calls in flight are cut, its key keeps a tombstone that answers
+    /// Ends `live`'s key because its caller is gone: out of the grant,
+    /// revoked, or relisted with another identity. Its calls in flight are
+    /// cut caller-wide, its key keeps a tombstone that answers
     /// `klav_caller_revoked`, and its connections close within the
     /// channel's recheck (their key's state flips to unbound).
-    pub(crate) fn end_live(&self, state: &ProxyState, live: &Arc<LiveCaller>) {
-        let key = live.key;
-        {
-            let mut map = lock(&self.live);
-            if map.get(&key).is_some_and(|l| Arc::ptr_eq(l, live)) {
-                map.remove(&key);
-            } else {
-                return;
-            }
+    pub(crate) fn revoke_live(&self, state: &ProxyState, live: &Arc<LiveCaller>) {
+        let was_live = lock(&self.live)
+            .get(&live.key)
+            .is_some_and(|l| Arc::ptr_eq(l, live));
+        if !was_live {
+            return;
         }
+        // The tombstone goes before the removal, so a call in the gap never
+        // reads a real revocation as an operational key end. Winning the
+        // removal race with rotation is still a revocation: the caller is
+        // gone either way.
+        self.tombstone_key(live);
+        self.remove_live(live);
         // The calls first, so each ends with its own reason, not with its
         // connection's error.
         state.cuts().cut_callers(&[live.caller]);
-        self.tombstone_key(live);
-        tracing::info!(caller = %live.caller, "orchestrator caller binding ended");
+        tracing::info!(caller = %live.caller, "orchestrator caller binding revoked");
     }
 
-    /// Ends an idle binding without cutting the caller's other keys. The
-    /// key has no open channel connection, so it has no call in flight to
-    /// cut; tombstoning it still flips any racing connection back to
-    /// unbound.
-    fn end_idle(&self, live: &Arc<LiveCaller>) {
-        {
-            let mut map = lock(&self.live);
-            if map.get(&live.key).is_some_and(|l| Arc::ptr_eq(l, live)) {
-                map.remove(&live.key);
-            } else {
-                return;
-            }
+    /// Ends `live`'s key operationally: idle, or retired for a newer key
+    /// of the same still-granted caller. This is never a caller revocation
+    /// and never cuts the caller's other keys. The ended key's own
+    /// connections close at the channel's recheck because its state flips
+    /// to unbound; its calls already in flight were authorized for the
+    /// same caller and need no caller-wide cut.
+    fn end_key(&self, live: &Arc<LiveCaller>) {
+        if self.remove_live(live) {
+            tracing::debug!(caller = %live.caller, "orchestrator caller key ended");
         }
-        self.tombstone_key(live);
-        tracing::debug!(caller = %live.caller, "idle orchestrator caller key reaped");
+    }
+
+    /// Ends an idle binding operationally. The key has no open channel
+    /// connection, so it has no call in flight to cut.
+    fn end_idle(&self, live: &Arc<LiveCaller>) {
+        if self.remove_live(live) {
+            tracing::debug!(caller = %live.caller, "idle orchestrator caller key reaped");
+        }
     }
 
     /// Records `live`'s ended key with the public identity it proved.
@@ -658,11 +683,11 @@ async fn accept(
         lock(&state.callers().ended).retain(|ended| ended.key != peer.key);
         state.callers().clear_removed(caller);
     }
-    // Bound the keys one restart can leave live. The oldest ones end as
-    // revoked; zero-connection rotation keys usually go earlier through
-    // the idle reaper instead.
+    // Bound the keys one restart can leave live. Retiring the oldest is
+    // operational key rotation, never a revocation of the caller; idle
+    // zero-connection rotation keys usually go earlier through the reaper.
     for old in retire {
-        state.callers().end_live(state, &old);
+        state.callers().end_key(&old);
     }
     state.callers().reap_idle(state);
     // Every pooled connection with this key stays bound, not only the
@@ -670,7 +695,16 @@ async fn accept(
     admission.bind_key(&peer.key);
     let attached = CallerAttached {
         caller_agent_id: caller,
-        profiles: grant.profiles.clone(),
+        // `attach` is the reserved route below the caller prefix, never a
+        // callable profile name, even if an older or handcrafted grant
+        // carries one. Advertising it would promise a route the calls
+        // themselves refuse.
+        profiles: grant
+            .profiles
+            .iter()
+            .filter(|profile| profile.as_str() != RESERVED_ATTACH_PROFILE)
+            .cloned()
+            .collect(),
     };
     let mut res = Response::new(Body::from(
         serde_json::to_vec(&attached).unwrap_or_default(),
@@ -704,12 +738,19 @@ async fn is_out(state: &ProxyState, live: &Arc<LiveCaller>) -> bool {
 pub(crate) async fn enforce(state: &ProxyState) {
     for live in state.callers().all() {
         if is_out(state, &live).await {
-            state.callers().end_live(state, &live);
+            state.callers().revoke_live(state, &live);
             continue;
         }
         if state.paused() || state.callers().paused(live.caller) {
             state.cuts().pause_callers(&[live.caller]);
-            evict_oauth_of(state, &live).await;
+        }
+    }
+    // A paused caller's plaintext goes even when it has no live key: the
+    // cache is the proxy's, not the binding's, and a pause makes it
+    // unusable whoever filled it.
+    for grant in state.caller_grants().await {
+        if state.paused() || state.callers().paused(grant.agent_id) {
+            evict_oauth_of(state, &grant);
         }
     }
     state.callers().reap_idle(state);
@@ -718,12 +759,10 @@ pub(crate) async fn enforce(state: &ProxyState) {
 /// Zeroes the RAM OAuth cache of every OAuth item behind the caller's
 /// granted profiles: a pause makes RAM plaintext unusable (T363), here
 /// ahead of the first refused call, which would evict it anyway.
-pub(crate) async fn evict_oauth_of(state: &ProxyState, live: &Arc<LiveCaller>) {
-    let Some(grant) = state.caller_grant(live.caller).await else {
-        return;
-    };
+pub(crate) fn evict_oauth_of(state: &ProxyState, grant: &ProxyCaller) {
+    let profiles = state.profiles();
     for name in &grant.profiles {
-        if let Some(profile) = state.profiles().get(name)
+        if let Some(profile) = profiles.get(name)
             && profile.oauth.is_some()
             && let Some(item) = profile.item()
         {
@@ -773,8 +812,7 @@ async fn accept_call(
         return Err(Box::new(if state.callers().ended_key(&peer.key) {
             caller_revoked()
         } else {
-            AttachClient::Caller
-                .not_allowed("This channel key is no caller's, or its caller's binding has ended.")
+            ProxyError::NotAllowed(NotAllowed::CallerKeyNotAttached).into_response()
         }));
     };
     // Live per the grant of the moment, not only per the guard: a removal
@@ -782,16 +820,16 @@ async fn accept_call(
     let grant = match state.caller_grant(live.caller).await {
         Some(grant) if grant.public_identity.as_bytes() == live.identity.as_slice() => grant,
         _ => {
-            state.callers().end_live(state, &live);
+            state.callers().revoke_live(state, &live);
             return Err(Box::new(caller_revoked()));
         }
     };
     if state.callers().gone(live.caller) {
-        state.callers().end_live(state, &live);
+        state.callers().revoke_live(state, &live);
         return Err(Box::new(caller_revoked()));
     }
     if state.paused() || state.callers().paused(live.caller) {
-        evict_oauth_of(state, &live).await;
+        evict_oauth_of(state, &grant);
         return Err(Box::new(caller_paused()));
     }
     // The profile and the upstream path, rewritten to the forwarder's own
@@ -824,7 +862,7 @@ async fn accept_call(
             ProxyError::NotAllowed(NotAllowed::Malformed).into_response(),
         ));
     };
-    if profile == "attach" || !grant.profiles.iter().any(|p| p == profile) {
+    if profile == RESERVED_ATTACH_PROFILE || !grant.profiles.iter().any(|p| p == profile) {
         return Err(Box::new(
             ProxyError::NotAllowed(NotAllowed::UnknownProfile).into_response(),
         ));
@@ -879,6 +917,23 @@ mod tests {
         assert_eq!(
             callers.take_nonce(caller, &nonce(250), now, now),
             NonceUse::Busy
+        );
+    }
+
+    /// A nonce signed at the oldest millisecond the freshness check still
+    /// accepts remains single-use through that millisecond: eviction never
+    /// opens a replay edge at the boundary.
+    #[test]
+    fn an_oldest_edge_nonce_is_single_use_through_its_last_valid_ms() {
+        let callers = Callers::default();
+        let caller = AgentId::generate();
+        let now = 1_800_000_000_000;
+        let oldest = now - ATTACH_CLOCK_SKEW_MS;
+        let n = nonce(8);
+        assert_eq!(callers.take_nonce(caller, &n, oldest, now), NonceUse::Fresh);
+        assert_eq!(
+            callers.take_nonce(caller, &n, oldest, now),
+            NonceUse::Replay
         );
     }
 

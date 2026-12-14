@@ -150,9 +150,10 @@ pub(crate) struct ModeB {
 /// and status answers): each upstream as `host`, or `host:port` when its
 /// port is not 443, and each tunnel host as signed (`*.base` for one
 /// label), all on 443. An MCP profile has none: it is served only at its
-/// base URL. Sorted, without repeats.
-pub(crate) fn hosts(state: &ProxyState, names: &[String]) -> Vec<String> {
-    let profiles = state.profiles();
+/// base URL. A `caller_only` profile has none either: it is never a
+/// sandbox's mode (b) host, even when corruption puts it in the sandbox's
+/// signed list. Sorted, without repeats.
+pub(crate) fn hosts(profiles: &crate::profiles::Profiles, names: &[String]) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
     for profile in names.iter().filter_map(|n| profiles.get(n)) {
         if profile.mcp.is_some() || profile.caller_only {
@@ -1459,6 +1460,10 @@ mod tests {
             callers,
         ]);
         let names: Vec<String> = ["api", "callers"].iter().map(|s| (*s).to_owned()).collect();
+        let advertised = hosts(&profiles, &names);
+        assert!(advertised.iter().any(|h| h == "api.example.com"));
+        assert!(!advertised.iter().any(|h| h == "callers.example.com"));
+        assert!(!advertised.iter().any(|h| h == "co.example.com"));
         let pick = |target: &str| {
             let uri: Uri = target.parse().unwrap();
             choose(&profiles, true, &names, &uri, &HeaderMap::new())

@@ -133,7 +133,9 @@ impl CallerAttachRequest {
 pub struct CallerAttached {
     /// The caller agent, as verified.
     pub caller_agent_id: AgentId,
-    /// The profiles its calls may use, of the grant in force.
+    /// The profiles its calls may use, of the grant in force. The
+    /// reserved `attach` name below the caller prefix is never included,
+    /// even if a handcrafted grant names such a profile.
     pub profiles: Vec<String>,
 }
 

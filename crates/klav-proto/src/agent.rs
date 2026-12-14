@@ -2753,8 +2753,9 @@ pub struct AgentMe {
     /// never send it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paused_bridges: Vec<AgentId>,
-    /// Orchestrator callers named in this proxy's grant that are revoked
-    /// or no longer exist (ADR 0059 §5.2), so the proxy cuts them within
+    /// Orchestrator callers named in this proxy's grant that are no
+    /// longer active agents of the account — revoked, denied, lapsed or
+    /// missing (ADR 0059 §5.2) — so the proxy cuts them within
     /// `GRANT_REFRESH` (30 s) without waiting for a proxied call. Sent only
     /// while the account's `proxy_callers` switch is on. Older servers
     /// never send it.

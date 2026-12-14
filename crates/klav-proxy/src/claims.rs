@@ -258,7 +258,7 @@ impl Bound {
     /// With its mode (b) hosts and its Postgres profiles, for its
     /// forwarder.
     pub(crate) fn with_hosts(mut self, state: &ProxyState) -> Self {
-        self.hosts = crate::tunnel::hosts(state, &self.profiles);
+        self.hosts = crate::tunnel::hosts(&state.profiles(), &self.profiles);
         self.pg = state.pg().listed(&state.profiles(), &self.profiles);
         self
     }

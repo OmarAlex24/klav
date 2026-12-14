@@ -606,6 +606,11 @@ impl ProxyState {
             .cloned()
     }
 
+    /// Every orchestrator caller entry of the grant in force.
+    pub(crate) async fn caller_grants(&self) -> Vec<klav_proto::agent::ProxyCaller> {
+        self.session.read().await.grant().payload.callers.clone()
+    }
+
     /// The orchestrator callers attached to its channel.
     pub(crate) fn callers(&self) -> &crate::callers::Callers {
         &self.callers
@@ -2614,7 +2619,11 @@ async fn authorize_force_once(
             .live_by_key(key)
             .is_some_and(|live| live.caller == *id);
         if !still {
-            return Err(ProxyError::CallerRevoked);
+            return Err(if state.callers().ended_key(key) {
+                ProxyError::CallerRevoked
+            } else {
+                ProxyError::NotAllowed(NotAllowed::CallerKeyNotAttached)
+            });
         }
     }
     if let Some(reason) = cut.reason() {
