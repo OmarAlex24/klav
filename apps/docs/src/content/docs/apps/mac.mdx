@@ -26,7 +26,9 @@ Opening the guide grants no permissions. A configured issuer means it has access
 
 Open **Get started** or the **List** view in **Sentinel › Sandboxes**. Expand **GitHub in sandboxes** if you haven't added a profile yet. Look for the profile that points to `github.com` and the issuer that starts your sandboxes. If two issuers share a name, compare their IDs. Choose **Open** to review that agent. The **GitHub API** preset points to `api.github.com` and handles API requests.
 
-If the issuer needs access, [review its profiles](/on-the-way/sandboxes/#manage-an-issuer-from-the-mac). If it already has access, check that the project uses that profile in the right environment and that the token covers the repository. Your orchestrator can tell you whether the checkout succeeded. Refreshing the Mac view never starts a sandbox.
+If no issuer has access yet, choose **Allow…** next to the issuer that starts your sandboxes. If there are several Git profiles, select the one your project uses. In the [issuer editor](/on-the-way/sandboxes/#manage-an-issuer-from-the-mac), check the selected profiles and limits, then click **Review the change…**. You can cancel before applying the change.
+
+If the issuer already has access, check that the project requests the same profile in the right environment and that the token covers the repository. Your orchestrator can tell you whether the checkout succeeded. Refreshing the Mac view never starts a sandbox.
 
 ## The menu bar
 

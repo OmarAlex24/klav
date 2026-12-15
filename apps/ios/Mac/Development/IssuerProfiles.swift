@@ -730,6 +730,10 @@ enum SandboxIssuerChoice: Equatable {
     /// which then no longer counts toward its 6.
     static func of(_ row: ProxyIssuerRowInfo, profile: String, replacing: String?) -> SandboxIssuerChoice {
         if row.profiles.contains(profile) { return .alreadyAllowed }
+        return forNewProfile(row, replacing: replacing)
+    }
+
+    static func forNewProfile(_ row: ProxyIssuerRowInfo, replacing: String? = nil) -> SandboxIssuerChoice {
         guard row.active else { return .unavailable }
         if row.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noAddress }
         if row.profiles.filter({ $0 != replacing }).count >= IssuerDraft.profileLimit { return .atLimit }
@@ -1024,7 +1028,9 @@ struct SandboxIssuersLine: View {
         } else {
             SmallMenu(title: title) {
                 ForEach(issuers, id: \.agentId) { row in
-                    Button(SandboxIssuerWords.name(row)) {
+                    let name = SandboxIssuerWords.name(row)
+                    let id = AgentText.idPrefix(row.agentId)
+                    Button(name == id ? id : "\(name) · \(id)") {
                         managing = IssuerProfilesRequest(agentId: row.agentId, adding: adding)
                     }
                 }

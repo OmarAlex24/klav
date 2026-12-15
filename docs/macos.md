@@ -194,6 +194,8 @@ La guía aprovecha las lecturas de los paneles (§14). Si la última lectura fal
 
 Para revisar GitHub, abre «Primeros pasos» o la vista «Lista» de «Sentinel» › «Sandboxes». Despliega «GitHub en sandboxes» si aún no hay un perfil. Comprueba que el perfil apunta a `github.com` y que el emisor de tus sandboxes tiene permiso para usarlo. Si dos emisores se llaman igual, compara sus identificadores. «Abrir» lleva a la ficha de ese agente. La conexión con la API de GitHub usa `api.github.com` y sirve para otras operaciones.
 
+Si ningún emisor tiene acceso todavía, pulsa «Permitir…» junto al emisor que inicia los sandboxes de tu proyecto. Si hay varios perfiles de Git, elige el que necesita el proyecto. Revisa los perfiles y los límites en el editor del emisor. Puedes cancelar antes de aplicar el cambio.
+
 Si el permiso ya está configurado y el repositorio sigue sin descargarse, comprueba en el orquestador qué perfil pide el proyecto en ese entorno. Revisa también que el token tenga acceso al repositorio. Actualizar el estado en el Mac no inicia una máquina ni vuelve a descargar el código.
 
 | Ventana de muestra | Claro | Oscuro |

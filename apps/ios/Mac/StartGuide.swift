@@ -521,7 +521,7 @@ struct GitHubAccess: Equatable {
             let all = proxy.issuers.map { row in
                 // No issuer has a Git profile, so it's the same for each.
                 Candidate(agentId: row.agentId, name: row.name,
-                          choice: SandboxIssuerChoice.of(row, profile: names.sorted()[0], replacing: nil))
+                          choice: SandboxIssuerChoice.forNewProfile(row))
             }
             let ready = all.filter(\.canAllow)
             self.init(.notGranted, StartStep(status: .next, line: GitHubWords.notGranted,
@@ -657,10 +657,7 @@ extension MacModel {
         let github = startGuide.github
         guard github.state == .notGranted, github.proxyId == proxyId,
               github.git.contains(where: { $0.profile == profile }),
-              github.candidates.contains(where: { $0.agentId == agentId && $0.canAllow }),
-              let proxy = credentialProxy, proxy.agentId == proxyId,
-              let row = proxy.issuers.first(where: { $0.agentId == agentId }),
-              SandboxIssuerChoice.of(row, profile: profile, replacing: nil) == .available else { return }
+              github.candidates.contains(where: { $0.agentId == agentId && $0.canAllow }) else { return }
         managingIssuer = IssuerProfilesRequest(agentId: agentId, adding: profile)
     }
 
@@ -990,14 +987,19 @@ struct GitHubAccessRow: View {
             }
             Spacer(minLength: 6)
             if candidate.canAllow {
-                // Only github.com's profiles: never the API's. A plain
-                // String, so the header isn't a key of its own.
-                let header = "\(String(localized: "Git over HTTPS")) · github.com"
-                SmallMenu(title: "Allow…", label: String(localized: "Allow a Git profile for issuer \(name), \(id)")) {
-                    Section(header) {
-                        ForEach(git, id: \.profile) { profile in
-                            Button(GitHubWords.profile(profile)) {
-                                model.allowGitHubProfile(profile.profile, issuer: candidate.agentId, proxy: proxyId)
+                let label = String(localized: "Allow a Git profile for issuer \(name), \(id)")
+                Group {
+                    if git.count == 1, let profile = git.first {
+                        SmallAction(title: "Allow…", label: label) {
+                            model.allowGitHubProfile(profile.profile, issuer: candidate.agentId, proxy: proxyId)
+                        }
+                        .fixedSize()
+                    } else {
+                        SmallMenu(title: "Allow…", label: label) {
+                            ForEach(git, id: \.profile) { profile in
+                                Button(GitHubWords.profile(profile)) {
+                                    model.allowGitHubProfile(profile.profile, issuer: candidate.agentId, proxy: proxyId)
+                                }
                             }
                         }
                     }
