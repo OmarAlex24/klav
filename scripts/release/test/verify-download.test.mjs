@@ -236,7 +236,8 @@ describe("verify-download.sh", () => {
     const tools = join(dir, "no-sha256sum-bin");
     mkdirSync(tools);
     for (const tool of ["env", "bash", "openssl", "od", "tr", "awk", "tail", "wc", "mktemp", "shasum", "rm", "mv"]) {
-      symlinkSync(`/usr/bin/${tool}`, join(tools, tool));
+      const path = execFileSync("bash", ["-c", 'type -P "$1"', "bash", tool], { encoding: "utf8" }).trim();
+      symlinkSync(path, join(tools, tool));
     }
     const f = fixture();
     const out = spawnSync("bash", [HARNESS, SCRIPT, KEY, ...f.args()], { encoding: "utf8", env: { ...process.env, PATH: tools } });
