@@ -14229,12 +14229,12 @@
         }
       }
     },
-    "No sandbox is live. An issuer starts one with klav sandbox start.": {
+    "No sandbox is connected. Start one in the app where you open your projects.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No hay ningún sandbox vivo. Un emisor lanza uno con klav sandbox start."
+            "value": "Aún no hay sandboxes conectados. Crea uno desde la app donde abres tus proyectos."
           }
         }
       }
@@ -21116,13 +21116,13 @@
         }
       }
     },
-    "Start one with klav sandbox start": {
+    "Start one in your app": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Arranca uno con klav sandbox start"
+            "value": "Crea uno en tu app"
           }
         }
       }

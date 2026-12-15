@@ -351,6 +351,7 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(graph.node("proxy.own")?.status, .standby)
         XCTAssertEqual(graph.node("proxy.own")?.note, "Waiting for its first credential")
         XCTAssertEqual(graph.node("sandboxes.none")?.title, "No live sandboxes")
+        XCTAssertEqual(graph.node("sandboxes.none")?.detail, "Start one in your app")
         XCTAssertEqual(graph.summary, "1 proxy, 0 live sandboxes")
     }
 

@@ -177,7 +177,7 @@ struct SandboxesPane: View {
             }
             activeHeader(board).padding(.top, 28).padding(.bottom, 10)
             if board.live.isEmpty {
-                Text("No sandbox is live. An issuer starts one with klav sandbox start.")
+                Text("No sandbox is connected. Start one in the app where you open your projects.")
                     .font(.ui(13)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
