@@ -37,7 +37,7 @@ On Mac, **Allow credential** and **Add MCP server** can save an API key to the v
 
 In **Sentinel › Setup**, a person can choose a registered agent as the first sandbox issuer and review the profiles and limits. A pending agent requires a six-word comparison. The person still runs and registers the orchestrator. A profile grant alone does not verify a project checkout.
 
-The Mac app can show which sandbox issuers have a profile for `github.com` and distinguish it from a GitHub API connection. The orchestrator checks each project's checkout.
+In Get started and Sentinel › Sandboxes, the Mac app distinguishes Git over HTTPS from the GitHub API. You can review an issuer's access to a Git profile there. The orchestrator checks each project's checkout.
 
 Item kinds: login, card, identity, SSH key, file, one-time code, secure note, API key and database. Items live in projects, and projects in vaults. Every item has a `klav://Vault/Project/Item` reference. Titles are unique in a project.
 

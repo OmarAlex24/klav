@@ -114,10 +114,14 @@ import AppKit
 ///                                 invite-only beta, with
 ///                                 `-KlavSampleSandboxes none`)
 ///   -KlavSampleIssuers none       the account's proxy has no sandbox issuer
-///   -KlavSampleGitHub granted|api «GitHub in sandboxes» (Get started and
+///   -KlavSampleGitHub granted|ungranted|api
+///                                 «GitHub in sandboxes» (Get started and
 ///                                 Sentinel › Sandboxes): granted, a github.com
 ///                                 profile t3code may use, a paused namesake and
-///                                 an api.github.com profile; api, only the GitHub
+///                                 an api.github.com profile; ungranted, two
+///                                 github.com profiles no issuer has yet, two
+///                                 issuers named t3code and a paused one, each
+///                                 with «Allow…» or «Open»; api, only the GitHub
 ///                                 API's profile (no Git over HTTPS)
 ///   -KlavSampleBridges none       no private bridge (Sentinel › Setup, step 3);
 ///                                 by default this Mac's, a paused one on the

@@ -24,11 +24,14 @@ import Foundation
 /// `-KlavSampleCloud on|unverified|lost|invite`: Klav Cloud's proxy (ADR
 /// 0051); `invite` is an account not entitled to it (the invite-only beta).
 /// `-KlavSampleIssuers none`: the account's proxy has no sandbox issuer.
-/// `-KlavSampleGitHub granted|api`: the own proxy also holds GitHub
-/// profiles. `granted`: `github-git` on github.com and `github` on
+/// `-KlavSampleGitHub granted|ungranted|api`: the own proxy also holds
+/// GitHub profiles. `granted`: `github-git` on github.com and `github` on
 /// api.github.com, t3code has both, and a second, paused issuer with the
-/// same name has `github-git`. `api`: only `github` on api.github.com,
-/// which t3code has (no Git over HTTPS).
+/// same name has `github-git`. `ungranted`: `github-git` and `github-acme`
+/// on github.com and `github` on api.github.com; t3code has only the API's,
+/// a namesake (another ID) none, and a paused `ci-runner` none, so no
+/// issuer has a Git profile. `api`: only `github` on api.github.com, which
+/// t3code has (no Git over HTTPS).
 /// `-KlavSampleSandboxRequest YES` adds three secret requests from
 /// sandboxes (ADR 0053 §3.3): one that may attach, one whose profile name
 /// is taken, and one whose sandbox ended (`SandboxRequestSamples`).
@@ -431,7 +434,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         }
         grants = Self.makeGrants(now: now)
         // The GitHub row opens each issuer's real detail view by agent ID.
-        if scenario == "granted" || scenario == "api" {
+        if ["granted", "ungranted", "api"].contains(scenario) {
             for issuer in sampleIssuers {
                 agentList.append(issuerAgent(issuer.agentId, name: issuer.name))
                 grants[issuer.agentId] = SampleGrant(projects: [], editor: nil, readOnly: .issuer, version: 1)
@@ -3497,22 +3500,37 @@ struct SampleCredentialProxy {
                                                   upstream: "https://github.com")
     static let githubApi = ProxyCredentialRowInfo(itemId: "i-gh-api", title: "GitHub API token", profile: "github",
                                                   upstream: "https://api.github.com")
+    /// A second Git profile on github.com (`ungranted`): the person picks one.
+    static let githubAcme = ProxyCredentialRowInfo(itemId: "i-gh-acme", title: "GitHub (acme)", profile: "github-acme",
+                                                   upstream: "https://github.com")
 
     /// The own proxy's GitHub profiles for `-KlavSampleGitHub`.
     static func github(_ scenario: String?) -> [ProxyCredentialRowInfo] {
         switch scenario {
         case "granted": return [githubGit, githubApi]
+        case "ungranted": return [githubGit, githubAcme, githubApi]
         case "api": return [githubApi]
         default: return []
         }
     }
 
     /// The sample's sandbox issuers: t3code, and for `-KlavSampleGitHub`
-    /// its GitHub profiles (and, with `granted`, a paused namesake).
+    /// its GitHub profiles (and, with `granted`, a paused namesake; with
+    /// `ungranted`, a namesake and a paused issuer, none with a Git profile).
     static func issuers(github scenario: String?) -> [ProxyIssuerRowInfo] {
         var t3code = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
                                         url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3,
                                         active: true)
+        if scenario == "ungranted" {
+            t3code.profiles += [githubApi.profile].compactMap { $0 }
+            let namesake = ProxyIssuerRowInfo(agentId: SandboxSamples.runner, name: "t3code", profiles: ["maple"],
+                                              url: "tls://proxy-fly.example:9443", maxTtlSecs: 3_600, maxLive: 1,
+                                              active: true)
+            let paused = ProxyIssuerRowInfo(agentId: SandboxSamples.writer, name: "ci-runner", profiles: ["northflank"],
+                                            url: "tls://proxy-fly.example:9443", maxTtlSecs: 3_600, maxLive: 2,
+                                            active: true, paused: true)
+            return [t3code, namesake, paused]
+        }
         t3code.profiles += github(scenario).compactMap(\.profile)
         guard scenario == "granted" else { return [t3code] }
         let namesake = ProxyIssuerRowInfo(agentId: SandboxSamples.runner, name: "t3code", profiles: ["github-git"],

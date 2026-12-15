@@ -94,3 +94,16 @@ The grant alone cannot tell us whether a project requested the profile,
 whether the GitHub token covers the repository or whether the checkout
 finished. Leave that result with the orchestrator. Keep its control key
 and administrative session out of the Mac app.
+
+## Proposed amendment, 2026-12-15 · Review Git access in place
+
+When Sentinel holds a Git profile and the person has an issuer, let
+them open the existing sandbox profile editor from the GitHub check.
+Identify the profile by its name and destination and the issuer by
+its ID. Two issuers can share a display name. Never infer the intended
+issuer from the order of the list.
+
+Only offer a Git action on a fresh read for `https://github.com`.
+Keep the GitHub API separate. Opening the editor changes only a draft.
+The signed preview, limits and confirmation are the same as in
+Credentials. Canceling leaves the issuer and the project untouched.

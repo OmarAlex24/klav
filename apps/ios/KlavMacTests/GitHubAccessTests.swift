@@ -128,7 +128,8 @@ final class GitHubAccessTests: XCTestCase {
         XCTAssertEqual(noIssuer.step.actions, [.openSetup])
         let notGranted = access(proxy([row("gh", git)], [issuer("a", "t3code", ["northflank"])]))
         XCTAssertEqual(notGranted.state, .notGranted)
-        XCTAssertEqual(notGranted.step.actions, [.openCredentials], "«Allow in sandboxes…» on the credential")
+        XCTAssertTrue(notGranted.step.actions.isEmpty, "«Allow…» on each issuer, in place, not the Credentials list")
+        XCTAssertEqual(notGranted.candidates.map(\.agentId), ["a"])
         let noProfile = access(proxy([row(nil, git), row("", git)], [issuer("a", "t3code", [""])]))
         XCTAssertEqual(noProfile.state, .noProfile, "an unnamed profile can't be granted")
         XCTAssertEqual(noProfile.step.actions, [.allowCredential])
@@ -139,6 +140,58 @@ final class GitHubAccessTests: XCTestCase {
             XCTAssertTrue(check.listsAccess)
             XCTAssertNotEqual(check.step.status, .done)
         }
+    }
+
+    // MARK: Choosing the issuer while none has a Git profile
+
+    func testNotGrantedListsEveryIssuerByIDAndChoosesNone() {
+        let info = proxy([row("work-git", git, title: "GitHub (work)"), row("acme-git", git), row("github", api)],
+                         [issuer("a-paused", "t3code", ["northflank"], paused: true),
+                          issuer("a-one", "t3code", ["github"]),
+                          issuer("a-off", "ci", [], active: false),
+                          issuer("a-two", "t3code", []),
+                          issuer("a-nourl", "runner", [], url: "  "),
+                          issuer("a-full", "full", ["p1", "p2", "p3", "p4", "p5", "p6"])])
+        let check = access(info)
+        XCTAssertEqual(check.state, .notGranted, "the API's profile gives no Git access")
+        XCTAssertEqual(check.step.status, .next)
+        XCTAssertEqual(check.step.next, GitHubWords.chooseIssuer)
+        XCTAssertTrue(check.step.actions.isEmpty)
+        XCTAssertTrue(check.issuers.isEmpty, "nobody is listed as holding a Git profile")
+        XCTAssertEqual(check.git.map(\.profile), ["acme-git", "work-git"], "each Git profile, to choose exactly one")
+        XCTAssertEqual(check.api.map(\.profile), ["github"], "the API's profile is never offered for Git")
+        XCTAssertEqual(check.proxyId, "a-proxy")
+        XCTAssertEqual(check.candidates.map(\.agentId), ["a-one", "a-two", "a-paused", "a-off", "a-nourl", "a-full"],
+                       "namesakes stay two by ID; those that can take one first, in the proxy's order")
+        XCTAssertEqual(check.candidates.map(\.choice), [.available, .available, .paused, .unavailable, .noAddress, .atLimit])
+        XCTAssertEqual(check.candidates.filter(\.canAllow).map(\.agentId), ["a-one", "a-two"],
+                       "paused, inactive, without an address or full: opened, never allowed implicitly")
+        XCTAssertEqual(GitHubWords.candidate(.paused), GitHubWords.standing(.paused))
+        XCTAssertEqual(GitHubWords.candidate(.noAddress), GitHubWords.standing(.noAddress))
+        XCTAssertEqual(GitHubWords.candidate(.unavailable), GitHubWords.standing(.inactive))
+        XCTAssertNil(GitHubWords.candidate(.available))
+        XCTAssertEqual(GitHubWords.profile(check.git[1]), "work-git (“GitHub (work)”)")
+
+        let stuck = access(proxy([row("gh", git)], [issuer("a", "t3code", [], paused: true)]))
+        XCTAssertEqual(stuck.state, .notGranted)
+        XCTAssertEqual(stuck.step.next, GitHubWords.unusableNext, "nobody can take it: open the issuer")
+        XCTAssertTrue(stuck.step.actions.isEmpty)
+    }
+
+    func testOnlyNotGrantedOffersCandidates() {
+        let granted = access(proxy([row("gh", git)], [issuer("a", "t3code", ["gh"]), issuer("b", "t3code", [])]))
+        XCTAssertEqual(granted.state, .configured)
+        XCTAssertTrue(granted.candidates.isEmpty, "a configured permission isn't offered again here")
+        let unusable = access(proxy([row("gh", git)], [issuer("a", "t3code", ["gh"], paused: true)]))
+        XCTAssertTrue(unusable.candidates.isEmpty)
+        let failed = access(.failed("offline"))
+        XCTAssertTrue(failed.candidates.isEmpty)
+        XCTAssertNil(failed.proxyId)
+        let stale = access(proxy([row("gh", git)], [issuer("a", "t3code", [])]), fresh: false)
+        XCTAssertEqual(stale.state, .stale)
+        XCTAssertTrue(stale.candidates.isEmpty, "a stale read offers nobody")
+        let alerts = access(proxy([row("gh", git)], [issuer("a", "t3code", [])]), needYou: true)
+        XCTAssertTrue(alerts.candidates.isEmpty)
     }
 
     // MARK: What counts as known
@@ -299,6 +352,100 @@ final class GitHubAccessTests: XCTestCase {
         XCTAssertEqual(missing.startGuide.github.api.map(\.profile), ["github"])
     }
 
+    /// `-KlavSampleGitHub ungranted`: «Allow…» opens only the issuer's
+    /// own sheet with exactly the chosen github.com profile, and only from
+    /// a fresh read of the same proxy; nothing is granted until the person
+    /// reviews and confirms there.
+    func testAllowOpensTheIssuersOwnSheetWithTheChosenProfileOnly() async throws {
+        let sample = engine(github: "ungranted")
+        let model = try await unlocked(sample)
+        await model.loadCredentialProxy()
+        await model.loadSandboxes(maxAge: 0)
+        let check = model.startGuide.github
+        XCTAssertEqual(check.state, .notGranted)
+        XCTAssertEqual(check.git.map(\.profile), ["github-acme", "github-git"])
+        XCTAssertEqual(check.api.map(\.profile), ["github"])
+        XCTAssertEqual(check.candidates.map(\.agentId), [SandboxSamples.t3code, SandboxSamples.runner, SandboxSamples.writer])
+        XCTAssertEqual(check.candidates.map(\.name), ["t3code", "t3code", "ci-runner"])
+        XCTAssertEqual(check.candidates.map(\.canAllow), [true, true, false])
+        let proxyId = try XCTUnwrap(check.proxyId)
+        model.section = .start
+
+        // Never the API's profile, a paused issuer, another proxy or an
+        // issuer the read doesn't list.
+        model.allowGitHubProfile("github", issuer: SandboxSamples.t3code, proxy: proxyId)
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.writer, proxy: proxyId)
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.t3code, proxy: "another-proxy")
+        model.allowGitHubProfile("github-git", issuer: "a-unknown", proxy: proxyId)
+        model.allowGitHubProfile("northflank", issuer: SandboxSamples.t3code, proxy: proxyId)
+        XCTAssertNil(model.managingIssuer)
+
+        // The namesake by its ID, with the profile the person chose.
+        model.allowGitHubProfile("github-acme", issuer: SandboxSamples.runner, proxy: proxyId)
+        XCTAssertEqual(model.managingIssuer, IssuerProfilesRequest(agentId: SandboxSamples.runner, adding: "github-acme"))
+        XCTAssertTrue(model.sheetOpen)
+        let plan = IssuerSheetPlan(proxy: model.credentialProxy, agentId: SandboxSamples.runner,
+                                   wasIssuer: true, formerProxy: nil)
+        guard case .manage(let row, _) = plan else {
+            return XCTFail("the issuer's own «Manage sandbox profiles»")
+        }
+        var draft = IssuerDraft(row: row)
+        draft.toggle("github-acme")
+        XCTAssertEqual(draft.profiles, ["maple", "github-acme"], "its profiles kept, the chosen one added")
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.t3code, proxy: proxyId)
+        XCTAssertEqual(model.managingIssuer?.agentId, SandboxSamples.runner, "never over another sheet")
+        XCTAssertTrue(sample.issuerAddCalls.isEmpty, "opening the sheet signs nothing")
+        XCTAssertTrue(sample.proxyGrantCalls.isEmpty)
+        XCTAssertEqual(model.section, .start)
+        model.managingIssuer = nil
+
+        // A read that isn't current offers nothing.
+        model.credentialProxyCache.invalidate()
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.t3code, proxy: proxyId)
+        XCTAssertNil(model.managingIssuer)
+
+        // The paused one opens its page in Agents instead.
+        await model.loadCredentialProxy()
+        model.openGitHubIssuer(SandboxSamples.writer)
+        XCTAssertEqual(model.section, .agents)
+        XCTAssertEqual(model.openAgent, SandboxSamples.writer)
+        model.openAgent = nil
+        model.section = .start
+
+        // Confirmed in the sheet (preview, then presence), the check reads
+        // the grant again and the offer goes.
+        let spec = try XCTUnwrap(draft.spec())
+        let preview = try sample.proxyIssuerPreview(agent: SandboxSamples.runner, spec: spec)
+        _ = try sample.proxyIssuerAddWithPassword(
+            agent: SandboxSamples.runner, spec: spec, proxyBaseVersion: preview.proxyBaseVersion,
+            issuerBaseVersion: preview.issuerBaseVersion, shownIssuer: preview.issuerId, shownProxy: preview.proxyId,
+            everyDeviceUpdated: false, shownWords: nil, password: "sample")
+        await model.loadCloudProxy()
+        XCTAssertEqual(model.startGuide.github.state, .configured)
+        XCTAssertEqual(model.startGuide.github.issuers.map(\.agentId), [SandboxSamples.runner])
+        XCTAssertTrue(model.startGuide.github.candidates.isEmpty)
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.t3code, proxy: proxyId)
+        XCTAssertNil(model.managingIssuer, "the data changed: nothing opens from the old offer")
+    }
+
+    func testLockClosesTheIssuerSheetAndOffersNothing() async throws {
+        let sample = engine(github: "ungranted")
+        let model = try await unlocked(sample)
+        await model.loadCredentialProxy()
+        await model.loadSandboxes(maxAge: 0)
+        let proxyId = try XCTUnwrap(model.startGuide.github.proxyId)
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.t3code, proxy: proxyId)
+        XCTAssertNotNil(model.managingIssuer)
+
+        model.lock()
+        try await settle { model.phase == .locked }
+        XCTAssertNil(model.managingIssuer, "locking closes the sheet")
+        XCTAssertTrue(model.startGuide.github.candidates.isEmpty)
+        model.allowGitHubProfile("github-git", issuer: SandboxSamples.t3code, proxy: proxyId)
+        XCTAssertNil(model.managingIssuer)
+        XCTAssertTrue(sample.issuerAddCalls.isEmpty)
+    }
+
     func testAFailedReadThenARetryRecovers() async throws {
         let sample = engine(github: "granted")
         sample.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
@@ -326,7 +473,9 @@ final class GitHubAccessTests: XCTestCase {
         XCTAssertEqual(say("Git over HTTPS"), "Git por HTTPS")
         XCTAssertEqual(say("Configured"), "Configurado")
         for key in ["%lld sandbox issuers may use a github.com profile.", "Open issuer %@, %@", "May use it",
-                    "Not active", "No address", "No Git profile for github.com yet."] {
+                    "Not active", "No address", "No Git profile for github.com yet.", "Allow…",
+                    "Allow a Git profile for issuer %@, %@",
+                    "Choose the issuer and the Git profile its sandboxes may use. You review the change before it’s signed."] {
             XCTAssertNotEqual(say(key), "∅", key)
         }
     }
