@@ -187,7 +187,7 @@ Al desbloquear, la ventana sigue en «Todos los elementos». Si la bóveda está
 
 - **Contraseñas** abre el editor de un login o el importador. Funciona también sin Sentinel. «Conectar apps» conecta las apps de este Mac con la bóveda local.
 - **Dónde corre Sentinel** abre Configuración. Desde ahí se puede elegir Klav Cloud Sentinel si la cuenta tiene acceso o usar un proxy propio.
-- **Servidores MCP** abre la pestaña para activar el gateway, añadir un servidor remoto y revisar las reglas de sus herramientas.
+- **Servidores MCP** permite añadir el primer servidor desde la guía. Si la pasarela está apagada, se enciende al confirmar el alta. Antes de confirmar puedes revisar el destino, la credencial y las reglas de cada herramienta. «Abrir servidores MCP» lleva a la pestaña para gestionar la pasarela por separado.
 - **Sandboxes** lleva a permitir la primera credencial, revisar el emisor o abrir Credenciales para elegir «Permitir en sandboxes…». Un emisor solo cuenta si está activo, sin pausa, tiene dirección y puede usar el perfil de al menos una credencial de Sentinel. La guía no prueba el acceso a un repositorio concreto.
 
 La guía aprovecha las lecturas de los paneles (§14). Si la última lectura falló o se invalidó, el resultado anterior deja de contar. Al bloquear o cambiar de cuenta se descartan los datos. Abrir la guía no concede permisos.

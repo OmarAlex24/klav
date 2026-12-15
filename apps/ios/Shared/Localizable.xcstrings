@@ -3512,6 +3512,17 @@
         }
       }
     },
+    "Adding your first server also turns on the gateway. Review both changes before confirming.": {
+      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al añadir tu primer servidor también se enciende la pasarela. Revisa ambos cambios antes de confirmar."
+          }
+        }
+      }
+    },
     "Address": {
       "comment": "Field name\nKind of item, short, before the vault",
       "localizations": {
@@ -24433,17 +24444,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Activar el gateway MCP de tu cuenta"
-          }
-        }
-      }
-    },
-    "Turn on the MCP gateway, then add your first server.": {
-      "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enciende la pasarela MCP y luego añade tu primer servidor."
           }
         }
       }

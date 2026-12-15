@@ -40,6 +40,7 @@ struct StartFacts {
     /// The proxy's read is younger than its age: only then does the GitHub
     /// check say who may use what.
     var proxyFresh = false
+    var mcpFresh = false
     /// The last sandbox list that didn't fail says the account's own proxy
     /// sends no signs (and agents aren't paused).
     var proxyQuiet = false
@@ -61,6 +62,7 @@ enum StartAction: Hashable, CaseIterable {
     /// Reads the account's proxy again now.
     case checkSentinel
     case openMcpServers
+    case addMcpServer
     /// Reads the MCP servers again now.
     case checkMcpServers
     /// «Allow credential…», the window's one sheet.
@@ -79,6 +81,7 @@ enum StartAction: Hashable, CaseIterable {
         case .openSetup: return "Open setup"
         case .checkVault, .checkSentinel, .checkMcpServers: return "Check again"
         case .openMcpServers: return "Open MCP servers"
+        case .addMcpServer: return "Add MCP server…"
         case .allowCredential: return "Allow credential…"
         case .openSandboxes: return "Open sandboxes"
         case .openCredentials: return "Open credentials"
@@ -88,7 +91,7 @@ enum StartAction: Hashable, CaseIterable {
 
     /// It opens a sheet over the window: never over another one.
     var opensSheet: Bool {
-        [.newLogin, .importPasswords, .allowCredential].contains(self)
+        [.newLogin, .importPasswords, .allowCredential, .addMcpServer].contains(self)
     }
 
     /// Where it lands, for the actions that only move the window.
@@ -100,7 +103,7 @@ enum StartAction: Hashable, CaseIterable {
         case .openSandboxes: return .sandboxes
         case .openCredentials: return .sentinelCredentials
         case .connectApps: return .clients
-        case .newLogin, .importPasswords, .checkVault, .checkSentinel, .checkMcpServers, .allowCredential: return nil
+        case .newLogin, .importPasswords, .checkVault, .checkSentinel, .checkMcpServers, .allowCredential, .addMcpServer: return nil
         }
     }
 }
@@ -157,7 +160,7 @@ struct StartGuide {
         // MCP servers and sandboxes start only from a Sentinel that can
         // take a credential now.
         if sentinel.status == .done, case .read(let proxy) = facts.proxy {
-            mcp = Self.mcp(facts.mcp)
+            mcp = Self.mcp(facts, proxy: proxy)
             sandboxes = Self.sandboxes(proxy, needYou: facts.sandboxesNeedYou)
         } else {
             let status: StartStep.Status = sentinel.status == .checking ? .checking : .waiting
@@ -215,32 +218,33 @@ struct StartGuide {
         }
     }
 
-    static func mcp(_ mcp: StartFact<McpServersInfo>) -> StartStep {
-        switch mcp {
+    static func mcp(_ facts: StartFacts, proxy: CredentialProxyInfo) -> StartStep {
+        switch facts.mcp {
         case .reading:
             return StartStep(status: .checking, line: StartWords.checkingMcp)
         case .failed(let problem):
             return StartStep(status: .unknown, line: StartWords.mcpUnread, problem: problem,
                              actions: [.checkMcpServers, .openMcpServers])
         case .read(let info):
+            guard facts.proxyFresh && facts.mcpFresh else {
+                return StartStep(status: .unknown, line: StartWords.stale,
+                                 actions: [facts.proxyFresh ? .checkMcpServers : .checkSentinel, .openMcpServers])
+            }
             if let problem = info.problems.first {
                 return StartStep(status: .attention, line: AgentText.line(problem, max: 300),
                                  next: StartWords.openMcpNext, actions: [.openMcpServers])
             }
-            switch info.gatewayOn {
-            case nil:
+            guard McpServersWords.canAdd(info, proxy: proxy) else {
                 return StartStep(status: .unavailable, line: StartWords.mcpUnavailable)
-            case false?:
-                return StartStep(status: .next, line: StartWords.gatewayOff, next: StartWords.gatewayNext,
-                                 actions: [.openMcpServers])
-            case true?:
-                guard !info.servers.isEmpty else {
-                    return StartStep(status: .next, line: StartWords.noMcpServers, next: StartWords.mcpNext,
-                                     actions: [.openMcpServers])
-                }
-                return StartStep(status: .done, line: StartWords.mcpServers(info.servers.count),
-                                 actions: [.openMcpServers])
             }
+            if info.gatewayOn == false || info.servers.isEmpty {
+                let off = info.gatewayOn == false
+                return StartStep(status: .next, line: off ? StartWords.gatewayOff : StartWords.noMcpServers,
+                                 next: off ? StartWords.gatewayNext : StartWords.mcpNext,
+                                 actions: [.addMcpServer, .openMcpServers])
+            }
+            return StartStep(status: .done, line: StartWords.mcpServers(info.servers.count),
+                             actions: [.openMcpServers])
         }
     }
 
@@ -309,7 +313,8 @@ enum StartWords {
     static let mcpUnread = String(localized: "Klav couldn’t check your MCP servers.")
     static let mcpUnavailable = String(localized: "Your Klav server doesn’t offer MCP servers yet.")
     static let gatewayOff = String(localized: "The MCP gateway is off.")
-    static let gatewayNext = String(localized: "Turn on the MCP gateway, then add your first server.")
+    static let gatewayNext = String(localized: "Adding your first server also turns on the gateway. Review both changes before confirming.")
+    static let stale = String(localized: "Check again to see the latest permissions.")
     static let noMcpServers = String(localized: "No MCP servers yet.")
     static let mcpNext = String(localized: "Choose “Add MCP server…” and review the permissions for each tool.")
     static let openMcpNext = String(localized: "Open MCP servers to see what it needs.")
@@ -460,7 +465,7 @@ struct GitHubAccess: Equatable {
             proxy = read
         }
         guard facts.proxyFresh else {
-            self.init(.stale, StartStep(status: .unknown, line: GitHubWords.stale, actions: [.checkSentinel]))
+            self.init(.stale, StartStep(status: .unknown, line: StartWords.stale, actions: [.checkSentinel]))
             return
         }
         if proxy.mode == .none {
@@ -550,7 +555,6 @@ struct GitHubAccess: Equatable {
 /// The GitHub check's words, apart for the tests. Hosts, never URLs.
 enum GitHubWords {
     static let about = String(localized: "Let sandboxes clone from github.com without holding your GitHub token.")
-    static let stale = String(localized: "Check again to see the latest permissions.")
     static let disconnected = String(localized: "Sentinel isn’t answering, so GitHub access can’t be confirmed.")
     static let noSigns = String(localized: "Your proxy hasn’t checked in. Check its connection.")
     static let noProfile = String(localized: "No Git profile for github.com yet.")
@@ -624,6 +628,7 @@ extension MacModel {
                               || sandboxBoard?.security != nil || sandboxProblem != nil,
                           setupNeedsYou: sentinelSetupNeedsYou,
                           proxyFresh: credentialProxyCache.isFresh(maxAge: PaneRead.credentialProxy.maxAge),
+                          mcpFresh: mcpServersCache.isFresh(maxAge: PaneRead.mcpServers.maxAge),
                           proxyQuiet: proxyQuiet)
     }
 
@@ -683,6 +688,14 @@ extension MacModel {
         case .newLogin: newItem()
         case .importPasswords: startImport()
         case .allowCredential: allowInSentinel()
+        case .addMcpServer:
+            // A cached row can age out between rendering and the click.
+            let step = startGuide.mcp
+            if step.actions.contains(.addMcpServer) {
+                addingMcpServer = true
+            } else if let retry = step.actions.first, retry == .checkSentinel || retry == .checkMcpServers {
+                runStart(retry)
+            }
         case .checkVault: loadVaultSnapshot()
         case .checkSentinel: Task { await self.loadCloudProxy() }
         case .checkMcpServers: Task { await self.loadMcpServers(force: true) }

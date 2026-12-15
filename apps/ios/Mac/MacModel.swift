@@ -497,7 +497,7 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var revokingAllSandboxes = false
     /// «Turn on the MCP gateway?» is open (ADR 0049 §9).
     @Published var turningOnMcpGateway = false
-    /// «Add MCP server…» is open in Development › MCP servers (ADR 0049 §2.2).
+    /// «Add MCP server…» from Get started or Sentinel (ADR 0049 §2.2).
     @Published var addingMcpServer = false
     /// The proxy a «Revoke again» on a «Revoke all» names; nil: the list's.
     @Published var revokeAllFor: String?

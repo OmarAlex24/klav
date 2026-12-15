@@ -107,3 +107,16 @@ Only offer a Git action on a fresh read for `https://github.com`.
 Keep the GitHub API separate. Opening the editor changes only a draft.
 The signed preview, limits and confirmation are the same as in
 Credentials. Canceling leaves the issuer and the project untouched.
+
+## Proposed amendment, 2026-12-15 · First MCP server
+
+Offer **Add MCP server…** in Get started when Sentinel can accept a
+credential and the account has no server yet or the gateway is off.
+Use the same window sheet as Sentinel. If the gateway is off, explain
+that confirming the first server also enables the gateway. Keep the
+existing review of the endpoint, tool permissions and compatibility
+with other devices. Opening or canceling the draft changes no grants.
+
+Require current reads of both Sentinel and the MCP server list. A stale
+button can refresh these reads but cannot open the editor from old data.
+Keep **Open MCP servers** for managing the gateway independently.
