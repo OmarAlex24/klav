@@ -350,6 +350,7 @@ async fn world(
                 },
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
+                callers: Vec::new(),
             },
             &proxy.pairing_code(),
         )

@@ -211,6 +211,10 @@ pub struct Profile {
     /// The signed OAuth profile, when this item's credential is an OAuth
     /// access token minted by the proxy (ADR 0059).
     pub oauth: Option<OAuthRuntime>,
+    /// `true` when only orchestrator callers may use it (ADR 0059 §5.1):
+    /// on every other path it answers as a profile the proxy does not
+    /// have.
+    pub caller_only: bool,
 }
 
 /// What lets a [`Profile`] open WebSocket tunnels, ready to use.
@@ -473,12 +477,10 @@ impl Profiles {
         let mut by_name = HashMap::new();
         let mut pg_by_name = HashMap::new();
         for p in &grant.payload.profiles {
-            // Orchestrator-caller isolation is Layer 4. Until then those
-            // signed profiles are ignored whole. OAuth profiles are active
-            // here, and are never degraded into static-Bearer profiles.
-            if p.caller_only {
-                continue;
-            }
+            // OAuth profiles are active here, and are never degraded into
+            // static-Bearer profiles. A `caller_only` profile is parsed
+            // like any other and carries its flag: every non-caller path
+            // refuses it as unknown (ADR 0059 §5.1, T360).
             let oauth = match &p.oauth {
                 Some(signed) => {
                     let Some(endpoint) =
@@ -559,6 +561,7 @@ impl Profiles {
                 if pg
                     .write_item_id
                     .is_none_or(|w| grant.items.contains_key(&w))
+                    && !p.caller_only
                 {
                     pg_by_name.insert(
                         p.name.clone(),
@@ -613,6 +616,7 @@ impl Profiles {
                     }),
                     bridge: route,
                     oauth,
+                    caller_only: p.caller_only,
                 },
             );
         }
@@ -823,6 +827,8 @@ impl Profile {
                 "credential proxy call"
             },
             sandbox,
+            // An orchestrator caller's access sets it ([`crate::callers`]).
+            caller: None,
             mcp_tool: None,
             mcp_args: None,
             local_client: None,
@@ -1009,6 +1015,7 @@ mod tests {
             request_timeout: None,
             bridge: None,
             oauth: None,
+            caller_only: false,
         }
     }
 
@@ -1319,10 +1326,10 @@ mod tests {
 
     /// ADR 0059 §1 guard 1 / T350: a plain static-credential profile must
     /// never turn OAuth material (`refresh_token`, `client_secret`) into a
-    /// Bearer header, and Layer-1 proxy runtime ignores OAuth/caller-only
-    /// profiles rather than degrading them.
+    /// Bearer header, and the runtime keeps a `caller_only` profile as one
+    /// (T360): the forwarder refuses it to every non-caller caller.
     #[test]
-    fn oauth_material_is_never_a_static_bearer_and_caller_only_profiles_are_ignored() {
+    fn oauth_material_is_never_a_static_bearer_and_caller_only_profiles_are_kept_as_caller_only() {
         use klav_core::crypto::context::ItemContext;
         use klav_core::crypto::keys::ItemKey;
         use klav_core::ids::{AccountId, AgentId, ProjectId, VaultId};
@@ -1419,7 +1426,10 @@ mod tests {
         };
         let profiles = Profiles::from_grant(&grant);
         assert!(profiles.get("oauth").is_some());
-        assert!(profiles.get("caller").is_none());
+        assert!(
+            profiles.get("caller").is_some_and(|p| p.caller_only),
+            "a caller_only profile is kept, marked, and refused to non-caller callers"
+        );
     }
 
     /// and one whose endpoint does not parse is left out, never served as

@@ -91,6 +91,7 @@ async fn a_sealed_statement_reaches_the_person_and_the_log_verifies() {
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
             },
             &pairing,
         )

@@ -604,7 +604,11 @@ async fn waits_take_no_call_slot_and_pages_are_refused() {
     let id_text = raised["request_id"].as_str().expect("id").to_owned();
     // Every call slot of A taken.
     let mut held = Vec::new();
-    while let Ok(slots) = w.state.take_slots(Some(w.a.id)).await {
+    while let Ok(slots) = w
+        .state
+        .take_slots(crate::proxy::SlotOwner::Sandbox(w.a.id))
+        .await
+    {
         held.push(slots);
     }
     assert_eq!(held.len(), crate::proxy::SANDBOX_IN_FLIGHT);

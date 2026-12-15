@@ -1272,6 +1272,34 @@ impl Raw {
         tokio::time::timeout(wait, read).await.ok().flatten()
     }
 
+    /// Reads some bytes within `wait`: `None` on a timeout, a close or an
+    /// error. For a test waiting for the first piece of a stream.
+    pub(crate) async fn read_some(&mut self, wait: std::time::Duration) -> Option<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0u8; 4096];
+        match tokio::time::timeout(wait, self.io.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => Some(buf[..n].to_vec()),
+            _ => None,
+        }
+    }
+
+    /// Reads until the connection closes and returns what came after the
+    /// caller's earlier reads; `None` if it is still open after `wait`.
+    pub(crate) async fn read_until_closed(&mut self, wait: std::time::Duration) -> Option<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let read = async {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match self.io.read(&mut buf).await {
+                    Ok(0) | Err(_) => return Some(out),
+                    Ok(n) => out.extend_from_slice(&buf[..n]),
+                }
+            }
+        };
+        tokio::time::timeout(wait, read).await.ok().flatten()
+    }
+
     /// Whether the proxy closed the connection within `wait`.
     pub(crate) async fn closed_within(&mut self, wait: std::time::Duration) -> bool {
         use tokio::io::AsyncReadExt;

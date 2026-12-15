@@ -123,6 +123,11 @@ async fn accept(
     if !state.pg().guard_on() {
         return Err(ProxyError::NotAllowed(NotAllowed::PgOff));
     }
+    // A `caller_only` profile is never a sandbox's (ADR 0059 §5.1, T360),
+    // though the server already refuses to issue one.
+    if state.profiles().get(name).is_some_and(|p| p.caller_only) {
+        return Err(ProxyError::NotAllowed(NotAllowed::UnknownProfile));
+    }
     let profile = state
         .pg()
         .profile(&state.profiles(), name)

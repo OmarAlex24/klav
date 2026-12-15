@@ -1742,6 +1742,27 @@ async fn find_pending(
     .transpose()
 }
 
+/// A deterministic synchronization point for the proxy's grant-race E2E
+/// test, in debug builds only. The test's server owns its data directory;
+/// when the test writes `test-grant-race-arm` there, the next ask writes
+/// `test-grant-race-reached` and waits for `test-grant-race-resume` before
+/// it takes the account lock and reloads the grant. Release builds have no
+/// such file protocol.
+#[cfg(debug_assertions)]
+async fn grant_race_test_point(state: &AppState) {
+    let dir = &state.config().data_dir;
+    let arm = dir.join("test-grant-race-arm");
+    if !arm.exists() {
+        return;
+    }
+    let _ = std::fs::remove_file(&arm);
+    let _ = std::fs::write(dir.join("test-grant-race-reached"), b"");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !dir.join("test-grant-race-resume").exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The approval request for the person: the pending one for the same
 /// target if there is one (a retry gets the same ID), or a new one.
 #[allow(clippy::too_many_arguments)]
@@ -1756,6 +1777,8 @@ async fn ask(
     task_id: Option<TaskId>,
     now: i64,
 ) -> ApiResult<PendingApproval> {
+    #[cfg(debug_assertions)]
+    grant_race_test_point(state).await;
     // A request already pending for the target: nothing new is stored,
     // only this ask is logged.
     let reused = |pending: PendingApproval| async move {

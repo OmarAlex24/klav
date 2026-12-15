@@ -1603,6 +1603,7 @@ async fn grant_hosted_oauth(hosted: &mut Hosted) -> klav_client::ItemLocation {
                 issuers: Vec::new(),
                 local_clients: Vec::new(),
                 bridges: Vec::new(),
+                callers: Vec::new(),
             },
             &proxy.pairing_code,
         )
@@ -2884,8 +2885,14 @@ async fn the_account_caps_trip_deterministically_and_release() {
 
     // Calls at once: both of the account's slots held, as by two calls in
     // flight. A third waits its turn, then gets `503` with `retry_after`.
-    let one = state.take_slots(None).await.expect("one");
-    let two = state.take_slots(None).await.expect("two");
+    let one = state
+        .take_slots(crate::proxy::SlotOwner::Local)
+        .await
+        .expect("one");
+    let two = state
+        .take_slots(crate::proxy::SlotOwner::Local)
+        .await
+        .expect("two");
     let res = reqwest::get(format!("http://127.0.0.1:{local}/northflank/v1/projects"))
         .await
         .expect("call");
@@ -5199,4 +5206,474 @@ async fn oauth_watermarks_and_sync_pending_move_and_complete_on_the_joiner() {
         Some(2),
         "the watermark crossed the hand-off and advanced only by the commit"
     );
+}
+
+/// Enrolls `email` on the enclave's API and grants the account's hosted
+/// proxy its `northflank` profile with a fresh orchestrator caller among
+/// its callers — before the account's proxy first starts, so the caller
+/// is in the first grant the proxy loads. The issuer's place in the
+/// grant stays.
+async fn enroll_with_caller(
+    server: &ServerProcess,
+    dir: &tempfile::TempDir,
+    api_base: &str,
+    email: &str,
+    token: &str,
+    upstream: &Upstream,
+) -> (Enrolled, crate::caller_e2e_tests::MockCaller) {
+    let mut h = enroll_issuer(server, dir, api_base, email, token, upstream).await;
+    h.person
+        .turn_proxy_callers_on()
+        .await
+        .expect("callers switch");
+    let caller =
+        crate::caller_e2e_tests::MockCaller::register(server, &mut h.person, "orchestrator").await;
+    let loc = h.person.find_item("Northflank").expect("the item");
+    let proxy = h
+        .person
+        .agent(&h.agent_id.to_string())
+        .await
+        .expect("the proxy");
+    let signed = ItemGrantRequest {
+        items: vec![loc],
+        profiles: vec![ProxyProfile {
+            name: "northflank".into(),
+            item_id: Some(loc.item),
+            field: None,
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            upstream: format!("https://upstream.test:{}", upstream.port),
+            rate_per_minute: None,
+            mcp: None,
+            tunnel: None,
+            pg: None,
+            caller_only: false,
+            oauth: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
+        }],
+        policy: Policy {
+            rules: vec![
+                Rule {
+                    scope: Scope {
+                        items: vec![loc.item],
+                        domains: vec![DomainPattern::parse("upstream.test").expect("host")],
+                        methods: vec![
+                            HttpMethod::parse("GET").expect("method"),
+                            HttpMethod::parse("POST").expect("method"),
+                        ],
+                        path_prefixes: vec![PathPrefix::parse("/v1").expect("path")],
+                        ..Scope::default()
+                    },
+                    ..Rule::new(Permission::Proxy, Effect::Allow)
+                },
+                Rule::new(Permission::Reveal, Effect::Deny),
+                Rule::new(Permission::Inject, Effect::Deny),
+                Rule::new(Permission::Fill, Effect::Deny),
+            ],
+            expires_at: None,
+        },
+        issuers: proxy.grant.map(|g| g.issuers).unwrap_or_default(),
+        local_clients: Vec::new(),
+        bridges: Vec::new(),
+        callers: vec![caller.entry(&["northflank"], 1200)],
+    };
+    let report = h
+        .person
+        .grant_items(h.agent_id, signed, &proxy.pairing_code)
+        .await
+        .expect("grant with the caller");
+    assert!(report.complete());
+    (h, caller)
+}
+
+/// Starts the account's proxy by starting one sandbox of its issuer, and
+/// probes the account's channel routing through `dial_addr` (the parent's
+/// relay, when there is one) until it takes a handshake: the start answer
+/// came back through the issuer API, not the channel.
+async fn start_and_probe(
+    enclave: &Arc<Enclave>,
+    h: &mut Enrolled,
+    dial_addr: SocketAddr,
+) -> SandboxPackage {
+    let port = enclave.issuer_port(h.account_id).await.expect("serving");
+    let started = issuer_api::start(&mut h.issuer, port, &start("chat-1"))
+        .await
+        .expect("start");
+    let package = decode_package(&started.package).expect("package");
+    let probe = key(package.proxy_pin);
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        if Raw::named(&probe, dial_addr, sni(&h.channel))
+            .await
+            .is_some()
+        {
+            break;
+        }
+        assert!(tries < 50, "the channel never took the caller's handshake");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    package
+}
+
+/// The dial of the account's channel as a caller sees it.
+fn caller_dial(h: &Enrolled, addr: SocketAddr, pin: [u8; 32]) -> crate::bridge_e2e_tests::Dial {
+    crate::bridge_e2e_tests::Dial {
+        addr,
+        name: h.channel.clone(),
+        pin,
+        account: h.account_id,
+        proxy: h.agent_id,
+    }
+}
+
+/// ADR 0059 §5.2 (audit A8) and §11, end to end through the real
+/// `klav-nitro-parent` inbound relay with a tap: an orchestrator caller's
+/// calls through the enclave are metered exactly as a sandbox's — the
+/// account's per-minute rate, its SSE stream slots, its body cap and its
+/// day's egress all apply to `/_klav/caller/<profile>/*`, while the
+/// attach itself is never metered. The parent sees the channel's name
+/// and ciphertext, never a path, a token or a key.
+#[cfg(feature = "nitro-parent")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callers_calls_obey_the_enclaves_quotas() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    // The minute's rate is 3, one SSE stream at a time, a body of at most
+    // 2 KiB, and a day's egress the test's own calls can actually spend:
+    // the two big POSTs and the open stream's pings cross it inside the
+    // test, so the day's `429` really trips.
+    let egress_cap = 3800;
+    let limits = QuotaLimits {
+        requests_per_minute: 3,
+        max_body: 2048,
+        egress_bytes_per_day: egress_cap,
+        sse_streams: 1,
+        ..QuotaLimits::default()
+    };
+    let enclave = world.enclave_with(&img, &server.url, limits);
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let channel_addr = channel(&enclave).await;
+    let tap = Tap::default();
+    let parent = parent_in_front(channel_addr, tap.clone()).await;
+    let upstream = Upstream::start().await;
+    let (mut h, caller) = enroll_with_caller(
+        &server,
+        &dir,
+        &api_base,
+        "ana@example.com",
+        "tok_live_caller_quota_0123456789ab",
+        &upstream,
+    )
+    .await;
+
+    // The account's proxy starts (with the caller already in its grant).
+    let package = start_and_probe(&enclave, &mut h, parent).await;
+    let dial = caller_dial(&h, parent, package.proxy_pin);
+
+    // The caller attaches through the parent — unmetered — then opens a
+    // server-sent stream (its first of the minute's three) and keeps it
+    // open: its pings go on counting toward the day's egress.
+    let (_conn, key, status, _) = caller.attach(&dial).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        enclave.egress_today(h.account_id),
+        0,
+        "the attach itself is never metered"
+    );
+    let name = sni(&h.channel);
+    let mut stream = Raw::named(&key.0, parent, name).await.expect("handshake");
+    stream
+        .send(
+            b"GET /_klav/caller/northflank/v1/sse HTTP/1.1\r\nhost: 127.0.0.1:8792\r\naccept: text/event-stream\r\n\r\n",
+        )
+        .await
+        .expect("send");
+    let first = stream
+        .read_some(5 * SECOND)
+        .await
+        .expect("the stream opened");
+    assert!(
+        first.windows(b"200".len()).any(|w| w == b"200"),
+        "the stream's answer: {}",
+        String::from_utf8_lossy(&first)
+    );
+    assert_eq!(upstream.requests().len(), 1, "the stream's upstream call");
+
+    // The one stream slot is taken: a second stream is `429` before its
+    // provider is called, and it spends nothing of the minute's rate.
+    let (status, _, body) = caller
+        .call_with(
+            &dial,
+            &key,
+            "GET /_klav/caller/northflank/v1/sse HTTP/1.1\r\nhost: 127.0.0.1:8792\r\naccept: text/event-stream\r\n\r\n",
+        )
+        .await;
+    assert_eq!(status, 429, "{body}");
+    assert!(
+        body.contains("as many streams open"),
+        "the stream-slot answer: {body}"
+    );
+    assert_eq!(
+        upstream.requests().len(),
+        1,
+        "the refused stream never reached the upstream"
+    );
+
+    // Two big POSTs fill the rest of the minute (and most of the day's
+    // egress); the fourth call of the minute is the enclave's `429` — the
+    // grant's own rates are far above, so only the enclave's cap can trip.
+    for i in 0..2 {
+        let post = format!(
+            "POST /_klav/caller/northflank/v1/upload HTTP/1.1\r\nhost: 127.0.0.1:8792\r\ncontent-length: 1500\r\n\r\n{}",
+            "x".repeat(1500)
+        );
+        let (status, _, body) = caller.call_with(&dial, &key, &post).await;
+        assert_eq!(status, 200, "post {i}: {body}");
+    }
+    let (status, _, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(status, 429, "{body}");
+    assert!(
+        body.contains("Too many calls this minute"),
+        "the minute's answer: {body}"
+    );
+    assert!(
+        enclave.egress_today(h.account_id) > 0,
+        "the caller's calls count toward the account's egress"
+    );
+    // The egress counted exactly the caller's calls: no sandbox called.
+    assert_eq!(upstream.requests().len(), 3);
+
+    // The body cap is checked before the minute's rate: even with the
+    // minute spent, an oversized call is `413` and nothing reaches the
+    // upstream.
+    let big = format!(
+        "POST /_klav/caller/northflank/v1/upload HTTP/1.1\r\nhost: 127.0.0.1:8792\r\ncontent-length: 2049\r\n\r\n{}",
+        "x".repeat(2049)
+    );
+    let (status, _, _) = caller.call_with(&dial, &key, &big).await;
+    assert_eq!(status, 413, "the body cap");
+    assert_eq!(
+        upstream.requests().len(),
+        3,
+        "the oversized call never reached the upstream"
+    );
+
+    // The open stream's pings spend the rest of the day's egress; once it
+    // is gone, the next call is the day's own `429` — checked before the
+    // minute's rate, with its own message.
+    let mut waited = Duration::ZERO;
+    while enclave.egress_today(h.account_id) < egress_cap {
+        assert!(waited < 20 * SECOND, "the day's egress never spent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waited += Duration::from_millis(100);
+    }
+    let (status, _, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(status, 429, "{body}");
+    assert!(
+        body.contains("used its traffic for today"),
+        "the day's own answer, not the minute's: {body}"
+    );
+    assert_eq!(
+        upstream.requests().len(),
+        3,
+        "the day's refusal never reached the upstream"
+    );
+    drop(stream);
+
+    // Through the parent's tap: the channel name is in clear (the SNI),
+    // but no path, no token and no key material ever crosses.
+    let wire = tap.bytes();
+    assert!(wire.len() > 1024, "the tap saw the traffic");
+    assert!(contains(&wire, h.channel.as_bytes()), "the SNI is in clear");
+    for (marker, what) in [
+        ("/_klav/caller", "the caller's routes"),
+        ("northflank/v1", "the profile path"),
+        ("tok_live_caller_quota_0123456789ab", "the provider token"),
+    ] {
+        never_on_wire(&wire, marker.as_bytes(), what);
+    }
+    drop(h.person);
+}
+
+/// ADR 0059 §5.1 and §11, end to end through the real `klav-nitro-parent`
+/// inbound relay with a tap: an orchestrator caller's key reaches only
+/// its own routes on Klav Cloud's proxy (never the sandbox fallback or a
+/// profile outside its entry), a paused caller is `423` and resumes
+/// cleanly, and a revoked caller is `403 klav_caller_revoked`.
+#[cfg(feature = "nitro-parent")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_through_the_enclave_is_isolated_paused_and_revoked() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    let enclave = world.enclave_with(&img, &server.url, QuotaLimits::default());
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let channel_addr = channel(&enclave).await;
+    let tap = Tap::default();
+    let parent = parent_in_front(channel_addr, tap.clone()).await;
+    let upstream = Upstream::start().await;
+    let (mut h, caller) = enroll_with_caller(
+        &server,
+        &dir,
+        &api_base,
+        "ana@example.com",
+        "tok_live_caller_isolation_0123456789",
+        &upstream,
+    )
+    .await;
+    let package = start_and_probe(&enclave, &mut h, parent).await;
+    let dial = caller_dial(&h, parent, package.proxy_pin);
+    let state = enclave.state_of(h.account_id).await.expect("state");
+
+    let (_conn, key, status, _) = caller.attach(&dial).await;
+    assert_eq!(status, 200);
+    let (status, _, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(upstream.requests().len(), 1);
+
+    // Default-deny, both ways: the sandbox-fallback form of the very
+    // profile the caller may use, and a profile that is not in its entry,
+    // are refused and never reach the upstream.
+    for path in [
+        "/northflank/v1/projects",
+        "/_klav/caller/evil/v1/projects",
+        "/_klav/sandbox",
+    ] {
+        let (status, head, body) = caller.get_with(&dial, &key, path).await;
+        assert_eq!(
+            (status, head.contains("klav-error: klav_not_allowed")),
+            (403, true),
+            "{path}: {body}"
+        );
+    }
+    assert_eq!(
+        upstream.requests().len(),
+        1,
+        "none of the refused calls reached the upstream"
+    );
+
+    // Pausing the caller answers `423` (never a call upstream), and the
+    // resume takes the caller back to exactly where it was.
+    h.person
+        .pause_agents(Some(caller.id), 0)
+        .await
+        .expect("pause");
+    state.refresh().await.expect("refresh");
+    let (status, head, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(
+        (status, head.contains("klav-error: klav_agents_paused")),
+        (423, true),
+        "{body}"
+    );
+    assert_eq!(
+        upstream.requests().len(),
+        1,
+        "the paused call reached upstream"
+    );
+    h.person
+        .resume_agents(Some(caller.id))
+        .await
+        .expect("resume");
+    state.refresh().await.expect("refresh");
+    let (status, _, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(status, 200, "resumed: {body}");
+    assert_eq!(upstream.requests().len(), 2);
+
+    // Revoking the caller on the server ends its access with the exact
+    // halt signal Layer 5 waits for.
+    let revoked = h
+        .person
+        .revoke_agent(caller.id, false)
+        .await
+        .expect("revoke");
+    assert!(revoked.complete(), "{revoked:?}");
+    state.refresh().await.expect("refresh");
+    let (status, head, body) = caller
+        .get_with(&dial, &key, "/_klav/caller/northflank/v1/projects")
+        .await;
+    assert_eq!(
+        (status, head.contains("klav-error: klav_caller_revoked")),
+        (403, true),
+        "{body}"
+    );
+    assert_eq!(upstream.requests().len(), 2);
+
+    // The tap: the channel's name in clear, never a path or a token.
+    let wire = tap.bytes();
+    assert!(wire.len() > 1024, "the tap saw the traffic");
+    assert!(contains(&wire, h.channel.as_bytes()), "the SNI is in clear");
+    for (marker, what) in [
+        ("/_klav/caller", "the caller's routes"),
+        ("tok_live_caller_isolation_0123456789", "the provider token"),
+    ] {
+        never_on_wire(&wire, marker.as_bytes(), what);
+    }
+    drop(h.person);
+}
+
+/// The enclave-only attach guard (`callers.rs`, `state.channel_name()`
+/// against the connection's SNI), negative, through the parent's relay:
+/// an attach that is in every other way valid — signature, Host, query,
+/// nonce, hybrid key exchange — is `403 klav_not_allowed` when it arrives
+/// on a channel connection whose SNI is not the account's own channel
+/// name. The enclave's SNI demultiplexer can never route such a
+/// connection to the wrong account, so no real path can produce the
+/// mismatch: the guard is defense in depth against exactly that
+/// misrouting, and the test injects the mismatch into the proxy's state
+/// to prove the guard holds (without it, this same attach succeeds).
+#[cfg(feature = "nitro-parent")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_attach_on_another_accounts_channel_is_refused() {
+    let w = crate::caller_e2e_tests::world(crate::caller_e2e_tests::Setup {
+        own_channel: Some("a0.other-account.proxy.klav.test".into()),
+        ..Default::default()
+    })
+    .await;
+    let tap = Tap::default();
+    let parent = parent_in_front(w.addr, tap.clone()).await;
+    let dial = crate::bridge_e2e_tests::Dial {
+        addr: parent,
+        name: w.dial.name.clone(),
+        pin: w.dial.pin,
+        account: w.dial.account,
+        proxy: w.dial.proxy,
+    };
+    let (_conn, _key, status, code) = w.caller.attach(&dial).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (403, "klav_not_allowed"),
+        "an attach on another account's channel never enters, however valid"
+    );
+    let wire = tap.bytes();
+    assert!(
+        wire.len() > 512,
+        "the tap saw the handshake and the refusal"
+    );
+    never_on_wire(&wire, b"/_klav/caller/attach", "the attach route");
 }

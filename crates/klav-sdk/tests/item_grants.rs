@@ -181,6 +181,7 @@ fn request(items: &[ItemLocation]) -> ItemGrantRequest {
         issuers: Vec::new(),
         local_clients: Vec::new(),
         bridges: Vec::new(),
+        callers: Vec::new(),
     }
 }
 

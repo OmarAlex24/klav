@@ -109,6 +109,10 @@ pub enum ProxyError {
     /// was in flight. This is internal to one retried authorization; if it
     /// still reaches the caller it is the same failure as a config mismatch.
     OAuthEpochChanged,
+    /// The orchestrator caller this key was bound to is out of the proxy's
+    /// grant or revoked (ADR 0059 §5.2): `403 klav_caller_revoked`, the
+    /// answer `klav caller up` stops retrying on.
+    CallerRevoked,
 }
 
 /// Which per-account budget of Klav Cloud's proxy is full (ADR 0051 §3.3),
@@ -238,6 +242,12 @@ pub enum NotAllowed {
     /// private bridge's key on a sandbox's route, a sandbox's on the
     /// bridge's attach.
     KeyRoute,
+    /// A caller route's channel key is not attached as a caller: either
+    /// it never was, or its attachment ended operationally — idle, or
+    /// retired for a newer key — while its caller remains granted (ADR
+    /// 0059 §5.2). It may attach; this is never the permanent revocation
+    /// signal.
+    CallerKeyNotAttached,
 }
 
 /// Why the provider's answer was blocked.
@@ -300,6 +310,7 @@ impl ProxyError {
             Self::OAuthReauthRequired => "klav_oauth_reauth_required",
             Self::OAuthLeaseBusy => "klav_oauth_lease_busy",
             Self::OAuthEpochChanged => "klav_oauth_config_mismatch",
+            Self::CallerRevoked => "klav_caller_revoked",
         }
     }
 
@@ -329,6 +340,7 @@ impl ProxyError {
                 StatusCode::FORBIDDEN
             }
             Self::OAuthReauthRequired | Self::OAuthLeaseBusy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::CallerRevoked => StatusCode::FORBIDDEN,
         }
     }
 
@@ -424,6 +436,9 @@ impl ProxyError {
             Self::NotAllowed(NotAllowed::KeyRoute) => {
                 "This channel key belongs to a private bridge or to a sandbox, and this route is not for it."
             }
+            Self::NotAllowed(NotAllowed::CallerKeyNotAttached) => {
+                "This channel key is not attached as a caller: attach with a fresh nonce before calling; if it went idle or a newer key replaced it, attach it again."
+            }
             Self::NotAllowed(NotAllowed::UpgradeRefused) => {
                 "Klav's credential proxy opens a WebSocket only to a tunnel host the person signed, never to an API host."
             }
@@ -489,6 +504,9 @@ impl ProxyError {
             Self::OAuthEpochChanged => {
                 "This OAuth credential was connected again while Klav refreshed it; try the call again."
             }
+            Self::CallerRevoked => {
+                "This caller is out of the proxy's grant or was revoked: stop retrying, and check its standing with the person."
+            }
             Self::SandboxRevoked => {
                 "This sandbox's access to Klav's credential proxy has ended: it was stopped, revoked, or its issuer was removed or paused."
             }
@@ -550,6 +568,9 @@ impl ProxyError {
             }
             Self::McpSessionUnknown => {
                 "Start a new MCP session (initialize again) without the old MCP-Session-Id."
+            }
+            Self::NotAllowed(NotAllowed::CallerKeyNotAttached) => {
+                "Attach this caller with a fresh nonce, then retry the call; use backoff, and stop on klav_caller_revoked."
             }
             Self::ApprovalDenied | Self::NotAllowed(_) => {
                 "Tell the person this exact message and stop. Do not retry another way and do not look for the token elsewhere."

@@ -34,16 +34,21 @@ pub(crate) enum CutReason {
     /// The private bridge it goes through is gone: revoked, paused, out of
     /// the grant, cloned or dead (ADR 0058 §2.3).
     BridgeGone,
+    /// The orchestrator caller it comes from is out of the proxy's grant
+    /// or revoked (ADR 0059 §5.2).
+    CallerRevoked,
 }
 
 /// A private bridge and one of its targets.
 pub(crate) type BridgeTarget = (AgentId, String);
 
-/// One registered call: its sandbox (`None`: this machine), the private
-/// bridge and target it goes through, if any, and where its cut is said.
+/// One registered call: its sandbox (`None`: this machine or an
+/// orchestrator caller), the private bridge and target it goes through,
+/// if any, its orchestrator caller, if any, and where its cut is said.
 struct Entry {
     sandbox: Option<SandboxId>,
     bridge: Option<BridgeTarget>,
+    caller: Option<AgentId>,
     tx: watch::Sender<Option<CutReason>>,
 }
 
@@ -75,6 +80,7 @@ impl Cuts {
             Entry {
                 sandbox,
                 bridge,
+                caller: None,
                 tx,
             },
         );
@@ -82,6 +88,60 @@ impl Cuts {
             id,
             cuts: Arc::clone(self),
             rx,
+        }
+    }
+
+    /// [`Cuts::register_on`] for a call from orchestrator caller `caller`
+    /// (ADR 0059 §5.2): cut when the caller is revoked or leaves the
+    /// grant, when the person pauses it, and with the bridge it goes
+    /// through, as every call.
+    pub(crate) fn register_caller(
+        self: &Arc<Self>,
+        caller: AgentId,
+        bridge: Option<BridgeTarget>,
+    ) -> CutHandle {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = watch::channel(None);
+        self.lock().insert(
+            id,
+            Entry {
+                sandbox: None,
+                bridge,
+                caller: Some(caller),
+                tx,
+            },
+        );
+        CutHandle {
+            id,
+            cuts: Arc::clone(self),
+            rx,
+        }
+    }
+
+    /// Cuts every call of these orchestrator callers: they are out of the
+    /// grant or revoked.
+    pub(crate) fn cut_callers(&self, callers: &[AgentId]) {
+        if callers.is_empty() {
+            return;
+        }
+        for e in self.lock().values() {
+            if e.caller.is_some_and(|c| callers.contains(&c)) {
+                say(&e.tx, CutReason::CallerRevoked);
+            }
+        }
+    }
+
+    /// Cuts every call of these orchestrator callers with the pause
+    /// reason: the person paused them or the account. They answer as
+    /// paused, not as revoked.
+    pub(crate) fn pause_callers(&self, callers: &[AgentId]) {
+        if callers.is_empty() {
+            return;
+        }
+        for e in self.lock().values() {
+            if e.caller.is_some_and(|c| callers.contains(&c)) {
+                say(&e.tx, CutReason::Paused);
+            }
         }
     }
 

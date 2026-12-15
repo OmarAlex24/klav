@@ -1232,6 +1232,7 @@ pub(crate) async fn world(setup: Setup) -> World {
         issuers: Vec::new(),
         local_clients: Vec::new(),
         bridges: grant.bridges,
+        callers: Vec::new(),
     };
     let report = ana
         .grant_items(proxy_id, signed.clone(), &pairing)
@@ -2906,4 +2907,78 @@ async fn bridge_token_exchanges_enforce_the_body_cap_and_exchange_deadline() {
         Some((0, "leased".to_owned())),
         "the exchange deadline is ambiguous after the request may have been sent, so the lease is left for recovery"
     );
+}
+
+/// ADR 0059 §5.2: a caller uses a credentialed `bridge://` profile
+/// exactly as a sandbox does — the call crosses the private bridge's
+/// multiplexor, reaches the LAN service with the item's credential
+/// injected and nothing else, and the server's log verifies with the
+/// caller's attribution. The bridge's own key is refused on the caller's
+/// routes, as every other role's is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_calls_a_bridge_target_through_the_bridge() {
+    let mut w = world(Setup::default()).await;
+    let bridge_live = w.attach().await;
+    assert!(
+        w.ana
+            .turn_proxy_callers_on()
+            .await
+            .expect("switch")
+            .proxy_callers
+    );
+    let caller =
+        crate::caller_e2e_tests::MockCaller::register(&w._server, &mut w.ana, "orchestrator").await;
+    let entry = caller.entry(&["lan-pinned"], 120);
+    w.regrant(|r| r.callers = vec![entry]).await;
+
+    // The caller attaches on the channel and calls the LAN API through the
+    // bridge.
+    let (_conn, key, status, _) = caller.attach(&w.dial).await;
+    assert_eq!(status, 200);
+    let (status, _, body) = caller
+        .get_with(&w.dial, &key, "/_klav/caller/lan-pinned/v1/echo")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // The bytes crossed the bridge's relay (what it tapped grows with the
+    // call: over the bridge's TLS to the target they are ciphertext), and
+    // the LAN service saw the call with the item's credential — the one
+    // the caller's profile injects — and nothing of a caller dimension.
+    let before = w.bridge.tapped().len();
+    let (status, _, _) = caller
+        .get_with(&w.dial, &key, "/_klav/caller/lan-pinned/v1/echo")
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        w.bridge.tapped().len() > before,
+        "the call crossed the bridge"
+    );
+    let seen = w.tls.requests();
+    let api = seen
+        .iter()
+        .find(|r| r.target == "/v1/echo")
+        .expect("api call");
+    assert_eq!(
+        api.header("authorization"),
+        Some(format!("Bearer {LAN_TOKEN}").as_str())
+    );
+    // The bridge's key never reaches the caller's routes.
+    let attached = w.attach().await;
+    let (config, _) = attached.key.clone();
+    let mut raw = Raw::with(&config, w.addr).await;
+    raw.send(b"GET /_klav/caller/lan-pinned/v1/echo HTTP/1.1\r\nhost: 127.0.0.1:8790\r\n\r\n")
+        .await
+        .expect("send");
+    let (status, body) = raw.answer(5 * SECOND).await.expect("an answer");
+    assert_eq!(
+        (status, error_of(&body).as_str()),
+        (403, "klav_not_allowed"),
+        "bridge key on a caller route"
+    );
+    let log = w.log().await;
+    let access = log
+        .iter()
+        .rfind(|l| l.action == "agent.access" && l.domain.as_deref() == Some(API))
+        .expect("the caller's call is logged");
+    assert_eq!(access.outcome.as_deref(), Some("allow"));
+    drop((attached, bridge_live));
 }

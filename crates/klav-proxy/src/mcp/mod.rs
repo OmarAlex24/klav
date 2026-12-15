@@ -88,6 +88,8 @@ pub(crate) enum CallerKey {
     Local(String),
     /// A sandbox.
     Sandbox(SandboxId),
+    /// An orchestrator caller (ADR 0059 §5.2).
+    Caller(klav_core::ids::AgentId),
 }
 
 /// One caller's conversation with one profile: its session, or none for a
@@ -848,6 +850,7 @@ pub(crate) async fn forward(
             CallerKey::Local(local_client(state, &parts.headers, &profile.name).await?)
         }
         Caller::Sandbox { bound, .. } => CallerKey::Sandbox(bound.sandbox_id),
+        Caller::Orchestrator { caller: id, .. } => CallerKey::Caller(*id),
     };
     // 3. The headers.
     let session = single(&parts.headers, "mcp-session-id")
@@ -884,8 +887,10 @@ pub(crate) async fn forward(
         caller: who.clone(),
         session: session.clone(),
     };
-    let mut permit = state.take_slots(caller.sandbox()).await?;
-    let cut = state.register_cut(caller.sandbox());
+    let mut permit = state
+        .take_slots(crate::proxy::SlotOwner::of(&caller))
+        .await?;
+    let cut = state.register_cut_for(&caller, None);
     let (idle, total) = state.body_waits();
     let max = if method == Method::POST {
         MAX_REQUEST
@@ -1037,7 +1042,7 @@ pub(crate) async fn forward(
         Post::Other
     };
 
-    state.check_rates(&profile, caller.sandbox())?;
+    state.check_rates(&profile, &caller)?;
     let url = reqwest::Url::parse(&format!("{}{}", profile.upstream.origin(), mcp.endpoint))
         .map_err(|_| ProxyError::NotAllowed(NotAllowed::Malformed))?;
     let mut headers = crate::proxy::forwarded_headers(&parts.headers, &profile.header);
@@ -1131,7 +1136,7 @@ pub(crate) async fn forward(
             &who,
         )
     });
-    crate::proxy::respond(sent, caller.sandbox().is_some(), Some(read))
+    crate::proxy::respond(sent, caller.gets_actions(), Some(read))
 }
 
 /// How an MCP answer's body is read, and what its headers do: an

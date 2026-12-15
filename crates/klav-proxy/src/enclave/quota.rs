@@ -238,7 +238,15 @@ impl Gate {
 fn called_profile(req: &Request) -> Option<&str> {
     match req.extensions().get::<crate::tunnel::ModeB>() {
         Some(mode_b) => Some(mode_b.opened.profile.as_str()),
-        None => crate::proxy::split_profile(req.uri().path()).map(|(name, _)| name),
+        None => {
+            let path = req.uri().path();
+            // A caller's `/_klav/caller/<profile>[/<path>]`: its first
+            // segment is the profile, as mode (a)'s is.
+            if let Some(rest) = caller_call(path) {
+                return Some(rest.split('/').next().unwrap_or(rest));
+            }
+            crate::proxy::split_profile(path).map(|(name, _)| name)
+        }
     }
 }
 
@@ -294,9 +302,22 @@ fn counted(body: Body, quotas: Arc<Quotas>) -> Body {
     }))
 }
 
-/// Whether a path is a call to a profile (not one of the channel's routes).
+/// Whether a path is a call to a profile: not one of the channel's own
+/// routes, except an orchestrator caller's `/_klav/caller/<profile>[...]`,
+/// which is exactly such a call (ADR 0059 §5.2, audit A8). The attach
+/// itself is not one.
 fn is_call(path: &str) -> bool {
-    !path.starts_with("/_klav/")
+    !path.starts_with("/_klav/") || caller_call(path).is_some()
+}
+
+/// The `<profile>[/<path>]` of a caller's call, or `None` for the attach
+/// and everything else under `/_klav/caller/`.
+fn caller_call(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(crate::callers::PREFIX)?;
+    if rest.is_empty() || rest == "attach" {
+        return None;
+    }
+    Some(rest)
 }
 
 /// Whether a path opens a Postgres session (`/_klav/pg/<profile>`): its
@@ -527,6 +548,37 @@ mod tests {
         );
         let res = send("GET", "/_klav/status").await.expect("answer");
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// ADR 0059 §5.2 (audit A8): a caller's profile calls are metered
+    /// exactly as a sandbox's — the path is a call, its first segment the
+    /// profile — while the attach never is.
+    #[test]
+    fn a_callers_calls_are_metered_and_its_attach_is_not() {
+        for (path, profile) in [
+            ("/_klav/caller/boat", "boat"),
+            ("/_klav/caller/boat/v1/projects", "boat"),
+            ("/_klav/caller/boat-restricted/x/y?q=1", "boat-restricted"),
+        ] {
+            assert!(is_call(path), "{path}");
+            assert_eq!(
+                caller_call(path).map(|rest| rest.split('/').next().unwrap_or(rest)),
+                Some(profile),
+                "{path}"
+            );
+        }
+        for not in [
+            "/_klav/caller/attach",
+            "/_klav/caller/",
+            "/_klav/caller",
+            "/_klav/callers/boat",
+        ] {
+            assert!(!is_call(not) || not == "/_klav/caller", "{not}");
+            assert_eq!(caller_call(not), None, "{not}");
+        }
+        // `/_klav/caller` without the trailing slash is no caller route at
+        // all: nothing meters it because nothing serves it.
+        assert!(!is_call("/_klav/caller"));
     }
 
     #[test]

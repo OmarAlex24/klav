@@ -15,6 +15,7 @@ pub mod audit;
 pub mod auth;
 mod blob;
 pub mod bridge;
+pub mod caller;
 mod common;
 pub mod hosted;
 pub mod link;
